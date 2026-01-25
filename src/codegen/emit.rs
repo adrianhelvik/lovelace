@@ -24,6 +24,8 @@ pub struct Compiler {
     def_slots: HashMap<DefId, VarLocation>,
     /// Constants already added (for deduplication).
     constant_cache: HashMap<ConstantKey, u16>,
+    /// Mapping from DefId to name for builtins (to emit GetGlobal).
+    builtin_names: HashMap<DefId, String>,
 }
 
 /// Location of a variable.
@@ -58,11 +60,21 @@ impl Compiler {
             scope_depth: 0,
             def_slots: HashMap::new(),
             constant_cache: HashMap::new(),
+            builtin_names: HashMap::new(),
         }
     }
 
     /// Compile a HIR program to a bytecode chunk.
     pub fn compile_program(&mut self, program: &HirProgram) -> Result<Chunk, CompileError> {
+        // Collect builtin names from the program's defs
+        // Builtins are defs that don't have a Const/Let/Function kind
+        for (id, def) in &program.defs {
+            // If the def kind is Error or placeholder, it's likely a builtin reference
+            if matches!(def.kind, DefKind::Const(HirNode { node: HirExpr::Error, .. })) {
+                self.builtin_names.insert(*id, def.name.clone());
+            }
+        }
+
         // Compile all items
         for item in &program.items {
             self.compile_item(item, program)?;
@@ -315,6 +327,11 @@ impl Compiler {
                             self.emit_byte(slot as u8, line);
                         }
                     }
+                } else if let Some(name) = self.builtin_names.get(def_id).cloned() {
+                    // Builtin reference - emit as global lookup
+                    let idx = self.add_string_constant(&name);
+                    self.emit_byte(OpCode::GetGlobal as u8, line);
+                    self.emit_u16(idx, line);
                 } else {
                     // Unknown variable - emit error or placeholder
                     self.emit_byte(OpCode::None as u8, line);

@@ -165,8 +165,8 @@ impl SignalGraph {
         self.pending_replacements.push((id, processor));
     }
 
-    /// Process the graph.
-    pub fn process(&mut self) {
+    /// Process the graph and return the output node's buffer.
+    pub fn process(&mut self, ctx: &mut ProcessContext) -> Option<&[f32]> {
         // Apply pending replacements at block boundary
         for (id, processor) in self.pending_replacements.drain(..) {
             if let Some(node) = self.nodes.get_mut(&id) {
@@ -174,12 +174,37 @@ impl SignalGraph {
             }
         }
 
+        // Clone topology to avoid borrow issues
+        let topology = self.topology.clone();
+
         // Process nodes in topological order
-        // Note: This is simplified - real implementation would need proper
-        // buffer management and input collection
-        for &id in &self.topology {
-            // Would collect inputs and call processor.process()
+        for &id in &topology {
+            // Collect input buffer pointers before mutating
+            let input_ids: Vec<NodeId> = self.nodes.get(&id)
+                .map(|n| n.inputs.clone())
+                .unwrap_or_default();
+
+            // Gather input slices as raw pointers to work around borrow checker
+            let input_ptrs: Vec<(*const f32, usize)> = input_ids.iter()
+                .filter_map(|&input_id| self.nodes.get(&input_id))
+                .map(|n| (n.output.as_ptr(), n.output.len()))
+                .collect();
+
+            // Process the node
+            if let Some(node) = self.nodes.get_mut(&id) {
+                // Reconstruct slices from pointers (safe because nodes HashMap is stable)
+                let inputs: Vec<&[f32]> = input_ptrs.iter()
+                    .map(|&(ptr, len)| unsafe { std::slice::from_raw_parts(ptr, len) })
+                    .collect();
+
+                node.processor.process(ctx, &inputs, &mut node.output);
+            }
         }
+
+        // Return output node's buffer
+        self.output_node.and_then(|id| {
+            self.nodes.get(&id).map(|n| n.output.as_slice())
+        })
     }
 
     /// Rebuild topological sort after graph changes.

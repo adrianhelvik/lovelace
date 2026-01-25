@@ -4,12 +4,13 @@ use std::process;
 
 use lovelace::lexer::{Lexer, TokenKind};
 use lovelace::parser::Parser;
+use lovelace::{render, RenderConfig};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
 
     if args.len() < 2 {
-        eprintln!("Usage: {} <file.lace> [--lex | --parse]", args[0]);
+        eprintln!("Usage: {} <file.lace> [--lex | --parse | --render <output.wav>]", args[0]);
         process::exit(1);
     }
 
@@ -27,8 +28,30 @@ fn main() {
     match mode {
         "--lex" => lex_file(&source),
         "--parse" => parse_file(&source),
+        "--render" => {
+            let output = args.get(3).map(|s| s.as_str()).unwrap_or("output.wav");
+            render_file(&source, output);
+        }
         _ => {
-            eprintln!("Unknown mode: {}. Use --lex or --parse", mode);
+            eprintln!("Unknown mode: {}. Use --lex, --parse, or --render", mode);
+            process::exit(1);
+        }
+    }
+}
+
+fn render_file(source: &str, output_path: &str) {
+    let config = RenderConfig {
+        sample_rate: 44100.0,
+        duration_seconds: 3.0,
+        channels: 2,
+    };
+
+    match render(source, output_path, config) {
+        Ok(()) => {
+            println!("Rendered to {}", output_path);
+        }
+        Err(e) => {
+            eprintln!("Render error: {}", e);
             process::exit(1);
         }
     }

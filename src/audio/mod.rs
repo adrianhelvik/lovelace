@@ -82,7 +82,19 @@ impl AudioEngine {
         }
 
         // Process signal graph
-        self.graph.process();
+        let graph_output: Vec<f32> = {
+            let mut ctx = ProcessContext {
+                sample_rate: self.config.sample_rate,
+                block_size,
+                buffers: &mut self.buffers,
+                time_samples: self.time_samples,
+                tempo: self.tempo,
+                time_sig: self.time_sig,
+            };
+            self.graph.process(&mut ctx)
+                .map(|s| s.to_vec())
+                .unwrap_or_default()
+        };
 
         // Mix voices
         let voice_output = self.voices.process(block_size, &mut self.buffers);
@@ -93,7 +105,10 @@ impl AudioEngine {
             for ch in 0..channels {
                 let idx = i * channels + ch;
                 if idx < output.len() {
-                    output[idx] = voice_output.get(i).copied().unwrap_or(0.0);
+                    // Mix graph output and voice output
+                    let graph_sample = graph_output.get(i).copied().unwrap_or(0.0);
+                    let voice_sample = voice_output.get(i).copied().unwrap_or(0.0);
+                    output[idx] = graph_sample + voice_sample;
                 }
             }
         }

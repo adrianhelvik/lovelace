@@ -1,0 +1,2 @@
+// Simple test - create a saw oscillator
+let osc = saw(440hz)

@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use super::gc::{Gc, GcHeap};
 use super::stack::{CallFrame, Stack};
-use super::value::{DurationRepr, Value};
+use super::value::{DurationRepr, SignalId, Value};
 use super::{Chunk, Closure, Function, Globals, NativeFunction, RuntimeError, Upvalue};
+use crate::audio::{AudioConfig, AudioEngine};
 
 /// Opcodes for the Lovelace VM.
 #[repr(u8)]
@@ -108,6 +109,8 @@ pub struct VM {
     context_stack: Vec<HashMap<String, Value>>,
     /// Native functions registered with the VM.
     natives: HashMap<String, Gc<NativeFunction>>,
+    /// Optional audio engine for signal processing.
+    pub audio: Option<AudioEngine>,
 }
 
 impl VM {
@@ -121,9 +124,17 @@ impl VM {
             open_upvalues: Vec::new(),
             context_stack: vec![HashMap::new()],
             natives: HashMap::new(),
+            audio: None,
         };
         vm.register_natives();
         vm
+    }
+
+    /// Configure the VM with an audio engine.
+    pub fn with_audio(mut self, config: AudioConfig) -> Self {
+        self.audio = Some(AudioEngine::new(config));
+        self.register_audio_natives();
+        self
     }
 
     fn register_natives(&mut self) {
@@ -231,6 +242,103 @@ impl VM {
         self.natives.insert(name.to_string(), gc);
         self.globals
             .define(name.to_string(), Value::NativeFunction(gc));
+    }
+
+    /// Register audio-related native functions (oscillators, filters, etc.)
+    fn register_audio_natives(&mut self) {
+        use crate::stdlib::{Saw, Sine, Square, Triangle, Noise, Lpf, Hpf, Bpf};
+
+        // Oscillators - create graph nodes, return Signal
+        self.define_native("saw", 1, |vm, args| {
+            let freq = args[0].as_float().unwrap_or(440.0);
+            let processor = Box::new(Saw::new(freq));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("sine", 1, |vm, args| {
+            let freq = args[0].as_float().unwrap_or(440.0);
+            let processor = Box::new(Sine::new(freq));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("square", 1, |vm, args| {
+            let freq = args[0].as_float().unwrap_or(440.0);
+            let processor = Box::new(Square::new(freq));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("triangle", 1, |vm, args| {
+            let freq = args[0].as_float().unwrap_or(440.0);
+            let processor = Box::new(Triangle::new(freq));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("noise", 0, |vm, _args| {
+            let processor = Box::new(Noise::new());
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Filters - these create filter nodes but need to be connected to inputs
+        self.define_native("lpf", 2, |vm, args| {
+            let freq = args[0].as_float().unwrap_or(1000.0);
+            let res = args[1].as_float().unwrap_or(0.5);
+            let processor = Box::new(Lpf::new(freq, res));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("hpf", 2, |vm, args| {
+            let freq = args[0].as_float().unwrap_or(1000.0);
+            let res = args[1].as_float().unwrap_or(0.5);
+            let processor = Box::new(Hpf::new(freq, res));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("bpf", 2, |vm, args| {
+            let freq = args[0].as_float().unwrap_or(1000.0);
+            let q = args[1].as_float().unwrap_or(1.0);
+            let processor = Box::new(Bpf::new(freq, q));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
     }
 
     /// Run a compiled chunk.
@@ -632,14 +740,79 @@ impl VM {
                     self.stack.push(Value::Closure(closure_gc));
                 }
 
-                OpCode::Arrow | OpCode::Pipe | OpCode::Sequence | OpCode::Parallel => {
-                    // Signal operations - these create signal graph connections
-                    // For now, just combine values
-                    let _right = self.stack.pop();
+                OpCode::Arrow | OpCode::Pipe => {
+                    // Signal connection: from -> to (connects output of from to input of to)
+                    let right = self.stack.pop();
                     let left = self.stack.pop();
-                    // Simplified: return left value for now
-                    // Real implementation would create signal graph nodes
-                    self.stack.push(left);
+
+                    match (&left, &right) {
+                        (Value::Signal(from_id), Value::Signal(to_id)) => {
+                            // Connect in graph
+                            if let Some(audio) = &mut self.audio {
+                                let from = crate::audio::NodeId(from_id.0);
+                                let to = crate::audio::NodeId(to_id.0);
+                                audio.graph.connect(from, to);
+                            }
+                            // Return the destination signal
+                            self.stack.push(right);
+                        }
+                        _ => {
+                            // Non-signal arrow - just return right value
+                            self.stack.push(right);
+                        }
+                    }
+                }
+
+                OpCode::Sequence => {
+                    // Signal sequencing: for now, treat as connection
+                    // Full implementation would schedule sequentially
+                    let right = self.stack.pop();
+                    let left = self.stack.pop();
+
+                    match (&left, &right) {
+                        (Value::Signal(from_id), Value::Signal(to_id)) => {
+                            if let Some(audio) = &mut self.audio {
+                                let from = crate::audio::NodeId(from_id.0);
+                                let to = crate::audio::NodeId(to_id.0);
+                                audio.graph.connect(from, to);
+                            }
+                            self.stack.push(right);
+                        }
+                        _ => {
+                            self.stack.push(right);
+                        }
+                    }
+                }
+
+                OpCode::Parallel => {
+                    // Signal mixing: combine signals with a mixer
+                    let right = self.stack.pop();
+                    let left = self.stack.pop();
+
+                    match (&left, &right) {
+                        (Value::Signal(a_id), Value::Signal(b_id)) => {
+                            if let Some(audio) = &mut self.audio {
+                                use crate::stdlib::Mixer;
+
+                                // Create mixer node
+                                let mixer = audio.graph.add_node(Box::new(Mixer::new()));
+
+                                // Connect both signals to mixer
+                                let a = crate::audio::NodeId(a_id.0);
+                                let b = crate::audio::NodeId(b_id.0);
+                                audio.graph.connect(a, mixer);
+                                audio.graph.connect(b, mixer);
+
+                                self.stack.push(Value::Signal(SignalId(mixer.0)));
+                            } else {
+                                // No audio engine, just return left
+                                self.stack.push(left);
+                            }
+                        }
+                        _ => {
+                            self.stack.push(left);
+                        }
+                    }
                 }
 
                 OpCode::MakePitch => {

@@ -775,9 +775,16 @@ impl LowerCtx {
 
             ast::Expr::Ident(name) => {
                 if let Some(id) = self.resolve.resolve(name, expr.span) {
-                    HirExpr::Var(id)
+                    // Check if it's a builtin (has DefId but no definition in our defs)
+                    if !self.defs.contains_key(&id) {
+                        // Builtin - emit as global reference
+                        HirExpr::ModRef(name.clone())
+                    } else {
+                        HirExpr::Var(id)
+                    }
                 } else {
-                    HirExpr::Error
+                    // Unknown identifier - treat as potential global (e.g., native function)
+                    HirExpr::ModRef(name.clone())
                 }
             }
 
