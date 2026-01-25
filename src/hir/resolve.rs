@@ -187,7 +187,9 @@ impl ResolveCtx {
             // Pattern
             "transpose", "humanize", "swing", "quantize",
             // Timing
-            "beat", "bar",
+            "beat", "bar", "ms", "s", "hz", "db",
+            // Playback
+            "play",
             // Utilities
             "print", "dbg",
         ];

@@ -6,8 +6,8 @@ use std::rc::Rc;
 use super::bytecode::OpCode;
 use super::CompileError;
 use crate::hir::{
-    BinaryOp, DefId, DefKind, DurationLiteral, HirDef, HirExpr, HirItem, HirNode, HirProgram,
-    HirStmt, UnaryOp,
+    BinaryOp, DefId, DefKind, DurationLiteral, HirDef, HirExpr, HirItem, HirNode, HirPattern,
+    HirPatternElement, HirProgram, HirStmt, HirSynth, UnaryOp,
 };
 use crate::vm::value::DurationRepr;
 use crate::vm::{Chunk, Value};
@@ -146,15 +146,99 @@ impl Compiler {
                     .insert(def.id, VarLocation::Global(def.name.clone()));
             }
 
-            DefKind::Synth(_)
-            | DefKind::Instrument(_)
-            | DefKind::Effect(_)
-            | DefKind::Pattern(_)
-            | DefKind::Track(_)
-            | DefKind::Section(_)
-            | DefKind::Song(_) => {
-                // These are compiled to special runtime values
-                // For now, emit a placeholder
+            DefKind::Pattern(pat) => {
+                let event_count = self.compile_pattern(&pat, line)?;
+                self.emit_byte(OpCode::MakePattern as u8, line);
+                self.emit_u16(event_count as u16, line);
+
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Synth(synth) => {
+                self.compile_synth(&synth, &def.name, line)?;
+
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Track(track) => {
+                // Load instrument reference
+                self.compile_expr(&track.instrument.node, track.instrument.span.start.line)?;
+                // Load pattern reference
+                self.compile_expr(&track.pattern.node, track.pattern.span.start.line)?;
+
+                self.emit_byte(OpCode::MakeTrack as u8, line);
+
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Section(section) => {
+                // Compile each track/content reference
+                for content in &section.content {
+                    self.compile_expr(&content.node, content.span.start.line)?;
+                }
+                // Make array of tracks
+                self.emit_byte(OpCode::MakeArray as u8, line);
+                self.emit_u16(section.content.len() as u16, line);
+
+                self.emit_byte(OpCode::MakeSection as u8, line);
+
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Song(song) => {
+                // Compile each section reference with start time
+                for (idx, section_id) in song.sections.iter().enumerate() {
+                    if let Some(location) = self.def_slots.get(section_id).cloned() {
+                        match location {
+                            VarLocation::Global(name) => {
+                                let name_idx = self.add_string_constant(&name);
+                                self.emit_byte(OpCode::GetGlobal as u8, line);
+                                self.emit_u16(name_idx, line);
+                            }
+                            VarLocation::Local(slot) => {
+                                self.emit_byte(OpCode::GetLocal as u8, line);
+                                self.emit_byte(slot as u8, line);
+                            }
+                            _ => {
+                                self.emit_byte(OpCode::None as u8, line);
+                            }
+                        }
+                    } else {
+                        self.emit_byte(OpCode::None as u8, line);
+                    }
+                    // Start time (sequential for now - each section follows previous)
+                    let start_idx = self.chunk.add_constant(Value::Float(idx as f64 * 4.0));
+                    self.emit_const(start_idx, line);
+                }
+
+                self.emit_byte(OpCode::MakeSong as u8, line);
+                self.emit_u16(song.sections.len() as u16, line);
+
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Instrument(_) | DefKind::Effect(_) => {
+                // For now, treat instruments and effects like synths
                 self.emit_byte(OpCode::None as u8, line);
                 let name_idx = self.add_string_constant(&def.name);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);
@@ -666,7 +750,7 @@ impl Compiler {
             HirStmt::Let {
                 id,
                 name,
-                mutable,
+                mutable: _,
                 value,
             } => {
                 self.compile_expr(&value.node, value.span.start.line)?;
@@ -678,6 +762,347 @@ impl Compiler {
                 self.emit_byte(OpCode::Pop as u8, line);
             }
         }
+        Ok(())
+    }
+
+    // =========================================================================
+    // Music construct compilation
+    // =========================================================================
+
+    /// Compile a pattern definition to bytecode.
+    /// Returns the number of events compiled.
+    fn compile_pattern(&mut self, pattern: &HirPattern, line: u32) -> Result<usize, CompileError> {
+        let mut event_count = 0;
+        let mut current_offset: f64 = 0.0;
+
+        for element in &pattern.elements {
+            let events = self.compile_pattern_element(&element.node, &mut current_offset, line)?;
+            event_count += events;
+        }
+
+        Ok(event_count)
+    }
+
+    /// Compile a single pattern element.
+    /// Returns the number of events generated.
+    fn compile_pattern_element(
+        &mut self,
+        element: &HirPatternElement,
+        current_offset: &mut f64,
+        line: u32,
+    ) -> Result<usize, CompileError> {
+        match element {
+            HirPatternElement::Note {
+                pitch,
+                duration: _,
+                velocity,
+                attributes: _,
+            } => {
+                // Handle the case where the pitch is actually a Sequence of notes
+                // (due to parser quirk where C4:1/4 >> E4:1/4 becomes a single Note with Sequence pitch)
+                if let HirExpr::Sequence { left, right } = &pitch.node {
+                    // This is actually multiple notes - extract them
+                    let left_count = self.compile_note_from_expr(&left.node, current_offset, velocity, line)?;
+                    let right_count = self.compile_note_from_expr(&right.node, current_offset, velocity, line)?;
+                    return Ok(left_count + right_count);
+                }
+
+                // Single note case - extract pitch and duration from the expression
+                let (actual_pitch, actual_duration) = self.extract_pitch_and_duration(&pitch.node);
+                self.emit_note_event(&actual_pitch, &actual_duration, velocity, current_offset, line)?;
+                *current_offset += self.estimate_duration_beats_from_expr(&actual_duration);
+                Ok(1)
+            }
+
+            HirPatternElement::Rest { duration } => {
+                // Create a rest event object
+                let dur_key = self.add_string_constant("duration");
+                self.emit_const(dur_key, line);
+                self.compile_expr(&duration.node, duration.span.start.line)?;
+
+                let offset_key = self.add_string_constant("offset");
+                self.emit_const(offset_key, line);
+                let offset_idx = self.chunk.add_constant(Value::Float(*current_offset));
+                self.emit_const(offset_idx, line);
+
+                let rest_key = self.add_string_constant("rest");
+                self.emit_const(rest_key, line);
+                self.emit_byte(OpCode::True as u8, line);
+
+                self.emit_byte(OpCode::MakeObject as u8, line);
+                self.emit_u16(3, line);
+
+                *current_offset += self.estimate_duration_beats(&duration.node);
+
+                Ok(1)
+            }
+
+            HirPatternElement::Chord {
+                pitches,
+                duration,
+                attributes: _,
+            } => {
+                // Create pitches array
+                for pitch in pitches {
+                    self.compile_expr(&pitch.node, pitch.span.start.line)?;
+                }
+                self.emit_byte(OpCode::MakeArray as u8, line);
+                self.emit_u16(pitches.len() as u16, line);
+
+                // Create chord event object
+                let pitches_key = self.add_string_constant("pitches");
+                self.emit_const(pitches_key, line);
+                // Array is already on stack, swap with key
+                // Actually we need to push key first, then array
+                // Let me redo this properly
+
+                // Store array in temp, build object
+                let temp_slot = self.add_local("__chord_pitches__", None);
+                self.emit_byte(OpCode::SetLocal as u8, line);
+                self.emit_byte(temp_slot as u8, line);
+                self.emit_byte(OpCode::Pop as u8, line);
+
+                // Now build object
+                let pitches_key = self.add_string_constant("pitches");
+                self.emit_const(pitches_key, line);
+                self.emit_byte(OpCode::GetLocal as u8, line);
+                self.emit_byte(temp_slot as u8, line);
+
+                let dur_key = self.add_string_constant("duration");
+                self.emit_const(dur_key, line);
+                self.compile_expr(&duration.node, duration.span.start.line)?;
+
+                let vel_key = self.add_string_constant("velocity");
+                self.emit_const(vel_key, line);
+                let vel_idx = self.chunk.add_constant(Value::Float(0.8));
+                self.emit_const(vel_idx, line);
+
+                let offset_key = self.add_string_constant("offset");
+                self.emit_const(offset_key, line);
+                let offset_idx = self.chunk.add_constant(Value::Float(*current_offset));
+                self.emit_const(offset_idx, line);
+
+                self.emit_byte(OpCode::MakeObject as u8, line);
+                self.emit_u16(4, line);
+
+                *current_offset += self.estimate_duration_beats(&duration.node);
+
+                // Clean up temp local
+                self.locals.pop();
+
+                Ok(1)
+            }
+
+            HirPatternElement::Sequence(elements) => {
+                let mut count = 0;
+                for elem in elements {
+                    count += self.compile_pattern_element(&elem.node, current_offset, line)?;
+                }
+                Ok(count)
+            }
+
+            HirPatternElement::Parallel(elements) => {
+                let start_offset = *current_offset;
+                let mut max_end: f64 = start_offset;
+                let mut count = 0;
+
+                for elem in elements {
+                    let elem_start = start_offset;
+                    *current_offset = elem_start;
+                    count += self.compile_pattern_element(&elem.node, current_offset, line)?;
+                    if *current_offset > max_end {
+                        max_end = *current_offset;
+                    }
+                }
+                *current_offset = max_end;
+                Ok(count)
+            }
+
+            HirPatternElement::Reference(_def_id) => {
+                // Pattern references would need to be expanded at runtime
+                // For now, skip them
+                Ok(0)
+            }
+
+            HirPatternElement::Transform { pattern, transform: _ } => {
+                // Transforms would modify pattern elements
+                // For now, just compile the base pattern
+                self.compile_pattern_element(&pattern.node, current_offset, line)
+            }
+        }
+    }
+
+    /// Compile a note from an expression (handles WithDuration, Sequence, etc.)
+    fn compile_note_from_expr(
+        &mut self,
+        expr: &HirExpr,
+        current_offset: &mut f64,
+        velocity: &Option<HirNode<HirExpr>>,
+        line: u32,
+    ) -> Result<usize, CompileError> {
+        match expr {
+            HirExpr::Sequence { left, right } => {
+                let left_count = self.compile_note_from_expr(&left.node, current_offset, velocity, line)?;
+                let right_count = self.compile_note_from_expr(&right.node, current_offset, velocity, line)?;
+                Ok(left_count + right_count)
+            }
+            HirExpr::WithDuration { expr: inner, duration } => {
+                // This is a note with explicit duration
+                let pitch = &inner.node;
+                let dur = &duration.node;
+                self.emit_note_event(pitch, dur, velocity, current_offset, line)?;
+                *current_offset += self.estimate_duration_beats_from_expr(dur);
+                Ok(1)
+            }
+            HirExpr::Pitch { .. } => {
+                // Just a pitch, use default duration (quarter note)
+                let default_dur = HirExpr::Ratio { num: 1, denom: 4 };
+                self.emit_note_event(expr, &default_dur, velocity, current_offset, line)?;
+                *current_offset += 1.0;
+                Ok(1)
+            }
+            _ => {
+                // Unknown expression type, try to emit it as a pitch
+                let default_dur = HirExpr::Ratio { num: 1, denom: 4 };
+                self.emit_note_event(expr, &default_dur, velocity, current_offset, line)?;
+                *current_offset += 1.0;
+                Ok(1)
+            }
+        }
+    }
+
+    /// Extract pitch and duration from an expression that might be WithDuration or just a Pitch
+    fn extract_pitch_and_duration<'a>(&self, expr: &'a HirExpr) -> (&'a HirExpr, &'a HirExpr) {
+        match expr {
+            HirExpr::WithDuration { expr: inner, duration } => (&inner.node, &duration.node),
+            other => {
+                // Just a pitch - return a placeholder duration
+                // Since we can't return a reference to a temporary, we return the expr twice
+                // (the caller will handle this case)
+                (other, other)
+            }
+        }
+    }
+
+    /// Emit a single note event object
+    fn emit_note_event(
+        &mut self,
+        pitch: &HirExpr,
+        duration: &HirExpr,
+        velocity: &Option<HirNode<HirExpr>>,
+        current_offset: &f64,
+        line: u32,
+    ) -> Result<(), CompileError> {
+        // Push key-value pairs for the note object
+        let pitch_key = self.add_string_constant("pitch");
+        self.emit_const(pitch_key, line);
+        self.compile_expr(pitch, line)?;
+
+        let dur_key = self.add_string_constant("duration");
+        self.emit_const(dur_key, line);
+        self.compile_expr(duration, line)?;
+
+        let vel_key = self.add_string_constant("velocity");
+        self.emit_const(vel_key, line);
+        if let Some(vel) = velocity {
+            self.compile_expr(&vel.node, vel.span.start.line)?;
+        } else {
+            let vel_idx = self.chunk.add_constant(Value::Float(0.8));
+            self.emit_const(vel_idx, line);
+        }
+
+        let offset_key = self.add_string_constant("offset");
+        self.emit_const(offset_key, line);
+        let offset_idx = self.chunk.add_constant(Value::Float(*current_offset));
+        self.emit_const(offset_idx, line);
+
+        self.emit_byte(OpCode::MakeObject as u8, line);
+        self.emit_u16(4, line); // 4 key-value pairs
+
+        Ok(())
+    }
+
+    /// Estimate duration in beats from a duration expression.
+    fn estimate_duration_beats_from_expr(&self, expr: &HirExpr) -> f64 {
+        match expr {
+            HirExpr::Duration(dur) => match dur {
+                DurationLiteral::Beats(b) => *b,
+                DurationLiteral::Bars(b) => *b * 4.0, // Assume 4/4 time
+                DurationLiteral::Seconds(s) => *s * 2.0, // Assume 120 BPM
+                DurationLiteral::Milliseconds(ms) => *ms / 500.0, // Assume 120 BPM
+            },
+            HirExpr::Ratio { num, denom } => {
+                // Ratio like 1/4 = quarter note = 1 beat
+                (*num as f64 / *denom as f64) * 4.0
+            }
+            _ => 1.0, // Default to 1 beat
+        }
+    }
+
+    /// Estimate duration in beats from a duration expression (old version for compatibility).
+    fn estimate_duration_beats(&self, expr: &HirExpr) -> f64 {
+        self.estimate_duration_beats_from_expr(expr)
+    }
+
+    /// Compile a synth definition as a closure.
+    fn compile_synth(
+        &mut self,
+        synth: &HirSynth,
+        name: &str,
+        line: u32,
+    ) -> Result<(), CompileError> {
+        // Save current state
+        let old_chunk = std::mem::replace(&mut self.chunk, Chunk::new(name));
+        let old_locals = std::mem::take(&mut self.locals);
+        let old_scope = self.scope_depth;
+
+        // Start new scope for synth
+        self.scope_depth = 1;
+
+        // Add implicit parameters: @pitch, @gate, @velocity
+        // These will be available as context variables in the synth body
+        let pitch_slot = self.add_local("@pitch", None);
+        let gate_slot = self.add_local("@gate", None);
+        let vel_slot = self.add_local("@velocity", None);
+
+        self.chunk.arity = 3; // pitch, gate, velocity
+        self.chunk.locals = 3;
+
+        // Compile the signal graph
+        // First compile all node bindings
+        for (node_name, node_expr) in &synth.graph.nodes {
+            self.compile_expr(&node_expr.node, node_expr.span.start.line)?;
+            let slot = self.add_local(node_name, None);
+            // Store in local
+        }
+
+        // Compile the output expression
+        self.compile_expr(&synth.graph.output.node, synth.graph.output.span.start.line)?;
+
+        // Emit return
+        self.emit_byte(OpCode::Return as u8, line);
+
+        // Restore state
+        let func_chunk = std::mem::replace(&mut self.chunk, old_chunk);
+        self.locals = old_locals;
+        self.scope_depth = old_scope;
+
+        // Create function value
+        let func = crate::vm::Function {
+            chunk: func_chunk,
+            name: name.to_string(),
+            arity: 3, // pitch, gate, velocity
+            upvalue_count: 0,
+        };
+
+        let func_gc = crate::vm::gc::Gc::new(func);
+        let closure = crate::vm::Closure::new(func_gc);
+        let closure_gc = crate::vm::gc::Gc::new(closure);
+        let idx = self.chunk.add_constant(Value::Closure(closure_gc));
+
+        self.emit_byte(OpCode::ConstLong as u8, line);
+        self.emit_u16(idx, line);
+
         Ok(())
     }
 

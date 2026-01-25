@@ -1,0 +1,30 @@
+// Phase B Test - Music Constructs
+// This tests pattern, synth, track, section, and song compilation
+
+// Simple pattern: C major arpeggio
+pattern melody {
+    C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/2
+}
+
+// Simple synth using chain form - just a saw oscillator
+synth SimpleSynth = saw(440hz)
+
+// Track combining synth and pattern
+track lead {
+    SimpleSynth plays melody
+}
+
+// Section with the track
+section intro {
+    lead
+}
+
+// Song with sections declared inside
+song demo {
+    section verse {
+        lead
+    }
+}
+
+// Play the song
+play(demo)

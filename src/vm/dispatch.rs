@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use super::gc::{Gc, GcHeap};
 use super::stack::{CallFrame, Stack};
-use super::value::{DurationRepr, SignalId, Value};
+use super::value::{DurationRepr, PatternEvent, PatternValue, SectionValue, SignalId, SongValue, TrackValue, Value};
 use super::{Chunk, Closure, Function, Globals, NativeFunction, RuntimeError, Upvalue};
-use crate::audio::{AudioConfig, AudioEngine};
+use crate::audio::{AudioConfig, AudioEngine, MusicalEvent, ScheduledEvent};
 
 /// Opcodes for the Lovelace VM.
 #[repr(u8)]
@@ -74,6 +74,10 @@ pub enum OpCode {
     MakeRatio = 82,
     MakeArray = 83,
     MakeObject = 84,
+    MakePattern = 85,
+    MakeTrack = 86,
+    MakeSection = 87,
+    MakeSong = 88,
 
     // Context
     PushContext = 90,
@@ -338,6 +342,112 @@ impl VM {
             let node_id = audio.graph.add_node(processor);
 
             Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Playback function - schedules a song for audio rendering
+        self.define_native("play", 1, |vm, args| {
+            let song = match &args[0] {
+                Value::Song(s) => s.clone(),
+                _ => return Err(RuntimeError::new("play() requires a Song argument")),
+            };
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine for playback"))?;
+
+            // Set song tempo
+            audio.set_tempo(song.tempo);
+            audio.set_time_signature(song.time_sig.0, song.time_sig.1);
+
+            let mut current_beat: f64 = 0.0;
+
+            // Process each section
+            for section_val in &song.sections {
+                let section = match section_val {
+                    Value::Section(s) => s.clone(),
+                    _ => continue,
+                };
+
+                // Apply section tempo if specified
+                if let Some(tempo_val) = &section.tempo {
+                    if let Some(t) = tempo_val.as_float() {
+                        audio.set_tempo(t);
+                    }
+                }
+
+                // Process each track in section
+                for track_val in &section.tracks {
+                    let track = match track_val {
+                        Value::Track(t) => t.clone(),
+                        _ => continue,
+                    };
+
+                    // Get pattern from track
+                    let pattern = match &track.pattern {
+                        Value::Pattern(p) => p.clone(),
+                        _ => continue,
+                    };
+
+                    // Schedule each pattern event
+                    for event in &pattern.elements {
+                        match event {
+                            PatternEvent::Note { pitch, duration, velocity, offset } => {
+                                // Convert pitch to MIDI
+                                let midi = match pitch {
+                                    Value::Pitch { midi, .. } => *midi,
+                                    Value::Int(n) => (*n).clamp(0, 127) as u8,
+                                    _ => 60, // Default to C4
+                                };
+
+                                // Convert duration to beats
+                                let dur_beats = duration
+                                    .duration_to_seconds(audio.tempo, audio.time_sig)
+                                    .map(|s| s * audio.tempo / 60.0)
+                                    .unwrap_or(1.0);
+
+                                let start_beat = current_beat + offset;
+                                let dur_samples = audio.beats_to_samples(dur_beats);
+                                let start_samples = audio.beats_to_samples(start_beat);
+
+                                audio.schedule_note(midi, *velocity, start_samples, dur_samples);
+                            }
+                            PatternEvent::Chord { pitches, duration, velocity, offset } => {
+                                let dur_beats = duration
+                                    .duration_to_seconds(audio.tempo, audio.time_sig)
+                                    .map(|s| s * audio.tempo / 60.0)
+                                    .unwrap_or(1.0);
+
+                                let start_beat = current_beat + offset;
+                                let dur_samples = audio.beats_to_samples(dur_beats);
+                                let start_samples = audio.beats_to_samples(start_beat);
+
+                                for pitch in pitches {
+                                    let midi = match pitch {
+                                        Value::Pitch { midi, .. } => *midi,
+                                        Value::Int(n) => (*n).clamp(0, 127) as u8,
+                                        _ => 60,
+                                    };
+                                    audio.schedule_note(midi, *velocity, start_samples, dur_samples);
+                                }
+                            }
+                            PatternEvent::Rest { .. } => {
+                                // Rests don't produce events, they just take up time
+                            }
+                        }
+                    }
+                }
+
+                // Calculate section duration and advance current_beat
+                // For now, assume 4 bars (16 beats) per section
+                let section_dur_beats = section.duration
+                    .as_ref()
+                    .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig))
+                    .map(|s| s * audio.tempo / 60.0)
+                    .unwrap_or(16.0);
+
+                current_beat += section_dur_beats;
+            }
+
+            Ok(Value::None)
         });
     }
 
@@ -867,6 +977,96 @@ impl VM {
                     }
                     let gc = self.heap.alloc(obj);
                     self.stack.push(Value::Object(gc));
+                }
+
+                OpCode::MakePattern => {
+                    let count = chunk.read_u16(frame.ip) as usize;
+                    frame.ip += 2;
+                    let mut elements = Vec::with_capacity(count);
+                    // Pop events in reverse order
+                    for _ in 0..count {
+                        let event = self.stack.pop();
+                        // Events are stored as objects with pitch, duration, velocity, offset
+                        if let Value::Object(obj) = event {
+                            let pitch = obj.get("pitch").cloned().unwrap_or(Value::None);
+                            let duration = obj.get("duration").cloned().unwrap_or(Value::Duration(DurationRepr::Beats(1.0)));
+                            let velocity = obj.get("velocity").and_then(|v| v.as_float()).unwrap_or(0.8);
+                            let offset = obj.get("offset").and_then(|v| v.as_float()).unwrap_or(0.0);
+                            let is_rest = obj.get("rest").and_then(|v| v.as_bool()).unwrap_or(false);
+
+                            if is_rest {
+                                elements.push(PatternEvent::Rest { duration, offset });
+                            } else if let Some(Value::Array(pitches)) = obj.get("pitches") {
+                                // Chord
+                                elements.push(PatternEvent::Chord {
+                                    pitches: pitches.iter().cloned().collect(),
+                                    duration,
+                                    velocity,
+                                    offset,
+                                });
+                            } else {
+                                // Single note
+                                elements.push(PatternEvent::Note {
+                                    pitch,
+                                    duration,
+                                    velocity,
+                                    offset,
+                                });
+                            }
+                        }
+                    }
+                    elements.reverse();
+                    let pattern = PatternValue { elements };
+                    let gc = self.heap.alloc(pattern);
+                    self.stack.push(Value::Pattern(gc));
+                }
+
+                OpCode::MakeTrack => {
+                    let pattern = self.stack.pop();
+                    let instrument = self.stack.pop();
+                    let track = TrackValue {
+                        instrument,
+                        pattern,
+                        effects: None,
+                    };
+                    let gc = self.heap.alloc(track);
+                    self.stack.push(Value::Track(gc));
+                }
+
+                OpCode::MakeSection => {
+                    let tracks_array = self.stack.pop();
+                    let tracks = match tracks_array {
+                        Value::Array(arr) => arr.iter().cloned().collect(),
+                        _ => vec![tracks_array],
+                    };
+                    let section = SectionValue {
+                        duration: None,
+                        tempo: None,
+                        tracks,
+                    };
+                    let gc = self.heap.alloc(section);
+                    self.stack.push(Value::Section(gc));
+                }
+
+                OpCode::MakeSong => {
+                    let count = chunk.read_u16(frame.ip) as usize;
+                    frame.ip += 2;
+                    let mut sections = Vec::with_capacity(count);
+                    // Pop section entries (section, start_time pairs)
+                    for _ in 0..count {
+                        let _start_time = self.stack.pop(); // start time (for now, we'll just use sequential)
+                        let section = self.stack.pop();
+                        sections.push(section);
+                    }
+                    sections.reverse();
+                    let song = SongValue {
+                        tempo: 120.0,
+                        time_sig: (4, 4),
+                        key: None,
+                        sections,
+                    };
+                    let gc = self.heap.alloc(song);
+                    self.stack.push(Value::Song(gc));
                 }
 
                 OpCode::PushContext => {
