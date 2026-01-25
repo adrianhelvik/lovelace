@@ -1,0 +1,1297 @@
+# Lovelace Language Specification
+
+**Version:** 0.1.0-draft
+**Status:** Draft
+
+## 1. Introduction
+
+Lovelace is a domain-specific language for digital music creation. It combines:
+
+- **Signal processing** primitives (like Faust)
+- **Pattern sequencing** (like TidalCycles)
+- **Song structure** (like traditional DAWs)
+- **Functional programming** (like Haskell/ML)
+
+The language enables expression at multiple levels of abstraction—from low-level signal math to high-level song arrangement—while maintaining composability throughout.
+
+### 1.1 Design Principles
+
+1. **Layered abstraction**: Users can work at any level, from `fn(t: Time) -> float` to `song { section { track } }`
+2. **Composability**: Everything composes. Instruments, effects, patterns, and sections are all transformable and combinable.
+3. **Explicit over implicit**: Operators have single meanings. Context inheritance is explicit with `ctx`.
+4. **Musical ergonomics**: Syntax optimized for musical concepts (ratios, durations, pitches).
+5. **No artificial limits**: The type system supports arbitrary complexity when needed.
+
+---
+
+## 2. Lexical Structure
+
+### 2.1 Comments
+
+```
+// Single line comment
+
+/*
+   Multi-line
+   comment
+*/
+
+/// Documentation comment (attaches to following declaration)
+```
+
+### 2.2 Identifiers
+
+```
+identifier     = letter (letter | digit | '_')*
+letter         = 'a'..'z' | 'A'..'Z'
+digit          = '0'..'9'
+```
+
+Reserved words:
+```
+fn let var const ctx type match if else for while in
+import export from as
+synth instrument effect track pattern drums section song piece
+layer bus master node mod
+audio sample duck
+true false
+```
+
+### 2.3 Operators
+
+**Prefix operators** (no whitespace after operator):
+```
+@    Context-dependent reference (see 2.3.1)
+~    Modulation binding             ~lfo, ~envelope
+-    Numeric negation               -5, -0.5
+!    Boolean negation               !condition
+```
+
+**Infix operators** (whitespace around operator):
+```
+// Composition
+->   Signal flow                    osc -> filter -> amp
+|>   Transform/pipe                 pattern |> transpose(5)
++    Parallel composition           track_a + track_b
+>>   Sequential composition         intro >> verse >> chorus
+
+// Arithmetic
++    Addition                       a + b
+-    Subtraction                    a - b
+*    Multiplication                 a * b
+/    Division                       a / b
+^    Exponentiation                 a ^ 2
+%    Modulo                         a % b
+
+// Comparison
+==   Equality                       a == b
+!=   Inequality                     a != b
+<    Less than                      a < b
+<=   Less or equal                  a <= b
+>    Greater than                   a > b
+>=   Greater or equal               a >= b
+
+// Logical
+&&   Logical and                    a && b
+||   Logical or                     a || b
+
+// Range
+..   Inclusive range                0.0..1.0
+```
+
+**Whitespace significance for operators:**
+- `4/4` (no spaces) = time signature or ratio literal
+- `4 / 4` (spaces) = arithmetic division
+
+### 2.3.1 Context-Sensitive Operators
+
+**The `@` operator** has different meanings depending on context:
+
+| Context | Form | Meaning |
+|---------|------|---------|
+| Instruments | `@pitch`, `@velocity`, `@gate`, `@note` | Note input attributes |
+| Effects | `@input` | Effect input signal |
+| Rate annotation | `@audio`, `@control` | Sample/block rate specifier |
+| Note patterns | `@attr` | Custom note attribute reference |
+
+**Overloaded infix operators:**
+
+| Operator | Context | Meaning |
+|----------|---------|---------|
+| `+` | Numeric | Addition |
+| `+` | Tracks/Patterns | Parallel composition |
+| `+` | Time signature (no spaces) | Additive meter `3+3+2/8` |
+| `>>` | Patterns/Notes | Sequential composition |
+| `>>` | Sections | Sequential arrangement |
+
+### 2.4 Literals
+
+#### Numeric Literals
+
+```
+integer        = digit+
+float          = digit+ '.' digit+
+ratio          = digit+ '/' digit+          // no spaces: 1/4, 3/8, 7/16
+```
+
+#### Duration Literals
+
+```
+duration       = ratio                       // 1/4, 1/8 (musical)
+               | number 'bars'               // 4bars, 8bars
+               | number 'ms'                 // 100ms, 500ms
+               | number 's'                  // 1s, 2.5s
+               | number ':' number           // 1:30 (minutes:seconds)
+               | number ':' number ':' number // 0:01:30 (h:m:s)
+```
+
+#### Frequency Literals
+
+```
+frequency      = number 'hz'                 // 440hz
+               | number 'khz'                // 2.5khz
+```
+
+#### Pitch Literals
+
+```
+pitch          = note_name octave            // C4, F#3, Bb2
+note_name      = 'A'..'G' accidental?
+accidental     = '#' | 'b'
+octave         = digit+
+```
+
+#### Decibel Literals
+
+```
+decibel        = sign? number 'db'           // -6db, +3db, 0db
+sign           = '+' | '-'
+```
+
+#### Time Signature Literals
+
+```
+time_sig       = digit+ '/' digit+           // 4/4, 7/8 (no spaces)
+               | additive_time
+additive_time  = digit+ ('+' digit+)+ '/' digit+  // 3+3+2/8
+```
+
+#### String Literals
+
+```
+string         = '"' character* '"'
+```
+
+#### Boolean Literals
+
+```
+boolean        = 'true' | 'false'
+```
+
+---
+
+## 3. Type System
+
+### 3.1 Primitive Types
+
+| Type | Description | Examples |
+|------|-------------|----------|
+| `int` | Integer | `42`, `-7`, `0` |
+| `float` | Floating point | `3.14`, `-0.5`, `1.0` |
+| `bool` | Boolean | `true`, `false` |
+| `string` | Text | `"hello"`, `"C4"` |
+
+### 3.2 Musical Types
+
+| Type | Description | Examples |
+|------|-------------|----------|
+| `Pitch` | Musical pitch | `C4`, `F#3`, `440hz` |
+| `Duration` | Time length | `1/4`, `8bars`, `500ms` |
+| `Time` | Point in time | `beat(4)`, `bar(2)`, `30s` |
+| `TimeSignature` | Meter | `4/4`, `7/8`, `3+3+2/8` |
+| `Frequency` | Cycles per second | `440hz`, `2.5khz` |
+| `Decibel` | Logarithmic amplitude | `-6db`, `+3db` |
+| `Ratio` | Fraction | `1/4`, `3/2` |
+| `Key` | Tonal center | `C major`, `F# minor` |
+| `Scale` | Note collection | `dorian`, `mixolydian` |
+| `Chord` | Simultaneous pitches | `Cmaj7`, `[C E G B]` |
+| `Note` | Note event with attributes | See 3.2.1 |
+
+#### 3.2.1 Note Type
+
+A `Note` represents a musical event with the following accessible fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `pitch` | `Pitch` | The note's pitch |
+| `freq` | `Frequency` | Frequency in Hz |
+| `duration` | `Duration` | How long the note plays |
+| `velocity` | `0.0..1.0` | Attack intensity |
+| `gate` | `bool` | Whether note is on |
+| `interval` | `Interval?` | Interval name if specified |
+
+#### 3.2.2 Chord Type
+
+A `Chord` represents simultaneous pitches with named accessors:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `root` | `Pitch` | Root note |
+| `third` | `Pitch` | Third |
+| `fifth` | `Pitch` | Fifth |
+| `seventh` | `Pitch?` | Seventh if present |
+| `octave` | `Pitch` | Root an octave up |
+| `notes` | `[Pitch]` | All notes as array |
+
+#### 3.2.3 ChordChange Type
+
+A `ChordChange` represents a chord with its duration in a progression:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `chord` | `Chord` | The chord |
+| `duration` | `Duration` | How long chord lasts |
+
+### 3.3 Signal Types
+
+```
+Signal<T>      = fn(t: Time) -> T
+Instrument     = fn(note: Note) -> Signal<float>
+Effect         = fn(Signal<float>) -> Signal<float>
+Easing         = fn(t: 0.0..1.0) -> 0.0..1.0
+Mod<T>         = Signal<T>  // alias for clarity
+```
+
+### 3.4 Compound Types
+
+```
+// Arrays
+[T]            = array of T                  [1, 2, 3], [C4, E4, G4]
+
+// Tuples
+(T, U, ...)    = tuple                       (440hz, 0.5)
+
+// Records
+{ field: T }   = named fields                { freq: 440hz, amp: 0.5 }
+
+// Functions
+fn(A) -> B     = function type               fn(float) -> float
+
+// Optional
+T?             = optional (T or none)        Pitch?
+
+// Union
+T | U          = union type                  "clean" | "growl" | "acid"
+
+// Pattern
+Pattern        = sequence of musical events  See 3.4.1
+```
+
+#### 3.4.1 Pattern Type
+
+A `Pattern` is a sequence of musical events (notes, chords, rests). Patterns support:
+
+**Methods:**
+```
+pattern.segment(change: ChordChange) -> Pattern  // Extract notes for chord change
+pattern.len() -> int                             // Number of events
+pattern.duration() -> Duration                   // Total duration
+```
+
+**Operators:**
+```
+a >> b         // Sequential composition: a then b
+pattern |> fn  // Apply transformation function
+```
+
+### 3.5 Range Types
+
+```
+T..U           = range constraint            0.0..1.0, 20hz..20000hz
+```
+
+### 3.6 Type Aliases
+
+```
+type Envelope = Signal<float>
+type FilterType = "lp" | "hp" | "bp" | "notch"
+```
+
+---
+
+## 4. Declarations
+
+### 4.1 Constants
+
+```
+const NAME = value
+
+// Examples
+const BPM = 128
+const KEY = F minor
+const CHORD_PROG = [Dm7, G7, Cmaj7, A7]
+```
+
+Constants are immutable and can be exported.
+
+### 4.2 Let Bindings
+
+```
+let name = expression
+let name: Type = expression
+
+// Examples
+let cutoff = 800hz
+let pattern = bass_line |> transpose(5)
+```
+
+Let bindings are local to their scope and not inherited.
+
+#### 4.2.1 Mutable Bindings
+
+```
+var name = expression
+var name: Type = expression
+
+// Examples
+var current_note = C4
+var iteration = 0
+```
+
+Mutable bindings can be reassigned within their scope. Use sparingly; prefer immutable `let` where possible.
+
+### 4.3 Context Variables
+
+```
+ctx name = value
+
+// Examples
+ctx tempo = 128
+ctx time = 4/4
+ctx key = C major
+ctx swing = 0.15
+```
+
+Context variables are inherited by child scopes and can be overridden.
+
+### 4.4 Functions
+
+```
+fn name(param: Type, ...) -> ReturnType {
+  body
+}
+
+// With generics
+fn name<T>(param: T) -> T { ... }
+
+// With constraints
+fn name<T: Numeric>(param: T) -> T { ... }
+
+// Examples
+fn double(x: float) -> float { x * 2 }
+
+fn add_octave(inst: Instrument) -> Instrument {
+  fn(note: Note) -> Signal<float> {
+    let original = inst(note)
+    let octave = inst(note |> transpose(12))
+    fn(t) { original(t) + octave(t) * 0.5 }
+  }
+}
+```
+
+### 4.5 Synthesizers
+
+```
+synth name = expression
+
+synth name {
+  node ...
+  out = ...
+}
+
+instrument name(params...) {
+  node ...
+  out = ...
+  macro ...
+}
+```
+
+See Section 6 for full synthesizer syntax.
+
+#### 4.5.1 Instrument vs Synth
+
+**`instrument`** defines a parameterized template that can have parameters and macros:
+
+```lovelace
+instrument scary_bass(aggression: 0.0..1.0 = 0.7) {
+  node osc = saw(freq: @pitch)
+  node filter = lpf(freq: 200 + aggression * 600)
+  out = osc -> filter
+
+  macro intensity(0.0..1.0) {
+    aggression: value * 0.5
+  }
+}
+```
+
+**`synth`** defines a concrete instance. Can be a simple chain, instrument instantiation, or graph:
+
+```lovelace
+// Simple chain
+synth lead = saw -> lpf -> adsr
+
+// Instantiation from instrument template
+synth main_bass = scary_bass(aggression: 0.8)
+
+// Graph form
+synth pad {
+  node osc = sine(freq: @pitch)
+  out = osc -> reverb
+}
+```
+
+### 4.6 Effects
+
+```
+effect name = expression
+
+effect name {
+  @input -> processing -> out
+}
+
+effect name(params...) {
+  ...
+}
+```
+
+### 4.7 Patterns
+
+```
+pattern name {
+  notes...
+}
+
+drums name [grid_size] {
+  instrument: pattern
+  ...
+}
+```
+
+See Section 7 for full pattern syntax.
+
+### 4.8 Tracks
+
+```
+track name {
+  instrument plays pattern
+  -> effects...
+}
+```
+
+### 4.9 Sections
+
+```
+section name [time_signature @ tempo] {
+  tracks...
+}
+
+section name {
+  ctx ...
+  tracks...
+}
+```
+
+### 4.10 Songs
+
+```
+song name {
+  ctx ...
+  sections...
+  structure { ... }
+}
+
+// For free-time pieces
+piece name {
+  ctx tempo = free
+  ctx time = free
+  layers...
+}
+```
+
+### 4.11 Audio Files
+
+Load and process audio files:
+
+```lovelace
+audio name = file("path")
+
+// With processing chain
+audio vocal_sliced = file("samples/vocal.wav")
+  -> slice(mode: transient, sensitivity: 0.6)
+
+audio pad_layer = file("samples/pad.wav")
+  -> stretch(factor: 2.0)
+  -> reverb(size: 0.8)
+```
+
+### 4.12 One-Shot Samples
+
+Declare samples for triggered playback:
+
+```lovelace
+sample crash = file("samples/fx/crash.wav")
+sample riser = file("samples/fx/riser_8bar.wav")
+
+// Usage in sections with `at` keyword
+crash at beat(0)
+riser at beat(7.5bars)
+```
+
+### 4.13 Ducking
+
+Configure sidechain ducking between buses:
+
+```lovelace
+duck {
+  trigger: vocal_bus
+  target: music_bus
+  amount: -3db
+  attack: 10ms
+  release: 100ms
+}
+```
+
+---
+
+## 5. Expressions
+
+### 5.1 Arithmetic
+
+```
+a + b          // addition
+a - b          // subtraction
+a * b          // multiplication
+a / b          // division
+a ^ b          // exponentiation
+a % b          // modulo
+-a             // negation
+```
+
+### 5.2 Comparison
+
+```
+a == b         // equality
+a != b         // inequality
+a < b          // less than
+a <= b         // less or equal
+a > b          // greater than
+a >= b         // greater or equal
+```
+
+### 5.3 Logical
+
+```
+a && b         // and
+a || b         // or
+!a             // not
+```
+
+### 5.4 Composition Operators
+
+```
+a -> b         // signal flow (a feeds into b)
+a |> f         // transform (f applied to a)
+a + b          // parallel (a and b simultaneously)
+a >> b         // sequential (a then b)
+```
+
+#### `->` (Signal Routing)
+
+Routes audio or control signals through processors. Right side must be a signal processor:
+
+```lovelace
+saw(440) -> lpf(freq: 800) -> reverb(size: 0.5)
+osc -> filter -> amp -> out
+```
+
+#### `|>` (Transform)
+
+Applies a transformation to musical data. Right side must be a transform function:
+
+```lovelace
+melody |> transpose(5) |> humanize(time: 10ms)
+pattern |> reverse |> stretch(2)
+```
+
+#### Combined Usage
+
+Transform and routing can be combined. Transform operates on musical data; routing handles signals:
+
+```lovelace
+texture
+  |> volume(~breathe(15s, 0.3) * 0.4)  // transform: adjust volume
+  -> reverb(size: 0.9, mix: 0.7)        // route: process signal
+```
+
+### 5.5 Conditionals
+
+```
+if condition { then_expr }
+if condition { then_expr } else { else_expr }
+
+// Expression form
+let x = if a > b { a } else { b }
+```
+
+### 5.6 Match Expressions
+
+```
+match value {
+  pattern1 -> result1
+  pattern2 -> result2
+  _ -> default
+}
+
+// Examples
+match character {
+  "clean" -> lpf(freq: 800, res: 0.2)
+  "growl" -> lpf(freq: 800, res: 0.7) -> drive(0.5)
+  "acid" -> svf(freq: ~env, res: 0.8, mode: "lp")
+}
+```
+
+### 5.7 For Expressions
+
+```
+for item in collection { body }
+
+// With index
+for (i, item) in collection.enumerate() { body }
+
+// Comprehension form
+let doubled = for x in xs { x * 2 }
+```
+
+#### 5.7.1 While Loops
+
+```lovelace
+while condition { body }
+
+// Example: generative pattern building
+var notes = []
+var i = 0
+while i < 16 {
+  notes.append(rng.choice(scale))
+  i = i + 1
+}
+```
+
+### 5.8 Lambdas
+
+```
+fn(params) { body }
+|param| expression        // short form for single param
+
+// Examples
+fn(x) { x * 2 }
+|x| x * 2
+fn(a, b) { a + b }
+```
+
+### 5.9 Line/Curve Expressions
+
+```
+line { time1: value1, time2: value2, ... }
+curve(easing) { time1: value1, time2: value2, ... }
+
+// Examples
+line { 0: 0, 8bars: 1 }
+curve(cubic(0.7, 0, 0.3, 1)) { 0: 100, 8bars: 150 }
+```
+
+### 5.10 Sequence Expressions
+
+```
+sequence [values...] @ rate
+
+// Examples
+sequence ["o", "a", "i"] @ 1/8
+sequence [0.2, 0.5, 0.8, 0.5] @ 1/4
+```
+
+---
+
+## 6. Synthesizers
+
+### 6.1 Simple Form
+
+```
+synth name = oscillator -> filter -> envelope
+```
+
+### 6.2 Graph Form
+
+```
+synth name {
+  node osc = saw(freq: @pitch)
+  node filter = lpf(freq: 800, res: 0.5)
+  node amp = adsr(a: 0.01, d: 0.2, s: 0.7, r: 0.3)
+
+  osc -> filter -> amp
+
+  out = amp
+}
+```
+
+### 6.3 Parameterized Instruments
+
+```
+instrument name(
+  param1: Type = default,
+  param2: range = default,
+  ...
+) {
+  // Node definitions
+  node ...
+
+  // Connections
+  node1 -> node2
+
+  // Output
+  out = ...
+
+  // Macros (optional)
+  macro macro_name(range) {
+    param1: expression
+    param2: expression
+  }
+}
+```
+
+### 6.4 Special References
+
+- `@pitch` - Incoming note pitch
+- `@velocity` - Incoming note velocity (0-127 normalized to 0-1)
+- `@gate` - Note on/off state
+- `@duration` - Note duration
+- `@note` - Full note object
+
+#### 6.4.1 Custom Note Attributes
+
+Patterns can pass custom attributes to instruments:
+
+```lovelace
+// In patterns - attach attributes to notes
+E1:1/8(@vowel: ~yoi)
+C4:1/4(@intensity: 0.8, @character: "growl")
+```
+
+In instruments, access custom attributes via `~@attr` (modulation bound to attribute):
+
+```lovelace
+instrument vocal_bass(vowel: string = "a") {
+  node osc = saw(freq: @pitch)
+  node filtered = osc -> formant_filter(vowel: ~@vowel)
+  out = filtered
+}
+```
+
+### 6.5 Modulation Binding
+
+```
+~modulator      // Use modulator's current value
+~mod @ param    // Bind mod to specific parameter
+```
+
+---
+
+## 7. Patterns
+
+### 7.1 Note Patterns
+
+```
+pattern name {
+  Pitch:Duration >> Pitch:Duration >> ...
+}
+
+// Examples
+pattern melody {
+  C4:1/4 >> E4:1/4 >> G4:1/2
+  >> r:1/4 >> A4:1/8 >> G4:1/8 >> E4:1/4
+}
+```
+
+### 7.2 Note Attributes
+
+```
+Pitch:Duration(attr: value, ...)
+
+// Examples
+E4:1/4(velocity: 0.8)
+C4:1/8(intensity: 0.5, vowel: ~seq)
+```
+
+### 7.3 Chords
+
+```
+[Pitch Pitch Pitch]:Duration
+
+// Examples
+[C4 E4 G4]:1
+[F3, A3, C4]:1/2    // comma optional
+```
+
+### 7.4 Rests
+
+```
+r:Duration
+
+// Examples
+r:1/4
+r:1bar
+```
+
+### 7.5 Drum Patterns
+
+```
+drums name [grid_size] {
+  instrument: pattern_string
+  ...
+}
+
+// Pattern characters:
+// x = hit
+// . = rest
+// X = accented hit
+// o = ghost note
+
+// Examples
+drums beat [16] {
+  kick:   x . . . x . . . x . . . x . . .
+  snare:  . . . . x . . . . . . . x . . .
+  hat:    x . x . x . x . x . x . x . x .
+}
+```
+
+### 7.6 Pattern Transforms
+
+```
+pattern |> transpose(semitones)
+pattern |> reverse
+pattern |> invert
+pattern |> stretch(factor)
+pattern |> humanize(time: ms, velocity: amount)
+pattern |> swing(amount)
+pattern |> stutter(rate, times)
+pattern |> every(n, transform)
+```
+
+---
+
+## 8. Sections and Structure
+
+### 8.1 Sections
+
+```
+section name [time_signature @ tempo] {
+  track_expression
+}
+
+section name {
+  ctx tempo = value
+  ctx time = value
+
+  track_expression
+}
+```
+
+### 8.2 Track Expressions in Sections
+
+```
+// Single track
+track_name:duration
+
+// Parallel tracks
+track_a:duration + track_b:duration
+
+// Track with pattern override
+track_name with { pattern: new_pattern }:duration
+
+// Track with transforms
+track_name:duration |> transform
+
+// Events at specific times
+sample at beat(0)
+effect on bars([4, 8])
+```
+
+#### The `at` Keyword
+
+Use `at` for delayed entries and sample triggers:
+
+```lovelace
+// Track delayed entry (start:duration)
+lead_track at 8bars:8bars    // starts at bar 8, plays for 8 bars
+
+// Sample triggers at specific times
+crash at beat(0)              // trigger at downbeat
+riser at beat(7.5bars)        // trigger at offset
+fx_hit at bar(4)              // trigger at bar 4
+```
+
+### 8.3 Song Structure
+
+```
+song name {
+  ctx ...
+
+  section definitions...
+
+  structure {
+    section1
+    >> section2
+    >> section3 |> transform
+  }
+}
+```
+
+### 8.4 Free Time (Pieces)
+
+```
+piece name {
+  ctx tempo = free
+  ctx time = free
+
+  layer name {
+    event at absolute_time for duration
+    ...
+  }
+}
+```
+
+---
+
+## 9. Context System
+
+### 9.1 Context Variables
+
+```
+ctx tempo = 120              // BPM
+ctx time = 4/4               // Time signature
+ctx key = C major            // Key
+ctx swing = 0.0              // Swing amount (0-1)
+ctx humanize = { time: 0ms, velocity: 0 }
+```
+
+### 9.2 Inheritance
+
+Context flows down the hierarchy:
+```
+song -> section -> track -> pattern
+```
+
+Child scopes inherit parent context and can override:
+
+```
+song my_song {
+  ctx tempo = 120
+  ctx key = C major
+
+  section verse {
+    // Inherits tempo = 120, key = C major
+  }
+
+  section bridge {
+    ctx key = A minor  // Override key
+    // tempo still 120
+  }
+}
+```
+
+### 9.3 Tempo Transitions
+
+```
+ctx tempo = 100 -> 150 over 8bars
+ctx tempo = 100 -> 150 over 8bars ease_in
+ctx tempo = 100 -> 150 over 8bars cubic(0.7, 0, 0.3, 1)
+```
+
+### 9.4 Meter Changes
+
+```
+// Per section
+section verse [7/8] { ... }
+
+// Cycling meters
+ctx time = [7/8, 7/8, 4/4]
+
+// Additive meter
+ctx time = 3+3+2/8
+```
+
+---
+
+## 10. Modules
+
+### 10.1 Imports
+
+```
+from "path" import { name1, name2 }
+from "path" import { name as alias }
+from "path" import * as namespace
+```
+
+### 10.2 Exports
+
+```
+export const NAME = value
+export fn function_name() { ... }
+export synth synth_name = ...
+export song song_name { ... }
+```
+
+### 10.3 Standard Library
+
+```
+"std/osc"        // Oscillators: saw, sine, square, tri, noise, wavetable
+"std/filter"     // Filters: lpf, hpf, bpf, svf, comb
+"std/env"        // Envelopes: adsr, ar, lfo
+"std/fx"         // Effects: reverb, delay, compress, limit, drive, chorus
+"std/util"       // Utilities: mix, random, lerp
+"std/easing"     // Easings: linear, ease_in, cubic, etc.
+"std/improv"     // Improvisation: solo_over_changes, guide_tones
+"std/instruments"// Pre-built instruments
+```
+
+---
+
+## 11. Built-in Functions
+
+### 11.1 Math
+
+```
+sin(x)           cos(x)           tan(x)
+asin(x)          acos(x)          atan(x)
+sinh(x)          cosh(x)          tanh(x)
+exp(x)           log(x)           log10(x)
+sqrt(x)          abs(x)           floor(x)
+ceil(x)          round(x)
+min(a, b)        max(a, b)        clamp(x, lo, hi)
+lerp(a, b, t)
+```
+
+### 11.2 Array
+
+```
+len(arr)         first(arr)       last(arr)
+take(arr, n)     drop(arr, n)     slice(arr, start, end)
+map(arr, fn)     filter(arr, fn)  fold(arr, init, fn)
+sum(arr)         reverse(arr)     sort(arr)
+append(arr, x)   concat(arr1, arr2)
+```
+
+### 11.3 Random
+
+```
+random(seed)     // Returns RNG
+rng.next()       // 0.0 to 1.0
+rng.next_int(max)
+rng.perlin(t)    // Perlin noise
+rng.choice(arr)
+```
+
+### 11.4 Time
+
+```
+beat(n)          bar(n)
+seconds(n)       ms(n)
+```
+
+### 11.5 Method Syntax
+
+Functions can be called with method syntax when the first argument is the receiver:
+
+```lovelace
+// Equivalent forms
+len(arr)         <==>  arr.len()
+map(arr, fn)     <==>  arr.map(fn)
+sum(arr)         <==>  arr.sum()
+```
+
+**Common methods:**
+
+```lovelace
+// Arrays
+arr.len()                    // Length of array
+arr.enumerate()              // [(0, x), (1, y), ...]
+arr.append(x)                // Add element (mutates if var)
+arr.sum()                    // Sum elements
+arr.map(fn)                  // Transform elements
+arr.filter(fn)               // Filter elements
+
+// Patterns
+pattern.segment(change)      // Extract notes for ChordChange
+pattern.len()                // Number of events
+pattern.duration()           // Total duration
+
+// Sections
+section.content              // Access section content
+```
+
+---
+
+## 12. Easing Functions
+
+### 12.1 Built-in Easings
+
+```
+linear
+ease_in          ease_out         ease_in_out
+```
+
+### 12.2 Cubic Bezier
+
+```
+cubic(x1, y1, x2, y2) -> Easing
+
+// Control points define the curve shape
+// x1, y1 = first control point
+// x2, y2 = second control point
+```
+
+### 12.3 Musical Presets
+
+```
+accelerando      // Gradual then fast
+ritardando       // Fast then gradual
+smooth           // S-curve
+```
+
+---
+
+## 13. Audio Rate vs Control Rate
+
+### 13.1 Annotations
+
+```
+@audio node osc = saw(freq: 440)    // Computed every sample
+@control mod lfo = lfo(rate: 1/4)   // Computed per block
+```
+
+### 13.2 Automatic Inference
+
+The compiler infers rate based on usage:
+- Parameters of audio nodes -> audio rate
+- Macro controls, UI -> control rate
+- Musical events (notes, patterns) -> event rate
+
+---
+
+## 14. Error Handling
+
+### 14.1 Optional Types
+
+```
+let result: Pitch? = parse_pitch(input)
+
+match result {
+  some(pitch) -> use(pitch)
+  none -> fallback()
+}
+```
+
+### 14.2 Default Values
+
+```
+value ?? default
+
+// Examples
+note.articulation ?? "sustain"
+options.rate ?? 1/4
+```
+
+---
+
+## 15. Future Considerations
+
+### 15.1 Live Coding Support
+
+- Hot-reloading of definitions
+- REPL integration
+- Time-travel debugging
+
+### 15.2 Visual Representation
+
+- Signal flow graphs
+- Pattern visualization
+- Arrangement timeline
+
+### 15.3 External Integration
+
+- MIDI I/O
+- OSC support
+- VST/AU plugin hosting
+- DAW integration (as plugin or ReWire)
+
+---
+
+## Appendix A: Grammar (EBNF)
+
+```ebnf
+program        = declaration* ;
+
+declaration    = const_decl
+               | let_decl
+               | var_decl
+               | ctx_decl
+               | fn_decl
+               | type_decl
+               | synth_decl
+               | instrument_decl
+               | effect_decl
+               | pattern_decl
+               | drums_decl
+               | track_decl
+               | section_decl
+               | song_decl
+               | audio_decl
+               | sample_decl
+               | duck_decl
+               | import_decl
+               | export_decl ;
+
+const_decl     = "const" IDENTIFIER "=" expression ;
+let_decl       = "let" IDENTIFIER (":" type)? "=" expression ;
+var_decl       = "var" IDENTIFIER (":" type)? "=" expression ;
+ctx_decl       = "ctx" IDENTIFIER "=" expression ;
+audio_decl     = "audio" IDENTIFIER "=" file_expr ("->" processor)* ;
+sample_decl    = "sample" IDENTIFIER "=" file_expr ;
+duck_decl      = "duck" "{" duck_fields "}" ;
+duck_fields    = ("trigger:" expression ",")?
+                 ("target:" expression ",")?
+                 ("amount:" decibel ",")?
+                 ("attack:" duration ",")?
+                 ("release:" duration)? ;
+
+fn_decl        = "fn" IDENTIFIER generics? "(" params? ")" ("->" type)? block ;
+generics       = "<" IDENTIFIER (":" constraint)? ("," IDENTIFIER (":" constraint)?)* ">" ;
+params         = param ("," param)* ;
+param          = IDENTIFIER ":" type ("=" expression)? ;
+
+// Expressions
+while_expr     = "while" expression block ;
+at_expr        = expression "at" time_expr (":" duration)? ;
+
+// ... (full grammar continues)
+```
+
+---
+
+## Appendix B: Example Programs
+
+See `/examples` directory:
+- `pop_song/` - Simple pop song demonstrating high-level abstractions
+- `ambient_generative/` - Free-time ambient piece with generative elements
+- `prog_jazz/` - Complex meters, tempo changes, improvisation
+- `electronic/` - Higher-order instruments, signal graphs, macros
+- `scary_monsters/` - Full production demonstrating all features
