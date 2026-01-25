@@ -91,7 +91,7 @@ impl Compiler {
         match item {
             HirItem::Def(def_id) => {
                 if let Some(def) = program.defs.get(def_id) {
-                    self.compile_def(def)?;
+                    self.compile_def(def, program)?;
                 }
             }
             HirItem::Import(_) => {
@@ -100,11 +100,18 @@ impl Compiler {
             HirItem::Export(_) => {
                 // Exports are metadata, don't generate code
             }
+            HirItem::Expr(expr) => {
+                // Top-level expression statement (like `play(demo)`)
+                let line = expr.span.start.line;
+                self.compile_expr(&expr.node, line)?;
+                // Pop the result (expression statement discards its value)
+                self.emit_byte(OpCode::Pop as u8, line);
+            }
         }
         Ok(())
     }
 
-    fn compile_def(&mut self, def: &HirDef) -> Result<(), CompileError> {
+    fn compile_def(&mut self, def: &HirDef, program: &HirProgram) -> Result<(), CompileError> {
         let line = def.span.start.line;
 
         match &def.kind {
@@ -202,7 +209,17 @@ impl Compiler {
             }
 
             DefKind::Song(song) => {
-                // Compile each section reference with start time
+                // First, compile any inline sections that haven't been compiled yet
+                for section_id in &song.sections {
+                    if !self.def_slots.contains_key(section_id) {
+                        // This section hasn't been compiled yet (it's an inline section)
+                        if let Some(section_def) = program.defs.get(section_id) {
+                            self.compile_def(section_def, program)?;
+                        }
+                    }
+                }
+
+                // Now compile each section reference with start time
                 for (idx, section_id) in song.sections.iter().enumerate() {
                     if let Some(location) = self.def_slots.get(section_id).cloned() {
                         match location {

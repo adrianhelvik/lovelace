@@ -446,8 +446,8 @@ impl LowerCtx {
             }
 
             ast::Item::Expr(expr) => {
-                let _hir_expr = self.lower_expr(expr)?;
-                Ok(HirItem::Def(DefId::fresh()))
+                let hir_expr = self.lower_expr(expr)?;
+                Ok(HirItem::Expr(hir_expr))
             }
 
             ast::Item::Error => Ok(HirItem::Def(DefId::fresh())),

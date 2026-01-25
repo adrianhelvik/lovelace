@@ -2,8 +2,6 @@
 //!
 //! Handles voice allocation, stealing, and lifecycle management.
 
-use super::BufferPool;
-
 /// Unique identifier for a voice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VoiceId(pub u32);
@@ -49,6 +47,8 @@ pub struct Voice {
     pub age: u64,
     /// Time since release (in samples).
     pub release_time: u64,
+    /// Oscillator phase (0.0-1.0).
+    phase: f64,
     /// Output buffer for this voice.
     output: Vec<f32>,
 }
@@ -63,6 +63,7 @@ impl Voice {
             gate: 0.0,
             age: 0,
             release_time: 0,
+            phase: 0.0,
             output: vec![0.0; block_size],
         }
     }
@@ -97,12 +98,71 @@ impl Voice {
         self.gate = 0.0;
         self.age = 0;
         self.release_time = 0;
+        self.phase = 0.0;
         self.output.fill(0.0);
     }
 
     /// Get the frequency in Hz for the current pitch.
     pub fn frequency(&self) -> f64 {
         440.0 * 2.0_f64.powf((self.pitch as f64 - 69.0) / 12.0)
+    }
+
+    /// Process this voice and fill output buffer with audio samples.
+    pub fn process(&mut self, block_size: usize, sample_rate: f64) {
+        self.output.resize(block_size, 0.0);
+
+        if self.state == VoiceState::Free || self.state == VoiceState::Finished {
+            self.output.fill(0.0);
+            return;
+        }
+
+        let freq = self.frequency();
+        let phase_inc = freq / sample_rate;
+
+        // Attack time in samples (10ms)
+        let attack_samples = (sample_rate * 0.01) as u64;
+        // Release time in samples (100ms)
+        let release_samples = (sample_rate * 0.1) as u64;
+
+        for i in 0..block_size {
+            // Simple saw wave: phase goes 0->1, output goes -1->1
+            let sample = (self.phase * 2.0 - 1.0) as f32;
+
+            // Calculate envelope
+            let env = if self.gate > 0.5 {
+                // Attack phase
+                let age_at_sample = self.age + i as u64;
+                if age_at_sample < attack_samples {
+                    age_at_sample as f32 / attack_samples as f32
+                } else {
+                    1.0
+                }
+            } else {
+                // Release phase
+                let release_at_sample = self.release_time + i as u64;
+                if release_at_sample < release_samples {
+                    1.0 - (release_at_sample as f32 / release_samples as f32)
+                } else {
+                    0.0
+                }
+            };
+
+            self.output[i] = sample * env * self.velocity as f32 * 0.3; // 0.3 for headroom
+
+            self.phase += phase_inc;
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+            }
+        }
+
+        // Update timing
+        self.age += block_size as u64;
+        if self.gate < 0.5 {
+            self.release_time += block_size as u64;
+            if self.release_time > release_samples {
+                self.state = VoiceState::Finished;
+            }
+        }
     }
 
     /// Get the output buffer.
@@ -253,8 +313,9 @@ impl VoiceManager {
     }
 
     /// Process all active voices and mix to output.
-    pub fn process(&mut self, block_size: usize, _buffers: &mut BufferPool) -> &[f32] {
-        // Clear mix buffer
+    pub fn process(&mut self, block_size: usize, sample_rate: f64) -> &[f32] {
+        // Ensure mix buffer is correct size
+        self.mix_buffer.resize(block_size, 0.0);
         self.mix_buffer.fill(0.0);
 
         // Process each active voice
@@ -262,14 +323,10 @@ impl VoiceManager {
             match voice.state {
                 VoiceState::Free | VoiceState::Finished => continue,
                 VoiceState::Playing | VoiceState::Releasing => {
-                    // Update age
-                    voice.age += block_size as u64;
-                    if voice.state == VoiceState::Releasing {
-                        voice.release_time += block_size as u64;
-                    }
+                    // Generate audio samples for this voice
+                    voice.process(block_size, sample_rate);
 
                     // Mix voice output into buffer
-                    // Note: actual synthesis would happen here via the voice's processor
                     for (i, sample) in self.mix_buffer.iter_mut().enumerate().take(block_size) {
                         if i < voice.output.len() {
                             *sample += voice.output[i];

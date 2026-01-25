@@ -97,7 +97,7 @@ impl AudioEngine {
         };
 
         // Mix voices
-        let voice_output = self.voices.process(block_size, &mut self.buffers);
+        let voice_output = self.voices.process(block_size, self.config.sample_rate);
 
         // Copy to output (interleaved stereo)
         let channels = self.config.channels;

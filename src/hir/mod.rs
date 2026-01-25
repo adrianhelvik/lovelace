@@ -74,6 +74,8 @@ pub enum HirItem {
     Def(DefId),
     Import(Import),
     Export(Export),
+    /// A top-level expression statement (like `play(demo)`).
+    Expr(HirNode<HirExpr>),
 }
 
 /// A definition (function, synth, instrument, etc.).
