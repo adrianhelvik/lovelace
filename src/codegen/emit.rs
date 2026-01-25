@@ -1,0 +1,779 @@
+//! HIR to bytecode emission for Lovelace.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::bytecode::OpCode;
+use super::CompileError;
+use crate::hir::{
+    BinaryOp, DefId, DefKind, DurationLiteral, HirDef, HirExpr, HirItem, HirNode, HirProgram,
+    HirStmt, UnaryOp,
+};
+use crate::vm::value::DurationRepr;
+use crate::vm::{Chunk, Value};
+
+/// Compiler state.
+pub struct Compiler {
+    /// Current chunk being compiled.
+    chunk: Chunk,
+    /// Local variables in scope.
+    locals: Vec<Local>,
+    /// Current scope depth.
+    scope_depth: u32,
+    /// Mapping from DefId to local slot or global name.
+    def_slots: HashMap<DefId, VarLocation>,
+    /// Constants already added (for deduplication).
+    constant_cache: HashMap<ConstantKey, u16>,
+}
+
+/// Location of a variable.
+#[derive(Debug, Clone)]
+enum VarLocation {
+    Local(u16),
+    Global(String),
+    Upvalue(u16),
+}
+
+/// A local variable.
+#[derive(Debug, Clone)]
+struct Local {
+    name: String,
+    depth: u32,
+    def_id: Option<DefId>,
+    is_captured: bool,
+}
+
+/// Key for constant deduplication.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ConstantKey {
+    Int(i64),
+    String(String),
+}
+
+impl Compiler {
+    pub fn new() -> Self {
+        Self {
+            chunk: Chunk::new("<main>"),
+            locals: Vec::new(),
+            scope_depth: 0,
+            def_slots: HashMap::new(),
+            constant_cache: HashMap::new(),
+        }
+    }
+
+    /// Compile a HIR program to a bytecode chunk.
+    pub fn compile_program(&mut self, program: &HirProgram) -> Result<Chunk, CompileError> {
+        // Compile all items
+        for item in &program.items {
+            self.compile_item(item, program)?;
+        }
+
+        // Emit return at end
+        self.emit_byte(OpCode::None as u8, 0);
+        self.emit_byte(OpCode::Return as u8, 0);
+
+        Ok(std::mem::replace(&mut self.chunk, Chunk::new("<main>")))
+    }
+
+    fn compile_item(&mut self, item: &HirItem, program: &HirProgram) -> Result<(), CompileError> {
+        match item {
+            HirItem::Def(def_id) => {
+                if let Some(def) = program.defs.get(def_id) {
+                    self.compile_def(def)?;
+                }
+            }
+            HirItem::Import(_) => {
+                // Imports are handled at an earlier stage
+            }
+            HirItem::Export(_) => {
+                // Exports are metadata, don't generate code
+            }
+        }
+        Ok(())
+    }
+
+    fn compile_def(&mut self, def: &HirDef) -> Result<(), CompileError> {
+        let line = def.span.start.line;
+
+        match &def.kind {
+            DefKind::Const(expr) | DefKind::Let { value: expr, .. } => {
+                // Compile the value expression
+                self.compile_expr(&expr.node, line)?;
+
+                // Define as global (top-level)
+                if self.scope_depth == 0 {
+                    let name_idx = self.add_string_constant(&def.name);
+                    self.emit_byte(OpCode::DefineGlobal as u8, line);
+                    self.emit_u16(name_idx, line);
+                    self.def_slots
+                        .insert(def.id, VarLocation::Global(def.name.clone()));
+                } else {
+                    // Local variable
+                    let slot = self.add_local(&def.name, Some(def.id));
+                    self.def_slots.insert(def.id, VarLocation::Local(slot));
+                }
+            }
+
+            DefKind::Ctx { value, .. } => {
+                // Context variables - compile value and define globally
+                self.compile_expr(&value.node, line)?;
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Function(func) => {
+                // Compile function as a closure
+                self.compile_function(&def.name, &func.params, &func.body, line)?;
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Synth(_)
+            | DefKind::Instrument(_)
+            | DefKind::Effect(_)
+            | DefKind::Pattern(_)
+            | DefKind::Track(_)
+            | DefKind::Section(_)
+            | DefKind::Song(_) => {
+                // These are compiled to special runtime values
+                // For now, emit a placeholder
+                self.emit_byte(OpCode::None as u8, line);
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Sample { .. } | DefKind::Type { .. } => {
+                // Samples and type definitions don't generate code
+            }
+        }
+
+        Ok(())
+    }
+
+    fn compile_function(
+        &mut self,
+        name: &str,
+        params: &[crate::hir::HirParam],
+        body: &HirNode<HirExpr>,
+        line: u32,
+    ) -> Result<(), CompileError> {
+        // Save current state
+        let old_chunk = std::mem::replace(&mut self.chunk, Chunk::new(name));
+        let old_locals = std::mem::take(&mut self.locals);
+        let old_scope = self.scope_depth;
+
+        // Start new scope for function
+        self.scope_depth = 1;
+
+        // Add parameters as locals
+        for param in params {
+            self.add_local(&param.name, None);
+        }
+        self.chunk.arity = params.len() as u8;
+        self.chunk.locals = params.len() as u16;
+
+        // Compile body
+        self.compile_expr(&body.node, body.span.start.line)?;
+
+        // Emit return
+        self.emit_byte(OpCode::Return as u8, line);
+
+        // Restore state
+        let func_chunk = std::mem::replace(&mut self.chunk, old_chunk);
+        self.locals = old_locals;
+        self.scope_depth = old_scope;
+
+        // Create function value and add to constants
+        let func = crate::vm::Function {
+            chunk: func_chunk,
+            name: name.to_string(),
+            arity: params.len() as u8,
+            upvalue_count: 0,
+        };
+
+        // We need to wrap this in a closure constant
+        // For simplicity, emit as constant + closure instruction
+        let func_gc = crate::vm::gc::Gc::new(func);
+        let closure = crate::vm::Closure::new(func_gc);
+        let closure_gc = crate::vm::gc::Gc::new(closure);
+        let idx = self.chunk.add_constant(Value::Closure(closure_gc));
+
+        self.emit_byte(OpCode::ConstLong as u8, line);
+        self.emit_u16(idx, line);
+
+        Ok(())
+    }
+
+    fn compile_expr(&mut self, expr: &HirExpr, line: u32) -> Result<(), CompileError> {
+        match expr {
+            HirExpr::Int(n) => {
+                let idx = self.add_int_constant(*n);
+                if idx < 256 {
+                    self.emit_byte(OpCode::Const as u8, line);
+                    self.emit_byte(idx as u8, line);
+                } else {
+                    self.emit_byte(OpCode::ConstLong as u8, line);
+                    self.emit_u16(idx, line);
+                }
+            }
+
+            HirExpr::Float(f) => {
+                let idx = self.chunk.add_constant(Value::Float(*f));
+                self.emit_const(idx, line);
+            }
+
+            HirExpr::Bool(b) => {
+                self.emit_byte(
+                    if *b {
+                        OpCode::True as u8
+                    } else {
+                        OpCode::False as u8
+                    },
+                    line,
+                );
+            }
+
+            HirExpr::String(s) => {
+                let idx = self.add_string_constant(s);
+                self.emit_const(idx, line);
+            }
+
+            HirExpr::Pitch { midi, cents } => {
+                self.emit_byte(OpCode::Const as u8, line);
+                let idx = self
+                    .chunk
+                    .add_constant(Value::Pitch { midi: *midi, cents: *cents });
+                self.emit_byte(idx as u8, line);
+            }
+
+            HirExpr::Frequency(hz) => {
+                let idx = self.chunk.add_constant(Value::Frequency(*hz));
+                self.emit_const(idx, line);
+            }
+
+            HirExpr::Duration(dur) => {
+                let repr = match dur {
+                    DurationLiteral::Seconds(s) => DurationRepr::Seconds(*s),
+                    DurationLiteral::Milliseconds(ms) => DurationRepr::Milliseconds(*ms),
+                    DurationLiteral::Bars(b) => DurationRepr::Bars(*b),
+                    DurationLiteral::Beats(b) => DurationRepr::Beats(*b),
+                };
+                let idx = self.chunk.add_constant(Value::Duration(repr));
+                self.emit_const(idx, line);
+            }
+
+            HirExpr::Decibel(db) => {
+                let idx = self.chunk.add_constant(Value::Decibel(*db));
+                self.emit_const(idx, line);
+            }
+
+            HirExpr::Ratio { num, denom } => {
+                let idx = self
+                    .chunk
+                    .add_constant(Value::Ratio { num: *num, denom: *denom });
+                self.emit_const(idx, line);
+            }
+
+            HirExpr::Time { seconds } => {
+                let idx = self
+                    .chunk
+                    .add_constant(Value::Time { seconds: *seconds });
+                self.emit_const(idx, line);
+            }
+
+            HirExpr::Key { root, mode } => {
+                let idx = self.chunk.add_constant(Value::Key {
+                    root: *root,
+                    mode: Rc::from(mode.as_str()),
+                });
+                self.emit_const(idx, line);
+            }
+
+            HirExpr::Var(def_id) => {
+                if let Some(location) = self.def_slots.get(def_id).cloned() {
+                    match location {
+                        VarLocation::Local(slot) => {
+                            self.emit_byte(OpCode::GetLocal as u8, line);
+                            self.emit_byte(slot as u8, line);
+                        }
+                        VarLocation::Global(name) => {
+                            let idx = self.add_string_constant(&name);
+                            self.emit_byte(OpCode::GetGlobal as u8, line);
+                            self.emit_u16(idx, line);
+                        }
+                        VarLocation::Upvalue(slot) => {
+                            self.emit_byte(OpCode::GetUpvalue as u8, line);
+                            self.emit_byte(slot as u8, line);
+                        }
+                    }
+                } else {
+                    // Unknown variable - emit error or placeholder
+                    self.emit_byte(OpCode::None as u8, line);
+                }
+            }
+
+            HirExpr::CtxRef(name) => {
+                let idx = self.add_string_constant(name);
+                self.emit_byte(OpCode::GetCtx as u8, line);
+                self.emit_u16(idx, line);
+            }
+
+            HirExpr::ModRef(name) => {
+                // Modulator references are resolved at audio runtime
+                let idx = self.add_string_constant(name);
+                self.emit_byte(OpCode::GetGlobal as u8, line);
+                self.emit_u16(idx, line);
+            }
+
+            HirExpr::Array(elements) => {
+                for elem in elements {
+                    self.compile_expr(&elem.node, elem.span.start.line)?;
+                }
+                self.emit_byte(OpCode::MakeArray as u8, line);
+                self.emit_u16(elements.len() as u16, line);
+            }
+
+            HirExpr::Tuple(elements) => {
+                for elem in elements {
+                    self.compile_expr(&elem.node, elem.span.start.line)?;
+                }
+                self.emit_byte(OpCode::MakeArray as u8, line);
+                self.emit_u16(elements.len() as u16, line);
+            }
+
+            HirExpr::Object(fields) => {
+                for (name, value) in fields {
+                    let name_idx = self.add_string_constant(name);
+                    self.emit_const(name_idx, line);
+                    self.compile_expr(&value.node, value.span.start.line)?;
+                }
+                self.emit_byte(OpCode::MakeObject as u8, line);
+                self.emit_u16(fields.len() as u16, line);
+            }
+
+            HirExpr::Binary { op, left, right } => {
+                self.compile_expr(&left.node, left.span.start.line)?;
+                self.compile_expr(&right.node, right.span.start.line)?;
+
+                let opcode = match op {
+                    BinaryOp::Add => OpCode::Add,
+                    BinaryOp::Sub => OpCode::Sub,
+                    BinaryOp::Mul => OpCode::Mul,
+                    BinaryOp::Div => OpCode::Div,
+                    BinaryOp::Mod => OpCode::Mod,
+                    BinaryOp::Pow => OpCode::Pow,
+                    BinaryOp::Eq => OpCode::Eq,
+                    BinaryOp::Ne => OpCode::Ne,
+                    BinaryOp::Lt => OpCode::Lt,
+                    BinaryOp::Le => OpCode::Le,
+                    BinaryOp::Gt => OpCode::Gt,
+                    BinaryOp::Ge => OpCode::Ge,
+                    BinaryOp::And => OpCode::And,
+                    BinaryOp::Or => OpCode::Or,
+                    BinaryOp::NullCoalesce => OpCode::Or, // Simplified
+                };
+                self.emit_byte(opcode as u8, line);
+            }
+
+            HirExpr::Unary { op, operand } => {
+                self.compile_expr(&operand.node, operand.span.start.line)?;
+                let opcode = match op {
+                    UnaryOp::Neg => OpCode::Neg,
+                    UnaryOp::Not => OpCode::Not,
+                };
+                self.emit_byte(opcode as u8, line);
+            }
+
+            HirExpr::Call { callee, args } => {
+                // Compile callee
+                self.compile_expr(&callee.node, callee.span.start.line)?;
+
+                // Compile arguments
+                for arg in args {
+                    self.compile_expr(&arg.value.node, arg.value.span.start.line)?;
+                }
+
+                // Emit call
+                self.emit_byte(OpCode::Call as u8, line);
+                self.emit_byte(args.len() as u8, line);
+            }
+
+            HirExpr::Member { object, field } => {
+                self.compile_expr(&object.node, object.span.start.line)?;
+                let idx = self.add_string_constant(field);
+                self.emit_byte(OpCode::GetProperty as u8, line);
+                self.emit_u16(idx, line);
+            }
+
+            HirExpr::Index { object, index } => {
+                self.compile_expr(&object.node, object.span.start.line)?;
+                self.compile_expr(&index.node, index.span.start.line)?;
+                self.emit_byte(OpCode::GetIndex as u8, line);
+            }
+
+            HirExpr::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                // Compile condition
+                self.compile_expr(&condition.node, condition.span.start.line)?;
+
+                // Jump if false to else branch
+                let else_jump = self.emit_jump(OpCode::JumpIfFalse, line);
+
+                // Pop condition value and compile then branch
+                self.emit_byte(OpCode::Pop as u8, line);
+                self.compile_expr(&then_branch.node, then_branch.span.start.line)?;
+
+                // Jump over else branch
+                let end_jump = self.emit_jump(OpCode::Jump, line);
+
+                // Patch else jump
+                self.patch_jump(else_jump);
+
+                // Pop condition value and compile else branch (or None)
+                self.emit_byte(OpCode::Pop as u8, line);
+                if let Some(else_expr) = else_branch {
+                    self.compile_expr(&else_expr.node, else_expr.span.start.line)?;
+                } else {
+                    self.emit_byte(OpCode::None as u8, line);
+                }
+
+                // Patch end jump
+                self.patch_jump(end_jump);
+            }
+
+            HirExpr::Match { scrutinee, arms } => {
+                // Simplified: compile as chain of if-else
+                self.compile_expr(&scrutinee.node, scrutinee.span.start.line)?;
+
+                // For each arm, compare and branch
+                // This is a simplified implementation
+                for arm in arms {
+                    // TODO: Proper pattern matching compilation
+                    self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                }
+            }
+
+            HirExpr::For {
+                binding,
+                binding_id,
+                iterable,
+                body,
+            } => {
+                // Compile iterable
+                self.compile_expr(&iterable.node, iterable.span.start.line)?;
+
+                // Enter loop scope
+                self.begin_scope();
+
+                // Add iterator local (simplified - real impl would use iterator protocol)
+                let iter_slot = self.add_local("__iter__", None);
+                let idx_slot = self.add_local("__idx__", None);
+                let binding_slot = self.add_local(binding, Some(*binding_id));
+
+                // Initialize index to 0
+                let zero_idx = self.add_int_constant(0);
+                self.emit_const(zero_idx, line);
+                self.emit_byte(OpCode::SetLocal as u8, line);
+                self.emit_byte(idx_slot as u8, line);
+                self.emit_byte(OpCode::Pop as u8, line);
+
+                // Loop start
+                let loop_start = self.chunk.code.len();
+
+                // Check if index < len(iterable)
+                self.emit_byte(OpCode::GetLocal as u8, line);
+                self.emit_byte(idx_slot as u8, line);
+                // ... (simplified - proper implementation would check length)
+
+                // Get current element
+                // binding = iterable[idx]
+                self.emit_byte(OpCode::GetLocal as u8, line);
+                self.emit_byte(iter_slot as u8, line);
+                self.emit_byte(OpCode::GetLocal as u8, line);
+                self.emit_byte(idx_slot as u8, line);
+                self.emit_byte(OpCode::GetIndex as u8, line);
+                self.emit_byte(OpCode::SetLocal as u8, line);
+                self.emit_byte(binding_slot as u8, line);
+                self.emit_byte(OpCode::Pop as u8, line);
+
+                // Compile body
+                self.compile_expr(&body.node, body.span.start.line)?;
+                self.emit_byte(OpCode::Pop as u8, line);
+
+                // Increment index
+                self.emit_byte(OpCode::GetLocal as u8, line);
+                self.emit_byte(idx_slot as u8, line);
+                let one_idx = self.add_int_constant(1);
+                self.emit_const(one_idx, line);
+                self.emit_byte(OpCode::Add as u8, line);
+                self.emit_byte(OpCode::SetLocal as u8, line);
+                self.emit_byte(idx_slot as u8, line);
+                self.emit_byte(OpCode::Pop as u8, line);
+
+                // Loop back
+                self.emit_loop(loop_start, line);
+
+                // End scope
+                self.end_scope(line);
+
+                // Result is None
+                self.emit_byte(OpCode::None as u8, line);
+            }
+
+            HirExpr::While { condition, body } => {
+                let loop_start = self.chunk.code.len();
+
+                // Compile condition
+                self.compile_expr(&condition.node, condition.span.start.line)?;
+
+                // Jump if false
+                let exit_jump = self.emit_jump(OpCode::JumpIfFalse, line);
+                self.emit_byte(OpCode::Pop as u8, line);
+
+                // Compile body
+                self.compile_expr(&body.node, body.span.start.line)?;
+                self.emit_byte(OpCode::Pop as u8, line);
+
+                // Loop back
+                self.emit_loop(loop_start, line);
+
+                // Patch exit
+                self.patch_jump(exit_jump);
+                self.emit_byte(OpCode::Pop as u8, line);
+
+                // Result is None
+                self.emit_byte(OpCode::None as u8, line);
+            }
+
+            HirExpr::Lambda { params, body, .. } => {
+                self.compile_function("<lambda>", params, body, line)?;
+            }
+
+            HirExpr::Block { stmts, result } => {
+                self.begin_scope();
+
+                for stmt in stmts {
+                    self.compile_stmt(stmt, line)?;
+                }
+
+                if let Some(result_expr) = result {
+                    self.compile_expr(&result_expr.node, result_expr.span.start.line)?;
+                } else {
+                    self.emit_byte(OpCode::None as u8, line);
+                }
+
+                self.end_scope(line);
+            }
+
+            HirExpr::Line { points } => {
+                // Line envelopes compile to signal generators
+                // For now, emit placeholder
+                self.emit_byte(OpCode::None as u8, line);
+            }
+
+            HirExpr::Curve { easing, points } => {
+                // Curve envelopes compile to signal generators
+                self.emit_byte(OpCode::None as u8, line);
+            }
+
+            HirExpr::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                self.compile_expr(&start.node, start.span.start.line)?;
+                self.compile_expr(&end.node, end.span.start.line)?;
+                // Create range object (simplified)
+                self.emit_byte(OpCode::MakeArray as u8, line);
+                self.emit_u16(2, line);
+            }
+
+            HirExpr::Arrow { left, right } => {
+                self.compile_expr(&left.node, left.span.start.line)?;
+                self.compile_expr(&right.node, right.span.start.line)?;
+                self.emit_byte(OpCode::Arrow as u8, line);
+            }
+
+            HirExpr::Pipe { value, transform } => {
+                self.compile_expr(&value.node, value.span.start.line)?;
+                self.compile_expr(&transform.node, transform.span.start.line)?;
+                self.emit_byte(OpCode::Pipe as u8, line);
+            }
+
+            HirExpr::Parallel { left, right } => {
+                self.compile_expr(&left.node, left.span.start.line)?;
+                self.compile_expr(&right.node, right.span.start.line)?;
+                self.emit_byte(OpCode::Parallel as u8, line);
+            }
+
+            HirExpr::Sequence { left, right } => {
+                self.compile_expr(&left.node, left.span.start.line)?;
+                self.compile_expr(&right.node, right.span.start.line)?;
+                self.emit_byte(OpCode::Sequence as u8, line);
+            }
+
+            HirExpr::At { expr, time } => {
+                self.compile_expr(&expr.node, expr.span.start.line)?;
+                self.compile_expr(&time.node, time.span.start.line)?;
+                // TODO: Scheduling opcode
+            }
+
+            HirExpr::WithDuration { expr, duration } => {
+                self.compile_expr(&expr.node, expr.span.start.line)?;
+                self.compile_expr(&duration.node, duration.span.start.line)?;
+                // TODO: Duration assignment opcode
+            }
+
+            HirExpr::Error => {
+                self.emit_byte(OpCode::None as u8, line);
+            }
+        }
+
+        Ok(())
+    }
+
+    fn compile_stmt(&mut self, stmt: &HirStmt, line: u32) -> Result<(), CompileError> {
+        match stmt {
+            HirStmt::Let {
+                id,
+                name,
+                mutable,
+                value,
+            } => {
+                self.compile_expr(&value.node, value.span.start.line)?;
+                let slot = self.add_local(name, Some(*id));
+                self.def_slots.insert(*id, VarLocation::Local(slot));
+            }
+            HirStmt::Expr(expr) => {
+                self.compile_expr(&expr.node, expr.span.start.line)?;
+                self.emit_byte(OpCode::Pop as u8, line);
+            }
+        }
+        Ok(())
+    }
+
+    // =========================================================================
+    // Helper methods
+    // =========================================================================
+
+    fn emit_byte(&mut self, byte: u8, line: u32) {
+        self.chunk.write(byte, line);
+    }
+
+    fn emit_u16(&mut self, value: u16, line: u32) {
+        self.chunk.write_u16(value, line);
+    }
+
+    fn emit_const(&mut self, idx: u16, line: u32) {
+        if idx < 256 {
+            self.emit_byte(OpCode::Const as u8, line);
+            self.emit_byte(idx as u8, line);
+        } else {
+            self.emit_byte(OpCode::ConstLong as u8, line);
+            self.emit_u16(idx, line);
+        }
+    }
+
+    fn emit_jump(&mut self, op: OpCode, line: u32) -> usize {
+        self.emit_byte(op as u8, line);
+        self.emit_byte(0xff, line);
+        self.emit_byte(0xff, line);
+        self.chunk.code.len() - 2
+    }
+
+    fn patch_jump(&mut self, offset: usize) {
+        let jump = self.chunk.code.len() - offset - 2;
+        if jump > u16::MAX as usize {
+            // Jump too large - would need better error handling
+            return;
+        }
+        self.chunk.code[offset] = (jump >> 8) as u8;
+        self.chunk.code[offset + 1] = jump as u8;
+    }
+
+    fn emit_loop(&mut self, loop_start: usize, line: u32) {
+        self.emit_byte(OpCode::Loop as u8, line);
+        let offset = self.chunk.code.len() - loop_start + 2;
+        if offset > u16::MAX as usize {
+            return;
+        }
+        self.emit_u16(offset as u16, line);
+    }
+
+    fn add_int_constant(&mut self, value: i64) -> u16 {
+        let key = ConstantKey::Int(value);
+        if let Some(&idx) = self.constant_cache.get(&key) {
+            return idx;
+        }
+        let idx = self.chunk.add_constant(Value::Int(value));
+        self.constant_cache.insert(key, idx);
+        idx
+    }
+
+    fn add_string_constant(&mut self, value: &str) -> u16 {
+        let key = ConstantKey::String(value.to_string());
+        if let Some(&idx) = self.constant_cache.get(&key) {
+            return idx;
+        }
+        let idx = self.chunk.add_constant(Value::String(Rc::from(value)));
+        self.constant_cache.insert(key, idx);
+        idx
+    }
+
+    fn begin_scope(&mut self) {
+        self.scope_depth += 1;
+    }
+
+    fn end_scope(&mut self, line: u32) {
+        self.scope_depth -= 1;
+
+        // Pop locals that are out of scope
+        while !self.locals.is_empty() && self.locals.last().unwrap().depth > self.scope_depth {
+            self.emit_byte(OpCode::Pop as u8, line);
+            self.locals.pop();
+        }
+    }
+
+    fn add_local(&mut self, name: &str, def_id: Option<DefId>) -> u16 {
+        let slot = self.locals.len() as u16;
+        self.locals.push(Local {
+            name: name.to_string(),
+            depth: self.scope_depth,
+            def_id,
+            is_captured: false,
+        });
+        if slot >= self.chunk.locals {
+            self.chunk.locals = slot + 1;
+        }
+        slot
+    }
+}
+
+impl Default for Compiler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compiler_new() {
+        let compiler = Compiler::new();
+        assert_eq!(compiler.scope_depth, 0);
+    }
+}

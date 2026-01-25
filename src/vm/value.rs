@@ -1,0 +1,381 @@
+//! Runtime value representation for Lovelace.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::rc::Rc;
+
+use super::gc::Gc;
+use super::{Closure, NativeFunction};
+
+/// Unique identifier for signal nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SignalId(pub u32);
+
+/// Unique identifier for instruments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InstrumentId(pub u32);
+
+/// Unique identifier for voices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VoiceId(pub u32);
+
+/// Runtime value.
+#[derive(Debug, Clone)]
+pub enum Value {
+    // Primitives
+    None,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(Rc<str>),
+
+    // Musical types (inline for performance)
+    Pitch { midi: u8, cents: i8 },
+    Duration(DurationRepr),
+    Frequency(f64),
+    Decibel(f64),
+    Ratio { num: i64, denom: i64 },
+    Time { seconds: f64 },
+    Key { root: u8, mode: Rc<str> },
+
+    // Heap-allocated compound types
+    Array(Gc<Vec<Value>>),
+    Object(Gc<HashMap<String, Value>>),
+    Closure(Gc<Closure>),
+    NativeFunction(Gc<NativeFunction>),
+
+    // Audio references
+    Signal(SignalId),
+    Instrument(InstrumentId),
+    Pattern(Gc<PatternValue>),
+    Track(Gc<TrackValue>),
+    Section(Gc<SectionValue>),
+    Song(Gc<SongValue>),
+}
+
+impl Value {
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            Value::None => false,
+            Value::Bool(b) => *b,
+            Value::Int(n) => *n != 0,
+            Value::Float(f) => *f != 0.0,
+            Value::String(s) => !s.is_empty(),
+            Value::Array(a) => !a.is_empty(),
+            _ => true,
+        }
+    }
+
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Value::None => "none",
+            Value::Bool(_) => "bool",
+            Value::Int(_) => "int",
+            Value::Float(_) => "float",
+            Value::String(_) => "string",
+            Value::Pitch { .. } => "Pitch",
+            Value::Duration(_) => "Duration",
+            Value::Frequency(_) => "Frequency",
+            Value::Decibel(_) => "Decibel",
+            Value::Ratio { .. } => "Ratio",
+            Value::Time { .. } => "Time",
+            Value::Key { .. } => "Key",
+            Value::Array(_) => "Array",
+            Value::Object(_) => "Object",
+            Value::Closure(_) => "function",
+            Value::NativeFunction(_) => "native function",
+            Value::Signal(_) => "Signal",
+            Value::Instrument(_) => "Instrument",
+            Value::Pattern(_) => "Pattern",
+            Value::Track(_) => "Track",
+            Value::Section(_) => "Section",
+            Value::Song(_) => "Song",
+        }
+    }
+
+    pub fn as_int(&self) -> Option<i64> {
+        match self {
+            Value::Int(n) => Some(*n),
+            Value::Float(f) => Some(*f as i64),
+            _ => None,
+        }
+    }
+
+    pub fn as_float(&self) -> Option<f64> {
+        match self {
+            Value::Float(f) => Some(*f),
+            Value::Int(n) => Some(*n as f64),
+            Value::Frequency(f) => Some(*f),
+            Value::Decibel(d) => Some(*d),
+            Value::Ratio { num, denom } => Some(*num as f64 / *denom as f64),
+            _ => None,
+        }
+    }
+
+    pub fn as_string(&self) -> Option<&str> {
+        match self {
+            Value::String(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    /// Convert pitch to frequency in Hz.
+    pub fn pitch_to_frequency(&self) -> Option<f64> {
+        match self {
+            Value::Pitch { midi, cents } => {
+                let midi_float = *midi as f64 + (*cents as f64 / 100.0);
+                Some(440.0 * 2.0_f64.powf((midi_float - 69.0) / 12.0))
+            }
+            Value::Frequency(f) => Some(*f),
+            _ => None,
+        }
+    }
+
+    /// Convert duration to seconds given tempo and time signature.
+    pub fn duration_to_seconds(&self, bpm: f64, time_sig: (u8, u8)) -> Option<f64> {
+        match self {
+            Value::Duration(repr) => Some(repr.to_seconds(bpm, time_sig)),
+            Value::Time { seconds } => Some(*seconds),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::None => write!(f, "none"),
+            Value::Bool(b) => write!(f, "{}", b),
+            Value::Int(n) => write!(f, "{}", n),
+            Value::Float(n) => write!(f, "{}", n),
+            Value::String(s) => write!(f, "{}", s),
+            Value::Pitch { midi, cents } => {
+                let note_names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+                let octave = midi / 12 - 1;
+                let note = note_names[(*midi % 12) as usize];
+                if *cents != 0 {
+                    write!(f, "{}{}{:+}", note, octave, cents)
+                } else {
+                    write!(f, "{}{}", note, octave)
+                }
+            }
+            Value::Duration(d) => write!(f, "{}", d),
+            Value::Frequency(hz) => write!(f, "{}hz", hz),
+            Value::Decibel(db) => write!(f, "{}db", db),
+            Value::Ratio { num, denom } => write!(f, "{}/{}", num, denom),
+            Value::Time { seconds } => {
+                let mins = (*seconds / 60.0) as u32;
+                let secs = *seconds % 60.0;
+                write!(f, "{}:{:05.2}", mins, secs)
+            }
+            Value::Key { root, mode } => {
+                let note_names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+                write!(f, "{} {}", note_names[(*root % 12) as usize], mode)
+            }
+            Value::Array(arr) => {
+                write!(f, "[")?;
+                for (i, v) in arr.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", v)?;
+                }
+                write!(f, "]")
+            }
+            Value::Object(obj) => {
+                write!(f, "{{ ")?;
+                for (i, (k, v)) in obj.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}: {}", k, v)?;
+                }
+                write!(f, " }}")
+            }
+            Value::Closure(c) => write!(f, "<fn {}>", c.function.name),
+            Value::NativeFunction(nf) => write!(f, "<native fn {}>", nf.name),
+            Value::Signal(id) => write!(f, "<signal {}>", id.0),
+            Value::Instrument(id) => write!(f, "<instrument {}>", id.0),
+            Value::Pattern(_) => write!(f, "<pattern>"),
+            Value::Track(_) => write!(f, "<track>"),
+            Value::Section(_) => write!(f, "<section>"),
+            Value::Song(_) => write!(f, "<song>"),
+        }
+    }
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::None, Value::None) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => {
+                (*a as f64) == *b
+            }
+            (Value::String(a), Value::String(b)) => a == b,
+            (Value::Pitch { midi: m1, cents: c1 }, Value::Pitch { midi: m2, cents: c2 }) => {
+                m1 == m2 && c1 == c2
+            }
+            (Value::Frequency(a), Value::Frequency(b)) => a == b,
+            (Value::Decibel(a), Value::Decibel(b)) => a == b,
+            (
+                Value::Ratio { num: n1, denom: d1 },
+                Value::Ratio { num: n2, denom: d2 },
+            ) => n1 * d2 == n2 * d1,
+            _ => false,
+        }
+    }
+}
+
+/// Duration representation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DurationRepr {
+    /// Seconds
+    Seconds(f64),
+    /// Milliseconds
+    Milliseconds(f64),
+    /// Musical bars
+    Bars(f64),
+    /// Musical beats
+    Beats(f64),
+    /// Sample count
+    Samples(u64),
+}
+
+impl DurationRepr {
+    pub fn to_seconds(self, bpm: f64, time_sig: (u8, u8)) -> f64 {
+        let beat_duration = 60.0 / bpm;
+        let bar_duration = beat_duration * (4.0 / time_sig.1 as f64) * time_sig.0 as f64;
+
+        match self {
+            DurationRepr::Seconds(s) => s,
+            DurationRepr::Milliseconds(ms) => ms / 1000.0,
+            DurationRepr::Bars(bars) => bars * bar_duration,
+            DurationRepr::Beats(beats) => beats * beat_duration,
+            DurationRepr::Samples(samples) => samples as f64 / 44100.0, // Default sample rate
+        }
+    }
+
+    pub fn to_samples(self, bpm: f64, time_sig: (u8, u8), sample_rate: f64) -> u64 {
+        (self.to_seconds(bpm, time_sig) * sample_rate) as u64
+    }
+}
+
+impl fmt::Display for DurationRepr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DurationRepr::Seconds(s) => write!(f, "{}s", s),
+            DurationRepr::Milliseconds(ms) => write!(f, "{}ms", ms),
+            DurationRepr::Bars(bars) => write!(f, "{}bars", bars),
+            DurationRepr::Beats(beats) => write!(f, "{}beats", beats),
+            DurationRepr::Samples(samples) => write!(f, "{}samples", samples),
+        }
+    }
+}
+
+/// Pattern runtime value.
+#[derive(Debug, Clone)]
+pub struct PatternValue {
+    pub elements: Vec<PatternEvent>,
+}
+
+/// A single event in a pattern.
+#[derive(Debug, Clone)]
+pub enum PatternEvent {
+    Note {
+        pitch: Value,
+        duration: Value,
+        velocity: f64,
+        offset: f64, // Offset in beats from pattern start
+    },
+    Rest {
+        duration: Value,
+        offset: f64,
+    },
+    Chord {
+        pitches: Vec<Value>,
+        duration: Value,
+        velocity: f64,
+        offset: f64,
+    },
+}
+
+/// Track runtime value.
+#[derive(Debug, Clone)]
+pub struct TrackValue {
+    pub instrument: Value,
+    pub pattern: Value,
+    pub effects: Option<Value>,
+}
+
+/// Section runtime value.
+#[derive(Debug, Clone)]
+pub struct SectionValue {
+    pub duration: Option<Value>,
+    pub tempo: Option<Value>,
+    pub tracks: Vec<Value>,
+}
+
+/// Song runtime value.
+#[derive(Debug, Clone)]
+pub struct SongValue {
+    pub tempo: f64,
+    pub time_sig: (u8, u8),
+    pub key: Option<Value>,
+    pub sections: Vec<Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_value_truthy() {
+        assert!(!Value::None.is_truthy());
+        assert!(!Value::Bool(false).is_truthy());
+        assert!(Value::Bool(true).is_truthy());
+        assert!(!Value::Int(0).is_truthy());
+        assert!(Value::Int(1).is_truthy());
+    }
+
+    #[test]
+    fn test_value_as_float() {
+        assert_eq!(Value::Int(42).as_float(), Some(42.0));
+        assert_eq!(Value::Float(3.14).as_float(), Some(3.14));
+    }
+
+    #[test]
+    fn test_pitch_to_frequency() {
+        let a4 = Value::Pitch { midi: 69, cents: 0 };
+        assert!((a4.pitch_to_frequency().unwrap() - 440.0).abs() < 0.01);
+
+        let c4 = Value::Pitch { midi: 60, cents: 0 };
+        assert!((c4.pitch_to_frequency().unwrap() - 261.63).abs() < 0.1);
+    }
+
+    #[test]
+    fn test_duration_to_seconds() {
+        let dur = Value::Duration(DurationRepr::Beats(1.0));
+        // At 120 BPM, 1 beat = 0.5 seconds
+        assert!((dur.duration_to_seconds(120.0, (4, 4)).unwrap() - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_value_display() {
+        assert_eq!(format!("{}", Value::Int(42)), "42");
+        assert_eq!(format!("{}", Value::Pitch { midi: 60, cents: 0 }), "C4");
+        assert_eq!(
+            format!("{}", Value::Ratio { num: 1, denom: 4 }),
+            "1/4"
+        );
+    }
+}

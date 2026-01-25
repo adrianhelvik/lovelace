@@ -1,0 +1,1249 @@
+//! AST to HIR lowering for Lovelace.
+//!
+//! Transforms the AST into HIR by:
+//! - Resolving names
+//! - Desugaring constructs
+//! - Building the definition table
+
+use std::collections::HashMap;
+
+use super::resolve::{ResolveCtx, ResolveError, ScopeKind};
+use super::*;
+use crate::lexer::{Accidental, DurationUnit, NoteName, Span};
+use crate::parser::ast::{self, Program, Spanned};
+use crate::types::Type;
+
+/// Lowering context.
+pub struct LowerCtx {
+    resolve: ResolveCtx,
+    defs: HashMap<DefId, HirDef>,
+}
+
+impl LowerCtx {
+    pub fn new() -> Self {
+        Self {
+            resolve: ResolveCtx::new(),
+            defs: HashMap::new(),
+        }
+    }
+
+    /// Lower a program to HIR.
+    pub fn lower_program(&mut self, program: &Program) -> Result<HirProgram, Vec<ResolveError>> {
+        let mut hir = HirProgram::new();
+
+        // First pass: collect all top-level definitions
+        for item in &program.items {
+            if let Some(name) = Self::item_name(&item.node) {
+                let id = self.resolve.define(&name);
+                // Pre-register the definition
+                self.defs.insert(
+                    id,
+                    HirDef {
+                        id,
+                        name: name.clone(),
+                        kind: DefKind::Const(HirNode::untyped(HirExpr::Error, item.span)),
+                        span: item.span,
+                        ty: Type::Any,
+                    },
+                );
+            }
+        }
+
+        // Second pass: lower all items
+        for item in &program.items {
+            match self.lower_item(&item.node, item.span) {
+                Ok(hir_item) => hir.items.push(hir_item),
+                Err(e) => self.resolve.errors.push(e),
+            }
+        }
+
+        // Collect definitions
+        hir.defs = std::mem::take(&mut self.defs);
+
+        if self.resolve.errors.is_empty() {
+            Ok(hir)
+        } else {
+            Err(std::mem::take(&mut self.resolve.errors))
+        }
+    }
+
+    fn item_name(item: &ast::Item) -> Option<String> {
+        match item {
+            ast::Item::Const(d) => Some(d.name.node.clone()),
+            ast::Item::Let(d) => Some(d.name.node.clone()),
+            ast::Item::Var(d) => Some(d.name.node.clone()),
+            ast::Item::Ctx(d) => Some(d.name.node.clone()),
+            ast::Item::Fn(d) => Some(d.name.node.clone()),
+            ast::Item::Synth(d) => Some(d.name.node.clone()),
+            ast::Item::Instrument(d) => Some(d.name.node.clone()),
+            ast::Item::Effect(d) => Some(d.name.node.clone()),
+            ast::Item::Pattern(d) => Some(d.name.node.clone()),
+            ast::Item::Drums(d) => Some(d.name.node.clone()),
+            ast::Item::Track(d) => Some(d.name.node.clone()),
+            ast::Item::Section(d) => Some(d.name.node.clone()),
+            ast::Item::Song(d) => Some(d.name.node.clone()),
+            ast::Item::Piece(d) => Some(d.name.node.clone()),
+            ast::Item::Audio(d) => Some(d.name.node.clone()),
+            ast::Item::Sample(d) => Some(d.name.node.clone()),
+            ast::Item::Type(d) => Some(d.name.node.clone()),
+            ast::Item::Bus(d) => Some(d.name.node.clone()),
+            _ => None,
+        }
+    }
+
+    fn lower_item(&mut self, item: &ast::Item, span: Span) -> Result<HirItem, ResolveError> {
+        match item {
+            ast::Item::Const(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let value = self.lower_expr(&decl.value)?;
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Const(value);
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Let(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let value = self.lower_expr(&decl.value)?;
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Let {
+                    mutable: false,
+                    value,
+                };
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Var(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let value = self.lower_expr(&decl.value)?;
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Let {
+                    mutable: true,
+                    value,
+                };
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Ctx(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let value = self.lower_expr(&decl.value)?;
+                let transition = if let Some(t) = &decl.transition {
+                    Some(CtxTransition {
+                        target: self.lower_expr(&t.target)?,
+                        duration: self.lower_expr(&t.duration)?,
+                        easing: t.easing.as_ref().map(|e| self.lower_expr(e)).transpose()?,
+                    })
+                } else {
+                    None
+                };
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Ctx { value, transition };
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Fn(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                self.resolve.enter_scope(ScopeKind::Function);
+
+                let params = self.lower_params(&decl.params)?;
+                let body = self.lower_expr(&decl.body)?;
+
+                self.resolve.exit_scope();
+
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Function(HirFunction {
+                    params,
+                    body,
+                    captures: vec![],
+                });
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Synth(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let graph = self.lower_synth_body(&decl.body)?;
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Synth(HirSynth { graph });
+                self.defs.get_mut(&id).unwrap().ty = Type::Instrument;
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Instrument(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                self.resolve.enter_scope(ScopeKind::Instrument);
+
+                // Register special instrument bindings
+                self.resolve.define("@pitch");
+                self.resolve.define("@velocity");
+                self.resolve.define("@gate");
+                self.resolve.define("@duration");
+
+                let params = self.lower_instrument_params(&decl.params)?;
+                let graph = self.lower_instrument_body(&decl.body)?;
+                let macros = self.lower_macros(&decl.body.macros)?;
+
+                self.resolve.exit_scope();
+
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Instrument(HirInstrument {
+                    params,
+                    graph,
+                    macros,
+                });
+                self.defs.get_mut(&id).unwrap().ty = Type::Instrument;
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Effect(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                self.resolve.enter_scope(ScopeKind::Function);
+
+                let params = self.lower_params(&decl.params)?;
+                let body = match &decl.body {
+                    ast::EffectBody::Chain(expr) => HirEffectBody::Chain(self.lower_expr(expr)?),
+                    ast::EffectBody::Function { param, body } => {
+                        self.resolve.define(&param.node);
+                        HirEffectBody::Function {
+                            input_name: param.node.clone(),
+                            body: self.lower_expr(body)?,
+                        }
+                    }
+                };
+
+                self.resolve.exit_scope();
+
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Effect(HirEffect { params, body });
+                self.defs.get_mut(&id).unwrap().ty = Type::Effect;
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Pattern(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                self.resolve.enter_scope(ScopeKind::Pattern);
+
+                let elements = decl
+                    .body
+                    .iter()
+                    .map(|e| self.lower_pattern_element(e))
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                self.resolve.exit_scope();
+
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Pattern(HirPattern { elements });
+                self.defs.get_mut(&id).unwrap().ty = Type::Pattern;
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Drums(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                // Drums are lowered to patterns
+                let elements = self.lower_drum_lines(&decl.lines, decl.grid.as_ref())?;
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Pattern(HirPattern { elements });
+                self.defs.get_mut(&id).unwrap().ty = Type::Pattern;
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Track(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let track = HirTrack {
+                    instrument: self.lower_expr(&decl.body.instrument)?,
+                    pattern: self.lower_expr(&decl.body.pattern)?,
+                    effects: decl
+                        .body
+                        .effects
+                        .as_ref()
+                        .map(|e| self.lower_expr(e))
+                        .transpose()?,
+                };
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Track(track);
+                self.defs.get_mut(&id).unwrap().ty = Type::Track;
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Section(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let section = HirSection {
+                    duration: decl
+                        .time_spec
+                        .as_ref()
+                        .map(|t| self.lower_expr(&t.duration))
+                        .transpose()?,
+                    tempo: decl
+                        .time_spec
+                        .as_ref()
+                        .map(|t| self.lower_expr(&t.tempo))
+                        .transpose()?,
+                    ctx: decl
+                        .body
+                        .ctx
+                        .iter()
+                        .map(|c| Ok((c.name.node.clone(), self.lower_expr(&c.value)?)))
+                        .collect::<Result<Vec<_>, _>>()?,
+                    content: decl
+                        .body
+                        .content
+                        .iter()
+                        .map(|e| self.lower_expr(e))
+                        .collect::<Result<Vec<_>, _>>()?,
+                };
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Section(section);
+                self.defs.get_mut(&id).unwrap().ty = Type::Section;
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Song(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+
+                // Lower nested sections
+                let mut section_ids = Vec::new();
+                let mut section_defs = Vec::new();
+
+                for section_item in &decl.body.sections {
+                    if let ast::Item::Section(s) = &section_item.node {
+                        let section_id = self.resolve.define(&s.name.node);
+
+                        // Lower expressions first
+                        let duration = s
+                            .time_spec
+                            .as_ref()
+                            .map(|t| self.lower_expr(&t.duration))
+                            .transpose()?;
+                        let tempo = s
+                            .time_spec
+                            .as_ref()
+                            .map(|t| self.lower_expr(&t.tempo))
+                            .transpose()?;
+                        let ctx = s
+                            .body
+                            .ctx
+                            .iter()
+                            .map(|c| Ok((c.name.node.clone(), self.lower_expr(&c.value)?)))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let content = s
+                            .body
+                            .content
+                            .iter()
+                            .map(|e| self.lower_expr(e))
+                            .collect::<Result<Vec<_>, _>>()?;
+
+                        section_defs.push((
+                            section_id,
+                            HirDef {
+                                id: section_id,
+                                name: s.name.node.clone(),
+                                kind: DefKind::Section(HirSection {
+                                    duration,
+                                    tempo,
+                                    ctx,
+                                    content,
+                                }),
+                                span: section_item.span,
+                                ty: Type::Section,
+                            },
+                        ));
+                        section_ids.push(section_id);
+                    }
+                }
+
+                // Now insert all section definitions
+                for (section_id, def) in section_defs {
+                    self.defs.insert(section_id, def);
+                }
+
+                let song = HirSong {
+                    ctx: decl
+                        .body
+                        .ctx
+                        .iter()
+                        .map(|c| Ok((c.name.node.clone(), self.lower_expr(&c.value)?)))
+                        .collect::<Result<Vec<_>, _>>()?,
+                    sections: section_ids,
+                    structure: decl
+                        .body
+                        .structure
+                        .as_ref()
+                        .map(|e| self.lower_expr(e))
+                        .transpose()?,
+                };
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Song(song);
+                self.defs.get_mut(&id).unwrap().ty = Type::Song;
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Piece(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let value = self.lower_expr(&decl.body)?;
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Const(value);
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Audio(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let value = self.lower_expr(&decl.value)?;
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Const(value);
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Sample(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let source = self.lower_expr(&decl.source)?;
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Sample { source };
+                self.defs.get_mut(&id).unwrap().ty = Type::signal(Type::Float);
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Type(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Type { value: Type::Any };
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Import(decl) => {
+                let items = decl
+                    .items
+                    .iter()
+                    .map(|i| ImportItem {
+                        name: i.name.node.clone(),
+                        alias: i.alias.as_ref().map(|a| a.node.clone()),
+                        def_id: None,
+                    })
+                    .collect();
+                Ok(HirItem::Import(Import {
+                    path: decl.path.node.clone(),
+                    items,
+                    span,
+                }))
+            }
+
+            ast::Item::Export(decl) => {
+                for item in &decl.items {
+                    let export = match item {
+                        ast::ExportItem::Named { kind: _, name } => {
+                            if let Some(id) = self.resolve.lookup(&name.node) {
+                                Export {
+                                    kind: ExportKind::Named {
+                                        def_id: id,
+                                        name: name.node.clone(),
+                                    },
+                                    span,
+                                }
+                            } else {
+                                return Err(ResolveError::new(format!(
+                                    "cannot export undefined: {}",
+                                    name.node
+                                ))
+                                .with_span(name.span));
+                            }
+                        }
+                        ast::ExportItem::Master => Export {
+                            kind: ExportKind::Master,
+                            span,
+                        },
+                    };
+                    return Ok(HirItem::Export(export));
+                }
+                Ok(HirItem::Export(Export {
+                    kind: ExportKind::Master,
+                    span,
+                }))
+            }
+
+            ast::Item::Duck(_) | ast::Item::Bus(_) | ast::Item::Master(_) => {
+                // These are handled specially at a later stage
+                Ok(HirItem::Def(DefId::fresh()))
+            }
+
+            ast::Item::Expr(expr) => {
+                let _hir_expr = self.lower_expr(expr)?;
+                Ok(HirItem::Def(DefId::fresh()))
+            }
+
+            ast::Item::Error => Ok(HirItem::Def(DefId::fresh())),
+        }
+    }
+
+    fn lower_params(&mut self, params: &[ast::Param]) -> Result<Vec<HirParam>, ResolveError> {
+        params
+            .iter()
+            .map(|p| {
+                let _id = self.resolve.define(&p.name.node);
+                Ok(HirParam {
+                    name: p.name.node.clone(),
+                    ty: Type::Any,
+                    default: p.default.as_ref().map(|d| self.lower_expr(d)).transpose()?,
+                    span: p.name.span,
+                })
+            })
+            .collect()
+    }
+
+    fn lower_instrument_params(
+        &mut self,
+        params: &[ast::InstrumentParam],
+    ) -> Result<Vec<HirParam>, ResolveError> {
+        params
+            .iter()
+            .map(|p| {
+                let _id = self.resolve.define(&p.name.node);
+                Ok(HirParam {
+                    name: p.name.node.clone(),
+                    ty: Type::Any,
+                    default: p.default.as_ref().map(|d| self.lower_expr(d)).transpose()?,
+                    span: p.name.span,
+                })
+            })
+            .collect()
+    }
+
+    fn lower_synth_body(&mut self, body: &ast::SynthBody) -> Result<HirSignalGraph, ResolveError> {
+        match body {
+            ast::SynthBody::Chain(expr) => Ok(HirSignalGraph {
+                nodes: vec![],
+                mods: vec![],
+                output: self.lower_expr(expr)?,
+            }),
+            ast::SynthBody::Graph(graph) => {
+                let nodes = graph
+                    .nodes
+                    .iter()
+                    .map(|n| {
+                        self.resolve.define(&n.name.node);
+                        Ok((n.name.node.clone(), self.lower_expr(&n.value)?))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                let mods = graph
+                    .mods
+                    .iter()
+                    .map(|m| {
+                        self.resolve.define(&m.name.node);
+                        Ok((m.name.node.clone(), self.lower_expr(&m.value)?))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                Ok(HirSignalGraph {
+                    nodes,
+                    mods,
+                    output: self.lower_expr(&graph.out)?,
+                })
+            }
+        }
+    }
+
+    fn lower_instrument_body(
+        &mut self,
+        body: &ast::InstrumentBody,
+    ) -> Result<HirSignalGraph, ResolveError> {
+        // Register nodes
+        for node in &body.nodes {
+            self.resolve.define(&node.name.node);
+        }
+        for m in &body.mods {
+            self.resolve.define(&m.name.node);
+        }
+        for l in &body.lets {
+            self.resolve.define(&l.name.node);
+        }
+
+        let nodes = body
+            .nodes
+            .iter()
+            .map(|n| Ok((n.name.node.clone(), self.lower_expr(&n.value)?)))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mods = body
+            .mods
+            .iter()
+            .map(|m| Ok((m.name.node.clone(), self.lower_expr(&m.value)?)))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(HirSignalGraph {
+            nodes,
+            mods,
+            output: self.lower_expr(&body.out)?,
+        })
+    }
+
+    fn lower_macros(&mut self, macros: &[ast::MacroDecl]) -> Result<Vec<HirMacro>, ResolveError> {
+        macros
+            .iter()
+            .map(|m| {
+                Ok(HirMacro {
+                    name: m.name.node.clone(),
+                    range: m.param_range.as_ref().map(|r| self.lower_expr(r)).transpose()?,
+                    mappings: m
+                        .mappings
+                        .iter()
+                        .map(|mp| Ok((mp.target.node.clone(), self.lower_expr(&mp.value)?)))
+                        .collect::<Result<Vec<_>, _>>()?,
+                })
+            })
+            .collect()
+    }
+
+    fn lower_pattern_element(
+        &mut self,
+        elem: &Spanned<ast::PatternElement>,
+    ) -> Result<HirNode<HirPatternElement>, ResolveError> {
+        let hir_elem = match &elem.node {
+            ast::PatternElement::Note(note) => HirPatternElement::Note {
+                pitch: self.lower_expr(&note.pitch)?,
+                duration: self.lower_expr(&note.duration)?,
+                velocity: note
+                    .attributes
+                    .iter()
+                    .find(|(n, _)| n.node == "velocity")
+                    .map(|(_, v)| self.lower_expr(v))
+                    .transpose()?,
+                attributes: note
+                    .attributes
+                    .iter()
+                    .filter(|(n, _)| n.node != "velocity")
+                    .map(|(n, v)| Ok((n.node.clone(), self.lower_expr(v)?)))
+                    .collect::<Result<HashMap<_, _>, _>>()?,
+            },
+
+            ast::PatternElement::Chord(chord) => HirPatternElement::Chord {
+                pitches: chord
+                    .pitches
+                    .iter()
+                    .map(|p| self.lower_expr(p))
+                    .collect::<Result<Vec<_>, _>>()?,
+                duration: self.lower_expr(&chord.duration)?,
+                attributes: chord
+                    .attributes
+                    .iter()
+                    .map(|(n, v)| Ok((n.node.clone(), self.lower_expr(v)?)))
+                    .collect::<Result<HashMap<_, _>, _>>()?,
+            },
+
+            ast::PatternElement::Rest(dur) => HirPatternElement::Rest {
+                duration: self.lower_expr(dur)?,
+            },
+
+            ast::PatternElement::PatternRef(name) => {
+                if let Some(id) = self.resolve.lookup(&name.node) {
+                    HirPatternElement::Reference(id)
+                } else {
+                    return Err(ResolveError::new(format!("undefined pattern: {}", name.node))
+                        .with_span(name.span));
+                }
+            }
+
+            ast::PatternElement::Sequence(elems) => HirPatternElement::Sequence(
+                elems
+                    .iter()
+                    .map(|e| self.lower_pattern_element(e))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+
+            ast::PatternElement::Parallel(elems) => HirPatternElement::Parallel(
+                elems
+                    .iter()
+                    .map(|e| self.lower_pattern_element(e))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+
+            ast::PatternElement::Pipeline(pattern, transform) => HirPatternElement::Transform {
+                pattern: Box::new(self.lower_pattern_element(pattern)?),
+                transform: self.lower_expr(transform)?,
+            },
+        };
+
+        Ok(HirNode::untyped(hir_elem, elem.span))
+    }
+
+    fn lower_drum_lines(
+        &mut self,
+        lines: &[ast::DrumLine],
+        _grid: Option<&Spanned<ast::Expr>>,
+    ) -> Result<Vec<HirNode<HirPatternElement>>, ResolveError> {
+        // Convert drum notation to pattern elements
+        let mut elements = Vec::new();
+
+        for line in lines {
+            let hits: Vec<HirNode<HirPatternElement>> = line
+                .pattern
+                .node
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| {
+                    let elem = if c == 'x' {
+                        HirPatternElement::Note {
+                            pitch: HirNode::untyped(
+                                HirExpr::Var(
+                                    self.resolve
+                                        .lookup(&line.instrument.node)
+                                        .unwrap_or(DefId::fresh()),
+                                ),
+                                line.instrument.span,
+                            ),
+                            duration: HirNode::untyped(
+                                HirExpr::Ratio { num: 1, denom: 8 },
+                                line.pattern.span,
+                            ),
+                            velocity: None,
+                            attributes: HashMap::new(),
+                        }
+                    } else {
+                        HirPatternElement::Rest {
+                            duration: HirNode::untyped(
+                                HirExpr::Ratio { num: 1, denom: 8 },
+                                line.pattern.span,
+                            ),
+                        }
+                    };
+                    HirNode::untyped(elem, line.pattern.span)
+                })
+                .collect();
+
+            if !hits.is_empty() {
+                elements.push(HirNode::untyped(
+                    HirPatternElement::Sequence(hits),
+                    line.pattern.span,
+                ));
+            }
+        }
+
+        // Combine lines in parallel
+        if elements.len() > 1 {
+            Ok(vec![HirNode::untyped(
+                HirPatternElement::Parallel(elements),
+                lines[0].pattern.span,
+            )])
+        } else {
+            Ok(elements)
+        }
+    }
+
+    fn lower_expr(&mut self, expr: &Spanned<ast::Expr>) -> Result<HirNode<HirExpr>, ResolveError> {
+        let hir = match &expr.node {
+            ast::Expr::Integer(n) => HirExpr::Int(*n),
+            ast::Expr::Float(n) => HirExpr::Float(*n),
+            ast::Expr::Bool(b) => HirExpr::Bool(*b),
+            ast::Expr::String(s) => HirExpr::String(s.clone()),
+
+            ast::Expr::Pitch {
+                note,
+                accidental,
+                octave,
+            } => {
+                let midi = note_to_midi(*note, *accidental, *octave);
+                HirExpr::Pitch { midi, cents: 0 }
+            }
+
+            ast::Expr::Frequency { value, unit } => {
+                let hz = match unit {
+                    crate::lexer::FrequencyUnit::Hz => *value,
+                    crate::lexer::FrequencyUnit::Khz => value * 1000.0,
+                };
+                HirExpr::Frequency(hz)
+            }
+
+            ast::Expr::Duration { value, unit } => {
+                let dur = match unit {
+                    DurationUnit::Ms => DurationLiteral::Milliseconds(*value),
+                    DurationUnit::S => DurationLiteral::Seconds(*value),
+                    DurationUnit::Bars => DurationLiteral::Bars(*value),
+                };
+                HirExpr::Duration(dur)
+            }
+
+            ast::Expr::Decibel(db) => HirExpr::Decibel(*db),
+
+            ast::Expr::Ratio { num, denom } => HirExpr::Ratio {
+                num: *num,
+                denom: *denom,
+            },
+
+            ast::Expr::AdditiveRatio { parts, denom } => {
+                let num: i64 = parts.iter().sum();
+                HirExpr::Ratio { num, denom: *denom }
+            }
+
+            ast::Expr::Time {
+                hours,
+                minutes,
+                seconds,
+            } => {
+                let total_seconds =
+                    hours.unwrap_or(0) as f64 * 3600.0 + *minutes as f64 * 60.0 + *seconds as f64;
+                HirExpr::Time {
+                    seconds: total_seconds,
+                }
+            }
+
+            ast::Expr::Key { root, mode } => {
+                let root_midi = parse_note_name(&root.node).unwrap_or(0);
+                HirExpr::Key {
+                    root: root_midi,
+                    mode: mode.node.clone(),
+                }
+            }
+
+            ast::Expr::Ident(name) => {
+                if let Some(id) = self.resolve.resolve(name, expr.span) {
+                    HirExpr::Var(id)
+                } else {
+                    HirExpr::Error
+                }
+            }
+
+            ast::Expr::AtRef(name) => HirExpr::CtxRef(name.clone()),
+
+            ast::Expr::ModRef(name) => HirExpr::ModRef(name.clone()),
+
+            ast::Expr::Array(elems) => HirExpr::Array(
+                elems
+                    .iter()
+                    .map(|e| self.lower_expr(e))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+
+            ast::Expr::Tuple(elems) => HirExpr::Tuple(
+                elems
+                    .iter()
+                    .map(|e| self.lower_expr(e))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+
+            ast::Expr::Object(fields) => HirExpr::Object(
+                fields
+                    .iter()
+                    .map(|(n, v)| Ok((n.node.clone(), self.lower_expr(v)?)))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+
+            ast::Expr::Binary { op, left, right } => {
+                let left_hir = self.lower_expr(left)?;
+                let right_hir = self.lower_expr(right)?;
+
+                match op {
+                    ast::BinaryOp::Arrow => HirExpr::Arrow {
+                        left: Box::new(left_hir),
+                        right: Box::new(right_hir),
+                    },
+                    ast::BinaryOp::Sequence => HirExpr::Sequence {
+                        left: Box::new(left_hir),
+                        right: Box::new(right_hir),
+                    },
+                    ast::BinaryOp::Pipe => HirExpr::Pipe {
+                        value: Box::new(left_hir),
+                        transform: Box::new(right_hir),
+                    },
+                    ast::BinaryOp::Range => HirExpr::Range {
+                        start: Box::new(left_hir),
+                        end: Box::new(right_hir),
+                        inclusive: false,
+                    },
+                    _ => HirExpr::Binary {
+                        op: lower_binary_op(*op),
+                        left: Box::new(left_hir),
+                        right: Box::new(right_hir),
+                    },
+                }
+            }
+
+            ast::Expr::Unary { op, operand } => {
+                let operand_hir = self.lower_expr(operand)?;
+                match op {
+                    ast::UnaryOp::Neg => HirExpr::Unary {
+                        op: UnaryOp::Neg,
+                        operand: Box::new(operand_hir),
+                    },
+                    ast::UnaryOp::Not => HirExpr::Unary {
+                        op: UnaryOp::Not,
+                        operand: Box::new(operand_hir),
+                    },
+                    ast::UnaryOp::AtRef => {
+                        if let HirExpr::Var(_) = operand_hir.node {
+                            operand_hir.node
+                        } else {
+                            HirExpr::Error
+                        }
+                    }
+                    ast::UnaryOp::ModRef => {
+                        if let HirExpr::Var(_) = operand_hir.node {
+                            operand_hir.node
+                        } else {
+                            HirExpr::Error
+                        }
+                    }
+                }
+            }
+
+            ast::Expr::Call { callee, args } => {
+                let callee_hir = self.lower_expr(callee)?;
+                let args_hir = args
+                    .iter()
+                    .map(|a| {
+                        Ok(HirArg {
+                            name: a.name.as_ref().map(|n| n.node.clone()),
+                            value: self.lower_expr(&a.value)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                HirExpr::Call {
+                    callee: Box::new(callee_hir),
+                    args: args_hir,
+                }
+            }
+
+            ast::Expr::MethodCall {
+                receiver,
+                method,
+                args,
+            } => {
+                // Desugar method call to function call
+                let receiver_hir = self.lower_expr(receiver)?;
+                let mut all_args = vec![HirArg {
+                    name: None,
+                    value: receiver_hir,
+                }];
+                for a in args {
+                    all_args.push(HirArg {
+                        name: a.name.as_ref().map(|n| n.node.clone()),
+                        value: self.lower_expr(&a.value)?,
+                    });
+                }
+
+                if let Some(id) = self.resolve.resolve(&method.node, method.span) {
+                    HirExpr::Call {
+                        callee: Box::new(HirNode::untyped(HirExpr::Var(id), method.span)),
+                        args: all_args,
+                    }
+                } else {
+                    HirExpr::Error
+                }
+            }
+
+            ast::Expr::Member { object, field } => HirExpr::Member {
+                object: Box::new(self.lower_expr(object)?),
+                field: field.node.clone(),
+            },
+
+            ast::Expr::Index { object, index } => HirExpr::Index {
+                object: Box::new(self.lower_expr(object)?),
+                index: Box::new(self.lower_expr(index)?),
+            },
+
+            ast::Expr::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => HirExpr::If {
+                condition: Box::new(self.lower_expr(condition)?),
+                then_branch: Box::new(self.lower_expr(then_branch)?),
+                else_branch: else_branch
+                    .as_ref()
+                    .map(|e| self.lower_expr(e))
+                    .transpose()?
+                    .map(Box::new),
+            },
+
+            ast::Expr::Match { scrutinee, arms } => HirExpr::Match {
+                scrutinee: Box::new(self.lower_expr(scrutinee)?),
+                arms: arms
+                    .iter()
+                    .map(|a| self.lower_match_arm(a))
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+
+            ast::Expr::For {
+                binding,
+                iterable,
+                body,
+            } => {
+                self.resolve.enter_scope(ScopeKind::Block);
+                let binding_id = self.resolve.define(&binding.node);
+                let iterable_hir = self.lower_expr(iterable)?;
+                let body_hir = self.lower_expr(body)?;
+                self.resolve.exit_scope();
+
+                HirExpr::For {
+                    binding: binding.node.clone(),
+                    binding_id,
+                    iterable: Box::new(iterable_hir),
+                    body: Box::new(body_hir),
+                }
+            }
+
+            ast::Expr::While { condition, body } => HirExpr::While {
+                condition: Box::new(self.lower_expr(condition)?),
+                body: Box::new(self.lower_expr(body)?),
+            },
+
+            ast::Expr::Lambda { params, body } => {
+                self.resolve.enter_scope(ScopeKind::Function);
+                let params_hir = self.lower_params(params)?;
+                let body_hir = self.lower_expr(body)?;
+                self.resolve.exit_scope();
+
+                HirExpr::Lambda {
+                    params: params_hir,
+                    body: Box::new(body_hir),
+                    captures: vec![],
+                }
+            }
+
+            ast::Expr::Block { statements, result } => {
+                self.resolve.enter_scope(ScopeKind::Block);
+                let stmts = statements
+                    .iter()
+                    .filter_map(|s| self.lower_stmt(&s.node, s.span).ok())
+                    .collect();
+                let result_hir = result
+                    .as_ref()
+                    .map(|r| self.lower_expr(r))
+                    .transpose()?
+                    .map(Box::new);
+                self.resolve.exit_scope();
+
+                HirExpr::Block {
+                    stmts,
+                    result: result_hir,
+                }
+            }
+
+            ast::Expr::Line { points } => HirExpr::Line {
+                points: points
+                    .iter()
+                    .map(|(t, v)| Ok((self.lower_expr(t)?, self.lower_expr(v)?)))
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+
+            ast::Expr::Curve { easing, points } => HirExpr::Curve {
+                easing: Box::new(self.lower_expr(easing)?),
+                points: points
+                    .iter()
+                    .map(|(t, v)| Ok((self.lower_expr(t)?, self.lower_expr(v)?)))
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+
+            ast::Expr::Range {
+                start,
+                end,
+                inclusive,
+            } => HirExpr::Range {
+                start: Box::new(self.lower_expr(start)?),
+                end: Box::new(self.lower_expr(end)?),
+                inclusive: *inclusive,
+            },
+
+            ast::Expr::With { base, overrides } => {
+                // Desugar `base with { ... }` to object spread
+                let base_hir = self.lower_expr(base)?;
+                let overrides_hir: Vec<_> = overrides
+                    .iter()
+                    .map(|(n, v)| Ok((n.node.clone(), self.lower_expr(v)?)))
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                HirExpr::Call {
+                    callee: Box::new(HirNode::untyped(
+                        HirExpr::Var(self.resolve.lookup("__with__").unwrap_or(DefId::fresh())),
+                        expr.span,
+                    )),
+                    args: vec![
+                        HirArg {
+                            name: None,
+                            value: base_hir,
+                        },
+                        HirArg {
+                            name: None,
+                            value: HirNode::untyped(HirExpr::Object(overrides_hir), expr.span),
+                        },
+                    ],
+                }
+            }
+
+            ast::Expr::At { expr: e, time } => HirExpr::At {
+                expr: Box::new(self.lower_expr(e)?),
+                time: Box::new(self.lower_expr(time)?),
+            },
+
+            ast::Expr::DurationSuffix { expr: e, duration } => HirExpr::WithDuration {
+                expr: Box::new(self.lower_expr(e)?),
+                duration: Box::new(self.lower_expr(duration)?),
+            },
+
+            ast::Expr::Paren(inner) => return self.lower_expr(inner),
+
+            ast::Expr::Error => HirExpr::Error,
+        };
+
+        Ok(HirNode::untyped(hir, expr.span))
+    }
+
+    fn lower_stmt(&mut self, item: &ast::Item, span: Span) -> Result<HirStmt, ResolveError> {
+        match item {
+            ast::Item::Let(decl) => {
+                let id = self.resolve.define(&decl.name.node);
+                Ok(HirStmt::Let {
+                    id,
+                    name: decl.name.node.clone(),
+                    mutable: false,
+                    value: self.lower_expr(&decl.value)?,
+                })
+            }
+            ast::Item::Var(decl) => {
+                let id = self.resolve.define(&decl.name.node);
+                Ok(HirStmt::Let {
+                    id,
+                    name: decl.name.node.clone(),
+                    mutable: true,
+                    value: self.lower_expr(&decl.value)?,
+                })
+            }
+            ast::Item::Expr(e) => Ok(HirStmt::Expr(self.lower_expr(e)?)),
+            _ => Err(ResolveError::new("unexpected item in block").with_span(span)),
+        }
+    }
+
+    fn lower_match_arm(&mut self, arm: &ast::MatchArm) -> Result<HirMatchArm, ResolveError> {
+        self.resolve.enter_scope(ScopeKind::Block);
+        let pattern = self.lower_match_pattern(&arm.pattern)?;
+        let guard = arm
+            .guard
+            .as_ref()
+            .map(|g| self.lower_expr(g))
+            .transpose()?;
+        let body = self.lower_expr(&arm.body)?;
+        self.resolve.exit_scope();
+
+        Ok(HirMatchArm {
+            pattern,
+            guard,
+            body,
+        })
+    }
+
+    fn lower_match_pattern(
+        &mut self,
+        pattern: &Spanned<ast::Pattern>,
+    ) -> Result<HirNode<HirMatchPattern>, ResolveError> {
+        let hir = match &pattern.node {
+            ast::Pattern::Wildcard => HirMatchPattern::Wildcard,
+            ast::Pattern::Ident(name) => {
+                let id = self.resolve.define(name);
+                HirMatchPattern::Var(id)
+            }
+            ast::Pattern::Literal(expr) => {
+                let hir_expr = self.lower_expr(&Spanned::new((**expr).clone(), pattern.span))?;
+                HirMatchPattern::Literal(Box::new(hir_expr.node))
+            }
+            ast::Pattern::Tuple(patterns) => HirMatchPattern::Tuple(
+                patterns
+                    .iter()
+                    .map(|p| self.lower_match_pattern(p))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            ast::Pattern::Array(patterns) => HirMatchPattern::Array(
+                patterns
+                    .iter()
+                    .map(|p| self.lower_match_pattern(p))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            ast::Pattern::Constructor { name, args } => {
+                if let Some(id) = self.resolve.resolve(&name.node, name.span) {
+                    HirMatchPattern::Constructor {
+                        ctor: id,
+                        args: args
+                            .iter()
+                            .map(|a| self.lower_match_pattern(a))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    }
+                } else {
+                    return Err(
+                        ResolveError::new(format!("unknown constructor: {}", name.node))
+                            .with_span(name.span),
+                    );
+                }
+            }
+        };
+
+        Ok(HirNode::untyped(hir, pattern.span))
+    }
+}
+
+impl Default for LowerCtx {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn lower_binary_op(op: ast::BinaryOp) -> BinaryOp {
+    match op {
+        ast::BinaryOp::Add => BinaryOp::Add,
+        ast::BinaryOp::Sub => BinaryOp::Sub,
+        ast::BinaryOp::Mul => BinaryOp::Mul,
+        ast::BinaryOp::Div => BinaryOp::Div,
+        ast::BinaryOp::Mod => BinaryOp::Mod,
+        ast::BinaryOp::Pow => BinaryOp::Pow,
+        ast::BinaryOp::Eq => BinaryOp::Eq,
+        ast::BinaryOp::Ne => BinaryOp::Ne,
+        ast::BinaryOp::Lt => BinaryOp::Lt,
+        ast::BinaryOp::Le => BinaryOp::Le,
+        ast::BinaryOp::Gt => BinaryOp::Gt,
+        ast::BinaryOp::Ge => BinaryOp::Ge,
+        ast::BinaryOp::And => BinaryOp::And,
+        ast::BinaryOp::Or => BinaryOp::Or,
+        ast::BinaryOp::NullCoalesce => BinaryOp::NullCoalesce,
+        ast::BinaryOp::Arrow | ast::BinaryOp::Sequence | ast::BinaryOp::Pipe | ast::BinaryOp::Range => {
+            unreachable!("handled separately")
+        }
+    }
+}
+
+fn note_to_midi(note: NoteName, accidental: Option<Accidental>, octave: u8) -> u8 {
+    let semitone: u8 = match note {
+        NoteName::C => 0,
+        NoteName::D => 2,
+        NoteName::E => 4,
+        NoteName::F => 5,
+        NoteName::G => 7,
+        NoteName::A => 9,
+        NoteName::B => 11,
+    };
+
+    let adjusted = match accidental {
+        Some(Accidental::Sharp) => semitone + 1,
+        Some(Accidental::Flat) => semitone.saturating_sub(1),
+        None => semitone,
+    };
+
+    (octave + 1) * 12 + adjusted
+}
+
+fn parse_note_name(s: &str) -> Option<u8> {
+    let mut chars = s.chars();
+    let note = match chars.next()? {
+        'C' | 'c' => 0,
+        'D' | 'd' => 2,
+        'E' | 'e' => 4,
+        'F' | 'f' => 5,
+        'G' | 'g' => 7,
+        'A' | 'a' => 9,
+        'B' | 'b' => 11,
+        _ => return None,
+    };
+
+    let accidental = match chars.next() {
+        Some('#') => 1i8,
+        Some('b') => -1,
+        _ => 0,
+    };
+
+    Some((note as i8 + accidental) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_note_to_midi() {
+        assert_eq!(note_to_midi(NoteName::C, None, 4), 60);
+        assert_eq!(note_to_midi(NoteName::A, None, 4), 69);
+        assert_eq!(note_to_midi(NoteName::C, Some(Accidental::Sharp), 4), 61);
+        assert_eq!(note_to_midi(NoteName::B, Some(Accidental::Flat), 4), 70);
+    }
+
+    #[test]
+    fn test_lower_ctx() {
+        let ctx = LowerCtx::new();
+        assert!(ctx.resolve.lookup("saw").is_some());
+    }
+}
