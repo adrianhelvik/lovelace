@@ -1,0 +1,438 @@
+// =============================================================================
+// "Emergence" - Complex electronic track
+// Demonstrates: Higher-order instruments, signal graphs, macros, generative
+// =============================================================================
+
+from "std/osc" import { saw, sine, square, tri, noise }
+from "std/filter" import { lpf, hpf, svf }
+from "std/fx" import { reverb, delay, compress, limit, drive, bitcrush, chorus }
+from "std/env" import { adsr, ar, lfo }
+from "std/util" import { mix, random }
+from "std/easing" import { cubic, ease_in, ease_out }
+from "std/math" import { sin, PI, max }
+
+// -----------------------------------------------------------------------------
+// Constants
+// -----------------------------------------------------------------------------
+
+const BPM = 138
+const KEY = F minor
+
+// -----------------------------------------------------------------------------
+// Higher-order instrument builders
+// -----------------------------------------------------------------------------
+
+/// Add unison voices to any instrument
+fn with_unison(
+  inst: Instrument,
+  voices: int,
+  spread: float,
+  blend: float = 1.0,
+) -> Instrument {
+  fn(note: Note) -> Signal<float> {
+    let dry = inst(note)
+    let unison_voices = for i in 0..voices {
+      let detune = (i - voices / 2) * spread / voices
+      inst(note |> detune(cents: detune * 100))
+    }
+
+    fn(t) {
+      let unison_sum = unison_voices.map(|v| v(t)).sum() / voices
+      dry(t) * (1.0 - blend) + unison_sum * blend
+    }
+  }
+}
+
+/// Add sub oscillator to any instrument
+fn with_sub(inst: Instrument, octaves_down: int = 1, amount: float = 0.3) -> Instrument {
+  fn(note: Note) -> Signal<float> {
+    let main = inst(note)
+    let sub_freq = note.freq / (2 ^ octaves_down)
+    let sub = sine(sub_freq)
+
+    fn(t) {
+      main(t) + sub(t) * amount
+    }
+  }
+}
+
+/// Apply sidechain ducking to any instrument
+fn with_sidechain(
+  inst: Instrument,
+  trigger: Signal<float>,
+  amount: float,
+  attack: Seconds,
+  release: Seconds,
+) -> Instrument {
+  fn(note: Note) -> Signal<float> {
+    let dry = inst(note)
+
+    fn(t) {
+      let env = envelope_follower(trigger, attack, release)(t)
+      let duck = 1.0 - env * amount
+      dry(t) * duck
+    }
+  }
+}
+
+/// Layer multiple instruments with gains
+fn layer(instruments: [(Instrument, float)]) -> Instrument {
+  fn(note: Note) -> Signal<float> {
+    let signals = instruments.map(|(inst, gain)| (inst(note), gain))
+
+    fn(t) {
+      signals.map(|(sig, gain)| sig(t) * gain).sum()
+    }
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Base oscillator functions
+// -----------------------------------------------------------------------------
+
+/// Supersaw with multiple detuned voices
+fn supersaw_osc(detune: float, voices: int) -> fn(freq: float) -> Signal<float> {
+  fn(freq: float) -> Signal<float> {
+    let oscs = for i in 0..voices {
+      let d = (i - voices / 2) * detune / voices
+      saw(freq * (1.0 + d))
+    }
+
+    fn(t) {
+      oscs.map(|o| o(t)).sum() / voices
+    }
+  }
+}
+
+/// Acid-style oscillator with filter envelope
+fn acid_osc(freq: float, accent: float) -> Signal<float> {
+  let osc = square(freq)
+  let filter_env = ar(a: 5ms, r: 200ms * (1.0 - accent))
+
+  fn(t) {
+    let cutoff = 200 + filter_env(t) * 4000 * accent
+    svf(osc(t), freq: cutoff, res: 0.7, mode: "lp")
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Complex synthesizers
+// -----------------------------------------------------------------------------
+
+instrument lead_synth(
+  brightness: 0.0..1.0 = 0.7,
+  width: 0.0..1.0 = 0.5,
+) {
+  let base = fn(note: Note) -> Signal<float> {
+    supersaw_osc(detune: 0.02 + width * 0.03, voices: 7)(note.freq)
+  }
+
+  let filtered = fn(note: Note) -> Signal<float> {
+    let sig = base(note)
+    let filt_env = adsr(a: 0.01, d: 0.3, s: 0.4, r: 0.2)
+    let cutoff_base = 1000 + brightness * 6000
+
+    fn(t) {
+      let cutoff = cutoff_base * (0.3 + filt_env(t) * 0.7)
+      lpf(sig(t), freq: cutoff, res: 0.3)
+    }
+  }
+
+  out = filtered |> with_unison(voices: 3, spread: 0.01)
+
+  macro intensity(0.0..1.0) {
+    brightness: 0.4 + intensity * 0.5
+    width: intensity * 0.7
+  }
+}
+
+instrument bass_synth(
+  character: "clean" | "growl" | "acid" = "growl",
+) {
+  let oscillator = match character {
+    "clean" -> fn(note: Note) {
+      let sig = sine(note.freq)
+      fn(t) { sig(t) }
+    }
+    "growl" -> fn(note: Note) {
+      let osc = saw(note.freq)
+      let noise_hit = fn(t) {
+        ar(a: 1ms, r: 30ms)(t) * hpf(noise(t), freq: 2000)
+      }
+      fn(t) { osc(t) * 0.8 + noise_hit(t) * 0.2 }
+    }
+    "acid" -> fn(note: Note) { acid_osc(note.freq, accent: note.velocity) }
+  }
+
+  let processed = fn(note: Note) -> Signal<float> {
+    let sig = oscillator(note) |> with_sub(octaves_down: 1, amount: 0.4)
+    let amp_env = adsr(a: 0.005, d: 0.2, s: 0.7, r: 0.15)
+
+    fn(t) {
+      sig(t) * amp_env(t)
+    }
+  }
+
+  out = processed
+
+  macro dirt(0.0..1.0) {
+    -> drive(amount: dirt * 0.6)
+    -> bitcrush(bits: 12 - dirt * 4, mix: dirt * 0.3)
+  }
+}
+
+instrument pad_synth {
+  node osc1 = saw(freq: @pitch)
+  node osc2 = tri(freq: @pitch * 0.999)
+  node osc3 = sine(freq: @pitch * 2.001)
+
+  node mixed = mix [osc1: 0.4, osc2: 0.4, osc3: 0.2]
+
+  mod filter_lfo = lfo(shape: sine, rate: 1/4) -> range(600, 2400)
+
+  node filtered = mixed -> lpf(freq: ~filter_lfo, res: 0.3)
+  node amp = filtered * adsr(a: 0.8, d: 0.3, s: 0.7, r: 1.5)
+
+  out = amp |> with_unison(voices: 4, spread: 0.02)
+}
+
+// -----------------------------------------------------------------------------
+// Effect chains as higher-order functions
+// -----------------------------------------------------------------------------
+
+/// Dub-style delay with filtering and saturation
+fn dub_delay(time: Duration, feedback_amt: float) -> Effect {
+  fn(sig: Signal<float>) -> Signal<float> {
+    let delayed = delay(sig, time: time, feedback: feedback_amt)
+
+    fn(t) {
+      let filtered = lpf(hpf(delayed(t), freq: 300), freq: 2000)
+      let saturated = drive(filtered, amount: 0.2)
+      sig(t) * 0.7 + saturated * 0.5
+    }
+  }
+}
+
+/// Glitch effect with random time shifts and distortion
+fn glitch_effect(chaos: float, seed: int) -> Effect {
+  let rng = random(seed)
+
+  fn(sig: Signal<float>) -> Signal<float> {
+    fn(t) {
+      let should_glitch = rng.next() < chaos * 0.3
+      if should_glitch {
+        let glitch_type = (rng.next() * 4).floor()
+        match glitch_type {
+          0 -> sig(t - rng.next() * 0.1)
+          1 -> sig(t) * (rng.next() * 2)
+          2 -> -sig(t)
+          _ -> bitcrush(sig(t), bits: 4 + rng.next() * 4)
+        }
+      } else {
+        sig(t)
+      }
+    }
+  }
+}
+
+/// Build riser effect
+fn build_riser(duration: Duration, intensity: float) -> Effect {
+  let noise_vol = line { 0: 0, duration: intensity * 0.3 }
+  let filter_freq = curve(cubic(0.3, 0, 0.9, 1)) { 0: 200, duration: 12000 }
+  let drive_amt = line { 0: 0, duration: intensity * 0.4 }
+
+  fn(sig: Signal<float>) -> Signal<float> {
+    fn(t) {
+      let noise_layer = lpf(noise(t), freq: filter_freq(t)) * noise_vol(t)
+      let base = sig(t) + noise_layer
+      drive(lpf(base, freq: filter_freq(t)), amount: drive_amt(t))
+    }
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Patterns
+// -----------------------------------------------------------------------------
+
+pattern drop_bass {
+  F1:1/8(dirt: 0.3) >> F1:1/16(dirt: 0.5) >> F1:1/16(dirt: 0.7)
+  >> r:1/8
+  >> Ab1:1/8(dirt: 0.4) >> r:1/8
+  >> F1:1/4(dirt: 0.8)
+}
+
+pattern drop_bass_variation {
+  drop_bass
+  |> every(4, reverse)
+  |> every(8, |p| p |> stutter(1/32, times: 4))
+}
+
+pattern lead_melody {
+  r:1/8 >> F5:1/8(intensity: 0.5) >> Ab5:1/8(intensity: 0.6)
+  >> C6:1/4(intensity: 0.8) >> Bb5:1/8(intensity: 0.7) >> Ab5:1/8
+  >> G5:1/4(intensity: 0.5) >> F5:1/4(intensity: 0.4)
+}
+
+pattern pad_chords {
+  [F3 Ab3 C4]:2bars
+  >> [Db3 F3 Ab3]:2bars
+  >> [Eb3 G3 Bb3]:2bars
+  >> [C3 Eb3 G3]:2bars
+}
+
+drums main_beat [16] {
+  kick:  x . . . x . . . x . . . x . . x
+  snare: . . . . x . . . . . . . x . . .
+  hat:   x . x . x . x . x . x . x . x .
+  clap:  . . . . x . . . . . . . x . . .
+}
+
+drums buildup_beat [16] {
+  kick:  x . x . x . x . x x x x x x x x
+  snare: . . . . . . . . x x x x x x x x
+  hat:   x x x x x x x x x x x x x x x x
+}
+
+// -----------------------------------------------------------------------------
+// Synthesizer instances
+// -----------------------------------------------------------------------------
+
+synth lead = lead_synth(brightness: 0.7, width: 0.5)
+synth bass = bass_synth(character: "growl")
+synth pad = pad_synth
+synth drums_inst = drum_machine(kit: "electronic")
+
+let kick_signal = drums_inst.kick
+
+// -----------------------------------------------------------------------------
+// Tracks
+// -----------------------------------------------------------------------------
+
+track lead_track {
+  lead plays lead_melody
+  -> dub_delay(time: 3/8, feedback_amt: 0.4)
+  -> reverb(size: 0.6, mix: 0.3)
+}
+
+track bass_track {
+  bass plays drop_bass_variation
+    |> with_sidechain(trigger: kick_signal, amount: 0.7, attack: 1ms, release: 100ms)
+  -> compress(ratio: 4, threshold: -12db)
+}
+
+track pad_track {
+  pad plays pad_chords
+    |> with_sidechain(trigger: kick_signal, amount: 0.4, attack: 5ms, release: 200ms)
+  -> reverb(size: 0.8, mix: 0.4)
+}
+
+track drums_track {
+  drums_inst plays main_beat
+  -> compress(ratio: 3, threshold: -10db)
+}
+
+// -----------------------------------------------------------------------------
+// Song
+// -----------------------------------------------------------------------------
+
+song emergence {
+  ctx tempo = BPM
+  ctx time = 4/4
+  ctx key = KEY
+
+  section intro {
+    pad_track:8bars
+      |> volume(line { 0: 0, 4bars: 0.6, 8bars: 0.8 })
+      |> lpf(line { 0: 400, 8bars: 2000 })
+  }
+
+  section build {
+    ctx tempo = BPM -> (BPM + 4) over 8bars ease_in
+
+    pad_track:8bars
+    + drums_track with { pattern: buildup_beat }:8bars
+        |> volume(line { 0: 0.5, 8bars: 1.0 })
+  }
+
+  section drop {
+    ctx tempo = BPM
+
+    bass_track:16bars
+    + pad_track:16bars |> volume(0.6)
+    + drums_track:16bars
+    + lead_track at 8bars:8bars
+  }
+
+  section breakdown {
+    pad_track:8bars
+      |> lpf(line { 0: 4000, 4bars: 800, 8bars: 4000 })
+    + lead_track:8bars |> volume(0.7)
+  }
+
+  section build_2 {
+    ctx tempo = BPM -> (BPM + 8) over 8bars cubic(0.2, 0, 0.8, 1)
+
+    pad_track:8bars
+    + bass_track:8bars
+        |> lpf(line { 0: 500, 8bars: 8000 })
+    + drums_track with { pattern: buildup_beat }:8bars
+        |> volume(line { 0: 0.6, 8bars: 1.2 })
+  }
+
+  section drop_2 {
+    ctx tempo = BPM + 8
+
+    bass_track with { pattern: drop_bass_variation |> transpose(5) }:16bars
+    + pad_track |> transpose(5):16bars
+    + drums_track:16bars
+    + lead_track |> transpose(5):16bars
+  }
+
+  section outro {
+    ctx tempo = (BPM + 8) -> BPM over 8bars ease_out
+
+    pad_track:8bars
+      |> volume(line { 0: 0.8, 8bars: 0 })
+    + lead_track:4bars
+      |> volume(line { 0: 0.6, 4bars: 0 })
+  }
+
+  structure {
+    intro
+    >> build
+    >> drop
+    >> breakdown
+    >> build_2
+    >> drop_2
+    >> outro
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Mixing and Master
+// -----------------------------------------------------------------------------
+
+bus bass_bus {
+  inputs: [bass_track]
+  -> eq(low_shelf: +2db @ 60hz, cut: -3db @ 200hz)
+  -> compress(ratio: 4, threshold: -10db)
+}
+
+bus music_bus {
+  inputs: [pad_track, lead_track]
+  -> compress(ratio: 2, threshold: -12db)
+}
+
+master {
+  mix [
+    drums_track: 0db,
+    bass_bus: -1db,
+    music_bus: -2db,
+  ]
+  -> eq(low_cut: 25hz, high_shelf: +1db @ 10khz)
+  -> compress(ratio: 2, threshold: -6db, attack: 10ms, release: 100ms)
+  -> limit(ceiling: -0.3db)
+}
+
+export song emergence
+export master

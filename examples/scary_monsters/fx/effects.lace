@@ -1,0 +1,191 @@
+// =============================================================================
+// Scary Monsters - Effects and Processing
+// =============================================================================
+
+from "std/fx" import {
+  reverb, delay, compress, limit,
+  drive, bitcrush, saturate,
+  chorus, flanger, phaser,
+  eq, hpf, lpf,
+  beat_repeat, granular, varispeed,
+}
+from "std/easing" import { cubic }
+
+// -----------------------------------------------------------------------------
+// Spatial Effects
+// -----------------------------------------------------------------------------
+
+export effect small_room {
+  reverb(size: 0.3, damping: 0.6, mix: 0.2)
+}
+
+export effect large_hall {
+  reverb(size: 0.85, damping: 0.4, mix: 0.35)
+}
+
+export effect huge_verb {
+  reverb(size: 0.95, damping: 0.3, predelay: 30ms, mix: 0.5)
+}
+
+export effect slapback {
+  delay(time: 1/8, feedback: 0.2, mix: 0.25)
+}
+
+export effect ping_pong {
+  delay(time: 3/16, feedback: 0.45, ping_pong: true, mix: 0.3)
+}
+
+// -----------------------------------------------------------------------------
+// Distortion / Saturation
+// -----------------------------------------------------------------------------
+
+export effect warm_saturate {
+  saturate(amount: 0.2, mode: "tape")
+}
+
+export effect aggressive_drive {
+  drive(amount: 0.6, mode: "hard")
+  -> eq(low_shelf: -2db @ 100hz)
+}
+
+export effect destroy {
+  drive(amount: 0.8)
+  -> bitcrush(bits: 8, rate: 0.7)
+  -> compress(ratio: 8, threshold: -12db)
+}
+
+// -----------------------------------------------------------------------------
+// Dynamics
+// -----------------------------------------------------------------------------
+
+export effect glue_compress {
+  compress(ratio: 2, threshold: -12db, attack: 30ms, release: 150ms)
+}
+
+export effect smash_compress {
+  compress(ratio: 10, threshold: -20db, attack: 1ms, release: 50ms)
+}
+
+export effect pump_compress(sidechain: Signal<float>) {
+  compress(
+    ratio: 8,
+    threshold: -25db,
+    attack: 1ms,
+    release: 150ms,
+    sidechain: sidechain,
+  )
+}
+
+export effect master_limit {
+  limit(ceiling: -0.3db, release: 50ms)
+}
+
+// -----------------------------------------------------------------------------
+// Movement / Modulation
+// -----------------------------------------------------------------------------
+
+export effect wide_chorus {
+  chorus(rate: 0.5, depth: 0.4, mix: 0.4)
+}
+
+export effect dark_flanger {
+  flanger(rate: 1/4, depth: 0.6, feedback: 0.5, mix: 0.3)
+  -> lpf(freq: 3000)
+}
+
+export effect swirl_phaser {
+  phaser(rate: 1/2, depth: 0.7, stages: 6, mix: 0.4)
+}
+
+// -----------------------------------------------------------------------------
+// Filter Effects
+// -----------------------------------------------------------------------------
+
+export effect telephone {
+  hpf(freq: 400)
+  -> lpf(freq: 3000)
+  -> saturate(amount: 0.3)
+}
+
+export effect radio {
+  hpf(freq: 300)
+  -> lpf(freq: 4000)
+  -> compress(ratio: 4, threshold: -15db)
+}
+
+export effect lo_cut {
+  hpf(freq: 80)
+}
+
+export effect hi_cut(freq: 1000..10000 = 5000) {
+  lpf(freq: freq)
+}
+
+// -----------------------------------------------------------------------------
+// Build / Transition Effects
+// -----------------------------------------------------------------------------
+
+export effect filter_sweep(
+  from_freq: 200..20000 = 200,
+  to_freq: 200..20000 = 8000,
+  duration: 1bar..16bars = 4bars,
+) {
+  let sweep = line { 0: from_freq, duration: to_freq }
+  lpf(freq: ~sweep, res: 0.5)
+}
+
+export effect riser_filter {
+  let sweep = curve(cubic(0.3, 0, 0.9, 1)) {
+    0: 200
+    6bars: 400
+    7bars: 2000
+    8bars: 12000
+  }
+  lpf(freq: ~sweep, res: 0.6)
+  -> saturate(amount: 0.2)
+}
+
+export effect drop_filter {
+  let sweep = line { 0: 8000, 1/8: 200 }
+  lpf(freq: ~sweep, res: 0.4)
+}
+
+// -----------------------------------------------------------------------------
+// Glitch Effects
+// -----------------------------------------------------------------------------
+
+export effect stutter(rate: 1/32..1/4 = 1/16, mix_amt: 0.0..1.0 = 0.5) {
+  beat_repeat(grid: rate, length: rate * 2, mix: mix_amt)
+}
+
+export effect glitch_out(chaos: 0.0..1.0 = 0.5) {
+  granular(
+    size: 20ms + chaos * 80ms,
+    spray: chaos * 50ms,
+    pitch_variance: chaos * 0.3,
+    reverse_chance: chaos * 0.3,
+    mix: 0.5 + chaos * 0.4,
+  )
+}
+
+export effect tape_stop(duration: 1/16..1 = 1/4) {
+  let speed = line { 0: 1.0, duration: 0.0 }
+  varispeed(rate: ~speed)
+}
+
+// -----------------------------------------------------------------------------
+// Mastering Chain
+// -----------------------------------------------------------------------------
+
+export effect master_chain {
+  eq(
+    low_cut: 25hz,
+    low_shelf: +1db @ 80hz,
+    cut: -2db @ 300hz,
+    presence: +1db @ 4khz,
+    high_shelf: +0.5db @ 12khz,
+  )
+  -> compress(ratio: 1.5, threshold: -8db, attack: 20ms, release: 150ms)
+  -> saturate(amount: 0.1, mode: "tape")
+  -> limit(ceiling: -0.3db)
+}

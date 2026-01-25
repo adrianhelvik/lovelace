@@ -1,0 +1,223 @@
+// =============================================================================
+// "Dissolution" - Ambient generative piece
+// Demonstrates: Free time, temporal numerics, generative patterns, fn usage
+// =============================================================================
+
+from "std/osc" import { sine, tri, noise }
+from "std/filter" import { lpf }
+from "std/fx" import { reverb }
+from "std/env" import { ar }
+from "std/util" import { random, mix }
+from "std/math" import { sin, PI }
+
+// -----------------------------------------------------------------------------
+// Constants
+// -----------------------------------------------------------------------------
+
+const DURATION = 12:00
+const ROOT = 55hz
+const HARMONICS = [1, 2, 3, 4, 5, 6, 7, 8]
+
+const RATIOS = {
+  unison: 1/1,
+  octave: 2/1,
+  fifth: 3/2,
+  fourth: 4/3,
+  major_third: 5/4,
+  minor_third: 6/5,
+}
+
+// -----------------------------------------------------------------------------
+// Temporal functions
+// -----------------------------------------------------------------------------
+
+/// Slow sine drift
+fn drift(rate: float, depth: float) -> Signal<float> {
+  fn(t: Seconds) {
+    sin(t * rate * 2 * PI) * depth
+  }
+}
+
+/// Random walk with smoothing (Perlin noise based)
+fn wandering(speed: float, range: float, seed: int) -> Signal<float> {
+  let rng = random(seed)
+  fn(t: Seconds) {
+    rng.perlin(t * speed) * range
+  }
+}
+
+/// Breathing envelope - slow inhale/exhale cycle
+fn breathe(cycle: Seconds, hold: float) -> Signal<float> {
+  fn(t: Seconds) {
+    let phase = (t % cycle) / cycle
+    if phase < 0.4 {
+      phase / 0.4
+    } else if phase < 0.4 + hold {
+      1.0
+    } else {
+      1.0 - (phase - 0.4 - hold) / (0.6 - hold)
+    }
+  }
+}
+
+/// Generate sparse event times
+fn generate_events(
+  start: Seconds,
+  end: Seconds,
+  min_gap: Seconds,
+  max_gap: Seconds,
+  seed: int,
+) -> [Seconds] {
+  let rng = random(seed)
+  var times: [Seconds] = []
+  var current = start
+
+  while current < end {
+    times = times.append(current)
+    let gap = min_gap + rng.next() * (max_gap - min_gap)
+    current = current + gap
+  }
+
+  times
+}
+
+// -----------------------------------------------------------------------------
+// Generative drone
+// -----------------------------------------------------------------------------
+
+fn harmonic_drone(
+  fundamental: float,
+  harmonics: [int],
+  seed: int,
+) -> Instrument {
+  fn(note: Note) -> Signal<float> {
+    let base_freq = fundamental * (RATIOS[note.interval] ?? 1.0)
+
+    let partials = for (i, h) in harmonics.enumerate() {
+      let freq_drift = drift(rate: 0.01 + i * 0.005, depth: h * 0.5)
+      let amp_drift = wandering(speed: 0.02, range: 0.3, seed: seed + i)
+
+      fn(t: Seconds) {
+        let freq = base_freq * h + freq_drift(t)
+        let amp = (1.0 / h) * (0.7 + amp_drift(t))
+        sine(freq)(t) * amp
+      }
+    }
+
+    fn(t: Seconds) {
+      let sum = partials.map(|p| p(t)).sum()
+      sum / harmonics.len()
+    }
+  }
+}
+
+synth drone {
+  harmonic_drone(ROOT, HARMONICS, seed: 42)
+  -> lpf(freq: ~wandering(0.01, 800hz, seed: 99) + 400hz)
+  -> reverb(size: 0.95, mix: 0.6)
+}
+
+// -----------------------------------------------------------------------------
+// Texture layer
+// -----------------------------------------------------------------------------
+
+fn shimmer_texture(base_freq: float, seed: int) -> Signal<float> {
+  let source = tri(freq: base_freq)
+  let density = breathe(cycle: 30s, hold: 0.2)
+  let rng = random(seed)
+
+  fn(t: Seconds) {
+    let num_grains = (density(t) * 20).floor()
+    var sum = 0.0
+
+    for i in 0..num_grains {
+      let offset = rng.next() * 0.2
+      let pitch_var = 0.5 + rng.next() * 1.5
+      let amp = rng.next() * 0.3
+      sum = sum + source(t - offset) * pitch_var * amp
+    }
+
+    sum / max(num_grains, 1)
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Piece structure (free time)
+// -----------------------------------------------------------------------------
+
+piece dissolution {
+  ctx tempo = free
+  ctx time = free
+
+  layer foundation {
+    drone(interval: unison) at 0s for DURATION
+      |> volume(line { 0s: 0, 30s: 0.6, 11:00: 0.6, DURATION: 0 })
+  }
+
+  layer fifth {
+    drone(interval: fifth) at 1:00 for 10:30
+      |> volume(line { 0s: 0, 1:00: 0.4, 9:00: 0.4, 10:30: 0 })
+  }
+
+  layer octave {
+    drone(interval: octave) at 3:00 for 6:00
+      |> volume(line { 0s: 0, 2:00: 0.3, 4:00: 0.3, 6:00: 0 })
+      |> pan(~wandering(0.005, 0.5, seed: 77))
+  }
+
+  layer textures {
+    let cloud_times = generate_events(
+      start: 2:00,
+      end: 10:00,
+      min_gap: 30s,
+      max_gap: 90s,
+      seed: 123,
+    )
+
+    for (i, time) in cloud_times.enumerate() {
+      let texture = shimmer_texture(ROOT * 4, seed: i)
+        |> volume(~breathe(15s, 0.3) * 0.4)
+        -> reverb(size: 0.9, mix: 0.7)
+
+      texture at time for 45s
+    }
+  }
+
+  layer bells {
+    let bell_times = generate_events(
+      start: 4:00,
+      end: 11:00,
+      min_gap: 15s,
+      max_gap: 45s,
+      seed: 456,
+    )
+
+    let bell_pitches = [8, 10, 12, 15, 16]
+    let rng = random(789)
+
+    for (i, time) in bell_times.enumerate() {
+      let pitch = ROOT * bell_pitches[i % bell_pitches.len()]
+
+      sine(pitch)
+        -> ar(a: 10ms, r: 8s)
+        -> reverb(size: 0.95, mix: 0.8)
+        at time
+        |> volume(0.2)
+        |> pan(rng.next() * 1.6 - 0.8)
+    }
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Master
+// -----------------------------------------------------------------------------
+
+master {
+  dissolution
+  -> eq(low_cut: 20hz, high_shelf: -1db @ 10khz)
+  -> compress(ratio: 1.2, threshold: -12db)
+  -> limit(ceiling: -0.5db)
+}
+
+export piece dissolution
+export master

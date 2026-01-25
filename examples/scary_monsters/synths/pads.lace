@@ -1,0 +1,90 @@
+// =============================================================================
+// Scary Monsters - Pads and Atmospheric Synths
+// =============================================================================
+
+from "std/osc" import { saw, sine, tri, noise }
+from "std/filter" import { lpf, hpf }
+from "std/fx" import { chorus, reverb }
+from "std/env" import { adsr }
+from "std/util" import { mix }
+
+// -----------------------------------------------------------------------------
+// Ethereal Pad
+// -----------------------------------------------------------------------------
+
+export instrument ethereal_pad(
+  brightness: 0.0..1.0 = 0.4,
+  width: 0.0..1.0 = 0.7,
+) {
+  node osc1 = tri(freq: @pitch)
+  node osc2 = sine(freq: @pitch * 2.002)
+  node osc3 = tri(freq: @pitch * 0.999)
+
+  node mixed = mix [osc1: 0.5, osc2: 0.2 * brightness, osc3: 0.3]
+
+  node filtered = mixed -> lpf(freq: 800 + brightness * 2000, res: 0.2)
+
+  node amp_env = adsr(a: 0.8, d: 0.5, s: 0.7, r: 2.0)
+
+  out = filtered * amp_env
+    -> chorus(rate: 0.3, depth: 0.4 * width, mix: 0.4)
+}
+
+// -----------------------------------------------------------------------------
+// Dark Pad
+// -----------------------------------------------------------------------------
+
+export instrument dark_pad(
+  menace: 0.0..1.0 = 0.5,
+) {
+  node osc1 = saw(freq: @pitch)
+  node osc2 = saw(freq: @pitch * 0.501)
+  node osc_noise = noise -> lpf(freq: 500) -> *(0.05)
+
+  node mixed = mix [osc1: 0.4, osc2: 0.4, osc_noise: menace * 0.2]
+
+  mod filter_drift = lfo(shape: sine, rate: 1/8) -> range(300, 800)
+
+  node filtered = mixed -> lpf(freq: ~filter_drift, res: 0.3 + menace * 0.3)
+
+  node amp_env = adsr(a: 1.2, d: 0.3, s: 0.8, r: 1.5)
+
+  out = filtered * amp_env
+}
+
+// -----------------------------------------------------------------------------
+// Rise Pad
+// -----------------------------------------------------------------------------
+
+export instrument rise_pad {
+  node osc1 = saw(freq: @pitch)
+  node osc2 = saw(freq: @pitch * 1.003)
+  node osc3 = saw(freq: @pitch * 0.997)
+
+  node mixed = mix [osc1: 0.4, osc2: 0.3, osc3: 0.3]
+
+  mod filter_rise = adsr(a: 4, d: 0, s: 1, r: 0.5) -> range(400, 4000)
+
+  node filtered = mixed -> lpf(freq: ~filter_rise, res: 0.4)
+  node amp_env = adsr(a: 2, d: 0, s: 1, r: 1)
+
+  out = filtered * amp_env
+}
+
+// -----------------------------------------------------------------------------
+// Pluck
+// -----------------------------------------------------------------------------
+
+export instrument pluck(
+  brightness: 0.0..1.0 = 0.6,
+) {
+  node osc = saw(freq: @pitch)
+
+  mod filt_env = adsr(a: 0.001, d: 0.3, s: 0, r: 0.3)
+    -> range(500, 2000 + brightness * 6000)
+
+  node filtered = osc -> lpf(freq: ~filt_env, res: 0.3)
+  node amp_env = adsr(a: 0.001, d: 0.4, s: 0, r: 0.4)
+
+  out = filtered * amp_env
+}

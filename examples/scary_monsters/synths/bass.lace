@@ -1,0 +1,168 @@
+// =============================================================================
+// Scary Monsters - Bass Synthesizers
+// =============================================================================
+
+from "std/osc" import { saw, square, sine, noise }
+from "std/filter" import { lpf, hpf, bpf }
+from "std/fx" import { drive, bitcrush, compress }
+from "std/env" import { adsr, ar }
+from "std/util" import { mix, slew }
+
+// -----------------------------------------------------------------------------
+// Formant data
+// -----------------------------------------------------------------------------
+
+const FORMANTS = {
+  a: { f1: 800,  f2: 1200, f3: 2500 },
+  e: { f1: 350,  f2: 2000, f3: 2800 },
+  i: { f1: 270,  f2: 2300, f3: 3000 },
+  o: { f1: 450,  f2: 800,  f3: 2500 },
+  u: { f1: 325,  f2: 700,  f3: 2500 },
+}
+
+// -----------------------------------------------------------------------------
+// Formant filter effect
+// -----------------------------------------------------------------------------
+
+effect formant_filter(
+  vowel: string | Mod<string>,
+  q: 5.0..30.0 = 15.0,
+  smoothing: 0ms..50ms = 8ms,
+) {
+  let f = match vowel {
+    string -> FORMANTS[vowel]
+    _ -> FORMANTS[sample(vowel)]
+  }
+
+  node f1 = bpf(freq: slew(f.f1, smoothing), q: q)
+  node f2 = bpf(freq: slew(f.f2, smoothing), q: q)
+  node f3 = bpf(freq: slew(f.f3, smoothing), q: q)
+
+  @input -> f1
+  @input -> f2
+  @input -> f3
+
+  out = mix [f1: 1.0, f2: 0.7, f3: 0.4]
+}
+
+// -----------------------------------------------------------------------------
+// Scary Monster Bass
+// -----------------------------------------------------------------------------
+
+export instrument scary_bass(
+  aggression: 0.0..1.0 = 0.7,
+  vowel_speed: 1/16..1/2 = 1/8,
+) {
+  node osc_main = saw(freq: @pitch)
+  node osc_sub = sine(freq: @pitch / 2)
+  node osc_squish = square(freq: @pitch * 0.998)
+
+  node osc_mix = mix [
+    osc_main: 0.5,
+    osc_squish: 0.3 * aggression,
+    osc_sub: 0.3 * (1 - aggression * 0.5),
+  ]
+
+  node amp_env = adsr(
+    a: 0.005,
+    d: 0.15 * (1 - aggression * 0.5),
+    s: 0.6,
+    r: 0.1,
+  )
+
+  node filtered = osc_mix -> formant_filter(vowel: ~@vowel, q: 12 + aggression * 8)
+  node driven = filtered -> drive(amount: 0.3 + aggression * 0.4)
+  node shaped = driven -> lpf(freq: 4000 + aggression * 4000, res: 0.2)
+
+  out = shaped * amp_env
+
+  macro growl(0.0..1.0) {
+    aggression: growl
+    formant_filter.q: 12 + growl * 10
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Growl Bass
+// -----------------------------------------------------------------------------
+
+export instrument growl_bass(
+  dirt: 0.0..1.0 = 0.6,
+) {
+  node osc1 = saw(freq: @pitch)
+  node osc2 = saw(freq: @pitch * 1.005)
+  node osc_noise = noise -> ar(a: 0.001, r: 0.03) -> hpf(freq: 2000)
+
+  node osc_mix = mix [osc1: 0.5, osc2: 0.4, osc_noise: 0.1 * dirt]
+
+  mod filt_env = adsr(a: 0.01, d: 0.25, s: 0.3, r: 0.2) -> range(200, 3000)
+
+  node filtered = osc_mix -> lpf(freq: ~filt_env, res: 0.6 + dirt * 0.3)
+  node driven = filtered -> drive(amount: 0.4 + dirt * 0.4)
+  node crushed = driven -> bitcrush(bits: 12 - dirt * 6, mix: dirt * 0.3)
+
+  node amp_env = adsr(a: 0.005, d: 0.2, s: 0.7, r: 0.15)
+
+  out = crushed * amp_env
+}
+
+// -----------------------------------------------------------------------------
+// Reese Bass
+// -----------------------------------------------------------------------------
+
+export instrument reese_bass(
+  detune: 0.0..0.1 = 0.02,
+  voices: 2..8 = 4,
+) {
+  let oscs = for i in 0..voices {
+    saw(freq: @pitch * (1 + (i - voices / 2) * detune / voices))
+  }
+
+  node mixed = mix(oscs)
+
+  mod filt_lfo = lfo(shape: tri, rate: 1/4) -> range(400, 2000)
+
+  node filtered = mixed -> lpf(freq: ~filt_lfo, res: 0.4)
+  node amp_env = adsr(a: 0.02, d: 0.3, s: 0.8, r: 0.3)
+
+  out = filtered * amp_env
+}
+
+// -----------------------------------------------------------------------------
+// Sub Bass
+// -----------------------------------------------------------------------------
+
+export instrument sub_bass {
+  node osc = sine(freq: @pitch)
+  node amp_env = adsr(a: 0.01, d: 0.1, s: 1.0, r: 0.2)
+
+  out = osc * amp_env -> lpf(freq: 120)
+}
+
+// -----------------------------------------------------------------------------
+// Wobble Bass
+// -----------------------------------------------------------------------------
+
+export instrument wobble_bass(
+  wobble_rate: 1/8..2 = 1/4,
+  wobble_depth: 0.0..1.0 = 0.8,
+) {
+  node osc = saw(freq: @pitch)
+  node osc_sq = square(freq: @pitch * 0.5)
+
+  node mixed = mix [osc: 0.6, osc_sq: 0.4]
+
+  mod wobble = lfo(shape: sine, rate: wobble_rate)
+    -> range(200, 200 + wobble_depth * 3000)
+
+  node filtered = mixed -> lpf(freq: ~wobble, res: 0.7)
+  node driven = filtered -> drive(amount: 0.5)
+
+  node amp_env = adsr(a: 0.01, d: 0.2, s: 0.7, r: 0.2)
+
+  out = driven * amp_env
+
+  macro rate(options: [1/8, 1/4, 1/2, 1]) {
+    wobble_rate: rate
+  }
+}

@@ -1,0 +1,349 @@
+// =============================================================================
+// "Asymmetry" - Prog/Jazz fusion
+// Demonstrates: Changing meters, tempo variations, complex harmony, improvisation
+// =============================================================================
+
+from "std/instruments" import { fender_rhodes, upright_bass, drum_kit, trumpet, tenor_sax }
+from "std/fx" import { reverb, compress, chorus, delay }
+from "std/easing" import { cubic, ease_in_out }
+from "std/improv" import { solo_over_changes, approach_notes }
+from "std/util" import { choose }
+
+// -----------------------------------------------------------------------------
+// Constants
+// -----------------------------------------------------------------------------
+
+const TITLE = "Asymmetry"
+const BASE_TEMPO = 144
+
+const A_SECTION = [
+  { chord: Dm9, duration: 7/8 },
+  { chord: Ebmaj7#11, duration: 7/8 },
+  { chord: Am11, duration: 4/4 },
+  { chord: Gmaj9, duration: 5/4 },
+]
+
+const B_SECTION = [
+  { chord: Fm9, duration: 4/4 },
+  { chord: Bb13, duration: 4/4 },
+  { chord: Ebmaj9, duration: 4/4 },
+  { chord: Abmaj7, duration: 2/4 },
+  { chord: Db9#11, duration: 2/4 },
+]
+
+const C_SECTION = [
+  { chord: Em11, duration: 15/8 },
+  { chord: Cmaj9#11, duration: 15/8 },
+]
+
+const SCALES = {
+  Dm9: D dorian,
+  Ebmaj7#11: Eb lydian,
+  Am11: A dorian,
+  Gmaj9: G ionian,
+  Fm9: F dorian,
+  Bb13: Bb mixolydian,
+  Ebmaj9: Eb ionian,
+  Abmaj7: Ab ionian,
+  Db9#11: Db lydian_dominant,
+  Em11: E dorian,
+  Cmaj9#11: C lydian,
+}
+
+// -----------------------------------------------------------------------------
+// Instruments
+// -----------------------------------------------------------------------------
+
+synth rhodes = fender_rhodes(model: "mark_i", drive: 0.2)
+  -> chorus(rate: 0.4, depth: 0.3, mix: 0.3)
+  -> reverb(size: 0.3, mix: 0.2)
+
+synth bass = upright_bass(pickup_blend: 0.6)
+  -> compress(ratio: 3, threshold: -12db)
+
+synth drums = drum_kit(style: "jazz_fusion", tuning: "high")
+
+synth horn = trumpet(mute: "harmon", vibrato: 0.3)
+  -> delay(time: 1/4, feedback: 0.25, mix: 0.2)
+  -> reverb(size: 0.4, mix: 0.25)
+
+synth sax = tenor_sax(breathiness: 0.4)
+  -> compress(ratio: 2, threshold: -15db)
+  -> reverb(size: 0.35, mix: 0.2)
+
+// -----------------------------------------------------------------------------
+// Pattern generators
+// -----------------------------------------------------------------------------
+
+/// Generate comping pattern that adapts to time signature
+fn comp_pattern(chord: Chord, time_sig: TimeSignature) -> Pattern {
+  let hits = match time_sig {
+    7/8 -> [1, 4, 6]
+    4/4 -> [1, 3.5, 4.5]
+    5/4 -> [1, 3, 4.5]
+    2/4 -> [1.5]
+    15/8 -> [1, 4, 7, 10, 14]
+    _ -> [1]
+  }
+
+  for beat in hits {
+    chord at beat:1/8
+  }
+}
+
+/// Generate walking bass line over changes
+fn walking_bass(changes: [ChordChange], feel: "straight" | "swing" = "swing") -> Pattern {
+  var pattern: Pattern = []
+
+  for (i, change) in changes.enumerate() {
+    let beats = change.duration.beats()
+    let chord_tones = [change.chord.root, change.chord.third, change.chord.fifth, change.chord.seventh]
+    let next_root = changes[(i + 1) % changes.len()].chord.root
+    let approach = approach_notes(target: next_root)
+
+    for j in 0..beats {
+      let note = if j == beats - 1 && approach.len() > 0 {
+        approach[0]
+      } else {
+        choose(chord_tones, seed: i * 100 + j)
+      }
+      pattern = pattern.append(note:1/4)
+    }
+  }
+
+  if feel == "swing" {
+    pattern |> swing(0.6)
+  } else {
+    pattern
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Drum patterns
+// -----------------------------------------------------------------------------
+
+drums seven_eight [7] {
+  kick:  x . . x . . .
+  snare: . . x . . x .
+  hat:   x x x x x x x
+  ride:  x . x . x . x
+}
+
+drums four_four_swing [8] {
+  kick:  x . . . x . . .
+  snare: . . x . . . x .
+  ride:  x . x x . x . x
+}
+
+drums five_four [10] {
+  kick:  x . . . . x . . . .
+  snare: . . x . . . . x . .
+  ride:  x . x . x x . x . x
+}
+
+drums fifteen_eight [15] {
+  kick:  x . . . . . . x . . . . . . .
+  snare: . . . x . . . . . . x . . . .
+  ride:  x . x . x . x x . x . x . x .
+}
+
+// -----------------------------------------------------------------------------
+// Melodies
+// -----------------------------------------------------------------------------
+
+pattern head_a {
+  r:1/8 >> D5:1/8 >> F5:1/4 >> E5:3/8
+  >> Eb5:1/4 >> G5:1/4 >> Bb5:1/8
+  >> A5:1/4 >> G5:1/8 >> E5:1/8 >> D5:1/4 >> C5:1/4
+  >> B4:1/2 >> D5:1/4 >> G5:1/4 >> A5:1/4
+}
+
+pattern head_b {
+  F5:1/4 >> Ab5:1/4 >> C6:1/4 >> Bb5:1/4
+  >> Ab5:1/4 >> G5:1/4 >> F5:1/2
+  >> Eb5:1/2 >> D5:1/4 >> Eb5:1/4
+  >> Db5:1/4 >> Eb5:1/4
+}
+
+pattern head_c {
+  E5:3/8 >> G5:1/4 >> B5:3/8 >> A5:1/4 >> G5:1/4 >> E5:1/4
+  >> C5:1/2 >> D5:1/4 >> E5:3/8 >> G5:1/4 >> A5:3/8
+}
+
+// -----------------------------------------------------------------------------
+// Tracks
+// -----------------------------------------------------------------------------
+
+track rhodes_track {
+  rhodes plays comp_pattern(Dm9, 4/4)
+  -> reverb(size: 0.3, mix: 0.2)
+}
+
+track bass_track {
+  bass plays walking_bass(A_SECTION)
+}
+
+track drums_track {
+  drums plays four_four_swing
+  -> compress(ratio: 2, threshold: -10db)
+}
+
+track horn_track {
+  horn plays head_a
+}
+
+track sax_track {
+  sax plays head_a |> transpose(-12)
+}
+
+// -----------------------------------------------------------------------------
+// Song
+// -----------------------------------------------------------------------------
+
+song asymmetry {
+  ctx tempo = BASE_TEMPO
+  ctx swing = 0.6
+  ctx key = D dorian
+
+  section intro {
+    ctx time = 7/8
+
+    rhodes plays [Dm9]:4bars |> arpeggiate(style: "up", rate: 1/8)
+    + drums plays seven_eight:4bars |> volume(0.6)
+  }
+
+  section head_in {
+    for change in A_SECTION {
+      ctx time = change.duration
+
+      let drum_pattern = match change.duration {
+        7/8 -> seven_eight
+        4/4 -> four_four_swing
+        5/4 -> five_four
+        _ -> four_four_swing
+      }
+
+      horn plays head_a.segment(change):1bar
+      + sax plays head_a.segment(change) |> transpose(-12):1bar
+      + rhodes plays comp_pattern(change.chord, change.duration):1bar
+      + bass plays walking_bass([change]):1bar
+      + drums plays drum_pattern:1bar
+    }
+
+    ctx time = 4/4
+    for change in B_SECTION {
+      ctx time = change.duration
+
+      horn plays head_b.segment(change):1bar
+      + rhodes plays comp_pattern(change.chord, change.duration):1bar
+      + bass plays walking_bass([change]):1bar
+      + drums plays four_four_swing:1bar
+    }
+
+    for change in C_SECTION {
+      ctx time = 15/8
+
+      horn plays head_c.segment(change):1bar
+      + sax plays head_c.segment(change) |> harmonize(interval: 3):1bar
+      + rhodes plays comp_pattern(change.chord, 15/8):1bar
+      + bass plays walking_bass([change]):1bar
+      + drums plays fifteen_eight:1bar
+    }
+  }
+
+  section trumpet_solo {
+    ctx time = 4/4
+
+    let solo_changes = A_SECTION ++ B_SECTION
+    let num_choruses = 2
+
+    for chorus_num in 0..num_choruses {
+      horn plays solo_over_changes(
+        changes: solo_changes,
+        scales: SCALES,
+        intensity: 0.4 + chorus_num * 0.2,
+        seed: 1000 + chorus_num,
+      ):16bars
+        |> humanize(time: 10ms, velocity: 0.15)
+      + rhodes plays comp_pattern(solo_changes):16bars |> humanize(time: 8ms)
+      + bass plays walking_bass(solo_changes):16bars
+      + drums plays four_four_swing:16bars
+    }
+  }
+
+  section trading_fours {
+    ctx time = 4/4
+
+    let traders = [horn, sax, rhodes, drums]
+    let trade_changes = A_SECTION.take(2)
+
+    for round in 0..2 {
+      for (i, soloist) in traders.enumerate() {
+        soloist plays solo_over_changes(
+          changes: trade_changes,
+          intensity: 0.6 + round * 0.15,
+          seed: 2000 + round * 10 + i,
+        ):4bars
+        + rhodes plays comp_pattern(trade_changes):4bars
+        + bass plays walking_bass(trade_changes):4bars
+        + drums plays four_four_swing:4bars
+      }
+    }
+  }
+
+  section head_out {
+    ctx dynamics = f
+
+    head_in.content
+      |> volume(1.1)
+  }
+
+  section coda {
+    ctx tempo = BASE_TEMPO -> (BASE_TEMPO * 0.6) over 8bars cubic(0.8, 0, 0.2, 1)
+    ctx time = 4/4
+
+    rhodes plays [Dm9, Ebmaj7#11, Dm9]:8bars
+      |> arpeggiate(style: "free", rate: line { 0: 1/4, 8bars: 1/2 })
+    + bass plays D2:8bars
+    + drums plays four_four_swing:4bars >> r:4bars
+
+    [horn, sax, rhodes] plays Dm9:2bars
+      |> volume(line { 0: 1, 2bars: 0 })
+  }
+
+  structure {
+    intro
+    >> head_in
+    >> trumpet_solo
+    >> trading_fours
+    >> head_out
+    >> coda
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Mixing
+// -----------------------------------------------------------------------------
+
+bus rhythm_section {
+  inputs: [rhodes, bass, drums]
+  -> compress(ratio: 1.5, threshold: -10db)
+}
+
+bus horns {
+  inputs: [horn, sax]
+  -> eq(presence: +2db @ 2khz)
+}
+
+master {
+  mix [
+    rhythm_section: -2db,
+    horns: 0db,
+  ]
+  -> eq(low_cut: 35hz)
+  -> compress(ratio: 1.3, threshold: -8db)
+  -> limit(ceiling: -0.5db)
+}
+
+export song asymmetry
+export master

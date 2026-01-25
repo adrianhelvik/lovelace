@@ -1,175 +1,88 @@
 // =============================================================================
-// Lovelace DSL Example: "Neon Dreams"
-// A synthwave-inspired sketch demonstrating core language features
+// Simple Example - Minimal Lovelace demonstration
 // =============================================================================
 
-// -----------------------------------------------------------------------------
-// SYNTHS: Signal chains with -> composition
-// -----------------------------------------------------------------------------
-
-synth bass =
-  square
-  -> sub(saw, -12)                      // layer saw one octave down
-  -> lpf(freq: 200, res: 0.4)
-  -> adsr(a: 0.01, d: 0.2, s: 0.6, r: 0.3)
-  -> drive(0.3)
-
-synth lead =
-  saw
-  -> detune(0.02)
-  -> lpf(freq: 1200, res: 0.5)
-  -> adsr(a: 0.05, d: 0.1, s: 0.8, r: 0.5)
-
-synth pad =
-  tri
-  -> unison(voices: 4, spread: 0.04)
-  -> lpf(freq: 600, res: 0.2)
-  -> adsr(a: 0.8, d: 0.3, s: 0.7, r: 2.0)
-
-synth kick = sample("808_kick.wav") -> compress(ratio: 4, thresh: -12)
-synth hat = sample("closed_hat.wav") -> hpf(8000)
-synth snare = sample("snare_tight.wav") -> compress(ratio: 3, thresh: -6)
+from "std/osc" import { saw, sine }
+from "std/filter" import { lpf }
+from "std/env" import { adsr }
+from "std/fx" import { reverb, compress }
 
 // -----------------------------------------------------------------------------
-// EFFECTS: Defined separately, applied to tracks
+// Constants
 // -----------------------------------------------------------------------------
 
-effect big_verb = reverb(size: 0.85, damp: 0.4, mix: 0.35)
-effect tape_delay = delay(time: 3/8, feedback: 0.45, mix: 0.3) -> saturate(0.1)
-effect chorus_wide = chorus(rate: 0.8, depth: 0.4, mix: 0.5)
-effect master_comp = compress(ratio: 2.5, thresh: -8, attack: 10, release: 100)
+const BPM = 120
+const KEY = C major
 
 // -----------------------------------------------------------------------------
-// MODULATION: LFOs and envelopes controlling parameters over time
+// Simple synth using signal flow
 // -----------------------------------------------------------------------------
 
-mod filter_sweep = lfo(shape: sin, rate: 1/4) -> range(400, 2400)
-mod slow_drift = lfo(shape: tri, rate: 1/32) -> range(0.01, 0.04)
-mod swell = env(a: 4, d: 0, s: 1, r: 4) -> range(0, 1)
+synth lead = saw -> lpf(freq: 1200, res: 0.4) -> adsr(a: 0.01, d: 0.2, s: 0.7, r: 0.3)
 
-// Apply modulation with @
-synth evolving_pad =
-  saw
-  -> detune(slow_drift@)                // @ applies the mod to this param
-  -> lpf(freq: filter_sweep@, res: 0.6)
-  -> adsr(a: 0.5, d: 0.2, s: 0.7, r: 1.5)
+synth pad = sine
+  -> lpf(freq: 800, res: 0.2)
+  -> adsr(a: 0.5, d: 0.3, s: 0.8, r: 1.0)
 
 // -----------------------------------------------------------------------------
-// PATTERNS: Notes with durations, composable with >> and |
+// Patterns
 // -----------------------------------------------------------------------------
 
-// Bass pattern - note:duration syntax
-pattern bass_line =
-  E1:0.5 >> E1:0.5 >> E1:0.75 >> G1:0.25
-  >> A1:0.5 >> A1:0.5 >> G1:0.5 >> E1:0.5
-
-// Arpeggiated pattern using shorthand
-pattern arp = [E4 G4 B4 E5 B4 G4]:0.125 * 8   // each 1/8, repeat 8x
-
-// Chord voicings with overlapping sustains
-// The | operator layers voices with independent timelines
-pattern chords_verse =
-  [E3:4 B3:4 E4:4]                           // Em holds for 4 beats
-  >> [C3:4 G3:4 C4:4]                        // C holds for 4 beats
-  >> [D3:4 A3:4 D4:4]                        // D
-  >> [B2:4 F#3:4 B3:4]                       // Bm
-
-// Overlapping voices: pad sustains while arp moves
-pattern pad_texture =
-  [E3:16 B3:16]                              // long sustaining notes
-  | [G4:4 >> A4:4 >> B4:4 >> A4:4]          // moving voice on top
-
-// Drums - x is hit, _ is rest
-pattern drums_verse =
-  kick  << [x _ _ _ x _ _ _]:0.125 * 4
-  | snare << [_ _ _ _ x _ _ _]:0.125 * 4
-  | hat   << [x x x x x x x x]:0.125 * 4
-
-pattern drums_build =
-  kick  << [x _ x _ x _ x _]:0.125 * 4
-  | snare << [_ _ _ _ x _ _ x]:0.125 * 4
-  | hat   << [x x x x x x x x]:0.0625 * 8    // double-time hats
-
-// Lead melody with expressive timing
-pattern melody_a =
-  _:1                                        // rest for 1 beat
-  >> E5:0.75 >> D5:0.25 >> B4:1 >> A4:0.5 >> B4:1.5
-  >> _:0.5 >> E5:0.5 >> G5:1 >> F#5:1 >> E5:1
-
-// Variation using transforms
-pattern melody_b = melody_a |> transpose(-5) |> reverse
-
-// -----------------------------------------------------------------------------
-// TRACKS: Bind synths to patterns, apply effects
-// -----------------------------------------------------------------------------
-
-track bass_track =
-  bass << bass_line
-  -> drive(0.2)
-
-track lead_track =
-  lead << melody_a
-  -> tape_delay
-  -> big_verb
-
-track pad_track =
-  evolving_pad << pad_texture
-  -> chorus_wide
-  -> big_verb
-
-track arp_track =
-  lead << arp
-  |> humanize(time: 0.01, vel: 0.15)        // subtle human feel
-  -> delay(time: 3/16, feedback: 0.3, mix: 0.25)
-
-// -----------------------------------------------------------------------------
-// SONG STRUCTURE: Sections with time signatures and arrangement
-// -----------------------------------------------------------------------------
-
-section intro [4/4] @ 118bpm {
-  pad_track * 4
-  | arp_track * 4 |> fade_in(bars: 2)
+pattern melody {
+  C4:1/4 >> E4:1/4 >> G4:1/2
+  >> A4:1/4 >> G4:1/4 >> E4:1/2
 }
 
-section verse [4/4] @ 118bpm {
-  bass_track * 4
-  | pad_track * 4
-  | drums_verse * 4
-  | lead_track
+pattern chords {
+  [C3 E3 G3]:2 >> [F3 A3 C4]:2
+  >> [G3 B3 D4]:2 >> [C3 E3 G3]:2
 }
 
-section breakdown [7/8] @ 118bpm {
-  // Time signature change - same tempo, different feel
-  pad_track |> transpose(-12) |> stretch(7/8)
-  | hat << [x _ x _ x _ x]:0.125 * 8
-}
-
-section build [4/4] @ 118bpm {
-  bass_track * 4 |> volume(swell@)          // volume swells in
-  | drums_build * 4
-  | pad_track * 4 |> lpf(freq: swell@ * 4000 + 200)  // filter opens
-}
-
-section drop [4/4] @ 118bpm {
-  bass_track * 8
-  | pad_track * 8
-  | drums_verse * 8
-  | arp_track * 8
-  | lead_track >> lead_track |> transpose(5)  // melody + variation
+drums beat [8] {
+  kick:  x . . . x . . .
+  snare: . . x . . . x .
+  hat:   x x x x x x x x
 }
 
 // -----------------------------------------------------------------------------
-// MASTER: Final song assembly and output chain
+// Tracks
 // -----------------------------------------------------------------------------
 
-song neon_dreams {
-  intro
-  >> verse
-  >> verse |> transpose(5)                   // verse up a fourth
-  >> breakdown
-  >> build
-  >> drop
-  >> drop |> fade_out(bars: 4)
+track lead_track {
+  lead plays melody
+  -> reverb(size: 0.3, mix: 0.2)
 }
 
-master = neon_dreams -> master_comp -> limiter(ceiling: -0.3)
+track pad_track {
+  pad plays chords
+  -> reverb(size: 0.6, mix: 0.3)
+}
+
+track drums_track {
+  drums plays beat
+  -> compress(ratio: 2, threshold: -10db)
+}
+
+// -----------------------------------------------------------------------------
+// Song
+// -----------------------------------------------------------------------------
+
+song simple_song {
+  ctx tempo = BPM
+  ctx time = 4/4
+  ctx key = KEY
+
+  section main {
+    lead_track:8bars
+    + pad_track:8bars
+    + drums_track:8bars
+  }
+
+  structure {
+    main
+    >> main |> transpose(5)
+    >> main
+  }
+}
+
+export song simple_song

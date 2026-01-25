@@ -1,0 +1,173 @@
+// =============================================================================
+// "Daylight" - A simple pop song
+// Demonstrates: High-level abstractions, readability, basic structure
+// =============================================================================
+
+from "std/instruments" import { piano, acoustic_guitar, electric_bass, drum_kit }
+from "std/fx" import { reverb, compress, eq }
+from "std/easing" import { ease_in, ease_out }
+
+// -----------------------------------------------------------------------------
+// Constants
+// -----------------------------------------------------------------------------
+
+const TITLE = "Daylight"
+const BPM = 120
+const KEY = G major
+
+const VERSE_CHORDS = [G: 1, Em: 1, C: 1, D: 1]
+const CHORUS_CHORDS = [C: 1, G: 1, Am: 1, D: 1]
+const BRIDGE_CHORDS = [Em: 2, C: 2, G: 2, D: 2]
+
+// -----------------------------------------------------------------------------
+// Instruments
+// -----------------------------------------------------------------------------
+
+synth keys = piano(brightness: 0.6)
+synth guitar = acoustic_guitar(body: "dreadnought")
+synth bass = electric_bass(tone: "warm")
+synth drums = drum_kit(style: "pop")
+
+// -----------------------------------------------------------------------------
+// Patterns
+// -----------------------------------------------------------------------------
+
+pattern verse_piano {
+  for chord in VERSE_CHORDS {
+    [chord.root chord.third chord.fifth]:1bar
+  }
+}
+
+pattern verse_guitar {
+  for chord in VERSE_CHORDS {
+    chord:1/8 >> r:1/8 >> chord:1/8 >> chord:1/8
+    >> r:1/8 >> chord:1/8 >> chord:1/8 >> chord:1/8
+  }
+}
+
+pattern verse_bass {
+  for chord in VERSE_CHORDS {
+    chord.root:1/4 >> r:1/4 >> chord.root:1/4 >> chord.fifth(-1):1/4
+  }
+}
+
+pattern chorus_piano {
+  for chord in CHORUS_CHORDS {
+    [chord.root chord.third chord.fifth chord.octave]:1bar
+  }
+}
+
+pattern chorus_bass {
+  for chord in CHORUS_CHORDS {
+    chord.root:1/8 >> chord.root:1/8 >> r:1/4
+    >> chord.fifth(-1):1/8 >> chord.root:1/8 >> r:1/4
+  }
+}
+
+drums verse_beat [8] {
+  kick:  x . . . x . . .
+  snare: . . x . . . x .
+  hat:   x x x x x x x x
+}
+
+drums chorus_beat [8] {
+  kick:  x . x . x . x .
+  snare: . . x . . . x .
+  hat:   x x x x x x x x
+  crash: x . . . . . . .
+}
+
+// -----------------------------------------------------------------------------
+// Tracks
+// -----------------------------------------------------------------------------
+
+track piano_track {
+  keys plays verse_piano
+  -> eq(low_cut: 80hz, presence: +2db @ 3khz)
+  -> reverb(size: 0.3, mix: 0.2)
+}
+
+track guitar_track {
+  guitar plays verse_guitar
+  -> compress(ratio: 2, threshold: -12db)
+  -> reverb(size: 0.25, mix: 0.15)
+}
+
+track bass_track {
+  bass plays verse_bass
+  -> compress(ratio: 3, threshold: -10db)
+  -> eq(low_shelf: +2db @ 80hz)
+}
+
+track drums_track {
+  drums plays verse_beat
+  -> compress(ratio: 2, threshold: -8db)
+}
+
+// -----------------------------------------------------------------------------
+// Song
+// -----------------------------------------------------------------------------
+
+song daylight {
+  ctx tempo = BPM
+  ctx time = 4/4
+  ctx key = KEY
+
+  section intro {
+    piano_track with { pattern: verse_piano }:4bars
+      |> volume(line { 0: 0, 4bars: 1 })
+  }
+
+  section verse {
+    piano_track:8bars
+    + guitar_track:8bars
+    + bass_track:8bars
+    + drums_track:8bars
+  }
+
+  section chorus {
+    piano_track with { pattern: chorus_piano }:8bars
+    + guitar_track:8bars |> volume(1.1)
+    + bass_track with { pattern: chorus_bass }:8bars
+    + drums_track with { pattern: chorus_beat }:8bars
+  }
+
+  section bridge {
+    ctx key = E minor
+
+    let bridge_pattern = for chord in BRIDGE_CHORDS { chord:2bars }
+
+    piano_track with { pattern: bridge_pattern }:8bars
+    + bass_track:8bars |> volume(0.7)
+  }
+
+  section outro {
+    piano_track:4bars
+      |> volume(line { 0: 1, 4bars: 0 })
+  }
+
+  structure {
+    intro
+    >> verse
+    >> chorus
+    >> verse
+    >> chorus
+    >> bridge
+    >> chorus |> transpose(2)
+    >> outro
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Master
+// -----------------------------------------------------------------------------
+
+master {
+  daylight
+  -> eq(low_cut: 30hz)
+  -> compress(ratio: 1.5, threshold: -6db)
+  -> limit(ceiling: -0.3db)
+}
+
+export song daylight
+export master

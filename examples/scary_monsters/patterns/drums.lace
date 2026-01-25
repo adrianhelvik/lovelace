@@ -1,0 +1,137 @@
+// =============================================================================
+// Scary Monsters - Drum Patterns
+// =============================================================================
+
+from "std/sample" import { sampler }
+from "std/fx" import { eq, compress, saturate, reverb, hpf }
+
+// -----------------------------------------------------------------------------
+// Drum Sounds
+// -----------------------------------------------------------------------------
+
+export synth heavy_kick {
+  sampler(file: "samples/drums/kick_heavy.wav")
+  -> eq(boost: +3db @ 60hz, cut: -3db @ 300hz)
+  -> compress(ratio: 4, threshold: -12db)
+  -> saturate(amount: 0.15)
+}
+
+export synth punchy_snare {
+  sampler(file: "samples/drums/snare_tight.wav")
+  -> eq(boost: +2db @ 200hz, presence: +3db @ 4khz)
+  -> compress(ratio: 3, threshold: -10db)
+}
+
+export synth clap_layer {
+  sampler(file: "samples/drums/clap_thick.wav")
+  -> reverb(size: 0.2, mix: 0.15)
+}
+
+export synth closed_hat {
+  sampler(file: "samples/drums/hat_closed.wav")
+  -> hpf(freq: 6000)
+}
+
+export synth open_hat {
+  sampler(file: "samples/drums/hat_open.wav")
+  -> hpf(freq: 4000)
+  -> reverb(size: 0.3, mix: 0.2)
+}
+
+export synth crash_cym {
+  sampler(file: "samples/drums/crash.wav")
+  -> reverb(size: 0.5, mix: 0.3)
+}
+
+// -----------------------------------------------------------------------------
+// Intro / Soft Patterns
+// -----------------------------------------------------------------------------
+
+export drums intro_beat [16] {
+  closed_hat: . . x . . . x . . . x . . . x .
+}
+
+export drums building_beat [16] {
+  heavy_kick: x . . . . . . . x . . . . . . .
+  closed_hat: . . x . . . x . . . x . . . x .
+}
+
+// -----------------------------------------------------------------------------
+// Main Beat (Four on the floor)
+// -----------------------------------------------------------------------------
+
+export drums main_beat [16] {
+  heavy_kick:   x . . . x . . . x . . . x . . .
+  punchy_snare: . . . . x . . . . . . . x . . .
+  clap_layer:   . . . . x . . . . . . . x . . .
+  closed_hat:   x . x . x . x . x . x . x . x .
+}
+
+export drums main_beat_open [16] {
+  heavy_kick:   x . . . x . . . x . . . x . . .
+  punchy_snare: . . . . x . . . . . . . x . . .
+  clap_layer:   . . . . x . . . . . . . x . . .
+  closed_hat:   x . x . x . x . x . x . x . x .
+  open_hat:     . . . . . . . x . . . . . . . x
+}
+
+// -----------------------------------------------------------------------------
+// Drop (Half-time feel)
+// -----------------------------------------------------------------------------
+
+export drums drop_beat [16] {
+  heavy_kick:   x . . . . . . . . . . . x . . .
+  punchy_snare: . . . . . . . . x . . . . . . .
+  clap_layer:   . . . . . . . . x . . . . . . .
+  closed_hat:   x . x . x . x . x . x . x . x .
+}
+
+export drums drop_beat_heavy [16] {
+  heavy_kick:   x . . x . . x . . . . . x . . .
+  punchy_snare: . . . . . . . . x . . . . . . .
+  clap_layer:   . . . . . . . . x . . . . . . .
+  closed_hat:   x x x x x x x x x x x x x x x x
+}
+
+// -----------------------------------------------------------------------------
+// Breakdown
+// -----------------------------------------------------------------------------
+
+export drums breakdown_beat [16] {
+  heavy_kick: x . . . . . . . . . . . . . . .
+  closed_hat: . . x . . . x . . . x . . . x .
+}
+
+// -----------------------------------------------------------------------------
+// Fills
+// -----------------------------------------------------------------------------
+
+export drums fill_basic [16] {
+  heavy_kick:   x . . . x . . . x . x . x . x .
+  punchy_snare: . . x . . . x . . x . x . x . x
+}
+
+export drums fill_buildup [16] {
+  punchy_snare: . . . . x . . . x . x . x x x x
+}
+
+export drums fill_crash [16] {
+  crash_cym:  x . . . . . . . . . . . . . . .
+  heavy_kick: x . . . . . . . . . . . . . . .
+}
+
+// -----------------------------------------------------------------------------
+// Rolls
+// -----------------------------------------------------------------------------
+
+export drums snare_roll [16] {
+  punchy_snare: x x x x x x x x x x x x x x x x
+}
+
+export drums kick_roll [16] {
+  heavy_kick: x x x x x x x x x x x x x x x x
+}
+
+export drums snare_roll_32 [32] {
+  punchy_snare: x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x
+}
