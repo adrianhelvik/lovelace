@@ -95,6 +95,9 @@ pub enum OpCode {
     SetIndex = 111,
     GetProperty = 112,
     SetProperty = 113,
+
+    // Duration
+    SetDuration = 120,
 }
 
 impl From<u8> for OpCode {
@@ -1197,6 +1200,28 @@ impl VM {
                     let _object = self.stack.pop();
                     // Would need interior mutability to actually set
                     self.stack.push(value);
+                }
+
+                OpCode::SetDuration => {
+                    let duration = self.stack.pop();
+                    let value = self.stack.pop();
+                    // Apply duration to Section or Track
+                    match value {
+                        Value::Section(section) => {
+                            let mut new_section = (*section).clone();
+                            new_section.duration = Some(duration);
+                            let gc = self.heap.alloc(new_section);
+                            self.stack.push(Value::Section(gc));
+                        }
+                        Value::Track(track) => {
+                            // For tracks, we'd need a duration field; for now just pass through
+                            self.stack.push(Value::Track(track));
+                        }
+                        _ => {
+                            // For other values, just push back (duration doesn't apply)
+                            self.stack.push(value);
+                        }
+                    }
                 }
             }
 

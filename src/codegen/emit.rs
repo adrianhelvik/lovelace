@@ -226,7 +226,9 @@ impl Compiler {
                     }
                 }
 
-                // Now compile each section reference with start time
+                let mut total_sections = 0usize;
+
+                // Compile each inline section reference with start time
                 for (idx, section_id) in song.sections.iter().enumerate() {
                     if let Some(location) = self.def_slots.get(section_id).cloned() {
                         match location {
@@ -249,10 +251,20 @@ impl Compiler {
                     // Start time (sequential for now - each section follows previous)
                     let start_idx = self.chunk.add_constant(Value::Float(idx as f64 * 4.0));
                     self.emit_const(start_idx, line);
+                    total_sections += 1;
+                }
+
+                // Handle structure expression (external section references)
+                if let Some(ref structure_expr) = song.structure {
+                    self.compile_expr(&structure_expr.node, structure_expr.span.start.line)?;
+                    // Start time for this section (sequential after inline sections)
+                    let start_idx = self.chunk.add_constant(Value::Float(total_sections as f64 * 4.0));
+                    self.emit_const(start_idx, line);
+                    total_sections += 1;
                 }
 
                 self.emit_byte(OpCode::MakeSong as u8, line);
-                self.emit_u16(song.sections.len() as u16, line);
+                self.emit_u16(total_sections as u16, line);
 
                 let name_idx = self.add_string_constant(&def.name);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);
@@ -758,7 +770,7 @@ impl Compiler {
             HirExpr::WithDuration { expr, duration } => {
                 self.compile_expr(&expr.node, expr.span.start.line)?;
                 self.compile_expr(&duration.node, duration.span.start.line)?;
-                // TODO: Duration assignment opcode
+                self.emit_byte(OpCode::SetDuration as u8, line);
             }
 
             HirExpr::Error => {
