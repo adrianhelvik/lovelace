@@ -181,7 +181,14 @@ impl Compiler {
                 // Load pattern reference
                 self.compile_expr(&track.pattern.node, track.pattern.span.start.line)?;
 
-                self.emit_byte(OpCode::MakeTrack as u8, line);
+                // Check if track has effects
+                if let Some(effects) = &track.effects {
+                    // Compile effects chain
+                    self.compile_expr(&effects.node, effects.span.start.line)?;
+                    self.emit_byte(OpCode::MakeTrackWithEffects as u8, line);
+                } else {
+                    self.emit_byte(OpCode::MakeTrack as u8, line);
+                }
 
                 let name_idx = self.add_string_constant(&def.name);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);

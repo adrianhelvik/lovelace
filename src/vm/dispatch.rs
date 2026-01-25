@@ -78,6 +78,7 @@ pub enum OpCode {
     MakeTrack = 86,
     MakeSection = 87,
     MakeSong = 88,
+    MakeTrackWithEffects = 89,
 
     // Context
     PushContext = 90,
@@ -374,12 +375,22 @@ impl VM {
                     }
                 }
 
+                // Clear effects from previous section
+                audio.clear_effects();
+
                 // Process each track in section
                 for track_val in &section.tracks {
                     let track = match track_val {
                         Value::Track(t) => t.clone(),
                         _ => continue,
                     };
+
+                    // Extract track effects and add to active effects
+                    if let Some(effects) = &track.effects {
+                        if let Value::Signal(signal_id) = effects {
+                            audio.add_effect(crate::audio::NodeId(signal_id.0));
+                        }
+                    }
 
                     // Get pattern from track
                     let pattern = match &track.pattern {
@@ -1028,6 +1039,19 @@ impl VM {
                         instrument,
                         pattern,
                         effects: None,
+                    };
+                    let gc = self.heap.alloc(track);
+                    self.stack.push(Value::Track(gc));
+                }
+
+                OpCode::MakeTrackWithEffects => {
+                    let effects = self.stack.pop();
+                    let pattern = self.stack.pop();
+                    let instrument = self.stack.pop();
+                    let track = TrackValue {
+                        instrument,
+                        pattern,
+                        effects: Some(effects),
                     };
                     let gc = self.heap.alloc(track);
                     self.stack.push(Value::Track(gc));

@@ -6,7 +6,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use super::voice::VoiceId;
+use super::voice::{VoiceId, Waveform};
 
 /// A scheduled event.
 #[derive(Debug, Clone)]
@@ -45,6 +45,10 @@ pub enum MusicalEvent {
         pitch: u8,
         velocity: f64,
         voice: VoiceId,
+        /// Waveform type for this note.
+        waveform: Waveform,
+        /// Optional ADSR override (attack, decay, sustain, release in seconds).
+        adsr: Option<(f64, f64, f32, f64)>,
     },
     /// End a note.
     NoteOff {
@@ -113,6 +117,28 @@ impl Scheduler {
         duration_beats: f64,
         voice: VoiceId,
     ) {
+        self.schedule_note_with_waveform(
+            pitch,
+            velocity,
+            start_beat,
+            duration_beats,
+            voice,
+            Waveform::default(),
+            None,
+        )
+    }
+
+    /// Schedule a note with musical timing and waveform.
+    pub fn schedule_note_with_waveform(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        start_beat: f64,
+        duration_beats: f64,
+        voice: VoiceId,
+        waveform: Waveform,
+        adsr: Option<(f64, f64, f32, f64)>,
+    ) {
         let start_samples = self.beats_to_samples(start_beat);
         let duration_samples = self.beats_to_samples(duration_beats);
 
@@ -122,6 +148,8 @@ impl Scheduler {
                 pitch,
                 velocity,
                 voice,
+                waveform,
+                adsr,
             },
         });
 
@@ -252,6 +280,8 @@ mod tests {
                 pitch: 60,
                 velocity: 0.8,
                 voice: VoiceId(0),
+                waveform: Waveform::default(),
+                adsr: None,
             },
         });
 

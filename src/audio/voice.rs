@@ -2,6 +2,22 @@
 //!
 //! Handles voice allocation, stealing, and lifecycle management.
 
+use std::f64::consts::PI;
+
+/// Waveform type for oscillator synthesis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Waveform {
+    /// Sawtooth wave (harmonically rich, buzzy).
+    #[default]
+    Saw,
+    /// Sine wave (pure tone, no harmonics).
+    Sine,
+    /// Square wave (hollow sound, odd harmonics).
+    Square,
+    /// Triangle wave (softer than square, odd harmonics with faster rolloff).
+    Triangle,
+}
+
 /// Unique identifier for a voice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VoiceId(pub u32);
@@ -51,10 +67,20 @@ pub struct Voice {
     phase: f64,
     /// Output buffer for this voice.
     output: Vec<f32>,
+    /// Waveform type for this voice.
+    pub waveform: Waveform,
+    /// ADSR attack time in samples.
+    pub attack: u64,
+    /// ADSR decay time in samples.
+    pub decay: u64,
+    /// ADSR sustain level (0.0-1.0).
+    pub sustain: f32,
+    /// ADSR release time in samples.
+    pub release: u64,
 }
 
 impl Voice {
-    fn new(block_size: usize) -> Self {
+    fn new(block_size: usize, sample_rate: f64) -> Self {
         Self {
             id: VoiceId::new(),
             state: VoiceState::Free,
@@ -65,6 +91,12 @@ impl Voice {
             release_time: 0,
             phase: 0.0,
             output: vec![0.0; block_size],
+            waveform: Waveform::default(),
+            // Default ADSR: 10ms attack, 50ms decay, 0.7 sustain, 100ms release
+            attack: (sample_rate * 0.01) as u64,
+            decay: (sample_rate * 0.05) as u64,
+            sustain: 0.7,
+            release: (sample_rate * 0.1) as u64,
         }
     }
 
@@ -100,11 +132,64 @@ impl Voice {
         self.release_time = 0;
         self.phase = 0.0;
         self.output.fill(0.0);
+        self.waveform = Waveform::default();
+        // Keep ADSR values (they're set per-voice at note_on)
     }
 
     /// Get the frequency in Hz for the current pitch.
     pub fn frequency(&self) -> f64 {
         440.0 * 2.0_f64.powf((self.pitch as f64 - 69.0) / 12.0)
+    }
+
+    /// Generate a sample based on the current waveform and phase.
+    fn generate_sample(&self) -> f32 {
+        match self.waveform {
+            Waveform::Saw => {
+                // Sawtooth: phase 0->1 maps to output -1->1
+                (self.phase * 2.0 - 1.0) as f32
+            }
+            Waveform::Sine => {
+                // Sine wave
+                (self.phase * 2.0 * PI).sin() as f32
+            }
+            Waveform::Square => {
+                // Square wave: 1 for first half, -1 for second half
+                if self.phase < 0.5 { 1.0 } else { -1.0 }
+            }
+            Waveform::Triangle => {
+                // Triangle wave: rises 0->0.5, falls 0.5->1
+                (4.0 * (self.phase - 0.5).abs() - 1.0) as f32
+            }
+        }
+    }
+
+    /// Calculate ADSR envelope value for a given sample offset.
+    fn calculate_envelope(&self, sample_offset: u64) -> f32 {
+        let age = self.age + sample_offset;
+
+        if self.gate > 0.5 {
+            // ADS stages (gate is held)
+            if age < self.attack {
+                // Attack: 0 -> 1
+                age as f32 / self.attack.max(1) as f32
+            } else if age < self.attack + self.decay {
+                // Decay: 1 -> sustain
+                let decay_pos = (age - self.attack) as f32 / self.decay.max(1) as f32;
+                1.0 - (1.0 - self.sustain) * decay_pos
+            } else {
+                // Sustain
+                self.sustain
+            }
+        } else {
+            // Release stage (gate is released)
+            let release_pos = self.release_time + sample_offset;
+            if release_pos < self.release {
+                // Release: sustain -> 0
+                self.sustain * (1.0 - release_pos as f32 / self.release.max(1) as f32)
+            } else {
+                0.0
+            }
+        }
     }
 
     /// Process this voice and fill output buffer with audio samples.
@@ -119,36 +204,17 @@ impl Voice {
         let freq = self.frequency();
         let phase_inc = freq / sample_rate;
 
-        // Attack time in samples (10ms)
-        let attack_samples = (sample_rate * 0.01) as u64;
-        // Release time in samples (100ms)
-        let release_samples = (sample_rate * 0.1) as u64;
-
         for i in 0..block_size {
-            // Simple saw wave: phase goes 0->1, output goes -1->1
-            let sample = (self.phase * 2.0 - 1.0) as f32;
+            // Generate waveform sample
+            let sample = self.generate_sample();
 
-            // Calculate envelope
-            let env = if self.gate > 0.5 {
-                // Attack phase
-                let age_at_sample = self.age + i as u64;
-                if age_at_sample < attack_samples {
-                    age_at_sample as f32 / attack_samples as f32
-                } else {
-                    1.0
-                }
-            } else {
-                // Release phase
-                let release_at_sample = self.release_time + i as u64;
-                if release_at_sample < release_samples {
-                    1.0 - (release_at_sample as f32 / release_samples as f32)
-                } else {
-                    0.0
-                }
-            };
+            // Calculate ADSR envelope
+            let env = self.calculate_envelope(i as u64);
 
-            self.output[i] = sample * env * self.velocity as f32 * 0.3; // 0.3 for headroom
+            // Apply envelope, velocity, and headroom
+            self.output[i] = sample * env * self.velocity as f32 * 0.3;
 
+            // Advance phase
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
@@ -159,7 +225,7 @@ impl Voice {
         self.age += block_size as u64;
         if self.gate < 0.5 {
             self.release_time += block_size as u64;
-            if self.release_time > release_samples {
+            if self.release_time > self.release {
                 self.state = VoiceState::Finished;
             }
         }
@@ -195,25 +261,34 @@ pub struct VoiceManager {
     max_voices: usize,
     steal_strategy: StealStrategy,
     block_size: usize,
+    sample_rate: f64,
     /// Temporary mix buffer.
     mix_buffer: Vec<f32>,
 }
 
 impl VoiceManager {
-    /// Create a new voice manager.
+    /// Create a new voice manager with default sample rate (44100 Hz).
     pub fn new(max_voices: usize) -> Self {
-        Self::with_block_size(max_voices, 256)
+        Self::with_config(max_voices, 256, 44100.0)
     }
 
     /// Create a new voice manager with specific block size.
     pub fn with_block_size(max_voices: usize, block_size: usize) -> Self {
-        let voices = (0..max_voices).map(|_| Voice::new(block_size)).collect();
+        Self::with_config(max_voices, block_size, 44100.0)
+    }
+
+    /// Create a new voice manager with full configuration.
+    pub fn with_config(max_voices: usize, block_size: usize, sample_rate: f64) -> Self {
+        let voices = (0..max_voices)
+            .map(|_| Voice::new(block_size, sample_rate))
+            .collect();
 
         Self {
             voices,
             max_voices,
             steal_strategy: StealStrategy::Oldest,
             block_size,
+            sample_rate,
             mix_buffer: vec![0.0; block_size],
         }
     }
@@ -397,7 +472,7 @@ mod tests {
 
     #[test]
     fn test_voice_frequency() {
-        let mut voice = Voice::new(256);
+        let mut voice = Voice::new(256, 44100.0);
         voice.pitch = 69; // A4
         assert!((voice.frequency() - 440.0).abs() < 0.001);
 
@@ -445,5 +520,145 @@ mod tests {
         // Next allocation should steal the oldest
         let id3 = manager.allocate();
         assert_eq!(id3, id1); // Stole the oldest voice
+    }
+
+    #[test]
+    fn test_waveform_default_is_saw() {
+        let voice = Voice::new(256, 44100.0);
+        assert_eq!(voice.waveform, Waveform::Saw);
+    }
+
+    #[test]
+    fn test_waveform_sine_produces_output() {
+        let mut voice = Voice::new(256, 44100.0);
+        voice.waveform = Waveform::Sine;
+        voice.note_on(69, 0.8); // A4 = 440 Hz
+        voice.process(256, 44100.0);
+
+        // Check that output contains non-zero samples
+        let has_nonzero = voice.output().iter().any(|&s| s != 0.0);
+        assert!(has_nonzero, "Sine wave should produce non-zero output");
+
+        // Sine wave should have samples in range [-1, 1] (before envelope/velocity scaling)
+        let max_abs = voice.output().iter().map(|&s| s.abs()).fold(0.0f32, f32::max);
+        assert!(max_abs <= 1.0, "Sine wave output should be normalized");
+    }
+
+    #[test]
+    fn test_waveform_square_produces_output() {
+        let mut voice = Voice::new(256, 44100.0);
+        voice.waveform = Waveform::Square;
+        voice.note_on(60, 0.8); // C4
+        voice.process(256, 44100.0);
+
+        let has_nonzero = voice.output().iter().any(|&s| s != 0.0);
+        assert!(has_nonzero, "Square wave should produce non-zero output");
+    }
+
+    #[test]
+    fn test_waveform_triangle_produces_output() {
+        let mut voice = Voice::new(256, 44100.0);
+        voice.waveform = Waveform::Triangle;
+        voice.note_on(60, 0.8); // C4
+        voice.process(256, 44100.0);
+
+        let has_nonzero = voice.output().iter().any(|&s| s != 0.0);
+        assert!(has_nonzero, "Triangle wave should produce non-zero output");
+    }
+
+    #[test]
+    fn test_adsr_attack_phase() {
+        let mut voice = Voice::new(256, 44100.0);
+        // Set long attack (1 second = 44100 samples)
+        voice.attack = 44100;
+        voice.decay = 0;
+        voice.sustain = 1.0;
+        voice.release = 4410;
+
+        voice.note_on(60, 1.0);
+        voice.process(256, 44100.0);
+
+        // During attack, samples should be quiet at the start and get louder
+        let first_sample = voice.output()[0].abs();
+        let last_sample = voice.output()[255].abs();
+
+        // With long attack, later samples should be louder than earlier ones
+        assert!(
+            last_sample >= first_sample,
+            "Attack phase should increase amplitude over time"
+        );
+    }
+
+    #[test]
+    fn test_adsr_sustain_level() {
+        let mut voice = Voice::new(1024, 44100.0);
+        // Short attack/decay, low sustain
+        voice.attack = 10;
+        voice.decay = 10;
+        voice.sustain = 0.3;
+        voice.release = 4410;
+
+        voice.note_on(60, 1.0);
+        // Process enough samples to pass attack+decay phase
+        voice.process(1024, 44100.0);
+
+        // After attack and decay, samples should be at sustain level (modulated by waveform)
+        // Check that samples in the sustain phase are relatively consistent
+        let mid_samples: Vec<f32> = voice.output()[500..600].to_vec();
+        let avg = mid_samples.iter().map(|&s| s.abs()).sum::<f32>() / mid_samples.len() as f32;
+
+        // Sustain level is 0.3, with velocity 1.0 and headroom 0.3, max would be ~0.09
+        assert!(avg > 0.0, "Sustain phase should produce output");
+        assert!(avg < 0.15, "Sustain phase should respect sustain level");
+    }
+
+    #[test]
+    fn test_adsr_release_phase() {
+        let mut voice = Voice::new(256, 44100.0);
+        // Short ADSR
+        voice.attack = 10;
+        voice.decay = 10;
+        voice.sustain = 0.8;
+        voice.release = 200; // Short release
+
+        voice.note_on(60, 1.0);
+        voice.process(256, 44100.0); // Get into sustain
+
+        // Now release the note
+        voice.note_off();
+        voice.process(256, 44100.0);
+
+        // Check that later samples in release are quieter
+        let early_release = voice.output()[10..20].iter().map(|&s| s.abs()).sum::<f32>() / 10.0;
+        let late_release = voice.output()[200..210].iter().map(|&s| s.abs()).sum::<f32>() / 10.0;
+
+        assert!(
+            late_release < early_release,
+            "Release phase should decrease amplitude: early={} late={}",
+            early_release,
+            late_release
+        );
+    }
+
+    #[test]
+    fn test_voice_finished_after_release() {
+        let mut voice = Voice::new(256, 44100.0);
+        voice.attack = 10;
+        voice.decay = 10;
+        voice.sustain = 0.8;
+        voice.release = 100; // Very short release
+
+        voice.note_on(60, 1.0);
+        voice.process(256, 44100.0);
+
+        voice.note_off();
+        // Process enough blocks to complete release
+        voice.process(256, 44100.0);
+
+        assert_eq!(
+            voice.state,
+            VoiceState::Finished,
+            "Voice should be finished after release completes"
+        );
     }
 }

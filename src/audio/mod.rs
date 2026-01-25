@@ -10,7 +10,7 @@ pub mod voice;
 pub use buffer::BufferPool;
 pub use graph::{SignalGraph, SignalNode, NodeId, Processor, ProcessContext};
 pub use scheduler::{Scheduler, MusicalEvent, ScheduledEvent};
-pub use voice::{VoiceManager, Voice, VoiceId};
+pub use voice::{VoiceManager, Voice, VoiceId, Waveform};
 
 /// Audio engine configuration.
 #[derive(Debug, Clone)]
@@ -49,11 +49,16 @@ pub struct AudioEngine {
     pub tempo: f64,
     /// Current time signature.
     pub time_sig: (u8, u8),
+    /// Active effect node IDs (applied to voice output in order).
+    active_effects: Vec<graph::NodeId>,
+    /// Temporary buffer for effect processing.
+    effect_buffer: Vec<f32>,
 }
 
 impl AudioEngine {
     pub fn new(config: AudioConfig) -> Self {
         let buffers = BufferPool::new(config.block_size, 32);
+        let block_size = config.block_size;
 
         Self {
             graph: SignalGraph::new(config.sample_rate, config.block_size),
@@ -64,6 +69,8 @@ impl AudioEngine {
             tempo: 120.0,
             time_sig: (4, 4),
             config,
+            active_effects: Vec::new(),
+            effect_buffer: vec![0.0; block_size],
         }
     }
 
@@ -99,15 +106,21 @@ impl AudioEngine {
         // Mix voices
         let voice_output = self.voices.process(block_size, self.config.sample_rate);
 
+        // Copy voice output to a mutable buffer for effect processing
+        let mut processed_voices: Vec<f32> = voice_output.to_vec();
+
+        // Apply active effects to voice output
+        self.apply_effects(&mut processed_voices);
+
         // Copy to output (interleaved stereo)
         let channels = self.config.channels;
         for i in 0..block_size {
             for ch in 0..channels {
                 let idx = i * channels + ch;
                 if idx < output.len() {
-                    // Mix graph output and voice output
+                    // Mix graph output and processed voice output
                     let graph_sample = graph_output.get(i).copied().unwrap_or(0.0);
-                    let voice_sample = voice_output.get(i).copied().unwrap_or(0.0);
+                    let voice_sample = processed_voices.get(i).copied().unwrap_or(0.0);
                     output[idx] = graph_sample + voice_sample;
                 }
             }
@@ -118,28 +131,60 @@ impl AudioEngine {
 
     fn handle_event(&mut self, event: ScheduledEvent) {
         match event.event {
-            MusicalEvent::NoteOn { pitch, velocity, voice } => {
+            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr } => {
+                // Set voice waveform and ADSR before triggering note
+                if let Some(v) = self.voices.get_mut(voice) {
+                    v.waveform = waveform;
+                    // Apply custom ADSR if provided
+                    if let Some((attack, decay, sustain, release)) = adsr {
+                        let sr = self.config.sample_rate;
+                        v.attack = (attack * sr) as u64;
+                        v.decay = (decay * sr) as u64;
+                        v.sustain = sustain;
+                        v.release = (release * sr) as u64;
+                    }
+                }
                 self.voices.note_on(voice, pitch, velocity);
             }
             MusicalEvent::NoteOff { voice } => {
                 self.voices.note_off(voice);
             }
-            MusicalEvent::ContextChange { name, value } => {
+            MusicalEvent::ContextChange { name: _, value: _ } => {
                 // Update context
             }
-            MusicalEvent::SectionStart { id } => {
+            MusicalEvent::SectionStart { id: _ } => {
                 // Handle section start
             }
         }
     }
 
-    /// Schedule a note.
+    /// Schedule a note with default waveform.
     pub fn schedule_note(
         &mut self,
         pitch: u8,
         velocity: f64,
         start_time: u64,
         duration_samples: u64,
+    ) -> VoiceId {
+        self.schedule_note_with_waveform(
+            pitch,
+            velocity,
+            start_time,
+            duration_samples,
+            Waveform::default(),
+            None,
+        )
+    }
+
+    /// Schedule a note with specific waveform.
+    pub fn schedule_note_with_waveform(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        start_time: u64,
+        duration_samples: u64,
+        waveform: Waveform,
+        adsr: Option<(f64, f64, f32, f64)>,
     ) -> VoiceId {
         let voice_id = self.voices.allocate();
 
@@ -149,6 +194,8 @@ impl AudioEngine {
                 pitch,
                 velocity,
                 voice: voice_id,
+                waveform,
+                adsr,
             },
         });
 
@@ -158,6 +205,50 @@ impl AudioEngine {
         });
 
         voice_id
+    }
+
+    /// Add an effect to the active effect chain.
+    pub fn add_effect(&mut self, node_id: graph::NodeId) {
+        if !self.active_effects.contains(&node_id) {
+            self.active_effects.push(node_id);
+        }
+    }
+
+    /// Clear all active effects.
+    pub fn clear_effects(&mut self) {
+        self.active_effects.clear();
+    }
+
+    /// Apply active effects to a buffer in-place.
+    fn apply_effects(&mut self, buffer: &mut [f32]) {
+        if self.active_effects.is_empty() {
+            return;
+        }
+
+        let block_size = buffer.len();
+        self.effect_buffer.resize(block_size, 0.0);
+
+        // Create a process context
+        let ctx = ProcessContext {
+            sample_rate: self.config.sample_rate,
+            block_size,
+            buffers: &mut self.buffers,
+            time_samples: self.time_samples,
+            tempo: self.tempo,
+            time_sig: self.time_sig,
+        };
+
+        // Apply each effect in order
+        for &node_id in &self.active_effects.clone() {
+            if let Some(node) = self.graph.get_node_mut(node_id) {
+                // Copy buffer to effect input
+                self.effect_buffer.copy_from_slice(buffer);
+
+                // Process through effect
+                let inputs: &[&[f32]] = &[&self.effect_buffer];
+                node.processor.process(&ctx, inputs, buffer);
+            }
+        }
     }
 
     /// Set tempo.
