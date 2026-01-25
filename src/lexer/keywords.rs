@@ -1,0 +1,70 @@
+use super::token::TokenKind;
+
+/// Look up a keyword by name, returning the corresponding TokenKind if found.
+pub fn lookup_keyword(name: &str) -> Option<TokenKind> {
+    match name {
+        "fn" => Some(TokenKind::Fn),
+        "let" => Some(TokenKind::Let),
+        "var" => Some(TokenKind::Var),
+        "const" => Some(TokenKind::Const),
+        "ctx" => Some(TokenKind::Ctx),
+        "type" => Some(TokenKind::Type),
+        "match" => Some(TokenKind::Match),
+        "if" => Some(TokenKind::If),
+        "else" => Some(TokenKind::Else),
+        "for" => Some(TokenKind::For),
+        "while" => Some(TokenKind::While),
+        "in" => Some(TokenKind::In),
+        "import" => Some(TokenKind::Import),
+        "export" => Some(TokenKind::Export),
+        "from" => Some(TokenKind::From),
+        "as" => Some(TokenKind::As),
+        "synth" => Some(TokenKind::Synth),
+        "instrument" => Some(TokenKind::Instrument),
+        "effect" => Some(TokenKind::Effect),
+        "track" => Some(TokenKind::Track),
+        "pattern" => Some(TokenKind::Pattern),
+        "drums" => Some(TokenKind::Drums),
+        "section" => Some(TokenKind::Section),
+        "song" => Some(TokenKind::Song),
+        "piece" => Some(TokenKind::Piece),
+        "layer" => Some(TokenKind::Layer),
+        "bus" => Some(TokenKind::Bus),
+        "master" => Some(TokenKind::Master),
+        "node" => Some(TokenKind::Node),
+        "mod" => Some(TokenKind::Mod),
+        "audio" => Some(TokenKind::Audio),
+        "sample" => Some(TokenKind::Sample),
+        "duck" => Some(TokenKind::Duck),
+        "true" => Some(TokenKind::True),
+        "false" => Some(TokenKind::False),
+        "with" => Some(TokenKind::With),
+        "at" => Some(TokenKind::At),
+        "plays" => Some(TokenKind::Plays),
+        "over" => Some(TokenKind::Over),
+        "out" => Some(TokenKind::Out),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_keywords() {
+        assert_eq!(lookup_keyword("fn"), Some(TokenKind::Fn));
+        assert_eq!(lookup_keyword("let"), Some(TokenKind::Let));
+        assert_eq!(lookup_keyword("synth"), Some(TokenKind::Synth));
+        assert_eq!(lookup_keyword("pattern"), Some(TokenKind::Pattern));
+        assert_eq!(lookup_keyword("true"), Some(TokenKind::True));
+        assert_eq!(lookup_keyword("false"), Some(TokenKind::False));
+    }
+
+    #[test]
+    fn test_non_keywords() {
+        assert_eq!(lookup_keyword("foo"), None);
+        assert_eq!(lookup_keyword("Function"), None);
+        assert_eq!(lookup_keyword("LET"), None);
+    }
+}

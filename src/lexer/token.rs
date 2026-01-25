@@ -1,0 +1,277 @@
+/// Location in source text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Location {
+    pub offset: usize,
+    pub line: u32,
+    pub column: u32,
+}
+
+impl Location {
+    pub fn new(offset: usize, line: u32, column: u32) -> Self {
+        Self { offset, line, column }
+    }
+}
+
+impl Default for Location {
+    fn default() -> Self {
+        Self { offset: 0, line: 1, column: 1 }
+    }
+}
+
+/// Span in source text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub start: Location,
+    pub end: Location,
+}
+
+impl Span {
+    pub fn new(start: Location, end: Location) -> Self {
+        Self { start, end }
+    }
+}
+
+/// A lexical token.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+    pub preceded_by_whitespace: bool,
+    pub followed_by_whitespace: bool,
+}
+
+impl Token {
+    pub fn new(kind: TokenKind, span: Span) -> Self {
+        Self {
+            kind,
+            span,
+            preceded_by_whitespace: false,
+            followed_by_whitespace: false,
+        }
+    }
+}
+
+/// Note name (A through G).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteName {
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+}
+
+/// Accidental (sharp or flat).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accidental {
+    Sharp,
+    Flat,
+}
+
+/// Frequency unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrequencyUnit {
+    Hz,
+    Khz,
+}
+
+/// Duration unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DurationUnit {
+    Ms,
+    S,
+    Bars,
+}
+
+/// Lexer error.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LexError {
+    UnexpectedChar(char),
+    UnterminatedString,
+    UnterminatedBlockComment,
+    InvalidNumber(String),
+    InvalidEscape(char),
+    InvalidPitch(String),
+}
+
+/// Token kind.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TokenKind {
+    // Literals
+    Integer(i64),
+    Float(f64),
+    String(String),
+    True,
+    False,
+    Pitch {
+        note: NoteName,
+        accidental: Option<Accidental>,
+        octave: u8,
+    },
+    Frequency {
+        value: f64,
+        unit: FrequencyUnit,
+    },
+    Duration {
+        value: f64,
+        unit: DurationUnit,
+    },
+    Decibel(f64),
+    Ratio {
+        num: i64,
+        denom: i64,
+    },
+    AdditiveRatio {
+        parts: Vec<i64>,
+        denom: i64,
+    },
+    Time {
+        hours: Option<u32>,
+        minutes: u32,
+        seconds: u32,
+    },
+
+    // Identifiers & Keywords
+    Ident(String),
+
+    // Keywords
+    Fn,
+    Let,
+    Var,
+    Const,
+    Ctx,
+    Type,
+    Match,
+    If,
+    Else,
+    For,
+    While,
+    In,
+    Import,
+    Export,
+    From,
+    As,
+    Synth,
+    Instrument,
+    Effect,
+    Track,
+    Pattern,
+    Drums,
+    Section,
+    Song,
+    Piece,
+    Layer,
+    Bus,
+    Master,
+    Node,
+    Mod,
+    Audio,
+    Sample,
+    Duck,
+    With,
+    At,
+    Plays,
+    Over,
+    Out,
+
+    // Operators
+    AtSign,
+    Tilde,
+    Bang,
+    Minus,
+    Plus,
+    Star,
+    Slash,
+    Caret,
+    Percent,
+    Arrow,
+    Pipe,
+    DoubleGt,
+    EqEq,
+    BangEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    AmpAmp,
+    PipePipe,
+    DotDot,
+    QuestionQuestion,
+    Eq,
+    Colon,
+    Dot,
+    Comma,
+    Semi,
+    Question,
+    Underscore,
+    PipeGt,
+    Amp,
+
+    // Delimiters
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    LParen,
+    RParen,
+
+    // Comments (preserved for doc generation)
+    LineComment(String),
+    BlockComment(String),
+    DocComment(String),
+
+    // Special
+    Eof,
+    Error(LexError),
+}
+
+impl TokenKind {
+    /// Returns true if this token is a keyword.
+    pub fn is_keyword(&self) -> bool {
+        matches!(
+            self,
+            TokenKind::Fn
+                | TokenKind::Let
+                | TokenKind::Var
+                | TokenKind::Const
+                | TokenKind::Ctx
+                | TokenKind::Type
+                | TokenKind::Match
+                | TokenKind::If
+                | TokenKind::Else
+                | TokenKind::For
+                | TokenKind::While
+                | TokenKind::In
+                | TokenKind::Import
+                | TokenKind::Export
+                | TokenKind::From
+                | TokenKind::As
+                | TokenKind::Synth
+                | TokenKind::Instrument
+                | TokenKind::Effect
+                | TokenKind::Track
+                | TokenKind::Pattern
+                | TokenKind::Drums
+                | TokenKind::Section
+                | TokenKind::Song
+                | TokenKind::Piece
+                | TokenKind::Layer
+                | TokenKind::Bus
+                | TokenKind::Master
+                | TokenKind::Node
+                | TokenKind::Mod
+                | TokenKind::Audio
+                | TokenKind::Sample
+                | TokenKind::Duck
+                | TokenKind::With
+                | TokenKind::At
+                | TokenKind::Plays
+                | TokenKind::Over
+                | TokenKind::Out
+                | TokenKind::True
+                | TokenKind::False
+        )
+    }
+}

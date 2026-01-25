@@ -1,0 +1,1749 @@
+//! Parser for the Lovelace music DSL.
+//!
+//! This module implements a hand-written recursive descent parser with Pratt
+//! expression parsing. It consumes tokens from the lexer and produces a typed AST.
+
+pub mod ast;
+pub mod error;
+mod expr;
+
+use crate::lexer::{Span, Token, TokenKind};
+use ast::*;
+use error::{ParseError, ParseResult};
+
+/// The Lovelace parser.
+pub struct Parser<'a> {
+    tokens: Vec<Token>,
+    pos: usize,
+    errors: Vec<ParseError>,
+    _source: std::marker::PhantomData<&'a str>,
+}
+
+impl<'a> Parser<'a> {
+    /// Create a new parser from a token stream.
+    pub fn new(tokens: Vec<Token>) -> Self {
+        Self {
+            tokens,
+            pos: 0,
+            errors: Vec::new(),
+            _source: std::marker::PhantomData,
+        }
+    }
+
+    /// Parse the source into an AST.
+    pub fn parse(source: &str) -> ParseResult<Program> {
+        let mut lexer = crate::lexer::Lexer::new(source);
+        let tokens = lexer.tokenize();
+        let mut parser = Self::new(tokens);
+        parser.parse_program()
+    }
+
+    /// Parse a complete program.
+    pub fn parse_program(&mut self) -> ParseResult<Program> {
+        let mut items = Vec::new();
+
+        while !self.is_at_end() {
+            match self.parse_item() {
+                Ok(item) => items.push(item),
+                Err(e) => {
+                    self.errors.push(e);
+                    self.synchronize();
+                }
+            }
+        }
+
+        if self.errors.is_empty() {
+            ParseResult::ok(Program::new(items))
+        } else {
+            ParseResult::with_errors(Program::new(items), std::mem::take(&mut self.errors))
+        }
+    }
+
+    /// Parse a single item (declaration or expression).
+    pub fn parse_item(&mut self) -> Result<Spanned<Item>, ParseError> {
+        self.skip_comments();
+
+        let token = self.peek().clone();
+        let start_span = token.span;
+
+        match &token.kind {
+            TokenKind::Const => self.parse_const(),
+            TokenKind::Let => self.parse_let_decl(),
+            TokenKind::Var => self.parse_var_decl(),
+            TokenKind::Ctx => self.parse_ctx_decl(),
+            TokenKind::Fn => self.parse_fn_decl(),
+            TokenKind::Type => self.parse_type_decl(),
+            TokenKind::Synth => self.parse_synth_decl(),
+            TokenKind::Instrument => self.parse_instrument_decl(),
+            TokenKind::Effect => self.parse_effect_decl(),
+            TokenKind::Pattern => self.parse_pattern_decl(),
+            TokenKind::Drums => self.parse_drums_decl(),
+            TokenKind::Track => self.parse_track_decl(),
+            TokenKind::Section => self.parse_section_decl(),
+            TokenKind::Song => self.parse_song_decl(),
+            TokenKind::Piece => self.parse_piece_decl(),
+            TokenKind::Audio => self.parse_audio_decl(),
+            TokenKind::Sample => self.parse_sample_decl(),
+            TokenKind::Duck => self.parse_duck_decl(),
+            TokenKind::Bus => self.parse_bus_decl(),
+            TokenKind::Master => self.parse_master_decl(),
+            TokenKind::Import => self.parse_import_decl(),
+            TokenKind::From => self.parse_from_import_decl(),
+            TokenKind::Export => self.parse_export_decl(),
+            TokenKind::Eof => Err(ParseError::unexpected_eof(start_span)),
+            _ => {
+                // Try to parse as expression
+                let expr = self.parse_expr()?;
+                Ok(Spanned::new(Item::Expr(expr.clone()), expr.span))
+            }
+        }
+    }
+
+    // =========================================================================
+    // Declaration parsers
+    // =========================================================================
+
+    /// Parse a const declaration: `const NAME = expr`
+    fn parse_const(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Const)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        self.expect(&TokenKind::Eq)?;
+        let value = self.parse_expr()?;
+
+        Ok(Spanned::new(
+            Item::Const(ConstDecl { name, value }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    /// Parse a let declaration: `let name [: Type] = expr`
+    fn parse_let_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Let)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        let ty = if self.check(&TokenKind::Colon) {
+            self.advance();
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+
+        self.expect(&TokenKind::Eq)?;
+        let value = self.parse_expr()?;
+
+        Ok(Spanned::new(
+            Item::Let(LetDecl { name, ty, value }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    /// Parse a var declaration: `var name [: Type] = expr`
+    fn parse_var_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Var)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        let ty = if self.check(&TokenKind::Colon) {
+            self.advance();
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+
+        self.expect(&TokenKind::Eq)?;
+        let value = self.parse_expr()?;
+
+        Ok(Spanned::new(
+            Item::Var(VarDecl { name, ty, value }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    /// Parse a ctx declaration: `ctx name = expr [-> expr over expr [easing]]`
+    fn parse_ctx_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Ctx)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        self.expect(&TokenKind::Eq)?;
+        // Parse with Sequence precedence to stop at Arrow (->)
+        let value = self.parse_expr_with_precedence(expr::Precedence::Sequence)?;
+
+        // Check for transition: `-> target over duration [easing]`
+        let transition = if self.check(&TokenKind::Arrow) {
+            self.advance();
+            let target = self.parse_expr()?;
+            self.expect(&TokenKind::Over)?;
+            let duration = self.parse_expr()?;
+
+            // Optional easing
+            let easing = if !self.check_item_start() && !self.is_at_end() {
+                if let TokenKind::Ident(_) = &self.peek().kind {
+                    Some(self.parse_expr()?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            Some(CtxTransition {
+                target,
+                duration,
+                easing,
+            })
+        } else {
+            None
+        };
+
+        Ok(Spanned::new(
+            Item::Ctx(CtxDecl {
+                name,
+                value,
+                transition,
+            }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    /// Parse a fn declaration: `fn name[<T>](params) [-> Type] { body }`
+    fn parse_fn_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Fn)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        // Type parameters
+        let type_params = if self.check(&TokenKind::Lt) {
+            self.advance();
+            let mut params = Vec::new();
+            while !self.check(&TokenKind::Gt) && !self.is_at_end() {
+                let param_token = self.expect_ident()?;
+                params.push(Spanned::new(
+                    self.token_to_string(&param_token),
+                    param_token.span,
+                ));
+                if !self.check(&TokenKind::Gt) {
+                    self.expect(&TokenKind::Comma)?;
+                }
+            }
+            self.expect(&TokenKind::Gt)?;
+            params
+        } else {
+            Vec::new()
+        };
+
+        let params = self.parse_params()?;
+
+        let return_ty = if self.check(&TokenKind::Arrow) {
+            self.advance();
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+
+        self.expect(&TokenKind::LBrace)?;
+        let body = self.parse_block_contents()?;
+        let end_token = self.expect(&TokenKind::RBrace)?;
+
+        Ok(Spanned::new(
+            Item::Fn(FnDecl {
+                name,
+                type_params,
+                params,
+                return_ty,
+                body,
+            }),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    /// Parse a type declaration: `type Name = TypeExpr`
+    fn parse_type_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Type)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        self.expect(&TokenKind::Eq)?;
+        let value = self.parse_type()?;
+
+        Ok(Spanned::new(
+            Item::Type(TypeDecl { name, value }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    /// Parse a synth declaration.
+    fn parse_synth_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Synth)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        let body = if self.check(&TokenKind::Eq) {
+            // Chain form: `synth name = expr`
+            self.advance();
+            let expr = self.parse_expr()?;
+            SynthBody::Chain(expr)
+        } else if self.check(&TokenKind::LBrace) {
+            // Graph form: `synth name { ... }`
+            self.advance();
+            let graph = self.parse_synth_graph()?;
+            self.expect(&TokenKind::RBrace)?;
+            SynthBody::Graph(graph)
+        } else {
+            return Err(ParseError::unexpected_token(
+                vec!["=".to_string(), "{".to_string()],
+                self.token_to_string(self.peek()),
+                self.peek().span,
+            ));
+        };
+
+        Ok(Spanned::new(
+            Item::Synth(SynthDecl { name, body }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    /// Parse a synth graph body.
+    fn parse_synth_graph(&mut self) -> Result<SynthGraph, ParseError> {
+        let mut nodes = Vec::new();
+        let mut mods = Vec::new();
+        let mut out = None;
+
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            self.skip_comments();
+
+            if self.check(&TokenKind::Node) {
+                self.advance();
+                let name_token = self.expect_ident()?;
+                let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+                self.expect(&TokenKind::Eq)?;
+                let value = self.parse_expr()?;
+                nodes.push(NodeDecl { name, value });
+            } else if self.check(&TokenKind::Mod) {
+                self.advance();
+                let name_token = self.expect_ident()?;
+                let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+                self.expect(&TokenKind::Eq)?;
+                let value = self.parse_expr()?;
+                mods.push(ModDecl { name, value });
+            } else if self.check(&TokenKind::Out) {
+                self.advance();
+                self.expect(&TokenKind::Eq)?;
+                out = Some(self.parse_expr()?);
+            } else {
+                break;
+            }
+
+            // Optional semicolon
+            if self.check(&TokenKind::Semi) {
+                self.advance();
+            }
+        }
+
+        let out = out.ok_or_else(|| {
+            ParseError::custom("synth graph requires 'out = expr'", self.peek().span)
+        })?;
+
+        Ok(SynthGraph { nodes, mods, out })
+    }
+
+    /// Parse an instrument declaration.
+    fn parse_instrument_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Instrument)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        // Parameters
+        let params = if self.check(&TokenKind::LParen) {
+            self.parse_instrument_params()?
+        } else {
+            Vec::new()
+        };
+
+        self.expect(&TokenKind::LBrace)?;
+        let body = self.parse_instrument_body()?;
+        let end_token = self.expect(&TokenKind::RBrace)?;
+
+        Ok(Spanned::new(
+            Item::Instrument(InstrumentDecl { name, params, body }),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    fn parse_instrument_params(&mut self) -> Result<Vec<InstrumentParam>, ParseError> {
+        self.expect(&TokenKind::LParen)?;
+        let mut params = Vec::new();
+
+        while !self.check(&TokenKind::RParen) && !self.is_at_end() {
+            let name_token = self.expect_ident()?;
+            let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+            // Check for constraint or default
+            let (constraint, default) = if self.check(&TokenKind::Colon) {
+                self.advance();
+                let constraint = Some(self.parse_expr()?);
+                let default = if self.check(&TokenKind::Eq) {
+                    self.advance();
+                    Some(self.parse_expr()?)
+                } else {
+                    None
+                };
+                (constraint, default)
+            } else if self.check(&TokenKind::Eq) {
+                self.advance();
+                (None, Some(self.parse_expr()?))
+            } else {
+                (None, None)
+            };
+
+            params.push(InstrumentParam {
+                name,
+                constraint,
+                default,
+            });
+
+            if !self.check(&TokenKind::RParen) {
+                self.expect(&TokenKind::Comma)?;
+            }
+        }
+
+        self.expect(&TokenKind::RParen)?;
+        Ok(params)
+    }
+
+    fn parse_instrument_body(&mut self) -> Result<InstrumentBody, ParseError> {
+        let mut nodes = Vec::new();
+        let mut mods = Vec::new();
+        let mut lets = Vec::new();
+        let mut macros = Vec::new();
+        let mut out = None;
+
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            self.skip_comments();
+
+            if self.check(&TokenKind::Node) {
+                self.advance();
+                let name_token = self.expect_ident()?;
+                let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+                self.expect(&TokenKind::Eq)?;
+                let value = self.parse_expr()?;
+                nodes.push(NodeDecl { name, value });
+            } else if self.check(&TokenKind::Mod) {
+                self.advance();
+                let name_token = self.expect_ident()?;
+                let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+                self.expect(&TokenKind::Eq)?;
+                let value = self.parse_expr()?;
+                mods.push(ModDecl { name, value });
+            } else if self.check(&TokenKind::Let) {
+                self.advance();
+                let name_token = self.expect_ident()?;
+                let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+                let ty = if self.check(&TokenKind::Colon) {
+                    self.advance();
+                    Some(self.parse_type()?)
+                } else {
+                    None
+                };
+                self.expect(&TokenKind::Eq)?;
+                let value = self.parse_expr()?;
+                lets.push(LetDecl { name, ty, value });
+            } else if self.check(&TokenKind::Out) {
+                self.advance();
+                self.expect(&TokenKind::Eq)?;
+                out = Some(self.parse_expr()?);
+            } else if self.check_ident("macro") {
+                macros.push(self.parse_macro_decl()?);
+            } else {
+                break;
+            }
+
+            if self.check(&TokenKind::Semi) {
+                self.advance();
+            }
+        }
+
+        let out = out.ok_or_else(|| {
+            ParseError::custom("instrument requires 'out = expr'", self.peek().span)
+        })?;
+
+        Ok(InstrumentBody {
+            nodes,
+            mods,
+            lets,
+            out,
+            macros,
+        })
+    }
+
+    fn parse_macro_decl(&mut self) -> Result<MacroDecl, ParseError> {
+        self.advance(); // consume 'macro'
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        // Optional parameter range
+        let param_range = if self.check(&TokenKind::LParen) {
+            self.advance();
+            let range = self.parse_expr()?;
+            self.expect(&TokenKind::RParen)?;
+            Some(range)
+        } else {
+            None
+        };
+
+        self.expect(&TokenKind::LBrace)?;
+        let mut mappings = Vec::new();
+
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            // Check for arrow chain: `-> effect(...)`
+            if self.check(&TokenKind::Arrow) {
+                self.advance();
+                let value = self.parse_expr()?;
+                mappings.push(MacroMapping {
+                    target: Spanned::new("_chain".to_string(), value.span),
+                    value,
+                });
+            } else {
+                let target_token = self.expect_ident()?;
+                let target = Spanned::new(self.token_to_string(&target_token), target_token.span);
+                self.expect(&TokenKind::Colon)?;
+                let value = self.parse_expr()?;
+                mappings.push(MacroMapping { target, value });
+            }
+
+            if self.check(&TokenKind::Semi) || self.check(&TokenKind::Comma) {
+                self.advance();
+            }
+        }
+
+        self.expect(&TokenKind::RBrace)?;
+        Ok(MacroDecl {
+            name,
+            param_range,
+            mappings,
+        })
+    }
+
+    /// Parse an effect declaration.
+    fn parse_effect_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Effect)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        // Optional parameters
+        let params = if self.check(&TokenKind::LParen) {
+            self.parse_params()?
+        } else {
+            Vec::new()
+        };
+
+        let body = if self.check(&TokenKind::Eq) {
+            self.advance();
+            EffectBody::Chain(self.parse_expr()?)
+        } else {
+            return Err(ParseError::unexpected_token(
+                vec!["=".to_string()],
+                self.token_to_string(self.peek()),
+                self.peek().span,
+            ));
+        };
+
+        Ok(Spanned::new(
+            Item::Effect(EffectDecl { name, params, body }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    /// Parse a pattern declaration.
+    fn parse_pattern_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Pattern)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        self.expect(&TokenKind::LBrace)?;
+        let body = self.parse_pattern_body()?;
+        let end_token = self.expect(&TokenKind::RBrace)?;
+
+        Ok(Spanned::new(
+            Item::Pattern(PatternDecl { name, body }),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    fn parse_pattern_body(&mut self) -> Result<Vec<Spanned<PatternElement>>, ParseError> {
+        let mut elements = Vec::new();
+
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            self.skip_comments();
+            let element = self.parse_pattern_element()?;
+            elements.push(element);
+        }
+
+        // Flatten into sequence if needed
+        if elements.len() == 1 {
+            Ok(elements)
+        } else {
+            // Wrap in sequence
+            let span = if elements.is_empty() {
+                self.peek().span
+            } else {
+                self.span_from(elements.first().unwrap().span, elements.last().unwrap().span)
+            };
+            Ok(vec![Spanned::new(PatternElement::Sequence(elements), span)])
+        }
+    }
+
+    fn parse_pattern_element(&mut self) -> Result<Spanned<PatternElement>, ParseError> {
+        let start_span = self.peek().span;
+
+        // Parse primary element
+        let mut left = self.parse_pattern_primary()?;
+
+        // Check for sequence operator >>
+        while self.check(&TokenKind::DoubleGt) {
+            self.advance();
+            let right = self.parse_pattern_primary()?;
+
+            // Flatten sequences
+            let elements = match left.node {
+                PatternElement::Sequence(mut seq) => {
+                    seq.push(right);
+                    seq
+                }
+                _ => vec![left, right],
+            };
+
+            let span = self.span_from(start_span, elements.last().unwrap().span);
+            left = Spanned::new(PatternElement::Sequence(elements), span);
+        }
+
+        // Check for parallel operator +
+        if self.check(&TokenKind::Plus) {
+            self.advance();
+            let right = self.parse_pattern_element()?;
+
+            let elements = match left.node {
+                PatternElement::Parallel(mut par) => {
+                    par.push(right);
+                    par
+                }
+                _ => vec![left, right],
+            };
+
+            let span = self.span_from(start_span, elements.last().unwrap().span);
+            left = Spanned::new(PatternElement::Parallel(elements), span);
+        }
+
+        // Check for pipeline |>
+        while self.check(&TokenKind::PipeGt) {
+            self.advance();
+            let transform = self.parse_expr()?;
+            let span = self.span_from(start_span, transform.span);
+            left = Spanned::new(
+                PatternElement::Pipeline(Box::new(left), transform),
+                span,
+            );
+        }
+
+        Ok(left)
+    }
+
+    fn parse_pattern_primary(&mut self) -> Result<Spanned<PatternElement>, ParseError> {
+        let start_span = self.peek().span;
+
+        // Check for chord: [C4 E4 G4]:duration
+        if self.check(&TokenKind::LBracket) {
+            return self.parse_chord();
+        }
+
+        // Check for rest: r:duration
+        if self.check_ident("r") {
+            self.advance();
+            if self.check(&TokenKind::Colon) {
+                self.advance();
+                let duration = self.parse_expr()?;
+                return Ok(Spanned::new(
+                    PatternElement::Rest(duration),
+                    self.span_from(start_span, self.previous().span),
+                ));
+            }
+            return Ok(Spanned::new(
+                PatternElement::Rest(Spanned::new(
+                    Expr::Ratio { num: 1, denom: 4 },
+                    start_span,
+                )),
+                start_span,
+            ));
+        }
+
+        // Check for pitch: C4:duration
+        if let TokenKind::Pitch { .. } = &self.peek().kind {
+            return self.parse_note();
+        }
+
+        // Check for pattern reference
+        if let TokenKind::Ident(name) = &self.peek().kind {
+            let name = name.clone();
+            let name_span = self.peek().span;
+            self.advance();
+
+            // Check if this is a note-like expression
+            if self.check(&TokenKind::Colon) {
+                // Could be note with identifier pitch
+                self.advance();
+                let duration = self.parse_expr()?;
+                let attributes = if self.check(&TokenKind::LParen) {
+                    self.parse_note_attributes()?
+                } else {
+                    Vec::new()
+                };
+                return Ok(Spanned::new(
+                    PatternElement::Note(NoteExpr {
+                        pitch: Spanned::new(Expr::Ident(name), name_span),
+                        duration,
+                        attributes,
+                    }),
+                    self.span_from(start_span, self.previous().span),
+                ));
+            }
+
+            return Ok(Spanned::new(
+                PatternElement::PatternRef(Spanned::new(name, name_span)),
+                name_span,
+            ));
+        }
+
+        Err(ParseError::unexpected_token(
+            vec!["note".to_string(), "chord".to_string(), "rest".to_string()],
+            self.token_to_string(self.peek()),
+            start_span,
+        ))
+    }
+
+    fn parse_note(&mut self) -> Result<Spanned<PatternElement>, ParseError> {
+        let start_span = self.peek().span;
+        let pitch = self.parse_expr()?;
+
+        // Expect duration after colon
+        let duration = if self.check(&TokenKind::Colon) {
+            self.advance();
+            self.parse_expr()?
+        } else {
+            // Default duration
+            Spanned::new(Expr::Ratio { num: 1, denom: 4 }, start_span)
+        };
+
+        // Optional attributes
+        let attributes = if self.check(&TokenKind::LParen) {
+            self.parse_note_attributes()?
+        } else {
+            Vec::new()
+        };
+
+        Ok(Spanned::new(
+            PatternElement::Note(NoteExpr {
+                pitch,
+                duration,
+                attributes,
+            }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    fn parse_chord(&mut self) -> Result<Spanned<PatternElement>, ParseError> {
+        let start_span = self.peek().span;
+        self.expect(&TokenKind::LBracket)?;
+
+        let mut pitches = Vec::new();
+        while !self.check(&TokenKind::RBracket) && !self.is_at_end() {
+            pitches.push(self.parse_expr()?);
+            // Space-separated in chords
+        }
+        self.expect(&TokenKind::RBracket)?;
+
+        // Duration after colon
+        let duration = if self.check(&TokenKind::Colon) {
+            self.advance();
+            self.parse_expr()?
+        } else {
+            Spanned::new(Expr::Ratio { num: 1, denom: 4 }, start_span)
+        };
+
+        // Optional attributes
+        let attributes = if self.check(&TokenKind::LParen) {
+            self.parse_note_attributes()?
+        } else {
+            Vec::new()
+        };
+
+        Ok(Spanned::new(
+            PatternElement::Chord(ChordExpr {
+                pitches,
+                duration,
+                attributes,
+            }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    fn parse_note_attributes(
+        &mut self,
+    ) -> Result<Vec<(Spanned<String>, Spanned<Expr>)>, ParseError> {
+        self.expect(&TokenKind::LParen)?;
+        let mut attrs = Vec::new();
+
+        while !self.check(&TokenKind::RParen) && !self.is_at_end() {
+            let name_token = self.expect_ident()?;
+            let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+            self.expect(&TokenKind::Colon)?;
+            let value = self.parse_expr()?;
+            attrs.push((name, value));
+
+            if !self.check(&TokenKind::RParen) {
+                self.expect(&TokenKind::Comma)?;
+            }
+        }
+
+        self.expect(&TokenKind::RParen)?;
+        Ok(attrs)
+    }
+
+    /// Parse a drums declaration.
+    fn parse_drums_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Drums)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        // Optional grid size: [16]
+        let grid = if self.check(&TokenKind::LBracket) {
+            self.advance();
+            let grid_expr = self.parse_expr()?;
+            self.expect(&TokenKind::RBracket)?;
+            Some(grid_expr)
+        } else {
+            None
+        };
+
+        self.expect(&TokenKind::LBrace)?;
+        let lines = self.parse_drum_lines()?;
+        let end_token = self.expect(&TokenKind::RBrace)?;
+
+        Ok(Spanned::new(
+            Item::Drums(DrumsDecl { name, grid, lines }),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    fn parse_drum_lines(&mut self) -> Result<Vec<DrumLine>, ParseError> {
+        let mut lines = Vec::new();
+
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            self.skip_comments();
+
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
+
+            let instrument_token = self.expect_ident()?;
+            let instrument =
+                Spanned::new(self.token_to_string(&instrument_token), instrument_token.span);
+
+            self.expect(&TokenKind::Colon)?;
+
+            // Parse the pattern string (sequence of x, ., X, o, etc.)
+            let mut pattern = String::new();
+            let pattern_start = self.peek().span;
+
+            while !self.is_at_end() && !self.check(&TokenKind::RBrace) {
+                let token = self.peek().clone();
+                match &token.kind {
+                    TokenKind::Ident(s) if s.chars().all(|c| matches!(c, 'x' | 'X' | 'o' | 'O')) => {
+                        pattern.push_str(s);
+                        self.advance();
+                    }
+                    TokenKind::Dot => {
+                        pattern.push('.');
+                        self.advance();
+                    }
+                    _ => break,
+                }
+
+                // Handle whitespace between triggers (space-separated)
+                if self.peek().preceded_by_whitespace
+                    && self.peek().span.start.line == pattern_start.start.line
+                {
+                    pattern.push(' ');
+                }
+
+                // Check for newline
+                if self.peek().span.start.line > pattern_start.start.line {
+                    break;
+                }
+            }
+
+            lines.push(DrumLine {
+                instrument,
+                pattern: Spanned::new(pattern.trim().to_string(), pattern_start),
+            });
+        }
+
+        Ok(lines)
+    }
+
+    /// Parse a track declaration.
+    fn parse_track_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Track)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        self.expect(&TokenKind::LBrace)?;
+
+        // Parse: instrument plays pattern [-> effects]
+        let instrument = self.parse_expr()?;
+        self.expect(&TokenKind::Plays)?;
+        let pattern = self.parse_expr()?;
+
+        let effects = if self.check(&TokenKind::Arrow) {
+            self.advance();
+            Some(self.parse_expr()?)
+        } else {
+            None
+        };
+
+        let end_token = self.expect(&TokenKind::RBrace)?;
+
+        Ok(Spanned::new(
+            Item::Track(TrackDecl {
+                name,
+                body: TrackBody {
+                    instrument,
+                    pattern,
+                    effects,
+                },
+            }),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    /// Parse a section declaration.
+    fn parse_section_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Section)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        // Optional time spec: [duration @ tempo]
+        let time_spec = if self.check(&TokenKind::LBracket) {
+            self.advance();
+            let duration = self.parse_expr()?;
+            self.expect(&TokenKind::AtSign)?;
+            let tempo = self.parse_expr()?;
+            self.expect(&TokenKind::RBracket)?;
+            Some(TimeSpec { duration, tempo })
+        } else {
+            None
+        };
+
+        self.expect(&TokenKind::LBrace)?;
+        let body = self.parse_section_body()?;
+        let end_token = self.expect(&TokenKind::RBrace)?;
+
+        Ok(Spanned::new(
+            Item::Section(SectionDecl {
+                name,
+                time_spec,
+                body,
+            }),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    fn parse_section_body(&mut self) -> Result<SectionBody, ParseError> {
+        let mut ctx = Vec::new();
+        let mut content = Vec::new();
+
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            self.skip_comments();
+
+            if self.check(&TokenKind::Ctx) {
+                // Parse ctx declaration
+                self.advance();
+                let name_token = self.expect_ident()?;
+                let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+                self.expect(&TokenKind::Eq)?;
+                let value = self.parse_expr()?;
+
+                let transition = if self.check(&TokenKind::Arrow) {
+                    self.advance();
+                    let target = self.parse_expr()?;
+                    self.expect(&TokenKind::Over)?;
+                    let duration = self.parse_expr()?;
+                    let easing = if !self.check(&TokenKind::Ctx)
+                        && !self.check(&TokenKind::RBrace)
+                        && !self.is_at_end()
+                    {
+                        if let TokenKind::Ident(_) = &self.peek().kind {
+                            Some(self.parse_expr()?)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    Some(CtxTransition {
+                        target,
+                        duration,
+                        easing,
+                    })
+                } else {
+                    None
+                };
+
+                ctx.push(CtxDecl {
+                    name,
+                    value,
+                    transition,
+                });
+            } else {
+                content.push(self.parse_expr()?);
+            }
+
+            if self.check(&TokenKind::Semi) {
+                self.advance();
+            }
+        }
+
+        Ok(SectionBody { ctx, content })
+    }
+
+    /// Parse a song declaration.
+    fn parse_song_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Song)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        self.expect(&TokenKind::LBrace)?;
+        let body = self.parse_song_body()?;
+        let end_token = self.expect(&TokenKind::RBrace)?;
+
+        Ok(Spanned::new(
+            Item::Song(SongDecl { name, body }),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    fn parse_song_body(&mut self) -> Result<SongBody, ParseError> {
+        let mut ctx = Vec::new();
+        let mut sections = Vec::new();
+        let mut structure = None;
+
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            self.skip_comments();
+
+            if self.check(&TokenKind::Ctx) {
+                // Parse ctx declaration
+                self.advance();
+                let name_token = self.expect_ident()?;
+                let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+                self.expect(&TokenKind::Eq)?;
+                let value = self.parse_expr()?;
+
+                let transition = if self.check(&TokenKind::Arrow) {
+                    self.advance();
+                    let target = self.parse_expr()?;
+                    self.expect(&TokenKind::Over)?;
+                    let duration = self.parse_expr()?;
+                    let easing = if !self.check(&TokenKind::Ctx)
+                        && !self.check(&TokenKind::Section)
+                        && !self.check_ident("structure")
+                        && !self.check(&TokenKind::RBrace)
+                    {
+                        if let TokenKind::Ident(_) = &self.peek().kind {
+                            Some(self.parse_expr()?)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    Some(CtxTransition {
+                        target,
+                        duration,
+                        easing,
+                    })
+                } else {
+                    None
+                };
+
+                ctx.push(CtxDecl {
+                    name,
+                    value,
+                    transition,
+                });
+            } else if self.check(&TokenKind::Section) {
+                sections.push(self.parse_section_decl()?);
+            } else if self.check_ident("structure") {
+                self.advance();
+                self.expect(&TokenKind::LBrace)?;
+                structure = Some(self.parse_expr()?);
+                self.expect(&TokenKind::RBrace)?;
+            } else {
+                break;
+            }
+
+            if self.check(&TokenKind::Semi) {
+                self.advance();
+            }
+        }
+
+        Ok(SongBody {
+            ctx,
+            sections,
+            structure,
+        })
+    }
+
+    /// Parse a piece declaration.
+    fn parse_piece_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Piece)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        self.expect(&TokenKind::LBrace)?;
+        let body = self.parse_expr()?;
+        let end_token = self.expect(&TokenKind::RBrace)?;
+
+        Ok(Spanned::new(
+            Item::Piece(PieceDecl { name, body }),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    /// Parse an audio declaration.
+    fn parse_audio_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Audio)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        self.expect(&TokenKind::Eq)?;
+        let value = self.parse_expr()?;
+
+        Ok(Spanned::new(
+            Item::Audio(AudioDecl { name, value }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    /// Parse a sample declaration.
+    fn parse_sample_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Sample)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        self.expect(&TokenKind::Eq)?;
+        let source = self.parse_expr()?;
+
+        Ok(Spanned::new(
+            Item::Sample(SampleDecl { name, source }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    /// Parse a duck declaration.
+    fn parse_duck_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Duck)?;
+        let start_span = start_token.span;
+
+        self.expect(&TokenKind::LBrace)?;
+
+        let mut trigger = None;
+        let mut target = None;
+        let mut amount = None;
+        let mut attack = None;
+        let mut release = None;
+
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            self.skip_comments();
+
+            let key_token = self.expect_ident()?;
+            let key = self.token_to_string(&key_token);
+            self.expect(&TokenKind::Colon)?;
+            let value = self.parse_expr()?;
+
+            match key.as_str() {
+                "trigger" => trigger = Some(value),
+                "target" => target = Some(value),
+                "amount" => amount = Some(value),
+                "attack" => attack = Some(value),
+                "release" => release = Some(value),
+                _ => {}
+            }
+
+            if self.check(&TokenKind::Semi) || self.check(&TokenKind::Comma) {
+                self.advance();
+            }
+        }
+
+        let end_token = self.expect(&TokenKind::RBrace)?;
+
+        let trigger = trigger.ok_or_else(|| {
+            ParseError::custom("duck requires 'trigger'", start_span)
+        })?;
+        let target = target.ok_or_else(|| {
+            ParseError::custom("duck requires 'target'", start_span)
+        })?;
+        let amount = amount.ok_or_else(|| {
+            ParseError::custom("duck requires 'amount'", start_span)
+        })?;
+
+        Ok(Spanned::new(
+            Item::Duck(DuckDecl {
+                trigger,
+                target,
+                amount,
+                attack,
+                release,
+            }),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    /// Parse a bus declaration.
+    fn parse_bus_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Bus)?;
+        let start_span = start_token.span;
+
+        let name_token = self.expect_ident()?;
+        let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+        self.expect(&TokenKind::LBrace)?;
+
+        // Parse inputs: [...]
+        self.expect_ident_str("inputs")?;
+        self.expect(&TokenKind::Colon)?;
+        let inputs = self.parse_expr()?;
+
+        // Optional effects chain
+        let effects = if self.check(&TokenKind::Arrow) {
+            self.advance();
+            Some(self.parse_expr()?)
+        } else {
+            None
+        };
+
+        let end_token = self.expect(&TokenKind::RBrace)?;
+
+        Ok(Spanned::new(
+            Item::Bus(BusDecl {
+                name,
+                inputs,
+                effects,
+            }),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    /// Parse a master declaration.
+    fn parse_master_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Master)?;
+        let start_span = start_token.span;
+
+        self.expect(&TokenKind::LBrace)?;
+
+        // Parse mix [...]
+        let mix = self.parse_expr()?;
+
+        // Optional effects chain
+        let effects = if self.check(&TokenKind::Arrow) {
+            self.advance();
+            Some(self.parse_expr()?)
+        } else {
+            None
+        };
+
+        let end_token = self.expect(&TokenKind::RBrace)?;
+
+        Ok(Spanned::new(
+            Item::Master(MasterDecl { mix, effects }),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    /// Parse an import declaration: `import { ... } from "path"`
+    fn parse_import_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Import)?;
+        let start_span = start_token.span;
+
+        self.expect(&TokenKind::LBrace)?;
+        let items = self.parse_import_items()?;
+        self.expect(&TokenKind::RBrace)?;
+
+        self.expect(&TokenKind::From)?;
+        let path_token = self.expect_string()?;
+        let path = Spanned::new(self.token_to_string(&path_token), path_token.span);
+
+        Ok(Spanned::new(
+            Item::Import(ImportDecl { path, items }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    /// Parse a from-import declaration: `from "path" import { ... }`
+    fn parse_from_import_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::From)?;
+        let start_span = start_token.span;
+
+        let path_token = self.expect_string()?;
+        let path = Spanned::new(self.token_to_string(&path_token), path_token.span);
+
+        self.expect(&TokenKind::Import)?;
+        self.expect(&TokenKind::LBrace)?;
+        let items = self.parse_import_items()?;
+        self.expect(&TokenKind::RBrace)?;
+
+        Ok(Spanned::new(
+            Item::Import(ImportDecl { path, items }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    fn parse_import_items(&mut self) -> Result<Vec<ImportItem>, ParseError> {
+        let mut items = Vec::new();
+
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            let name_token = self.expect_ident()?;
+            let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+
+            let alias = if self.check(&TokenKind::As) {
+                self.advance();
+                let alias_token = self.expect_ident()?;
+                Some(Spanned::new(
+                    self.token_to_string(&alias_token),
+                    alias_token.span,
+                ))
+            } else {
+                None
+            };
+
+            items.push(ImportItem { name, alias });
+
+            if !self.check(&TokenKind::RBrace) {
+                self.expect(&TokenKind::Comma)?;
+            }
+        }
+
+        Ok(items)
+    }
+
+    /// Parse an export declaration.
+    fn parse_export_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let start_token = self.expect(&TokenKind::Export)?;
+        let start_span = start_token.span;
+
+        let mut items = Vec::new();
+
+        // Check for `export master`
+        if self.check(&TokenKind::Master) {
+            self.advance();
+            items.push(ExportItem::Master);
+        } else {
+            // export [kind] name
+            let first_token = self.advance();
+            let first = self.token_to_string(&first_token);
+
+            // Check if this is a kind keyword
+            if matches!(
+                first_token.kind,
+                TokenKind::Song
+                    | TokenKind::Synth
+                    | TokenKind::Pattern
+                    | TokenKind::Track
+                    | TokenKind::Instrument
+                    | TokenKind::Effect
+            ) {
+                let name_token = self.expect_ident()?;
+                let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+                items.push(ExportItem::Named {
+                    kind: Some(Spanned::new(first, first_token.span)),
+                    name,
+                });
+            } else {
+                items.push(ExportItem::Named {
+                    kind: None,
+                    name: Spanned::new(first, first_token.span),
+                });
+            }
+        }
+
+        Ok(Spanned::new(
+            Item::Export(ExportDecl { items }),
+            self.span_from(start_span, self.previous().span),
+        ))
+    }
+
+    // =========================================================================
+    // Utility methods
+    // =========================================================================
+
+    /// Parse block contents (after opening brace, before closing brace).
+    fn parse_block_contents(&mut self) -> Result<Spanned<Expr>, ParseError> {
+        let start_span = self.peek().span;
+        let mut statements = Vec::new();
+        let mut result = None;
+
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            let item = self.parse_item()?;
+
+            if self.check(&TokenKind::RBrace) {
+                if let Item::Expr(expr) = item.node {
+                    result = Some(Box::new(expr));
+                } else {
+                    statements.push(item);
+                }
+            } else {
+                statements.push(item);
+                if self.check(&TokenKind::Semi) {
+                    self.advance();
+                }
+            }
+        }
+
+        let end_span = self.peek().span;
+        Ok(Spanned::new(
+            Expr::Block { statements, result },
+            self.span_from(start_span, end_span),
+        ))
+    }
+
+    /// Peek at the current token.
+    pub fn peek(&self) -> &Token {
+        self.tokens.get(self.pos).unwrap_or_else(|| {
+            self.tokens.last().expect("token stream should have EOF")
+        })
+    }
+
+    /// Peek at a future token.
+    pub fn peek_nth(&self, n: usize) -> Option<&Token> {
+        self.tokens.get(self.pos + n)
+    }
+
+    /// Get the previous token.
+    pub fn previous(&self) -> &Token {
+        self.tokens
+            .get(self.pos.saturating_sub(1))
+            .unwrap_or_else(|| self.peek())
+    }
+
+    /// Advance to the next token, returning the current one.
+    pub fn advance(&mut self) -> Token {
+        let token = self.peek().clone();
+        if !self.is_at_end() {
+            self.pos += 1;
+        }
+        token
+    }
+
+    /// Check if we've reached the end of the token stream.
+    pub fn is_at_end(&self) -> bool {
+        matches!(self.peek().kind, TokenKind::Eof)
+    }
+
+    /// Check if the current token matches a kind.
+    pub fn check(&self, kind: &TokenKind) -> bool {
+        std::mem::discriminant(&self.peek().kind) == std::mem::discriminant(kind)
+    }
+
+    /// Check if the current token is a specific identifier.
+    pub fn check_ident(&self, name: &str) -> bool {
+        matches!(&self.peek().kind, TokenKind::Ident(s) if s == name)
+    }
+
+    /// Check if the current token starts an item.
+    fn check_item_start(&self) -> bool {
+        matches!(
+            self.peek().kind,
+            TokenKind::Const
+                | TokenKind::Let
+                | TokenKind::Var
+                | TokenKind::Ctx
+                | TokenKind::Fn
+                | TokenKind::Type
+                | TokenKind::Synth
+                | TokenKind::Instrument
+                | TokenKind::Effect
+                | TokenKind::Pattern
+                | TokenKind::Drums
+                | TokenKind::Track
+                | TokenKind::Section
+                | TokenKind::Song
+                | TokenKind::Piece
+                | TokenKind::Audio
+                | TokenKind::Sample
+                | TokenKind::Duck
+                | TokenKind::Bus
+                | TokenKind::Master
+                | TokenKind::Import
+                | TokenKind::From
+                | TokenKind::Export
+        )
+    }
+
+    /// Expect a token of a specific kind.
+    pub fn expect(&mut self, kind: &TokenKind) -> Result<Token, ParseError> {
+        if self.check(kind) {
+            Ok(self.advance())
+        } else {
+            Err(ParseError::unexpected_token(
+                vec![format!("{:?}", kind)],
+                self.token_to_string(self.peek()),
+                self.peek().span,
+            ))
+        }
+    }
+
+    /// Expect an identifier token.
+    pub fn expect_ident(&mut self) -> Result<Token, ParseError> {
+        if matches!(self.peek().kind, TokenKind::Ident(_)) {
+            Ok(self.advance())
+        } else {
+            Err(ParseError::unexpected_token(
+                vec!["identifier".to_string()],
+                self.token_to_string(self.peek()),
+                self.peek().span,
+            ))
+        }
+    }
+
+    /// Expect a specific identifier.
+    pub fn expect_ident_str(&mut self, name: &str) -> Result<Token, ParseError> {
+        if self.check_ident(name) {
+            Ok(self.advance())
+        } else {
+            Err(ParseError::unexpected_token(
+                vec![format!("'{}'", name)],
+                self.token_to_string(self.peek()),
+                self.peek().span,
+            ))
+        }
+    }
+
+    /// Expect a string token.
+    pub fn expect_string(&mut self) -> Result<Token, ParseError> {
+        if matches!(self.peek().kind, TokenKind::String(_)) {
+            Ok(self.advance())
+        } else {
+            Err(ParseError::unexpected_token(
+                vec!["string".to_string()],
+                self.token_to_string(self.peek()),
+                self.peek().span,
+            ))
+        }
+    }
+
+    /// Convert a token to its string representation.
+    pub fn token_to_string(&self, token: &Token) -> String {
+        match &token.kind {
+            TokenKind::Ident(s) => s.clone(),
+            TokenKind::String(s) => s.clone(),
+            TokenKind::Integer(n) => n.to_string(),
+            TokenKind::Float(n) => n.to_string(),
+            other => format!("{:?}", other),
+        }
+    }
+
+    /// Create a span from start to end.
+    pub fn span_from(&self, start: Span, end: Span) -> Span {
+        Span::new(start.start, end.end)
+    }
+
+    /// Skip comment tokens.
+    fn skip_comments(&mut self) {
+        while matches!(
+            self.peek().kind,
+            TokenKind::LineComment(_) | TokenKind::BlockComment(_) | TokenKind::DocComment(_)
+        ) {
+            self.advance();
+        }
+    }
+
+    /// Synchronize after an error by skipping to a recovery point.
+    fn synchronize(&mut self) {
+        self.advance();
+
+        while !self.is_at_end() {
+            // Recover at statement boundaries
+            if matches!(self.previous().kind, TokenKind::Semi | TokenKind::RBrace) {
+                return;
+            }
+
+            // Recover at declaration keywords
+            if self.check_item_start() {
+                return;
+            }
+
+            self.advance();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(source: &str) -> ParseResult<Program> {
+        Parser::parse(source)
+    }
+
+    #[test]
+    fn test_const_decl() {
+        let result = parse("const BPM = 120");
+        assert!(result.is_ok());
+        assert_eq!(result.ast.unwrap().items.len(), 1);
+    }
+
+    #[test]
+    fn test_let_decl() {
+        let result = parse("let x = 42");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_let_with_type() {
+        let result = parse("let x: int = 42");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_fn_decl() {
+        let result = parse("fn add(a: int, b: int) -> int { a + b }");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_synth_chain() {
+        let result = parse("synth lead = saw -> lpf(freq: 1200)");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_pattern() {
+        let result = parse("pattern melody { C4:1/4 >> E4:1/4 >> G4:1/2 }");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_track() {
+        let result = parse("track main { lead plays melody }");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_track_with_effects() {
+        let result = parse("track main { lead plays melody -> reverb(size: 0.3) }");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_import() {
+        let result = parse(r#"from "std/osc" import { saw, sine }"#);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_export() {
+        let result = parse("export song my_song");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_drums() {
+        let result = parse(
+            r#"drums beat [8] {
+                kick: x . . . x . . .
+                snare: . . x . . . x .
+            }"#,
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_bus() {
+        let result = parse(
+            r#"bus bass_bus {
+                inputs: [bass_track]
+                -> compress(ratio: 4)
+            }"#,
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_ctx_transition() {
+        let result = parse("ctx tempo = 100 -> 150 over 8bars ease_in");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_multiple_items() {
+        let result = parse(
+            r#"
+            const BPM = 120
+            synth lead = saw
+            pattern melody { C4:1/4 }
+            "#,
+        );
+        assert!(result.is_ok());
+        assert_eq!(result.ast.unwrap().items.len(), 3);
+    }
+
+    #[test]
+    fn test_error_recovery() {
+        // This has an error (unclosed brace) but should still parse other items
+        let result = parse(
+            r#"
+            const BPM = 120
+            fn broken( { }
+            const KEY = C major
+            "#,
+        );
+        assert!(result.has_errors());
+        // Should still have parsed some items
+        assert!(result.ast.is_some());
+    }
+}
