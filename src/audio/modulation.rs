@@ -1,0 +1,645 @@
+//! Modulation system for Lovelace.
+//!
+//! Provides LFO, envelope, and modulated parameter wrappers for
+//! real-time parameter modulation (wobble bass, etc.).
+
+use std::collections::HashMap;
+use std::f64::consts::PI;
+
+use super::graph::{Processor, ProcessContext, ProcessingRate};
+
+/// Modulation parameter specification.
+/// Describes how a parameter should be modulated.
+#[derive(Debug, Clone)]
+pub struct ModParam {
+    /// Base value when no modulation is applied.
+    pub base: f64,
+    /// Name of the modulation source (e.g., "lfo").
+    pub source: String,
+    /// Modulation depth (how much the source affects the value).
+    pub depth: f64,
+}
+
+/// A processor wrapper that applies modulation to an inner processor's parameters.
+pub struct ModulatedProcessor {
+    inner: Box<dyn Processor>,
+    /// Map of parameter name -> modulation spec.
+    param_mods: HashMap<String, ModParam>,
+}
+
+impl ModulatedProcessor {
+    pub fn new(inner: Box<dyn Processor>) -> Self {
+        Self {
+            inner,
+            param_mods: HashMap::new(),
+        }
+    }
+
+    /// Add a modulated parameter.
+    pub fn with_mod(mut self, param_name: &str, base: f64, source: &str, depth: f64) -> Self {
+        self.param_mods.insert(
+            param_name.to_string(),
+            ModParam {
+                base,
+                source: source.to_string(),
+                depth,
+            },
+        );
+        self
+    }
+
+    /// Add multiple modulated parameters.
+    pub fn with_mods(mut self, mods: impl IntoIterator<Item = (String, ModParam)>) -> Self {
+        self.param_mods.extend(mods);
+        self
+    }
+}
+
+impl Processor for ModulatedProcessor {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        // If we have modulation sources, apply per-sample modulation
+        if let Some(mod_sources) = ctx.mod_sources {
+            for i in 0..output.len() {
+                // Update each modulated parameter
+                for (param_name, mod_param) in &self.param_mods {
+                    if let Some(mod_buffer) = mod_sources.get(&mod_param.source) {
+                        let mod_value = mod_buffer.get(i).copied().unwrap_or(0.0) as f64;
+                        let value = mod_param.base + mod_value * mod_param.depth;
+                        self.inner.set_param(param_name, value as f32);
+                    }
+                }
+            }
+        }
+
+        // Process the inner processor
+        self.inner.process(ctx, inputs, output);
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        // Update base value if this is a modulated param
+        if let Some(mod_param) = self.param_mods.get_mut(name) {
+            mod_param.base = value as f64;
+        } else {
+            self.inner.set_param(name, value);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn rate(&self) -> ProcessingRate {
+        self.inner.rate()
+    }
+}
+
+/// LFO waveform shapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LfoShape {
+    #[default]
+    Sine,
+    Triangle,
+    Saw,
+    Square,
+    Random,
+}
+
+impl LfoShape {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "sine" | "sin" => LfoShape::Sine,
+            "triangle" | "tri" => LfoShape::Triangle,
+            "saw" | "sawtooth" => LfoShape::Saw,
+            "square" | "sq" => LfoShape::Square,
+            "random" | "rand" | "noise" => LfoShape::Random,
+            _ => LfoShape::Sine,
+        }
+    }
+}
+
+/// Low Frequency Oscillator for modulation.
+pub struct Lfo {
+    /// Oscillation rate in Hz.
+    rate: f64,
+    /// Waveform shape.
+    shape: LfoShape,
+    /// Current phase (0.0 to 1.0).
+    phase: f64,
+    /// Phase offset for sync.
+    phase_offset: f64,
+    /// Random state for S&H.
+    random_state: u64,
+    /// Last random value (for sample-and-hold).
+    last_random: f32,
+}
+
+impl Lfo {
+    pub fn new(rate: f64, shape: LfoShape) -> Self {
+        Self {
+            rate,
+            shape,
+            phase: 0.0,
+            phase_offset: 0.0,
+            random_state: 12345,
+            last_random: 0.0,
+        }
+    }
+
+    pub fn with_offset(mut self, offset: f64) -> Self {
+        self.phase_offset = offset;
+        self
+    }
+
+    /// Generate next sample value in range [-1, 1].
+    fn generate_sample(&mut self) -> f32 {
+        let effective_phase = (self.phase + self.phase_offset) % 1.0;
+
+        let value = match self.shape {
+            LfoShape::Sine => (effective_phase * 2.0 * PI).sin(),
+            LfoShape::Triangle => {
+                if effective_phase < 0.5 {
+                    4.0 * effective_phase - 1.0
+                } else {
+                    3.0 - 4.0 * effective_phase
+                }
+            }
+            LfoShape::Saw => 2.0 * effective_phase - 1.0,
+            LfoShape::Square => {
+                if effective_phase < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }
+            LfoShape::Random => {
+                // Sample-and-hold random
+                self.last_random as f64
+            }
+        };
+
+        value as f32
+    }
+
+    /// Advance phase by one sample.
+    fn advance(&mut self, sample_rate: f64) {
+        self.phase += self.rate / sample_rate;
+
+        // Handle phase wrap and update random value
+        if self.phase >= 1.0 {
+            self.phase -= 1.0;
+
+            // Update random value on phase wrap
+            if self.shape == LfoShape::Random {
+                self.random_state ^= self.random_state << 13;
+                self.random_state ^= self.random_state >> 7;
+                self.random_state ^= self.random_state << 17;
+                self.last_random = (self.random_state as f32 / u64::MAX as f32) * 2.0 - 1.0;
+            }
+        }
+    }
+}
+
+impl Processor for Lfo {
+    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        for sample in output.iter_mut() {
+            *sample = self.generate_sample();
+            self.advance(ctx.sample_rate);
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "rate" | "freq" | "frequency" => self.rate = value as f64,
+            "phase" | "offset" => self.phase_offset = value as f64,
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.phase = 0.0;
+        self.last_random = 0.0;
+    }
+
+    fn rate(&self) -> ProcessingRate {
+        ProcessingRate::Control
+    }
+}
+
+/// Step sequencer playback mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SeqMode {
+    /// Loop through steps forward.
+    #[default]
+    Loop,
+    /// Ping-pong back and forth through steps.
+    PingPong,
+    /// Random step selection.
+    Random,
+    /// One-shot, then hold last value.
+    OneShot,
+}
+
+impl SeqMode {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "pingpong" | "ping-pong" | "pp" => SeqMode::PingPong,
+            "random" | "rand" => SeqMode::Random,
+            "oneshot" | "one-shot" | "once" => SeqMode::OneShot,
+            _ => SeqMode::Loop,
+        }
+    }
+}
+
+/// Step sequencer for rhythmic parameter control.
+///
+/// Outputs stepped values synchronized to tempo, perfect for
+/// controlling filter cutoff, volume, or other parameters rhythmically.
+pub struct StepSequencer {
+    /// Array of step values (0.0 - 1.0).
+    steps: Vec<f64>,
+    /// Current step index.
+    current_step: usize,
+    /// Step duration in beats (e.g., 0.25 for 1/16 note).
+    step_duration: f64,
+    /// Glide/smoothing time in seconds.
+    glide: f64,
+    /// Playback mode.
+    mode: SeqMode,
+    /// Ping-pong direction (true = forward).
+    ping_pong_forward: bool,
+    /// Random state.
+    random_state: u64,
+    /// Current output value (for glide).
+    current_value: f64,
+    /// Target value (next step value).
+    target_value: f64,
+    /// Samples elapsed in current step.
+    step_samples: usize,
+    /// Total samples per step (calculated from tempo).
+    samples_per_step: usize,
+    /// Has completed one-shot playback.
+    finished: bool,
+}
+
+impl StepSequencer {
+    /// Create a new step sequencer.
+    ///
+    /// # Arguments
+    /// * `steps` - Array of step values (0.0 - 1.0).
+    /// * `step_duration` - Duration of each step in beats.
+    pub fn new(steps: Vec<f64>, step_duration: f64) -> Self {
+        let first_value = steps.first().copied().unwrap_or(0.0);
+        Self {
+            steps,
+            current_step: 0,
+            step_duration: step_duration.max(0.001),
+            glide: 0.0,
+            mode: SeqMode::Loop,
+            ping_pong_forward: true,
+            random_state: 12345,
+            current_value: first_value,
+            target_value: first_value,
+            step_samples: 0,
+            samples_per_step: 1,
+            finished: false,
+        }
+    }
+
+    /// Set glide time in seconds.
+    pub fn with_glide(mut self, glide: f64) -> Self {
+        self.glide = glide.max(0.0);
+        self
+    }
+
+    /// Set playback mode.
+    pub fn with_mode(mut self, mode: SeqMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    fn advance_step(&mut self) {
+        if self.steps.is_empty() {
+            return;
+        }
+
+        let num_steps = self.steps.len();
+
+        match self.mode {
+            SeqMode::Loop => {
+                self.current_step = (self.current_step + 1) % num_steps;
+            }
+            SeqMode::PingPong => {
+                if self.ping_pong_forward {
+                    if self.current_step < num_steps - 1 {
+                        self.current_step += 1;
+                    } else {
+                        self.ping_pong_forward = false;
+                        if num_steps > 1 {
+                            self.current_step -= 1;
+                        }
+                    }
+                } else {
+                    if self.current_step > 0 {
+                        self.current_step -= 1;
+                    } else {
+                        self.ping_pong_forward = true;
+                        if num_steps > 1 {
+                            self.current_step += 1;
+                        }
+                    }
+                }
+            }
+            SeqMode::Random => {
+                self.random_state ^= self.random_state << 13;
+                self.random_state ^= self.random_state >> 7;
+                self.random_state ^= self.random_state << 17;
+                self.current_step = (self.random_state as usize) % num_steps;
+            }
+            SeqMode::OneShot => {
+                if self.current_step < num_steps - 1 {
+                    self.current_step += 1;
+                } else {
+                    self.finished = true;
+                }
+            }
+        }
+
+        self.target_value = self.steps[self.current_step];
+    }
+}
+
+impl Processor for StepSequencer {
+    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        if self.steps.is_empty() {
+            output.fill(0.0);
+            return;
+        }
+
+        // Calculate samples per step from tempo
+        let beat_samples = (60.0 / ctx.tempo) * ctx.sample_rate;
+        self.samples_per_step = (self.step_duration * beat_samples) as usize;
+        self.samples_per_step = self.samples_per_step.max(1);
+
+        // Calculate glide rate (amount to change per sample)
+        let glide_samples = (self.glide * ctx.sample_rate).max(1.0);
+
+        for sample in output.iter_mut() {
+            // Advance step if needed
+            if self.step_samples >= self.samples_per_step && !self.finished {
+                self.step_samples = 0;
+                self.advance_step();
+            }
+
+            // Apply glide smoothing
+            if self.glide > 0.0 {
+                let diff = self.target_value - self.current_value;
+                let rate = 1.0 / glide_samples;
+                self.current_value += diff * rate;
+            } else {
+                self.current_value = self.target_value;
+            }
+
+            *sample = self.current_value as f32;
+
+            self.step_samples += 1;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "step_duration" | "duration" | "division" => {
+                self.step_duration = (value as f64).max(0.001);
+            }
+            "glide" | "smoothing" | "portamento" => {
+                self.glide = (value as f64).max(0.0);
+            }
+            "mode" => {
+                self.mode = match value as i32 {
+                    1 => SeqMode::PingPong,
+                    2 => SeqMode::Random,
+                    3 => SeqMode::OneShot,
+                    _ => SeqMode::Loop,
+                };
+            }
+            "reset" => {
+                self.current_step = 0;
+                self.step_samples = 0;
+                self.finished = false;
+                self.ping_pong_forward = true;
+                if let Some(&first) = self.steps.first() {
+                    self.current_value = first;
+                    self.target_value = first;
+                }
+            }
+            _ => {
+                // Handle step<N> parameters (e.g., "step0", "step1")
+                if let Some(step_str) = name.strip_prefix("step") {
+                    if let Ok(idx) = step_str.parse::<usize>() {
+                        if idx < self.steps.len() {
+                            self.steps[idx] = (value as f64).clamp(0.0, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.current_step = 0;
+        self.step_samples = 0;
+        self.finished = false;
+        self.ping_pong_forward = true;
+        if let Some(&first) = self.steps.first() {
+            self.current_value = first;
+            self.target_value = first;
+        }
+    }
+
+    fn rate(&self) -> ProcessingRate {
+        ProcessingRate::Control
+    }
+}
+
+/// Modulation source registry.
+/// Stores named modulation buffers that can be referenced by ModulatedProcessors.
+#[derive(Default)]
+pub struct ModulationRegistry {
+    sources: HashMap<String, Vec<f32>>,
+    processors: HashMap<String, Box<dyn Processor>>,
+}
+
+impl ModulationRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a modulation source with a processor.
+    pub fn register(&mut self, name: &str, processor: Box<dyn Processor>) {
+        self.processors.insert(name.to_string(), processor);
+        self.sources.insert(name.to_string(), Vec::new());
+    }
+
+    /// Process all modulation sources and update their buffers.
+    pub fn process(&mut self, ctx: &ProcessContext) {
+        for (name, processor) in &mut self.processors {
+            let buffer = self.sources.get_mut(name).unwrap();
+            buffer.resize(ctx.block_size, 0.0);
+
+            // Create a temporary context without mod_sources to avoid recursion
+            let mut temp_ctx = ProcessContext {
+                sample_rate: ctx.sample_rate,
+                block_size: ctx.block_size,
+                buffers: unsafe { &mut *(ctx.buffers as *const _ as *mut _) },
+                time_samples: ctx.time_samples,
+                tempo: ctx.tempo,
+                time_sig: ctx.time_sig,
+                mod_sources: None,
+            };
+
+            processor.process(&temp_ctx, &[], buffer);
+        }
+    }
+
+    /// Get the current modulation source buffers.
+    pub fn sources(&self) -> &HashMap<String, Vec<f32>> {
+        &self.sources
+    }
+
+    /// Get a specific modulation buffer.
+    pub fn get_buffer(&self, name: &str) -> Option<&Vec<f32>> {
+        self.sources.get(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::BufferPool;
+
+    fn make_ctx(sample_rate: f64, block_size: usize) -> ProcessContext<'static> {
+        let buffers = Box::leak(Box::new(BufferPool::new(block_size, 4)));
+        ProcessContext {
+            sample_rate,
+            block_size,
+            buffers,
+            time_samples: 0,
+            tempo: 120.0,
+            time_sig: (4, 4),
+            mod_sources: None,
+        }
+    }
+
+    #[test]
+    fn test_lfo_sine_range() {
+        let ctx = make_ctx(44100.0, 256);
+        let mut lfo = Lfo::new(1.0, LfoShape::Sine);
+        let mut output = vec![0.0f32; 256];
+
+        lfo.process(&ctx, &[], &mut output);
+
+        for sample in &output {
+            assert!(*sample >= -1.0 && *sample <= 1.0);
+        }
+    }
+
+    #[test]
+    fn test_lfo_triangle_range() {
+        let ctx = make_ctx(44100.0, 256);
+        let mut lfo = Lfo::new(1.0, LfoShape::Triangle);
+        let mut output = vec![0.0f32; 256];
+
+        lfo.process(&ctx, &[], &mut output);
+
+        for sample in &output {
+            assert!(*sample >= -1.0 && *sample <= 1.0);
+        }
+    }
+
+    #[test]
+    fn test_lfo_square_values() {
+        let ctx = make_ctx(44100.0, 44100); // 1 second at 1Hz
+        let mut lfo = Lfo::new(1.0, LfoShape::Square);
+        let mut output = vec![0.0f32; 44100];
+
+        lfo.process(&ctx, &[], &mut output);
+
+        // First half should be 1.0, second half should be -1.0
+        for (i, sample) in output.iter().enumerate() {
+            if i < 22050 {
+                assert!((*sample - 1.0).abs() < 0.01, "sample {} = {}", i, sample);
+            } else {
+                assert!((*sample - (-1.0)).abs() < 0.01, "sample {} = {}", i, sample);
+            }
+        }
+    }
+
+    #[test]
+    fn test_modulation_registry() {
+        let ctx = make_ctx(44100.0, 256);
+        let mut registry = ModulationRegistry::new();
+
+        registry.register("lfo", Box::new(Lfo::new(2.0, LfoShape::Sine)));
+        registry.process(&ctx);
+
+        let buffer = registry.get_buffer("lfo").unwrap();
+        assert_eq!(buffer.len(), 256);
+
+        // Check that values are in range
+        for sample in buffer {
+            assert!(*sample >= -1.0 && *sample <= 1.0);
+        }
+    }
+
+    #[test]
+    fn test_step_sequencer_output_range() {
+        let ctx = make_ctx(44100.0, 4410); // 100ms (tempo already 120.0)
+
+        let steps = vec![0.0, 0.5, 1.0, 0.25];
+        let mut seq = StepSequencer::new(steps, 0.25); // 1/16 note at 120bpm
+        let mut output = vec![0.0f32; 4410];
+
+        seq.process(&ctx, &[], &mut output);
+
+        // All values should be in [0, 1] range
+        for sample in &output {
+            assert!(*sample >= 0.0 && *sample <= 1.0);
+        }
+    }
+
+    #[test]
+    fn test_step_sequencer_steps_through() {
+        let ctx = make_ctx(44100.0, 44100); // 1 second, tempo = 120
+
+        // Each step is 1 beat = 0.5s = 22050 samples at 120 BPM
+        let steps = vec![0.0, 1.0];
+        let mut seq = StepSequencer::new(steps, 1.0); // 1 beat per step
+        let mut output = vec![0.0f32; 44100];
+
+        seq.process(&ctx, &[], &mut output);
+
+        // First ~22050 samples should be 0.0, second half should be 1.0
+        assert!(output[0] < 0.1, "Start should be 0, got {}", output[0]);
+        assert!(output[30000] > 0.9, "After first step should be 1, got {}", output[30000]);
+    }
+
+    #[test]
+    fn test_step_sequencer_glide() {
+        let ctx = make_ctx(44100.0, 44100); // 1 second, tempo = 120
+
+        let steps = vec![0.0, 1.0];
+        // 1 beat per step = 0.5s = 22050 samples
+        let mut seq = StepSequencer::new(steps, 1.0).with_glide(0.05); // 50ms glide
+        let mut output = vec![0.0f32; 44100];
+
+        seq.process(&ctx, &[], &mut output);
+
+        // First step outputs 0.0, second step starts transitioning to 1.0
+        // After step change at ~22050 samples, glide should be happening
+        let after_step_change = output[25000]; // A bit after second step starts
+
+        // With glide, value should be between 0 and 1 (transitioning)
+        // Due to glide, won't instantly jump to 1.0
+        assert!(after_step_change > 0.0 && after_step_change < 1.0,
+            "Glide should create smooth transition, got {}", after_step_change);
+    }
+}

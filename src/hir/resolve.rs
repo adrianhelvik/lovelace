@@ -172,13 +172,23 @@ impl ResolveCtx {
         // Register standard library functions
         let builtins = [
             // Oscillators
-            "saw", "sine", "square", "tri", "noise", "wavetable",
+            "saw", "sine", "square", "triangle", "tri", "noise", "wavetable",
+            "supersaw",  // Phase 1: Unison supersaw
             // Filters
-            "lpf", "hpf", "bpf", "svf", "comb",
+            "lpf", "lpf_mod", "hpf", "bpf", "svf", "comb",
+            "ladder",    // Phase 1: Self-oscillating ladder filter
             // Envelopes
             "adsr", "ar", "lfo",
+            "seq",       // Phase 2: Step sequencer
             // Effects
             "reverb", "delay", "compress", "drive", "chorus",
+            "bitcrush", "saturate", "eq", "limit", "flanger", "phaser",
+            "wavefold",  // Phase 1: Wavefolder
+            "stutter",   // Phase 2: Stutter/glitch effect
+            // Synthesis
+            "fm", "duck",
+            // Sample
+            "file",
             // Math
             "sin", "cos", "tan", "sqrt", "abs", "floor", "ceil", "round",
             "min", "max", "pow", "clamp", "lerp",

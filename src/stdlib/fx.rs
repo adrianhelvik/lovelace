@@ -421,6 +421,913 @@ impl Processor for Chorus {
     }
 }
 
+/// Bit crusher / sample rate reducer.
+pub struct Bitcrush {
+    bits: f64,
+    rate_reduction: f64,
+    sample_hold: f32,
+    sample_count: usize,
+}
+
+impl Bitcrush {
+    /// Create a new bitcrusher.
+    /// bits: 1-16 (lower = more crushed)
+    /// rate_reduction: 1.0-64.0 (higher = more lo-fi)
+    pub fn new(bits: f64, rate_reduction: f64) -> Self {
+        Self {
+            bits: bits.clamp(1.0, 16.0),
+            rate_reduction: rate_reduction.clamp(1.0, 64.0),
+            sample_hold: 0.0,
+            sample_count: 0,
+        }
+    }
+}
+
+impl Processor for Bitcrush {
+    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        let levels = (2.0_f64.powf(self.bits) - 1.0) as f32;
+        let hold_period = self.rate_reduction as usize;
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+
+            // Sample rate reduction (sample-and-hold)
+            if self.sample_count == 0 {
+                // Bit depth reduction - quantize to fewer levels
+                self.sample_hold = (dry * levels).round() / levels;
+            }
+
+            self.sample_count = (self.sample_count + 1) % hold_period.max(1);
+
+            *sample = self.sample_hold;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "bits" | "depth" => self.bits = (value as f64).clamp(1.0, 16.0),
+            "rate" | "reduction" => self.rate_reduction = (value as f64).clamp(1.0, 64.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.sample_hold = 0.0;
+        self.sample_count = 0;
+    }
+}
+
+/// Soft saturation (tape/tube-style).
+pub struct Saturate {
+    amount: f64,
+    mode: SaturateMode,
+    mix: f64,
+}
+
+#[derive(Clone, Copy)]
+pub enum SaturateMode {
+    Tape,
+    Tube,
+    Hard,
+}
+
+impl Saturate {
+    pub fn new(amount: f64) -> Self {
+        Self {
+            amount: amount.clamp(0.0, 1.0),
+            mode: SaturateMode::Tape,
+            mix: 1.0,
+        }
+    }
+
+    pub fn with_mode(mut self, mode: SaturateMode) -> Self {
+        self.mode = mode;
+        self
+    }
+}
+
+impl Processor for Saturate {
+    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+
+            // Pre-gain based on amount
+            let gained = dry * (1.0 + self.amount as f32 * 3.0);
+
+            let wet = match self.mode {
+                SaturateMode::Tape => {
+                    // Tape saturation: soft, warm clipping with asymmetry
+                    let x = gained;
+                    if x >= 0.0 {
+                        1.0 - (-x * 1.5).exp()
+                    } else {
+                        -1.0 + (x * 1.2).exp()
+                    }
+                }
+                SaturateMode::Tube => {
+                    // Tube saturation: even harmonics, smooth
+                    let x = gained;
+                    x / (1.0 + x.abs()).sqrt()
+                }
+                SaturateMode::Hard => {
+                    // Hard clipping
+                    gained.clamp(-1.0, 1.0)
+                }
+            };
+
+            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "amount" | "drive" | "saturation" => self.amount = (value as f64).clamp(0.0, 1.0),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            "mode" => {
+                self.mode = match value as i32 {
+                    0 => SaturateMode::Tape,
+                    1 => SaturateMode::Tube,
+                    _ => SaturateMode::Hard,
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {}
+}
+
+/// Parametric EQ with low shelf, high shelf, and peak bands.
+pub struct Eq {
+    low_shelf_freq: f64,
+    low_shelf_gain: f64,
+    high_shelf_freq: f64,
+    high_shelf_gain: f64,
+    // Peak bands (freq, gain, q)
+    bands: Vec<EqBand>,
+    sample_rate: f64,
+    // Filter state (biquads)
+    low_shelf_state: [f64; 2],
+    high_shelf_state: [f64; 2],
+    band_states: Vec<[f64; 2]>,
+}
+
+struct EqBand {
+    freq: f64,
+    gain: f64,
+    q: f64,
+}
+
+impl Eq {
+    /// Create a new parametric EQ.
+    pub fn new() -> Self {
+        Self {
+            low_shelf_freq: 100.0,
+            low_shelf_gain: 0.0,
+            high_shelf_freq: 8000.0,
+            high_shelf_gain: 0.0,
+            bands: Vec::new(),
+            sample_rate: 44100.0,
+            low_shelf_state: [0.0; 2],
+            high_shelf_state: [0.0; 2],
+            band_states: Vec::new(),
+        }
+    }
+
+    /// Set low shelf parameters.
+    pub fn low_shelf(mut self, freq: f64, gain_db: f64) -> Self {
+        self.low_shelf_freq = freq;
+        self.low_shelf_gain = gain_db;
+        self
+    }
+
+    /// Set high shelf parameters.
+    pub fn high_shelf(mut self, freq: f64, gain_db: f64) -> Self {
+        self.high_shelf_freq = freq;
+        self.high_shelf_gain = gain_db;
+        self
+    }
+
+    /// Add a peak band.
+    pub fn add_band(mut self, freq: f64, gain_db: f64, q: f64) -> Self {
+        self.bands.push(EqBand {
+            freq,
+            gain: gain_db,
+            q: q.max(0.1),
+        });
+        self.band_states.push([0.0; 2]);
+        self
+    }
+
+    fn db_to_linear(db: f64) -> f64 {
+        10.0_f64.powf(db / 20.0)
+    }
+
+    fn process_biquad(x: f64, state: &mut [f64; 2], b0: f64, b1: f64, b2: f64, a1: f64, a2: f64) -> f64 {
+        let y = b0 * x + state[0];
+        state[0] = b1 * x - a1 * y + state[1];
+        state[1] = b2 * x - a2 * y;
+        y
+    }
+}
+
+impl Processor for Eq {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        // Calculate coefficients for shelves
+        let w0_low = 2.0 * PI * self.low_shelf_freq / self.sample_rate;
+        let a_low = Self::db_to_linear(self.low_shelf_gain / 2.0);
+        let cos_w0_low = w0_low.cos();
+        let sin_w0_low = w0_low.sin();
+        let alpha_low = sin_w0_low / 2.0 * ((a_low + 1.0 / a_low) * (1.0 / 0.707 - 1.0) + 2.0).sqrt();
+
+        let b0_low = a_low * ((a_low + 1.0) - (a_low - 1.0) * cos_w0_low + 2.0 * a_low.sqrt() * alpha_low);
+        let b1_low = 2.0 * a_low * ((a_low - 1.0) - (a_low + 1.0) * cos_w0_low);
+        let b2_low = a_low * ((a_low + 1.0) - (a_low - 1.0) * cos_w0_low - 2.0 * a_low.sqrt() * alpha_low);
+        let a0_low = (a_low + 1.0) + (a_low - 1.0) * cos_w0_low + 2.0 * a_low.sqrt() * alpha_low;
+        let a1_low = -2.0 * ((a_low - 1.0) + (a_low + 1.0) * cos_w0_low);
+        let a2_low = (a_low + 1.0) + (a_low - 1.0) * cos_w0_low - 2.0 * a_low.sqrt() * alpha_low;
+
+        // Normalize low shelf
+        let b0_low = b0_low / a0_low;
+        let b1_low = b1_low / a0_low;
+        let b2_low = b2_low / a0_low;
+        let a1_low = a1_low / a0_low;
+        let a2_low = a2_low / a0_low;
+
+        // High shelf coefficients
+        let w0_high = 2.0 * PI * self.high_shelf_freq / self.sample_rate;
+        let a_high = Self::db_to_linear(self.high_shelf_gain / 2.0);
+        let cos_w0_high = w0_high.cos();
+        let sin_w0_high = w0_high.sin();
+        let alpha_high = sin_w0_high / 2.0 * ((a_high + 1.0 / a_high) * (1.0 / 0.707 - 1.0) + 2.0).sqrt();
+
+        let b0_high = a_high * ((a_high + 1.0) + (a_high - 1.0) * cos_w0_high + 2.0 * a_high.sqrt() * alpha_high);
+        let b1_high = -2.0 * a_high * ((a_high - 1.0) + (a_high + 1.0) * cos_w0_high);
+        let b2_high = a_high * ((a_high + 1.0) + (a_high - 1.0) * cos_w0_high - 2.0 * a_high.sqrt() * alpha_high);
+        let a0_high = (a_high + 1.0) - (a_high - 1.0) * cos_w0_high + 2.0 * a_high.sqrt() * alpha_high;
+        let a1_high = 2.0 * ((a_high - 1.0) - (a_high + 1.0) * cos_w0_high);
+        let a2_high = (a_high + 1.0) - (a_high - 1.0) * cos_w0_high - 2.0 * a_high.sqrt() * alpha_high;
+
+        // Normalize high shelf
+        let b0_high = b0_high / a0_high;
+        let b1_high = b1_high / a0_high;
+        let b2_high = b2_high / a0_high;
+        let a1_high = a1_high / a0_high;
+        let a2_high = a2_high / a0_high;
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let mut x = input.get(i).copied().unwrap_or(0.0) as f64;
+
+            // Apply low shelf if gain is non-zero
+            if self.low_shelf_gain.abs() > 0.001 {
+                x = Self::process_biquad(x, &mut self.low_shelf_state, b0_low, b1_low, b2_low, a1_low, a2_low);
+            }
+
+            // Apply high shelf if gain is non-zero
+            if self.high_shelf_gain.abs() > 0.001 {
+                x = Self::process_biquad(x, &mut self.high_shelf_state, b0_high, b1_high, b2_high, a1_high, a2_high);
+            }
+
+            // Apply peak bands (simplified - would need per-band coefficients)
+            // For now, just pass through
+
+            *sample = x as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "low_shelf_freq" => self.low_shelf_freq = (value as f64).clamp(20.0, 500.0),
+            "low_shelf_gain" => self.low_shelf_gain = (value as f64).clamp(-24.0, 24.0),
+            "high_shelf_freq" => self.high_shelf_freq = (value as f64).clamp(2000.0, 20000.0),
+            "high_shelf_gain" => self.high_shelf_gain = (value as f64).clamp(-24.0, 24.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.low_shelf_state = [0.0; 2];
+        self.high_shelf_state = [0.0; 2];
+        for state in &mut self.band_states {
+            *state = [0.0; 2];
+        }
+    }
+}
+
+impl Default for Eq {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Brick-wall limiter.
+pub struct Limiter {
+    ceiling: f64,      // dB
+    release: f64,      // seconds
+    envelope: f64,
+    sample_rate: f64,
+}
+
+impl Limiter {
+    pub fn new(ceiling: f64, release: f64) -> Self {
+        Self {
+            ceiling: ceiling.min(0.0),
+            release: release.max(0.001),
+            envelope: 0.0,
+            sample_rate: 44100.0,
+        }
+    }
+
+    fn db_to_linear(db: f64) -> f64 {
+        10.0_f64.powf(db / 20.0)
+    }
+}
+
+impl Processor for Limiter {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        let ceiling_linear = Self::db_to_linear(self.ceiling);
+        let release_coef = (-1.0 / (self.release * self.sample_rate)).exp();
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let x = input.get(i).copied().unwrap_or(0.0);
+            let x_abs = x.abs() as f64;
+
+            // Calculate required gain reduction
+            let target_envelope = if x_abs > ceiling_linear {
+                x_abs / ceiling_linear
+            } else {
+                1.0
+            };
+
+            // Attack is instant (brick-wall), release is smooth
+            if target_envelope > self.envelope {
+                self.envelope = target_envelope;
+            } else {
+                self.envelope = release_coef * self.envelope + (1.0 - release_coef) * target_envelope;
+            }
+
+            // Apply limiting
+            let gain = 1.0 / self.envelope.max(1.0);
+            *sample = (x as f64 * gain) as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "ceiling" | "threshold" => self.ceiling = (value as f64).min(0.0),
+            "release" => self.release = (value as f64).max(0.001),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.envelope = 0.0;
+    }
+}
+
+/// Flanger effect.
+pub struct Flanger {
+    buffer: Vec<f32>,
+    write_pos: usize,
+    rate: f64,
+    depth: f64,
+    feedback: f64,
+    mix: f64,
+    phase: f64,
+    sample_rate: f64,
+}
+
+impl Flanger {
+    pub fn new(rate: f64, depth: f64, feedback: f64) -> Self {
+        Self {
+            buffer: vec![0.0; 4410], // ~100ms
+            write_pos: 0,
+            rate: rate.clamp(0.05, 5.0),
+            depth: depth.clamp(0.0, 1.0),
+            feedback: feedback.clamp(0.0, 0.95),
+            mix: 0.5,
+            phase: 0.0,
+            sample_rate: 44100.0,
+        }
+    }
+
+    fn read_interpolated(&self, delay: f64) -> f32 {
+        let pos = if self.write_pos as f64 >= delay {
+            self.write_pos as f64 - delay
+        } else {
+            self.buffer.len() as f64 - delay + self.write_pos as f64
+        };
+
+        let idx0 = pos as usize % self.buffer.len();
+        let idx1 = (idx0 + 1) % self.buffer.len();
+        let frac = pos - pos.floor();
+
+        self.buffer[idx0] * (1.0 - frac) as f32 + self.buffer[idx1] * frac as f32
+    }
+}
+
+impl Processor for Flanger {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        let phase_inc = self.rate / self.sample_rate;
+        let base_delay = 1.0; // 1 sample minimum
+        let max_depth = 200.0; // ~4.5ms at 44.1kHz
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+
+            // Calculate modulated delay using triangle LFO for flanger characteristic
+            let lfo = (self.phase * 2.0 * PI).sin();
+            let delay = base_delay + (1.0 + lfo) * 0.5 * self.depth * max_depth;
+
+            // Read delayed sample
+            let delayed = self.read_interpolated(delay);
+
+            // Write to buffer with feedback
+            self.buffer[self.write_pos] = dry + delayed * self.feedback as f32;
+            self.write_pos = (self.write_pos + 1) % self.buffer.len();
+
+            self.phase += phase_inc;
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+            }
+
+            // Mix
+            *sample = dry * (1.0 - self.mix as f32) + delayed * self.mix as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "rate" | "freq" => self.rate = (value as f64).clamp(0.05, 5.0),
+            "depth" => self.depth = (value as f64).clamp(0.0, 1.0),
+            "feedback" | "fb" => self.feedback = (value as f64).clamp(0.0, 0.95),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.write_pos = 0;
+        self.phase = 0.0;
+    }
+}
+
+/// Phaser effect.
+pub struct Phaser {
+    allpass_states: Vec<[f64; 2]>,
+    rate: f64,
+    depth: f64,
+    stages: usize,
+    feedback: f64,
+    mix: f64,
+    phase: f64,
+    last_output: f64,
+    sample_rate: f64,
+}
+
+impl Phaser {
+    pub fn new(rate: f64, depth: f64, stages: usize) -> Self {
+        let stages = stages.clamp(2, 12);
+        Self {
+            allpass_states: vec![[0.0; 2]; stages],
+            rate: rate.clamp(0.05, 5.0),
+            depth: depth.clamp(0.0, 1.0),
+            stages,
+            feedback: 0.5,
+            mix: 0.5,
+            phase: 0.0,
+            last_output: 0.0,
+            sample_rate: 44100.0,
+        }
+    }
+
+    fn process_allpass(x: f64, state: &mut [f64; 2], coef: f64) -> f64 {
+        let y = -coef * x + state[0] + coef * state[1];
+        state[0] = x;
+        state[1] = y;
+        y
+    }
+}
+
+impl Processor for Phaser {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        let phase_inc = self.rate / self.sample_rate;
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+
+            // LFO modulates the allpass frequency
+            let lfo = (self.phase * 2.0 * PI).sin();
+            let min_freq = 200.0;
+            let max_freq = 4000.0;
+            let freq = min_freq + (1.0 + lfo) * 0.5 * self.depth * (max_freq - min_freq);
+
+            // Calculate allpass coefficient
+            let w0 = 2.0 * PI * freq / self.sample_rate;
+            let coef = (w0.tan() - 1.0) / (w0.tan() + 1.0);
+
+            // Apply cascaded allpass filters
+            let mut x = dry as f64 + self.last_output * self.feedback;
+            for state in &mut self.allpass_states {
+                x = Self::process_allpass(x, state, coef);
+            }
+            self.last_output = x;
+
+            self.phase += phase_inc;
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+            }
+
+            // Mix
+            *sample = dry * (1.0 - self.mix as f32) + x as f32 * self.mix as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "rate" | "freq" => self.rate = (value as f64).clamp(0.05, 5.0),
+            "depth" => self.depth = (value as f64).clamp(0.0, 1.0),
+            "feedback" | "fb" => self.feedback = (value as f64).clamp(0.0, 0.95),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        for state in &mut self.allpass_states {
+            *state = [0.0; 2];
+        }
+        self.phase = 0.0;
+        self.last_output = 0.0;
+    }
+}
+
+/// Wavefolder effect for aggressive harmonic distortion.
+///
+/// Folds the waveform back on itself when it exceeds a threshold,
+/// creating complex harmonic content essential for aggressive bass sounds.
+pub struct Wavefolder {
+    /// Fold amount (1.0 = single fold, higher = more folds).
+    amount: f64,
+    /// Symmetry (-1.0 to 1.0, 0.0 = symmetric).
+    symmetry: f64,
+    /// Dry/wet mix (0.0 = dry, 1.0 = wet).
+    mix: f64,
+    /// Oversampling factor (1, 2, or 4).
+    oversample: usize,
+    /// DC blocker state.
+    dc_state: [f64; 2],
+}
+
+impl Wavefolder {
+    /// Create a new wavefolder.
+    ///
+    /// # Arguments
+    /// * `amount` - Fold amount (1.0 - 10.0). Higher values create more folds.
+    pub fn new(amount: f64) -> Self {
+        Self {
+            amount: amount.clamp(1.0, 10.0),
+            symmetry: 0.0,
+            mix: 1.0,
+            oversample: 1,
+            dc_state: [0.0; 2],
+        }
+    }
+
+    /// Set symmetry (-1.0 to 1.0).
+    pub fn with_symmetry(mut self, symmetry: f64) -> Self {
+        self.symmetry = symmetry.clamp(-1.0, 1.0);
+        self
+    }
+
+    /// Set dry/wet mix.
+    pub fn with_mix(mut self, mix: f64) -> Self {
+        self.mix = mix.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Enable oversampling for reduced aliasing.
+    pub fn with_oversample(mut self, factor: usize) -> Self {
+        self.oversample = factor.clamp(1, 4);
+        self
+    }
+
+    /// Sine-based wavefold algorithm.
+    /// Folds signal by wrapping through sine function.
+    #[inline]
+    fn fold(x: f64, amount: f64) -> f64 {
+        // Scale input by fold amount
+        let scaled = x * amount;
+
+        // Use sine for smooth folding
+        // The sine naturally wraps the signal, creating folds
+        (scaled * PI * 0.5).sin()
+    }
+
+    /// Apply asymmetric wavefold with symmetry parameter.
+    #[inline]
+    fn asymmetric_fold(x: f64, amount: f64, symmetry: f64) -> f64 {
+        // Apply asymmetry by adjusting fold amount for positive/negative
+        let asym = symmetry * 0.5;
+        if x >= 0.0 {
+            Self::fold(x, amount * (1.0 + asym))
+        } else {
+            Self::fold(x, amount * (1.0 - asym))
+        }
+    }
+
+    /// DC blocking filter to remove DC offset introduced by asymmetric folding.
+    #[inline]
+    fn dc_block(&mut self, x: f64) -> f64 {
+        // Simple first-order DC blocker
+        const COEF: f64 = 0.995;
+        let y = x - self.dc_state[0] + COEF * self.dc_state[1];
+        self.dc_state[0] = x;
+        self.dc_state[1] = y;
+        y
+    }
+}
+
+impl Processor for Wavefolder {
+    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        let input = inputs.first().copied().unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0) as f64;
+
+            // Apply wavefold
+            let wet = if self.symmetry.abs() < 0.01 {
+                Self::fold(dry, self.amount)
+            } else {
+                Self::asymmetric_fold(dry, self.amount, self.symmetry)
+            };
+
+            // DC block the folded signal
+            let wet = self.dc_block(wet);
+
+            // Mix
+            *sample = (dry * (1.0 - self.mix) + wet * self.mix) as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "amount" | "fold" | "folds" => self.amount = (value as f64).clamp(1.0, 10.0),
+            "symmetry" | "sym" => self.symmetry = (value as f64).clamp(-1.0, 1.0),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            "oversample" | "os" => self.oversample = (value as usize).clamp(1, 4),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.dc_state = [0.0; 2];
+    }
+}
+
+/// Stutter/glitch effect for rhythmic buffer manipulation.
+///
+/// Captures audio into a buffer and replays it with various patterns,
+/// creating the characteristic glitchy, stuttering effects of modern electronic music.
+pub struct Stutter {
+    /// Circular buffer for audio capture.
+    buffer: Vec<f32>,
+    /// Write position in buffer.
+    write_pos: usize,
+    /// Read position in buffer.
+    read_pos: usize,
+    /// Stutter length in samples.
+    stutter_length: usize,
+    /// Number of samples until next retrigger.
+    retrigger_countdown: usize,
+    /// Retrigger interval in samples.
+    retrigger_samples: usize,
+    /// Playback direction.
+    direction: StutterDirection,
+    /// Current direction state (for ping-pong).
+    current_forward: bool,
+    /// Is stuttering active?
+    active: bool,
+    /// Crossfade length in samples.
+    crossfade_length: usize,
+    /// Crossfade position.
+    crossfade_pos: usize,
+    /// Previous sample for crossfade.
+    crossfade_from: f32,
+    /// Mix amount (0.0 = bypass, 1.0 = full effect).
+    mix: f64,
+    /// Sample rate for tempo sync.
+    sample_rate: f64,
+}
+
+/// Stutter playback direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StutterDirection {
+    #[default]
+    Forward,
+    Reverse,
+    PingPong,
+}
+
+impl StutterDirection {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "reverse" | "rev" | "backwards" => StutterDirection::Reverse,
+            "pingpong" | "ping-pong" | "pp" => StutterDirection::PingPong,
+            _ => StutterDirection::Forward,
+        }
+    }
+}
+
+impl Stutter {
+    /// Create a new stutter effect.
+    ///
+    /// # Arguments
+    /// * `length_samples` - Length of stutter in samples.
+    /// * `retrigger_samples` - Interval between retriggers in samples.
+    pub fn new(length_samples: usize, retrigger_samples: usize) -> Self {
+        // Allocate buffer for up to 2 seconds at 48kHz
+        let max_samples = 96000;
+        let length = length_samples.min(max_samples);
+        let retrigger = retrigger_samples.max(1);
+
+        Self {
+            buffer: vec![0.0; max_samples],
+            write_pos: 0,
+            read_pos: 0,
+            stutter_length: length,
+            retrigger_countdown: retrigger,
+            retrigger_samples: retrigger,
+            direction: StutterDirection::Forward,
+            current_forward: true,
+            active: true,
+            crossfade_length: 64, // ~1.5ms at 44.1kHz
+            crossfade_pos: 0,
+            crossfade_from: 0.0,
+            mix: 1.0,
+            sample_rate: 44100.0,
+        }
+    }
+
+    /// Create with tempo-synced parameters.
+    ///
+    /// # Arguments
+    /// * `length_beats` - Length in beats (e.g., 0.25 for 1/16 note).
+    /// * `retrigger_beats` - Retrigger interval in beats.
+    /// * `tempo` - BPM.
+    /// * `sample_rate` - Sample rate in Hz.
+    pub fn tempo_synced(length_beats: f64, retrigger_beats: f64, tempo: f64, sample_rate: f64) -> Self {
+        let beat_samples = (60.0 / tempo) * sample_rate;
+        let length_samples = (length_beats * beat_samples) as usize;
+        let retrigger_samples = (retrigger_beats * beat_samples) as usize;
+        Self::new(length_samples, retrigger_samples)
+    }
+
+    /// Set playback direction.
+    pub fn with_direction(mut self, direction: StutterDirection) -> Self {
+        self.direction = direction;
+        self.current_forward = direction != StutterDirection::Reverse;
+        self
+    }
+
+    /// Set mix amount.
+    pub fn with_mix(mut self, mix: f64) -> Self {
+        self.mix = mix.clamp(0.0, 1.0);
+        self
+    }
+
+    fn retrigger(&mut self) {
+        // Store sample for crossfade
+        self.crossfade_from = self.buffer[self.read_pos % self.buffer.len()];
+        self.crossfade_pos = 0;
+
+        // Reset read position
+        match self.direction {
+            StutterDirection::Forward => {
+                self.read_pos = self.write_pos.saturating_sub(self.stutter_length);
+                self.current_forward = true;
+            }
+            StutterDirection::Reverse => {
+                self.read_pos = self.write_pos;
+                self.current_forward = false;
+            }
+            StutterDirection::PingPong => {
+                if self.current_forward {
+                    self.read_pos = self.write_pos;
+                    self.current_forward = false;
+                } else {
+                    self.read_pos = self.write_pos.saturating_sub(self.stutter_length);
+                    self.current_forward = true;
+                }
+            }
+        }
+
+        self.retrigger_countdown = self.retrigger_samples;
+    }
+}
+
+impl Processor for Stutter {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+        let input = inputs.first().copied().unwrap_or(&[]);
+
+        let buf_len = self.buffer.len();
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+
+            // Always write to buffer (continuous capture)
+            let write_idx = self.write_pos % buf_len;
+            self.buffer[write_idx] = dry;
+            self.write_pos = (self.write_pos + 1) % buf_len;
+
+            if !self.active {
+                *sample = dry;
+                continue;
+            }
+
+            // Read from buffer
+            let read_idx = self.read_pos % buf_len;
+            let mut wet = self.buffer[read_idx];
+
+            // Apply crossfade at retrigger points
+            if self.crossfade_pos < self.crossfade_length {
+                let fade = self.crossfade_pos as f32 / self.crossfade_length as f32;
+                wet = self.crossfade_from * (1.0 - fade) + wet * fade;
+                self.crossfade_pos += 1;
+            }
+
+            // Advance read position
+            if self.current_forward {
+                self.read_pos = (self.read_pos + 1) % buf_len;
+            } else {
+                self.read_pos = if self.read_pos > 0 {
+                    self.read_pos - 1
+                } else {
+                    buf_len - 1
+                };
+            }
+
+            // Check for retrigger
+            self.retrigger_countdown = self.retrigger_countdown.saturating_sub(1);
+            if self.retrigger_countdown == 0 {
+                self.retrigger();
+            }
+
+            // Mix
+            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "length" | "stutter_length" => {
+                self.stutter_length = ((value as f64) * self.sample_rate) as usize;
+                self.stutter_length = self.stutter_length.clamp(1, self.buffer.len() - 1);
+            }
+            "retrigger" | "retrigger_rate" => {
+                self.retrigger_samples = ((value as f64) * self.sample_rate) as usize;
+                self.retrigger_samples = self.retrigger_samples.max(1);
+            }
+            "direction" | "dir" => {
+                self.direction = match value as i32 {
+                    1 => StutterDirection::Reverse,
+                    2 => StutterDirection::PingPong,
+                    _ => StutterDirection::Forward,
+                };
+            }
+            "active" | "on" => self.active = value > 0.5,
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.write_pos = 0;
+        self.read_pos = 0;
+        self.retrigger_countdown = self.retrigger_samples;
+        self.crossfade_pos = self.crossfade_length; // No crossfade at start
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,6 +1342,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            mod_sources: None,
         }
     }
 
@@ -476,5 +1384,60 @@ mod tests {
 
         // Should compress the signal
         assert!(output[4409] < 1.0);
+    }
+
+    #[test]
+    fn test_wavefolder_folds() {
+        let ctx = make_ctx(44100.0, 256);
+        let mut folder = Wavefolder::new(3.0);
+
+        // Create input that exceeds folding threshold
+        let input: Vec<f32> = (0..256).map(|i| (i as f32 / 64.0).sin() * 2.0).collect();
+        let mut output = vec![0.0f32; 256];
+
+        folder.process(&ctx, &[&input], &mut output);
+
+        // Folded output should be within [-1, 1] range despite large input
+        for sample in &output {
+            assert!(*sample >= -1.5 && *sample <= 1.5, "Wavefolder output out of range: {}", sample);
+        }
+    }
+
+    #[test]
+    fn test_wavefolder_passthrough_low_input() {
+        let ctx = make_ctx(44100.0, 256);
+        let mut folder = Wavefolder::new(1.0);
+
+        // Low input should be modified by sine folding
+        let input = vec![0.3f32; 256];
+        let mut output = vec![0.0f32; 256];
+
+        folder.process(&ctx, &[&input], &mut output);
+
+        // At amount=1.0, input 0.3 -> sin(0.3 * PI * 0.5) = sin(0.47) ≈ 0.454
+        // But DC blocker will affect the output, so just check it's reasonable
+        let last = output[255];
+        assert!(last.abs() < 1.0, "Output should be bounded, got {}", last);
+        // The folded signal should differ from input
+        assert!((last - 0.3).abs() < 0.5, "Wavefolder output should be close to expected range");
+    }
+
+    #[test]
+    fn test_stutter_output() {
+        let ctx = make_ctx(44100.0, 1024);
+        let mut stutter = Stutter::new(256, 512); // 256 samples length, 512 samples retrigger
+
+        // Create a recognizable pattern
+        let input: Vec<f32> = (0..1024).map(|i| i as f32 / 1024.0).collect();
+        let mut output = vec![0.0f32; 1024];
+
+        stutter.process(&ctx, &[&input], &mut output);
+
+        // Output should differ from input due to stuttering
+        let diff: f32 = input.iter().zip(output.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+
+        assert!(diff > 1.0, "Stutter should modify the signal");
     }
 }

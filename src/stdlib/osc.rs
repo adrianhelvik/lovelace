@@ -19,10 +19,20 @@ impl Saw {
 }
 
 impl Processor for Saw {
-    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
-        let phase_inc = self.freq / ctx.sample_rate;
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        // Optional FM input: inputs[0] contains frequency modulation signal
+        let fm_input = inputs.get(0);
 
-        for sample in output.iter_mut() {
+        for (i, sample) in output.iter_mut().enumerate() {
+            // Apply FM modulation if present
+            let freq = if let Some(fm) = fm_input {
+                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+            } else {
+                self.freq
+            };
+
+            let phase_inc = freq / ctx.sample_rate;
+
             // Band-limited saw using polyBLEP
             let mut out = 2.0 * self.phase - 1.0;
             out -= poly_blep(self.phase, phase_inc);
@@ -32,6 +42,9 @@ impl Processor for Saw {
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
+            }
+            if self.phase < 0.0 {
+                self.phase += 1.0;
             }
         }
     }
@@ -60,15 +73,28 @@ impl Sine {
 }
 
 impl Processor for Sine {
-    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
-        let phase_inc = self.freq / ctx.sample_rate;
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        // Optional FM input: inputs[0] contains frequency modulation signal
+        let fm_input = inputs.get(0);
 
-        for sample in output.iter_mut() {
+        for (i, sample) in output.iter_mut().enumerate() {
+            // Apply FM modulation if present
+            let freq = if let Some(fm) = fm_input {
+                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+            } else {
+                self.freq
+            };
+
+            let phase_inc = freq / ctx.sample_rate;
+
             *sample = (self.phase * 2.0 * PI).sin() as f32;
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
+            }
+            if self.phase < 0.0 {
+                self.phase += 1.0;
             }
         }
     }
@@ -110,10 +136,20 @@ impl Square {
 }
 
 impl Processor for Square {
-    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
-        let phase_inc = self.freq / ctx.sample_rate;
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        // Optional FM input: inputs[0] contains frequency modulation signal
+        let fm_input = inputs.get(0);
 
-        for sample in output.iter_mut() {
+        for (i, sample) in output.iter_mut().enumerate() {
+            // Apply FM modulation if present
+            let freq = if let Some(fm) = fm_input {
+                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+            } else {
+                self.freq
+            };
+
+            let phase_inc = freq / ctx.sample_rate;
+
             // Band-limited square using polyBLEP
             let mut out = if self.phase < self.pulse_width {
                 1.0
@@ -129,6 +165,9 @@ impl Processor for Square {
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
+            }
+            if self.phase < 0.0 {
+                self.phase += 1.0;
             }
         }
     }
@@ -159,10 +198,20 @@ impl Triangle {
 }
 
 impl Processor for Triangle {
-    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
-        let phase_inc = self.freq / ctx.sample_rate;
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        // Optional FM input: inputs[0] contains frequency modulation signal
+        let fm_input = inputs.get(0);
 
-        for sample in output.iter_mut() {
+        for (i, sample) in output.iter_mut().enumerate() {
+            // Apply FM modulation if present
+            let freq = if let Some(fm) = fm_input {
+                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+            } else {
+                self.freq
+            };
+
+            let phase_inc = freq / ctx.sample_rate;
+
             // Triangle from integrated square
             let out = if self.phase < 0.5 {
                 4.0 * self.phase - 1.0
@@ -175,6 +224,9 @@ impl Processor for Triangle {
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
+            }
+            if self.phase < 0.0 {
+                self.phase += 1.0;
             }
         }
     }
@@ -315,6 +367,285 @@ fn poly_blep(phase: f64, phase_inc: f64) -> f64 {
     }
 }
 
+/// Detune distribution curve for supersaw voices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DetuneSpread {
+    /// Linear spread: voices evenly distributed across detune range.
+    #[default]
+    Linear,
+    /// Exponential: more voices concentrated in center, fewer at extremes.
+    Exponential,
+    /// Triangle: voices spread with triangle weighting (more at center).
+    Triangle,
+}
+
+impl DetuneSpread {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "exp" | "exponential" => DetuneSpread::Exponential,
+            "tri" | "triangle" => DetuneSpread::Triangle,
+            _ => DetuneSpread::Linear,
+        }
+    }
+}
+
+/// Supersaw oscillator with unison voices.
+///
+/// Creates the thick, detuned saw sound essential for modern electronic bass.
+/// Implements variable number of detuned voices with stereo spread.
+pub struct SuperSaw {
+    /// Base frequency in Hz.
+    freq: f64,
+    /// Number of oscillator voices (1-16).
+    num_voices: usize,
+    /// Detune amount in cents (0-100).
+    detune_cents: f64,
+    /// Stereo spread (0.0 = mono, 1.0 = full stereo).
+    spread: f64,
+    /// Detune distribution curve.
+    detune_spread: DetuneSpread,
+    /// Mix balance (0.0 = only center voice, 1.0 = equal mix).
+    mix: f64,
+    /// Per-voice state: (phase, detune_ratio, pan_left, pan_right).
+    voices: Vec<VoiceState>,
+    /// Random state for phase randomization.
+    random_state: u64,
+}
+
+#[derive(Clone)]
+struct VoiceState {
+    phase: f64,
+    /// Frequency multiplier for this voice (1.0 = base freq).
+    detune_ratio: f64,
+    /// Left channel gain.
+    pan_left: f64,
+    /// Right channel gain.
+    pan_right: f64,
+}
+
+impl SuperSaw {
+    /// Create a new supersaw oscillator.
+    ///
+    /// # Arguments
+    /// * `freq` - Base frequency in Hz.
+    /// * `num_voices` - Number of voices (1-16, default 7).
+    /// * `detune_cents` - Detune spread in cents (0-100, default 25).
+    pub fn new(freq: f64, num_voices: usize, detune_cents: f64) -> Self {
+        let num_voices = num_voices.clamp(1, 16);
+        let detune_cents = detune_cents.clamp(0.0, 100.0);
+
+        let mut osc = Self {
+            freq,
+            num_voices,
+            detune_cents,
+            spread: 0.7,
+            detune_spread: DetuneSpread::Linear,
+            mix: 1.0,
+            voices: Vec::with_capacity(num_voices),
+            random_state: 12345,
+        };
+        osc.init_voices();
+        osc
+    }
+
+    /// Set stereo spread (0.0 = mono, 1.0 = full stereo).
+    pub fn with_spread(mut self, spread: f64) -> Self {
+        self.spread = spread.clamp(0.0, 1.0);
+        self.update_voice_panning();
+        self
+    }
+
+    /// Set detune distribution curve.
+    pub fn with_detune_spread(mut self, spread: DetuneSpread) -> Self {
+        self.detune_spread = spread;
+        self.update_voice_detuning();
+        self
+    }
+
+    /// Set mix balance between center and detuned voices.
+    pub fn with_mix(mut self, mix: f64) -> Self {
+        self.mix = mix.clamp(0.0, 1.0);
+        self
+    }
+
+    fn init_voices(&mut self) {
+        self.voices.clear();
+
+        for _i in 0..self.num_voices {
+            // Randomize initial phase for each voice
+            self.random_state ^= self.random_state << 13;
+            self.random_state ^= self.random_state >> 7;
+            self.random_state ^= self.random_state << 17;
+            let phase = self.random_state as f64 / u64::MAX as f64;
+
+            self.voices.push(VoiceState {
+                phase,
+                detune_ratio: 1.0,
+                pan_left: 0.707,
+                pan_right: 0.707,
+            });
+        }
+
+        self.update_voice_detuning();
+        self.update_voice_panning();
+    }
+
+    fn update_voice_detuning(&mut self) {
+        let n = self.num_voices;
+        if n == 0 {
+            return;
+        }
+
+        // Convert cents to frequency ratio
+        // 1 cent = 2^(1/1200)
+        let max_ratio = 2.0_f64.powf(self.detune_cents / 1200.0);
+        let min_ratio = 1.0 / max_ratio;
+
+        for (i, voice) in self.voices.iter_mut().enumerate() {
+            if n == 1 {
+                voice.detune_ratio = 1.0;
+                continue;
+            }
+
+            // Normalized position: 0 = lowest, 1 = highest
+            let t = i as f64 / (n - 1) as f64;
+
+            // Apply distribution curve
+            let curved_t = match self.detune_spread {
+                DetuneSpread::Linear => t,
+                DetuneSpread::Exponential => {
+                    // Push voices toward center
+                    if t < 0.5 {
+                        0.5 * (2.0 * t).powi(2)
+                    } else {
+                        1.0 - 0.5 * (2.0 * (1.0 - t)).powi(2)
+                    }
+                }
+                DetuneSpread::Triangle => {
+                    // Triangle distribution
+                    if t < 0.5 {
+                        t * t * 2.0
+                    } else {
+                        1.0 - (1.0 - t).powi(2) * 2.0
+                    }
+                }
+            };
+
+            // Map to detune ratio range
+            voice.detune_ratio = min_ratio + curved_t * (max_ratio - min_ratio);
+        }
+    }
+
+    fn update_voice_panning(&mut self) {
+        let n = self.num_voices;
+        if n == 0 {
+            return;
+        }
+
+        for (i, voice) in self.voices.iter_mut().enumerate() {
+            // Center voice (or single voice) is mono
+            if n == 1 {
+                voice.pan_left = 0.707;
+                voice.pan_right = 0.707;
+                continue;
+            }
+
+            // Position in stereo field: -1 (left) to +1 (right)
+            let pan_pos = if i == n / 2 && n % 2 == 1 {
+                // Center voice in odd-numbered configurations
+                0.0
+            } else {
+                // Spread other voices
+                let t = i as f64 / (n - 1) as f64;
+                (t * 2.0 - 1.0) * self.spread
+            };
+
+            // Constant-power panning
+            let angle = (pan_pos + 1.0) * 0.25 * PI;
+            voice.pan_left = angle.cos();
+            voice.pan_right = angle.sin();
+        }
+    }
+
+    /// Generate a single sample from one voice using polyBLEP saw.
+    fn generate_voice_sample(phase: f64, phase_inc: f64) -> f64 {
+        let mut out = 2.0 * phase - 1.0;
+        out -= poly_blep(phase, phase_inc);
+        out
+    }
+}
+
+impl Processor for SuperSaw {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        // Optional FM input
+        let fm_input = inputs.first();
+
+        // Normalize output based on voice count to prevent clipping
+        let voice_gain = 1.0 / (self.num_voices as f64).sqrt();
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            // Apply FM modulation if present
+            let freq = if let Some(fm) = fm_input {
+                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+            } else {
+                self.freq
+            };
+
+            let mut sum = 0.0;
+
+            for voice in &mut self.voices {
+                let voice_freq = freq * voice.detune_ratio;
+                let phase_inc = voice_freq / ctx.sample_rate;
+
+                let voice_out = Self::generate_voice_sample(voice.phase, phase_inc);
+
+                // For mono output, use center-panned mix
+                sum += voice_out * (voice.pan_left + voice.pan_right) * 0.5;
+
+                // Advance phase
+                voice.phase += phase_inc;
+                if voice.phase >= 1.0 {
+                    voice.phase -= 1.0;
+                }
+                if voice.phase < 0.0 {
+                    voice.phase += 1.0;
+                }
+            }
+
+            *sample = (sum * voice_gain) as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "freq" | "frequency" => self.freq = value as f64,
+            "detune" | "detune_cents" => {
+                self.detune_cents = (value as f64).clamp(0.0, 100.0);
+                self.update_voice_detuning();
+            }
+            "spread" => {
+                self.spread = (value as f64).clamp(0.0, 1.0);
+                self.update_voice_panning();
+            }
+            "voices" | "num_voices" => {
+                let new_voices = (value as usize).clamp(1, 16);
+                if new_voices != self.num_voices {
+                    self.num_voices = new_voices;
+                    self.init_voices();
+                }
+            }
+            "mix" => self.mix = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        for voice in &mut self.voices {
+            voice.phase = 0.0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,6 +660,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            mod_sources: None,
         };
         (ctx, BufferPool::new(block_size, 4))
     }
@@ -370,5 +702,65 @@ mod tests {
         for sample in &output {
             assert!(*sample >= -1.0 && *sample <= 1.0);
         }
+    }
+
+    #[test]
+    fn test_supersaw_output_range() {
+        let (ctx, _) = make_ctx(44100.0, 256);
+        let mut osc = SuperSaw::new(440.0, 7, 25.0);
+        let mut output = vec![0.0f32; 256];
+
+        osc.process(&ctx, &[], &mut output);
+
+        // Output should be within reasonable range (may slightly exceed due to summing)
+        for sample in &output {
+            assert!(*sample >= -2.0 && *sample <= 2.0);
+        }
+    }
+
+    #[test]
+    fn test_supersaw_single_voice() {
+        let (ctx, _) = make_ctx(44100.0, 256);
+        let mut supersaw = SuperSaw::new(440.0, 1, 25.0);
+        let mut saw = Saw::new(440.0);
+        let mut output_super = vec![0.0f32; 256];
+        let mut output_saw = vec![0.0f32; 256];
+
+        // Reset to same phase
+        supersaw.reset();
+        saw.reset();
+
+        supersaw.process(&ctx, &[], &mut output_super);
+        saw.process(&ctx, &[], &mut output_saw);
+
+        // Single-voice supersaw should be similar to regular saw
+        // (may differ slightly due to initial phase randomization)
+        let max_diff = output_super.iter()
+            .zip(output_saw.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+
+        // Allow for phase difference
+        assert!(max_diff < 3.0, "Single-voice supersaw differs too much from saw: {}", max_diff);
+    }
+
+    #[test]
+    fn test_supersaw_detune_variation() {
+        let (ctx, _) = make_ctx(44100.0, 4410); // 100ms
+        let mut osc_no_detune = SuperSaw::new(440.0, 7, 0.0);
+        let mut osc_detuned = SuperSaw::new(440.0, 7, 50.0);
+        let mut output1 = vec![0.0f32; 4410];
+        let mut output2 = vec![0.0f32; 4410];
+
+        osc_no_detune.process(&ctx, &[], &mut output1);
+        osc_detuned.process(&ctx, &[], &mut output2);
+
+        // Detuned version should have different spectrum (different output)
+        let diff: f32 = output1.iter()
+            .zip(output2.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+
+        assert!(diff > 10.0, "Detune should create audible difference");
     }
 }

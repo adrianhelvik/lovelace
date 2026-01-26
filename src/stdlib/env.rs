@@ -6,6 +6,28 @@ use std::f64::consts::PI;
 
 use crate::audio::graph::{Processor, ProcessContext, ProcessingRate};
 
+/// Envelope curve shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnvCurve {
+    /// Linear interpolation.
+    #[default]
+    Linear,
+    /// Exponential curve (fast start, slow end for attack; fast start for decay/release).
+    Exponential,
+    /// Logarithmic curve (slow start, fast end for attack; slow start for decay/release).
+    Logarithmic,
+}
+
+impl EnvCurve {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "exp" | "exponential" => EnvCurve::Exponential,
+            "log" | "logarithmic" => EnvCurve::Logarithmic,
+            _ => EnvCurve::Linear,
+        }
+    }
+}
+
 /// Envelope stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvStage {
@@ -26,6 +48,16 @@ pub struct Adsr {
     level: f64,
     sample_rate: f64,
     gate: bool,
+    /// Curve shape for attack stage.
+    attack_curve: EnvCurve,
+    /// Curve shape for decay stage.
+    decay_curve: EnvCurve,
+    /// Curve shape for release stage.
+    release_curve: EnvCurve,
+    /// Progress through current stage (0.0 to 1.0).
+    stage_progress: f64,
+    /// Level at stage start (for decay/release calculations).
+    stage_start_level: f64,
 }
 
 impl Adsr {
@@ -39,12 +71,45 @@ impl Adsr {
             level: 0.0,
             sample_rate: 44100.0,
             gate: false,
+            attack_curve: EnvCurve::Linear,
+            decay_curve: EnvCurve::Linear,
+            release_curve: EnvCurve::Linear,
+            stage_progress: 0.0,
+            stage_start_level: 0.0,
         }
+    }
+
+    /// Create an ADSR with specified curves.
+    pub fn with_curves(
+        attack: f64,
+        decay: f64,
+        sustain: f64,
+        release: f64,
+        attack_curve: EnvCurve,
+        decay_curve: EnvCurve,
+        release_curve: EnvCurve,
+    ) -> Self {
+        Self {
+            attack_curve,
+            decay_curve,
+            release_curve,
+            ..Self::new(attack, decay, sustain, release)
+        }
+    }
+
+    /// Set all curves to the same type.
+    pub fn with_curve(mut self, curve: EnvCurve) -> Self {
+        self.attack_curve = curve;
+        self.decay_curve = curve;
+        self.release_curve = curve;
+        self
     }
 
     /// Trigger the envelope.
     pub fn trigger(&mut self) {
         self.stage = EnvStage::Attack;
+        self.stage_progress = 0.0;
+        self.stage_start_level = self.level;
         self.gate = true;
     }
 
@@ -52,6 +117,8 @@ impl Adsr {
     pub fn release(&mut self) {
         if self.stage != EnvStage::Idle {
             self.stage = EnvStage::Release;
+            self.stage_progress = 0.0;
+            self.stage_start_level = self.level;
         }
         self.gate = false;
     }
@@ -65,6 +132,46 @@ impl Adsr {
     pub fn level(&self) -> f64 {
         self.level
     }
+
+    /// Apply curve shaping to a linear 0-1 progress value.
+    /// For attack: maps progress to output level (0 -> 0, 1 -> 1)
+    /// For decay/release: maps progress to remaining amount (0 -> 1, 1 -> 0)
+    fn apply_curve(progress: f64, curve: EnvCurve, is_attack: bool) -> f64 {
+        let t = progress.clamp(0.0, 1.0);
+        match curve {
+            EnvCurve::Linear => {
+                if is_attack { t } else { 1.0 - t }
+            }
+            EnvCurve::Exponential => {
+                // Exponential curves feel more natural for audio
+                // Attack: fast start, slow approach to 1.0
+                // Decay/Release: fast initial drop, slow tail
+                const TAU: f64 = 5.0; // Time constant factor
+                if is_attack {
+                    // 1 - e^(-t * tau) normalized
+                    1.0 - (-t * TAU).exp()
+                } else {
+                    // e^(-t * tau) for decay/release
+                    (-t * TAU).exp()
+                }
+            }
+            EnvCurve::Logarithmic => {
+                // Opposite of exponential
+                // Attack: slow start, fast approach to 1.0
+                // Decay/Release: slow initial drop, fast tail
+                const TAU: f64 = 5.0;
+                if is_attack {
+                    // Logarithmic attack
+                    let scaled = t * (TAU.exp() - 1.0) + 1.0;
+                    scaled.ln() / TAU
+                } else {
+                    // Logarithmic decay/release
+                    let scaled = (1.0 - t) * (TAU.exp() - 1.0) + 1.0;
+                    scaled.ln() / TAU
+                }
+            }
+        }
+    }
 }
 
 impl Processor for Adsr {
@@ -72,7 +179,7 @@ impl Processor for Adsr {
         self.sample_rate = ctx.sample_rate;
 
         // Check for gate input
-        let gate_input = inputs.first().map(|i| *i);
+        let gate_input = inputs.first().copied();
 
         for (i, sample) in output.iter_mut().enumerate() {
             // Check gate from input
@@ -90,30 +197,50 @@ impl Processor for Adsr {
                     self.level = 0.0;
                 }
                 EnvStage::Attack => {
+                    // Advance progress through attack stage
                     let rate = 1.0 / (self.attack * self.sample_rate);
-                    self.level += rate;
-                    if self.level >= 1.0 {
+                    self.stage_progress += rate;
+
+                    if self.stage_progress >= 1.0 {
                         self.level = 1.0;
                         self.stage = EnvStage::Decay;
+                        self.stage_progress = 0.0;
+                        self.stage_start_level = 1.0;
+                    } else {
+                        // Apply curve from start level to 1.0
+                        let curve_val = Self::apply_curve(self.stage_progress, self.attack_curve, true);
+                        self.level = self.stage_start_level + (1.0 - self.stage_start_level) * curve_val;
                     }
                 }
                 EnvStage::Decay => {
-                    let rate = (1.0 - self.sustain) / (self.decay * self.sample_rate);
-                    self.level -= rate;
-                    if self.level <= self.sustain {
+                    // Advance progress through decay stage
+                    let rate = 1.0 / (self.decay * self.sample_rate);
+                    self.stage_progress += rate;
+
+                    if self.stage_progress >= 1.0 {
                         self.level = self.sustain;
                         self.stage = EnvStage::Sustain;
+                    } else {
+                        // Apply curve from 1.0 to sustain
+                        let curve_val = Self::apply_curve(self.stage_progress, self.decay_curve, false);
+                        self.level = self.sustain + (1.0 - self.sustain) * curve_val;
                     }
                 }
                 EnvStage::Sustain => {
                     self.level = self.sustain;
                 }
                 EnvStage::Release => {
-                    let rate = self.level / (self.release * self.sample_rate);
-                    self.level -= rate;
-                    if self.level <= 0.001 {
+                    // Advance progress through release stage
+                    let rate = 1.0 / (self.release * self.sample_rate);
+                    self.stage_progress += rate;
+
+                    if self.stage_progress >= 1.0 {
                         self.level = 0.0;
                         self.stage = EnvStage::Idle;
+                    } else {
+                        // Apply curve from start level to 0.0
+                        let curve_val = Self::apply_curve(self.stage_progress, self.release_curve, false);
+                        self.level = self.stage_start_level * curve_val;
                     }
                 }
             }
@@ -135,6 +262,38 @@ impl Processor for Adsr {
                     self.release();
                 }
             }
+            "curve" => {
+                // Set all curves based on value: 0=linear, 1=exp, 2=log
+                let curve = match value as i32 {
+                    1 => EnvCurve::Exponential,
+                    2 => EnvCurve::Logarithmic,
+                    _ => EnvCurve::Linear,
+                };
+                self.attack_curve = curve;
+                self.decay_curve = curve;
+                self.release_curve = curve;
+            }
+            "attack_curve" => {
+                self.attack_curve = match value as i32 {
+                    1 => EnvCurve::Exponential,
+                    2 => EnvCurve::Logarithmic,
+                    _ => EnvCurve::Linear,
+                };
+            }
+            "decay_curve" => {
+                self.decay_curve = match value as i32 {
+                    1 => EnvCurve::Exponential,
+                    2 => EnvCurve::Logarithmic,
+                    _ => EnvCurve::Linear,
+                };
+            }
+            "release_curve" => {
+                self.release_curve = match value as i32 {
+                    1 => EnvCurve::Exponential,
+                    2 => EnvCurve::Logarithmic,
+                    _ => EnvCurve::Linear,
+                };
+            }
             _ => {}
         }
     }
@@ -143,6 +302,8 @@ impl Processor for Adsr {
         self.stage = EnvStage::Idle;
         self.level = 0.0;
         self.gate = false;
+        self.stage_progress = 0.0;
+        self.stage_start_level = 0.0;
     }
 
     fn rate(&self) -> ProcessingRate {
@@ -389,6 +550,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            mod_sources: None,
         }
     }
 

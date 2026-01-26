@@ -16,9 +16,15 @@ pub enum FilterMode {
 }
 
 /// Lowpass filter (2-pole).
+///
+/// Supports optional cutoff modulation via inputs[1].
+/// When a modulation signal is connected, the cutoff frequency is:
+/// `base_freq + mod_signal * mod_depth`
 pub struct Lpf {
     freq: f64,
     resonance: f64,
+    /// Modulation depth in Hz (how much the mod signal affects cutoff)
+    mod_depth: f64,
     // State variables
     y1: f64,
     y2: f64,
@@ -30,6 +36,8 @@ pub struct Lpf {
     b2: f64,
     needs_update: bool,
     sample_rate: f64,
+    /// Last computed frequency (for coefficient caching)
+    last_freq: f64,
 }
 
 impl Lpf {
@@ -37,6 +45,7 @@ impl Lpf {
         Self {
             freq,
             resonance: resonance.clamp(0.0, 1.0),
+            mod_depth: 0.0,
             y1: 0.0,
             y2: 0.0,
             a0: 0.0,
@@ -46,11 +55,28 @@ impl Lpf {
             b2: 0.0,
             needs_update: true,
             sample_rate: 44100.0,
+            last_freq: 0.0,
         }
     }
 
+    /// Create a filter with modulation depth.
+    pub fn with_mod_depth(mut self, depth: f64) -> Self {
+        self.mod_depth = depth;
+        self
+    }
+
     fn update_coefficients(&mut self) {
-        let omega = 2.0 * PI * self.freq / self.sample_rate;
+        self.update_coefficients_for_freq(self.freq);
+    }
+
+    fn update_coefficients_for_freq(&mut self, freq: f64) {
+        let freq = freq.clamp(20.0, 20000.0);
+        if (freq - self.last_freq).abs() < 0.1 {
+            return; // Skip if frequency hasn't changed much
+        }
+        self.last_freq = freq;
+
+        let omega = 2.0 * PI * freq / self.sample_rate;
         let sin_omega = omega.sin();
         let cos_omega = omega.cos();
         let q = 0.5 + self.resonance * 10.0; // Q from 0.5 to 10.5
@@ -74,13 +100,35 @@ impl Processor for Lpf {
             self.needs_update = true;
         }
 
-        if self.needs_update {
+        // When used with lpf_mod and Arrow, inputs order is:
+        // - First connections are modulation (from lpf_mod)
+        // - Last connection is audio (from Arrow operator)
+        // So: inputs.last() = audio, inputs[0..len-1] = modulation sources
+        let (input, mod_input) = if inputs.len() >= 2 && self.mod_depth != 0.0 {
+            // Last input is audio (from Arrow), first input is modulation (from lpf_mod)
+            (inputs.last().map(|i| *i).unwrap_or(&[]), Some(inputs[0]))
+        } else {
+            // Single input or no modulation: just use first as audio
+            (inputs.first().map(|i| *i).unwrap_or(&[]), None)
+        };
+
+        let has_modulation = mod_input.is_some();
+
+        if !has_modulation && self.needs_update {
             self.update_coefficients();
         }
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
-
         for (i, sample) in output.iter_mut().enumerate() {
+            // Apply cutoff modulation if present
+            if has_modulation {
+                let mod_val = mod_input
+                    .and_then(|m| m.get(i))
+                    .copied()
+                    .unwrap_or(0.0) as f64;
+                let modulated_freq = self.freq + mod_val * self.mod_depth;
+                self.update_coefficients_for_freq(modulated_freq);
+            }
+
             let x = input.get(i).copied().unwrap_or(0.0) as f64;
 
             let y = self.a0 * x + self.a1 * self.y1 + self.a2 * self.y2
@@ -102,6 +150,9 @@ impl Processor for Lpf {
             "res" | "resonance" | "q" => {
                 self.resonance = (value as f64).clamp(0.0, 1.0);
                 self.needs_update = true;
+            }
+            "mod_depth" | "depth" => {
+                self.mod_depth = value as f64;
             }
             _ => {}
         }
@@ -408,6 +459,194 @@ impl Processor for Svf {
     }
 }
 
+/// 4-pole Moog-style ladder filter with self-oscillation.
+///
+/// This filter can self-oscillate at high resonance values (> 1.0),
+/// creating screaming, aggressive filter sweeps essential for dubstep/brostep bass.
+///
+/// Based on the Huovilainen improved model with tanh saturation for stability.
+pub struct LadderFilter {
+    /// Cutoff frequency in Hz.
+    freq: f64,
+    /// Resonance (0.0 - 1.25+). Values > 1.0 enable self-oscillation.
+    resonance: f64,
+    /// Input drive for saturation (0.0 - 1.0).
+    drive: f64,
+    /// Modulation depth for cutoff.
+    mod_depth: f64,
+    /// 4 filter stages state variables.
+    stage: [f64; 4],
+    /// Delayed samples for feedback compensation.
+    delay: [f64; 4],
+    /// Last frequency for coefficient caching.
+    last_freq: f64,
+    /// Cached filter coefficient.
+    g: f64,
+    /// Sample rate.
+    sample_rate: f64,
+}
+
+impl LadderFilter {
+    /// Create a new ladder filter.
+    ///
+    /// # Arguments
+    /// * `freq` - Cutoff frequency in Hz (20-20000)
+    /// * `resonance` - Resonance amount (0.0-1.25+). Values > 1.0 cause self-oscillation.
+    pub fn new(freq: f64, resonance: f64) -> Self {
+        let mut filter = Self {
+            freq: freq.clamp(20.0, 20000.0),
+            resonance: resonance.clamp(0.0, 1.25),
+            drive: 0.0,
+            mod_depth: 0.0,
+            stage: [0.0; 4],
+            delay: [0.0; 4],
+            last_freq: 0.0,
+            g: 0.0,
+            sample_rate: 44100.0,
+        };
+        filter.update_coefficients(freq);
+        filter
+    }
+
+    /// Create a ladder filter with drive.
+    pub fn with_drive(mut self, drive: f64) -> Self {
+        self.drive = drive.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Create a ladder filter with modulation depth.
+    pub fn with_mod_depth(mut self, depth: f64) -> Self {
+        self.mod_depth = depth;
+        self
+    }
+
+    fn update_coefficients(&mut self, freq: f64) {
+        let freq = freq.clamp(20.0, self.sample_rate * 0.45); // Nyquist limit
+        if (freq - self.last_freq).abs() < 0.1 {
+            return;
+        }
+        self.last_freq = freq;
+
+        // Compute filter coefficient using bilinear transform
+        let wc = 2.0 * PI * freq / self.sample_rate;
+        self.g = (wc * 0.5).tan();
+    }
+
+    /// Fast tanh approximation for saturation.
+    #[inline]
+    fn fast_tanh(x: f64) -> f64 {
+        let x2 = x * x;
+        x * (27.0 + x2) / (27.0 + 9.0 * x2)
+    }
+}
+
+impl Processor for LadderFilter {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.last_freq = 0.0; // Force coefficient recalculation
+        }
+
+        // Handle input routing: last input is audio, others are modulation
+        let (input, mod_input) = if inputs.len() >= 2 && self.mod_depth != 0.0 {
+            (inputs.last().copied().unwrap_or(&[]), Some(inputs[0]))
+        } else {
+            (inputs.first().copied().unwrap_or(&[]), None)
+        };
+
+        let has_modulation = mod_input.is_some();
+
+        if !has_modulation {
+            self.update_coefficients(self.freq);
+        }
+
+        // Resonance compensation - scale resonance to get proper feedback amount
+        // 4.0 is the theoretical maximum for Moog ladder, but we allow >1.0 for self-oscillation
+        let k = self.resonance * 4.0;
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            // Apply cutoff modulation if present
+            if has_modulation {
+                let mod_val = mod_input
+                    .and_then(|m| m.get(i))
+                    .copied()
+                    .unwrap_or(0.0) as f64;
+                let modulated_freq = self.freq + mod_val * self.mod_depth;
+                self.update_coefficients(modulated_freq);
+            }
+
+            let x = input.get(i).copied().unwrap_or(0.0) as f64;
+
+            // Apply input drive
+            let driven = if self.drive > 0.0 {
+                Self::fast_tanh(x * (1.0 + self.drive * 4.0))
+            } else {
+                x
+            };
+
+            // Feedback signal from the 4th stage
+            let feedback = self.delay[3];
+
+            // Input with resonance feedback
+            let input_stage = driven - k * feedback;
+
+            // Process through 4 one-pole lowpass stages with tanh saturation
+            let g = self.g;
+            let g1 = g / (1.0 + g);
+
+            // Stage 1
+            let v1 = g1 * (Self::fast_tanh(input_stage) - self.delay[0]);
+            self.stage[0] = v1 + self.delay[0];
+            self.delay[0] = self.stage[0] + v1;
+
+            // Stage 2
+            let v2 = g1 * (Self::fast_tanh(self.stage[0]) - self.delay[1]);
+            self.stage[1] = v2 + self.delay[1];
+            self.delay[1] = self.stage[1] + v2;
+
+            // Stage 3
+            let v3 = g1 * (Self::fast_tanh(self.stage[1]) - self.delay[2]);
+            self.stage[2] = v3 + self.delay[2];
+            self.delay[2] = self.stage[2] + v3;
+
+            // Stage 4
+            let v4 = g1 * (Self::fast_tanh(self.stage[2]) - self.delay[3]);
+            self.stage[3] = v4 + self.delay[3];
+            self.delay[3] = self.stage[3] + v4;
+
+            // Output from 4th stage (24dB/octave lowpass)
+            let out = self.stage[3];
+
+            // Soft limit output to prevent clipping at high resonance
+            *sample = Self::fast_tanh(out) as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "freq" | "frequency" | "cutoff" => {
+                self.freq = (value as f64).clamp(20.0, 20000.0);
+                self.last_freq = 0.0; // Force recalculation
+            }
+            "res" | "resonance" | "q" => {
+                self.resonance = (value as f64).clamp(0.0, 1.25);
+            }
+            "drive" => {
+                self.drive = (value as f64).clamp(0.0, 1.0);
+            }
+            "mod_depth" | "depth" => {
+                self.mod_depth = value as f64;
+            }
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stage = [0.0; 4];
+        self.delay = [0.0; 4];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +661,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            mod_sources: None,
         }
     }
 
@@ -464,5 +704,44 @@ mod tests {
         // LP should pass DC, HP should block it
         assert!(lp_out > 0.5);
         assert!(hp_out.abs() < 0.1);
+    }
+
+    #[test]
+    fn test_ladder_passes_dc() {
+        let ctx = make_ctx(44100.0, 256);
+        let mut filter = LadderFilter::new(1000.0, 0.3); // Lower resonance for DC pass
+        let input = vec![0.5f32; 256];
+        let mut output = vec![0.0f32; 256];
+
+        // Process multiple times to let filter settle
+        for _ in 0..50 {
+            filter.process(&ctx, &[&input], &mut output);
+        }
+
+        // DC should pass through LP filter (with some attenuation due to saturation)
+        // At high resonance, DC gets more attenuated
+        assert!(output[255] > 0.2, "Expected DC to pass through, got {}", output[255]);
+    }
+
+    #[test]
+    fn test_ladder_self_oscillation() {
+        let ctx = make_ctx(44100.0, 4410); // 100ms at 44.1kHz
+        let mut filter = LadderFilter::new(440.0, 1.1); // Above 1.0 for self-oscillation
+        let input = vec![0.0f32; 4410]; // No input - let it self-oscillate
+        let mut output = vec![0.0f32; 4410];
+
+        // Give it a tiny kick to start oscillation
+        let mut kick = vec![0.0f32; 4410];
+        kick[0] = 0.1;
+        filter.process(&ctx, &[&kick], &mut output);
+
+        // Process with no input
+        for _ in 0..5 {
+            filter.process(&ctx, &[&input], &mut output);
+        }
+
+        // Should have some oscillation (non-zero output)
+        let max = output.iter().cloned().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(max > 0.01, "Expected self-oscillation, got max amplitude: {}", max);
     }
 }

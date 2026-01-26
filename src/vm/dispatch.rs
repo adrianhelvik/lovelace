@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::gc::{Gc, GcHeap};
 use super::stack::{CallFrame, Stack};
-use super::value::{DurationRepr, PatternEvent, PatternValue, SectionValue, SignalId, SongValue, TrackValue, Value};
+use super::value::{BusValue, DurationRepr, PatternEvent, PatternValue, SampleValue, SectionValue, SignalId, SongValue, TrackValue, Value};
 use super::{Chunk, Closure, Function, Globals, NativeFunction, RuntimeError, Upvalue};
 use crate::audio::{AudioConfig, AudioEngine, MusicalEvent, ScheduledEvent};
 
@@ -98,6 +98,17 @@ pub enum OpCode {
 
     // Duration
     SetDuration = 120,
+
+    // Scheduling
+    Schedule = 130,
+
+    // Bus operations
+    MakeBus = 140,
+    SetBusEffects = 141,
+    SendToBus = 142,
+
+    // Modulation
+    MakeModulatedParam = 150,
 }
 
 impl From<u8> for OpCode {
@@ -233,6 +244,40 @@ impl VM {
             println!("[dbg] {:?}", args[0]);
             Ok(args[0].clone())
         });
+
+        // With syntax support: base with { overrides }
+        self.define_native("__with__", 2, |vm, args| {
+            let base = &args[0];
+            let overrides = &args[1];
+
+            match (base, overrides) {
+                (Value::Track(track), Value::Object(obj)) => {
+                    let mut new_track = (**track).clone();
+                    if let Some(p) = obj.get("pattern") {
+                        new_track.pattern = p.clone();
+                    }
+                    if let Some(i) = obj.get("instrument") {
+                        new_track.instrument = i.clone();
+                    }
+                    if let Some(e) = obj.get("effects") {
+                        new_track.effects = Some(e.clone());
+                    }
+                    Ok(Value::Track(vm.heap.alloc(new_track)))
+                }
+                (Value::Object(base_obj), Value::Object(override_obj)) => {
+                    let mut new_obj = (**base_obj).clone();
+                    for (k, v) in override_obj.iter() {
+                        new_obj.insert(k.clone(), v.clone());
+                    }
+                    Ok(Value::Object(vm.heap.alloc(new_obj)))
+                }
+                _ => Err(RuntimeError::new(format!(
+                    "cannot apply 'with' to {} and {}",
+                    base.type_name(),
+                    overrides.type_name()
+                ))),
+            }
+        });
     }
 
     fn define_native(
@@ -254,6 +299,7 @@ impl VM {
 
     /// Register audio-related native functions (oscillators, filters, etc.)
     fn register_audio_natives(&mut self) {
+        use crate::audio::modulation::{Lfo, LfoShape, ModulatedProcessor};
         use crate::stdlib::{Saw, Sine, Square, Triangle, Noise, Lpf, Hpf, Bpf};
 
         // Oscillators - create graph nodes, return Signal
@@ -301,8 +347,45 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // FM synthesis helper: fm(carrier, modulator) - connects modulator to carrier's FM input
+        // Usage: fm(saw(440), sine(880) * 200)
+        self.define_native("fm", 2, |vm, args| {
+            let carrier = &args[0];
+            let modulator = &args[1];
+
+            if let (Value::Signal(carrier_id), Value::Signal(mod_id)) = (carrier, modulator) {
+                let audio = vm.audio.as_mut()
+                    .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+
+                let carrier_node = crate::audio::NodeId(carrier_id.0);
+                let mod_node = crate::audio::NodeId(mod_id.0);
+                audio.graph.connect(mod_node, carrier_node);
+
+                Ok(Value::Signal(SignalId(carrier_id.0)))
+            } else {
+                Err(RuntimeError::new("fm() requires two signals"))
+            }
+        });
+
         self.define_native("noise", 0, |vm, _args| {
             let processor = Box::new(Noise::new());
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // LFO - Low Frequency Oscillator for modulation
+        // Usage: lfo(rate: 2, shape: "sine") or lfo(2) or lfo(rate: 2)
+        self.define_native("lfo", 2, |vm, args| {
+            let rate = args[0].as_float().unwrap_or(1.0);
+            let shape = match &args[1] {
+                Value::String(s) => LfoShape::from_str(s),
+                _ => LfoShape::Sine,
+            };
+            let processor = Box::new(Lfo::new(rate, shape));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -324,10 +407,46 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // Modulated lowpass filter: lpf_mod(base_freq, mod_signal, mod_depth, res)
+        // The mod_signal (e.g., LFO output) modulates the cutoff frequency
+        self.define_native("lpf_mod", 4, |vm, args| {
+            let base_freq = args[0].as_float().unwrap_or(1000.0);
+            let mod_signal = &args[1];
+            let mod_depth = args[2].as_float().unwrap_or(1000.0);
+            let res = args[3].as_float().unwrap_or(0.5);
+
+            let processor = Box::new(Lpf::new(base_freq, res).with_mod_depth(mod_depth));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            // Connect modulation signal to filter's second input
+            if let Value::Signal(mod_id) = mod_signal {
+                audio.graph.connect(
+                    crate::audio::NodeId(mod_id.0),
+                    node_id,
+                );
+            }
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         self.define_native("hpf", 2, |vm, args| {
-            let freq = args[0].as_float().unwrap_or(1000.0);
             let res = args[1].as_float().unwrap_or(0.5);
-            let processor = Box::new(Hpf::new(freq, res));
+
+            // Check if frequency is a modulated parameter
+            let processor: Box<dyn crate::audio::Processor> = match &args[0] {
+                Value::ModulatedParam { base, source, depth } => {
+                    let filter = Box::new(Hpf::new(*base, res));
+                    Box::new(ModulatedProcessor::new(filter)
+                        .with_mod("freq", *base, source, *depth))
+                }
+                _ => {
+                    let freq = args[0].as_float().unwrap_or(1000.0);
+                    Box::new(Hpf::new(freq, res))
+                }
+            };
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -337,15 +456,458 @@ impl VM {
         });
 
         self.define_native("bpf", 2, |vm, args| {
-            let freq = args[0].as_float().unwrap_or(1000.0);
             let q = args[1].as_float().unwrap_or(1.0);
-            let processor = Box::new(Bpf::new(freq, q));
+
+            // Check if frequency is a modulated parameter
+            let processor: Box<dyn crate::audio::Processor> = match &args[0] {
+                Value::ModulatedParam { base, source, depth } => {
+                    let filter = Box::new(Bpf::new(*base, q));
+                    Box::new(ModulatedProcessor::new(filter)
+                        .with_mod("freq", *base, source, *depth))
+                }
+                _ => {
+                    let freq = args[0].as_float().unwrap_or(1000.0);
+                    Box::new(Bpf::new(freq, q))
+                }
+            };
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
             let node_id = audio.graph.add_node(processor);
 
             Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Effects
+        self.define_native("delay", 3, |vm, args| {
+            use crate::stdlib::Delay;
+            let time = args[0].as_float().unwrap_or(0.3);
+            let feedback = args[1].as_float().unwrap_or(0.4);
+            let mix = args[2].as_float().unwrap_or(0.5);
+            let processor = Box::new(Delay::new(time, feedback, mix));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("reverb", 3, |vm, args| {
+            use crate::stdlib::Reverb;
+            let size = args[0].as_float().unwrap_or(0.8);
+            let damping = args[1].as_float().unwrap_or(0.5);
+            let mix = args[2].as_float().unwrap_or(0.3);
+            let processor = Box::new(Reverb::new(size, damping, mix));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("compress", 4, |vm, args| {
+            use crate::stdlib::Compressor;
+            let threshold = args[0].as_float().unwrap_or(-20.0);
+            let ratio = args[1].as_float().unwrap_or(4.0);
+            let attack = args[2].as_float().unwrap_or(0.01);
+            let release = args[3].as_float().unwrap_or(0.1);
+            let processor = Box::new(Compressor::new(threshold, ratio, attack, release));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("drive", 1, |vm, args| {
+            use crate::stdlib::Drive;
+            let amount = args[0].as_float().unwrap_or(0.5);
+            let processor = Box::new(Drive::new(amount));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("chorus", 3, |vm, args| {
+            use crate::stdlib::Chorus;
+            let rate = args[0].as_float().unwrap_or(1.0);
+            let depth = args[1].as_float().unwrap_or(5.0);
+            let mix = args[2].as_float().unwrap_or(0.5);
+            let processor = Box::new(Chorus::new(rate, depth, mix));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("bitcrush", 2, |vm, args| {
+            use crate::stdlib::Bitcrush;
+            let bits = args[0].as_float().unwrap_or(8.0);
+            let rate_reduction = args[1].as_float().unwrap_or(4.0);
+            let processor = Box::new(Bitcrush::new(bits, rate_reduction));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("saturate", 1, |vm, args| {
+            use crate::stdlib::Saturate;
+            let amount = args[0].as_float().unwrap_or(0.5);
+            let processor = Box::new(Saturate::new(amount));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("eq", 4, |vm, args| {
+            use crate::stdlib::Eq;
+            let low_shelf_freq = args[0].as_float().unwrap_or(100.0);
+            let low_shelf_gain = args[1].as_float().unwrap_or(0.0);
+            let high_shelf_freq = args[2].as_float().unwrap_or(8000.0);
+            let high_shelf_gain = args[3].as_float().unwrap_or(0.0);
+            let processor = Box::new(Eq::new()
+                .low_shelf(low_shelf_freq, low_shelf_gain)
+                .high_shelf(high_shelf_freq, high_shelf_gain));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("limit", 2, |vm, args| {
+            use crate::stdlib::Limiter;
+            let ceiling = args[0].as_float().unwrap_or(-0.3);
+            let release = args[1].as_float().unwrap_or(0.05);
+            let processor = Box::new(Limiter::new(ceiling, release));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("flanger", 3, |vm, args| {
+            use crate::stdlib::Flanger;
+            let rate = args[0].as_float().unwrap_or(0.5);
+            let depth = args[1].as_float().unwrap_or(0.7);
+            let feedback = args[2].as_float().unwrap_or(0.5);
+            let processor = Box::new(Flanger::new(rate, depth, feedback));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("phaser", 3, |vm, args| {
+            use crate::stdlib::Phaser;
+            let rate = args[0].as_float().unwrap_or(0.5);
+            let depth = args[1].as_float().unwrap_or(0.7);
+            let stages = args[2].as_float().unwrap_or(4.0) as usize;
+            let processor = Box::new(Phaser::new(rate, depth, stages));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Wavefolder - for aggressive harmonic distortion
+        // Usage: wavefold(signal, amount) or wavefold(signal, amount, symmetry, mix)
+        self.define_native("wavefold", 4, |vm, args| {
+            use crate::stdlib::Wavefolder;
+
+            let amount = args[0].as_float().unwrap_or(2.0);
+            let symmetry = args[1].as_float().unwrap_or(0.0);
+            let mix = args[2].as_float().unwrap_or(1.0);
+
+            let processor = Box::new(
+                Wavefolder::new(amount)
+                    .with_symmetry(symmetry)
+                    .with_mix(mix)
+            );
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Stutter/glitch effect - rhythmic buffer manipulation
+        // Usage: stutter(length_seconds, retrigger_seconds)
+        // Or: stutter(length_seconds, retrigger_seconds, direction, mix)
+        self.define_native("stutter", 4, |vm, args| {
+            use crate::stdlib::{Stutter, StutterDirection};
+
+            let length = args[0].as_float().unwrap_or(0.0625); // Default 1/16 at 120bpm
+            let retrigger = args[1].as_float().unwrap_or(0.125); // Default 1/8
+            let direction = match &args[2] {
+                Value::String(s) => StutterDirection::from_str(s),
+                Value::Int(i) => match *i {
+                    1 => StutterDirection::Reverse,
+                    2 => StutterDirection::PingPong,
+                    _ => StutterDirection::Forward,
+                },
+                _ => StutterDirection::Forward,
+            };
+            let mix = args[3].as_float().unwrap_or(1.0);
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+
+            // Convert seconds to samples
+            let length_samples = (length * audio.config.sample_rate as f64) as usize;
+            let retrigger_samples = (retrigger * audio.config.sample_rate as f64) as usize;
+
+            let processor = Box::new(
+                Stutter::new(length_samples, retrigger_samples)
+                    .with_direction(direction)
+                    .with_mix(mix)
+            );
+
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Ladder filter - 4-pole Moog-style with self-oscillation
+        // Usage: ladder(freq, resonance) or ladder(freq, resonance, drive, mod_depth)
+        self.define_native("ladder", 4, |vm, args| {
+            use crate::stdlib::LadderFilter;
+
+            let freq = args[0].as_float().unwrap_or(1000.0);
+            let resonance = args[1].as_float().unwrap_or(0.5);
+            let drive = args[2].as_float().unwrap_or(0.0);
+            let mod_depth = args[3].as_float().unwrap_or(0.0);
+
+            let processor = Box::new(
+                LadderFilter::new(freq, resonance)
+                    .with_drive(drive)
+                    .with_mod_depth(mod_depth)
+            );
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Supersaw - unison detuned saw oscillator
+        // Usage: supersaw(freq, voices, detune) or supersaw(freq, voices, detune, spread)
+        self.define_native("supersaw", 4, |vm, args| {
+            use crate::stdlib::SuperSaw;
+
+            let freq = args[0].as_float().unwrap_or(440.0);
+            let voices = args[1].as_float().unwrap_or(7.0) as usize;
+            let detune = args[2].as_float().unwrap_or(25.0);
+            let spread = args[3].as_float().unwrap_or(0.7);
+
+            let processor = Box::new(
+                SuperSaw::new(freq, voices, detune)
+                    .with_spread(spread)
+            );
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Step sequencer - rhythmic parameter control
+        // Usage: seq(steps_array, step_duration_beats) or seq(steps_array, step_duration_beats, glide, mode)
+        self.define_native("seq", 4, |vm, args| {
+            use crate::audio::modulation::{StepSequencer, SeqMode};
+
+            let steps: Vec<f64> = match &args[0] {
+                Value::Array(arr) => arr.iter()
+                    .filter_map(|v| v.as_float())
+                    .collect(),
+                _ => vec![0.0, 1.0], // Default
+            };
+
+            let step_duration = args[1].as_float().unwrap_or(0.25); // Default 1/16 note
+            let glide = args[2].as_float().unwrap_or(0.0);
+            let mode = match &args[3] {
+                Value::String(s) => SeqMode::from_str(s),
+                Value::Int(i) => match *i {
+                    1 => SeqMode::PingPong,
+                    2 => SeqMode::Random,
+                    3 => SeqMode::OneShot,
+                    _ => SeqMode::Loop,
+                },
+                _ => SeqMode::Loop,
+            };
+
+            let processor = Box::new(
+                StepSequencer::new(steps, step_duration)
+                    .with_glide(glide)
+                    .with_mode(mode)
+            );
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Sidechain ducking
+        // Usage: duck(trigger_signal, target_signal, amount_db)
+        // Or: duck(trigger_signal, target_signal, amount_db, attack, release)
+        self.define_native("duck", 5, |vm, args| {
+            use crate::audio::Ducker;
+
+            let trigger = &args[0];
+            let target = &args[1];
+            let amount_db = args[2].as_float().unwrap_or(-6.0);
+            let attack = args[3].as_float().unwrap_or(0.001);
+            let release = args[4].as_float().unwrap_or(0.2);
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+
+            // Create ducker processor
+            let ducker = Ducker::new(amount_db)
+                .with_attack(attack)
+                .with_release(release);
+
+            let ducker_node = audio.graph.add_node(Box::new(ducker));
+
+            // Connect trigger and target to ducker inputs
+            if let Value::Signal(trigger_id) = trigger {
+                audio.graph.connect(
+                    crate::audio::NodeId(trigger_id.0),
+                    ducker_node,
+                );
+            }
+            if let Value::Signal(target_id) = target {
+                audio.graph.connect(
+                    crate::audio::NodeId(target_id.0),
+                    ducker_node,
+                );
+            }
+
+            Ok(Value::Signal(SignalId(ducker_node.0)))
+        });
+
+        // Sample loading and playback
+        self.define_native("file", 1, |vm, args| {
+            use crate::audio::sample::SampleData;
+            use std::sync::Arc;
+            use std::path::Path;
+
+            let path_str = args[0].as_string()
+                .ok_or_else(|| RuntimeError::new("file() requires a string path"))?;
+
+            let path = Path::new(path_str);
+            let sample_data = SampleData::load_wav(path)
+                .map_err(|e| RuntimeError::new(format!("failed to load WAV: {}", e)))?;
+
+            let name = path.file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "sample".to_string());
+
+            let sample_value = SampleValue {
+                data: Arc::new(sample_data),
+                name,
+            };
+
+            Ok(Value::Sample(vm.heap.alloc(sample_value)))
+        });
+
+        self.define_native("trigger_sample", 1, |vm, args| {
+            use crate::stdlib::OneShotSampler;
+
+            let sample = args[0].as_sample()
+                .ok_or_else(|| RuntimeError::new("trigger_sample() requires a Sample argument"))?;
+
+            let processor = Box::new(OneShotSampler::new(sample.data.clone()));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Bus routing
+        self.define_native("send", 2, |vm, args| {
+            use crate::audio::graph::NodeId;
+
+            let signal = &args[0];
+            let bus = args[1].as_bus()
+                .ok_or_else(|| RuntimeError::new("send() requires a Bus as second argument"))?;
+
+            if let Value::Signal(sig_id) = signal {
+                if let Some(audio) = &mut vm.audio {
+                    audio.graph.send_to_bus(NodeId(sig_id.0), &bus.name);
+                }
+            }
+
+            Ok(signal.clone())
+        });
+
+        self.define_native("create_bus", 1, |vm, args| {
+            let name = args[0].as_string()
+                .ok_or_else(|| RuntimeError::new("create_bus() requires a string name"))?
+                .to_string();
+
+            let node_id = if let Some(audio) = &mut vm.audio {
+                Some(audio.graph.create_bus(&name))
+            } else {
+                None
+            };
+
+            let bus_value = BusValue {
+                name,
+                node_id: SignalId(node_id.map(|n| n.0).unwrap_or(0)),
+            };
+
+            Ok(Value::Bus(vm.heap.alloc(bus_value)))
+        });
+
+        // Pattern transform functions (return closures that transform patterns)
+        // We store the transform data in an Object that can be applied via Pipe
+        self.define_native("transpose", 1, |vm, args| {
+            let semitones = args[0].as_int().unwrap_or(0);
+            // Create an object that represents the transform
+            let mut obj = HashMap::new();
+            obj.insert("__transform__".to_string(), Value::String(Rc::from("transpose")));
+            obj.insert("semitones".to_string(), Value::Int(semitones));
+            let gc = vm.heap.alloc(obj);
+            Ok(Value::Object(gc))
+        });
+
+        self.define_native("volume", 1, |vm, args| {
+            let level = args[0].as_float().unwrap_or(1.0);
+            // Create an object that represents the transform
+            let mut obj = HashMap::new();
+            obj.insert("__transform__".to_string(), Value::String(Rc::from("volume")));
+            obj.insert("level".to_string(), Value::Float(level));
+            let gc = vm.heap.alloc(obj);
+            Ok(Value::Object(gc))
         });
 
         // Playback function - schedules a song for audio rendering
@@ -880,6 +1442,28 @@ impl VM {
                             // Return the destination signal
                             self.stack.push(right);
                         }
+                        // Pattern |> Transform
+                        (Value::Pattern(pattern), Value::Object(transform_obj)) => {
+                            if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
+                                let result = self.apply_pattern_transform(pattern.clone(), &transform_obj, &transform_type)?;
+                                self.stack.push(result);
+                            } else {
+                                // Not a transform object, just push left
+                                self.stack.push(left);
+                            }
+                        }
+                        // Pattern |> Closure (call closure with pattern as argument)
+                        (Value::Pattern(_), Value::Closure(closure)) => {
+                            // Push pattern, then call closure
+                            self.stack.push(left);
+                            self.stack.push(Value::Closure(closure.clone()));
+                            self.call_value(1)?;
+                        }
+                        // Pattern |> NativeFunction
+                        (Value::Pattern(_), Value::NativeFunction(native)) => {
+                            let result = (native.func)(self, &[left.clone()])?;
+                            self.stack.push(result);
+                        }
                         _ => {
                             // Non-signal arrow - just return right value
                             self.stack.push(right);
@@ -910,6 +1494,7 @@ impl VM {
 
                 OpCode::Parallel => {
                     // Signal mixing: combine signals with a mixer
+                    // Also handles Track+Track -> Array for section composition
                     let right = self.stack.pop();
                     let left = self.stack.pop();
 
@@ -932,6 +1517,29 @@ impl VM {
                                 // No audio engine, just return left
                                 self.stack.push(left);
                             }
+                        }
+                        // Track + Track -> Array of tracks
+                        (Value::Track(_), Value::Track(_)) => {
+                            let arr = vec![left, right];
+                            self.stack.push(Value::Array(self.heap.alloc(arr)));
+                        }
+                        // Array + Track -> Append track to array
+                        (Value::Array(arr), Value::Track(_)) => {
+                            let mut new_arr = (**arr).clone();
+                            new_arr.push(right);
+                            self.stack.push(Value::Array(self.heap.alloc(new_arr)));
+                        }
+                        // Track + Array -> Prepend track to array
+                        (Value::Track(_), Value::Array(arr)) => {
+                            let mut new_arr = vec![left];
+                            new_arr.extend((**arr).clone());
+                            self.stack.push(Value::Array(self.heap.alloc(new_arr)));
+                        }
+                        // Array + Array -> Concatenate
+                        (Value::Array(arr1), Value::Array(arr2)) => {
+                            let mut new_arr = (**arr1).clone();
+                            new_arr.extend((**arr2).clone());
+                            self.stack.push(Value::Array(self.heap.alloc(new_arr)));
                         }
                         _ => {
                             self.stack.push(left);
@@ -1062,8 +1670,21 @@ impl VM {
 
                 OpCode::MakeSection => {
                     let tracks_array = self.stack.pop();
+                    // Flatten nested arrays from parallel track composition
                     let tracks = match tracks_array {
-                        Value::Array(arr) => arr.iter().cloned().collect(),
+                        Value::Array(arr) => {
+                            let mut flattened = Vec::new();
+                            for item in arr.iter() {
+                                match item {
+                                    Value::Array(inner) => {
+                                        // Flatten nested arrays
+                                        flattened.extend(inner.iter().cloned());
+                                    }
+                                    other => flattened.push(other.clone()),
+                                }
+                            }
+                            flattened
+                        }
                         _ => vec![tracks_array],
                     };
                     let section = SectionValue {
@@ -1223,6 +1844,98 @@ impl VM {
                         }
                     }
                 }
+
+                OpCode::Schedule => {
+                    // One-shot scheduling: `value at time`
+                    let time = self.stack.pop();
+                    let value = self.stack.pop();
+
+                    // Extract beat time from duration or float
+                    let beat = match &time {
+                        Value::Duration(dur) => {
+                            // Convert to beats (assuming 120 BPM, 4/4 time for now)
+                            dur.to_seconds(120.0, (4, 4)) * 2.0 // 120 BPM = 2 beats/sec
+                        }
+                        Value::Float(f) => *f,
+                        Value::Int(n) => *n as f64,
+                        _ => 0.0,
+                    };
+
+                    if let Some(audio) = &mut self.audio {
+                        audio.schedule_oneshot(value.clone(), beat);
+                    }
+                    // Return the scheduled value
+                    self.stack.push(value);
+                }
+
+                OpCode::MakeBus => {
+                    // Pop the bus name from stack
+                    let name = match self.stack.pop() {
+                        Value::String(s) => s.to_string(),
+                        _ => return Err(RuntimeError::new("MakeBus expects a string name")),
+                    };
+
+                    // Create the bus in the audio graph
+                    let node_id = if let Some(audio) = &mut self.audio {
+                        Some(audio.graph.create_bus(&name))
+                    } else {
+                        None
+                    };
+
+                    // Create BusValue and push to stack
+                    let bus_value = BusValue {
+                        name,
+                        node_id: SignalId(node_id.map(|n| n.0).unwrap_or(0)),
+                    };
+                    let gc = self.heap.alloc(bus_value);
+                    self.stack.push(Value::Bus(gc));
+                }
+
+                OpCode::SetBusEffects => {
+                    // Pop the effects closure, then the bus
+                    let _effects = self.stack.pop();
+                    let bus = self.stack.pop();
+
+                    // For now, just push the bus back
+                    // Full implementation would compile effects chain and connect
+                    self.stack.push(bus);
+                }
+
+                OpCode::SendToBus => {
+                    // Pop the bus, then the signal
+                    let bus = self.stack.pop();
+                    let signal = self.stack.pop();
+
+                    if let (Value::Signal(sig_id), Value::Bus(bus_val)) = (&signal, &bus) {
+                        if let Some(audio) = &mut self.audio {
+                            use crate::audio::graph::NodeId;
+                            audio.graph.send_to_bus(NodeId(sig_id.0), &bus_val.name);
+                        }
+                    }
+
+                    // Return the signal (pass-through)
+                    self.stack.push(signal);
+                }
+
+                OpCode::MakeModulatedParam => {
+                    // Pop depth, source name, and base value from stack
+                    let depth = self.stack.pop();
+                    let source = self.stack.pop();
+                    let base = self.stack.pop();
+
+                    let base_val = base.as_float().unwrap_or(0.0);
+                    let depth_val = depth.as_float().unwrap_or(0.0);
+                    let source_name = match source {
+                        Value::String(s) => s,
+                        _ => Rc::from("lfo"),
+                    };
+
+                    self.stack.push(Value::ModulatedParam {
+                        base: base_val,
+                        source: source_name,
+                        depth: depth_val,
+                    });
+                }
             }
 
             // Maybe run GC
@@ -1305,6 +2018,107 @@ impl VM {
         }
     }
 
+    /// Apply a pattern transform.
+    ///
+    /// Pattern transforms in Lovelace work via the pipe operator: `pattern |> transpose(5)`.
+    /// Transforms like `transpose(5)` return an Object with `__transform__` key indicating
+    /// the transform type, plus parameters. This design choice allows transforms to be
+    /// composed and inspected at runtime.
+    ///
+    /// Supported transforms:
+    /// - `transpose(semitones)`: Shift all pitches by N semitones
+    /// - `volume(level)`: Scale all velocities by a factor
+    fn apply_pattern_transform(
+        &mut self,
+        pattern: Gc<PatternValue>,
+        transform_obj: &HashMap<String, Value>,
+        transform_type: &str,
+    ) -> Result<Value, RuntimeError> {
+        let new_elements: Vec<PatternEvent> = match transform_type {
+            "transpose" => {
+                let semitones = transform_obj
+                    .get("semitones")
+                    .and_then(|v| v.as_int())
+                    .unwrap_or(0) as i8;
+
+                pattern.elements.iter().map(|event| {
+                    match event {
+                        PatternEvent::Note { pitch, duration, velocity, offset } => {
+                            let new_pitch = match pitch {
+                                Value::Pitch { midi, cents } => Value::Pitch {
+                                    midi: (*midi as i16 + semitones as i16).clamp(0, 127) as u8,
+                                    cents: *cents,
+                                },
+                                other => other.clone(),
+                            };
+                            PatternEvent::Note {
+                                pitch: new_pitch,
+                                duration: duration.clone(),
+                                velocity: *velocity,
+                                offset: *offset,
+                            }
+                        }
+                        PatternEvent::Chord { pitches, duration, velocity, offset } => {
+                            let new_pitches: Vec<Value> = pitches.iter().map(|p| {
+                                match p {
+                                    Value::Pitch { midi, cents } => Value::Pitch {
+                                        midi: (*midi as i16 + semitones as i16).clamp(0, 127) as u8,
+                                        cents: *cents,
+                                    },
+                                    other => other.clone(),
+                                }
+                            }).collect();
+                            PatternEvent::Chord {
+                                pitches: new_pitches,
+                                duration: duration.clone(),
+                                velocity: *velocity,
+                                offset: *offset,
+                            }
+                        }
+                        rest @ PatternEvent::Rest { .. } => rest.clone(),
+                    }
+                }).collect()
+            }
+
+            "volume" => {
+                let level = transform_obj
+                    .get("level")
+                    .and_then(|v| v.as_float())
+                    .unwrap_or(1.0);
+
+                pattern.elements.iter().map(|event| {
+                    match event {
+                        PatternEvent::Note { pitch, duration, velocity, offset } => {
+                            PatternEvent::Note {
+                                pitch: pitch.clone(),
+                                duration: duration.clone(),
+                                velocity: (*velocity * level).clamp(0.0, 1.0),
+                                offset: *offset,
+                            }
+                        }
+                        PatternEvent::Chord { pitches, duration, velocity, offset } => {
+                            PatternEvent::Chord {
+                                pitches: pitches.clone(),
+                                duration: duration.clone(),
+                                velocity: (*velocity * level).clamp(0.0, 1.0),
+                                offset: *offset,
+                            }
+                        }
+                        rest @ PatternEvent::Rest { .. } => rest.clone(),
+                    }
+                }).collect()
+            }
+
+            _ => {
+                return Err(RuntimeError::new(format!("unknown pattern transform: {}", transform_type)));
+            }
+        };
+
+        let new_pattern = PatternValue { elements: new_elements };
+        let gc = self.heap.alloc(new_pattern);
+        Ok(Value::Pattern(gc))
+    }
+
     fn capture_upvalue(&mut self, slot: usize) -> Gc<Upvalue> {
         // Check if we already have an open upvalue for this slot
         for uv in &self.open_upvalues {
@@ -1367,6 +2181,8 @@ impl VM {
             Value::Track(gc) => gc.mark(),
             Value::Section(gc) => gc.mark(),
             Value::Song(gc) => gc.mark(),
+            Value::Sample(gc) => gc.mark(),
+            Value::Bus(gc) => gc.mark(),
             _ => {}
         }
     }
