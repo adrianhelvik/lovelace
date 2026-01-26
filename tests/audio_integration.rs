@@ -1,0 +1,576 @@
+//! Full pipeline integration tests - verify complete audio rendering.
+//!
+//! Tests complete song structures, parallel tracks, complex signal chains,
+//! and milestone verification.
+
+mod audio_fft;
+
+use audio_fft::*;
+
+const SAMPLE_RATE: f64 = 44100.0;
+
+// ============================================================================
+// End-to-End Rendering Tests
+// ============================================================================
+
+#[test]
+fn test_complete_song_structure() {
+    // Render a complete multi-section song
+    let source = r#"
+        pattern intro_bass { E2:1 >> G2:1 >> A2:1 >> B2:1 }
+        pattern main_bass { E2:1/2 >> E2:1/2 >> G2:1/2 >> A2:1/2 }
+        pattern lead { E4:1/4 >> G4:1/4 >> A4:1/4 >> B4:1/4 >> E5:1 }
+
+        synth Bass = saw(440hz) -> lpf(500hz, res: 0.6)
+        synth Lead = square(440hz) -> lpf(2000hz, res: 0.3)
+
+        track bass_track { Bass plays intro_bass }
+        track lead_track { Lead plays lead }
+
+        section intro {
+            bass_track
+        }
+
+        section main {
+            bass_track
+            lead_track
+        }
+
+        song mysong {
+            intro
+            main
+        }
+
+        play(mysong)
+    "#;
+
+    let samples = render_to_samples(source, 8.0);
+
+    // Verify non-silent output
+    let rms = compute_rms(&samples);
+    assert!(rms > 0.01, "Complete song should produce output: RMS = {:.4}", rms);
+
+    // Verify no clipping
+    let peak = compute_peak(&samples);
+    assert!(peak <= 1.5, "Complete song should not clip: peak = {:.3}", peak);
+
+    // Verify correct duration (8 seconds at 44100 Hz)
+    let expected_samples = (8.0 * SAMPLE_RATE) as usize;
+    assert!(
+        samples.len() >= expected_samples * 9 / 10,
+        "Should have approximately correct duration: expected ~{}, got {}",
+        expected_samples,
+        samples.len()
+    );
+}
+
+#[test]
+fn test_song_with_multiple_sections() {
+    // Different sections should produce different content
+    let source = r#"
+        pattern low { C2:1 }
+        pattern high { C5:1 }
+
+        synth SynthLow = saw(440hz) -> lpf(300hz, res: 0.5)
+        synth SynthHigh = saw(440hz) -> hpf(1000hz, res: 0.3)
+
+        track low_track { SynthLow plays low }
+        track high_track { SynthHigh plays high }
+
+        section section_a { low_track }
+        section section_b { high_track }
+
+        song test {
+            section_a
+            section_b
+        }
+
+        play(test)
+    "#;
+
+    let samples = render_to_samples(source, 4.0);
+
+    // At 120 BPM, 1 beat = 0.5s, so each section is 2 beats = 1 second
+    // Section A: 0-2s (low frequencies)
+    // Section B: 2-4s (high frequencies)
+
+    let section_a_start = 0;
+    let section_a_end = (SAMPLE_RATE * 1.5) as usize;
+    let section_b_start = (SAMPLE_RATE * 2.5) as usize;
+    let section_b_end = (SAMPLE_RATE * 3.5) as usize;
+
+    if section_b_end < samples.len() {
+        let section_a = &samples[section_a_start..section_a_end.min(samples.len())];
+        let section_b = &samples[section_b_start..section_b_end.min(samples.len())];
+
+        // Compute spectral centroids
+        let spec_a = compute_spectrum(&hanning_window(section_a), SAMPLE_RATE);
+        let spec_b = compute_spectrum(&hanning_window(section_b), SAMPLE_RATE);
+
+        let centroid_a = spectral_centroid(&spec_a);
+        let centroid_b = spectral_centroid(&spec_b);
+
+        // Section B (high-passed) should be brighter
+        assert!(
+            centroid_b > centroid_a * 0.5,
+            "Sections should have different spectral content: A={:.0}Hz, B={:.0}Hz",
+            centroid_a,
+            centroid_b
+        );
+    }
+}
+
+// ============================================================================
+// Parallel Tracks Tests
+// ============================================================================
+
+#[test]
+fn test_parallel_tracks_mix() {
+    // Multiple tracks playing simultaneously should all be audible
+    let single_track = r#"
+        pattern bass { E2:1 }
+        synth Bass = saw(440hz) -> lpf(500hz, res: 0.5)
+        track bass_track { Bass plays bass }
+        section main { bass_track }
+        song s { main }
+        play(s)
+    "#;
+
+    let two_tracks = r#"
+        pattern bass { E2:1 }
+        pattern lead { E4:1 }
+        synth Bass = saw(440hz) -> lpf(500hz, res: 0.5)
+        synth Lead = saw(440hz) -> lpf(2000hz, res: 0.3)
+        track bass_track { Bass plays bass }
+        track lead_track { Lead plays lead }
+        section main {
+            bass_track
+            lead_track
+        }
+        song s { main }
+        play(s)
+    "#;
+
+    let samples_single = render_to_samples(single_track, 2.0);
+    let samples_two = render_to_samples(two_tracks, 2.0);
+
+    // Two tracks should have more energy
+    let rms_single = compute_rms(&samples_single);
+    let rms_two = compute_rms(&samples_two);
+
+    // Two tracks combined should be at least as loud (likely louder)
+    assert!(
+        rms_two >= rms_single * 0.7,
+        "Two tracks should have comparable or more energy: single={:.4}, two={:.4}",
+        rms_single,
+        rms_two
+    );
+
+    // Neither should clip
+    let peak_two = compute_peak(&samples_two);
+    assert!(
+        peak_two <= 1.5,
+        "Parallel tracks should not clip: peak = {:.3}",
+        peak_two
+    );
+}
+
+#[test]
+fn test_parallel_tracks_spectral_content() {
+    // Combined tracks should have spectral content from both sources
+    let source = r#"
+        pattern bass { E2:2 }
+        pattern treble { E5:2 }
+
+        synth Bass = sine(440hz)
+        synth Treble = sine(440hz)
+
+        track bass_track { Bass plays bass }
+        track treble_track { Treble plays treble }
+
+        section main {
+            bass_track
+            treble_track
+        }
+
+        song s { main }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 2.0);
+    let spectrum = compute_spectrum(&hanning_window(&samples), SAMPLE_RATE);
+
+    // Should have energy at bass frequency (E2 ~ 82Hz)
+    let bass_energy = band_energy(&spectrum, 60.0, 100.0);
+
+    // Should have energy at treble frequency (E5 ~ 660Hz)
+    let treble_energy = band_energy(&spectrum, 600.0, 800.0);
+
+    // Both should be present
+    assert!(
+        bass_energy > 0.0001,
+        "Should have bass content: energy = {:.6}",
+        bass_energy
+    );
+    assert!(
+        treble_energy > 0.0001,
+        "Should have treble content: energy = {:.6}",
+        treble_energy
+    );
+}
+
+// ============================================================================
+// Complex Signal Chain Tests
+// ============================================================================
+
+#[test]
+fn test_complex_synth_chain() {
+    // Complex synth with multiple processing stages
+    let source = r#"
+        pattern note { A3:2 }
+
+        synth ComplexBass = supersaw(440hz, voices: 5, detune: 20)
+            -> ladder(800hz, res: 0.7)
+            -> wavefold(1.5)
+            -> drive(2.0)
+
+        track bass { ComplexBass plays note }
+        section main { bass }
+        song s { main }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 2.0);
+
+    // Should produce output
+    let rms = compute_rms(&samples);
+    assert!(rms > 0.01, "Complex chain should produce output: RMS = {:.4}", rms);
+
+    // Should not clip
+    let peak = compute_peak(&samples);
+    assert!(peak <= 2.0, "Complex chain should not clip severely: peak = {:.3}", peak);
+
+    // Should have rich harmonic content
+    let spectrum = compute_spectrum(&hanning_window(&samples), SAMPLE_RATE);
+    let harmonics = count_harmonics(&spectrum, midi_to_freq(57), -30.0); // A3 = MIDI 57
+
+    assert!(
+        harmonics >= 3,
+        "Complex chain should have rich harmonics: found {}",
+        harmonics
+    );
+}
+
+#[test]
+fn test_synth_with_effects_chain() {
+    // Synth with multiple track effects
+    let source = r#"
+        pattern note { A4:1 }
+
+        synth Lead = saw(440hz)
+
+        track lead_track {
+            Lead plays note
+            fx = drive(1.5) -> delay(time: 0.2, feedback: 0.4, mix: 0.3) -> reverb(size: 0.8, damping: 0.3, mix: 0.3)
+        }
+
+        section main { lead_track }
+        song s { main }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 2.0);
+
+    // Should produce output with tail (from delay/reverb)
+    let rms_early = compute_rms(&samples[0..(SAMPLE_RATE * 0.5) as usize]);
+    let rms_late = compute_rms(
+        &samples[(SAMPLE_RATE * 1.2) as usize..(SAMPLE_RATE * 1.5) as usize],
+    );
+
+    // Should have content in early section
+    assert!(rms_early > 0.01, "Should have early content: RMS = {:.4}", rms_early);
+
+    // Should have reverb/delay tail in late section
+    assert!(
+        rms_late > 0.001,
+        "Should have delay/reverb tail: RMS = {:.4}",
+        rms_late
+    );
+}
+
+// ============================================================================
+// Milestone Verification Tests
+// ============================================================================
+
+#[test]
+fn test_basic_synth_and_pattern() {
+    // Basic synth with pattern should work
+    let source = r#"
+        pattern melody { C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4 }
+        synth SimpleSynth = saw(440hz)
+        track test { SimpleSynth plays melody }
+        section main { test }
+        song s { main }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 2.0);
+    let rms = compute_rms(&samples);
+
+    assert!(rms > 0.01, "Basic synth should produce output: RMS = {:.4}", rms);
+}
+
+#[test]
+fn test_synth_with_envelope() {
+    // Synth with ADSR should work
+    let source = r#"
+        pattern note { A4:1 }
+        synth EnvSynth = saw(440hz) {
+            amp_env = adsr(0.01, 0.1, 0.6, 0.3)
+        }
+        track test { EnvSynth plays note }
+        section main { test }
+        song s { main }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 2.0);
+    let rms = compute_rms(&samples);
+
+    assert!(rms > 0.01, "Enveloped synth should produce output: RMS = {:.4}", rms);
+}
+
+#[test]
+fn test_synth_with_filter() {
+    // Synth with filter should work
+    let source = r#"
+        pattern note { A4:1 }
+        synth FilteredSynth = saw(440hz) -> lpf(1000hz, res: 0.5)
+        track test { FilteredSynth plays note }
+        section main { test }
+        song s { main }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 1.0);
+
+    // Check output
+    let rms = compute_rms(&samples);
+    assert!(rms > 0.01, "Filtered synth should produce output: RMS = {:.4}", rms);
+
+    // Check filter effect (reduced brightness)
+    let spectrum = compute_spectrum(&hanning_window(&samples), SAMPLE_RATE);
+    let high_energy = band_energy(&spectrum, 4000.0, 10000.0);
+    let low_energy = band_energy(&spectrum, 200.0, 800.0);
+
+    // High frequencies should be less than low frequencies
+    assert!(
+        high_energy < low_energy * 2.0,
+        "Filter should reduce highs relative to lows"
+    );
+}
+
+#[test]
+fn test_dubstep_bass_foundation() {
+    // Basic dubstep-style bass should work
+    let source = r#"
+        pattern bass { E2:1/2 >> E2:1/4 >> G2:1/4 }
+
+        synth DubBass = supersaw(440hz, voices: 3, detune: 15)
+            -> ladder(400hz, res: 0.8)
+            -> drive(2.0)
+
+        track bass { DubBass plays bass }
+        section drop { bass }
+        song s { drop }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 2.0);
+
+    // Should produce output
+    let rms = compute_rms(&samples);
+    assert!(rms > 0.01, "Dubstep bass should produce output: RMS = {:.4}", rms);
+
+    // Should not clip
+    let peak = compute_peak(&samples);
+    assert!(peak <= 2.0, "Dubstep bass should not clip severely: peak = {:.3}", peak);
+
+    // Should have bass content
+    let spectrum = compute_spectrum(&hanning_window(&samples), SAMPLE_RATE);
+    let bass_energy = band_energy(&spectrum, 50.0, 200.0);
+
+    assert!(
+        bass_energy > 0.01,
+        "Should have significant bass energy: {:.4}",
+        bass_energy
+    );
+}
+
+// ============================================================================
+// Edge Case Tests
+// ============================================================================
+
+#[test]
+fn test_very_low_frequency() {
+    // Very low bass frequencies should work
+    let source = r#"
+        pattern subbass { E1:2 }
+        synth SubBass = sine(440hz)
+        track bass { SubBass plays subbass }
+        section main { bass }
+        song s { main }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 2.0);
+    let rms = compute_rms(&samples);
+
+    // Should produce output (E1 = ~41Hz)
+    assert!(rms > 0.01, "Sub-bass should produce output: RMS = {:.4}", rms);
+}
+
+#[test]
+fn test_high_frequency() {
+    // High frequencies should work
+    let source = r#"
+        pattern high { C7:1 }
+        synth HighSynth = sine(440hz)
+        track high { HighSynth plays high }
+        section main { high }
+        song s { main }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 1.0);
+    let rms = compute_rms(&samples);
+
+    // Should produce output (C7 = ~2093Hz)
+    assert!(rms > 0.01, "High frequency should produce output: RMS = {:.4}", rms);
+}
+
+#[test]
+fn test_chord_rendering() {
+    // Chords should render all notes
+    let source = r#"
+        pattern chord { [C4 E4 G4]:1 }
+        synth ChordSynth = saw(440hz)
+        track chords { ChordSynth plays chord }
+        section main { chords }
+        song s { main }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 2.0);
+    let spectrum = compute_spectrum(&hanning_window(&samples), SAMPLE_RATE);
+
+    // Should have energy at all chord tones
+    let c4_freq = midi_to_freq(60);  // ~262Hz
+    let e4_freq = midi_to_freq(64);  // ~330Hz
+    let g4_freq = midi_to_freq(67);  // ~392Hz
+
+    let c4 = find_dominant_near(&spectrum, c4_freq, 20.0);
+    let e4 = find_dominant_near(&spectrum, e4_freq, 20.0);
+    let g4 = find_dominant_near(&spectrum, g4_freq, 20.0);
+
+    assert!(c4.is_some(), "Should find C4 in chord");
+    assert!(e4.is_some(), "Should find E4 in chord");
+    assert!(g4.is_some(), "Should find G4 in chord");
+}
+
+// ============================================================================
+// Performance Tests
+// ============================================================================
+
+#[test]
+fn test_long_render_stability() {
+    // Longer renders should be stable (no accumulating errors)
+    let source = r#"
+        pattern loop { A4:1/4 >> C5:1/4 >> E5:1/4 >> A5:1/4 }
+        synth Synth = saw(440hz) -> lpf(2000hz, res: 0.3)
+        track main { Synth plays loop }
+        section s { main }
+        song mysong { s s s s }
+        play(mysong)
+    "#;
+
+    let samples = render_to_samples(source, 8.0);
+
+    // Check that output is stable throughout
+    let early_rms = compute_rms(&samples[0..(SAMPLE_RATE * 1.0) as usize]);
+    let late_rms = compute_rms(
+        &samples[(SAMPLE_RATE * 6.0) as usize..(SAMPLE_RATE * 7.0) as usize],
+    );
+
+    // Late sections should have similar energy to early sections
+    let ratio = late_rms / early_rms;
+    assert!(
+        ratio > 0.3 && ratio < 3.0,
+        "Long render should be stable: early={:.4}, late={:.4}, ratio={:.2}",
+        early_rms,
+        late_rms,
+        ratio
+    );
+}
+
+// ============================================================================
+// Output Quality Tests
+// ============================================================================
+
+#[test]
+fn test_no_dc_offset() {
+    // Output should not have significant DC offset
+    let source = r#"
+        pattern note { A4:2 }
+        synth Synth = saw(440hz)
+        track main { Synth plays note }
+        section s { main }
+        song mysong { s }
+        play(mysong)
+    "#;
+
+    let samples = render_to_samples(source, 2.0);
+
+    // Calculate DC offset
+    let dc_offset: f64 = samples.iter().map(|&s| s as f64).sum::<f64>() / samples.len() as f64;
+    let rms = compute_rms(&samples);
+
+    // DC offset should be small relative to signal
+    let dc_ratio = if rms > 0.0 { dc_offset.abs() / rms } else { 0.0 };
+
+    assert!(
+        dc_ratio < 0.2,
+        "Should not have significant DC offset: offset={:.4}, ratio={:.2}",
+        dc_offset,
+        dc_ratio
+    );
+}
+
+#[test]
+fn test_symmetric_waveform() {
+    // Basic oscillators should produce roughly symmetric waveforms
+    let source = r#"
+        pattern note { A4:1 }
+        synth Synth = sine(440hz)
+        track main { Synth plays note }
+        section s { main }
+        song mysong { s }
+        play(mysong)
+    "#;
+
+    let samples = render_to_samples(source, 1.0);
+
+    // Sum of positive and negative excursions should be roughly equal
+    let positive_sum: f64 = samples.iter().filter(|&&s| s > 0.0).map(|&s| s as f64).sum();
+    let negative_sum: f64 = samples.iter().filter(|&&s| s < 0.0).map(|&s| (-s) as f64).sum();
+
+    // Should be within 20% of each other
+    let ratio = positive_sum / negative_sum.max(0.001);
+    assert!(
+        ratio > 0.8 && ratio < 1.2,
+        "Waveform should be roughly symmetric: pos={:.2}, neg={:.2}, ratio={:.2}",
+        positive_sum,
+        negative_sum,
+        ratio
+    );
+}

@@ -5,7 +5,7 @@ use rustfft::{num_complex::Complex, FftPlanner};
 use std::f64::consts::PI;
 
 /// Apply Hanning window to samples
-fn hanning_window(samples: &[f32]) -> Vec<f32> {
+pub fn hanning_window(samples: &[f32]) -> Vec<f32> {
     let n = samples.len();
     samples
         .iter()
@@ -18,7 +18,7 @@ fn hanning_window(samples: &[f32]) -> Vec<f32> {
 }
 
 /// Perform FFT and return magnitude spectrum
-fn compute_spectrum(samples: &[f32], sample_rate: f64) -> Vec<(f64, f64)> {
+pub fn compute_spectrum(samples: &[f32], sample_rate: f64) -> Vec<(f64, f64)> {
     let n = samples.len();
     let mut planner = FftPlanner::new();
     let fft = planner.plan_fft_forward(n);
@@ -45,7 +45,7 @@ fn compute_spectrum(samples: &[f32], sample_rate: f64) -> Vec<(f64, f64)> {
 }
 
 /// Find peaks in spectrum above threshold
-fn find_peaks(spectrum: &[(f64, f64)], threshold: f64, min_freq: f64, max_freq: f64) -> Vec<f64> {
+pub fn find_peaks(spectrum: &[(f64, f64)], threshold: f64, min_freq: f64, max_freq: f64) -> Vec<f64> {
     let mut peaks = Vec::new();
 
     for i in 1..spectrum.len() - 1 {
@@ -67,7 +67,7 @@ fn find_peaks(spectrum: &[(f64, f64)], threshold: f64, min_freq: f64, max_freq: 
 }
 
 /// Find the dominant frequency near an expected frequency
-fn find_dominant_near(spectrum: &[(f64, f64)], expected: f64, tolerance_hz: f64) -> Option<(f64, f64)> {
+pub fn find_dominant_near(spectrum: &[(f64, f64)], expected: f64, tolerance_hz: f64) -> Option<(f64, f64)> {
     spectrum
         .iter()
         .filter(|(f, _)| (*f - expected).abs() <= tolerance_hz)
@@ -76,12 +76,12 @@ fn find_dominant_near(spectrum: &[(f64, f64)], expected: f64, tolerance_hz: f64)
 }
 
 /// MIDI note to frequency
-fn midi_to_freq(midi: u8) -> f64 {
+pub fn midi_to_freq(midi: u8) -> f64 {
     440.0 * 2.0_f64.powf((midi as f64 - 69.0) / 12.0)
 }
 
 /// Render source code to samples
-fn render_to_samples(source: &str, duration_secs: f64) -> Vec<f32> {
+pub fn render_to_samples(source: &str, duration_secs: f64) -> Vec<f32> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -113,10 +113,198 @@ fn render_to_samples(source: &str, duration_secs: f64) -> Vec<f32> {
 }
 
 /// Extract samples for a specific time range
-fn extract_time_range(samples: &[f32], sample_rate: f64, start_sec: f64, end_sec: f64) -> Vec<f32> {
+pub fn extract_time_range(samples: &[f32], sample_rate: f64, start_sec: f64, end_sec: f64) -> Vec<f32> {
     let start_idx = (start_sec * sample_rate) as usize;
     let end_idx = (end_sec * sample_rate).min(samples.len() as f64) as usize;
     samples[start_idx..end_idx].to_vec()
+}
+
+// ============================================================================
+// Phase 1: Analysis Utilities
+// ============================================================================
+
+/// Compute RMS (root mean square) amplitude
+pub fn compute_rms(samples: &[f32]) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = samples.iter().map(|&s| (s as f64).powi(2)).sum();
+    (sum_sq / samples.len() as f64).sqrt()
+}
+
+/// Compute peak amplitude
+pub fn compute_peak(samples: &[f32]) -> f64 {
+    samples
+        .iter()
+        .map(|&s| s.abs() as f64)
+        .fold(0.0, f64::max)
+}
+
+/// Compute spectral centroid (brightness measure) - weighted average frequency
+pub fn spectral_centroid(spectrum: &[(f64, f64)]) -> f64 {
+    let total_energy: f64 = spectrum.iter().map(|(_, mag)| mag).sum();
+    if total_energy <= 0.0 {
+        return 0.0;
+    }
+    let weighted_sum: f64 = spectrum.iter().map(|(freq, mag)| freq * mag).sum();
+    weighted_sum / total_energy
+}
+
+/// Compute spectral rolloff (frequency below which X% energy lies)
+pub fn spectral_rolloff(spectrum: &[(f64, f64)], percentile: f64) -> f64 {
+    let total_energy: f64 = spectrum.iter().map(|(_, mag)| mag.powi(2)).sum();
+    let threshold = total_energy * percentile;
+
+    let mut cumulative = 0.0;
+    for (freq, mag) in spectrum {
+        cumulative += mag.powi(2);
+        if cumulative >= threshold {
+            return *freq;
+        }
+    }
+    spectrum.last().map(|(f, _)| *f).unwrap_or(0.0)
+}
+
+/// Count harmonics above a threshold relative to fundamental
+pub fn count_harmonics(spectrum: &[(f64, f64)], fundamental: f64, threshold_db: f64) -> usize {
+    // Find fundamental magnitude
+    let fund_mag = find_dominant_near(spectrum, fundamental, fundamental * 0.05)
+        .map(|(_, m)| m)
+        .unwrap_or(0.0);
+
+    if fund_mag <= 0.0 {
+        return 0;
+    }
+
+    let threshold_linear = fund_mag * 10.0_f64.powf(threshold_db / 20.0);
+    let mut count = 0;
+
+    // Check harmonics 2, 3, 4, ... up to Nyquist
+    let nyquist = spectrum.last().map(|(f, _)| *f).unwrap_or(22050.0);
+    let mut harmonic = 2;
+
+    while fundamental * harmonic as f64 <= nyquist {
+        let harm_freq = fundamental * harmonic as f64;
+        if let Some((_, mag)) = find_dominant_near(spectrum, harm_freq, harm_freq * 0.05) {
+            if mag >= threshold_linear {
+                count += 1;
+            }
+        }
+        harmonic += 1;
+    }
+
+    count
+}
+
+/// Compute energy in a frequency band
+pub fn band_energy(spectrum: &[(f64, f64)], low_hz: f64, high_hz: f64) -> f64 {
+    spectrum
+        .iter()
+        .filter(|(freq, _)| *freq >= low_hz && *freq <= high_hz)
+        .map(|(_, mag)| mag.powi(2))
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// Extract amplitude envelope (RMS over windows)
+pub fn amplitude_envelope(samples: &[f32], window_size: usize) -> Vec<f64> {
+    samples
+        .chunks(window_size)
+        .map(|chunk| compute_rms(chunk))
+        .collect()
+}
+
+/// Measure variation in spectrum over time (for modulation detection)
+pub fn spectral_variation(samples: &[f32], sample_rate: f64, window_ms: f64) -> f64 {
+    let window_samples = ((window_ms / 1000.0) * sample_rate) as usize;
+    let hop = window_samples / 2;
+
+    if samples.len() < window_samples * 2 {
+        return 0.0;
+    }
+
+    let mut centroids = Vec::new();
+    let mut i = 0;
+
+    while i + window_samples <= samples.len() {
+        let chunk = &samples[i..i + window_samples];
+        let windowed = hanning_window(chunk);
+        let spectrum = compute_spectrum(&windowed, sample_rate);
+        centroids.push(spectral_centroid(&spectrum));
+        i += hop;
+    }
+
+    if centroids.len() < 2 {
+        return 0.0;
+    }
+
+    // Compute standard deviation of centroids
+    let mean: f64 = centroids.iter().sum::<f64>() / centroids.len() as f64;
+    let variance: f64 = centroids.iter().map(|c| (c - mean).powi(2)).sum::<f64>()
+        / (centroids.len() - 1) as f64;
+    variance.sqrt()
+}
+
+/// Convert linear amplitude to decibels
+pub fn to_db(linear: f64) -> f64 {
+    if linear <= 0.0 {
+        return -120.0;
+    }
+    20.0 * linear.log10()
+}
+
+/// Convert decibels to linear amplitude
+pub fn from_db(db: f64) -> f64 {
+    10.0_f64.powf(db / 20.0)
+}
+
+/// Measure the slope of spectrum rolloff (dB per octave)
+pub fn measure_slope(spectrum: &[(f64, f64)], start_freq: f64, end_freq: f64) -> f64 {
+    let start_energy = band_energy(spectrum, start_freq * 0.9, start_freq * 1.1);
+    let end_energy = band_energy(spectrum, end_freq * 0.9, end_freq * 1.1);
+
+    if start_energy <= 0.0 || end_energy <= 0.0 {
+        return 0.0;
+    }
+
+    let db_diff = to_db(end_energy) - to_db(start_energy);
+    let octaves = (end_freq / start_freq).log2();
+
+    db_diff / octaves
+}
+
+/// Find harmonic peaks in spectrum and return (harmonic_number, frequency, magnitude)
+pub fn find_harmonics(
+    spectrum: &[(f64, f64)],
+    fundamental: f64,
+    max_harmonics: usize,
+    threshold_db: f64,
+) -> Vec<(usize, f64, f64)> {
+    let fund_mag = find_dominant_near(spectrum, fundamental, fundamental * 0.05)
+        .map(|(_, m)| m)
+        .unwrap_or(0.0);
+
+    if fund_mag <= 0.0 {
+        return vec![];
+    }
+
+    let threshold_linear = fund_mag * 10.0_f64.powf(threshold_db / 20.0);
+    let nyquist = spectrum.last().map(|(f, _)| *f).unwrap_or(22050.0);
+    let mut harmonics = Vec::new();
+
+    for n in 1..=max_harmonics {
+        let harm_freq = fundamental * n as f64;
+        if harm_freq > nyquist {
+            break;
+        }
+        if let Some((freq, mag)) = find_dominant_near(spectrum, harm_freq, harm_freq * 0.05) {
+            if mag >= threshold_linear || n == 1 {
+                harmonics.push((n, freq, mag));
+            }
+        }
+    }
+
+    harmonics
 }
 
 #[test]

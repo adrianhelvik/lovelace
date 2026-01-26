@@ -58,6 +58,10 @@ impl Processor for Saw {
     fn reset(&mut self) {
         self.phase = 0.0;
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Saw"
+    }
 }
 
 /// Sine oscillator.
@@ -107,6 +111,10 @@ impl Processor for Sine {
 
     fn reset(&mut self) {
         self.phase = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Sine"
     }
 }
 
@@ -183,6 +191,10 @@ impl Processor for Square {
     fn reset(&mut self) {
         self.phase = 0.0;
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Square"
+    }
 }
 
 /// Triangle oscillator.
@@ -240,6 +252,10 @@ impl Processor for Triangle {
     fn reset(&mut self) {
         self.phase = 0.0;
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Triangle"
+    }
 }
 
 /// White noise generator.
@@ -276,6 +292,10 @@ impl Processor for Noise {
 
     fn reset(&mut self) {
         self.state = 12345;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Noise"
     }
 }
 
@@ -347,6 +367,10 @@ impl Processor for Wavetable {
 
     fn reset(&mut self) {
         self.phase = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Wavetable"
     }
 }
 
@@ -643,6 +667,10 @@ impl Processor for SuperSaw {
         for voice in &mut self.voices {
             voice.phase = 0.0;
         }
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "SuperSaw"
     }
 }
 

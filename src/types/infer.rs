@@ -786,6 +786,12 @@ impl InferCtx {
                     max: 0.0,
                 })
             }
+
+            BinaryOp::At => {
+                // Frequency qualification: value @ frequency
+                // E.g., +1db @ 60hz creates a frequency-qualified dB value
+                Ok(Type::FreqQualified)
+            }
         }
     }
 

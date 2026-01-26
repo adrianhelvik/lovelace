@@ -6,10 +6,12 @@
 //! - Building the definition table
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use super::resolve::{ResolveCtx, ResolveError, ScopeKind};
 use super::*;
 use crate::lexer::{Accidental, DurationUnit, NoteName, Span};
+use crate::module::ModuleLoader;
 use crate::parser::ast::{self, Program, Spanned};
 use crate::types::Type;
 
@@ -17,6 +19,7 @@ use crate::types::Type;
 pub struct LowerCtx {
     resolve: ResolveCtx,
     defs: HashMap<DefId, HirDef>,
+    module_loader: Option<ModuleLoader>,
 }
 
 impl LowerCtx {
@@ -24,6 +27,16 @@ impl LowerCtx {
         Self {
             resolve: ResolveCtx::new(),
             defs: HashMap::new(),
+            module_loader: None,
+        }
+    }
+
+    /// Create a new lowering context with a module loader for import resolution.
+    pub fn with_module_loader(base_path: PathBuf) -> Self {
+        Self {
+            resolve: ResolveCtx::new(),
+            defs: HashMap::new(),
+            module_loader: Some(ModuleLoader::new(base_path)),
         }
     }
 
@@ -156,7 +169,9 @@ impl LowerCtx {
             ast::Item::Synth(decl) => {
                 let id = self.resolve.lookup(&decl.name.node).unwrap();
                 let graph = self.lower_synth_body(&decl.body)?;
-                self.defs.get_mut(&id).unwrap().kind = DefKind::Synth(HirSynth { graph });
+                // Extract metadata from the synth's output expression
+                let metadata = extract_synth_metadata(&graph.output.node);
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Synth(HirSynth { graph, metadata });
                 self.defs.get_mut(&id).unwrap().ty = Type::Instrument;
                 Ok(HirItem::Def(id))
             }
@@ -391,17 +406,11 @@ impl LowerCtx {
             }
 
             ast::Item::Import(decl) => {
-                let items = decl
-                    .items
-                    .iter()
-                    .map(|i| ImportItem {
-                        name: i.name.node.clone(),
-                        alias: i.alias.as_ref().map(|a| a.node.clone()),
-                        def_id: None,
-                    })
-                    .collect();
+                let path = &decl.path.node;
+                let items = self.resolve_imports(path, &decl.items, span)?;
+
                 Ok(HirItem::Import(Import {
-                    path: decl.path.node.clone(),
+                    path: path.clone(),
                     items,
                     span,
                 }))
@@ -440,9 +449,58 @@ impl LowerCtx {
                 }))
             }
 
-            ast::Item::Duck(_) | ast::Item::Bus(_) | ast::Item::Master(_) => {
-                // These are handled specially at a later stage
-                Ok(HirItem::Def(DefId::fresh()))
+            ast::Item::Bus(decl) => {
+                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let effects = decl.effects.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                let inputs_expr = self.lower_expr(&decl.inputs)?;
+
+                self.defs.get_mut(&id).unwrap().kind = DefKind::Bus(HirBus {
+                    inputs: vec![inputs_expr],
+                    effects,
+                });
+                self.defs.get_mut(&id).unwrap().ty = Type::signal(Type::Float);
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Duck(decl) => {
+                let id = DefId::fresh();
+                let duck = HirDuck {
+                    trigger: self.lower_expr(&decl.trigger)?,
+                    target: self.lower_expr(&decl.target)?,
+                    amount: self.lower_expr(&decl.amount)?,
+                    attack: decl.attack.as_ref().map(|e| self.lower_expr(e)).transpose()?,
+                    release: decl.release.as_ref().map(|e| self.lower_expr(e)).transpose()?,
+                };
+                self.defs.insert(
+                    id,
+                    HirDef {
+                        id,
+                        name: "__duck__".to_string(),
+                        kind: DefKind::Duck(duck),
+                        span,
+                        ty: Type::Effect,
+                    },
+                );
+                Ok(HirItem::Def(id))
+            }
+
+            ast::Item::Master(decl) => {
+                let id = DefId::fresh();
+                let master = HirMaster {
+                    mix: self.lower_expr(&decl.mix)?,
+                    effects: decl.effects.as_ref().map(|e| self.lower_expr(e)).transpose()?,
+                };
+                self.defs.insert(
+                    id,
+                    HirDef {
+                        id,
+                        name: "__master__".to_string(),
+                        kind: DefKind::Master(master),
+                        span,
+                        ty: Type::signal(Type::Float),
+                    },
+                );
+                Ok(HirItem::Def(id))
             }
 
             ast::Item::Expr(expr) => {
@@ -467,6 +525,140 @@ impl LowerCtx {
                 })
             })
             .collect()
+    }
+
+    /// Resolve imports from a path.
+    /// - std/* paths resolve to builtins
+    /// - ./* paths resolve via module loader
+    fn resolve_imports(
+        &mut self,
+        path: &str,
+        items: &[ast::ImportItem],
+        _span: Span,
+    ) -> Result<Vec<ImportItem>, ResolveError> {
+        let mut resolved_items = Vec::new();
+
+        // Check if this is a std/ import
+        if path.starts_with("std/") {
+            let module_name = path.strip_prefix("std/").unwrap();
+            for item in items {
+                let name = &item.name.node;
+                let local_name = item.alias.as_ref().map(|a| &a.node).unwrap_or(name);
+
+                // Map std imports to builtins based on module
+                let def_id = self.resolve_std_import(module_name, name);
+
+                if let Some(id) = def_id {
+                    // Register the import in scope with the local name
+                    self.resolve.define_with_id(local_name, id);
+                    resolved_items.push(ImportItem {
+                        name: name.clone(),
+                        alias: item.alias.as_ref().map(|a| a.node.clone()),
+                        def_id: Some(id),
+                    });
+                } else {
+                    // Unknown import - register as placeholder
+                    let id = DefId::fresh();
+                    self.resolve.define_with_id(local_name, id);
+                    resolved_items.push(ImportItem {
+                        name: name.clone(),
+                        alias: item.alias.as_ref().map(|a| a.node.clone()),
+                        def_id: Some(id),
+                    });
+                }
+            }
+        } else {
+            // File-based import
+            // For now, create placeholders for each import
+            // Full module loading would use self.module_loader
+            for item in items {
+                let name = &item.name.node;
+                let local_name = item.alias.as_ref().map(|a| &a.node).unwrap_or(name);
+
+                // Try loading via module loader if available
+                let def_id = if self.module_loader.is_some() {
+                    // Module loader exists - try to load
+                    // For now, just create a fresh ID as placeholder
+                    // Full implementation would load and compile the module
+                    let id = DefId::fresh();
+                    Some(id)
+                } else {
+                    // No module loader - just create placeholder
+                    Some(DefId::fresh())
+                };
+
+                if let Some(id) = def_id {
+                    self.resolve.define_with_id(local_name, id);
+                    resolved_items.push(ImportItem {
+                        name: name.clone(),
+                        alias: item.alias.as_ref().map(|a| a.node.clone()),
+                        def_id: Some(id),
+                    });
+                }
+            }
+        }
+
+        Ok(resolved_items)
+    }
+
+    /// Resolve a standard library import to a builtin DefId.
+    fn resolve_std_import(&self, module: &str, name: &str) -> Option<DefId> {
+        // Map std modules to builtin names
+        let builtin_name = match module {
+            "oscillators" => match name {
+                "saw" | "sine" | "square" | "triangle" | "tri" | "noise" | "wavetable" | "supersaw" => Some(name),
+                _ => None,
+            },
+            "filters" => match name {
+                "lpf" | "lpf_mod" | "hpf" | "bpf" | "svf" | "comb" | "ladder" => Some(name),
+                _ => None,
+            },
+            "envelopes" => match name {
+                "adsr" | "ar" | "lfo" | "seq" => Some(name),
+                _ => None,
+            },
+            "effects" => match name {
+                "reverb" | "delay" | "compress" | "compressor" | "drive" | "chorus"
+                | "bitcrush" | "saturate" | "eq" | "limit" | "flanger" | "phaser"
+                | "wavefold" | "stutter" => {
+                    // Handle compressor alias
+                    if name == "compressor" { Some("compress") } else { Some(name) }
+                },
+                _ => None,
+            },
+            "synthesis" => match name {
+                "fm" | "duck" => Some(name),
+                _ => None,
+            },
+            "sample" => match name {
+                "file" => Some(name),
+                _ => None,
+            },
+            "math" => match name {
+                "sin" | "cos" | "tan" | "sqrt" | "abs" | "floor" | "ceil" | "round"
+                | "min" | "max" | "pow" | "clamp" | "lerp" => Some(name),
+                _ => None,
+            },
+            "array" => match name {
+                "len" | "map" | "filter" | "reduce" | "concat" | "reverse" => Some(name),
+                _ => None,
+            },
+            "pattern" => match name {
+                "transpose" | "humanize" | "swing" | "quantize" => Some(name),
+                _ => None,
+            },
+            "timing" => match name {
+                "beat" | "bar" | "ms" | "s" | "hz" | "db" => Some(name),
+                _ => None,
+            },
+            "playback" => match name {
+                "play" => Some(name),
+                _ => None,
+            },
+            _ => None,
+        };
+
+        builtin_name.and_then(|n| self.resolve.lookup(n))
     }
 
     fn lower_instrument_params(
@@ -499,8 +691,8 @@ impl LowerCtx {
                     .nodes
                     .iter()
                     .map(|n| {
-                        self.resolve.define(&n.name.node);
-                        Ok((n.name.node.clone(), self.lower_expr(&n.value)?))
+                        let def_id = self.resolve.define(&n.name.node);
+                        Ok((n.name.node.clone(), def_id, self.lower_expr(&n.value)?))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
 
@@ -508,8 +700,8 @@ impl LowerCtx {
                     .mods
                     .iter()
                     .map(|m| {
-                        self.resolve.define(&m.name.node);
-                        Ok((m.name.node.clone(), self.lower_expr(&m.value)?))
+                        let def_id = self.resolve.define(&m.name.node);
+                        Ok((m.name.node.clone(), def_id, self.lower_expr(&m.value)?))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
 
@@ -526,13 +718,13 @@ impl LowerCtx {
         &mut self,
         body: &ast::InstrumentBody,
     ) -> Result<HirSignalGraph, ResolveError> {
-        // Register nodes
-        for node in &body.nodes {
-            self.resolve.define(&node.name.node);
-        }
-        for m in &body.mods {
-            self.resolve.define(&m.name.node);
-        }
+        // Register nodes first to allow forward references
+        let node_ids: Vec<_> = body.nodes.iter()
+            .map(|n| self.resolve.define(&n.name.node))
+            .collect();
+        let mod_ids: Vec<_> = body.mods.iter()
+            .map(|m| self.resolve.define(&m.name.node))
+            .collect();
         for l in &body.lets {
             self.resolve.define(&l.name.node);
         }
@@ -540,13 +732,15 @@ impl LowerCtx {
         let nodes = body
             .nodes
             .iter()
-            .map(|n| Ok((n.name.node.clone(), self.lower_expr(&n.value)?)))
+            .zip(node_ids)
+            .map(|(n, def_id)| Ok((n.name.node.clone(), def_id, self.lower_expr(&n.value)?)))
             .collect::<Result<Vec<_>, _>>()?;
 
         let mods = body
             .mods
             .iter()
-            .map(|m| Ok((m.name.node.clone(), self.lower_expr(&m.value)?)))
+            .zip(mod_ids)
+            .map(|(m, def_id)| Ok((m.name.node.clone(), def_id, self.lower_expr(&m.value)?)))
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(HirSignalGraph {
@@ -654,6 +848,11 @@ impl LowerCtx {
         let mut elements = Vec::new();
 
         for line in lines {
+            // Resolve the instrument (sample or synth)
+            let instrument_id = self.resolve
+                .lookup(&line.instrument.node)
+                .unwrap_or(DefId::fresh());
+
             let hits: Vec<HirNode<HirPatternElement>> = line
                 .pattern
                 .node
@@ -661,21 +860,14 @@ impl LowerCtx {
                 .filter(|c| !c.is_whitespace())
                 .map(|c| {
                     let elem = if c == 'x' {
-                        HirPatternElement::Note {
-                            pitch: HirNode::untyped(
-                                HirExpr::Var(
-                                    self.resolve
-                                        .lookup(&line.instrument.node)
-                                        .unwrap_or(DefId::fresh()),
-                                ),
-                                line.instrument.span,
-                            ),
+                        // Use DrumHit for drum pattern notation
+                        HirPatternElement::DrumHit {
+                            instrument: instrument_id,
                             duration: HirNode::untyped(
                                 HirExpr::Ratio { num: 1, denom: 8 },
                                 line.pattern.span,
                             ),
                             velocity: None,
-                            attributes: HashMap::new(),
                         }
                     } else {
                         HirPatternElement::Rest {
@@ -834,6 +1026,10 @@ impl LowerCtx {
                         start: Box::new(left_hir),
                         end: Box::new(right_hir),
                         inclusive: false,
+                    },
+                    ast::BinaryOp::At => HirExpr::FreqQualified {
+                        value: Box::new(left_hir),
+                        freq: Box::new(right_hir),
                     },
                     _ => HirExpr::Binary {
                         op: lower_binary_op(*op),
@@ -1188,7 +1384,7 @@ fn lower_binary_op(op: ast::BinaryOp) -> BinaryOp {
         ast::BinaryOp::And => BinaryOp::And,
         ast::BinaryOp::Or => BinaryOp::Or,
         ast::BinaryOp::NullCoalesce => BinaryOp::NullCoalesce,
-        ast::BinaryOp::Arrow | ast::BinaryOp::Sequence | ast::BinaryOp::Pipe | ast::BinaryOp::Range => {
+        ast::BinaryOp::Arrow | ast::BinaryOp::Sequence | ast::BinaryOp::Pipe | ast::BinaryOp::Range | ast::BinaryOp::At => {
             unreachable!("handled separately")
         }
     }
@@ -1234,6 +1430,71 @@ fn parse_note_name(s: &str) -> Option<u8> {
     };
 
     Some((note as i8 + accidental) as u8)
+}
+
+/// Extract synthesizer metadata from a HIR expression.
+/// Walks the expression tree to find oscillator calls and extract waveform info.
+fn extract_synth_metadata(expr: &HirExpr) -> SynthMetadata {
+    let mut metadata = SynthMetadata::default();
+    walk_for_waveform(expr, &mut metadata);
+    metadata
+}
+
+/// Recursively walk an expression tree looking for oscillator calls.
+fn walk_for_waveform(expr: &HirExpr, metadata: &mut SynthMetadata) {
+    match expr {
+        // Check for oscillator function calls by looking at ModRef (builtin names)
+        HirExpr::Call { callee, .. } => {
+            if let HirExpr::ModRef(name) = &callee.node {
+                match name.as_str() {
+                    "sine" => metadata.waveform = Some(WaveformKind::Sine),
+                    "saw" => metadata.waveform = Some(WaveformKind::Saw),
+                    "square" => metadata.waveform = Some(WaveformKind::Square),
+                    "triangle" => metadata.waveform = Some(WaveformKind::Triangle),
+                    _ => {}
+                }
+            }
+            // Also walk callee in case it's a nested call
+            walk_for_waveform(&callee.node, metadata);
+        }
+        // Walk through arrow chains (signal routing)
+        HirExpr::Arrow { left, right } => {
+            // The leftmost is typically the oscillator source
+            walk_for_waveform(&left.node, metadata);
+            // Only walk right if we haven't found a waveform yet
+            if metadata.waveform.is_none() {
+                walk_for_waveform(&right.node, metadata);
+            }
+        }
+        // Walk through pipe chains
+        HirExpr::Pipe { value, transform } => {
+            walk_for_waveform(&value.node, metadata);
+            if metadata.waveform.is_none() {
+                walk_for_waveform(&transform.node, metadata);
+            }
+        }
+        // Walk through parallel chains
+        HirExpr::Parallel { left, right } => {
+            walk_for_waveform(&left.node, metadata);
+            if metadata.waveform.is_none() {
+                walk_for_waveform(&right.node, metadata);
+            }
+        }
+        // Walk through binary operations
+        HirExpr::Binary { left, right, .. } => {
+            walk_for_waveform(&left.node, metadata);
+            if metadata.waveform.is_none() {
+                walk_for_waveform(&right.node, metadata);
+            }
+        }
+        // Walk through blocks
+        HirExpr::Block { stmts: _, result } => {
+            if let Some(res) = result {
+                walk_for_waveform(&res.node, metadata);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

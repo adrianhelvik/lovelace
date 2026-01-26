@@ -44,6 +44,10 @@ impl Processor for Mixer {
     fn reset(&mut self) {
         // Mixer is stateless
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Mixer"
+    }
 }
 
 #[cfg(test)]
@@ -60,6 +64,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            mod_sources: None,
         }
     }
 

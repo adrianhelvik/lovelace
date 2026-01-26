@@ -68,6 +68,7 @@ fn infix_precedence(kind: &TokenKind) -> Option<Precedence> {
         TokenKind::Star | TokenKind::Slash | TokenKind::Percent => Some(Precedence::Factor),
         TokenKind::PipeGt => Some(Precedence::Pipe),
         TokenKind::Caret => Some(Precedence::Power),
+        TokenKind::AtSign => Some(Precedence::Power), // @ binds tightly for freq qualification
         _ => None,
     }
 }
@@ -99,6 +100,7 @@ fn token_to_binary_op(kind: &TokenKind) -> Option<BinaryOp> {
         TokenKind::DoubleGt => Some(BinaryOp::Sequence),
         TokenKind::PipeGt => Some(BinaryOp::Pipe),
         TokenKind::DotDot => Some(BinaryOp::Range),
+        TokenKind::AtSign => Some(BinaryOp::At),
         _ => None,
     }
 }
@@ -437,16 +439,38 @@ impl<'a> Parser<'a> {
                 ))
             }
             TokenKind::LBracket => {
-                self.advance();
-                let index = self.parse_expr()?;
-                let end_token = self.expect(&TokenKind::RBracket)?;
-                Ok(Spanned::new(
-                    Expr::Index {
-                        object: Box::new(left),
-                        index: Box::new(index),
-                    },
-                    self.span_from(left_span, end_token.span),
-                ))
+                // Check if this is a named array (e.g., `mix [name: value, ...]`)
+                // If so, parse as a call with the named array as argument
+                if self.peek_nth(1).map(|t| matches!(&t.kind, TokenKind::Ident(_))).unwrap_or(false)
+                    && self.peek_nth(2).map(|t| &t.kind) == Some(&TokenKind::Colon)
+                {
+                    // Parse as call with named array argument: `mix [name: value]` -> Call(mix, [Object])
+                    self.advance(); // consume [
+                    let array_start = self.previous().span;
+                    let named_array = self.parse_named_array(array_start)?;
+                    Ok(Spanned::new(
+                        Expr::Call {
+                            callee: Box::new(left),
+                            args: vec![CallArg {
+                                name: None,
+                                value: named_array,
+                            }],
+                        },
+                        self.span_from(left_span, self.previous().span),
+                    ))
+                } else {
+                    // Regular index expression
+                    self.advance();
+                    let index = self.parse_expr()?;
+                    let end_token = self.expect(&TokenKind::RBracket)?;
+                    Ok(Spanned::new(
+                        Expr::Index {
+                            object: Box::new(left),
+                            index: Box::new(index),
+                        },
+                        self.span_from(left_span, end_token.span),
+                    ))
+                }
             }
             TokenKind::Dot => {
                 self.advance();
@@ -639,11 +663,33 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    /// Parse array literal or chord.
+    /// Parse array literal, chord, or named mix array.
+    /// Supports:
+    /// - `[1, 2, 3]` - regular array
+    /// - `[C4 E4 G4]` - chord (space-separated)
+    /// - `[drum_bus: 0db, bass_bus: -1db]` - named mix array (parsed as Object)
     fn parse_array_or_chord(&mut self) -> Result<Spanned<Expr>, ParseError> {
         let start_token = self.expect(&TokenKind::LBracket)?;
         let start_span = start_token.span;
 
+        // Check for empty array
+        if self.check(&TokenKind::RBracket) {
+            let end_token = self.advance();
+            return Ok(Spanned::new(
+                Expr::Array(Vec::new()),
+                self.span_from(start_span, end_token.span),
+            ));
+        }
+
+        // Check for named mix array: `[name: value, ...]`
+        // Peek ahead to see if we have `ident:` pattern
+        if let TokenKind::Ident(_) = &self.peek().kind {
+            if self.peek_nth(1).map(|t| &t.kind) == Some(&TokenKind::Colon) {
+                return self.parse_named_array(start_span);
+            }
+        }
+
+        // Regular array or chord
         let mut elements = Vec::new();
         while !self.check(&TokenKind::RBracket) && !self.is_at_end() {
             elements.push(self.parse_expr()?);
@@ -660,6 +706,30 @@ impl<'a> Parser<'a> {
         let end_token = self.expect(&TokenKind::RBracket)?;
         Ok(Spanned::new(
             Expr::Array(elements),
+            self.span_from(start_span, end_token.span),
+        ))
+    }
+
+    /// Parse a named array (mix array) as an Object: `[name: value, ...]`
+    fn parse_named_array(&mut self, start_span: crate::lexer::Span) -> Result<Spanned<Expr>, ParseError> {
+        let mut fields = Vec::new();
+
+        while !self.check(&TokenKind::RBracket) && !self.is_at_end() {
+            let name_token = self.expect_ident()?;
+            let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+            self.expect(&TokenKind::Colon)?;
+            let value = self.parse_expr()?;
+            fields.push((name, value));
+
+            // Allow trailing comma
+            if self.check(&TokenKind::Comma) {
+                self.advance();
+            }
+        }
+
+        let end_token = self.expect(&TokenKind::RBracket)?;
+        Ok(Spanned::new(
+            Expr::Object(fields),
             self.span_from(start_span, end_token.span),
         ))
     }

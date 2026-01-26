@@ -44,6 +44,9 @@ pub struct ProcessContext<'a> {
     pub time_samples: u64,
     pub tempo: f64,
     pub time_sig: (u8, u8),
+    /// Modulation source buffers, keyed by name (e.g., "lfo", "env").
+    /// Each buffer contains per-sample modulation values in range [-1, 1].
+    pub mod_sources: Option<&'a std::collections::HashMap<String, Vec<f32>>>,
 }
 
 /// Trait for audio processors.
@@ -60,6 +63,11 @@ pub trait Processor: Send {
     /// Get the processing rate.
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Audio
+    }
+
+    /// Get debug description for this processor.
+    fn debug_name(&self) -> &'static str {
+        "Unknown"
     }
 }
 
@@ -96,6 +104,17 @@ impl SignalNode {
     }
 }
 
+/// A mixing bus for send/return routing.
+#[derive(Debug)]
+pub struct BusNode {
+    /// The summing node that mixes all inputs.
+    pub summing_node: NodeId,
+    /// Nodes that feed into this bus.
+    pub inputs: Vec<NodeId>,
+    /// Optional effect chain applied to the bus output.
+    pub effect_chain: Option<NodeId>,
+}
+
 /// The signal graph.
 pub struct SignalGraph {
     nodes: HashMap<NodeId, SignalNode>,
@@ -107,6 +126,10 @@ pub struct SignalGraph {
     block_size: usize,
     /// Pending node replacements for hot-swap.
     pending_replacements: Vec<(NodeId, Box<dyn Processor>)>,
+    /// Named mixing busses.
+    busses: HashMap<String, BusNode>,
+    /// Master mix levels per bus/track.
+    master_levels: HashMap<String, f64>,
 }
 
 impl SignalGraph {
@@ -118,6 +141,8 @@ impl SignalGraph {
             sample_rate,
             block_size,
             pending_replacements: Vec::new(),
+            busses: HashMap::new(),
+            master_levels: HashMap::new(),
         }
     }
 
@@ -262,6 +287,129 @@ impl SignalGraph {
     pub fn node_ids(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.nodes.keys().copied()
     }
+
+    /// Get node count.
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Get topology order.
+    pub fn topology(&self) -> &[NodeId] {
+        &self.topology
+    }
+
+    /// Get output node ID.
+    pub fn output_node(&self) -> Option<NodeId> {
+        self.output_node
+    }
+
+    /// Get all connections as (from, to) pairs.
+    pub fn connections(&self) -> Vec<(NodeId, NodeId)> {
+        let mut conns = Vec::new();
+        for (&id, node) in &self.nodes {
+            for &input in &node.inputs {
+                conns.push((input, id));
+            }
+        }
+        conns
+    }
+
+    /// Get input node IDs for a given node.
+    pub fn node_inputs(&self, id: NodeId) -> Option<&[NodeId]> {
+        self.nodes.get(&id).map(|n| n.inputs.as_slice())
+    }
+
+    /// Create a new mixing bus.
+    /// Returns the node ID of the bus's summing node.
+    pub fn create_bus(&mut self, name: &str) -> NodeId {
+        // Create a summing mixer node for the bus
+        let mixer = Box::new(BusMixer::new());
+        let summing_node = self.add_node(mixer);
+
+        self.busses.insert(
+            name.to_string(),
+            BusNode {
+                summing_node,
+                inputs: Vec::new(),
+                effect_chain: None,
+            },
+        );
+
+        summing_node
+    }
+
+    /// Send a signal to a bus.
+    pub fn send_to_bus(&mut self, from: NodeId, bus_name: &str) {
+        let summing_node = if let Some(bus) = self.busses.get_mut(bus_name) {
+            bus.inputs.push(from);
+            Some(bus.summing_node)
+        } else {
+            None
+        };
+
+        if let Some(summing_node) = summing_node {
+            self.connect(from, summing_node);
+        }
+    }
+
+    /// Set the effects chain for a bus.
+    pub fn set_bus_effects(&mut self, bus_name: &str, effect_node: NodeId) {
+        let summing_node = if let Some(bus) = self.busses.get_mut(bus_name) {
+            bus.effect_chain = Some(effect_node);
+            Some(bus.summing_node)
+        } else {
+            None
+        };
+
+        if let Some(summing_node) = summing_node {
+            self.connect(summing_node, effect_node);
+        }
+    }
+
+    /// Get a bus by name.
+    pub fn get_bus(&self, name: &str) -> Option<&BusNode> {
+        self.busses.get(name)
+    }
+
+    /// Get the output node ID for a bus (either effect chain output or summing node).
+    pub fn get_bus_output(&self, name: &str) -> Option<NodeId> {
+        self.busses.get(name).map(|bus| {
+            bus.effect_chain.unwrap_or(bus.summing_node)
+        })
+    }
+
+    /// Create a ducker (sidechain compressor) that ducks the target signal
+    /// based on the trigger signal level.
+    pub fn create_ducker(
+        &mut self,
+        trigger: NodeId,
+        target: NodeId,
+        amount_db: f64,
+        attack: f64,
+        release: f64,
+    ) -> NodeId {
+        // Create a ducker processor using builder pattern
+        let ducker = Box::new(
+            crate::audio::ducker::Ducker::new(amount_db)
+                .with_attack(attack)
+                .with_release(release)
+        );
+        let ducker_node = self.add_node(ducker);
+
+        // Connect trigger and target to ducker
+        // The ducker takes two inputs: [trigger, target]
+        self.connect(trigger, ducker_node);
+        self.connect(target, ducker_node);
+
+        ducker_node
+    }
+
+    /// Set the level for a bus/track in the master mix.
+    pub fn set_master_level(&mut self, name: &str, level_db: f64) {
+        // Store master levels in a simple hash map for now
+        // The actual mixing happens during rendering
+        self.master_levels.insert(name.to_string(), level_db);
+    }
 }
 
 /// A pass-through processor for testing.
@@ -279,6 +427,10 @@ impl Processor for PassThrough {
     fn set_param(&mut self, _name: &str, _value: f32) {}
 
     fn reset(&mut self) {}
+
+    fn debug_name(&self) -> &'static str {
+        "PassThrough"
+    }
 }
 
 /// A constant value processor.
@@ -307,6 +459,53 @@ impl Processor for Constant {
 
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Control
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Constant"
+    }
+}
+
+/// A bus mixer that sums multiple inputs.
+pub struct BusMixer {
+    gain: f32,
+}
+
+impl BusMixer {
+    pub fn new() -> Self {
+        Self { gain: 1.0 }
+    }
+}
+
+impl Default for BusMixer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Processor for BusMixer {
+    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        // Clear output buffer
+        output.fill(0.0);
+
+        // Sum all inputs
+        for input in inputs {
+            for (out, &inp) in output.iter_mut().zip(input.iter()) {
+                *out += inp * self.gain;
+            }
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        if name == "gain" || name == "volume" {
+            self.gain = value;
+        }
+    }
+
+    fn reset(&mut self) {}
+
+    fn debug_name(&self) -> &'static str {
+        "BusMixer"
     }
 }
 

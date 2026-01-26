@@ -1,0 +1,30 @@
+// Minimal test for playback
+// No imports, just inline definitions
+
+const BPM = 120
+
+pattern melody {
+  C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4
+}
+
+synth simple_synth {
+  out = saw(@pitch) -> lpf(1000, 0.5)
+}
+
+track melody_track {
+  simple_synth plays melody
+}
+
+section main {
+  melody_track:4bars
+}
+
+song demo {
+  ctx tempo = BPM
+
+  structure {
+    main
+  }
+}
+
+play(demo)

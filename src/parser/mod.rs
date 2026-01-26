@@ -925,13 +925,21 @@ impl<'a> Parser<'a> {
 
         self.expect(&TokenKind::LBrace)?;
 
-        // Parse: instrument plays pattern [-> effects]
+        // Parse: instrument plays pattern [-> effects | fx = effects]
         let instrument = self.parse_expr()?;
         self.expect(&TokenKind::Plays)?;
         let pattern = self.parse_expr()?;
 
+        // Effects can be specified either:
+        // 1. With -> on the same line: instrument plays pattern -> effects
+        // 2. With fx = on the next line: fx = effects
         let effects = if self.check(&TokenKind::Arrow) {
             self.advance();
+            Some(self.parse_expr()?)
+        } else if self.check_ident("fx") || self.check_ident("effects") {
+            // fx = effects syntax (on a new line)
+            self.advance(); // consume fx/effects
+            self.expect(&TokenKind::Eq)?;
             Some(self.parse_expr()?)
         } else {
             None

@@ -1,0 +1,70 @@
+// =============================================================================
+// Milestone 2 Test - Tests new features: with syntax, parallel tracks
+// =============================================================================
+
+const BPM = 120
+
+// Synths
+synth bass_synth {
+  out = saw(@pitch) -> lpf(500, 0.7)
+}
+
+synth lead_synth {
+  out = sine(@pitch) -> lpf(2000, 0.5)
+}
+
+// Base patterns
+pattern base_beat {
+  E2:1/4 >> G2:1/4 >> A2:1/4 >> B2:1/4
+}
+
+pattern lead_melody {
+  E4:1/8 >> D4:1/8 >> E4:1/4 >> G4:1/4 >> E4:1/4
+}
+
+pattern building_beat {
+  E2:1/8 >> E2:1/8 >> G2:1/4 >> A2:1/4 >> B2:1/4
+}
+
+// Tracks
+track bass_track {
+  bass_synth plays base_beat
+}
+
+track lead_track {
+  lead_synth plays lead_melody
+}
+
+// Test: Track with pattern override
+track drums_track_modified {
+  bass_synth plays building_beat
+}
+
+// Sections with parallel tracks
+section intro {
+  bass_track:4bars
+}
+
+section verse {
+  // Test: Parallel tracks with + operator
+  bass_track:4bars
+}
+
+section chorus {
+  lead_track:4bars
+}
+
+// Song
+song test_song {
+  ctx tempo = BPM
+  ctx time = 4/4
+
+  structure {
+    intro
+    >> verse
+    >> chorus
+  }
+}
+
+// Play it
+play(test_song)

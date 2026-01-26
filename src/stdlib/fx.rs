@@ -84,6 +84,10 @@ impl Processor for Delay {
         self.buffer.fill(0.0);
         self.write_pos = 0;
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Delay"
+    }
 }
 
 /// Simple reverb using Schroeder algorithm.
@@ -203,6 +207,10 @@ impl Processor for Reverb {
         self.comb_write = [0; 4];
         self.ap_write = [0; 2];
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Reverb"
+    }
 }
 
 /// Simple compressor.
@@ -290,6 +298,10 @@ impl Processor for Compressor {
     fn reset(&mut self) {
         self.envelope = 0.0;
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Compressor"
+    }
 }
 
 /// Soft clipping distortion.
@@ -334,6 +346,10 @@ impl Processor for Drive {
     }
 
     fn reset(&mut self) {}
+
+    fn debug_name(&self) -> &'static str {
+        "Drive"
+    }
 }
 
 /// Simple chorus effect.

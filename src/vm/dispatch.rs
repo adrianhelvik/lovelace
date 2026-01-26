@@ -109,6 +109,10 @@ pub enum OpCode {
 
     // Modulation
     MakeModulatedParam = 150,
+
+    // Sidechain/Master
+    MakeDuck = 160,
+    MakeMaster = 161,
 }
 
 impl From<u8> for OpCode {
@@ -508,6 +512,22 @@ impl VM {
         });
 
         self.define_native("compress", 4, |vm, args| {
+            use crate::stdlib::Compressor;
+            let threshold = args[0].as_float().unwrap_or(-20.0);
+            let ratio = args[1].as_float().unwrap_or(4.0);
+            let attack = args[2].as_float().unwrap_or(0.01);
+            let release = args[3].as_float().unwrap_or(0.1);
+            let processor = Box::new(Compressor::new(threshold, ratio, attack, release));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Alias: compressor = compress (for convenience/clarity in user code)
+        self.define_native("compressor", 4, |vm, args| {
             use crate::stdlib::Compressor;
             let threshold = args[0].as_float().unwrap_or(-20.0);
             let ratio = args[1].as_float().unwrap_or(4.0);
@@ -963,6 +983,9 @@ impl VM {
                         _ => continue,
                     };
 
+                    // Get waveform from track (extracted from synth definition)
+                    let waveform = track.waveform.unwrap_or(crate::audio::Waveform::Saw);
+
                     // Schedule each pattern event
                     for event in &pattern.elements {
                         match event {
@@ -984,7 +1007,10 @@ impl VM {
                                 let dur_samples = audio.beats_to_samples(dur_beats);
                                 let start_samples = audio.beats_to_samples(start_beat);
 
-                                audio.schedule_note(midi, *velocity, start_samples, dur_samples);
+                                // Use the waveform from the synth definition
+                                audio.schedule_note_with_waveform(
+                                    midi, *velocity, start_samples, dur_samples, waveform, None
+                                );
                             }
                             PatternEvent::Chord { pitches, duration, velocity, offset } => {
                                 let dur_beats = duration
@@ -1002,7 +1028,10 @@ impl VM {
                                         Value::Int(n) => (*n).clamp(0, 127) as u8,
                                         _ => 60,
                                     };
-                                    audio.schedule_note(midi, *velocity, start_samples, dur_samples);
+                                    // Use the waveform from the synth definition
+                                    audio.schedule_note_with_waveform(
+                                        midi, *velocity, start_samples, dur_samples, waveform, None
+                                    );
                                 }
                             }
                             PatternEvent::Rest { .. } => {
@@ -1646,10 +1675,16 @@ impl VM {
                 OpCode::MakeTrack => {
                     let pattern = self.stack.pop();
                     let instrument = self.stack.pop();
+                    // Extract waveform if the instrument is a Synth
+                    let waveform = match &instrument {
+                        Value::Synth { waveform, .. } => *waveform,
+                        _ => None,
+                    };
                     let track = TrackValue {
                         instrument,
                         pattern,
                         effects: None,
+                        waveform,
                     };
                     let gc = self.heap.alloc(track);
                     self.stack.push(Value::Track(gc));
@@ -1659,10 +1694,16 @@ impl VM {
                     let effects = self.stack.pop();
                     let pattern = self.stack.pop();
                     let instrument = self.stack.pop();
+                    // Extract waveform if the instrument is a Synth
+                    let waveform = match &instrument {
+                        Value::Synth { waveform, .. } => *waveform,
+                        _ => None,
+                    };
                     let track = TrackValue {
                         instrument,
                         pattern,
                         effects: Some(effects),
+                        waveform,
                     };
                     let gc = self.heap.alloc(track);
                     self.stack.push(Value::Track(gc));
@@ -1935,6 +1976,64 @@ impl VM {
                         source: source_name,
                         depth: depth_val,
                     });
+                }
+
+                OpCode::MakeDuck => {
+                    // Pop release, attack, amount, target, trigger from stack
+                    let release = self.stack.pop().as_float().unwrap_or(0.1);
+                    let attack = self.stack.pop().as_float().unwrap_or(0.01);
+                    let amount = self.stack.pop();
+                    let target = self.stack.pop();
+                    let trigger = self.stack.pop();
+
+                    // Amount is typically in dB (negative)
+                    let amount_db = match amount {
+                        Value::Decibel(db) => db,
+                        Value::Float(f) => f,
+                        _ => -3.0, // default
+                    };
+
+                    // Create a duck/sidechain compressor in the audio graph
+                    if let Some(audio) = &mut self.audio {
+                        // Get signal IDs from trigger and target
+                        if let (Value::Signal(trig_id), Value::Signal(tgt_id)) = (&trigger, &target) {
+                            use crate::audio::NodeId;
+                            // Create ducker node and connect
+                            let _ducker_id = audio.graph.create_ducker(
+                                NodeId(trig_id.0),
+                                NodeId(tgt_id.0),
+                                amount_db,
+                                attack,
+                                release,
+                            );
+                        }
+                    }
+
+                    // Push the target back (ducked signal replaces original)
+                    self.stack.push(target);
+                }
+
+                OpCode::MakeMaster => {
+                    // Pop the mix configuration from stack
+                    let mix = self.stack.pop();
+
+                    // Create master output mixing configuration
+                    if let Some(audio) = &mut self.audio {
+                        // Mix is an object with bus/track names and levels
+                        if let Value::Object(fields) = &mix {
+                            for (name, level) in fields.iter() {
+                                let level_db = match level {
+                                    Value::Decibel(db) => *db,
+                                    Value::Float(f) => *f,
+                                    _ => 0.0,
+                                };
+                                audio.graph.set_master_level(name, level_db);
+                            }
+                        }
+                    }
+
+                    // Create a master signal value
+                    self.stack.push(Value::Signal(SignalId(0))); // Master is always ID 0
                 }
             }
 

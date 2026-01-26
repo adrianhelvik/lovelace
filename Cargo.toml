@@ -2,8 +2,29 @@
 name = "lovelace"
 version = "0.1.0"
 edition = "2021"
+default-run = "lovelace"
 
 [dependencies]
+rustfft = "6.2"
 
 [dev-dependencies]
-rustfft = "6.2"
+
+[[bin]]
+name = "debug_spectrum"
+path = "scripts/debug_spectrum.rs"
+
+[[bin]]
+name = "debug_harmonics"
+path = "scripts/debug_harmonics.rs"
+
+[[bin]]
+name = "debug_graph"
+path = "scripts/debug_graph.rs"
+
+[[bin]]
+name = "debug_compare"
+path = "scripts/debug_compare.rs"
+
+[[bin]]
+name = "debug_waveform"
+path = "scripts/debug_waveform.rs"

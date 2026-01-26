@@ -162,6 +162,10 @@ impl Processor for Lpf {
         self.y1 = 0.0;
         self.y2 = 0.0;
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Lpf"
+    }
 }
 
 /// Highpass filter (2-pole).
@@ -260,6 +264,10 @@ impl Processor for Hpf {
         self.y1 = 0.0;
         self.y2 = 0.0;
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Hpf"
+    }
 }
 
 /// Bandpass filter.
@@ -356,6 +364,10 @@ impl Processor for Bpf {
     fn reset(&mut self) {
         self.y1 = 0.0;
         self.y2 = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Bpf"
     }
 }
 
@@ -456,6 +468,10 @@ impl Processor for Svf {
     fn reset(&mut self) {
         self.ic1eq = 0.0;
         self.ic2eq = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Svf"
     }
 }
 
@@ -644,6 +660,10 @@ impl Processor for LadderFilter {
     fn reset(&mut self) {
         self.stage = [0.0; 4];
         self.delay = [0.0; 4];
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "LadderFilter"
     }
 }
 

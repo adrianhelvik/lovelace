@@ -309,6 +309,10 @@ impl Processor for Adsr {
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Control
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Adsr"
+    }
 }
 
 /// Simple attack-release envelope.
@@ -415,6 +419,10 @@ impl Processor for Ar {
 
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Control
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Ar"
     }
 }
 
@@ -533,6 +541,10 @@ impl Processor for Lfo {
 
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Control
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Lfo"
     }
 }
 

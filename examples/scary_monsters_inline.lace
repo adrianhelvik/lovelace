@@ -1,0 +1,94 @@
+// =============================================================================
+// SCARY MONSTERS - Inline Test Version
+// Tests instrument/effect compilation and pattern transforms without imports
+// =============================================================================
+
+const BPM = 140
+
+// -----------------------------------------------------------------------------
+// Inline Synth Definition (similar to scary_bass)
+// -----------------------------------------------------------------------------
+
+synth bass_synth {
+  out = saw(@pitch) -> lpf(500, 0.7)
+}
+
+synth lead_synth {
+  out = sine(@pitch) -> lpf(2000, 0.5)
+}
+
+// -----------------------------------------------------------------------------
+// Patterns
+// -----------------------------------------------------------------------------
+
+pattern bass_pattern {
+  E2:1/4 >> G2:1/4 >> A2:1/4 >> B2:1/4
+}
+
+pattern lead_pattern {
+  E4:1/8 >> D4:1/8 >> E4:1/4 >> G4:1/4 >> E4:1/4
+}
+
+pattern chord_pattern {
+  [E3 G3 B3]:2 >> [C3 E3 G3]:2
+}
+
+// Transposed version to test transforms
+pattern bass_pattern_high {
+  E3:1/4 >> G3:1/4 >> A3:1/4 >> B3:1/4
+}
+
+// -----------------------------------------------------------------------------
+// Tracks
+// -----------------------------------------------------------------------------
+
+track bass_track {
+  bass_synth plays bass_pattern
+}
+
+track lead_track {
+  lead_synth plays lead_pattern
+}
+
+track chord_track {
+  bass_synth plays chord_pattern
+}
+
+track bass_high_track {
+  bass_synth plays bass_pattern_high
+}
+
+// -----------------------------------------------------------------------------
+// Sections
+// -----------------------------------------------------------------------------
+
+section intro {
+  bass_track:4bars
+}
+
+section verse {
+  bass_track:4bars
+}
+
+section chorus {
+  lead_track:4bars
+}
+
+// -----------------------------------------------------------------------------
+// Song
+// -----------------------------------------------------------------------------
+
+song scary_test {
+  ctx tempo = BPM
+  ctx time = 4/4
+
+  structure {
+    intro
+    >> verse
+    >> chorus
+    >> verse
+  }
+}
+
+// Play it
+play(scary_test)

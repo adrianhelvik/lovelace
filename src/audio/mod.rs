@@ -3,12 +3,18 @@
 //! Provides signal graph processing, scheduling, and voice management.
 
 pub mod buffer;
+pub mod ducker;
 pub mod graph;
+pub mod modulation;
+pub mod sample;
 pub mod scheduler;
 pub mod voice;
 
 pub use buffer::BufferPool;
+pub use ducker::Ducker;
 pub use graph::{SignalGraph, SignalNode, NodeId, Processor, ProcessContext};
+pub use modulation::{Lfo, LfoShape, ModulatedProcessor, ModParam, ModulationRegistry};
+pub use sample::{SampleData, SampleError, SharedSampleData};
 pub use scheduler::{Scheduler, MusicalEvent, ScheduledEvent};
 pub use voice::{VoiceManager, Voice, VoiceId, Waveform};
 
@@ -53,6 +59,8 @@ pub struct AudioEngine {
     active_effects: Vec<graph::NodeId>,
     /// Temporary buffer for effect processing.
     effect_buffer: Vec<f32>,
+    /// Scheduled one-shot events (value, start_beat).
+    pub scheduled_oneshots: Vec<(crate::vm::Value, f64)>,
 }
 
 impl AudioEngine {
@@ -71,6 +79,7 @@ impl AudioEngine {
             config,
             active_effects: Vec::new(),
             effect_buffer: vec![0.0; block_size],
+            scheduled_oneshots: Vec::new(),
         }
     }
 
@@ -97,6 +106,7 @@ impl AudioEngine {
                 time_samples: self.time_samples,
                 tempo: self.tempo,
                 time_sig: self.time_sig,
+                mod_sources: None,
             };
             self.graph.process(&mut ctx)
                 .map(|s| s.to_vec())
@@ -207,6 +217,11 @@ impl AudioEngine {
         voice_id
     }
 
+    /// Schedule a one-shot event (sample trigger, etc.) at a specific beat.
+    pub fn schedule_oneshot(&mut self, value: crate::vm::Value, beat: f64) {
+        self.scheduled_oneshots.push((value, beat));
+    }
+
     /// Add an effect to the active effect chain.
     pub fn add_effect(&mut self, node_id: graph::NodeId) {
         if !self.active_effects.contains(&node_id) {
@@ -236,6 +251,7 @@ impl AudioEngine {
             time_samples: self.time_samples,
             tempo: self.tempo,
             time_sig: self.time_sig,
+            mod_sources: None,
         };
 
         // Apply each effect in order

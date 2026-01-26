@@ -590,6 +590,9 @@ pub enum BinaryOp {
 
     // Range
     Range,    // ..
+
+    // Frequency qualification
+    At,       // @
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

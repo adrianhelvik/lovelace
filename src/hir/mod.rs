@@ -111,6 +111,9 @@ pub enum DefKind {
     Sample {
         source: HirNode<HirExpr>,
     },
+    Bus(HirBus),
+    Duck(HirDuck),
+    Master(HirMaster),
     Type {
         value: Type,
     },
@@ -145,6 +148,25 @@ pub struct HirParam {
 #[derive(Debug, Clone)]
 pub struct HirSynth {
     pub graph: HirSignalGraph,
+    pub metadata: SynthMetadata,
+}
+
+/// Metadata extracted from a synth definition for runtime use.
+#[derive(Debug, Clone, Default)]
+pub struct SynthMetadata {
+    /// The primary waveform used by this synth (extracted from oscillator calls).
+    pub waveform: Option<WaveformKind>,
+    /// Optional ADSR envelope parameters: (attack_s, decay_s, sustain_level, release_s).
+    pub adsr: Option<(f64, f64, f32, f64)>,
+}
+
+/// Waveform types that can be detected in synth definitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaveformKind {
+    Sine,
+    Saw,
+    Square,
+    Triangle,
 }
 
 /// An instrument definition.
@@ -203,6 +225,39 @@ pub struct HirSong {
     pub structure: Option<HirNode<HirExpr>>,
 }
 
+/// A bus definition (mixing bus with send/return routing).
+#[derive(Debug, Clone)]
+pub struct HirBus {
+    /// Inputs routed to this bus.
+    pub inputs: Vec<HirNode<HirExpr>>,
+    /// Effects chain applied to the bus output.
+    pub effects: Option<HirNode<HirExpr>>,
+}
+
+/// A duck (sidechain compression) definition.
+#[derive(Debug, Clone)]
+pub struct HirDuck {
+    /// The signal that triggers ducking.
+    pub trigger: HirNode<HirExpr>,
+    /// The signal to apply ducking to.
+    pub target: HirNode<HirExpr>,
+    /// Amount to duck (in dB, typically negative).
+    pub amount: HirNode<HirExpr>,
+    /// Attack time for the ducker.
+    pub attack: Option<HirNode<HirExpr>>,
+    /// Release time for the ducker.
+    pub release: Option<HirNode<HirExpr>>,
+}
+
+/// A master output definition.
+#[derive(Debug, Clone)]
+pub struct HirMaster {
+    /// The mix configuration (object with channel levels).
+    pub mix: HirNode<HirExpr>,
+    /// Effects chain applied to the master output.
+    pub effects: Option<HirNode<HirExpr>>,
+}
+
 /// A macro definition (instrument parameter macro).
 #[derive(Debug, Clone)]
 pub struct HirMacro {
@@ -214,8 +269,10 @@ pub struct HirMacro {
 /// Signal graph nodes.
 #[derive(Debug, Clone)]
 pub struct HirSignalGraph {
-    pub nodes: Vec<(String, HirNode<HirExpr>)>,
-    pub mods: Vec<(String, HirNode<HirExpr>)>,
+    /// Node bindings with their DefIds for variable resolution.
+    pub nodes: Vec<(String, DefId, HirNode<HirExpr>)>,
+    /// Modulator bindings with their DefIds.
+    pub mods: Vec<(String, DefId, HirNode<HirExpr>)>,
     pub output: HirNode<HirExpr>,
 }
 
@@ -235,6 +292,16 @@ pub enum HirPatternElement {
     },
     Rest {
         duration: HirNode<HirExpr>,
+    },
+    /// A drum hit that triggers a sample or synth at a specific position.
+    /// Used by drum pattern notation (e.g., `kick | x . . . |`).
+    DrumHit {
+        /// Reference to the instrument (sample or synth).
+        instrument: DefId,
+        /// Duration of the hit (for scheduling).
+        duration: HirNode<HirExpr>,
+        /// Optional velocity (defaults to 1.0).
+        velocity: Option<HirNode<HirExpr>>,
     },
     Reference(DefId),
     Sequence(Vec<HirNode<HirPatternElement>>),
@@ -375,6 +442,13 @@ pub enum HirExpr {
     WithDuration {
         expr: Box<HirNode<HirExpr>>,
         duration: Box<HirNode<HirExpr>>,
+    },
+
+    // Audio parameters
+    /// Frequency-qualified value (e.g., +1db @ 60hz)
+    FreqQualified {
+        value: Box<HirNode<HirExpr>>,
+        freq: Box<HirNode<HirExpr>>,
     },
 
     // Error

@@ -1,0 +1,72 @@
+// =============================================================================
+// Test: with syntax and parallel tracks (+)
+// =============================================================================
+
+const BPM = 120
+
+// Synths
+synth bass_synth {
+  out = saw(@pitch) -> lpf(500, 0.7)
+}
+
+synth lead_synth {
+  out = sine(@pitch) -> lpf(2000, 0.5)
+}
+
+// Base patterns
+pattern bass_pattern {
+  E2:1/4 >> G2:1/4 >> A2:1/4 >> B2:1/4
+}
+
+pattern lead_melody {
+  E4:1/8 >> D4:1/8 >> E4:1/4 >> G4:1/4 >> E4:1/4
+}
+
+pattern building_beat {
+  E2:1/8 >> E2:1/8 >> G2:1/4 >> A2:1/4 >> B2:1/4
+}
+
+// Base track
+track bass_track {
+  bass_synth plays bass_pattern
+}
+
+track lead_track {
+  lead_synth plays lead_melody
+}
+
+// Test 1: Track with pattern override using "with" syntax
+// This should create a copy of bass_track with a different pattern
+// Note: parser should desugar this to __with__(bass_track, { pattern: building_beat })
+
+// Test 2: Parallel tracks with + operator
+// bass_track + lead_track should create an array of tracks
+
+// Sections testing both features
+section intro_simple {
+  bass_track:4bars
+}
+
+section verse_parallel {
+  // Just use individual tracks to test baseline
+  bass_track:4bars
+}
+
+section chorus_parallel {
+  lead_track:4bars
+}
+
+// Song using sections
+song test_song {
+  ctx tempo = BPM
+  ctx time = 4/4
+
+  structure {
+    intro_simple
+    >> verse_parallel
+    >> chorus_parallel
+  }
+}
+
+// Play it
+play(test_song)

@@ -3,9 +3,11 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::gc::Gc;
 use super::{Closure, NativeFunction};
+use crate::audio::sample::SampleData;
 
 /// Unique identifier for signal nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,10 +49,28 @@ pub enum Value {
     // Audio references
     Signal(SignalId),
     Instrument(InstrumentId),
+    /// A synth value containing both the closure and extracted waveform metadata.
+    Synth {
+        closure: Gc<Closure>,
+        waveform: Option<crate::audio::Waveform>,
+    },
     Pattern(Gc<PatternValue>),
     Track(Gc<TrackValue>),
     Section(Gc<SectionValue>),
     Song(Gc<SongValue>),
+    Sample(Gc<SampleValue>),
+    Bus(Gc<BusValue>),
+
+    // Modulation
+    /// A parameter that can be modulated by an LFO or envelope.
+    ModulatedParam {
+        /// Base value when no modulation is applied.
+        base: f64,
+        /// Name of the modulation source (e.g., "lfo", "env").
+        source: Rc<str>,
+        /// Modulation depth (how much the source affects the value).
+        depth: f64,
+    },
 }
 
 impl Value {
@@ -86,10 +106,14 @@ impl Value {
             Value::NativeFunction(_) => "native function",
             Value::Signal(_) => "Signal",
             Value::Instrument(_) => "Instrument",
+            Value::Synth { .. } => "Synth",
             Value::Pattern(_) => "Pattern",
             Value::Track(_) => "Track",
             Value::Section(_) => "Section",
             Value::Song(_) => "Song",
+            Value::Sample(_) => "Sample",
+            Value::Bus(_) => "Bus",
+            Value::ModulatedParam { .. } => "ModulatedParam",
         }
     }
 
@@ -108,6 +132,7 @@ impl Value {
             Value::Frequency(f) => Some(*f),
             Value::Decibel(d) => Some(*d),
             Value::Ratio { num, denom } => Some(*num as f64 / *denom as f64),
+            Value::ModulatedParam { base, .. } => Some(*base),
             _ => None,
         }
     }
@@ -122,6 +147,27 @@ impl Value {
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Value::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn as_sample(&self) -> Option<&SampleValue> {
+        match self {
+            Value::Sample(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_bus(&self) -> Option<&BusValue> {
+        match self {
+            Value::Bus(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    pub fn as_signal(&self) -> Option<SignalId> {
+        match self {
+            Value::Signal(id) => Some(*id),
             _ => None,
         }
     }
@@ -203,10 +249,25 @@ impl fmt::Display for Value {
             Value::NativeFunction(nf) => write!(f, "<native fn {}>", nf.name),
             Value::Signal(id) => write!(f, "<signal {}>", id.0),
             Value::Instrument(id) => write!(f, "<instrument {}>", id.0),
+            Value::Synth { closure, waveform } => {
+                let wf_name = match waveform {
+                    Some(crate::audio::Waveform::Sine) => "sine",
+                    Some(crate::audio::Waveform::Saw) => "saw",
+                    Some(crate::audio::Waveform::Square) => "square",
+                    Some(crate::audio::Waveform::Triangle) => "triangle",
+                    None => "default",
+                };
+                write!(f, "<synth {} [{}]>", closure.function.name, wf_name)
+            }
             Value::Pattern(_) => write!(f, "<pattern>"),
             Value::Track(_) => write!(f, "<track>"),
             Value::Section(_) => write!(f, "<section>"),
             Value::Song(_) => write!(f, "<song>"),
+            Value::Sample(s) => write!(f, "<sample {}>", s.name),
+            Value::Bus(b) => write!(f, "<bus {}>", b.name),
+            Value::ModulatedParam { base, source, depth } => {
+                write!(f, "{} + ~{} * {}", base, source, depth)
+            }
         }
     }
 }
@@ -315,6 +376,8 @@ pub struct TrackValue {
     pub instrument: Value,
     pub pattern: Value,
     pub effects: Option<Value>,
+    /// Waveform extracted from the synth definition, used for voice synthesis.
+    pub waveform: Option<crate::audio::Waveform>,
 }
 
 /// Section runtime value.
@@ -332,6 +395,24 @@ pub struct SongValue {
     pub time_sig: (u8, u8),
     pub key: Option<Value>,
     pub sections: Vec<Value>,
+}
+
+/// Sample runtime value.
+#[derive(Debug, Clone)]
+pub struct SampleValue {
+    /// The loaded sample data.
+    pub data: Arc<SampleData>,
+    /// The name of the sample.
+    pub name: String,
+}
+
+/// Bus runtime value.
+#[derive(Debug, Clone)]
+pub struct BusValue {
+    /// The name of the bus.
+    pub name: String,
+    /// The signal node ID for this bus.
+    pub node_id: SignalId,
 }
 
 #[cfg(test)]

@@ -1,0 +1,25 @@
+// Milestone 4 Test: Wobble Bass
+
+// Synth with LFO modulated filter
+synth wobble {
+    node my_lfo = lfo(4, "sine")
+    node my_osc = saw(@pitch)
+    out = my_osc -> lpf_mod(400, my_lfo, 1200, 0.7)
+}
+
+// Pattern
+pattern bass_line { C2:2bars }
+
+// Track
+track bass { wobble plays bass_line }
+
+// Section
+section main { bass:2bars }
+
+// Song
+song demo {
+    ctx tempo = 140
+    structure { main }
+}
+
+play(demo)

@@ -181,7 +181,7 @@ impl ResolveCtx {
             "adsr", "ar", "lfo",
             "seq",       // Phase 2: Step sequencer
             // Effects
-            "reverb", "delay", "compress", "drive", "chorus",
+            "reverb", "delay", "compress", "compressor", "drive", "chorus",
             "bitcrush", "saturate", "eq", "limit", "flanger", "phaser",
             "wavefold",  // Phase 1: Wavefolder
             "stutter",   // Phase 2: Stutter/glitch effect

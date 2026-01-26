@@ -26,6 +26,9 @@ pub struct Compiler {
     constant_cache: HashMap<ConstantKey, u16>,
     /// Mapping from DefId to name for builtins (to emit GetGlobal).
     builtin_names: HashMap<DefId, String>,
+    /// Mapping from context variable names to local slots (for synth/instrument bodies).
+    /// When inside a synth, @pitch becomes a local lookup instead of context lookup.
+    ctx_to_local: HashMap<String, u16>,
 }
 
 /// Location of a variable.
@@ -61,6 +64,7 @@ impl Compiler {
             def_slots: HashMap::new(),
             constant_cache: HashMap::new(),
             builtin_names: HashMap::new(),
+            ctx_to_local: HashMap::new(),
         }
     }
 
@@ -273,9 +277,9 @@ impl Compiler {
                     .insert(def.id, VarLocation::Global(def.name.clone()));
             }
 
-            DefKind::Instrument(_) | DefKind::Effect(_) => {
-                // For now, treat instruments and effects like synths
-                self.emit_byte(OpCode::None as u8, line);
+            DefKind::Instrument(inst) => {
+                self.compile_instrument(&inst, &def.name, line)?;
+
                 let name_idx = self.add_string_constant(&def.name);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);
                 self.emit_u16(name_idx, line);
@@ -283,8 +287,107 @@ impl Compiler {
                     .insert(def.id, VarLocation::Global(def.name.clone()));
             }
 
-            DefKind::Sample { .. } | DefKind::Type { .. } => {
-                // Samples and type definitions don't generate code
+            DefKind::Effect(effect) => {
+                self.compile_effect(&effect, &def.name, line)?;
+
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Sample { source } => {
+                // Compile the source expression (e.g., file("path.wav"))
+                self.compile_expr(&source.node, line)?;
+
+                // Define as global
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Bus(bus) => {
+                // Compile the bus name as a string constant
+                let bus_name_idx = self.add_string_constant(&def.name);
+                self.emit_const(bus_name_idx, line);
+
+                // Emit MakeBus opcode
+                self.emit_byte(OpCode::MakeBus as u8, line);
+
+                // If there are effects, compile and apply them
+                if let Some(effects) = &bus.effects {
+                    self.compile_expr(&effects.node, effects.span.start.line)?;
+                    self.emit_byte(OpCode::SetBusEffects as u8, line);
+                }
+
+                // Define as global
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Duck(duck) => {
+                // Compile duck (sidechain compression) configuration
+                // Compile trigger, target, amount, attack, release
+                self.compile_expr(&duck.trigger.node, duck.trigger.span.start.line)?;
+                self.compile_expr(&duck.target.node, duck.target.span.start.line)?;
+                self.compile_expr(&duck.amount.node, duck.amount.span.start.line)?;
+
+                // Attack (optional, default 10ms)
+                if let Some(attack) = &duck.attack {
+                    self.compile_expr(&attack.node, attack.span.start.line)?;
+                } else {
+                    let idx = self.chunk.add_constant(Value::Float(0.01)); // 10ms default
+                    self.emit_const(idx, line);
+                }
+
+                // Release (optional, default 100ms)
+                if let Some(release) = &duck.release {
+                    self.compile_expr(&release.node, release.span.start.line)?;
+                } else {
+                    let idx = self.chunk.add_constant(Value::Float(0.1)); // 100ms default
+                    self.emit_const(idx, line);
+                }
+
+                // Emit MakeDuck opcode
+                self.emit_byte(OpCode::MakeDuck as u8, line);
+
+                // Define as global (anonymous duck)
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Master(master) => {
+                // Compile the mix configuration
+                self.compile_expr(&master.mix.node, master.mix.span.start.line)?;
+
+                // Emit MakeMaster opcode
+                self.emit_byte(OpCode::MakeMaster as u8, line);
+
+                // If there are effects, compile and apply them
+                if let Some(effects) = &master.effects {
+                    self.compile_expr(&effects.node, effects.span.start.line)?;
+                    self.emit_byte(OpCode::Arrow as u8, line);
+                }
+
+                // Define as global (anonymous master)
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGlobal as u8, line);
+                self.emit_u16(name_idx, line);
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Type { .. } => {
+                // Type definitions don't generate code
             }
         }
 
@@ -459,9 +562,15 @@ impl Compiler {
             }
 
             HirExpr::CtxRef(name) => {
-                let idx = self.add_string_constant(name);
-                self.emit_byte(OpCode::GetCtx as u8, line);
-                self.emit_u16(idx, line);
+                // Check if this context variable is mapped to a local (inside synth/instrument)
+                if let Some(&slot) = self.ctx_to_local.get(name) {
+                    self.emit_byte(OpCode::GetLocal as u8, line);
+                    self.emit_byte(slot as u8, line);
+                } else {
+                    let idx = self.add_string_constant(name);
+                    self.emit_byte(OpCode::GetCtx as u8, line);
+                    self.emit_u16(idx, line);
+                }
             }
 
             HirExpr::ModRef(name) => {
@@ -498,6 +607,25 @@ impl Compiler {
             }
 
             HirExpr::Binary { op, left, right } => {
+                // Check for modulation pattern: base + ~modref * depth
+                // Pattern: Add(literal, Mul(ModRef, literal)) or Add(Mul(ModRef, literal), literal)
+                if *op == BinaryOp::Add {
+                    if let Some((base, source, depth)) = self.extract_modulation_pattern(&left.node, &right.node) {
+                        // Emit base, source name, depth, then MakeModulatedParam
+                        let base_idx = self.chunk.add_constant(Value::Float(base));
+                        self.emit_const(base_idx, line);
+
+                        let source_idx = self.add_string_constant(&source);
+                        self.emit_const(source_idx, line);
+
+                        let depth_idx = self.chunk.add_constant(Value::Float(depth));
+                        self.emit_const(depth_idx, line);
+
+                        self.emit_byte(OpCode::MakeModulatedParam as u8, line);
+                        return Ok(());
+                    }
+                }
+
                 self.compile_expr(&left.node, left.span.start.line)?;
                 self.compile_expr(&right.node, right.span.start.line)?;
 
@@ -764,13 +892,27 @@ impl Compiler {
             HirExpr::At { expr, time } => {
                 self.compile_expr(&expr.node, expr.span.start.line)?;
                 self.compile_expr(&time.node, time.span.start.line)?;
-                // TODO: Scheduling opcode
+                self.emit_byte(OpCode::Schedule as u8, line);
             }
 
             HirExpr::WithDuration { expr, duration } => {
                 self.compile_expr(&expr.node, expr.span.start.line)?;
                 self.compile_expr(&duration.node, duration.span.start.line)?;
                 self.emit_byte(OpCode::SetDuration as u8, line);
+            }
+
+            HirExpr::FreqQualified { value, freq } => {
+                // Frequency-qualified value (e.g., +1db @ 60hz)
+                // Compile as an object with value and freq properties
+                self.compile_expr(&value.node, value.span.start.line)?;
+                self.compile_expr(&freq.node, freq.span.start.line)?;
+                // MakeObject with 2 keys: "value" and "freq"
+                let value_idx = self.add_string_constant("value");
+                let freq_idx = self.add_string_constant("freq");
+                self.emit_const(value_idx, line);
+                self.emit_const(freq_idx, line);
+                self.emit_byte(OpCode::MakeObject as u8, line);
+                self.emit_byte(2, line); // 2 key-value pairs
             }
 
             HirExpr::Error => {
@@ -965,6 +1107,55 @@ impl Compiler {
                 // For now, just compile the base pattern
                 self.compile_pattern_element(&pattern.node, current_offset, line)
             }
+
+            HirPatternElement::DrumHit {
+                instrument,
+                duration,
+                velocity,
+            } => {
+                // Create a drum hit event object with instrument DefId
+                // The runtime will look up the instrument (sample or synth) by DefId
+
+                // Type marker for drum hit
+                let type_key = self.add_string_constant("type");
+                self.emit_const(type_key, line);
+                let type_val = self.add_string_constant("drum_hit");
+                self.emit_const(type_val, line);
+
+                // DefId for runtime lookup
+                let def_id_key = self.add_string_constant("def_id");
+                self.emit_const(def_id_key, line);
+                let def_id_idx = self.chunk.add_constant(Value::Int(instrument.0 as i64));
+                self.emit_const(def_id_idx, line);
+
+                // Velocity
+                let vel_key = self.add_string_constant("velocity");
+                self.emit_const(vel_key, line);
+                if let Some(vel) = velocity {
+                    self.compile_expr(&vel.node, vel.span.start.line)?;
+                } else {
+                    let default_vel = self.chunk.add_constant(Value::Float(1.0));
+                    self.emit_const(default_vel, line);
+                }
+
+                // Duration
+                let dur_key = self.add_string_constant("duration");
+                self.emit_const(dur_key, line);
+                self.compile_expr(&duration.node, duration.span.start.line)?;
+
+                // Offset
+                let offset_key = self.add_string_constant("offset");
+                self.emit_const(offset_key, line);
+                let offset_idx = self.chunk.add_constant(Value::Float(*current_offset));
+                self.emit_const(offset_idx, line);
+
+                self.emit_byte(OpCode::MakeObject as u8, line);
+                self.emit_u16(5, line);
+
+                *current_offset += self.estimate_duration_beats(&duration.node);
+
+                Ok(1)
+            }
         }
     }
 
@@ -1091,6 +1282,7 @@ impl Compiler {
         let old_chunk = std::mem::replace(&mut self.chunk, Chunk::new(name));
         let old_locals = std::mem::take(&mut self.locals);
         let old_scope = self.scope_depth;
+        let old_ctx_to_local = std::mem::take(&mut self.ctx_to_local);
 
         // Start new scope for synth
         self.scope_depth = 1;
@@ -1101,19 +1293,195 @@ impl Compiler {
         let gate_slot = self.add_local("@gate", None);
         let vel_slot = self.add_local("@velocity", None);
 
+        // Map context names to their local slots so @pitch compiles to GetLocal
+        self.ctx_to_local.insert("pitch".to_string(), pitch_slot);
+        self.ctx_to_local.insert("gate".to_string(), gate_slot);
+        self.ctx_to_local.insert("velocity".to_string(), vel_slot);
+
         self.chunk.arity = 3; // pitch, gate, velocity
         self.chunk.locals = 3;
 
         // Compile the signal graph
         // First compile all node bindings
-        for (node_name, node_expr) in &synth.graph.nodes {
+        for (node_name, def_id, node_expr) in &synth.graph.nodes {
             self.compile_expr(&node_expr.node, node_expr.span.start.line)?;
-            let slot = self.add_local(node_name, None);
-            // Store in local
+            let slot = self.add_local(node_name, Some(*def_id));
+            self.def_slots.insert(*def_id, VarLocation::Local(slot));
         }
 
         // Compile the output expression
         self.compile_expr(&synth.graph.output.node, synth.graph.output.span.start.line)?;
+
+        // Emit return
+        self.emit_byte(OpCode::Return as u8, line);
+
+        // Restore state
+        let func_chunk = std::mem::replace(&mut self.chunk, old_chunk);
+        self.locals = old_locals;
+        self.scope_depth = old_scope;
+        self.ctx_to_local = old_ctx_to_local;
+
+        // Create function value
+        let func = crate::vm::Function {
+            chunk: func_chunk,
+            name: name.to_string(),
+            arity: 3, // pitch, gate, velocity
+            upvalue_count: 0,
+        };
+
+        let func_gc = crate::vm::gc::Gc::new(func);
+        let closure = crate::vm::Closure::new(func_gc);
+        let closure_gc = crate::vm::gc::Gc::new(closure);
+
+        // Convert HIR waveform kind to audio Waveform
+        let waveform = synth.metadata.waveform.map(|wk| {
+            use crate::hir::WaveformKind;
+            match wk {
+                WaveformKind::Sine => crate::audio::Waveform::Sine,
+                WaveformKind::Saw => crate::audio::Waveform::Saw,
+                WaveformKind::Square => crate::audio::Waveform::Square,
+                WaveformKind::Triangle => crate::audio::Waveform::Triangle,
+            }
+        });
+
+        // Emit as Synth value (closure + waveform metadata)
+        let idx = self.chunk.add_constant(Value::Synth {
+            closure: closure_gc,
+            waveform,
+        });
+
+        self.emit_byte(OpCode::ConstLong as u8, line);
+        self.emit_u16(idx, line);
+
+        Ok(())
+    }
+
+    /// Compile an instrument definition as a closure.
+    fn compile_instrument(
+        &mut self,
+        inst: &crate::hir::HirInstrument,
+        name: &str,
+        line: u32,
+    ) -> Result<(), CompileError> {
+        // Save current state
+        let old_chunk = std::mem::replace(&mut self.chunk, Chunk::new(name));
+        let old_locals = std::mem::take(&mut self.locals);
+        let old_scope = self.scope_depth;
+        let old_ctx_to_local = std::mem::take(&mut self.ctx_to_local);
+
+        // Start new scope for instrument
+        self.scope_depth = 1;
+
+        // Instruments have implicit parameters: @pitch, @gate, @velocity
+        // Plus any user-defined parameters
+        let pitch_slot = self.add_local("@pitch", None);
+        let gate_slot = self.add_local("@gate", None);
+        let vel_slot = self.add_local("@velocity", None);
+
+        // Map context names to their local slots so @pitch compiles to GetLocal
+        self.ctx_to_local.insert("pitch".to_string(), pitch_slot);
+        self.ctx_to_local.insert("gate".to_string(), gate_slot);
+        self.ctx_to_local.insert("velocity".to_string(), vel_slot);
+
+        // Add user-defined parameters
+        for param in &inst.params {
+            self.add_local(&param.name, None);
+        }
+
+        let total_params = 3 + inst.params.len();
+        self.chunk.arity = total_params as u8;
+        self.chunk.locals = total_params as u16;
+
+        // Compile the signal graph
+        // First compile all node bindings
+        for (node_name, def_id, node_expr) in &inst.graph.nodes {
+            self.compile_expr(&node_expr.node, node_expr.span.start.line)?;
+            let slot = self.add_local(node_name, Some(*def_id));
+            self.def_slots.insert(*def_id, VarLocation::Local(slot));
+        }
+
+        // Compile mod bindings
+        for (mod_name, def_id, mod_expr) in &inst.graph.mods {
+            self.compile_expr(&mod_expr.node, mod_expr.span.start.line)?;
+            let slot = self.add_local(mod_name, Some(*def_id));
+            self.def_slots.insert(*def_id, VarLocation::Local(slot));
+        }
+
+        // Compile the output expression
+        self.compile_expr(&inst.graph.output.node, inst.graph.output.span.start.line)?;
+
+        // Emit return
+        self.emit_byte(OpCode::Return as u8, line);
+
+        // Restore state
+        let func_chunk = std::mem::replace(&mut self.chunk, old_chunk);
+        self.locals = old_locals;
+        self.scope_depth = old_scope;
+        self.ctx_to_local = old_ctx_to_local;
+
+        // Create function value
+        let func = crate::vm::Function {
+            chunk: func_chunk,
+            name: name.to_string(),
+            arity: total_params as u8,
+            upvalue_count: 0,
+        };
+
+        let func_gc = crate::vm::gc::Gc::new(func);
+        let closure = crate::vm::Closure::new(func_gc);
+        let closure_gc = crate::vm::gc::Gc::new(closure);
+        let idx = self.chunk.add_constant(Value::Closure(closure_gc));
+
+        self.emit_byte(OpCode::ConstLong as u8, line);
+        self.emit_u16(idx, line);
+
+        Ok(())
+    }
+
+    /// Compile an effect definition as a closure.
+    fn compile_effect(
+        &mut self,
+        effect: &crate::hir::HirEffect,
+        name: &str,
+        line: u32,
+    ) -> Result<(), CompileError> {
+        // Save current state
+        let old_chunk = std::mem::replace(&mut self.chunk, Chunk::new(name));
+        let old_locals = std::mem::take(&mut self.locals);
+        let old_scope = self.scope_depth;
+
+        // Start new scope for effect
+        self.scope_depth = 1;
+
+        // Effects have implicit @input parameter plus user-defined parameters
+        let _input_slot = self.add_local("@input", None);
+
+        // Add user-defined parameters
+        for param in &effect.params {
+            self.add_local(&param.name, None);
+        }
+
+        let total_params = 1 + effect.params.len();
+        self.chunk.arity = total_params as u8;
+        self.chunk.locals = total_params as u16;
+
+        // Compile the effect body
+        match &effect.body {
+            crate::hir::HirEffectBody::Chain(expr) => {
+                // Chain: the expression is the entire signal chain
+                self.compile_expr(&expr.node, expr.span.start.line)?;
+            }
+            crate::hir::HirEffectBody::Function { input_name, body } => {
+                // Function style: has explicit input binding
+                // Add the input name as a local aliasing @input
+                let _alias_slot = self.add_local(input_name, None);
+                // Load @input to initialize the alias
+                self.emit_byte(OpCode::GetLocal as u8, line);
+                self.emit_byte(0, line); // @input is at slot 0
+
+                self.compile_expr(&body.node, body.span.start.line)?;
+            }
+        }
 
         // Emit return
         self.emit_byte(OpCode::Return as u8, line);
@@ -1127,7 +1495,7 @@ impl Compiler {
         let func = crate::vm::Function {
             chunk: func_chunk,
             name: name.to_string(),
-            arity: 3, // pitch, gate, velocity
+            arity: total_params as u8,
             upvalue_count: 0,
         };
 
@@ -1236,6 +1604,74 @@ impl Compiler {
             self.chunk.locals = slot + 1;
         }
         slot
+    }
+
+    /// Extract modulation pattern from an Add expression.
+    /// Looks for patterns like: base + ~modref * depth
+    /// Returns (base, source_name, depth) if found.
+    fn extract_modulation_pattern(&self, left: &HirExpr, right: &HirExpr) -> Option<(f64, String, f64)> {
+        // Pattern 1: literal + (~modref * literal)
+        if let (Some(base), Some((source, depth))) = (
+            self.extract_literal_value(left),
+            self.extract_modref_mul(right),
+        ) {
+            return Some((base, source, depth));
+        }
+
+        // Pattern 2: (~modref * literal) + literal
+        if let (Some((source, depth)), Some(base)) = (
+            self.extract_modref_mul(left),
+            self.extract_literal_value(right),
+        ) {
+            return Some((base, source, depth));
+        }
+
+        None
+    }
+
+    /// Extract a literal numeric value from an expression.
+    fn extract_literal_value(&self, expr: &HirExpr) -> Option<f64> {
+        match expr {
+            HirExpr::Int(n) => Some(*n as f64),
+            HirExpr::Float(f) => Some(*f),
+            HirExpr::Frequency(f) => Some(*f),
+            _ => None,
+        }
+    }
+
+    /// Extract modref * literal pattern.
+    /// Returns (source_name, depth) if found.
+    fn extract_modref_mul(&self, expr: &HirExpr) -> Option<(String, f64)> {
+        match expr {
+            HirExpr::Binary { op: BinaryOp::Mul, left, right } => {
+                // Try modref * literal
+                if let (Some(source), Some(depth)) = (
+                    self.extract_modref_name(&left.node),
+                    self.extract_literal_value(&right.node),
+                ) {
+                    return Some((source, depth));
+                }
+
+                // Try literal * modref
+                if let (Some(depth), Some(source)) = (
+                    self.extract_literal_value(&left.node),
+                    self.extract_modref_name(&right.node),
+                ) {
+                    return Some((source, depth));
+                }
+
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Extract the name from a ModRef expression.
+    fn extract_modref_name(&self, expr: &HirExpr) -> Option<String> {
+        match expr {
+            HirExpr::ModRef(name) => Some(name.clone()),
+            _ => None,
+        }
     }
 }
 

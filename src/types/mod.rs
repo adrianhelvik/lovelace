@@ -41,6 +41,8 @@ pub enum Type {
     Decibel,
     Ratio,
     Key,
+    /// Frequency-qualified value (e.g., +1db @ 60hz for EQ parameters)
+    FreqQualified,
 
     // Signal types
     Signal(Box<Type>),
@@ -238,6 +240,7 @@ impl fmt::Display for Type {
             Type::Decibel => write!(f, "Decibel"),
             Type::Ratio => write!(f, "Ratio"),
             Type::Key => write!(f, "Key"),
+            Type::FreqQualified => write!(f, "FreqQualified"),
             Type::Signal(inner) => write!(f, "Signal<{}>", inner),
             Type::Instrument => write!(f, "Instrument"),
             Type::Effect => write!(f, "Effect"),

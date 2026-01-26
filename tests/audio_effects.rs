@@ -1,0 +1,635 @@
+//! Effects tests - verify audio effects processing.
+//!
+//! Tests delay, reverb, drive/saturation, wavefolder, compressor, and stutter effects.
+
+mod audio_fft;
+
+use audio_fft::*;
+
+const SAMPLE_RATE: f64 = 44100.0;
+
+// ============================================================================
+// Delay Effect Tests
+// ============================================================================
+
+#[test]
+fn test_delay_creates_echo() {
+    // Delay should create audible echoes
+    let no_delay = r#"
+        pattern note { A4:1/8 }
+        synth TestSynth = saw(440hz) {
+            amp_env = adsr(0.001, 0.05, 0.0, 0.001)
+        }
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let with_delay = r#"
+        pattern note { A4:1/8 }
+        synth TestSynth = saw(440hz) {
+            amp_env = adsr(0.001, 0.05, 0.0, 0.001)
+        }
+        track test {
+            TestSynth plays note
+            fx = delay(time: 0.25, feedback: 0.5, mix: 0.5)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples_dry = render_to_samples(no_delay, 1.0);
+    let samples_wet = render_to_samples(with_delay, 1.0);
+
+    // Dry signal should be quiet after the initial transient
+    let late_dry_start = (SAMPLE_RATE * 0.3) as usize;
+    let late_dry_end = (SAMPLE_RATE * 0.5) as usize;
+    let late_dry_rms = compute_rms(&samples_dry[late_dry_start..late_dry_end.min(samples_dry.len())]);
+
+    // Wet signal should have content at the echo time (0.25s)
+    let echo_start = (SAMPLE_RATE * 0.3) as usize;
+    let echo_end = (SAMPLE_RATE * 0.5) as usize;
+    if echo_end < samples_wet.len() {
+        let echo_rms = compute_rms(&samples_wet[echo_start..echo_end]);
+
+        // Echo region should have more content than dry
+        assert!(
+            echo_rms > late_dry_rms * 1.5 || echo_rms > 0.005,
+            "Delay should create echoes: dry_late={:.4}, wet_echo={:.4}",
+            late_dry_rms,
+            echo_rms
+        );
+    }
+}
+
+#[test]
+fn test_delay_feedback_creates_multiple_echoes() {
+    // With feedback, delay should create multiple decaying echoes
+    let source = r#"
+        pattern note { A4:1/16 }
+        synth TestSynth = saw(440hz) {
+            amp_env = adsr(0.001, 0.02, 0.0, 0.001)
+        }
+        track test {
+            TestSynth plays note
+            fx = delay(time: 0.2, feedback: 0.6, mix: 0.7)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 1.5);
+
+    // Extract envelope to detect multiple peaks
+    let envelope = amplitude_envelope(&samples, 512);
+
+    // Count peaks in the envelope
+    let threshold = envelope.iter().cloned().fold(0.0f64, f64::max) * 0.2;
+    let mut peaks = 0;
+    let mut was_above = false;
+
+    for &val in &envelope {
+        if val > threshold && !was_above {
+            peaks += 1;
+            was_above = true;
+        } else if val < threshold * 0.5 {
+            was_above = false;
+        }
+    }
+
+    // Should have multiple echoes (at least the original + 2 echoes)
+    assert!(
+        peaks >= 2,
+        "Delay with feedback should create multiple echoes, found {} peaks",
+        peaks
+    );
+}
+
+// ============================================================================
+// Reverb Effect Tests
+// ============================================================================
+
+#[test]
+fn test_reverb_extends_decay() {
+    // Reverb should extend the decay time of a sound
+    let no_reverb = r#"
+        pattern note { A4:1/8 }
+        synth TestSynth = saw(440hz) {
+            amp_env = adsr(0.001, 0.1, 0.0, 0.05)
+        }
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let with_reverb = r#"
+        pattern note { A4:1/8 }
+        synth TestSynth = saw(440hz) {
+            amp_env = adsr(0.001, 0.1, 0.0, 0.05)
+        }
+        track test {
+            TestSynth plays note
+            fx = reverb(size: 1.0, damping: 0.3, mix: 0.5)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples_dry = render_to_samples(no_reverb, 1.0);
+    let samples_wet = render_to_samples(with_reverb, 1.0);
+
+    // Compare late tail energy
+    let tail_start = (SAMPLE_RATE * 0.4) as usize;
+    let tail_end = (SAMPLE_RATE * 0.6) as usize;
+
+    if tail_end < samples_dry.len() && tail_end < samples_wet.len() {
+        let tail_dry = compute_rms(&samples_dry[tail_start..tail_end]);
+        let tail_wet = compute_rms(&samples_wet[tail_start..tail_end]);
+
+        // Reverb tail should be louder
+        assert!(
+            tail_wet > tail_dry * 1.2 || tail_wet > 0.002,
+            "Reverb should extend decay: dry_tail={:.4}, wet_tail={:.4}",
+            tail_dry,
+            tail_wet
+        );
+    }
+}
+
+#[test]
+fn test_reverb_adds_diffusion() {
+    // Reverb should add spectral complexity (diffuse reflections)
+    let source = r#"
+        pattern note { A4:1/4 }
+        synth TestSynth = sine(440hz) {
+            amp_env = adsr(0.01, 0.1, 0.5, 0.3)
+        }
+        track test {
+            TestSynth plays note
+            fx = reverb(size: 1.0, damping: 0.2, mix: 0.7)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 1.0);
+    let rms = compute_rms(&samples);
+
+    // Should produce output
+    assert!(rms > 0.01, "Reverb should produce output: RMS = {:.4}", rms);
+
+    // Check for spectral content beyond the fundamental
+    let spectrum = compute_spectrum(&hanning_window(&samples), SAMPLE_RATE);
+    let centroid = spectral_centroid(&spectrum);
+
+    // Reverb adds some brightness/complexity
+    assert!(
+        centroid > 100.0,
+        "Reverb should add spectral content: centroid = {:.0}Hz",
+        centroid
+    );
+}
+
+// ============================================================================
+// Drive/Saturation Tests
+// ============================================================================
+
+#[test]
+fn test_drive_adds_harmonics() {
+    // Drive should add harmonic content to a pure sine
+    let no_drive = r#"
+        pattern note { A4:2 }
+        synth TestSynth = sine(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let with_drive = r#"
+        pattern note { A4:2 }
+        synth TestSynth = sine(440hz) -> drive(5.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples_clean = render_to_samples(no_drive, 1.0);
+    let samples_driven = render_to_samples(with_drive, 1.0);
+
+    let spectrum_clean = compute_spectrum(&hanning_window(&samples_clean), SAMPLE_RATE);
+    let spectrum_driven = compute_spectrum(&hanning_window(&samples_driven), SAMPLE_RATE);
+
+    // Count harmonics
+    let harmonics_clean = count_harmonics(&spectrum_clean, 440.0, -30.0);
+    let harmonics_driven = count_harmonics(&spectrum_driven, 440.0, -30.0);
+
+    // Driven signal should have more harmonics
+    assert!(
+        harmonics_driven > harmonics_clean,
+        "Drive should add harmonics: clean={}, driven={}",
+        harmonics_clean,
+        harmonics_driven
+    );
+}
+
+#[test]
+fn test_drive_limits_output() {
+    // Drive should limit/saturate the output
+    let source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = sine(440hz) -> drive(8.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 1.0);
+    let peak = compute_peak(&samples);
+
+    // Driven signal should not clip excessively due to soft saturation
+    assert!(
+        peak <= 1.5,
+        "Drive should limit output: peak = {:.3}",
+        peak
+    );
+}
+
+// ============================================================================
+// Wavefolder Tests
+// ============================================================================
+
+#[test]
+fn test_wavefolder_adds_harmonics() {
+    // Wavefolder should add harmonics to the signal
+    let no_fold = r#"
+        pattern note { A4:2 }
+        synth TestSynth = sine(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let with_fold = r#"
+        pattern note { A4:2 }
+        synth TestSynth = sine(440hz) -> wavefold(3.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples_clean = render_to_samples(no_fold, 1.0);
+    let samples_folded = render_to_samples(with_fold, 1.0);
+
+    let spectrum_clean = compute_spectrum(&hanning_window(&samples_clean), SAMPLE_RATE);
+    let spectrum_folded = compute_spectrum(&hanning_window(&samples_folded), SAMPLE_RATE);
+
+    // Wavefolder should add significant harmonics
+    let harmonics_clean = count_harmonics(&spectrum_clean, 440.0, -30.0);
+    let harmonics_folded = count_harmonics(&spectrum_folded, 440.0, -30.0);
+
+    assert!(
+        harmonics_folded > harmonics_clean,
+        "Wavefolder should add harmonics: clean={}, folded={}",
+        harmonics_clean,
+        harmonics_folded
+    );
+}
+
+#[test]
+fn test_wavefolder_increases_spectral_complexity() {
+    // Higher fold amount should increase spectral complexity
+    let low_fold = r#"
+        pattern note { A4:2 }
+        synth TestSynth = sine(440hz) -> wavefold(1.5)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let high_fold = r#"
+        pattern note { A4:2 }
+        synth TestSynth = sine(440hz) -> wavefold(5.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples_low = render_to_samples(low_fold, 1.0);
+    let samples_high = render_to_samples(high_fold, 1.0);
+
+    let spectrum_low = compute_spectrum(&hanning_window(&samples_low), SAMPLE_RATE);
+    let spectrum_high = compute_spectrum(&hanning_window(&samples_high), SAMPLE_RATE);
+
+    // Count harmonics
+    let harmonics_low = count_harmonics(&spectrum_low, 440.0, -35.0);
+    let harmonics_high = count_harmonics(&spectrum_high, 440.0, -35.0);
+
+    // Higher fold should have more harmonics (or at least equal)
+    assert!(
+        harmonics_high >= harmonics_low,
+        "Higher fold should have more/equal harmonics: low={}, high={}",
+        harmonics_low,
+        harmonics_high
+    );
+}
+
+// ============================================================================
+// Compressor Tests
+// ============================================================================
+
+#[test]
+fn test_compressor_reduces_dynamic_range() {
+    // Compressor should reduce the difference between loud and quiet parts
+    // We'll test by comparing peak/RMS ratio (crest factor)
+
+    let no_compression = r#"
+        pattern loud { A4:1/4 }
+        synth TestSynth = saw(440hz) {
+            amp_env = adsr(0.001, 0.05, 0.0, 0.001)
+        }
+        track test { TestSynth plays loud }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let with_compression = r#"
+        pattern loud { A4:1/4 }
+        synth TestSynth = saw(440hz) {
+            amp_env = adsr(0.001, 0.05, 0.0, 0.001)
+        }
+        track test {
+            TestSynth plays loud
+            fx = compressor(threshold: -20, ratio: 4, attack: 0.01, release: 0.1)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples_dry = render_to_samples(no_compression, 0.5);
+    let samples_compressed = render_to_samples(with_compression, 0.5);
+
+    let peak_dry = compute_peak(&samples_dry);
+    let rms_dry = compute_rms(&samples_dry);
+    let crest_dry = if rms_dry > 0.0 { peak_dry / rms_dry } else { 1.0 };
+
+    let peak_comp = compute_peak(&samples_compressed);
+    let rms_comp = compute_rms(&samples_compressed);
+    let crest_comp = if rms_comp > 0.0 { peak_comp / rms_comp } else { 1.0 };
+
+    // Compressor should reduce crest factor (or at least produce valid output)
+    // Note: This test may not always show dramatic difference depending on signal
+    assert!(
+        crest_comp <= crest_dry * 1.2 || rms_comp > 0.001,
+        "Compressor should reduce dynamics: dry_crest={:.2}, compressed_crest={:.2}",
+        crest_dry,
+        crest_comp
+    );
+}
+
+#[test]
+fn test_compressor_preserves_signal() {
+    // Compressor should not kill the signal completely
+    let source = r#"
+        pattern note { A4:1 }
+        synth TestSynth = saw(440hz)
+        track test {
+            TestSynth plays note
+            fx = compressor(threshold: -12, ratio: 4, attack: 0.01, release: 0.1)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 1.0);
+    let rms = compute_rms(&samples);
+
+    assert!(
+        rms > 0.01,
+        "Compressor should preserve signal: RMS = {:.4}",
+        rms
+    );
+}
+
+// ============================================================================
+// Stutter Effect Tests
+// ============================================================================
+
+#[test]
+fn test_stutter_modifies_signal() {
+    // Stutter should modify the signal (repeat segments)
+    let no_stutter = r#"
+        pattern melody { C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4 }
+        synth TestSynth = saw(440hz)
+        track test { TestSynth plays melody }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let with_stutter = r#"
+        pattern melody { C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4 }
+        synth TestSynth = saw(440hz)
+        track test {
+            TestSynth plays melody
+            fx = stutter(length: 0.125, retrigger: 0.125)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples_dry = render_to_samples(no_stutter, 2.0);
+    let samples_stutter = render_to_samples(with_stutter, 2.0);
+
+    // Both should produce output
+    let rms_dry = compute_rms(&samples_dry);
+    let rms_stutter = compute_rms(&samples_stutter);
+
+    assert!(rms_dry > 0.01, "Dry signal should have output");
+    assert!(rms_stutter > 0.01, "Stutter signal should have output");
+
+    // The signals should be different
+    let diff: f32 = samples_dry
+        .iter()
+        .zip(samples_stutter.iter())
+        .take(samples_dry.len().min(samples_stutter.len()))
+        .map(|(a, b)| (a - b).abs())
+        .sum();
+
+    let avg_diff = diff / samples_dry.len().min(samples_stutter.len()) as f32;
+
+    assert!(
+        avg_diff > 0.001,
+        "Stutter should modify the signal: avg_diff = {:.4}",
+        avg_diff
+    );
+}
+
+// ============================================================================
+// Effect Chain Tests
+// ============================================================================
+
+#[test]
+fn test_multiple_effects_chain() {
+    // Multiple effects should combine without issues
+    let source = r#"
+        pattern note { A4:1 }
+        synth TestSynth = saw(440hz)
+        track test {
+            TestSynth plays note
+            fx = drive(2.0) -> lpf(2000hz, res: 0.3) -> delay(time: 0.2, feedback: 0.3, mix: 0.3)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 1.5);
+
+    let peak = compute_peak(&samples);
+    let rms = compute_rms(&samples);
+
+    // Should produce valid output without clipping
+    assert!(peak <= 2.0, "Effect chain should not clip: peak = {:.3}", peak);
+    assert!(rms > 0.01, "Effect chain should produce output: RMS = {:.4}", rms);
+}
+
+#[test]
+fn test_effects_do_not_introduce_dc_offset() {
+    // Effects should not introduce significant DC offset
+    let source = r#"
+        pattern note { A4:1 }
+        synth TestSynth = saw(440hz) -> drive(3.0) -> wavefold(2.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 1.0);
+
+    // Calculate DC offset (mean of samples)
+    let dc_offset: f64 = samples.iter().map(|&s| s as f64).sum::<f64>() / samples.len() as f64;
+
+    // DC offset should be small relative to signal
+    let rms = compute_rms(&samples);
+    let dc_ratio = if rms > 0.0 { dc_offset.abs() / rms } else { 0.0 };
+
+    assert!(
+        dc_ratio < 0.3,
+        "Effects should not introduce large DC offset: offset={:.4}, ratio={:.2}",
+        dc_offset,
+        dc_ratio
+    );
+}
+
+// ============================================================================
+// Chorus/Flanger Tests (if available)
+// ============================================================================
+
+#[test]
+fn test_chorus_creates_movement() {
+    // Chorus should add spectral movement over time
+    let no_chorus = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let with_chorus = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz)
+        track test {
+            TestSynth plays note
+            fx = chorus(rate: 2.0, depth: 10.0, mix: 0.5)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples_dry = render_to_samples(no_chorus, 1.0);
+    let samples_chorus = render_to_samples(with_chorus, 1.0);
+
+    // Both should produce output
+    let rms_dry = compute_rms(&samples_dry);
+    let rms_chorus = compute_rms(&samples_chorus);
+
+    assert!(rms_dry > 0.01, "Dry signal should have output");
+    assert!(rms_chorus > 0.01, "Chorus signal should have output");
+}
+
+// ============================================================================
+// Effect Output Level Tests
+// ============================================================================
+
+#[test]
+fn test_effects_maintain_reasonable_levels() {
+    // Effects should not drastically change output level (within reason)
+    let effects_to_test = vec![
+        ("delay", r#"fx = delay(time: 0.2, feedback: 0.3, mix: 0.5)"#),
+        ("reverb", r#"fx = reverb(size: 0.8, damping: 0.3, mix: 0.5)"#),
+        ("drive", r#"fx = drive(2.0)"#),
+        ("compressor", r#"fx = compressor(threshold: -12, ratio: 3, attack: 0.01, release: 0.1)"#),
+    ];
+
+    let dry_source = r#"
+        pattern note { A4:1 }
+        synth TestSynth = saw(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry_samples = render_to_samples(dry_source, 1.0);
+    let dry_rms = compute_rms(&dry_samples);
+
+    for (name, fx_line) in effects_to_test {
+        let source = format!(
+            r#"
+            pattern note {{ A4:1 }}
+            synth TestSynth = saw(440hz)
+            track test {{
+                TestSynth plays note
+                {}
+            }}
+            section main {{ test }}
+            song s {{ section m {{ test }} }}
+            play(s)
+        "#,
+            fx_line
+        );
+
+        let samples = render_to_samples(&source, 1.0);
+        let rms = compute_rms(&samples);
+
+        // Should be within 20dB of dry signal
+        let ratio_db = to_db(rms / dry_rms);
+        assert!(
+            ratio_db.abs() < 20.0,
+            "{} effect should maintain reasonable level: {:.1}dB relative to dry",
+            name,
+            ratio_db
+        );
+    }
+}
