@@ -114,6 +114,9 @@ pub enum OpCode {
     // Sidechain/Master
     MakeDuck = 160,
     MakeMaster = 161,
+
+    // Context
+    SetContext = 170,
 }
 
 impl From<u8> for OpCode {
@@ -967,6 +970,49 @@ impl VM {
             Ok(args[0].clone())
         });
 
+        // Drum synthesis helpers — return synth-like values with voice-manager routing.
+        // These produce Synth values with pitch_env and adsr metadata but no closure,
+        // so they route through the VoiceManager path for simple drum sounds.
+        //
+        // kick(drive) — sine with pitch sweep 150hz→40hz
+        self.define_native("kick", 1, |vm, args| {
+            let drive = args[0].as_float().unwrap_or(0.3);
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            // Create a sine oscillator node as a placeholder (for the signal chain)
+            let node_id = audio.graph.add_node(Box::new(crate::stdlib::Sine::new(60.0)));
+            // Create a closure from a simple function that outputs the node
+            // Actually, for drum synths without closures, we need a different Value type.
+            // For now, use a simple Value with waveform + metadata.
+            let _ = node_id; // not used — we'll use waveform-based routing
+            let _ = drive;
+            Ok(Value::DrumSynth {
+                waveform: crate::audio::Waveform::Sine,
+                adsr: (0.001, 0.05, 0.0, 0.08),
+                pitch_env: Some((150.0, 40.0, 0.05)),
+            })
+        });
+
+        // snare(tone) — noise with bandpass character
+        self.define_native("snare", 1, |_vm, args| {
+            let _tone = args[0].as_float().unwrap_or(0.5);
+            Ok(Value::DrumSynth {
+                waveform: crate::audio::Waveform::Saw, // Noisy harmonic content
+                adsr: (0.001, 0.03, 0.0, 0.12),
+                pitch_env: Some((400.0, 150.0, 0.02)),
+            })
+        });
+
+        // hat(decay) — noise burst, very short
+        self.define_native("hat", 1, |_vm, args| {
+            let decay = args[0].as_float().unwrap_or(0.05);
+            Ok(Value::DrumSynth {
+                waveform: crate::audio::Waveform::Square, // Harmonically rich for metallic character
+                adsr: (0.001, decay, 0.0, 0.01),
+                pitch_env: Some((12000.0, 8000.0, 0.01)),
+            })
+        });
+
         self.define_native("pitch_shift", 1, |vm, args| {
             let semitones = args[0].as_float().unwrap_or(0.0);
             let audio = vm.audio.as_mut()
@@ -1021,15 +1067,25 @@ impl VM {
                     }
                 }).collect();
 
+                let mut max_pattern_extent: f64 = 0.0;
                 for track in &track_data {
-                    // Register this track with its effects for per-track routing
-                    let mut track_effects = Vec::new();
+                    // Register this track with cloned effect processors
+                    let mut track_effect_processors: Vec<Box<dyn crate::audio::Processor>> = Vec::new();
                     if let Some(effects) = &track.effects {
                         if let Value::Signal(signal_id) = effects {
-                            track_effects.push(crate::audio::NodeId(signal_id.0));
+                            let tail = crate::audio::NodeId(signal_id.0);
+                            let audio = vm.audio.as_ref().unwrap();
+                            let chain = audio.graph.extract_chain(tail);
+                            for &node_id in &chain {
+                                if let Some(node) = audio.graph.get_node(node_id) {
+                                    if let Some(cloned) = node.processor.clone_processor() {
+                                        track_effect_processors.push(cloned);
+                                    }
+                                }
+                            }
                         }
                     }
-                    let track_id = vm.audio.as_mut().unwrap().register_track(track_effects);
+                    let track_id = vm.audio.as_mut().unwrap().register_track(track_effect_processors);
 
                     // Get pattern from track
                     let pattern = match &track.pattern {
@@ -1039,9 +1095,13 @@ impl VM {
 
                     // Check if this track has a synth closure we can invoke
                     // to create a real signal chain (Phase 3: monophonic graph synths)
-                    let synth_closure = match &track.instrument {
-                        Value::Synth { closure, .. } => Some(closure.clone()),
-                        _ => None,
+                    let (synth_closure, synth_adsr, synth_pitch_env) = match &track.instrument {
+                        Value::Synth { closure, adsr, pitch_env, .. } => (Some(closure.clone()), *adsr, *pitch_env),
+                        Value::DrumSynth { adsr, pitch_env, .. } => {
+                            let (a, d, s, r) = *adsr;
+                            (None, Some((a, d, s, r)), *pitch_env)
+                        }
+                        _ => (None, None, None),
                     };
 
                     // If synth has a closure, invoke it to create the signal chain
@@ -1108,33 +1168,32 @@ impl VM {
                     // Get waveform from track (extracted from synth definition)
                     let waveform = track.waveform.unwrap_or(crate::audio::Waveform::Saw);
 
-                    // Schedule each pattern event
+                    // Schedule each pattern event, tracking max extent for section duration
                     for event in &pattern.elements {
                         match event {
                             PatternEvent::Note { pitch, duration, velocity, offset } => {
-                                // Convert pitch to MIDI
                                 let midi = match pitch {
                                     Value::Pitch { midi, .. } => *midi,
                                     Value::Int(n) => (*n).clamp(0, 127) as u8,
-                                    _ => 60, // Default to C4
+                                    _ => 60,
                                 };
 
-                                // Convert duration to beats
                                 let dur_beats = duration
                                     .duration_to_seconds(audio.tempo, audio.time_sig)
                                     .map(|s| s * audio.tempo / 60.0)
                                     .unwrap_or(1.0);
 
                                 let start_beat = current_beat + offset;
+                                let end_beat = offset + dur_beats;
+                                if end_beat > max_pattern_extent {
+                                    max_pattern_extent = end_beat;
+                                }
                                 let dur_samples = audio.beats_to_samples(dur_beats);
                                 let start_samples = audio.beats_to_samples(start_beat);
 
-                                // Both synth pool and voice-based tracks use NoteOn/NoteOff
-                                // The audio engine routes to the correct backend (SynthVoicePool
-                                // or VoiceManager) based on whether the track has a synth pool
-                                audio.schedule_note_with_waveform(
+                                audio.schedule_note_full(
                                     midi, *velocity, start_samples, dur_samples,
-                                    waveform, None, Some(track_id),
+                                    waveform, synth_adsr, Some(track_id), synth_pitch_env,
                                 );
                             }
                             PatternEvent::Chord { pitches, duration, velocity, offset } => {
@@ -1144,21 +1203,22 @@ impl VM {
                                     .unwrap_or(1.0);
 
                                 let start_beat = current_beat + offset;
+                                let end_beat = offset + dur_beats;
+                                if end_beat > max_pattern_extent {
+                                    max_pattern_extent = end_beat;
+                                }
                                 let dur_samples = audio.beats_to_samples(dur_beats);
                                 let start_samples = audio.beats_to_samples(start_beat);
 
-                                // Schedule each pitch in the chord — polyphonic
-                                // synth pools handle true polyphony, voice-based
-                                // tracks allocate separate voices per pitch
                                 for pitch in pitches {
                                     let midi = match pitch {
                                         Value::Pitch { midi, .. } => *midi,
                                         Value::Int(n) => (*n).clamp(0, 127) as u8,
                                         _ => 60,
                                     };
-                                    audio.schedule_note_with_waveform(
+                                    audio.schedule_note_full(
                                         midi, *velocity, start_samples, dur_samples,
-                                        waveform, None, Some(track_id),
+                                        waveform, synth_adsr, Some(track_id), synth_pitch_env,
                                     );
                                 }
                             }
@@ -1167,16 +1227,34 @@ impl VM {
                             }
                         }
                     }
+
+                    // Check if track has an explicit duration override (e.g., :8bars)
+                    if let Some(ref dur_val) = track.duration {
+                        let audio = vm.audio.as_ref().unwrap();
+                        if let Some(dur_secs) = dur_val.duration_to_seconds(audio.tempo, audio.time_sig) {
+                            let dur_beats = dur_secs * audio.tempo / 60.0;
+                            if dur_beats > max_pattern_extent {
+                                max_pattern_extent = dur_beats;
+                            }
+                        }
+                    }
                 }
 
                 // Calculate section duration and advance current_beat
+                // Use explicit section duration if set, otherwise derive from pattern extent
                 let section_dur_beats = {
                     let audio = vm.audio.as_ref().unwrap();
                     section.duration
                         .as_ref()
                         .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig))
                         .map(|s| s * audio.tempo / 60.0)
-                        .unwrap_or(16.0)
+                        .unwrap_or_else(|| {
+                            if max_pattern_extent > 0.0 {
+                                max_pattern_extent
+                            } else {
+                                16.0 // fallback: 4 bars
+                            }
+                        })
                 };
 
                 current_beat += section_dur_beats;
@@ -1360,30 +1438,60 @@ impl VM {
                     self.stack.push(found.unwrap_or(Value::None));
                 }
 
-                OpCode::Add => self.binary_op(|a, b| match (a, b) {
-                    (Value::Int(x), Value::Int(y)) => Ok(Value::Int(*x + *y)),
-                    (Value::Float(x), Value::Float(y)) => Ok(Value::Float(*x + *y)),
-                    (Value::Int(x), Value::Float(y)) => Ok(Value::Float(*x as f64 + *y)),
-                    (Value::Float(x), Value::Int(y)) => Ok(Value::Float(*x + *y as f64)),
-                    (Value::String(x), Value::String(y)) => {
-                        Ok(Value::String(Rc::from(format!("{}{}", x, y))))
-                    }
-                    (Value::Pitch { midi, cents }, Value::Int(n)) => Ok(Value::Pitch {
-                        midi: (*midi as i64 + *n).clamp(0, 127) as u8,
-                        cents: *cents,
-                    }),
-                    (Value::Duration(d1), Value::Duration(d2)) => {
-                        // Simplified: just add seconds
-                        let s1 = d1.to_seconds(120.0, (4, 4));
-                        let s2 = d2.to_seconds(120.0, (4, 4));
-                        Ok(Value::Duration(DurationRepr::Seconds(s1 + s2)))
-                    }
-                    _ => Err(RuntimeError::new(format!(
-                        "cannot add {} and {}",
-                        a.type_name(),
-                        b.type_name()
-                    ))),
-                })?,
+                OpCode::Add => {
+                    // Peek at stack to check for Track+Track (parallel composition)
+                    // before using binary_op, since we need heap access for arrays.
+                    let b = self.stack.pop();
+                    let a = self.stack.pop();
+                    let result = match (&a, &b) {
+                        // Track + Track -> Array (parallel composition in sections)
+                        (Value::Track(_), Value::Track(_)) => {
+                            let arr = vec![a.clone(), b.clone()];
+                            Value::Array(self.heap.alloc(arr))
+                        }
+                        // Array + Track -> Append
+                        (Value::Array(arr), Value::Track(_)) => {
+                            let mut new_arr = (**arr).clone();
+                            new_arr.push(b.clone());
+                            Value::Array(self.heap.alloc(new_arr))
+                        }
+                        // Track + Array -> Prepend
+                        (Value::Track(_), Value::Array(arr)) => {
+                            let mut new_arr = vec![a.clone()];
+                            new_arr.extend((**arr).clone());
+                            Value::Array(self.heap.alloc(new_arr))
+                        }
+                        // Array + Array -> Concatenate
+                        (Value::Array(arr1), Value::Array(arr2)) => {
+                            let mut new_arr = (**arr1).clone();
+                            new_arr.extend((**arr2).clone());
+                            Value::Array(self.heap.alloc(new_arr))
+                        }
+                        // Numeric and other types
+                        (Value::Int(x), Value::Int(y)) => Value::Int(*x + *y),
+                        (Value::Float(x), Value::Float(y)) => Value::Float(*x + *y),
+                        (Value::Int(x), Value::Float(y)) => Value::Float(*x as f64 + *y),
+                        (Value::Float(x), Value::Int(y)) => Value::Float(*x + *y as f64),
+                        (Value::String(x), Value::String(y)) => {
+                            Value::String(Rc::from(format!("{}{}", x, y)))
+                        }
+                        (Value::Pitch { midi, cents }, Value::Int(n)) => Value::Pitch {
+                            midi: (*midi as i64 + *n).clamp(0, 127) as u8,
+                            cents: *cents,
+                        },
+                        (Value::Duration(d1), Value::Duration(d2)) => {
+                            let s1 = d1.to_seconds(120.0, (4, 4));
+                            let s2 = d2.to_seconds(120.0, (4, 4));
+                            Value::Duration(DurationRepr::Seconds(s1 + s2))
+                        }
+                        _ => return Err(RuntimeError::new(format!(
+                            "cannot add {} and {}",
+                            a.type_name(),
+                            b.type_name()
+                        ))),
+                    };
+                    self.stack.push(result);
+                }
 
                 OpCode::Sub => self.binary_op(|a, b| match (a, b) {
                     (Value::Int(x), Value::Int(y)) => Ok(Value::Int(*x - *y)),
@@ -1640,8 +1748,7 @@ impl VM {
                 }
 
                 OpCode::Sequence => {
-                    // Signal sequencing: for now, treat as connection
-                    // Full implementation would schedule sequentially
+                    // Signal sequencing / section chaining
                     let right = self.stack.pop();
                     let left = self.stack.pop();
 
@@ -1653,6 +1760,29 @@ impl VM {
                                 audio.graph.connect(from, to);
                             }
                             self.stack.push(right);
+                        }
+                        // Section >> Section -> Array (sequential composition)
+                        (Value::Section(_), Value::Section(_)) => {
+                            let arr = vec![left.clone(), right.clone()];
+                            self.stack.push(Value::Array(self.heap.alloc(arr)));
+                        }
+                        // Array >> Section -> append
+                        (Value::Array(arr), Value::Section(_)) => {
+                            let mut new_arr: Vec<Value> = arr.iter().cloned().collect();
+                            new_arr.push(right.clone());
+                            self.stack.push(Value::Array(self.heap.alloc(new_arr)));
+                        }
+                        // Section >> Array -> prepend
+                        (Value::Section(_), Value::Array(arr)) => {
+                            let mut new_arr = vec![left.clone()];
+                            new_arr.extend(arr.iter().cloned());
+                            self.stack.push(Value::Array(self.heap.alloc(new_arr)));
+                        }
+                        // Array >> Array -> concat
+                        (Value::Array(arr1), Value::Array(arr2)) => {
+                            let mut new_arr: Vec<Value> = arr1.iter().cloned().collect();
+                            new_arr.extend(arr2.iter().cloned());
+                            self.stack.push(Value::Array(self.heap.alloc(new_arr)));
                         }
                         _ => {
                             self.stack.push(right);
@@ -1814,9 +1944,10 @@ impl VM {
                 OpCode::MakeTrack => {
                     let pattern = self.stack.pop();
                     let instrument = self.stack.pop();
-                    // Extract waveform if the instrument is a Synth
+                    // Extract waveform if the instrument is a Synth or DrumSynth
                     let waveform = match &instrument {
                         Value::Synth { waveform, .. } => *waveform,
+                        Value::DrumSynth { waveform, .. } => Some(*waveform),
                         _ => None,
                     };
                     let track = TrackValue {
@@ -1824,6 +1955,7 @@ impl VM {
                         pattern,
                         effects: None,
                         waveform,
+                        duration: None,
                     };
                     let gc = self.heap.alloc(track);
                     self.stack.push(Value::Track(gc));
@@ -1833,9 +1965,10 @@ impl VM {
                     let effects = self.stack.pop();
                     let pattern = self.stack.pop();
                     let instrument = self.stack.pop();
-                    // Extract waveform if the instrument is a Synth
+                    // Extract waveform if the instrument is a Synth or DrumSynth
                     let waveform = match &instrument {
                         Value::Synth { waveform, .. } => *waveform,
+                        Value::DrumSynth { waveform, .. } => Some(*waveform),
                         _ => None,
                     };
                     let track = TrackValue {
@@ -1843,6 +1976,7 @@ impl VM {
                         pattern,
                         effects: Some(effects),
                         waveform,
+                        duration: None,
                     };
                     let gc = self.heap.alloc(track);
                     self.stack.push(Value::Track(gc));
@@ -1879,17 +2013,49 @@ impl VM {
                 OpCode::MakeSong => {
                     let count = chunk.read_u16(frame.ip) as usize;
                     frame.ip += 2;
-                    let mut sections = Vec::with_capacity(count);
+                    let mut raw_sections = Vec::with_capacity(count);
                     // Pop section entries (section, start_time pairs)
                     for _ in 0..count {
-                        let _start_time = self.stack.pop(); // start time (for now, we'll just use sequential)
+                        let _start_time = self.stack.pop();
                         let section = self.stack.pop();
-                        sections.push(section);
+                        raw_sections.push(section);
                     }
-                    sections.reverse();
+                    raw_sections.reverse();
+
+                    // Flatten arrays from structure expression into individual sections
+                    let mut sections = Vec::new();
+                    for val in raw_sections {
+                        match val {
+                            Value::Array(arr) => {
+                                for item in arr.iter() {
+                                    match item {
+                                        Value::Array(inner) => {
+                                            sections.extend(inner.iter().cloned());
+                                        }
+                                        other => sections.push(other.clone()),
+                                    }
+                                }
+                            }
+                            other => sections.push(other),
+                        }
+                    }
+
+                    // Read tempo and time sig from context stack
+                    let tempo = self.context_stack.iter().rev()
+                        .find_map(|ctx| ctx.get("tempo"))
+                        .and_then(|v| v.as_float())
+                        .unwrap_or(120.0);
+                    let time_sig = self.context_stack.iter().rev()
+                        .find_map(|ctx| ctx.get("time"))
+                        .and_then(|v| match v {
+                            Value::Ratio { num, denom } => Some((*num as u8, *denom as u8)),
+                            _ => None,
+                        })
+                        .unwrap_or((4, 4));
+
                     let song = SongValue {
-                        tempo: 120.0,
-                        time_sig: (4, 4),
+                        tempo,
+                        time_sig,
                         key: None,
                         sections,
                     };
@@ -1905,6 +2071,18 @@ impl VM {
                     if self.context_stack.len() > 1 {
                         self.context_stack.pop();
                     }
+                }
+
+                OpCode::SetContext => {
+                    // Read context variable name from constant pool
+                    let name_idx = chunk.read_u16(frame.ip);
+                    frame.ip += 2;
+                    let name = match &chunk.constants[name_idx as usize] {
+                        Value::String(s) => s.to_string(),
+                        _ => return Err(RuntimeError::new("invalid context variable name")),
+                    };
+                    let value = self.stack.pop();
+                    self.set_context(&name, value);
                 }
 
                 OpCode::Print => {
@@ -2015,8 +2193,10 @@ impl VM {
                             self.stack.push(Value::Section(gc));
                         }
                         Value::Track(track) => {
-                            // For tracks, we'd need a duration field; for now just pass through
-                            self.stack.push(Value::Track(track));
+                            let mut new_track = (*track).clone();
+                            new_track.duration = Some(duration);
+                            let gc = self.heap.alloc(new_track);
+                            self.stack.push(Value::Track(gc));
                         }
                         _ => {
                             // For other values, just push back (duration doesn't apply)

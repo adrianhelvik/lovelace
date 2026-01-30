@@ -20,6 +20,8 @@ pub struct LowerCtx {
     resolve: ResolveCtx,
     defs: HashMap<DefId, HirDef>,
     module_loader: Option<ModuleLoader>,
+    /// Child module items accumulated during import resolution, to be spliced into the parent.
+    pending_child_items: Vec<HirItem>,
 }
 
 impl LowerCtx {
@@ -28,6 +30,7 @@ impl LowerCtx {
             resolve: ResolveCtx::new(),
             defs: HashMap::new(),
             module_loader: None,
+            pending_child_items: Vec::new(),
         }
     }
 
@@ -37,6 +40,7 @@ impl LowerCtx {
             resolve: ResolveCtx::new(),
             defs: HashMap::new(),
             module_loader: Some(ModuleLoader::new(base_path)),
+            pending_child_items: Vec::new(),
         }
     }
 
@@ -65,7 +69,14 @@ impl LowerCtx {
         // Second pass: lower all items
         for item in &program.items {
             match self.lower_item(&item.node, item.span) {
-                Ok(hir_item) => hir.items.push(hir_item),
+                Ok(hir_item) => {
+                    // Drain any child items accumulated during import resolution.
+                    // These appear before the import item so child defs compile first.
+                    if !self.pending_child_items.is_empty() {
+                        hir.items.extend(std::mem::take(&mut self.pending_child_items));
+                    }
+                    hir.items.push(hir_item);
+                }
                 Err(e) => self.resolve.errors.push(e),
             }
         }
@@ -534,7 +545,7 @@ impl LowerCtx {
         &mut self,
         path: &str,
         items: &[ast::ImportItem],
-        _span: Span,
+        span: Span,
     ) -> Result<Vec<ImportItem>, ResolveError> {
         let mut resolved_items = Vec::new();
 
@@ -568,26 +579,70 @@ impl LowerCtx {
                 }
             }
         } else {
-            // File-based import
-            // For now, create placeholders for each import
-            // Full module loading would use self.module_loader
-            for item in items {
-                let name = &item.name.node;
-                let local_name = item.alias.as_ref().map(|a| &a.node).unwrap_or(name);
+            // File-based import: load via module_loader.
+            // Borrow-checker strategy: take() the loader out of self so we can
+            // call load() without borrowing self, then put it back.
+            let mut loader = self.module_loader.take();
 
-                // Try loading via module loader if available
-                let def_id = if self.module_loader.is_some() {
-                    // Module loader exists - try to load
-                    // For now, just create a fresh ID as placeholder
-                    // Full implementation would load and compile the module
+            if let Some(ref mut ml) = loader {
+                match ml.load(path) {
+                    Ok(entry) => {
+                        // Clone child data while loader is borrowed out of self
+                        let child_defs: HashMap<DefId, HirDef> = entry.hir.defs.clone();
+                        let child_items: Vec<HirItem> = entry.hir.items.clone();
+                        let exports = entry.exports.clone();
+
+                        // Restore loader before using self.resolve / self.defs
+                        self.module_loader = loader;
+
+                        // Merge child defs into parent def table
+                        for (id, def) in child_defs {
+                            self.defs.entry(id).or_insert(def);
+                        }
+
+                        // Queue child items so they get compiled before code that references them
+                        self.pending_child_items.extend(child_items);
+
+                        // Resolve each imported name against child exports
+                        for item in items {
+                            let name = &item.name.node;
+                            let local_name =
+                                item.alias.as_ref().map(|a| &a.node).unwrap_or(name);
+
+                            if let Some(&child_def_id) = exports.get(name.as_str()) {
+                                self.resolve.define_with_id(local_name, child_def_id);
+                                resolved_items.push(ImportItem {
+                                    name: name.clone(),
+                                    alias: item.alias.as_ref().map(|a| a.node.clone()),
+                                    def_id: Some(child_def_id),
+                                });
+                            } else {
+                                return Err(ResolveError::new(format!(
+                                    "module '{}' does not export '{}'",
+                                    path, name
+                                ))
+                                .with_span(span));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.module_loader = loader;
+                        return Err(ResolveError::new(format!(
+                            "failed to load module '{}': {}",
+                            path, e
+                        ))
+                        .with_span(span));
+                    }
+                }
+            } else {
+                self.module_loader = loader;
+                // No module loader available — create placeholders as fallback.
+                // TODO: nested file imports (child importing another file) need
+                // the child's LowerCtx to also have a ModuleLoader.
+                for item in items {
+                    let name = &item.name.node;
+                    let local_name = item.alias.as_ref().map(|a| &a.node).unwrap_or(name);
                     let id = DefId::fresh();
-                    Some(id)
-                } else {
-                    // No module loader - just create placeholder
-                    Some(DefId::fresh())
-                };
-
-                if let Some(id) = def_id {
                     self.resolve.define_with_id(local_name, id);
                     resolved_items.push(ImportItem {
                         name: name.clone(),

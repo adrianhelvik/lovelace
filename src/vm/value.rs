@@ -53,6 +53,19 @@ pub enum Value {
     Synth {
         closure: Gc<Closure>,
         waveform: Option<crate::audio::Waveform>,
+        /// Optional ADSR override (attack, decay, sustain, release in seconds).
+        adsr: Option<(f64, f64, f32, f64)>,
+        /// Optional pitch envelope (start_hz, end_hz, decay_seconds) for drum synthesis.
+        pitch_env: Option<(f64, f64, f64)>,
+    },
+    /// A drum synth — no closure, just waveform + ADSR + pitch envelope.
+    /// Routes through VoiceManager for simple percussive synthesis.
+    DrumSynth {
+        waveform: crate::audio::Waveform,
+        /// ADSR (attack, decay, sustain, release in seconds).
+        adsr: (f64, f64, f32, f64),
+        /// Optional pitch envelope (start_hz, end_hz, decay_seconds).
+        pitch_env: Option<(f64, f64, f64)>,
     },
     Pattern(Gc<PatternValue>),
     Track(Gc<TrackValue>),
@@ -107,6 +120,7 @@ impl Value {
             Value::Signal(_) => "Signal",
             Value::Instrument(_) => "Instrument",
             Value::Synth { .. } => "Synth",
+            Value::DrumSynth { .. } => "DrumSynth",
             Value::Pattern(_) => "Pattern",
             Value::Track(_) => "Track",
             Value::Section(_) => "Section",
@@ -249,7 +263,7 @@ impl fmt::Display for Value {
             Value::NativeFunction(nf) => write!(f, "<native fn {}>", nf.name),
             Value::Signal(id) => write!(f, "<signal {}>", id.0),
             Value::Instrument(id) => write!(f, "<instrument {}>", id.0),
-            Value::Synth { closure, waveform } => {
+            Value::Synth { closure, waveform, .. } => {
                 let wf_name = match waveform {
                     Some(crate::audio::Waveform::Sine) => "sine",
                     Some(crate::audio::Waveform::Saw) => "saw",
@@ -259,6 +273,7 @@ impl fmt::Display for Value {
                 };
                 write!(f, "<synth {} [{}]>", closure.function.name, wf_name)
             }
+            Value::DrumSynth { waveform, .. } => write!(f, "<drum {:?}>", waveform),
             Value::Pattern(_) => write!(f, "<pattern>"),
             Value::Track(_) => write!(f, "<track>"),
             Value::Section(_) => write!(f, "<section>"),
@@ -378,6 +393,8 @@ pub struct TrackValue {
     pub effects: Option<Value>,
     /// Waveform extracted from the synth definition, used for voice synthesis.
     pub waveform: Option<crate::audio::Waveform>,
+    /// Duration override (e.g., from `track_name:8bars` in section body).
+    pub duration: Option<Value>,
 }
 
 /// Section runtime value.

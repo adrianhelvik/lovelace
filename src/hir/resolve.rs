@@ -195,7 +195,17 @@ impl ResolveCtx {
             // Array
             "len", "map", "filter", "reduce", "concat", "reverse",
             // Pattern
-            "transpose", "humanize", "swing", "quantize",
+            "transpose", "humanize", "swing", "quantize", "volume",
+            // Mixing
+            "mix",
+            // Silence
+            "silence",
+            // Pitch
+            "pitch_shift",
+            // Drums reference
+            "drums",
+            // Drum synthesis
+            "kick", "snare", "hat",
             // Timing
             "beat", "bar", "ms", "s", "hz", "db",
             // Playback

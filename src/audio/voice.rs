@@ -94,6 +94,9 @@ pub struct Voice {
     pub sustain: f32,
     /// ADSR release time in samples.
     pub release: u64,
+    /// Optional pitch envelope for drum synthesis (start_hz, end_hz, decay_samples).
+    /// When set, the oscillator frequency sweeps exponentially from start to end.
+    pub pitch_env: Option<(f64, f64, u64)>,
 }
 
 impl Voice {
@@ -116,6 +119,7 @@ impl Voice {
             decay: (sample_rate * 0.05) as u64,
             sustain: 0.7,
             release: (sample_rate * 0.1) as u64,
+            pitch_env: None,
         }
     }
 
@@ -160,6 +164,7 @@ impl Voice {
         self.waveform = Waveform::default();
         self.oscillator = None;
         self.track_id = None;
+        self.pitch_env = None;
         // Keep ADSR values (they're set per-voice at note_on)
     }
 
@@ -208,6 +213,14 @@ impl Voice {
         if self.state == VoiceState::Free || self.state == VoiceState::Finished {
             self.output.fill(0.0);
             return;
+        }
+
+        // Apply pitch envelope if set (for drum synthesis)
+        if let (Some(osc), Some((start_hz, end_hz, decay_samples))) = (&mut self.oscillator, self.pitch_env) {
+            // Exponential pitch sweep from start_hz to end_hz over decay_samples
+            let t = (self.age as f64 / decay_samples.max(1) as f64).min(1.0);
+            let freq = start_hz * (end_hz / start_hz).powf(t);
+            osc.set_param("freq", freq as f32);
         }
 
         // Generate oscillator output using polyBLEP processor

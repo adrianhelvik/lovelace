@@ -2,45 +2,58 @@
 // Scary Monsters - Drum Patterns
 // =============================================================================
 
-from "std/sample" import { sampler }
-from "std/fx" import { eq, compress, saturate, reverb, hpf }
+from "std/osc" import { sine, noise }
+from "std/filter" import { lpf, hpf, bpf }
+from "std/fx" import { eq, compress, saturate, reverb, drive }
+from "std/env" import { ar }
+from "std/util" import { mix }
 
 // -----------------------------------------------------------------------------
-// Drum Sounds
+// Drum Sounds (synthesized)
 // -----------------------------------------------------------------------------
 
 export synth heavy_kick {
-  sampler(file: "samples/drums/kick_heavy.wav")
-  -> eq(boost: +3db @ 60hz, cut: -3db @ 300hz)
-  -> compress(ratio: 4, threshold: -12db)
-  -> saturate(amount: 0.15)
+  let pitch_env = line { 0: 150, 0.01: 60, 0.05: 41.2 }
+  node body = sine(freq: ~pitch_env) -> *(ar(a: 0.001, r: 0.3))
+  node click = noise -> bpf(freq: 3500, q: 2) -> *(ar(a: 0.0005, r: 0.01))
+  out = mix [body: 0.8, click: 0.25]
+    -> drive(amount: 0.2)
+    -> eq(boost: +3db @ 60hz, cut: -3db @ 300hz)
+    -> compress(ratio: 4, threshold: -12db)
 }
 
 export synth punchy_snare {
-  sampler(file: "samples/drums/snare_tight.wav")
-  -> eq(boost: +2db @ 200hz, presence: +3db @ 4khz)
-  -> compress(ratio: 3, threshold: -10db)
+  let pitch_env = line { 0: 200, 0.02: 100 }
+  node body = noise -> bpf(freq: 1200, q: 1.5) -> *(ar(a: 0.001, r: 0.12))
+  node thud = sine(freq: ~pitch_env) -> *(ar(a: 0.001, r: 0.08))
+  out = mix [body: 0.6, thud: 0.4]
+    -> eq(boost: +2db @ 200hz, presence: +3db @ 4khz)
+    -> compress(ratio: 3, threshold: -10db)
 }
 
 export synth clap_layer {
-  sampler(file: "samples/drums/clap_thick.wav")
-  -> reverb(size: 0.2, mix: 0.15)
+  node burst = noise -> bpf(freq: 1500, q: 2) -> *(ar(a: 0.005, r: 0.1))
+  out = burst
+    -> reverb(size: 0.2, mix: 0.15)
 }
 
 export synth closed_hat {
-  sampler(file: "samples/drums/hat_closed.wav")
-  -> hpf(freq: 6000)
+  node hit = noise -> hpf(freq: 8000) -> lpf(freq: 14000) -> *(ar(a: 0.001, r: 0.04))
+  out = hit -> hpf(freq: 6000)
 }
 
 export synth open_hat {
-  sampler(file: "samples/drums/hat_open.wav")
-  -> hpf(freq: 4000)
-  -> reverb(size: 0.3, mix: 0.2)
+  node hit = noise -> hpf(freq: 6000) -> *(ar(a: 0.001, r: 0.25))
+  out = hit
+    -> hpf(freq: 4000)
+    -> reverb(size: 0.3, mix: 0.2)
 }
 
 export synth crash_cym {
-  sampler(file: "samples/drums/crash.wav")
-  -> reverb(size: 0.5, mix: 0.3)
+  node body = noise -> hpf(freq: 4000) -> *(ar(a: 0.001, r: 1.5))
+  node shimmer = noise -> bpf(freq: 8000, q: 3) -> *(ar(a: 0.001, r: 1.2))
+  out = mix [body: 0.6, shimmer: 0.4]
+    -> reverb(size: 0.5, mix: 0.3)
 }
 
 // -----------------------------------------------------------------------------

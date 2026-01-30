@@ -220,6 +220,14 @@ impl Compiler {
             }
 
             DefKind::Song(song) => {
+                // Emit context values (tempo, time signature, etc.)
+                for (name, expr) in &song.ctx {
+                    self.compile_expr(&expr.node, expr.span.start.line)?;
+                    let name_idx = self.add_string_constant(name);
+                    self.emit_byte(OpCode::SetContext as u8, line);
+                    self.emit_u16(name_idx, line);
+                }
+
                 // First, compile any inline sections that haven't been compiled yet
                 for section_id in &song.sections {
                     if !self.def_slots.contains_key(section_id) {
@@ -1348,6 +1356,8 @@ impl Compiler {
         let idx = self.chunk.add_constant(Value::Synth {
             closure: closure_gc,
             waveform,
+            adsr: None,
+            pitch_env: None,
         });
 
         self.emit_byte(OpCode::ConstLong as u8, line);

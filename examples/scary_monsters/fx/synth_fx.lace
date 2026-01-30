@@ -1,0 +1,103 @@
+// =============================================================================
+// Scary Monsters - Synthesized FX
+// =============================================================================
+
+from "std/osc" import { sine, noise }
+from "std/filter" import { lpf, hpf, bpf }
+from "std/fx" import { compress, saturate, reverb }
+from "std/env" import { ar, adsr }
+from "std/easing" import { cubic }
+from "std/util" import { mix }
+
+// -----------------------------------------------------------------------------
+// Riser FX — noise sweep with rising sine undertone
+// -----------------------------------------------------------------------------
+
+export instrument riser_fx(
+  duration: 1bars..16bars = 8bars,
+  intensity: 0.0..1.0 = 0.8,
+) {
+  let freq_sweep = curve(cubic(0.3, 0, 0.9, 1)) {
+    0: 200
+    duration * 0.7: 2000
+    duration * 0.9: 8000
+    duration: 14000
+  }
+  let amp_ramp = line { 0: 0, duration: 1.0 }
+
+  node sweep = noise -> lpf(freq: ~freq_sweep, res: 0.5 + intensity * 0.3)
+  node undertone = sine(freq: line { 0: 80, duration: 400 })
+
+  out = mix [sweep: 0.7, undertone: 0.3 * intensity]
+    -> *(~amp_ramp)
+    -> saturate(amount: intensity * 0.3)
+}
+
+// -----------------------------------------------------------------------------
+// Impact Heavy — noise burst + pitch-drop thud
+// -----------------------------------------------------------------------------
+
+export instrument impact_heavy_fx {
+  let pitch_drop = line { 0: 120, 0.08: 41.2 }
+
+  node thud = sine(freq: ~pitch_drop) -> *(ar(a: 0.001, r: 0.3))
+  node crack = noise -> bpf(freq: 2000, q: 2) -> *(ar(a: 0.001, r: 0.04))
+  node body = sine(freq: 80) -> *(ar(a: 0.002, r: 0.15))
+
+  out = mix [thud: 0.5, crack: 0.3, body: 0.3]
+    -> compress(ratio: 6, threshold: -10db)
+}
+
+// -----------------------------------------------------------------------------
+// Impact Sub — deep sub thud
+// -----------------------------------------------------------------------------
+
+export instrument impact_sub_fx {
+  let pitch_drop = line { 0: 60, 0.05: 20 }
+
+  node sub = sine(freq: ~pitch_drop) -> *(ar(a: 0.002, r: 0.8))
+  node harmonic = sine(freq: line { 0: 120, 0.05: 40 }) -> *(ar(a: 0.002, r: 0.5))
+
+  out = mix [sub: 0.8, harmonic: 0.3]
+    -> lpf(freq: 80)
+}
+
+// -----------------------------------------------------------------------------
+// Downlifter — descending noise sweep + sub sweep
+// -----------------------------------------------------------------------------
+
+export instrument downlifter_fx(
+  duration: 1bars..16bars = 8bars,
+) {
+  let freq_sweep = line { 0: 12000, duration: 150 }
+  let amp_fade = line { 0: 1.0, duration: 0.0 }
+
+  node sweep = noise -> lpf(freq: ~freq_sweep, res: 0.4)
+  node sub_sweep = sine(freq: line { 0: 200, duration: 40 })
+
+  out = mix [sweep: 0.6, sub_sweep: 0.4]
+    -> *(~amp_fade)
+}
+
+// -----------------------------------------------------------------------------
+// Reverse Crash — exponential volume swell with opening filter
+// -----------------------------------------------------------------------------
+
+export instrument reverse_crash_fx(
+  duration: 1/4..4bars = 1bars,
+) {
+  let vol_swell = curve(cubic(0.8, 0, 1, 1)) {
+    0: 0.0
+    duration: 1.0
+  }
+  let filter_open = line { 0: 3000, duration: 16000 }
+
+  node body = noise -> hpf(freq: 3000)
+  node mid = noise -> bpf(freq: 7000, q: 2)
+  node hi = noise -> bpf(freq: 12000, q: 3)
+
+  out = mix [body: 0.5, mid: 0.3, hi: 0.2]
+    -> lpf(freq: ~filter_open)
+    -> *(~vol_swell)
+    -> reverb(size: 0.4, mix: 0.25)
+}

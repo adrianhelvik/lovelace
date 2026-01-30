@@ -1,57 +1,85 @@
 // =============================================================================
-// Scary Monsters - Vocal Processing and Chops
+// Scary Monsters - Vocal Textures (Synthesized Instrumental Version)
 // =============================================================================
 
-from "std/sample" import { sampler, slicer }
-from "std/fx" import { reverb, delay, compress, drive }
-from "std/filter" import { lpf, hpf }
+from "std/osc" import { saw, sine, noise }
+from "std/filter" import { lpf, hpf, bpf }
+from "std/fx" import { reverb, delay, compress, drive, chorus }
+from "std/env" import { ar, adsr }
+from "std/util" import { mix }
 
 // -----------------------------------------------------------------------------
-// Vocal Samples
+// Synth Voices (replacing vocal samples)
 // -----------------------------------------------------------------------------
 
-audio main_vocal = file("samples/vocals/vocal_main.wav")
-  -> slice(mode: transient, sensitivity: 0.6)
+// Rhythmic filtered noise bursts — fills the vocal 300Hz–4kHz range
+instrument vocal_burst {
+  node body = noise -> bpf(freq: 1200, q: 3) -> *(ar(a: 0.002, r: 0.06))
+  node presence = noise -> bpf(freq: 3500, q: 4) -> *(ar(a: 0.001, r: 0.04))
+  out = mix [body: 0.6, presence: 0.4]
+}
 
-audio nice_sprites = file("samples/vocals/nice_sprites.wav")
-  -> slice(mode: beat, divisions: 8)
+// Formant-filtered saw — vowel-like texture
+instrument formant_voice {
+  node osc1 = saw(freq: @pitch)
+  node osc2 = saw(freq: @pitch * 1.003)
+  node raw = mix [osc1: 0.6, osc2: 0.4]
 
-audio vocal_pitched = file("samples/vocals/vocal_main.wav")
-  -> pitch_shift(semitones: +5)
-  -> slice(mode: transient)
+  node f1 = raw -> bpf(freq: 800, q: 12)
+  node f2 = raw -> bpf(freq: 1200, q: 10)
+  node f3 = raw -> bpf(freq: 2500, q: 8)
+
+  node amp_env = adsr(a: 0.01, d: 0.1, s: 0.6, r: 0.15)
+
+  out = mix [f1: 1.0, f2: 0.7, f3: 0.4] * amp_env
+}
+
+// Pitched noise chop — percussive vocal-like hit
+instrument noise_chop {
+  node hit = noise -> bpf(freq: @pitch, q: 6) -> *(ar(a: 0.001, r: 0.08))
+  out = hit
+}
 
 // -----------------------------------------------------------------------------
-// Vocal Chop Patterns
+// Synth instances
+// -----------------------------------------------------------------------------
+
+synth chop_voice = vocal_burst
+synth formant_synth = formant_voice
+synth pitched_chop = noise_chop
+
+// -----------------------------------------------------------------------------
+// Vocal Chop Patterns (rhythmic synth textures)
 // -----------------------------------------------------------------------------
 
 export pattern vocal_intro {
-  main_vocal[0]:1/4
+  E4:1/4
   >> r:1/4
-  >> main_vocal[2]:1/8 >> main_vocal[2]:1/8
+  >> D4:1/8 >> D4:1/8
   >> r:1/2
-  >> main_vocal[4]:1/2 |> reverb(size: 0.8, mix: 0.6)
+  >> G4:1/2 |> reverb(size: 0.8, mix: 0.6)
 }
 
 export pattern vocal_verse {
-  main_vocal[0]:1/8 >> main_vocal[1]:1/8
-  >> r:1/8 >> main_vocal[3]:1/16 >> main_vocal[3]:1/16
-  >> main_vocal[2]:1/4
-  >> r:1/8 >> main_vocal[4]:1/8
+  E4:1/8 >> F#4:1/8
+  >> r:1/8 >> A4:1/16 >> A4:1/16
+  >> G4:1/4
+  >> r:1/8 >> B4:1/8
 }
 
 export pattern vocal_drop {
-  main_vocal[0]:1/16 >> main_vocal[0]:1/16 >> main_vocal[1]:1/16 >> r:1/16
-  >> main_vocal[2]:1/8 |> pitch_shift(-5)
+  E4:1/16 >> E4:1/16 >> F#4:1/16 >> r:1/16
+  >> G4:1/8 |> drive(amount: 0.3)
   >> r:1/8
-  >> main_vocal[0]:1/8 >> main_vocal[3]:1/8
-  >> vocal_pitched[1]:1/4
+  >> E4:1/8 >> A4:1/8
+  >> B4:1/4
 }
 
 export pattern sprites_chop {
-  nice_sprites[0]:1/4
-  >> nice_sprites[4]:1/4
+  B4:1/4
+  >> E5:1/4
   >> r:1/4
-  >> nice_sprites[4]:1/16 >> nice_sprites[4]:1/16 >> nice_sprites[4]:1/16 >> nice_sprites[4]:1/16
+  >> E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16
 }
 
 // -----------------------------------------------------------------------------
@@ -59,66 +87,61 @@ export pattern sprites_chop {
 // -----------------------------------------------------------------------------
 
 export effect vocal_ethereal {
-  formant_shift(semitones: +3)
-  -> lpf(freq: 6000)
+  lpf(freq: 6000)
   -> reverb(size: 0.85, mix: 0.5)
   -> delay(time: 1/4, feedback: 0.3, mix: 0.25)
 }
 
 export effect vocal_aggressive {
-  formant_shift(semitones: -2)
-  -> drive(amount: 0.3)
+  drive(amount: 0.3)
   -> compress(ratio: 6, threshold: -15db)
 }
 
 export effect vocal_telephone {
   hpf(freq: 500)
   -> lpf(freq: 2500)
-  -> saturate(amount: 0.4)
   -> compress(ratio: 4, threshold: -12db)
 }
 
 export effect vocal_stutter_fx(rate: 1/32..1/8 = 1/16) {
-  stutter(rate: rate, mix: 0.8)
-  -> delay(time: 1/8, feedback: 0.2, mix: 0.2)
+  delay(time: rate, feedback: 0.4, mix: 0.5)
 }
 
 // -----------------------------------------------------------------------------
-// Vocal Tracks
+// Vocal Tracks (synthesized textures)
 // -----------------------------------------------------------------------------
 
 export track intro_vocals {
-  sampler plays vocal_intro
+  formant_synth plays vocal_intro
   -> vocal_ethereal
 }
 
 export track verse_vocals {
-  sampler plays vocal_verse
+  formant_synth plays vocal_verse
   -> vocal_telephone
   -> reverb(size: 0.3, mix: 0.2)
 }
 
 export track drop_vocals {
-  sampler plays vocal_drop
+  chop_voice plays vocal_drop
   -> vocal_aggressive
 }
 
 export track sprites_vocals {
-  sampler plays sprites_chop
+  pitched_chop plays sprites_chop
   -> vocal_stutter_fx(rate: 1/16)
 }
 
 // -----------------------------------------------------------------------------
-// Build Vocal Effects
+// Build Vocal Effects (synthesized)
 // -----------------------------------------------------------------------------
 
 export pattern vocal_riser {
-  main_vocal[0]:4bars |> pitch_rise(semitones: 12, duration: 4bars)
+  E3:4bars |> lpf(freq: line { 0: 400, 4bars: 8000 })
 }
 
 export pattern vocal_suck {
-  main_vocal[0]:1
-  |> reverse
+  E4:1
   |> reverb(size: 0.9, mix: 0.8)
-  |> reverse
+  |> lpf(freq: line { 0: 8000, 1: 300 })
 }

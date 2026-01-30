@@ -48,8 +48,8 @@ impl Default for AudioConfig {
 pub struct TrackState {
     /// Unique track identifier.
     pub track_id: u32,
-    /// Effect node IDs for this track's effect chain.
-    pub effects: Vec<graph::NodeId>,
+    /// Owned effect processors for this track's effect chain (source → sink order).
+    pub effects: Vec<Box<dyn graph::Processor>>,
     /// Track volume (linear, 0.0-1.0).
     pub volume: f32,
     /// Optional polyphonic synth voice pool (for synths with closures).
@@ -197,10 +197,28 @@ impl AudioEngine {
                 self.voices.process_track(track_id, block_size, sample_rate, &mut per_track_buf);
             }
 
-            // Apply this track's effect chain
-            let effects = self.tracks[track_idx].effects.clone();
-            if !effects.is_empty() {
-                self.apply_effects_to(&effects, &mut per_track_buf);
+            // Apply this track's effect chain (owned processors)
+            if !self.tracks[track_idx].effects.is_empty() {
+                let block_size = per_track_buf.len();
+                self.effect_buffer.resize(block_size, 0.0);
+
+                let mod_sources = self.mod_registry.sources();
+                let has_mod = !mod_sources.is_empty();
+                let ctx = ProcessContext {
+                    sample_rate,
+                    block_size,
+                    buffers: &mut self.buffers,
+                    time_samples: self.time_samples,
+                    tempo: self.tempo,
+                    time_sig: self.time_sig,
+                    mod_sources: if has_mod { Some(mod_sources) } else { None },
+                };
+
+                for proc in &mut self.tracks[track_idx].effects {
+                    self.effect_buffer.copy_from_slice(&per_track_buf);
+                    let inputs: &[&[f32]] = &[&self.effect_buffer];
+                    proc.process(&ctx, inputs, &mut per_track_buf);
+                }
             }
 
             // Accumulate into track_mix with volume
@@ -238,7 +256,7 @@ impl AudioEngine {
 
     fn handle_event(&mut self, event: ScheduledEvent) {
         match event.event {
-            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id } => {
+            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env } => {
                 // Check if this track has a SynthVoicePool
                 let has_synth_pool = track_id
                     .and_then(|tid| self.tracks.iter().find(|t| t.track_id == tid))
@@ -264,6 +282,11 @@ impl AudioEngine {
                             v.decay = (decay * sr) as u64;
                             v.sustain = sustain;
                             v.release = (release * sr) as u64;
+                        }
+                        // Set pitch envelope for drum synthesis
+                        if let Some((start_hz, end_hz, decay_sec)) = pitch_env {
+                            let sr = self.config.sample_rate;
+                            v.pitch_env = Some((start_hz, end_hz, (decay_sec * sr) as u64));
                         }
                     }
                     self.voices.note_on(voice, pitch, velocity);
@@ -319,6 +342,21 @@ impl AudioEngine {
         adsr: Option<(f64, f64, f32, f64)>,
         track_id: Option<u32>,
     ) -> VoiceId {
+        self.schedule_note_full(pitch, velocity, start_time, duration_samples, waveform, adsr, track_id, None)
+    }
+
+    /// Schedule a note with all parameters including pitch envelope.
+    pub fn schedule_note_full(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        start_time: u64,
+        duration_samples: u64,
+        waveform: Waveform,
+        adsr: Option<(f64, f64, f32, f64)>,
+        track_id: Option<u32>,
+        pitch_env: Option<(f64, f64, f64)>,
+    ) -> VoiceId {
         let voice_id = self.voices.allocate();
 
         self.scheduler.schedule(ScheduledEvent {
@@ -330,6 +368,7 @@ impl AudioEngine {
                 waveform,
                 adsr,
                 track_id,
+                pitch_env,
             },
         });
 
@@ -341,8 +380,8 @@ impl AudioEngine {
         voice_id
     }
 
-    /// Register a track with its effect chain.
-    pub fn register_track(&mut self, effects: Vec<graph::NodeId>) -> u32 {
+    /// Register a track with its owned effect processors.
+    pub fn register_track(&mut self, effects: Vec<Box<dyn graph::Processor>>) -> u32 {
         let track_id = self.next_track_id;
         self.next_track_id += 1;
         self.tracks.push(TrackState {

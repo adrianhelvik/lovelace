@@ -288,6 +288,10 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse a synth declaration.
+    /// Supports three forms:
+    /// - Chain: `synth name = expr`
+    /// - Graph: `synth name { node...; out = expr }`
+    /// - Chain+Config: `synth name = expr { config... }` (desugars to graph form)
     fn parse_synth_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
         let start_token = self.expect(&TokenKind::Synth)?;
         let start_span = start_token.span;
@@ -296,10 +300,25 @@ impl<'a> Parser<'a> {
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
 
         let body = if self.check(&TokenKind::Eq) {
-            // Chain form: `synth name = expr`
+            // Chain form: `synth name = expr` or `synth name = expr { config }`
             self.advance();
             let expr = self.parse_expr()?;
-            SynthBody::Chain(expr)
+
+            // Check for optional config block after chain expression
+            if self.check(&TokenKind::LBrace) {
+                // Desugar: `synth S = expr { config }` -> `synth S { config...; out = expr }`
+                self.advance();
+                let config = self.parse_synth_config()?;
+                self.expect(&TokenKind::RBrace)?;
+
+                SynthBody::Graph(SynthGraph {
+                    nodes: config,
+                    mods: Vec::new(),
+                    out: expr,
+                })
+            } else {
+                SynthBody::Chain(expr)
+            }
         } else if self.check(&TokenKind::LBrace) {
             // Graph form: `synth name { ... }`
             self.advance();
@@ -318,6 +337,30 @@ impl<'a> Parser<'a> {
             Item::Synth(SynthDecl { name, body }),
             self.span_from(start_span, self.previous().span),
         ))
+    }
+
+    /// Parse synth config assignments: `name = expr` pairs.
+    /// Used for the `synth = expr { config }` desugaring.
+    fn parse_synth_config(&mut self) -> Result<Vec<NodeDecl>, ParseError> {
+        let mut nodes = Vec::new();
+
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            self.skip_comments();
+
+            // Parse `name = expr`
+            let name_token = self.expect_ident()?;
+            let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+            self.expect(&TokenKind::Eq)?;
+            let value = self.parse_expr()?;
+            nodes.push(NodeDecl { name, value });
+
+            // Optional semicolon or comma
+            if self.check(&TokenKind::Semi) || self.check(&TokenKind::Comma) {
+                self.advance();
+            }
+        }
+
+        Ok(nodes)
     }
 
     /// Parse a synth graph body.
@@ -684,7 +727,7 @@ impl<'a> Parser<'a> {
             self.advance();
             if self.check(&TokenKind::Colon) {
                 self.advance();
-                let duration = self.parse_expr()?;
+                let duration = self.parse_expr_with_precedence(expr::Precedence::Factor)?;
                 return Ok(Spanned::new(
                     PatternElement::Rest(duration),
                     self.span_from(start_span, self.previous().span),
@@ -714,7 +757,7 @@ impl<'a> Parser<'a> {
             if self.check(&TokenKind::Colon) {
                 // Could be note with identifier pitch
                 self.advance();
-                let duration = self.parse_expr()?;
+                let duration = self.parse_expr_with_precedence(expr::Precedence::Factor)?;
                 let attributes = if self.check(&TokenKind::LParen) {
                     self.parse_note_attributes()?
                 } else {
@@ -745,12 +788,30 @@ impl<'a> Parser<'a> {
 
     fn parse_note(&mut self) -> Result<Spanned<PatternElement>, ParseError> {
         let start_span = self.peek().span;
-        let pitch = self.parse_expr()?;
+        let pitch = {
+            let token = self.peek().clone();
+            match &token.kind {
+                TokenKind::Pitch { note, accidental, octave } => {
+                    let expr = Expr::Pitch {
+                        note: *note,
+                        accidental: *accidental,
+                        octave: *octave,
+                    };
+                    self.advance();
+                    Spanned::new(expr, token.span)
+                }
+                _ => return Err(ParseError::unexpected_token(
+                    vec!["pitch".to_string()],
+                    self.token_to_string(self.peek()),
+                    start_span,
+                )),
+            }
+        };
 
         // Expect duration after colon
         let duration = if self.check(&TokenKind::Colon) {
             self.advance();
-            self.parse_expr()?
+            self.parse_expr_with_precedence(expr::Precedence::Factor)?
         } else {
             // Default duration
             Spanned::new(Expr::Ratio { num: 1, denom: 4 }, start_span)
@@ -787,7 +848,7 @@ impl<'a> Parser<'a> {
         // Duration after colon
         let duration = if self.check(&TokenKind::Colon) {
             self.advance();
-            self.parse_expr()?
+            self.parse_expr_with_precedence(expr::Precedence::Factor)?
         } else {
             Spanned::new(Expr::Ratio { num: 1, denom: 4 }, start_span)
         };

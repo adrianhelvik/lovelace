@@ -23,6 +23,9 @@ from "./fx/effects" import {
   stutter, glitch_out, tape_stop,
   master_chain,
 }
+from "./fx/synth_fx" import {
+  riser_fx, impact_heavy_fx, impact_sub_fx, downlifter_fx, reverse_crash_fx
+}
 from "./patterns/drums" import {
   intro_beat, building_beat, main_beat, main_beat_open,
   drop_beat, drop_beat_heavy, breakdown_beat,
@@ -52,15 +55,29 @@ const BPM = 140
 const KEY = E minor
 
 // -----------------------------------------------------------------------------
-// One-shot Samples
+// Synthesized FX Instances
 // -----------------------------------------------------------------------------
 
-sample riser_8bar = file("samples/fx/riser_8bar.wav")
-sample riser_4bar = file("samples/fx/riser_4bar.wav")
-sample impact_heavy = file("samples/fx/impact_heavy.wav")
-sample impact_sub = file("samples/fx/impact_sub.wav")
-sample downlifter = file("samples/fx/downlifter.wav")
-sample reverse_crash = file("samples/fx/reverse_crash.wav")
+synth riser_8bar_inst = riser_fx(duration: 8bars, intensity: 0.8)
+synth riser_4bar_inst = riser_fx(duration: 4bars, intensity: 0.9)
+synth impact_heavy_inst = impact_heavy_fx
+synth impact_sub_inst = impact_sub_fx
+synth downlifter_inst = downlifter_fx(duration: 8bars)
+synth reverse_crash_inst = reverse_crash_fx(duration: 1bars)
+
+// FX one-shot patterns
+pattern fx_8bar_hold { E2:8bars }
+pattern fx_4bar_hold { E2:4bars }
+pattern fx_hit { E2:1/8 }
+pattern fx_1bar_hold { E2:1bars }
+
+// FX tracks (replacing former sample one-shots)
+track riser_8bar { riser_8bar_inst plays fx_8bar_hold }
+track riser_4bar { riser_4bar_inst plays fx_4bar_hold }
+track impact_heavy { impact_heavy_inst plays fx_hit }
+track impact_sub { impact_sub_inst plays fx_hit }
+track downlifter { downlifter_inst plays fx_8bar_hold }
+track reverse_crash { reverse_crash_inst plays fx_1bar_hold }
 
 // -----------------------------------------------------------------------------
 // Synth Instances
@@ -201,15 +218,15 @@ song scary_monsters {
     + drums_track with { pattern: main_beat }:4bars
       >> drums_track with { pattern: snare_roll_32 }:4bars
         |> volume(line { 0: 0.5, 4bars: 1.0 })
-    + riser_8bar at beat(0)
-    + reverse_crash at beat(7.5bars)
+    + riser_8bar:8bars
+    + silence(7bars) >> reverse_crash:1bars
     + vocal_riser:8bars
   }
 
   section pre_drop {
     silence(1/8)
-    + impact_heavy at beat(0)
-    + impact_sub at beat(0)
+    + impact_heavy:1/8
+    + impact_sub:1/8
   }
 
   section drop {
@@ -234,7 +251,7 @@ song scary_monsters {
     breakdown_reese_track:8bars
     + drums_track with { pattern: breakdown_beat }:8bars
     + verse_pad_track:8bars |> volume(0.5) |> lpf(2000)
-    + downlifter at beat(0)
+    + downlifter:8bars
     + vocal_suck at beat(7bars):1bar
   }
 
@@ -245,7 +262,7 @@ song scary_monsters {
         |> filter_sweep(from_freq: 200, to_freq: 4000, duration: 4bars)
     + drums_track with { pattern: main_beat }:4bars
       >> drums_track with { pattern: snare_roll_32 }:4bars
-    + riser_8bar at beat(0)
+    + riser_8bar:8bars
     + vocal_riser:8bars |> pitch_shift(semitones: +3)
   }
 

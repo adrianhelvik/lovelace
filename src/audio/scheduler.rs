@@ -51,6 +51,9 @@ pub enum MusicalEvent {
         adsr: Option<(f64, f64, f32, f64)>,
         /// Track this note belongs to (for per-track routing).
         track_id: Option<u32>,
+        /// Optional pitch envelope (start_hz, end_hz, decay_seconds).
+        /// Used for drum synthesis: kick sweeps from 150hz→40hz.
+        pitch_env: Option<(f64, f64, f64)>,
     },
     /// End a note.
     NoteOff {
@@ -161,6 +164,7 @@ impl Scheduler {
                 waveform,
                 adsr,
                 track_id,
+                pitch_env: None,
             },
         });
 
@@ -300,6 +304,7 @@ mod tests {
                 waveform: Waveform::default(),
                 adsr: None,
                 track_id: None,
+                pitch_env: None,
             },
         });
 

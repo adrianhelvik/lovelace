@@ -4,7 +4,8 @@ use std::process;
 
 use lovelace::lexer::{Lexer, TokenKind};
 use lovelace::parser::Parser;
-use lovelace::{render, RenderConfig};
+use lovelace::playback;
+use lovelace::{render_file_to_samples, RenderConfig};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -15,41 +16,70 @@ fn main() {
     }
 
     let path = &args[1];
-    let mode = args.get(2).map(|s| s.as_str()).unwrap_or("--parse");
-
-    let source = match fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Error reading {}: {}", path, e);
-            process::exit(1);
-        }
-    };
+    let mode = args.get(2).map(|s| s.as_str());
 
     match mode {
-        "--lex" => lex_file(&source),
-        "--parse" => parse_file(&source),
-        "--render" => {
-            let output = args.get(3).map(|s| s.as_str()).unwrap_or("output.wav");
-            render_file(&source, output);
+        Some("--lex") => {
+            let source = read_source(path);
+            lex_file(&source);
         }
-        _ => {
-            eprintln!("Unknown mode: {}. Use --lex, --parse, or --render", mode);
+        Some("--parse") => {
+            let source = read_source(path);
+            parse_file(&source);
+        }
+        Some("--render") => {
+            let output = args.get(3).map(|s| s.as_str()).unwrap_or("output.wav");
+            render_to_wav(path, output);
+        }
+        None => play_file(path),
+        Some(flag) => {
+            eprintln!("Unknown flag: {}. Use --lex, --parse, or --render", flag);
             process::exit(1);
         }
     }
 }
 
-fn render_file(source: &str, output_path: &str) {
-    let config = RenderConfig {
+fn read_source(path: &str) -> String {
+    match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error reading {}: {}", path, e);
+            process::exit(1);
+        }
+    }
+}
+
+fn default_config() -> RenderConfig {
+    RenderConfig {
         sample_rate: 44100.0,
         duration_seconds: 3.0,
         channels: 2,
+    }
+}
+
+fn play_file(path: &str) {
+    let config = default_config();
+    let sample_rate = config.sample_rate as u32;
+    let channels = config.channels as u16;
+
+    let samples = match render_file_to_samples(path, &config) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Render error: {}", e);
+            process::exit(1);
+        }
     };
 
-    match render(source, output_path, config) {
-        Ok(()) => {
-            println!("Rendered to {}", output_path);
-        }
+    if let Err(e) = playback::play_samples(&samples, sample_rate, channels) {
+        eprintln!("Playback error: {}", e);
+        process::exit(1);
+    }
+}
+
+fn render_to_wav(path: &str, output_path: &str) {
+    let config = default_config();
+    match lovelace::render_file(path, output_path, config) {
+        Ok(()) => println!("Rendered to {}", output_path),
         Err(e) => {
             eprintln!("Render error: {}", e);
             process::exit(1);
