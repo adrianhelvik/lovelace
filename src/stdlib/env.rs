@@ -313,6 +313,18 @@ impl Processor for Adsr {
     fn debug_name(&self) -> &'static str {
         "Adsr"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Adsr::with_curves(
+            self.attack,
+            self.decay,
+            self.sustain,
+            self.release,
+            self.attack_curve,
+            self.decay_curve,
+            self.release_curve,
+        )))
+    }
 }
 
 /// Simple attack-release envelope.
@@ -423,6 +435,10 @@ impl Processor for Ar {
 
     fn debug_name(&self) -> &'static str {
         "Ar"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Ar::new(self.attack, self.release)))
     }
 }
 
@@ -545,6 +561,10 @@ impl Processor for Lfo {
 
     fn debug_name(&self) -> &'static str {
         "Lfo"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Lfo::new(self.freq, self.shape)))
     }
 }
 

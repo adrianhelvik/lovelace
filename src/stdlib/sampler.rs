@@ -130,6 +130,14 @@ impl Processor for Sampler {
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Audio
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Sampler"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Sampler::new(self.sample.clone())))
+    }
 }
 
 /// One-shot sample trigger processor.
@@ -163,6 +171,14 @@ impl Processor for OneShotSampler {
 
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Audio
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "OneShotSampler"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(OneShotSampler::new(self.sampler.sample.clone())))
     }
 }
 

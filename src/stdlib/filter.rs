@@ -166,6 +166,10 @@ impl Processor for Lpf {
     fn debug_name(&self) -> &'static str {
         "Lpf"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Lpf::new(self.freq, self.resonance).with_mod_depth(self.mod_depth)))
+    }
 }
 
 /// Highpass filter (2-pole).
@@ -268,6 +272,10 @@ impl Processor for Hpf {
     fn debug_name(&self) -> &'static str {
         "Hpf"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Hpf::new(self.freq, self.resonance)))
+    }
 }
 
 /// Bandpass filter.
@@ -368,6 +376,10 @@ impl Processor for Bpf {
 
     fn debug_name(&self) -> &'static str {
         "Bpf"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Bpf::new(self.freq, self.q)))
     }
 }
 
@@ -472,6 +484,10 @@ impl Processor for Svf {
 
     fn debug_name(&self) -> &'static str {
         "Svf"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Svf::new(self.freq, self.resonance, self.mode)))
     }
 }
 
@@ -664,6 +680,14 @@ impl Processor for LadderFilter {
 
     fn debug_name(&self) -> &'static str {
         "LadderFilter"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(
+            LadderFilter::new(self.freq, self.resonance)
+                .with_drive(self.drive)
+                .with_mod_depth(self.mod_depth)
+        ))
     }
 }
 

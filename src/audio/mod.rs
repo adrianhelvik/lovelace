@@ -8,6 +8,7 @@ pub mod graph;
 pub mod modulation;
 pub mod sample;
 pub mod scheduler;
+pub mod synth_voice;
 pub mod voice;
 
 pub use buffer::BufferPool;
@@ -16,6 +17,7 @@ pub use graph::{SignalGraph, SignalNode, NodeId, Processor, ProcessContext};
 pub use modulation::{Lfo, LfoShape, ModulatedProcessor, ModParam, ModulationRegistry};
 pub use sample::{SampleData, SampleError, SharedSampleData};
 pub use scheduler::{Scheduler, MusicalEvent, ScheduledEvent};
+pub use synth_voice::SynthVoicePool;
 pub use voice::{VoiceManager, Voice, VoiceId, Waveform};
 
 /// Audio engine configuration.
@@ -42,6 +44,20 @@ impl Default for AudioConfig {
     }
 }
 
+/// Per-track rendering state.
+pub struct TrackState {
+    /// Unique track identifier.
+    pub track_id: u32,
+    /// Effect node IDs for this track's effect chain.
+    pub effects: Vec<graph::NodeId>,
+    /// Track volume (linear, 0.0-1.0).
+    pub volume: f32,
+    /// Optional polyphonic synth voice pool (for synths with closures).
+    pub synth_voices: Option<SynthVoicePool>,
+    /// Signal graph output node for monophonic synth chains.
+    pub synth_output_node: Option<graph::NodeId>,
+}
+
 /// Audio engine state.
 pub struct AudioEngine {
     pub config: AudioConfig,
@@ -55,12 +71,22 @@ pub struct AudioEngine {
     pub tempo: f64,
     /// Current time signature.
     pub time_sig: (u8, u8),
-    /// Active effect node IDs (applied to voice output in order).
+    /// Active effect node IDs (applied to voice output in order) — legacy global path.
     active_effects: Vec<graph::NodeId>,
+    /// Per-track rendering state.
+    pub tracks: Vec<TrackState>,
     /// Temporary buffer for effect processing.
     effect_buffer: Vec<f32>,
     /// Scheduled one-shot events (value, start_beat).
     pub scheduled_oneshots: Vec<(crate::vm::Value, f64)>,
+    /// Next track ID to assign.
+    next_track_id: u32,
+    /// Modulation source registry (LFOs, step sequencers, etc.).
+    pub mod_registry: ModulationRegistry,
+    /// Explicit master output node (set by play()).
+    pub master_output: Option<graph::NodeId>,
+    /// Song duration in samples (computed from scheduled events).
+    pub song_duration_samples: Option<u64>,
 }
 
 impl AudioEngine {
@@ -78,14 +104,20 @@ impl AudioEngine {
             time_sig: (4, 4),
             config,
             active_effects: Vec::new(),
+            tracks: Vec::new(),
             effect_buffer: vec![0.0; block_size],
             scheduled_oneshots: Vec::new(),
+            next_track_id: 0,
+            mod_registry: ModulationRegistry::new(),
+            master_output: None,
+            song_duration_samples: None,
         }
     }
 
     /// Process one block of audio.
     pub fn process(&mut self, output: &mut [f32]) {
         let block_size = self.config.block_size;
+        let sample_rate = self.config.sample_rate;
 
         // Process scheduled events for this block
         let events = self.scheduler.events_in_range(
@@ -97,10 +129,11 @@ impl AudioEngine {
             self.handle_event(event);
         }
 
-        // Process signal graph
-        let graph_output: Vec<f32> = {
-            let mut ctx = ProcessContext {
-                sample_rate: self.config.sample_rate,
+        // Process modulation sources first (LFOs, step sequencers)
+        // so their buffers are available for modulated processors
+        {
+            let mod_ctx = ProcessContext {
+                sample_rate,
                 block_size,
                 buffers: &mut self.buffers,
                 time_samples: self.time_samples,
@@ -108,30 +141,94 @@ impl AudioEngine {
                 time_sig: self.time_sig,
                 mod_sources: None,
             };
+            self.mod_registry.process(&mod_ctx);
+        }
+
+        // Process signal graph (inline expressions like `saw(440hz) -> lpf(1000)`)
+        let graph_output: Vec<f32> = {
+            let mod_sources = self.mod_registry.sources();
+            let has_mod = !mod_sources.is_empty();
+            let mut ctx = ProcessContext {
+                sample_rate,
+                block_size,
+                buffers: &mut self.buffers,
+                time_samples: self.time_samples,
+                tempo: self.tempo,
+                time_sig: self.time_sig,
+                mod_sources: if has_mod { Some(mod_sources) } else { None },
+            };
             self.graph.process(&mut ctx)
                 .map(|s| s.to_vec())
                 .unwrap_or_default()
         };
 
-        // Mix voices
-        let voice_output = self.voices.process(block_size, self.config.sample_rate);
+        // Per-track voice rendering: process each registered track independently
+        let mut track_mix = vec![0.0f32; block_size];
+        let mut per_track_buf = vec![0.0f32; block_size];
+        for track_idx in 0..self.tracks.len() {
+            let track_id = self.tracks[track_idx].track_id;
+            let has_synth_voices = self.tracks[track_idx].synth_voices.is_some();
+            let synth_output = self.tracks[track_idx].synth_output_node;
 
-        // Copy voice output to a mutable buffer for effect processing
-        let mut processed_voices: Vec<f32> = voice_output.to_vec();
+            if has_synth_voices {
+                // Polyphonic synth path: use the SynthVoicePool
+                let mod_sources = self.mod_registry.sources();
+                let has_mod = !mod_sources.is_empty();
+                let ctx = ProcessContext {
+                    sample_rate,
+                    block_size,
+                    buffers: &mut self.buffers,
+                    time_samples: self.time_samples,
+                    tempo: self.tempo,
+                    time_sig: self.time_sig,
+                    mod_sources: if has_mod { Some(mod_sources) } else { None },
+                };
+                if let Some(pool) = &mut self.tracks[track_idx].synth_voices {
+                    let mixed = pool.process(&ctx);
+                    per_track_buf[..block_size].copy_from_slice(&mixed[..block_size]);
+                }
+            } else if let Some(_output_node) = synth_output {
+                // Monophonic synth path: output comes from the signal graph
+                // (already processed above in graph_output)
+                // The graph output will contain this track's synth output
+                per_track_buf.fill(0.0);
+            } else {
+                // Voice-based path: process voices tagged with this track_id
+                self.voices.process_track(track_id, block_size, sample_rate, &mut per_track_buf);
+            }
 
-        // Apply active effects to voice output
-        self.apply_effects(&mut processed_voices);
+            // Apply this track's effect chain
+            let effects = self.tracks[track_idx].effects.clone();
+            if !effects.is_empty() {
+                self.apply_effects_to(&effects, &mut per_track_buf);
+            }
+
+            // Accumulate into track_mix with volume
+            let vol = self.tracks[track_idx].volume;
+            for (out, &src) in track_mix.iter_mut().zip(per_track_buf.iter()) {
+                *out += src * vol;
+            }
+        }
+
+        // Process untracked voices (legacy path: voices without track_id)
+        let untracked = self.voices.process_untracked(block_size, sample_rate).to_vec();
+        let mut processed_untracked = untracked;
+
+        // Apply legacy global effects to untracked voices
+        self.apply_effects(&mut processed_untracked);
 
         // Copy to output (interleaved stereo)
         let channels = self.config.channels;
         for i in 0..block_size {
+            let graph_sample = graph_output.get(i).copied().unwrap_or(0.0);
+            let track_sample = track_mix.get(i).copied().unwrap_or(0.0);
+            let untracked_sample = processed_untracked.get(i).copied().unwrap_or(0.0);
+            let mixed = graph_sample + track_sample + untracked_sample;
+
             for ch in 0..channels {
                 let idx = i * channels + ch;
                 if idx < output.len() {
-                    // Mix graph output and processed voice output
-                    let graph_sample = graph_output.get(i).copied().unwrap_or(0.0);
-                    let voice_sample = processed_voices.get(i).copied().unwrap_or(0.0);
-                    output[idx] = graph_sample + voice_sample;
+                    output[idx] = mixed;
                 }
             }
         }
@@ -141,23 +238,47 @@ impl AudioEngine {
 
     fn handle_event(&mut self, event: ScheduledEvent) {
         match event.event {
-            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr } => {
-                // Set voice waveform and ADSR before triggering note
-                if let Some(v) = self.voices.get_mut(voice) {
-                    v.waveform = waveform;
-                    // Apply custom ADSR if provided
-                    if let Some((attack, decay, sustain, release)) = adsr {
-                        let sr = self.config.sample_rate;
-                        v.attack = (attack * sr) as u64;
-                        v.decay = (decay * sr) as u64;
-                        v.sustain = sustain;
-                        v.release = (release * sr) as u64;
+            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id } => {
+                // Check if this track has a SynthVoicePool
+                let has_synth_pool = track_id
+                    .and_then(|tid| self.tracks.iter().find(|t| t.track_id == tid))
+                    .map(|t| t.synth_voices.is_some())
+                    .unwrap_or(false);
+
+                if has_synth_pool {
+                    // Route to the SynthVoicePool for polyphonic synth rendering
+                    let tid = track_id.unwrap();
+                    if let Some(track) = self.tracks.iter_mut().find(|t| t.track_id == tid) {
+                        if let Some(pool) = &mut track.synth_voices {
+                            pool.note_on(pitch, velocity);
+                        }
                     }
+                } else {
+                    // Route to the VoiceManager
+                    if let Some(v) = self.voices.get_mut(voice) {
+                        v.waveform = waveform;
+                        v.track_id = track_id;
+                        if let Some((attack, decay, sustain, release)) = adsr {
+                            let sr = self.config.sample_rate;
+                            v.attack = (attack * sr) as u64;
+                            v.decay = (decay * sr) as u64;
+                            v.sustain = sustain;
+                            v.release = (release * sr) as u64;
+                        }
+                    }
+                    self.voices.note_on(voice, pitch, velocity);
                 }
-                self.voices.note_on(voice, pitch, velocity);
             }
             MusicalEvent::NoteOff { voice } => {
+                // Try synth voice pools first (by checking if any pool has this pitch active)
+                // For simplicity, also release from VoiceManager
                 self.voices.note_off(voice);
+            }
+            MusicalEvent::ParamChange { node_id, param, value } => {
+                let nid = graph::NodeId(node_id);
+                if let Some(node) = self.graph.get_node_mut(nid) {
+                    node.processor.set_param(&param, value);
+                }
             }
             MusicalEvent::ContextChange { name: _, value: _ } => {
                 // Update context
@@ -183,10 +304,11 @@ impl AudioEngine {
             duration_samples,
             Waveform::default(),
             None,
+            None,
         )
     }
 
-    /// Schedule a note with specific waveform.
+    /// Schedule a note with specific waveform and optional track assignment.
     pub fn schedule_note_with_waveform(
         &mut self,
         pitch: u8,
@@ -195,6 +317,7 @@ impl AudioEngine {
         duration_samples: u64,
         waveform: Waveform,
         adsr: Option<(f64, f64, f32, f64)>,
+        track_id: Option<u32>,
     ) -> VoiceId {
         let voice_id = self.voices.allocate();
 
@@ -206,6 +329,7 @@ impl AudioEngine {
                 voice: voice_id,
                 waveform,
                 adsr,
+                track_id,
             },
         });
 
@@ -215,6 +339,39 @@ impl AudioEngine {
         });
 
         voice_id
+    }
+
+    /// Register a track with its effect chain.
+    pub fn register_track(&mut self, effects: Vec<graph::NodeId>) -> u32 {
+        let track_id = self.next_track_id;
+        self.next_track_id += 1;
+        self.tracks.push(TrackState {
+            track_id,
+            effects,
+            volume: 1.0,
+            synth_voices: None,
+            synth_output_node: None,
+        });
+        track_id
+    }
+
+    /// Set a synth voice pool for a track (for polyphonic graph synths).
+    pub fn set_track_synth_voices(&mut self, track_id: u32, pool: SynthVoicePool) {
+        if let Some(track) = self.tracks.iter_mut().find(|t| t.track_id == track_id) {
+            track.synth_voices = Some(pool);
+        }
+    }
+
+    /// Set the monophonic synth output node for a track.
+    pub fn set_track_synth_output(&mut self, track_id: u32, node_id: graph::NodeId) {
+        if let Some(track) = self.tracks.iter_mut().find(|t| t.track_id == track_id) {
+            track.synth_output_node = Some(node_id);
+        }
+    }
+
+    /// Register a named modulation source (LFO, step sequencer, etc.).
+    pub fn register_mod_source(&mut self, name: &str, processor: Box<dyn graph::Processor>) {
+        self.mod_registry.register(name, processor);
     }
 
     /// Schedule a one-shot event (sample trigger, etc.) at a specific beat.
@@ -234,16 +391,24 @@ impl AudioEngine {
         self.active_effects.clear();
     }
 
-    /// Apply active effects to a buffer in-place.
+    /// Apply active global effects to a buffer in-place.
     fn apply_effects(&mut self, buffer: &mut [f32]) {
-        if self.active_effects.is_empty() {
+        let effects = self.active_effects.clone();
+        self.apply_effects_to(&effects, buffer);
+    }
+
+    /// Apply a specific effect chain to a buffer in-place.
+    fn apply_effects_to(&mut self, effects: &[graph::NodeId], buffer: &mut [f32]) {
+        if effects.is_empty() {
             return;
         }
 
         let block_size = buffer.len();
         self.effect_buffer.resize(block_size, 0.0);
 
-        // Create a process context
+        // Create a process context with modulation sources
+        let mod_sources = self.mod_registry.sources();
+        let has_mod = !mod_sources.is_empty();
         let ctx = ProcessContext {
             sample_rate: self.config.sample_rate,
             block_size,
@@ -251,11 +416,11 @@ impl AudioEngine {
             time_samples: self.time_samples,
             tempo: self.tempo,
             time_sig: self.time_sig,
-            mod_sources: None,
+            mod_sources: if has_mod { Some(mod_sources) } else { None },
         };
 
         // Apply each effect in order
-        for &node_id in &self.active_effects.clone() {
+        for &node_id in effects {
             if let Some(node) = self.graph.get_node_mut(node_id) {
                 // Copy buffer to effect input
                 self.effect_buffer.copy_from_slice(buffer);

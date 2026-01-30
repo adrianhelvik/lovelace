@@ -122,6 +122,20 @@ impl Processor for Ducker {
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Audio
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Ducker"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let amount_db = 20.0 * self.amount.log10();
+        Some(Box::new(
+            Ducker::new(amount_db)
+                .with_attack(self.attack_time)
+                .with_release(self.release_time)
+                .with_threshold(self.threshold)
+        ))
+    }
 }
 
 #[cfg(test)]

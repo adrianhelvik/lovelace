@@ -9,6 +9,7 @@ pub mod runtime;
 pub mod stdlib;
 pub mod module;
 pub mod debug;
+pub mod playback;
 
 pub use lexer::{Lexer, Token, TokenKind};
 pub use parser::{ast, error, Parser};
@@ -18,11 +19,11 @@ pub use vm::{VM, Value, Chunk, RuntimeError};
 pub use codegen::{compile, CompileError};
 pub use audio::{AudioEngine, AudioConfig, SignalGraph, NodeId, Processor};
 pub use runtime::{Context, PatternEvaluator, Builtins};
-pub use stdlib::{Saw, Sine, Square, Triangle, Noise, Lpf, Hpf, Svf, Adsr, Delay, Reverb, Mixer};
+pub use stdlib::{Saw, Sine, Square, Triangle, Noise, Lpf, Hpf, Svf, Adsr, Delay, Reverb, Mixer, PitchShift};
 pub use module::{ModuleLoader, ModuleEntry, ModuleError};
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Render error type.
 #[derive(Debug)]
@@ -79,13 +80,8 @@ impl Default for RenderConfig {
     }
 }
 
-/// Render Lovelace source code to a WAV file.
-pub fn render<P: AsRef<Path>>(
-    source: &str,
-    output_path: P,
-    config: RenderConfig,
-) -> Result<(), RenderError> {
-    // Parse (includes lexing)
+/// Render Lovelace source code to samples.
+pub fn render_to_samples(source: &str, config: &RenderConfig) -> Result<Vec<f32>, RenderError> {
     let parse_result = Parser::parse(source);
     if !parse_result.errors.is_empty() {
         return Err(RenderError::Parser(
@@ -99,7 +95,6 @@ pub fn render<P: AsRef<Path>>(
         RenderError::Parser("failed to parse program".to_string())
     })?;
 
-    // Lower to HIR
     let mut lower_ctx = hir::lower::LowerCtx::new();
     let hir_program = lower_ctx.lower_program(&ast).map_err(|errs| {
         RenderError::Resolve(
@@ -110,66 +105,21 @@ pub fn render<P: AsRef<Path>>(
         )
     })?;
 
-    // Compile to bytecode
     let chunk = compile(&hir_program)?;
-
-    // Set up audio config
-    let audio_config = AudioConfig {
-        sample_rate: config.sample_rate,
-        block_size: 256,
-        channels: config.channels,
-        max_voices: 64,
-    };
-
-    // Create VM with audio engine
-    let mut vm = VM::new().with_audio(audio_config);
-
-    // Execute bytecode (sets up signal graph)
-    vm.run(&chunk)?;
-
-    // Render audio
-    let total_samples = (config.duration_seconds * config.sample_rate) as usize;
-    let block_size = 256;
-    let mut output = vec![0.0f32; total_samples * config.channels];
-
-    if let Some(audio) = &mut vm.audio {
-        // Set the output node (if there's at least one node in the graph)
-        // For a simple test, we set the last added node as output
-        if let Some(last_node) = audio.graph.node_ids().last() {
-            audio.graph.set_output(last_node);
-        }
-
-        for offset in (0..output.len()).step_by(block_size * config.channels) {
-            let end = (offset + block_size * config.channels).min(output.len());
-            audio.process(&mut output[offset..end]);
-        }
-    }
-
-    // Write WAV file
-    write_wav(output_path, &output, config.sample_rate as u32, config.channels as u16)?;
-
-    Ok(())
+    render_chunk_to_samples(&chunk, config, None)
 }
 
-/// Render Lovelace source code from a file to a WAV file.
+/// Render Lovelace source from a file to samples.
 ///
-/// This is the preferred entry point for rendering files, as it properly
-/// handles module imports relative to the source file's location.
-pub fn render_file<P: AsRef<Path>, Q: AsRef<Path>>(
+/// Handles module imports relative to the source file's location.
+pub fn render_file_to_samples<P: AsRef<Path>>(
     file_path: P,
-    output_path: Q,
-    config: RenderConfig,
-) -> Result<(), RenderError> {
+    config: &RenderConfig,
+) -> Result<Vec<f32>, RenderError> {
     let file_path = file_path.as_ref();
-
-    // Read the source file
-    let source = std::fs::read_to_string(file_path)
-        .map_err(RenderError::Io)?;
-
-    // Get the base path for module resolution
+    let source = std::fs::read_to_string(file_path).map_err(RenderError::Io)?;
     let base_path = file_path.parent().unwrap_or(Path::new(".")).to_path_buf();
 
-    // Parse (includes lexing)
     let parse_result = Parser::parse(&source);
     if !parse_result.errors.is_empty() {
         return Err(RenderError::Parser(
@@ -183,8 +133,7 @@ pub fn render_file<P: AsRef<Path>, Q: AsRef<Path>>(
         RenderError::Parser("failed to parse program".to_string())
     })?;
 
-    // Lower to HIR with module loader for import resolution
-    let mut lower_ctx = hir::lower::LowerCtx::with_module_loader(base_path);
+    let mut lower_ctx = hir::lower::LowerCtx::with_module_loader(base_path.clone());
     let hir_program = lower_ctx.lower_program(&ast).map_err(|errs| {
         RenderError::Resolve(
             errs.iter()
@@ -194,10 +143,12 @@ pub fn render_file<P: AsRef<Path>, Q: AsRef<Path>>(
         )
     })?;
 
-    // Compile to bytecode
     let chunk = compile(&hir_program)?;
+    render_chunk_to_samples(&chunk, config, Some(base_path))
+}
 
-    // Set up audio config
+/// Shared: run a compiled chunk through the audio engine, return interleaved samples.
+fn render_chunk_to_samples(chunk: &Chunk, config: &RenderConfig, base_path: Option<PathBuf>) -> Result<Vec<f32>, RenderError> {
     let audio_config = AudioConfig {
         sample_rate: config.sample_rate,
         block_size: 256,
@@ -205,20 +156,26 @@ pub fn render_file<P: AsRef<Path>, Q: AsRef<Path>>(
         max_voices: 64,
     };
 
-    // Create VM with audio engine
     let mut vm = VM::new().with_audio(audio_config);
+    if let Some(bp) = base_path {
+        vm = vm.with_base_path(bp);
+    }
+    vm.run(chunk)?;
 
-    // Execute bytecode (sets up signal graph)
-    vm.run(&chunk)?;
-
-    // Render audio
-    let total_samples = (config.duration_seconds * config.sample_rate) as usize;
     let block_size = 256;
-    let mut output = vec![0.0f32; total_samples * config.channels];
 
     if let Some(audio) = &mut vm.audio {
-        // Set the output node (if there's at least one node in the graph)
-        if let Some(last_node) = audio.graph.node_ids().last() {
+        // Use computed song duration if available, otherwise fall back to config
+        let total_samples = audio.song_duration_samples
+            .map(|s| s as usize)
+            .unwrap_or((config.duration_seconds * config.sample_rate) as usize);
+
+        let mut output = vec![0.0f32; total_samples * config.channels];
+
+        // Use explicit master output if set, otherwise find the last graph node
+        if let Some(master) = audio.master_output {
+            audio.graph.set_output(master);
+        } else if let Some(last_node) = audio.graph.node_ids().last() {
             audio.graph.set_output(last_node);
         }
 
@@ -226,11 +183,37 @@ pub fn render_file<P: AsRef<Path>, Q: AsRef<Path>>(
             let end = (offset + block_size * config.channels).min(output.len());
             audio.process(&mut output[offset..end]);
         }
+
+        Ok(output)
+    } else {
+        // No audio engine — return silence for the configured duration
+        let total_samples = (config.duration_seconds * config.sample_rate) as usize;
+        Ok(vec![0.0f32; total_samples * config.channels])
     }
+}
 
-    // Write WAV file
-    write_wav(output_path, &output, config.sample_rate as u32, config.channels as u16)?;
+/// Render Lovelace source code to a WAV file.
+pub fn render<P: AsRef<Path>>(
+    source: &str,
+    output_path: P,
+    config: RenderConfig,
+) -> Result<(), RenderError> {
+    let samples = render_to_samples(source, &config)?;
+    write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16)?;
+    Ok(())
+}
 
+/// Render Lovelace source code from a file to a WAV file.
+///
+/// This is the preferred entry point for rendering files, as it properly
+/// handles module imports relative to the source file's location.
+pub fn render_file<P: AsRef<Path>, Q: AsRef<Path>>(
+    file_path: P,
+    output_path: Q,
+    config: RenderConfig,
+) -> Result<(), RenderError> {
+    let samples = render_file_to_samples(&file_path, &config)?;
+    write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16)?;
     Ok(())
 }
 

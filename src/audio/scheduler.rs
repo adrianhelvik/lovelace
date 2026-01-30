@@ -49,10 +49,18 @@ pub enum MusicalEvent {
         waveform: Waveform,
         /// Optional ADSR override (attack, decay, sustain, release in seconds).
         adsr: Option<(f64, f64, f32, f64)>,
+        /// Track this note belongs to (for per-track routing).
+        track_id: Option<u32>,
     },
     /// End a note.
     NoteOff {
         voice: VoiceId,
+    },
+    /// Change a parameter on a signal graph node.
+    ParamChange {
+        node_id: u32,
+        param: String,
+        value: f32,
     },
     /// Change a context value.
     ContextChange {
@@ -125,6 +133,7 @@ impl Scheduler {
             voice,
             Waveform::default(),
             None,
+            None,
         )
     }
 
@@ -138,6 +147,7 @@ impl Scheduler {
         voice: VoiceId,
         waveform: Waveform,
         adsr: Option<(f64, f64, f32, f64)>,
+        track_id: Option<u32>,
     ) {
         let start_samples = self.beats_to_samples(start_beat);
         let duration_samples = self.beats_to_samples(duration_beats);
@@ -150,6 +160,7 @@ impl Scheduler {
                 voice,
                 waveform,
                 adsr,
+                track_id,
             },
         });
 
@@ -242,6 +253,12 @@ impl Scheduler {
     pub fn samples_per_beat(&self) -> f64 {
         self.samples_per_beat
     }
+
+    /// Get the latest scheduled event time in samples.
+    /// Returns 0 if no events are scheduled.
+    pub fn last_event_time(&self) -> u64 {
+        self.events.iter().map(|Reverse(e)| e.time_samples).max().unwrap_or(0)
+    }
 }
 
 #[cfg(test)]
@@ -282,6 +299,7 @@ mod tests {
                 voice: VoiceId(0),
                 waveform: Waveform::default(),
                 adsr: None,
+                track_id: None,
             },
         });
 

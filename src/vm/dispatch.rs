@@ -1,13 +1,14 @@
 //! Instruction dispatch loop for the Lovelace VM.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use super::gc::{Gc, GcHeap};
 use super::stack::{CallFrame, Stack};
 use super::value::{BusValue, DurationRepr, PatternEvent, PatternValue, SampleValue, SectionValue, SignalId, SongValue, TrackValue, Value};
 use super::{Chunk, Closure, Function, Globals, NativeFunction, RuntimeError, Upvalue};
-use crate::audio::{AudioConfig, AudioEngine, MusicalEvent, ScheduledEvent};
+use crate::audio::{AudioConfig, AudioEngine};
 
 /// Opcodes for the Lovelace VM.
 #[repr(u8)]
@@ -134,6 +135,8 @@ pub struct VM {
     natives: HashMap<String, Gc<NativeFunction>>,
     /// Optional audio engine for signal processing.
     pub audio: Option<AudioEngine>,
+    /// Base path for resolving relative file references (e.g. in `file()`).
+    base_path: Option<PathBuf>,
 }
 
 impl VM {
@@ -148,6 +151,7 @@ impl VM {
             context_stack: vec![HashMap::new()],
             natives: HashMap::new(),
             audio: None,
+            base_path: None,
         };
         vm.register_natives();
         vm
@@ -157,6 +161,12 @@ impl VM {
     pub fn with_audio(mut self, config: AudioConfig) -> Self {
         self.audio = Some(AudioEngine::new(config));
         self.register_audio_natives();
+        self
+    }
+
+    /// Set the base path for resolving relative file references.
+    pub fn with_base_path(mut self, base_path: PathBuf) -> Self {
+        self.base_path = Some(base_path);
         self
     }
 
@@ -842,8 +852,15 @@ impl VM {
                 .ok_or_else(|| RuntimeError::new("file() requires a string path"))?;
 
             let path = Path::new(path_str);
-            let sample_data = SampleData::load_wav(path)
-                .map_err(|e| RuntimeError::new(format!("failed to load WAV: {}", e)))?;
+            let resolved = if path.is_absolute() {
+                path.to_path_buf()
+            } else if let Some(base) = &vm.base_path {
+                base.join(path)
+            } else {
+                path.to_path_buf()
+            };
+            let sample_data = SampleData::load_wav(&resolved)
+                .map_err(|e| RuntimeError::new(format!("failed to load WAV: {} (path: {})", e, resolved.display())))?;
 
             let name = path.file_stem()
                 .map(|s| s.to_string_lossy().to_string())
@@ -930,6 +947,37 @@ impl VM {
             Ok(Value::Object(gc))
         });
 
+        self.define_native("silence", 1, |vm, args| {
+            let duration = args[0].as_float().unwrap_or(1.0);
+            let mut obj = HashMap::new();
+            obj.insert("__transform__".to_string(), Value::String(Rc::from("silence")));
+            obj.insert("duration".to_string(), Value::Float(duration));
+            let gc = vm.heap.alloc(obj);
+            Ok(Value::Object(gc))
+        });
+
+        self.define_native("mix", 2, |vm, _args| {
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(Box::new(crate::stdlib::Mixer::new()));
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native("drums", 1, |_vm, args| {
+            Ok(args[0].clone())
+        });
+
+        self.define_native("pitch_shift", 1, |vm, args| {
+            let semitones = args[0].as_float().unwrap_or(0.0);
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let sample_rate = audio.config.sample_rate;
+            let node_id = audio.graph.add_node(
+                Box::new(crate::stdlib::PitchShift::new(semitones, sample_rate))
+            );
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         // Playback function - schedules a song for audio rendering
         self.define_native("play", 1, |vm, args| {
             let song = match &args[0] {
@@ -937,12 +985,13 @@ impl VM {
                 _ => return Err(RuntimeError::new("play() requires a Song argument")),
             };
 
-            let audio = vm.audio.as_mut()
-                .ok_or_else(|| RuntimeError::new("no audio engine for playback"))?;
-
-            // Set song tempo
-            audio.set_tempo(song.tempo);
-            audio.set_time_signature(song.time_sig.0, song.time_sig.1);
+            // Set song tempo (scoped borrow)
+            {
+                let audio = vm.audio.as_mut()
+                    .ok_or_else(|| RuntimeError::new("no audio engine for playback"))?;
+                audio.set_tempo(song.tempo);
+                audio.set_time_signature(song.time_sig.0, song.time_sig.1);
+            }
 
             let mut current_beat: f64 = 0.0;
 
@@ -953,35 +1002,108 @@ impl VM {
                     _ => continue,
                 };
 
-                // Apply section tempo if specified
+                // Apply section tempo if specified (scoped borrow)
                 if let Some(tempo_val) = &section.tempo {
                     if let Some(t) = tempo_val.as_float() {
+                        let audio = vm.audio.as_mut().unwrap();
                         audio.set_tempo(t);
                     }
                 }
 
                 // Clear effects from previous section
-                audio.clear_effects();
+                vm.audio.as_mut().unwrap().clear_effects();
 
-                // Process each track in section
-                for track_val in &section.tracks {
-                    let track = match track_val {
-                        Value::Track(t) => t.clone(),
-                        _ => continue,
-                    };
+                // Collect track data before processing (to avoid borrow conflicts with vm)
+                let track_data: Vec<_> = section.tracks.iter().filter_map(|track_val| {
+                    match track_val {
+                        Value::Track(t) => Some(t.clone()),
+                        _ => None,
+                    }
+                }).collect();
 
-                    // Extract track effects and add to active effects
+                for track in &track_data {
+                    // Register this track with its effects for per-track routing
+                    let mut track_effects = Vec::new();
                     if let Some(effects) = &track.effects {
                         if let Value::Signal(signal_id) = effects {
-                            audio.add_effect(crate::audio::NodeId(signal_id.0));
+                            track_effects.push(crate::audio::NodeId(signal_id.0));
                         }
                     }
+                    let track_id = vm.audio.as_mut().unwrap().register_track(track_effects);
 
                     // Get pattern from track
                     let pattern = match &track.pattern {
                         Value::Pattern(p) => p.clone(),
                         _ => continue,
                     };
+
+                    // Check if this track has a synth closure we can invoke
+                    // to create a real signal chain (Phase 3: monophonic graph synths)
+                    let synth_closure = match &track.instrument {
+                        Value::Synth { closure, .. } => Some(closure.clone()),
+                        _ => None,
+                    };
+
+                    // If synth has a closure, invoke it to create the signal chain
+                    // and set up polyphonic voice pool (Phase 4)
+                    let mut use_synth_pool = false;
+                    if let Some(closure) = synth_closure {
+                        // Call the synth closure with placeholder arguments:
+                        // @pitch = 440.0 Hz (A4), @gate = 1.0, @velocity = 0.8
+                        let result = vm.call_closure_sync(
+                            closure,
+                            &[
+                                Value::Frequency(440.0),
+                                Value::Float(1.0),
+                                Value::Float(0.8),
+                            ],
+                        );
+
+                        if let Ok(Value::Signal(output_id)) = result {
+                            let audio = vm.audio.as_mut().unwrap();
+                            let output_node = crate::audio::NodeId(output_id.0);
+
+                            // Phase 5: Register control-rate nodes (LFOs, step sequencers)
+                            // as named modulation sources for ModulatedProcessor lookup
+                            let node_ids: Vec<_> = audio.graph.node_ids().collect();
+                            for node_id in node_ids {
+                                if let Some(node) = audio.graph.get_node(node_id) {
+                                    if node.rate == crate::audio::graph::ProcessingRate::Control {
+                                        let name = node.processor.debug_name().to_lowercase();
+                                        if let Some(cloned) = node.processor.clone_processor() {
+                                            audio.register_mod_source(&name, cloned);
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Extract the linear chain from oscillator to output
+                            let chain = audio.graph.extract_chain(output_node);
+
+                            // Clone all processors in the chain for the voice pool template
+                            if let Some(template) = audio.graph.clone_chain_processors(&chain) {
+                                let block_size = audio.config.block_size;
+                                let sample_rate = audio.config.sample_rate;
+
+                                // Create a polyphonic voice pool (8 voices)
+                                if let Some(pool) = crate::audio::SynthVoicePool::new(
+                                    &template, 8, block_size, sample_rate,
+                                ) {
+                                    audio.set_track_synth_voices(track_id, pool);
+                                    use_synth_pool = true;
+                                }
+                            }
+
+                            // Fallback: if pool creation failed, use monophonic path
+                            if !use_synth_pool {
+                                audio.set_track_synth_output(track_id, output_node);
+                            }
+                        }
+                    }
+
+                    // Re-acquire audio reference after potential closure call
+                    let audio = vm.audio.as_mut()
+                        .ok_or_else(|| RuntimeError::new("no audio engine"))?;
 
                     // Get waveform from track (extracted from synth definition)
                     let waveform = track.waveform.unwrap_or(crate::audio::Waveform::Saw);
@@ -1007,9 +1129,12 @@ impl VM {
                                 let dur_samples = audio.beats_to_samples(dur_beats);
                                 let start_samples = audio.beats_to_samples(start_beat);
 
-                                // Use the waveform from the synth definition
+                                // Both synth pool and voice-based tracks use NoteOn/NoteOff
+                                // The audio engine routes to the correct backend (SynthVoicePool
+                                // or VoiceManager) based on whether the track has a synth pool
                                 audio.schedule_note_with_waveform(
-                                    midi, *velocity, start_samples, dur_samples, waveform, None
+                                    midi, *velocity, start_samples, dur_samples,
+                                    waveform, None, Some(track_id),
                                 );
                             }
                             PatternEvent::Chord { pitches, duration, velocity, offset } => {
@@ -1022,15 +1147,18 @@ impl VM {
                                 let dur_samples = audio.beats_to_samples(dur_beats);
                                 let start_samples = audio.beats_to_samples(start_beat);
 
+                                // Schedule each pitch in the chord — polyphonic
+                                // synth pools handle true polyphony, voice-based
+                                // tracks allocate separate voices per pitch
                                 for pitch in pitches {
                                     let midi = match pitch {
                                         Value::Pitch { midi, .. } => *midi,
                                         Value::Int(n) => (*n).clamp(0, 127) as u8,
                                         _ => 60,
                                     };
-                                    // Use the waveform from the synth definition
                                     audio.schedule_note_with_waveform(
-                                        midi, *velocity, start_samples, dur_samples, waveform, None
+                                        midi, *velocity, start_samples, dur_samples,
+                                        waveform, None, Some(track_id),
                                     );
                                 }
                             }
@@ -1042,14 +1170,25 @@ impl VM {
                 }
 
                 // Calculate section duration and advance current_beat
-                // For now, assume 4 bars (16 beats) per section
-                let section_dur_beats = section.duration
-                    .as_ref()
-                    .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig))
-                    .map(|s| s * audio.tempo / 60.0)
-                    .unwrap_or(16.0);
+                let section_dur_beats = {
+                    let audio = vm.audio.as_ref().unwrap();
+                    section.duration
+                        .as_ref()
+                        .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig))
+                        .map(|s| s * audio.tempo / 60.0)
+                        .unwrap_or(16.0)
+                };
 
                 current_beat += section_dur_beats;
+            }
+
+            // Phase 6: Compute song duration from scheduled events + release tail
+            {
+                let audio = vm.audio.as_mut().unwrap();
+                let last_event = audio.scheduler.last_event_time();
+                // Add a release tail (1 second) for reverb/delay tails to decay
+                let release_tail = audio.config.sample_rate as u64;
+                audio.song_duration_samples = Some(last_event + release_tail);
             }
 
             Ok(Value::None)
@@ -2073,6 +2212,45 @@ impl VM {
         };
         self.stack.push(Value::Bool(result));
         Ok(())
+    }
+
+    /// Call a closure synchronously with the given arguments and return its result.
+    /// This is used by native functions (like play()) that need to invoke user-defined closures.
+    pub fn call_closure_sync(&mut self, closure: Gc<Closure>, args: &[Value]) -> Result<Value, RuntimeError> {
+        let arity = closure.function.arity as usize;
+        if args.len() != arity {
+            return Err(RuntimeError::new(format!(
+                "synth closure expects {} arguments but got {}",
+                arity, args.len()
+            )));
+        }
+
+        // Save current frame state
+        let saved_frames_len = self.frames.len();
+        let saved_stack_len = self.stack.len();
+
+        // Push the closure and arguments onto the stack
+        self.stack.push(Value::Closure(closure.clone()));
+        for arg in args {
+            self.stack.push(arg.clone());
+        }
+
+        // Set up the call frame
+        let closure_idx = self.closures.len();
+        self.closures.push(closure);
+        let bp = self.stack.len() - arity - 1;
+        self.frames.push(CallFrame::new(closure_idx, bp));
+
+        // Run the dispatch loop until we return from this call
+        let result = self.dispatch()?;
+
+        // Restore stack if dispatch didn't fully unwind
+        // (dispatch returns when frames are empty or we hit Return for our frame)
+        while self.frames.len() > saved_frames_len {
+            self.frames.pop();
+        }
+
+        Ok(result)
     }
 
     fn call_value(&mut self, arg_count: usize) -> Result<(), RuntimeError> {

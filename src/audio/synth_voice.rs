@@ -1,0 +1,272 @@
+//! Polyphonic synth voice pool.
+//!
+//! Each SynthVoice holds a cloned signal chain (oscillator -> filters -> effects)
+//! from a synth definition. The SynthVoicePool manages N voices for polyphonic playback.
+
+use super::graph::{Processor, ProcessContext};
+
+/// A single polyphonic synth voice with its own cloned signal chain.
+pub struct SynthVoice {
+    /// Processors in the chain, ordered from oscillator (head) to output (tail).
+    chain: Vec<Box<dyn Processor>>,
+    /// Intermediate buffers for chaining processors.
+    buffers: Vec<Vec<f32>>,
+    /// Whether this voice is currently active.
+    active: bool,
+    /// MIDI pitch of the current note.
+    pitch: u8,
+    /// Velocity of the current note.
+    velocity: f64,
+    /// Gate signal (1.0 while held, 0.0 after release).
+    gate: f64,
+    /// Time since note on (in samples).
+    age: u64,
+    /// Time since release (in samples).
+    release_time: u64,
+    /// Release duration in samples.
+    release_samples: u64,
+    /// ADSR envelope state.
+    attack_samples: u64,
+    decay_samples: u64,
+    sustain_level: f32,
+}
+
+impl SynthVoice {
+    /// Create a new voice by cloning processors from a template chain.
+    fn from_template(template: &[Box<dyn Processor>], block_size: usize, sample_rate: f64) -> Option<Self> {
+        let mut chain = Vec::with_capacity(template.len());
+        for proc in template {
+            match proc.clone_processor() {
+                Some(cloned) => chain.push(cloned),
+                None => return None, // Can't clone this processor
+            }
+        }
+
+        let buffers = (0..chain.len() + 1)
+            .map(|_| vec![0.0f32; block_size])
+            .collect();
+
+        Some(Self {
+            chain,
+            buffers,
+            active: false,
+            pitch: 60,
+            velocity: 0.0,
+            gate: 0.0,
+            age: 0,
+            release_time: 0,
+            release_samples: (sample_rate * 0.1) as u64,
+            attack_samples: (sample_rate * 0.01) as u64,
+            decay_samples: (sample_rate * 0.05) as u64,
+            sustain_level: 0.7,
+        })
+    }
+
+    /// Trigger a note on this voice.
+    fn note_on(&mut self, pitch: u8, velocity: f64) {
+        self.pitch = pitch;
+        self.velocity = velocity;
+        self.gate = 1.0;
+        self.age = 0;
+        self.release_time = 0;
+        self.active = true;
+
+        // Set frequency on the first processor (oscillator)
+        let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0) / 12.0);
+        if let Some(osc) = self.chain.first_mut() {
+            osc.reset();
+            osc.set_param("freq", freq as f32);
+        }
+    }
+
+    /// Release this voice.
+    fn note_off(&mut self) {
+        self.gate = 0.0;
+        self.release_time = 0;
+    }
+
+    /// Check if this voice has finished (release complete).
+    fn is_finished(&self) -> bool {
+        self.gate < 0.5 && self.release_time > self.release_samples
+    }
+
+    /// Calculate ADSR envelope value.
+    fn envelope(&self, sample_offset: u64) -> f32 {
+        let age = self.age + sample_offset;
+
+        if self.gate > 0.5 {
+            if age < self.attack_samples {
+                age as f32 / self.attack_samples.max(1) as f32
+            } else if age < self.attack_samples + self.decay_samples {
+                let decay_pos = (age - self.attack_samples) as f32 / self.decay_samples.max(1) as f32;
+                1.0 - (1.0 - self.sustain_level) * decay_pos
+            } else {
+                self.sustain_level
+            }
+        } else {
+            let release_pos = self.release_time + sample_offset;
+            if release_pos < self.release_samples {
+                self.sustain_level * (1.0 - release_pos as f32 / self.release_samples.max(1) as f32)
+            } else {
+                0.0
+            }
+        }
+    }
+
+    /// Process this voice for one block, returning output in the provided buffer.
+    fn process(&mut self, ctx: &ProcessContext, output: &mut [f32]) {
+        let block_size = ctx.block_size;
+
+        if !self.active {
+            output.iter_mut().take(block_size).for_each(|s| *s = 0.0);
+            return;
+        }
+
+        // Process the signal chain: each processor's output feeds the next's input
+        for (i, proc) in self.chain.iter_mut().enumerate() {
+            let (input_buf, output_buf) = if i == 0 {
+                // First processor (oscillator): no input
+                let (left, right) = self.buffers.split_at_mut(1);
+                (&left[0] as &[f32], &mut right[0])
+            } else {
+                // Subsequent processors: previous output is input
+                let (left, right) = self.buffers.split_at_mut(i);
+                (&left[i - 1] as &[f32], &mut right[0])
+            };
+
+            if i == 0 {
+                proc.process(ctx, &[], output_buf);
+            } else {
+                proc.process(ctx, &[input_buf], output_buf);
+            }
+        }
+
+        // Get the final processor's output
+        let final_idx = self.chain.len();
+        let chain_output = if final_idx > 0 {
+            &self.buffers[final_idx - 1]
+        } else {
+            // Empty chain, output silence
+            output.iter_mut().take(block_size).for_each(|s| *s = 0.0);
+            return;
+        };
+
+        // Apply ADSR envelope, velocity, and headroom
+        for i in 0..block_size.min(output.len()) {
+            let env = self.envelope(i as u64);
+            output[i] = chain_output.get(i).copied().unwrap_or(0.0)
+                * env * self.velocity as f32 * 0.3;
+        }
+
+        // Update timing
+        self.age += block_size as u64;
+        if self.gate < 0.5 {
+            self.release_time += block_size as u64;
+            if self.release_time > self.release_samples {
+                self.active = false;
+            }
+        }
+    }
+}
+
+/// Pool of polyphonic synth voices, all cloned from the same signal chain template.
+pub struct SynthVoicePool {
+    voices: Vec<SynthVoice>,
+    /// Block size for processing.
+    block_size: usize,
+    /// Sample rate.
+    sample_rate: f64,
+    /// Output mix buffer.
+    mix_buffer: Vec<f32>,
+    /// Temp buffer for individual voice processing.
+    voice_buffer: Vec<f32>,
+}
+
+impl SynthVoicePool {
+    /// Create a new voice pool from a template signal chain.
+    ///
+    /// `template` is a list of processors representing one voice's signal chain
+    /// (e.g., [Saw, Lpf, Drive]). Each voice gets a cloned copy.
+    pub fn new(
+        template: &[Box<dyn Processor>],
+        max_voices: usize,
+        block_size: usize,
+        sample_rate: f64,
+    ) -> Option<Self> {
+        let mut voices = Vec::with_capacity(max_voices);
+        for _ in 0..max_voices {
+            match SynthVoice::from_template(template, block_size, sample_rate) {
+                Some(voice) => voices.push(voice),
+                None => return None, // Template contains un-clonable processor
+            }
+        }
+
+        Some(Self {
+            voices,
+            block_size,
+            sample_rate,
+            mix_buffer: vec![0.0; block_size],
+            voice_buffer: vec![0.0; block_size],
+        })
+    }
+
+    /// Trigger a note, stealing the oldest finished voice if needed.
+    pub fn note_on(&mut self, pitch: u8, velocity: f64) {
+        // Find a free voice index, or steal the oldest
+        let mut idx = None;
+        for (i, v) in self.voices.iter().enumerate() {
+            if !v.active {
+                idx = Some(i);
+                break;
+            }
+        }
+        if idx.is_none() {
+            // Steal the oldest active voice
+            let mut oldest_age = 0;
+            for (i, v) in self.voices.iter().enumerate() {
+                if v.active && v.age >= oldest_age {
+                    oldest_age = v.age;
+                    idx = Some(i);
+                }
+            }
+        }
+
+        if let Some(i) = idx {
+            self.voices[i].note_on(pitch, velocity);
+        }
+    }
+
+    /// Release all voices playing a given pitch.
+    pub fn note_off(&mut self, pitch: u8) {
+        for voice in &mut self.voices {
+            if voice.active && voice.pitch == pitch && voice.gate > 0.5 {
+                voice.note_off();
+            }
+        }
+    }
+
+    /// Process all active voices and mix to the output buffer.
+    pub fn process(&mut self, ctx: &ProcessContext) -> &[f32] {
+        let block_size = ctx.block_size;
+        self.mix_buffer.resize(block_size, 0.0);
+        self.mix_buffer.fill(0.0);
+        self.voice_buffer.resize(block_size, 0.0);
+
+        for voice in &mut self.voices {
+            if !voice.active {
+                continue;
+            }
+            voice.process(ctx, &mut self.voice_buffer);
+            for (out, &src) in self.mix_buffer.iter_mut().zip(self.voice_buffer.iter()) {
+                *out += src;
+            }
+        }
+
+        &self.mix_buffer
+    }
+
+    /// Number of currently active voices.
+    pub fn active_count(&self) -> usize {
+        self.voices.iter().filter(|v| v.active).count()
+    }
+}

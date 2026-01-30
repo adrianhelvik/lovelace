@@ -62,6 +62,10 @@ impl Processor for Saw {
     fn debug_name(&self) -> &'static str {
         "Saw"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Saw::new(self.freq)))
+    }
 }
 
 /// Sine oscillator.
@@ -115,6 +119,10 @@ impl Processor for Sine {
 
     fn debug_name(&self) -> &'static str {
         "Sine"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Sine::new(self.freq)))
     }
 }
 
@@ -195,6 +203,10 @@ impl Processor for Square {
     fn debug_name(&self) -> &'static str {
         "Square"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Square::with_pulse_width(self.freq, self.pulse_width)))
+    }
 }
 
 /// Triangle oscillator.
@@ -256,6 +268,10 @@ impl Processor for Triangle {
     fn debug_name(&self) -> &'static str {
         "Triangle"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Triangle::new(self.freq)))
+    }
 }
 
 /// White noise generator.
@@ -296,6 +312,10 @@ impl Processor for Noise {
 
     fn debug_name(&self) -> &'static str {
         "Noise"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Noise::new()))
     }
 }
 

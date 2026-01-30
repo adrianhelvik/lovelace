@@ -48,6 +48,10 @@ impl Processor for Mixer {
     fn debug_name(&self) -> &'static str {
         "Mixer"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Mixer::with_gain(self.gain)))
+    }
 }
 
 #[cfg(test)]

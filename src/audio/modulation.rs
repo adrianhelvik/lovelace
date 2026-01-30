@@ -91,6 +91,13 @@ impl Processor for ModulatedProcessor {
     fn rate(&self) -> ProcessingRate {
         self.inner.rate()
     }
+
+    fn debug_name(&self) -> &'static str {
+        "ModulatedProcessor"
+    }
+
+    // ModulatedProcessor wraps a dyn Processor, so cloning is not straightforward.
+    // Return None to indicate this processor doesn't support cloning.
 }
 
 /// LFO waveform shapes.
@@ -222,6 +229,14 @@ impl Processor for Lfo {
 
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Control
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Lfo"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Lfo::new(self.rate, self.shape).with_offset(self.phase_offset)))
     }
 }
 
@@ -457,6 +472,18 @@ impl Processor for StepSequencer {
 
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Control
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "StepSequencer"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(
+            StepSequencer::new(self.steps.clone(), self.step_duration)
+                .with_glide(self.glide)
+                .with_mode(self.mode)
+        ))
     }
 }
 

@@ -88,6 +88,11 @@ impl Processor for Delay {
     fn debug_name(&self) -> &'static str {
         "Delay"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let time = self.delay_samples as f64 / self.sample_rate;
+        Some(Box::new(Delay::new(time, self.feedback, self.mix)))
+    }
 }
 
 /// Simple reverb using Schroeder algorithm.
@@ -211,6 +216,10 @@ impl Processor for Reverb {
     fn debug_name(&self) -> &'static str {
         "Reverb"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Reverb::new(self.size, self.damping, self.mix)))
+    }
 }
 
 /// Simple compressor.
@@ -302,6 +311,10 @@ impl Processor for Compressor {
     fn debug_name(&self) -> &'static str {
         "Compressor"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Compressor::new(self.threshold, self.ratio, self.attack, self.release)))
+    }
 }
 
 /// Soft clipping distortion.
@@ -349,6 +362,10 @@ impl Processor for Drive {
 
     fn debug_name(&self) -> &'static str {
         "Drive"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Drive::new(self.amount)))
     }
 }
 
@@ -435,6 +452,14 @@ impl Processor for Chorus {
         self.write_pos = 0;
         self.phase = 0.0;
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Chorus"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Chorus::new(self.rate, self.depth, self.mix)))
+    }
 }
 
 /// Bit crusher / sample rate reducer.
@@ -492,6 +517,14 @@ impl Processor for Bitcrush {
     fn reset(&mut self) {
         self.sample_hold = 0.0;
         self.sample_count = 0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Bitcrush"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Bitcrush::new(self.bits, self.rate_reduction)))
     }
 }
 
@@ -575,6 +608,14 @@ impl Processor for Saturate {
     }
 
     fn reset(&mut self) {}
+
+    fn debug_name(&self) -> &'static str {
+        "Saturate"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Saturate::new(self.amount).with_mode(self.mode)))
+    }
 }
 
 /// Parametric EQ with low shelf, high shelf, and peak bands.
@@ -735,6 +776,20 @@ impl Processor for Eq {
             *state = [0.0; 2];
         }
     }
+
+    fn debug_name(&self) -> &'static str {
+        "Eq"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let mut eq = Eq::new()
+            .low_shelf(self.low_shelf_freq, self.low_shelf_gain)
+            .high_shelf(self.high_shelf_freq, self.high_shelf_gain);
+        for band in &self.bands {
+            eq = eq.add_band(band.freq, band.gain, band.q);
+        }
+        Some(Box::new(eq))
+    }
 }
 
 impl Default for Eq {
@@ -808,6 +863,14 @@ impl Processor for Limiter {
 
     fn reset(&mut self) {
         self.envelope = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Limiter"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Limiter::new(self.ceiling, self.release)))
     }
 }
 
@@ -899,6 +962,14 @@ impl Processor for Flanger {
         self.buffer.fill(0.0);
         self.write_pos = 0;
         self.phase = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Flanger"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Flanger::new(self.rate, self.depth, self.feedback)))
     }
 }
 
@@ -992,6 +1063,14 @@ impl Processor for Phaser {
         }
         self.phase = 0.0;
         self.last_output = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Phaser"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Phaser::new(self.rate, self.depth, self.stages)))
     }
 }
 
@@ -1115,6 +1194,19 @@ impl Processor for Wavefolder {
 
     fn reset(&mut self) {
         self.dc_state = [0.0; 2];
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Wavefolder"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(
+            Wavefolder::new(self.amount)
+                .with_symmetry(self.symmetry)
+                .with_mix(self.mix)
+                .with_oversample(self.oversample)
+        ))
     }
 }
 
@@ -1341,6 +1433,136 @@ impl Processor for Stutter {
         self.read_pos = 0;
         self.retrigger_countdown = self.retrigger_samples;
         self.crossfade_pos = self.crossfade_length; // No crossfade at start
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Stutter"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(
+            Stutter::new(self.stutter_length, self.retrigger_samples)
+                .with_direction(self.direction)
+                .with_mix(self.mix)
+        ))
+    }
+}
+
+/// Granular pitch shifter.
+///
+/// Uses two read heads with crossfading to shift pitch by a given number of semitones.
+pub struct PitchShift {
+    buffer: Vec<f32>,
+    write_pos: usize,
+    read_pos_a: f64,
+    read_pos_b: f64,
+    pitch_ratio: f64,
+    grain_size: usize,
+    grain_pos: usize,
+    sample_rate: f64,
+}
+
+impl PitchShift {
+    /// Create a new pitch shifter.
+    ///
+    /// # Arguments
+    /// * `semitones` - Number of semitones to shift (positive = up, negative = down).
+    /// * `sample_rate` - Sample rate in Hz.
+    pub fn new(semitones: f64, sample_rate: f64) -> Self {
+        let pitch_ratio = 2.0_f64.powf(semitones / 12.0);
+        let grain_size = (0.02 * sample_rate) as usize; // 20ms grains
+        let buf_size = grain_size * 4;
+
+        Self {
+            buffer: vec![0.0; buf_size],
+            write_pos: 0,
+            read_pos_a: 0.0,
+            read_pos_b: grain_size as f64 / 2.0,
+            pitch_ratio,
+            grain_size,
+            grain_pos: 0,
+            sample_rate,
+        }
+    }
+
+    fn read_interpolated(&self, pos: f64) -> f32 {
+        let buf_len = self.buffer.len();
+        let idx = pos.rem_euclid(buf_len as f64);
+        let i0 = idx as usize % buf_len;
+        let i1 = (i0 + 1) % buf_len;
+        let frac = idx - idx.floor();
+        self.buffer[i0] * (1.0 - frac) as f32 + self.buffer[i1] * frac as f32
+    }
+
+    fn crossfade_gain(pos: usize, grain_size: usize) -> f32 {
+        // Hann window for smooth crossfade
+        let phase = pos as f64 / grain_size as f64;
+        (PI * phase).sin() as f32
+    }
+}
+
+impl Processor for PitchShift {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+        let input = inputs.first().copied().unwrap_or(&[]);
+        let buf_len = self.buffer.len();
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+
+            self.buffer[self.write_pos] = dry;
+            self.write_pos = (self.write_pos + 1) % buf_len;
+
+            // Read from two grains with crossfade
+            let a = self.read_interpolated(self.read_pos_a);
+            let b = self.read_interpolated(self.read_pos_b);
+
+            let gain_a = Self::crossfade_gain(self.grain_pos, self.grain_size);
+            let gain_b = Self::crossfade_gain(
+                (self.grain_pos + self.grain_size / 2) % self.grain_size,
+                self.grain_size,
+            );
+
+            *sample = a * gain_a + b * gain_b;
+
+            // Advance read heads by pitch ratio
+            self.read_pos_a += self.pitch_ratio;
+            self.read_pos_b += self.pitch_ratio;
+            if self.read_pos_a >= buf_len as f64 {
+                self.read_pos_a -= buf_len as f64;
+            }
+            if self.read_pos_b >= buf_len as f64 {
+                self.read_pos_b -= buf_len as f64;
+            }
+
+            self.grain_pos = (self.grain_pos + 1) % self.grain_size;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "semitones" | "pitch" => {
+                self.pitch_ratio = 2.0_f64.powf(value as f64 / 12.0);
+            }
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.write_pos = 0;
+        self.read_pos_a = 0.0;
+        self.read_pos_b = self.grain_size as f64 / 2.0;
+        self.grain_pos = 0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "PitchShift"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let semitones = 12.0 * self.pitch_ratio.log2();
+        Some(Box::new(PitchShift::new(semitones, self.sample_rate)))
     }
 }
 

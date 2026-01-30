@@ -2,7 +2,8 @@
 //!
 //! Handles voice allocation, stealing, and lifecycle management.
 
-use std::f64::consts::PI;
+use crate::audio::graph::{Processor, ProcessContext};
+use crate::audio::BufferPool;
 
 /// Waveform type for oscillator synthesis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -16,6 +17,18 @@ pub enum Waveform {
     Square,
     /// Triangle wave (softer than square, odd harmonics with faster rolloff).
     Triangle,
+}
+
+impl Waveform {
+    /// Create a polyBLEP oscillator processor for this waveform type.
+    pub fn create_oscillator(self, freq: f64) -> Box<dyn Processor> {
+        match self {
+            Waveform::Saw => Box::new(crate::stdlib::Saw::new(freq)),
+            Waveform::Sine => Box::new(crate::stdlib::Sine::new(freq)),
+            Waveform::Square => Box::new(crate::stdlib::Square::new(freq)),
+            Waveform::Triangle => Box::new(crate::stdlib::Triangle::new(freq)),
+        }
+    }
 }
 
 /// Unique identifier for a voice.
@@ -63,12 +76,16 @@ pub struct Voice {
     pub age: u64,
     /// Time since release (in samples).
     pub release_time: u64,
-    /// Oscillator phase (0.0-1.0).
-    phase: f64,
     /// Output buffer for this voice.
     output: Vec<f32>,
+    /// Oscillator buffer (filled by processor, before envelope).
+    osc_buffer: Vec<f32>,
     /// Waveform type for this voice.
     pub waveform: Waveform,
+    /// PolyBLEP oscillator processor (replaces naive generate_sample).
+    oscillator: Option<Box<dyn Processor>>,
+    /// Track this voice belongs to (for per-track routing).
+    pub track_id: Option<u32>,
     /// ADSR attack time in samples.
     pub attack: u64,
     /// ADSR decay time in samples.
@@ -89,9 +106,11 @@ impl Voice {
             gate: 0.0,
             age: 0,
             release_time: 0,
-            phase: 0.0,
             output: vec![0.0; block_size],
+            osc_buffer: vec![0.0; block_size],
             waveform: Waveform::default(),
+            oscillator: None,
+            track_id: None,
             // Default ADSR: 10ms attack, 50ms decay, 0.7 sustain, 100ms release
             attack: (sample_rate * 0.01) as u64,
             decay: (sample_rate * 0.05) as u64,
@@ -108,6 +127,12 @@ impl Voice {
         self.age = 0;
         self.release_time = 0;
         self.state = VoiceState::Playing;
+
+        // Create a fresh polyBLEP oscillator at the note's frequency
+        let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0) / 12.0);
+        let mut osc = self.waveform.create_oscillator(freq);
+        osc.reset();
+        self.oscillator = Some(osc);
     }
 
     /// Release the voice.
@@ -130,37 +155,17 @@ impl Voice {
         self.gate = 0.0;
         self.age = 0;
         self.release_time = 0;
-        self.phase = 0.0;
         self.output.fill(0.0);
+        self.osc_buffer.fill(0.0);
         self.waveform = Waveform::default();
+        self.oscillator = None;
+        self.track_id = None;
         // Keep ADSR values (they're set per-voice at note_on)
     }
 
     /// Get the frequency in Hz for the current pitch.
     pub fn frequency(&self) -> f64 {
         440.0 * 2.0_f64.powf((self.pitch as f64 - 69.0) / 12.0)
-    }
-
-    /// Generate a sample based on the current waveform and phase.
-    fn generate_sample(&self) -> f32 {
-        match self.waveform {
-            Waveform::Saw => {
-                // Sawtooth: phase 0->1 maps to output -1->1
-                (self.phase * 2.0 - 1.0) as f32
-            }
-            Waveform::Sine => {
-                // Sine wave
-                (self.phase * 2.0 * PI).sin() as f32
-            }
-            Waveform::Square => {
-                // Square wave: 1 for first half, -1 for second half
-                if self.phase < 0.5 { 1.0 } else { -1.0 }
-            }
-            Waveform::Triangle => {
-                // Triangle wave: rises 0->0.5, falls 0.5->1
-                (4.0 * (self.phase - 0.5).abs() - 1.0) as f32
-            }
-        }
     }
 
     /// Calculate ADSR envelope value for a given sample offset.
@@ -193,32 +198,40 @@ impl Voice {
     }
 
     /// Process this voice and fill output buffer with audio samples.
+    ///
+    /// Uses polyBLEP oscillators from stdlib for alias-free waveform generation,
+    /// then applies ADSR envelope, velocity, and headroom scaling.
     pub fn process(&mut self, block_size: usize, sample_rate: f64) {
         self.output.resize(block_size, 0.0);
+        self.osc_buffer.resize(block_size, 0.0);
 
         if self.state == VoiceState::Free || self.state == VoiceState::Finished {
             self.output.fill(0.0);
             return;
         }
 
-        let freq = self.frequency();
-        let phase_inc = freq / sample_rate;
+        // Generate oscillator output using polyBLEP processor
+        if let Some(osc) = &mut self.oscillator {
+            // Create a minimal ProcessContext for the oscillator
+            let mut buffers = BufferPool::new(block_size, 2);
+            let ctx = ProcessContext {
+                sample_rate,
+                block_size,
+                buffers: &mut buffers,
+                time_samples: 0,
+                tempo: 120.0,
+                time_sig: (4, 4),
+                mod_sources: None,
+            };
+            osc.process(&ctx, &[], &mut self.osc_buffer);
+        } else {
+            self.osc_buffer.fill(0.0);
+        }
 
+        // Apply ADSR envelope, velocity, and headroom
         for i in 0..block_size {
-            // Generate waveform sample
-            let sample = self.generate_sample();
-
-            // Calculate ADSR envelope
             let env = self.calculate_envelope(i as u64);
-
-            // Apply envelope, velocity, and headroom
-            self.output[i] = sample * env * self.velocity as f32 * 0.3;
-
-            // Advance phase
-            self.phase += phase_inc;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
-            }
+            self.output[i] = self.osc_buffer[i] * env * self.velocity as f32 * 0.3;
         }
 
         // Update timing
@@ -402,6 +415,53 @@ impl VoiceManager {
                     voice.process(block_size, sample_rate);
 
                     // Mix voice output into buffer
+                    for (i, sample) in self.mix_buffer.iter_mut().enumerate().take(block_size) {
+                        if i < voice.output.len() {
+                            *sample += voice.output[i];
+                        }
+                    }
+                }
+            }
+        }
+
+        &self.mix_buffer
+    }
+
+    /// Process voices for a specific track and mix into the provided buffer.
+    pub fn process_track(&mut self, track_id: u32, block_size: usize, sample_rate: f64, out: &mut [f32]) {
+        out.iter_mut().take(block_size).for_each(|s| *s = 0.0);
+
+        for voice in &mut self.voices {
+            match voice.state {
+                VoiceState::Free | VoiceState::Finished => continue,
+                VoiceState::Playing | VoiceState::Releasing => {
+                    if voice.track_id != Some(track_id) {
+                        continue;
+                    }
+                    voice.process(block_size, sample_rate);
+                    for (i, sample) in out.iter_mut().enumerate().take(block_size) {
+                        if i < voice.output.len() {
+                            *sample += voice.output[i];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Process voices that don't belong to any track (legacy path).
+    pub fn process_untracked(&mut self, block_size: usize, sample_rate: f64) -> &[f32] {
+        self.mix_buffer.resize(block_size, 0.0);
+        self.mix_buffer.fill(0.0);
+
+        for voice in &mut self.voices {
+            match voice.state {
+                VoiceState::Free | VoiceState::Finished => continue,
+                VoiceState::Playing | VoiceState::Releasing => {
+                    if voice.track_id.is_some() {
+                        continue; // Skip tracked voices
+                    }
+                    voice.process(block_size, sample_rate);
                     for (i, sample) in self.mix_buffer.iter_mut().enumerate().take(block_size) {
                         if i < voice.output.len() {
                             *sample += voice.output[i];

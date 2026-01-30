@@ -69,6 +69,12 @@ pub trait Processor: Send {
     fn debug_name(&self) -> &'static str {
         "Unknown"
     }
+
+    /// Clone this processor into a fresh instance with the same parameters but reset state.
+    /// Used for polyphonic voice cloning. Returns None if this processor doesn't support cloning.
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        None
+    }
 }
 
 /// A node in the signal graph.
@@ -319,6 +325,46 @@ impl SignalGraph {
         self.nodes.get(&id).map(|n| n.inputs.as_slice())
     }
 
+    /// Extract a linear signal chain ending at the given output node.
+    /// Returns processors in order from source (oscillator) to sink (output).
+    /// Only works for simple linear chains (each node has at most one audio input).
+    pub fn extract_chain(&self, output: NodeId) -> Vec<NodeId> {
+        let mut chain = Vec::new();
+        let mut current = output;
+
+        // Walk backwards from output to source
+        loop {
+            chain.push(current);
+            match self.nodes.get(&current) {
+                Some(node) if !node.inputs.is_empty() => {
+                    // Follow the first (audio) input
+                    current = node.inputs[0];
+                }
+                _ => break,
+            }
+        }
+
+        chain.reverse(); // Source first, output last
+        chain
+    }
+
+    /// Clone processors from a chain of node IDs.
+    /// Returns None if any processor in the chain doesn't support cloning.
+    pub fn clone_chain_processors(&self, chain: &[NodeId]) -> Option<Vec<Box<dyn Processor>>> {
+        let mut processors = Vec::with_capacity(chain.len());
+        for &id in chain {
+            if let Some(node) = self.nodes.get(&id) {
+                match node.processor.clone_processor() {
+                    Some(cloned) => processors.push(cloned),
+                    None => return None,
+                }
+            } else {
+                return None;
+            }
+        }
+        Some(processors)
+    }
+
     /// Create a new mixing bus.
     /// Returns the node ID of the bus's summing node.
     pub fn create_bus(&mut self, name: &str) -> NodeId {
@@ -431,6 +477,10 @@ impl Processor for PassThrough {
     fn debug_name(&self) -> &'static str {
         "PassThrough"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(PassThrough))
+    }
 }
 
 /// A constant value processor.
@@ -463,6 +513,10 @@ impl Processor for Constant {
 
     fn debug_name(&self) -> &'static str {
         "Constant"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Constant::new(self.value)))
     }
 }
 
@@ -506,6 +560,10 @@ impl Processor for BusMixer {
 
     fn debug_name(&self) -> &'static str {
         "BusMixer"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(BusMixer { gain: self.gain }))
     }
 }
 

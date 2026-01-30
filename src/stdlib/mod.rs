@@ -13,6 +13,6 @@ pub mod sampler;
 pub use osc::{Saw, Sine, Square, Triangle, Noise, Wavetable, SuperSaw, DetuneSpread};
 pub use filter::{Lpf, Hpf, Bpf, Svf, FilterMode, LadderFilter};
 pub use env::{Adsr, Ar, Lfo, EnvCurve};
-pub use fx::{Delay, Reverb, Compressor, Drive, Chorus, Bitcrush, Saturate, SaturateMode, Eq, Limiter, Flanger, Phaser, Wavefolder, Stutter, StutterDirection};
+pub use fx::{Delay, Reverb, Compressor, Drive, Chorus, Bitcrush, Saturate, SaturateMode, Eq, Limiter, Flanger, Phaser, Wavefolder, Stutter, StutterDirection, PitchShift};
 pub use mix::Mixer;
 pub use sampler::{Sampler, OneShotSampler};
