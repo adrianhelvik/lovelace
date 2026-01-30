@@ -1,0 +1,113 @@
+// =============================================================================
+// Pipeline Demo
+// Demonstrates the connected playback pipeline: polyBLEP oscillators,
+// per-track effects, polyphonic synth chains, and LFO modulation.
+// =============================================================================
+
+const BPM = 128
+
+// --- Synths ----------------------------------------------------------------
+
+// Filtered saw bass: signal chain runs through a real lowpass filter
+synth bass {
+  out = saw(@pitch) -> lpf(600, 0.6)
+}
+
+// Bright pad: sine oscillator with gentle filtering
+synth pad {
+  out = sine(@pitch) -> lpf(3000, 0.3)
+}
+
+// Lead with square wave and tighter filter
+synth lead {
+  out = square(@pitch) -> lpf(1800, 0.4)
+}
+
+// Wobble bass: LFO modulates filter cutoff for dubstep-style movement
+synth wobble {
+  node my_lfo = lfo(2, "sine")
+  node my_osc = saw(@pitch)
+  out = my_osc -> lpf_mod(300, my_lfo, 1500, 0.7)
+}
+
+// --- Patterns --------------------------------------------------------------
+
+// Bass: driving eighth-note riff
+pattern bass_riff {
+  E2:1/8 >> E2:1/8 >> G2:1/8 >> A2:1/8
+  >> B2:1/8 >> A2:1/8 >> G2:1/8 >> E2:1/8
+}
+
+// Pad: polyphonic chords (tests Phase 4 voice cloning)
+pattern pad_chords {
+  [E3 G3 B3]:2 >> [C3 E3 G3]:2
+}
+
+// Lead melody over the top
+pattern lead_melody {
+  B4:1/4 >> E5:1/4 >> D5:1/8 >> B4:1/8 >> A4:1/4
+  >> G4:1/4 >> A4:1/4 >> B4:1/2
+}
+
+// Wobble: sustained low note for the drop
+pattern wobble_line {
+  E1:4
+}
+
+// --- Tracks (each gets independent effects) --------------------------------
+
+// Bass: dry and punchy
+track bass_track {
+  bass plays bass_riff
+}
+
+// Pad: drenched in reverb (only the pad, not the bass -- Phase 2 isolation)
+track pad_track {
+  pad plays pad_chords -> reverb(0.8, 0.3, 0.5)
+}
+
+// Lead: delay for rhythmic echoes
+track lead_track {
+  lead plays lead_melody -> delay(0.375, 0.35, 0.4)
+}
+
+// Wobble: drive for grit
+track wobble_track {
+  wobble plays wobble_line -> drive(0.6)
+}
+
+// --- Sections --------------------------------------------------------------
+
+section intro {
+  pad_track:4bars
+}
+
+section verse {
+  bass_track:4bars
+}
+
+section chorus {
+  bass_track:4bars
+  lead_track:4bars
+}
+
+section drop {
+  wobble_track:4bars
+}
+
+// --- Song ------------------------------------------------------------------
+
+song pipeline_demo {
+  ctx tempo = BPM
+  ctx time = 4/4
+
+  structure {
+    intro
+    >> verse
+    >> chorus
+    >> drop
+    >> chorus
+  }
+}
+
+play(pipeline_demo)
