@@ -58,6 +58,8 @@ pub enum MusicalEvent {
     /// End a note.
     NoteOff {
         voice: VoiceId,
+        pitch: u8,
+        track_id: Option<u32>,
     },
     /// Change a parameter on a signal graph node.
     ParamChange {
@@ -170,7 +172,7 @@ impl Scheduler {
 
         self.schedule(ScheduledEvent {
             time_samples: start_samples + duration_samples,
-            event: MusicalEvent::NoteOff { voice },
+            event: MusicalEvent::NoteOff { voice, pitch, track_id },
         });
     }
 
@@ -312,6 +314,8 @@ mod tests {
             time_samples: 200,
             event: MusicalEvent::NoteOff {
                 voice: VoiceId(0),
+                pitch: 60,
+                track_id: None,
             },
         });
 

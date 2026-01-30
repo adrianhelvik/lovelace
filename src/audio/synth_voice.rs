@@ -130,8 +130,8 @@ impl SynthVoice {
                 (&left[0] as &[f32], &mut right[0])
             } else {
                 // Subsequent processors: previous output is input
-                let (left, right) = self.buffers.split_at_mut(i);
-                (&left[i - 1] as &[f32], &mut right[0])
+                let (left, right) = self.buffers.split_at_mut(i + 1);
+                (&left[i] as &[f32], &mut right[0])
             };
 
             if i == 0 {
@@ -144,7 +144,7 @@ impl SynthVoice {
         // Get the final processor's output
         let final_idx = self.chain.len();
         let chain_output = if final_idx > 0 {
-            &self.buffers[final_idx - 1]
+            &self.buffers[final_idx]
         } else {
             // Empty chain, output silence
             output.iter_mut().take(block_size).for_each(|s| *s = 0.0);
@@ -268,5 +268,138 @@ impl SynthVoicePool {
     /// Number of currently active voices.
     pub fn active_count(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::graph::{Constant, PassThrough};
+    use crate::audio::buffer::BufferPool;
+
+    fn make_ctx(sample_rate: f64, block_size: usize) -> ProcessContext<'static> {
+        let buffers = Box::leak(Box::new(BufferPool::new(block_size, 8)));
+        ProcessContext {
+            sample_rate,
+            block_size,
+            buffers,
+            time_samples: 0,
+            tempo: 120.0,
+            time_sig: (4, 4),
+            mod_sources: None,
+        }
+    }
+
+    fn rms(buf: &[f32]) -> f32 {
+        let sum: f32 = buf.iter().map(|s| s * s).sum();
+        (sum / buf.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn single_processor_chain_produces_output() {
+        let template: Vec<Box<dyn Processor>> = vec![Box::new(Constant::new(0.5))];
+        let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        pool.note_on(69, 0.8);
+
+        let ctx = make_ctx(44100.0, 256);
+        let output = pool.process(&ctx);
+        assert!(rms(output) > 0.01, "single-processor chain should produce output, got rms={}", rms(output));
+    }
+
+    #[test]
+    fn three_processor_chain_passes_signal() {
+        let template: Vec<Box<dyn Processor>> = vec![
+            Box::new(Constant::new(0.5)),
+            Box::new(PassThrough),
+            Box::new(PassThrough),
+        ];
+        let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        pool.note_on(69, 0.8);
+
+        let ctx = make_ctx(44100.0, 256);
+        let output = pool.process(&ctx);
+        assert!(rms(output) > 0.01, "three-processor chain should pass signal through, got rms={}", rms(output));
+    }
+
+    #[test]
+    fn saw_oscillator_through_voice_pool() {
+        use crate::stdlib::osc::Saw;
+
+        let template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(440.0))];
+        let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        pool.note_on(69, 0.8);
+
+        let ctx = make_ctx(44100.0, 256);
+        let output = pool.process(&ctx);
+        assert!(rms(output) > 0.01, "saw oscillator should produce output, got rms={}", rms(output));
+    }
+
+    #[test]
+    fn lpf_reduces_energy() {
+        use crate::stdlib::osc::Saw;
+        use crate::stdlib::filter::Lpf;
+
+        let dry_template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(440.0))];
+        let filtered_template: Vec<Box<dyn Processor>> = vec![
+            Box::new(Saw::new(440.0)),
+            Box::new(Lpf::new(500.0, 0.5)),
+        ];
+
+        let mut dry_pool = SynthVoicePool::new(&dry_template, 4, 256, 44100.0).unwrap();
+        let mut filt_pool = SynthVoicePool::new(&filtered_template, 4, 256, 44100.0).unwrap();
+
+        dry_pool.note_on(69, 0.8);
+        filt_pool.note_on(69, 0.8);
+
+        let ctx = make_ctx(44100.0, 256);
+        let dry_output = dry_pool.process(&ctx).to_vec();
+
+        let ctx2 = make_ctx(44100.0, 256);
+        let filt_output = filt_pool.process(&ctx2).to_vec();
+
+        let dry_rms = rms(&dry_output);
+        let filt_rms = rms(&filt_output);
+
+        assert!(filt_rms < dry_rms, "filter should reduce energy: dry_rms={}, filt_rms={}", dry_rms, filt_rms);
+        assert!(filt_rms > 0.001, "filter should not kill signal entirely, got rms={}", filt_rms);
+    }
+
+    #[test]
+    fn note_off_releases_voice() {
+        let template: Vec<Box<dyn Processor>> = vec![Box::new(Constant::new(0.5))];
+        let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        pool.note_on(69, 0.8);
+        assert_eq!(pool.active_count(), 1);
+
+        pool.note_off(69);
+
+        // Process several blocks to allow release envelope to finish
+        let ctx = make_ctx(44100.0, 256);
+        for _ in 0..50 {
+            pool.process(&ctx);
+        }
+
+        assert_eq!(pool.active_count(), 0, "voice should be released after note_off and release envelope");
+    }
+
+    #[test]
+    fn peak_output_within_sane_range() {
+        use crate::stdlib::osc::Saw;
+
+        let template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(440.0))];
+        let mut pool = SynthVoicePool::new(&template, 8, 256, 44100.0).unwrap();
+
+        // Trigger 4 simultaneous notes
+        pool.note_on(60, 0.8);
+        pool.note_on(64, 0.8);
+        pool.note_on(67, 0.8);
+        pool.note_on(72, 0.8);
+
+        let ctx = make_ctx(44100.0, 256);
+        let output = pool.process(&ctx);
+
+        let peak = output.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak < 1.5, "peak should not clip: peak={}", peak);
+        assert!(peak > 0.01, "output should not be silent: peak={}", peak);
     }
 }

@@ -1106,7 +1106,6 @@ impl VM {
 
                     // If synth has a closure, invoke it to create the signal chain
                     // and set up polyphonic voice pool (Phase 4)
-                    let mut use_synth_pool = false;
                     if let Some(closure) = synth_closure {
                         // Call the synth closure with placeholder arguments:
                         // @pitch = 440.0 Hz (A4), @gate = 1.0, @velocity = 0.8
@@ -1150,14 +1149,12 @@ impl VM {
                                     &template, 8, block_size, sample_rate,
                                 ) {
                                     audio.set_track_synth_voices(track_id, pool);
-                                    use_synth_pool = true;
                                 }
                             }
 
-                            // Fallback: if pool creation failed, use monophonic path
-                            if !use_synth_pool {
-                                audio.set_track_synth_output(track_id, output_node);
-                            }
+                            // Fallback: if pool creation failed, let the track
+                            // use the voice-based path (basic waveform synthesis)
+                            // rather than the monophonic graph path which is unimplemented.
                         }
                     }
 

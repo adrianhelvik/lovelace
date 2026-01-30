@@ -292,10 +292,22 @@ impl AudioEngine {
                     self.voices.note_on(voice, pitch, velocity);
                 }
             }
-            MusicalEvent::NoteOff { voice } => {
-                // Try synth voice pools first (by checking if any pool has this pitch active)
-                // For simplicity, also release from VoiceManager
-                self.voices.note_off(voice);
+            MusicalEvent::NoteOff { voice, pitch, track_id } => {
+                let has_synth_pool = track_id
+                    .and_then(|tid| self.tracks.iter().find(|t| t.track_id == tid))
+                    .map(|t| t.synth_voices.is_some())
+                    .unwrap_or(false);
+
+                if has_synth_pool {
+                    let tid = track_id.unwrap();
+                    if let Some(track) = self.tracks.iter_mut().find(|t| t.track_id == tid) {
+                        if let Some(pool) = &mut track.synth_voices {
+                            pool.note_off(pitch);
+                        }
+                    }
+                } else {
+                    self.voices.note_off(voice);
+                }
             }
             MusicalEvent::ParamChange { node_id, param, value } => {
                 let nid = graph::NodeId(node_id);
@@ -374,7 +386,7 @@ impl AudioEngine {
 
         self.scheduler.schedule(ScheduledEvent {
             time_samples: start_time + duration_samples,
-            event: MusicalEvent::NoteOff { voice: voice_id },
+            event: MusicalEvent::NoteOff { voice: voice_id, pitch, track_id },
         });
 
         voice_id

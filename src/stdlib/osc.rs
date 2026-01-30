@@ -392,6 +392,10 @@ impl Processor for Wavetable {
     fn debug_name(&self) -> &'static str {
         "Wavetable"
     }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Wavetable::new(self.table.clone(), self.freq)))
+    }
 }
 
 /// PolyBLEP (polynomial band-limited step) for anti-aliasing.
@@ -691,6 +695,15 @@ impl Processor for SuperSaw {
 
     fn debug_name(&self) -> &'static str {
         "SuperSaw"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(
+            SuperSaw::new(self.freq, self.num_voices, self.detune_cents)
+                .with_spread(self.spread)
+                .with_detune_spread(self.detune_spread)
+                .with_mix(self.mix)
+        ))
     }
 }
 

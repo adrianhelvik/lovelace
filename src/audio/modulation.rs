@@ -96,8 +96,12 @@ impl Processor for ModulatedProcessor {
         "ModulatedProcessor"
     }
 
-    // ModulatedProcessor wraps a dyn Processor, so cloning is not straightforward.
-    // Return None to indicate this processor doesn't support cloning.
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let inner = self.inner.clone_processor()?;
+        let mut cloned = ModulatedProcessor::new(inner);
+        cloned.param_mods = self.param_mods.clone();
+        Some(Box::new(cloned))
+    }
 }
 
 /// LFO waveform shapes.
