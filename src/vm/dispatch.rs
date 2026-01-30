@@ -1,5 +1,6 @@
 //! Instruction dispatch loop for the Lovelace VM.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -108,6 +109,10 @@ pub enum OpCode {
     SetBusEffects = 141,
     SendToBus = 142,
 
+    // Envelopes
+    MakeLineEnvelope = 145,
+    MakeCurveEnvelope = 146,
+
     // Modulation
     MakeModulatedParam = 150,
 
@@ -119,9 +124,83 @@ pub enum OpCode {
     SetContext = 170,
 }
 
-impl From<u8> for OpCode {
-    fn from(byte: u8) -> Self {
-        unsafe { std::mem::transmute(byte) }
+impl TryFrom<u8> for OpCode {
+    type Error = u8;
+
+    fn try_from(byte: u8) -> Result<Self, u8> {
+        match byte {
+            0 => Ok(OpCode::Const),
+            1 => Ok(OpCode::ConstLong),
+            2 => Ok(OpCode::Pop),
+            3 => Ok(OpCode::Dup),
+            10 => Ok(OpCode::GetLocal),
+            11 => Ok(OpCode::SetLocal),
+            12 => Ok(OpCode::GetUpvalue),
+            13 => Ok(OpCode::SetUpvalue),
+            14 => Ok(OpCode::GetGlobal),
+            15 => Ok(OpCode::SetGlobal),
+            16 => Ok(OpCode::DefineGlobal),
+            17 => Ok(OpCode::GetCtx),
+            20 => Ok(OpCode::Add),
+            21 => Ok(OpCode::Sub),
+            22 => Ok(OpCode::Mul),
+            23 => Ok(OpCode::Div),
+            24 => Ok(OpCode::Mod),
+            25 => Ok(OpCode::Pow),
+            26 => Ok(OpCode::Neg),
+            30 => Ok(OpCode::Eq),
+            31 => Ok(OpCode::Ne),
+            32 => Ok(OpCode::Lt),
+            33 => Ok(OpCode::Le),
+            34 => Ok(OpCode::Gt),
+            35 => Ok(OpCode::Ge),
+            40 => Ok(OpCode::Not),
+            41 => Ok(OpCode::And),
+            42 => Ok(OpCode::Or),
+            50 => Ok(OpCode::Jump),
+            51 => Ok(OpCode::JumpIfFalse),
+            52 => Ok(OpCode::JumpIfTrue),
+            53 => Ok(OpCode::Loop),
+            60 => Ok(OpCode::Call),
+            61 => Ok(OpCode::Return),
+            62 => Ok(OpCode::Closure),
+            70 => Ok(OpCode::Arrow),
+            71 => Ok(OpCode::Pipe),
+            72 => Ok(OpCode::Sequence),
+            73 => Ok(OpCode::Parallel),
+            80 => Ok(OpCode::MakePitch),
+            81 => Ok(OpCode::MakeDuration),
+            82 => Ok(OpCode::MakeRatio),
+            83 => Ok(OpCode::MakeArray),
+            84 => Ok(OpCode::MakeObject),
+            85 => Ok(OpCode::MakePattern),
+            86 => Ok(OpCode::MakeTrack),
+            87 => Ok(OpCode::MakeSection),
+            88 => Ok(OpCode::MakeSong),
+            89 => Ok(OpCode::MakeTrackWithEffects),
+            90 => Ok(OpCode::PushContext),
+            91 => Ok(OpCode::PopContext),
+            100 => Ok(OpCode::Print),
+            101 => Ok(OpCode::None),
+            102 => Ok(OpCode::True),
+            103 => Ok(OpCode::False),
+            110 => Ok(OpCode::GetIndex),
+            111 => Ok(OpCode::SetIndex),
+            112 => Ok(OpCode::GetProperty),
+            113 => Ok(OpCode::SetProperty),
+            120 => Ok(OpCode::SetDuration),
+            130 => Ok(OpCode::Schedule),
+            140 => Ok(OpCode::MakeBus),
+            141 => Ok(OpCode::SetBusEffects),
+            142 => Ok(OpCode::SendToBus),
+            145 => Ok(OpCode::MakeLineEnvelope),
+            146 => Ok(OpCode::MakeCurveEnvelope),
+            150 => Ok(OpCode::MakeModulatedParam),
+            160 => Ok(OpCode::MakeDuck),
+            161 => Ok(OpCode::MakeMaster),
+            170 => Ok(OpCode::SetContext),
+            _ => Err(byte),
+        }
     }
 }
 
@@ -132,7 +211,7 @@ pub struct VM {
     globals: Globals,
     heap: GcHeap,
     closures: Vec<Gc<Closure>>,
-    open_upvalues: Vec<Gc<Upvalue>>,
+    open_upvalues: Vec<Gc<RefCell<Upvalue>>>,
     context_stack: Vec<HashMap<String, Value>>,
     /// Native functions registered with the VM.
     natives: HashMap<String, Gc<NativeFunction>>,
@@ -1030,244 +1109,251 @@ impl VM {
                 Value::Song(s) => s.clone(),
                 _ => return Err(RuntimeError::new("play() requires a Song argument")),
             };
-
-            // Set song tempo (scoped borrow)
-            {
-                let audio = vm.audio.as_mut()
-                    .ok_or_else(|| RuntimeError::new("no audio engine for playback"))?;
-                audio.set_tempo(song.tempo);
-                audio.set_time_signature(song.time_sig.0, song.time_sig.1);
-            }
-
-            let mut current_beat: f64 = 0.0;
-
-            // Process each section
-            for section_val in &song.sections {
-                let section = match section_val {
-                    Value::Section(s) => s.clone(),
-                    _ => continue,
-                };
-
-                // Apply section tempo if specified (scoped borrow)
-                if let Some(tempo_val) = &section.tempo {
-                    if let Some(t) = tempo_val.as_float() {
-                        let audio = vm.audio.as_mut().unwrap();
-                        audio.set_tempo(t);
-                    }
-                }
-
-                // Clear effects from previous section
-                vm.audio.as_mut().unwrap().clear_effects();
-
-                // Collect track data before processing (to avoid borrow conflicts with vm)
-                let track_data: Vec<_> = section.tracks.iter().filter_map(|track_val| {
-                    match track_val {
-                        Value::Track(t) => Some(t.clone()),
-                        _ => None,
-                    }
-                }).collect();
-
-                let mut max_pattern_extent: f64 = 0.0;
-                for track in &track_data {
-                    // Register this track with cloned effect processors
-                    let mut track_effect_processors: Vec<Box<dyn crate::audio::Processor>> = Vec::new();
-                    if let Some(effects) = &track.effects {
-                        if let Value::Signal(signal_id) = effects {
-                            let tail = crate::audio::NodeId(signal_id.0);
-                            let audio = vm.audio.as_ref().unwrap();
-                            let chain = audio.graph.extract_chain(tail);
-                            for &node_id in &chain {
-                                if let Some(node) = audio.graph.get_node(node_id) {
-                                    if let Some(cloned) = node.processor.clone_processor() {
-                                        track_effect_processors.push(cloned);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let track_id = vm.audio.as_mut().unwrap().register_track(track_effect_processors);
-
-                    // Get pattern from track
-                    let pattern = match &track.pattern {
-                        Value::Pattern(p) => p.clone(),
-                        _ => continue,
-                    };
-
-                    // Check if this track has a synth closure we can invoke
-                    // to create a real signal chain (Phase 3: monophonic graph synths)
-                    let (synth_closure, synth_adsr, synth_pitch_env) = match &track.instrument {
-                        Value::Synth { closure, adsr, pitch_env, .. } => (Some(closure.clone()), *adsr, *pitch_env),
-                        Value::DrumSynth { adsr, pitch_env, .. } => {
-                            let (a, d, s, r) = *adsr;
-                            (None, Some((a, d, s, r)), *pitch_env)
-                        }
-                        _ => (None, None, None),
-                    };
-
-                    // If synth has a closure, invoke it to create the signal chain
-                    // and set up polyphonic voice pool (Phase 4)
-                    if let Some(closure) = synth_closure {
-                        // Call the synth closure with placeholder arguments:
-                        // @pitch = 440.0 Hz (A4), @gate = 1.0, @velocity = 0.8
-                        let result = vm.call_closure_sync(
-                            closure,
-                            &[
-                                Value::Frequency(440.0),
-                                Value::Float(1.0),
-                                Value::Float(0.8),
-                            ],
-                        );
-
-                        if let Ok(Value::Signal(output_id)) = result {
-                            let audio = vm.audio.as_mut().unwrap();
-                            let output_node = crate::audio::NodeId(output_id.0);
-
-                            // Phase 5: Register control-rate nodes (LFOs, step sequencers)
-                            // as named modulation sources for ModulatedProcessor lookup
-                            let node_ids: Vec<_> = audio.graph.node_ids().collect();
-                            for node_id in node_ids {
-                                if let Some(node) = audio.graph.get_node(node_id) {
-                                    if node.rate == crate::audio::graph::ProcessingRate::Control {
-                                        let name = node.processor.debug_name().to_lowercase();
-                                        if let Some(cloned) = node.processor.clone_processor() {
-                                            audio.register_mod_source(&name, cloned);
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Extract the linear chain from oscillator to output
-                            let chain = audio.graph.extract_chain(output_node);
-
-                            // Clone all processors in the chain for the voice pool template
-                            if let Some(template) = audio.graph.clone_chain_processors(&chain) {
-                                let block_size = audio.config.block_size;
-                                let sample_rate = audio.config.sample_rate;
-
-                                // Create a polyphonic voice pool (8 voices)
-                                if let Some(pool) = crate::audio::SynthVoicePool::new(
-                                    &template, 8, block_size, sample_rate,
-                                ) {
-                                    audio.set_track_synth_voices(track_id, pool);
-                                }
-                            }
-
-                            // Fallback: if pool creation failed, let the track
-                            // use the voice-based path (basic waveform synthesis)
-                            // rather than the monophonic graph path which is unimplemented.
-                        }
-                    }
-
-                    // Re-acquire audio reference after potential closure call
-                    let audio = vm.audio.as_mut()
-                        .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-
-                    // Get waveform from track (extracted from synth definition)
-                    let waveform = track.waveform.unwrap_or(crate::audio::Waveform::Saw);
-
-                    // Schedule each pattern event, tracking max extent for section duration
-                    for event in &pattern.elements {
-                        match event {
-                            PatternEvent::Note { pitch, duration, velocity, offset } => {
-                                let midi = match pitch {
-                                    Value::Pitch { midi, .. } => *midi,
-                                    Value::Int(n) => (*n).clamp(0, 127) as u8,
-                                    _ => 60,
-                                };
-
-                                let dur_beats = duration
-                                    .duration_to_seconds(audio.tempo, audio.time_sig)
-                                    .map(|s| s * audio.tempo / 60.0)
-                                    .unwrap_or(1.0);
-
-                                let start_beat = current_beat + offset;
-                                let end_beat = offset + dur_beats;
-                                if end_beat > max_pattern_extent {
-                                    max_pattern_extent = end_beat;
-                                }
-                                let dur_samples = audio.beats_to_samples(dur_beats);
-                                let start_samples = audio.beats_to_samples(start_beat);
-
-                                audio.schedule_note_full(
-                                    midi, *velocity, start_samples, dur_samples,
-                                    waveform, synth_adsr, Some(track_id), synth_pitch_env,
-                                );
-                            }
-                            PatternEvent::Chord { pitches, duration, velocity, offset } => {
-                                let dur_beats = duration
-                                    .duration_to_seconds(audio.tempo, audio.time_sig)
-                                    .map(|s| s * audio.tempo / 60.0)
-                                    .unwrap_or(1.0);
-
-                                let start_beat = current_beat + offset;
-                                let end_beat = offset + dur_beats;
-                                if end_beat > max_pattern_extent {
-                                    max_pattern_extent = end_beat;
-                                }
-                                let dur_samples = audio.beats_to_samples(dur_beats);
-                                let start_samples = audio.beats_to_samples(start_beat);
-
-                                for pitch in pitches {
-                                    let midi = match pitch {
-                                        Value::Pitch { midi, .. } => *midi,
-                                        Value::Int(n) => (*n).clamp(0, 127) as u8,
-                                        _ => 60,
-                                    };
-                                    audio.schedule_note_full(
-                                        midi, *velocity, start_samples, dur_samples,
-                                        waveform, synth_adsr, Some(track_id), synth_pitch_env,
-                                    );
-                                }
-                            }
-                            PatternEvent::Rest { .. } => {
-                                // Rests don't produce events, they just take up time
-                            }
-                        }
-                    }
-
-                    // Check if track has an explicit duration override (e.g., :8bars)
-                    if let Some(ref dur_val) = track.duration {
-                        let audio = vm.audio.as_ref().unwrap();
-                        if let Some(dur_secs) = dur_val.duration_to_seconds(audio.tempo, audio.time_sig) {
-                            let dur_beats = dur_secs * audio.tempo / 60.0;
-                            if dur_beats > max_pattern_extent {
-                                max_pattern_extent = dur_beats;
-                            }
-                        }
-                    }
-                }
-
-                // Calculate section duration and advance current_beat
-                // Use explicit section duration if set, otherwise derive from pattern extent
-                let section_dur_beats = {
-                    let audio = vm.audio.as_ref().unwrap();
-                    section.duration
-                        .as_ref()
-                        .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig))
-                        .map(|s| s * audio.tempo / 60.0)
-                        .unwrap_or_else(|| {
-                            if max_pattern_extent > 0.0 {
-                                max_pattern_extent
-                            } else {
-                                16.0 // fallback: 4 bars
-                            }
-                        })
-                };
-
-                current_beat += section_dur_beats;
-            }
-
-            // Phase 6: Compute song duration from scheduled events + release tail
-            {
-                let audio = vm.audio.as_mut().unwrap();
-                let last_event = audio.scheduler.last_event_time();
-                // Add a release tail (1 second) for reverb/delay tails to decay
-                let release_tail = audio.config.sample_rate as u64;
-                audio.song_duration_samples = Some(last_event + release_tail);
-            }
-
-            Ok(Value::None)
+            vm.play_song(&song)
         });
+    }
+
+    fn play_song(&mut self, song: &SongValue) -> Result<Value, RuntimeError> {
+        {
+            let audio = self.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine for playback"))?;
+            audio.set_tempo(song.tempo);
+            audio.set_time_signature(song.time_sig.0, song.time_sig.1);
+        }
+
+        let mut current_beat: f64 = 0.0;
+
+        for section_val in &song.sections {
+            let section = match section_val {
+                Value::Section(s) => s.clone(),
+                _ => continue,
+            };
+            self.play_section(&section, &mut current_beat)?;
+        }
+
+        // Compute song duration from scheduled events + release tail
+        let audio = self.audio.as_mut().unwrap();
+        let last_event = audio.scheduler.last_event_time();
+        let release_tail = audio.config.sample_rate as u64;
+        audio.song_duration_samples = Some(last_event + release_tail);
+
+        Ok(Value::None)
+    }
+
+    fn play_section(&mut self, section: &SectionValue, current_beat: &mut f64) -> Result<(), RuntimeError> {
+        if let Some(tempo_val) = &section.tempo {
+            if let Some(t) = tempo_val.as_float() {
+                self.audio.as_mut().unwrap().set_tempo(t);
+            }
+        }
+
+        self.audio.as_mut().unwrap().clear_effects();
+
+        let track_data: Vec<_> = section.tracks.iter().filter_map(|track_val| {
+            match track_val {
+                Value::Track(t) => Some(t.clone()),
+                _ => None,
+            }
+        }).collect();
+
+        let mut max_pattern_extent: f64 = 0.0;
+        for track in &track_data {
+            let extent = self.play_track(track, *current_beat)?;
+            if extent > max_pattern_extent {
+                max_pattern_extent = extent;
+            }
+        }
+
+        let section_dur_beats = {
+            let audio = self.audio.as_ref().unwrap();
+            section.duration
+                .as_ref()
+                .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig))
+                .map(|s| s * audio.tempo / 60.0)
+                .unwrap_or_else(|| {
+                    if max_pattern_extent > 0.0 {
+                        max_pattern_extent
+                    } else {
+                        16.0 // fallback: 4 bars
+                    }
+                })
+        };
+
+        *current_beat += section_dur_beats;
+        Ok(())
+    }
+
+    fn play_track(&mut self, track: &TrackValue, current_beat: f64) -> Result<f64, RuntimeError> {
+        // Register track with cloned effect processors
+        let mut track_effect_processors: Vec<Box<dyn crate::audio::Processor>> = Vec::new();
+        if let Some(effects) = &track.effects {
+            if let Value::Signal(signal_id) = effects {
+                let tail = crate::audio::NodeId(signal_id.0);
+                let audio = self.audio.as_ref().unwrap();
+                let chain = audio.graph.extract_chain(tail);
+                for &node_id in &chain {
+                    if let Some(node) = audio.graph.get_node(node_id) {
+                        if let Some(cloned) = node.processor.clone_processor() {
+                            track_effect_processors.push(cloned);
+                        }
+                    }
+                }
+            }
+        }
+        let track_id = self.audio.as_mut().unwrap().register_track(track_effect_processors);
+
+        let pattern = match &track.pattern {
+            Value::Pattern(p) => p.clone(),
+            _ => return Ok(0.0),
+        };
+
+        let (synth_closure, synth_adsr, synth_pitch_env) = match &track.instrument {
+            Value::Synth { closure, adsr, pitch_env, .. } => (Some(closure.clone()), *adsr, *pitch_env),
+            Value::DrumSynth { adsr, pitch_env, .. } => {
+                let (a, d, s, r) = *adsr;
+                (None, Some((a, d, s, r)), *pitch_env)
+            }
+            _ => (None, None, None),
+        };
+
+        if let Some(closure) = synth_closure {
+            self.setup_synth_voices(closure, track_id)?;
+        }
+
+        let waveform = track.waveform.unwrap_or(crate::audio::Waveform::Saw);
+        let mut max_pattern_extent = self.schedule_pattern(
+            &pattern, current_beat, waveform, synth_adsr, track_id, synth_pitch_env,
+        )?;
+
+        if let Some(ref dur_val) = track.duration {
+            let audio = self.audio.as_ref().unwrap();
+            if let Some(dur_secs) = dur_val.duration_to_seconds(audio.tempo, audio.time_sig) {
+                let dur_beats = dur_secs * audio.tempo / 60.0;
+                if dur_beats > max_pattern_extent {
+                    max_pattern_extent = dur_beats;
+                }
+            }
+        }
+
+        Ok(max_pattern_extent)
+    }
+
+    fn setup_synth_voices(&mut self, closure: Gc<Closure>, track_id: u32) -> Result<(), RuntimeError> {
+        let result = self.call_closure_sync(
+            closure,
+            &[
+                Value::Frequency(440.0),
+                Value::Float(1.0),
+                Value::Float(0.8),
+            ],
+        );
+
+        if let Ok(Value::Signal(output_id)) = result {
+            let audio = self.audio.as_mut().unwrap();
+            let output_node = crate::audio::NodeId(output_id.0);
+
+            // Register control-rate nodes as named modulation sources
+            let node_ids: Vec<_> = audio.graph.node_ids().collect();
+            for node_id in node_ids {
+                if let Some(node) = audio.graph.get_node(node_id) {
+                    if node.rate == crate::audio::graph::ProcessingRate::Control {
+                        let name = node.processor.debug_name().to_lowercase();
+                        if let Some(cloned) = node.processor.clone_processor() {
+                            audio.register_mod_source(&name, cloned);
+                        }
+                    }
+                }
+            }
+
+            let chain = audio.graph.extract_chain(output_node);
+
+            if let Some(template) = audio.graph.clone_chain_processors(&chain) {
+                let block_size = audio.config.block_size;
+                let sample_rate = audio.config.sample_rate;
+
+                if let Some(pool) = crate::audio::SynthVoicePool::new(
+                    &template, 8, block_size, sample_rate,
+                ) {
+                    audio.set_track_synth_voices(track_id, pool);
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn schedule_pattern(
+        &mut self,
+        pattern: &PatternValue,
+        current_beat: f64,
+        waveform: crate::audio::Waveform,
+        synth_adsr: Option<(f64, f64, f32, f64)>,
+        track_id: u32,
+        pitch_env: Option<(f64, f64, f64)>,
+    ) -> Result<f64, RuntimeError> {
+        let audio = self.audio.as_mut()
+            .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+
+        let mut max_pattern_extent: f64 = 0.0;
+
+        for event in &pattern.elements {
+            match event {
+                PatternEvent::Note { pitch, duration, velocity, offset } => {
+                    let midi = match pitch {
+                        Value::Pitch { midi, .. } => *midi,
+                        Value::Int(n) => (*n).clamp(0, 127) as u8,
+                        _ => 60,
+                    };
+
+                    let dur_beats = duration
+                        .duration_to_seconds(audio.tempo, audio.time_sig)
+                        .map(|s| s * audio.tempo / 60.0)
+                        .unwrap_or(1.0);
+
+                    let start_beat = current_beat + offset;
+                    let end_beat = offset + dur_beats;
+                    if end_beat > max_pattern_extent {
+                        max_pattern_extent = end_beat;
+                    }
+                    let dur_samples = audio.beats_to_samples(dur_beats);
+                    let start_samples = audio.beats_to_samples(start_beat);
+
+                    audio.schedule_note_full(
+                        midi, *velocity, start_samples, dur_samples,
+                        waveform, synth_adsr, Some(track_id), pitch_env,
+                    );
+                }
+                PatternEvent::Chord { pitches, duration, velocity, offset } => {
+                    let dur_beats = duration
+                        .duration_to_seconds(audio.tempo, audio.time_sig)
+                        .map(|s| s * audio.tempo / 60.0)
+                        .unwrap_or(1.0);
+
+                    let start_beat = current_beat + offset;
+                    let end_beat = offset + dur_beats;
+                    if end_beat > max_pattern_extent {
+                        max_pattern_extent = end_beat;
+                    }
+                    let dur_samples = audio.beats_to_samples(dur_beats);
+                    let start_samples = audio.beats_to_samples(start_beat);
+
+                    for pitch in pitches {
+                        let midi = match pitch {
+                            Value::Pitch { midi, .. } => *midi,
+                            Value::Int(n) => (*n).clamp(0, 127) as u8,
+                            _ => 60,
+                        };
+                        audio.schedule_note_full(
+                            midi, *velocity, start_samples, dur_samples,
+                            waveform, synth_adsr, Some(track_id), pitch_env,
+                        );
+                    }
+                }
+                PatternEvent::Rest { .. } => {}
+            }
+        }
+
+        Ok(max_pattern_extent)
     }
 
     /// Run a compiled chunk.
@@ -1309,7 +1395,8 @@ impl VM {
                 return Ok(Value::None);
             }
 
-            let op = OpCode::from(chunk.code[frame.ip]);
+            let op = OpCode::try_from(chunk.code[frame.ip])
+                .map_err(|b| RuntimeError::new(&format!("invalid opcode: {}", b)))?;
             frame.ip += 1;
 
             match op {
@@ -1355,7 +1442,7 @@ impl VM {
                     let idx = chunk.code[frame.ip] as usize;
                     frame.ip += 1;
                     let upvalue = &closure.upvalues[idx];
-                    let value = match &**upvalue {
+                    let value = match &*upvalue.borrow() {
                         Upvalue::Open(slot) => self.stack.get(*slot).clone(),
                         Upvalue::Closed(v) => v.clone(),
                     };
@@ -1367,14 +1454,13 @@ impl VM {
                     frame.ip += 1;
                     let value = self.stack.peek().clone();
                     let upvalue = &closure.upvalues[idx];
-                    match &**upvalue {
+                    match &*upvalue.borrow() {
                         Upvalue::Open(slot) => {
-                            self.stack.set(*slot, value);
+                            let slot = *slot;
+                            self.stack.set(slot, value);
                         }
                         Upvalue::Closed(_) => {
-                            // Need to handle closed upvalues differently
-                            // This is simplified - proper implementation would
-                            // need interior mutability
+                            *upvalue.borrow_mut() = Upvalue::Closed(value);
                         }
                     }
                 }
@@ -2139,8 +2225,8 @@ impl VM {
 
                 OpCode::SetIndex => {
                     let value = self.stack.pop();
-                    let index = self.stack.pop();
-                    let object = self.stack.pop();
+                    let _index = self.stack.pop();
+                    let _object = self.stack.pop();
                     // TODO: Implement actual index setting with interior mutability
                     self.stack.push(value);
                 }
@@ -2351,6 +2437,65 @@ impl VM {
                     // Create a master signal value
                     self.stack.push(Value::Signal(SignalId(0))); // Master is always ID 0
                 }
+
+                OpCode::MakeLineEnvelope => {
+                    let frame = self.frames.last_mut().unwrap();
+                    let closure = &self.closures[frame.closure_idx];
+                    let chunk = &closure.function.chunk;
+                    let point_count = chunk.read_u16(frame.ip) as usize;
+                    frame.ip += 2;
+
+                    // Pop 2*N values (time, value pairs) in reverse
+                    let mut pairs = Vec::with_capacity(point_count);
+                    for _ in 0..point_count {
+                        let value = self.stack.pop().as_float().unwrap_or(0.0);
+                        let time = self.stack.pop().as_float().unwrap_or(0.0);
+                        pairs.push((time, value));
+                    }
+                    pairs.reverse();
+
+                    let processor = Box::new(crate::stdlib::env::LineEnvelope::new(pairs));
+
+                    if let Some(audio) = &mut self.audio {
+                        let node_id = audio.graph.add_node(processor);
+                        self.stack.push(Value::Signal(SignalId(node_id.0)));
+                    } else {
+                        self.stack.push(Value::None);
+                    }
+                }
+
+                OpCode::MakeCurveEnvelope => {
+                    let frame = self.frames.last_mut().unwrap();
+                    let closure = &self.closures[frame.closure_idx];
+                    let chunk = &closure.function.chunk;
+                    let point_count = chunk.read_u16(frame.ip) as usize;
+                    frame.ip += 2;
+
+                    // Pop 2*N values (time, value pairs) in reverse
+                    let mut pairs = Vec::with_capacity(point_count);
+                    for _ in 0..point_count {
+                        let value = self.stack.pop().as_float().unwrap_or(0.0);
+                        let time = self.stack.pop().as_float().unwrap_or(0.0);
+                        pairs.push((time, value));
+                    }
+                    pairs.reverse();
+
+                    // Pop easing (pushed before the points)
+                    let easing_val = self.stack.pop();
+                    let easing = match &easing_val {
+                        Value::String(s) => crate::stdlib::env::EnvCurve::from_str(s),
+                        _ => crate::stdlib::env::EnvCurve::Linear,
+                    };
+
+                    let processor = Box::new(crate::stdlib::env::CurveEnvelope::new(pairs, easing));
+
+                    if let Some(audio) = &mut self.audio {
+                        let node_id = audio.graph.add_node(processor);
+                        self.stack.push(Value::Signal(SignalId(node_id.0)));
+                    } else {
+                        self.stack.push(Value::None);
+                    }
+                }
             }
 
             // Maybe run GC
@@ -2419,15 +2564,21 @@ impl VM {
         self.frames.push(CallFrame::new(closure_idx, bp));
 
         // Run the dispatch loop until we return from this call
-        let result = self.dispatch()?;
+        let result = self.dispatch();
 
-        // Restore stack if dispatch didn't fully unwind
-        // (dispatch returns when frames are empty or we hit Return for our frame)
+        // Always clean up frames and stack, even if dispatch returned an error.
+        // Without this, a failed closure (e.g., undefined variable) would leak
+        // its frame and stack items, corrupting subsequent calls.
         while self.frames.len() > saved_frames_len {
             self.frames.pop();
         }
+        // Guard: the first call_closure_sync's inner dispatch may consume outer
+        // frames (e.g., the main frame), leaving the stack smaller than saved.
+        if self.stack.len() >= saved_stack_len {
+            self.stack.truncate(saved_stack_len);
+        }
 
-        Ok(result)
+        result
     }
 
     fn call_value(&mut self, arg_count: usize) -> Result<(), RuntimeError> {
@@ -2573,10 +2724,10 @@ impl VM {
         Ok(Value::Pattern(gc))
     }
 
-    fn capture_upvalue(&mut self, slot: usize) -> Gc<Upvalue> {
+    fn capture_upvalue(&mut self, slot: usize) -> Gc<RefCell<Upvalue>> {
         // Check if we already have an open upvalue for this slot
         for uv in &self.open_upvalues {
-            if let Upvalue::Open(s) = &**uv {
+            if let Upvalue::Open(s) = &*uv.borrow() {
                 if *s == slot {
                     return *uv;
                 }
@@ -2584,7 +2735,7 @@ impl VM {
         }
 
         // Create new upvalue
-        let upvalue = self.heap.alloc(Upvalue::Open(slot));
+        let upvalue = self.heap.alloc(RefCell::new(Upvalue::Open(slot)));
         self.open_upvalues.push(upvalue);
         upvalue
     }
@@ -2593,15 +2744,17 @@ impl VM {
         let mut i = 0;
         while i < self.open_upvalues.len() {
             let uv = &self.open_upvalues[i];
-            if let Upvalue::Open(slot) = &**uv {
-                if *slot >= last {
-                    let value = self.stack.get(*slot).clone();
-                    // TODO: Actually close the upvalue with this value
-                    // Would need to actually close the upvalue here
-                    // This is simplified
-                    self.open_upvalues.remove(i);
-                    continue;
-                }
+            let should_close = if let Upvalue::Open(slot) = &*uv.borrow() {
+                *slot >= last
+            } else {
+                false
+            };
+            if should_close {
+                let slot = if let Upvalue::Open(s) = &*uv.borrow() { *s } else { 0 };
+                let value = self.stack.get(slot).clone();
+                *uv.borrow_mut() = Upvalue::Closed(value);
+                self.open_upvalues.remove(i);
+                continue;
             }
             i += 1;
         }

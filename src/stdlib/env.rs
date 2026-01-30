@@ -499,8 +499,6 @@ impl Processor for Lfo {
         let phase_inc = self.freq / ctx.sample_rate;
 
         for sample in output.iter_mut() {
-            let prev_phase = self.phase;
-
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
@@ -565,6 +563,183 @@ impl Processor for Lfo {
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         Some(Box::new(Lfo::new(self.freq, self.shape)))
+    }
+}
+
+/// Line envelope: piecewise linear interpolation between breakpoints.
+///
+/// Each breakpoint is `(time_seconds, value)`. The envelope outputs the
+/// linearly interpolated value at the current position.
+pub struct LineEnvelope {
+    points: Vec<(f64, f64)>,
+    sample_rate: f64,
+    position: u64,
+}
+
+impl LineEnvelope {
+    pub fn new(points: Vec<(f64, f64)>) -> Self {
+        let mut sorted = points;
+        sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        Self {
+            points: sorted,
+            sample_rate: 44100.0,
+            position: 0,
+        }
+    }
+
+    fn interpolate(&self, time: f64) -> f64 {
+        if self.points.is_empty() {
+            return 0.0;
+        }
+        if self.points.len() == 1 {
+            return self.points[0].1;
+        }
+        // Before first point
+        if time <= self.points[0].0 {
+            return self.points[0].1;
+        }
+        // After last point
+        if time >= self.points.last().unwrap().0 {
+            return self.points.last().unwrap().1;
+        }
+        // Find segment
+        for i in 0..self.points.len() - 1 {
+            let (t0, v0) = self.points[i];
+            let (t1, v1) = self.points[i + 1];
+            if time >= t0 && time < t1 {
+                let t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time - t0) / (t1 - t0) };
+                return v0 + (v1 - v0) * t;
+            }
+        }
+        self.points.last().unwrap().1
+    }
+}
+
+impl Processor for LineEnvelope {
+    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+        for sample in output.iter_mut() {
+            let time = self.position as f64 / self.sample_rate;
+            *sample = self.interpolate(time) as f32;
+            self.position += 1;
+        }
+    }
+
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+
+    fn reset(&mut self) {
+        self.position = 0;
+    }
+
+    fn rate(&self) -> ProcessingRate {
+        ProcessingRate::Control
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "LineEnvelope"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(LineEnvelope::new(self.points.clone())))
+    }
+}
+
+/// Curve envelope: interpolation with a shaping curve between breakpoints.
+pub struct CurveEnvelope {
+    points: Vec<(f64, f64)>,
+    easing: EnvCurve,
+    sample_rate: f64,
+    position: u64,
+}
+
+impl CurveEnvelope {
+    pub fn new(points: Vec<(f64, f64)>, easing: EnvCurve) -> Self {
+        let mut sorted = points;
+        sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        Self {
+            points: sorted,
+            easing,
+            sample_rate: 44100.0,
+            position: 0,
+        }
+    }
+
+    fn interpolate(&self, time: f64) -> f64 {
+        if self.points.is_empty() {
+            return 0.0;
+        }
+        if self.points.len() == 1 {
+            return self.points[0].1;
+        }
+        if time <= self.points[0].0 {
+            return self.points[0].1;
+        }
+        if time >= self.points.last().unwrap().0 {
+            return self.points.last().unwrap().1;
+        }
+        for i in 0..self.points.len() - 1 {
+            let (t0, v0) = self.points[i];
+            let (t1, v1) = self.points[i + 1];
+            if time >= t0 && time < t1 {
+                let linear_t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time - t0) / (t1 - t0) };
+                let shaped_t = self.shape(linear_t, v1 >= v0);
+                return v0 + (v1 - v0) * shaped_t;
+            }
+        }
+        self.points.last().unwrap().1
+    }
+
+    fn shape(&self, t: f64, is_rising: bool) -> f64 {
+        match self.easing {
+            EnvCurve::Linear => t,
+            EnvCurve::Exponential => {
+                const TAU: f64 = 5.0;
+                if is_rising {
+                    1.0 - (-t * TAU).exp()
+                } else {
+                    1.0 - (-(1.0 - t) * TAU).exp().recip() * (-t * TAU).exp()
+                }
+            }
+            EnvCurve::Logarithmic => {
+                const TAU: f64 = 5.0;
+                if is_rising {
+                    let scaled = t * (TAU.exp() - 1.0) + 1.0;
+                    scaled.ln() / TAU
+                } else {
+                    let scaled = (1.0 - t) * (TAU.exp() - 1.0) + 1.0;
+                    1.0 - scaled.ln() / TAU
+                }
+            }
+        }
+    }
+}
+
+impl Processor for CurveEnvelope {
+    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+        for sample in output.iter_mut() {
+            let time = self.position as f64 / self.sample_rate;
+            *sample = self.interpolate(time) as f32;
+            self.position += 1;
+        }
+    }
+
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+
+    fn reset(&mut self) {
+        self.position = 0;
+    }
+
+    fn rate(&self) -> ProcessingRate {
+        ProcessingRate::Control
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "CurveEnvelope"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(CurveEnvelope::new(self.points.clone(), self.easing)))
     }
 }
 

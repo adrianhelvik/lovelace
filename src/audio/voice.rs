@@ -284,10 +284,10 @@ pub enum StealStrategy {
 /// Manages a pool of voices for polyphonic playback.
 pub struct VoiceManager {
     voices: Vec<Voice>,
-    max_voices: usize,
+    _max_voices: usize,
     steal_strategy: StealStrategy,
-    block_size: usize,
-    sample_rate: f64,
+    _block_size: usize,
+    _sample_rate: f64,
     /// Temporary mix buffer.
     mix_buffer: Vec<f32>,
 }
@@ -311,10 +311,10 @@ impl VoiceManager {
 
         Self {
             voices,
-            max_voices,
+            _max_voices: max_voices,
             steal_strategy: StealStrategy::Oldest,
-            block_size,
-            sample_rate,
+            _block_size: block_size,
+            _sample_rate: sample_rate,
             mix_buffer: vec![0.0; block_size],
         }
     }
@@ -506,15 +506,6 @@ impl VoiceManager {
     /// Set the voice stealing strategy.
     pub fn set_steal_strategy(&mut self, strategy: StealStrategy) {
         self.steal_strategy = strategy;
-    }
-
-    /// Mark voices that have finished releasing.
-    pub fn collect_finished(&mut self, release_samples: u64) {
-        for voice in &mut self.voices {
-            if voice.state == VoiceState::Releasing && voice.release_time > release_samples {
-                voice.finish();
-            }
-        }
     }
 
     /// Iterator over active voices.

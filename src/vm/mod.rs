@@ -8,6 +8,7 @@ pub mod gc;
 pub mod stack;
 pub mod value;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 pub use dispatch::VM;
@@ -96,7 +97,7 @@ impl Function {
 #[derive(Debug, Clone)]
 pub struct Closure {
     pub function: Gc<Function>,
-    pub upvalues: Vec<Gc<Upvalue>>,
+    pub upvalues: Vec<Gc<RefCell<Upvalue>>>,
 }
 
 impl Closure {

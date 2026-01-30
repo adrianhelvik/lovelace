@@ -85,11 +85,6 @@ impl SynthVoice {
         self.release_time = 0;
     }
 
-    /// Check if this voice has finished (release complete).
-    fn is_finished(&self) -> bool {
-        self.gate < 0.5 && self.release_time > self.release_samples
-    }
-
     /// Calculate ADSR envelope value.
     fn envelope(&self, sample_offset: u64) -> f32 {
         let age = self.age + sample_offset;
@@ -173,9 +168,9 @@ impl SynthVoice {
 pub struct SynthVoicePool {
     voices: Vec<SynthVoice>,
     /// Block size for processing.
-    block_size: usize,
+    _block_size: usize,
     /// Sample rate.
-    sample_rate: f64,
+    _sample_rate: f64,
     /// Output mix buffer.
     mix_buffer: Vec<f32>,
     /// Temp buffer for individual voice processing.
@@ -203,8 +198,8 @@ impl SynthVoicePool {
 
         Some(Self {
             voices,
-            block_size,
-            sample_rate,
+            _block_size: block_size,
+            _sample_rate: sample_rate,
             mix_buffer: vec![0.0; block_size],
             voice_buffer: vec![0.0; block_size],
         })
@@ -342,7 +337,7 @@ mod tests {
         let dry_template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(440.0))];
         let filtered_template: Vec<Box<dyn Processor>> = vec![
             Box::new(Saw::new(440.0)),
-            Box::new(Lpf::new(500.0, 0.5)),
+            Box::new(Lpf::new(500.0, 0.0)),
         ];
 
         let mut dry_pool = SynthVoicePool::new(&dry_template, 4, 256, 44100.0).unwrap();
@@ -401,5 +396,105 @@ mod tests {
         let peak = output.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
         assert!(peak < 1.5, "peak should not clip: peak={}", peak);
         assert!(peak > 0.01, "output should not be silent: peak={}", peak);
+    }
+
+    #[test]
+    fn graph_extracted_chain_produces_output() {
+        // This test goes through the REAL code path: graph → extract_chain → clone → pool
+        // (Our other tests create templates directly, bypassing graph extraction)
+        use crate::stdlib::osc::Saw;
+        use crate::stdlib::filter::Lpf;
+        use crate::audio::graph::SignalGraph;
+
+        let mut graph = SignalGraph::new(44100.0, 256);
+        let saw_id = graph.add_node(Box::new(Saw::new(440.0)));
+        let lpf_id = graph.add_node(Box::new(Lpf::new(800.0, 0.5)));
+        graph.connect(saw_id, lpf_id);
+
+        let chain = graph.extract_chain(lpf_id);
+        assert_eq!(chain.len(), 2, "chain should be [Saw, Lpf]");
+        assert_eq!(chain[0], saw_id);
+        assert_eq!(chain[1], lpf_id);
+
+        let template = graph.clone_chain_processors(&chain)
+            .expect("clone_chain_processors should succeed");
+        assert_eq!(template.len(), 2);
+
+        let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0)
+            .expect("pool creation should succeed");
+        pool.note_on(69, 0.8);
+
+        let ctx = make_ctx(44100.0, 256);
+        let output = pool.process(&ctx);
+        let r = rms(output);
+        assert!(r > 0.01, "graph-extracted chain should produce output, got rms={}", r);
+    }
+
+    #[test]
+    fn graph_extracted_modulated_chain_produces_output() {
+        // Same as above but with lpf_mod-style modulation (LFO + Saw → Lpf)
+        use crate::stdlib::osc::Saw;
+        use crate::stdlib::filter::Lpf;
+        use crate::audio::graph::SignalGraph;
+        use crate::audio::modulation::{Lfo, LfoShape};
+
+        let mut graph = SignalGraph::new(44100.0, 256);
+        let lfo_id = graph.add_node(Box::new(Lfo::new(4.0, LfoShape::Sine)));
+        let saw_id = graph.add_node(Box::new(Saw::new(440.0)));
+        let lpf_id = graph.add_node(Box::new(Lpf::new(300.0, 0.7).with_mod_depth(2000.0)));
+
+        // lpf_mod connects LFO first, Arrow connects Saw second
+        graph.connect(lfo_id, lpf_id);
+        graph.connect(saw_id, lpf_id);
+
+        let chain = graph.extract_chain(lpf_id);
+        assert_eq!(chain.len(), 2, "chain should be [Saw, Lpf], not [LFO, Lpf]");
+        assert_eq!(chain[0], saw_id, "first in chain should be Saw (audio), not LFO");
+        assert_eq!(chain[1], lpf_id);
+
+        let template = graph.clone_chain_processors(&chain)
+            .expect("clone_chain_processors should succeed");
+
+        let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0)
+            .expect("pool creation should succeed");
+        pool.note_on(69, 0.8);
+
+        let ctx = make_ctx(44100.0, 256);
+        let output = pool.process(&ctx);
+        let r = rms(output);
+        assert!(r > 0.01, "modulated graph-extracted chain should produce output, got rms={}", r);
+    }
+
+    #[test]
+    fn modulated_filter_produces_varying_output() {
+        use crate::stdlib::osc::Saw;
+        use crate::stdlib::filter::Lpf;
+        use crate::audio::modulation::{Lfo, LfoShape};
+
+        // Build a filter with embedded LFO mod_source (simulating voice pool extraction)
+        let lfo: Box<dyn Processor> = Box::new(Lfo::new(4.0, LfoShape::Sine));
+        let mut lpf = Lpf::new(300.0, 0.7).with_mod_depth(2000.0);
+        lpf.set_mod_source(lfo);
+
+        let template: Vec<Box<dyn Processor>> = vec![
+            Box::new(Saw::new(440.0)),
+            Box::new(lpf),
+        ];
+
+        let mut pool = SynthVoicePool::new(&template, 4, 4410, 44100.0).unwrap();
+        pool.note_on(69, 0.8);
+
+        let ctx = make_ctx(44100.0, 4410);
+        let output = pool.process(&ctx);
+
+        // Should produce audible output
+        let rms_val = rms(output);
+        assert!(rms_val > 0.001, "modulated filter pool should produce output, got rms={}", rms_val);
+
+        // Output should vary over time (the LFO sweeps the cutoff)
+        let first_quarter: f32 = output[..1102].iter().map(|s| s * s).sum::<f32>() / 1102.0;
+        let third_quarter: f32 = output[2205..3307].iter().map(|s| s * s).sum::<f32>() / 1102.0;
+        let diff = (first_quarter - third_quarter).abs();
+        assert!(diff > 0.0001, "output energy should vary across block due to LFO, diff={}", diff);
     }
 }

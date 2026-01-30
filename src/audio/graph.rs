@@ -75,6 +75,13 @@ pub trait Processor: Send {
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         None
     }
+
+    /// Attach an embedded modulation source (e.g., an LFO for cutoff modulation).
+    /// Used during voice pool template extraction to preserve modulation connections
+    /// that would otherwise be lost when leaving the signal graph.
+    fn set_mod_source(&mut self, _source: Box<dyn Processor>) {
+        // Default: ignore. Only processors that support modulation override this.
+    }
 }
 
 /// A node in the signal graph.
@@ -128,7 +135,7 @@ pub struct SignalGraph {
     topology: Vec<NodeId>,
     /// Output node (final mix point).
     output_node: Option<NodeId>,
-    sample_rate: f64,
+    _sample_rate: f64,
     block_size: usize,
     /// Pending node replacements for hot-swap.
     pending_replacements: Vec<(NodeId, Box<dyn Processor>)>,
@@ -144,7 +151,7 @@ impl SignalGraph {
             nodes: HashMap::new(),
             topology: Vec::new(),
             output_node: None,
-            sample_rate,
+            _sample_rate: sample_rate,
             block_size,
             pending_replacements: Vec::new(),
             busses: HashMap::new(),
@@ -337,8 +344,9 @@ impl SignalGraph {
             chain.push(current);
             match self.nodes.get(&current) {
                 Some(node) if !node.inputs.is_empty() => {
-                    // Follow the first (audio) input
-                    current = node.inputs[0];
+                    // Follow the last input (audio path from Arrow operator).
+                    // Earlier inputs are modulation side-chains (from lpf_mod, etc.).
+                    current = *node.inputs.last().unwrap();
                 }
                 _ => break,
             }
@@ -350,14 +358,32 @@ impl SignalGraph {
 
     /// Clone processors from a chain of node IDs.
     /// Returns None if any processor in the chain doesn't support cloning.
+    ///
+    /// When a node has multiple inputs, the last input is the audio chain
+    /// (from Arrow operator) and earlier inputs are modulation side-chains
+    /// (from lpf_mod, etc.). Modulation sources are cloned and embedded
+    /// into the processor via `set_mod_source()` so they survive outside
+    /// the signal graph (e.g., in a polyphonic voice pool).
     pub fn clone_chain_processors(&self, chain: &[NodeId]) -> Option<Vec<Box<dyn Processor>>> {
         let mut processors = Vec::with_capacity(chain.len());
         for &id in chain {
             if let Some(node) = self.nodes.get(&id) {
-                match node.processor.clone_processor() {
-                    Some(cloned) => processors.push(cloned),
-                    None => return None,
+                let mut cloned = node.processor.clone_processor()?;
+
+                // Embed modulation side-chain inputs.
+                // The last input is audio (followed by extract_chain);
+                // earlier inputs are modulation sources.
+                if node.inputs.len() > 1 {
+                    for &mod_input_id in &node.inputs[..node.inputs.len() - 1] {
+                        if let Some(mod_node) = self.nodes.get(&mod_input_id) {
+                            if let Some(mod_proc) = mod_node.processor.clone_processor() {
+                                cloned.set_mod_source(mod_proc);
+                            }
+                        }
+                    }
                 }
+
+                processors.push(cloned);
             } else {
                 return None;
             }
@@ -595,5 +621,40 @@ mod tests {
 
         let node_b = graph.get_node(b).unwrap();
         assert!(node_b.inputs.contains(&a));
+    }
+
+    #[test]
+    fn test_extract_chain_follows_audio_not_modulation() {
+        // Simulate lpf_mod: LFO connected first (modulation), Saw connected last (audio)
+        let mut graph = SignalGraph::new(44100.0, 256);
+        let lfo = graph.add_node(Box::new(Constant::new(0.5))); // stand-in for LFO
+        let saw = graph.add_node(Box::new(Constant::new(1.0))); // stand-in for Saw
+        let filter = graph.add_node(Box::new(PassThrough));      // stand-in for Lpf
+
+        // lpf_mod connects LFO first, then Arrow connects Saw
+        graph.connect(lfo, filter);
+        graph.connect(saw, filter);
+
+        let chain = graph.extract_chain(filter);
+        // Should follow audio path: [Saw, Filter], not [LFO, Filter]
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0], saw, "chain should start with audio source (saw), not modulation (lfo)");
+        assert_eq!(chain[1], filter);
+    }
+
+    #[test]
+    fn test_clone_chain_embeds_modulation() {
+        let mut graph = SignalGraph::new(44100.0, 256);
+        let lfo = graph.add_node(Box::new(Constant::new(0.5)));
+        let saw = graph.add_node(Box::new(Constant::new(1.0)));
+        let filter = graph.add_node(Box::new(PassThrough));
+
+        graph.connect(lfo, filter); // modulation
+        graph.connect(saw, filter); // audio
+
+        let chain = graph.extract_chain(filter);
+        let processors = graph.clone_chain_processors(&chain);
+        assert!(processors.is_some(), "chain should be cloneable");
+        assert_eq!(processors.unwrap().len(), 2);
     }
 }

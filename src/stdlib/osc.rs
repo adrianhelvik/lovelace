@@ -4,7 +4,7 @@
 
 use std::f64::consts::PI;
 
-use crate::audio::graph::{Processor, ProcessContext, ProcessingRate};
+use crate::audio::graph::{Processor, ProcessContext};
 
 /// Sawtooth oscillator.
 pub struct Saw {

@@ -4,7 +4,14 @@
 
 use std::f64::consts::PI;
 
-use crate::audio::graph::{Processor, ProcessContext, ProcessingRate};
+use crate::audio::graph::{Processor, ProcessContext};
+
+/// Map normalized resonance (0.0–1.0) to Q factor.
+/// Starts at Butterworth Q (0.707) for flat response, ramps to 10 for resonant peak.
+/// Quadratic curve keeps low resonance near-flat (musical default).
+fn resonance_to_q(resonance: f64) -> f64 {
+    0.707 + resonance * resonance * 9.293
+}
 
 /// Filter mode for SVF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +33,8 @@ pub struct Lpf {
     /// Modulation depth in Hz (how much the mod signal affects cutoff)
     mod_depth: f64,
     // State variables
+    x1: f64,
+    x2: f64,
     y1: f64,
     y2: f64,
     // Coefficients
@@ -38,6 +47,13 @@ pub struct Lpf {
     sample_rate: f64,
     /// Last computed frequency (for coefficient caching)
     last_freq: f64,
+    /// Embedded modulation source (e.g., LFO) for voice pool use.
+    /// When present, this processor runs each block and its output
+    /// drives cutoff modulation — replacing the graph connection
+    /// that would normally provide the modulation signal.
+    mod_source: Option<Box<dyn Processor>>,
+    /// Scratch buffer for embedded mod_source output.
+    mod_buffer: Vec<f32>,
 }
 
 impl Lpf {
@@ -46,6 +62,8 @@ impl Lpf {
             freq,
             resonance: resonance.clamp(0.0, 1.0),
             mod_depth: 0.0,
+            x1: 0.0,
+            x2: 0.0,
             y1: 0.0,
             y2: 0.0,
             a0: 0.0,
@@ -56,6 +74,8 @@ impl Lpf {
             needs_update: true,
             sample_rate: 44100.0,
             last_freq: 0.0,
+            mod_source: None,
+            mod_buffer: Vec::new(),
         }
     }
 
@@ -79,7 +99,7 @@ impl Lpf {
         let omega = 2.0 * PI * freq / self.sample_rate;
         let sin_omega = omega.sin();
         let cos_omega = omega.cos();
-        let q = 0.5 + self.resonance * 10.0; // Q from 0.5 to 10.5
+        let q = resonance_to_q(self.resonance);
         let alpha = sin_omega / (2.0 * q);
 
         let a0 = 1.0 + alpha;
@@ -100,40 +120,48 @@ impl Processor for Lpf {
             self.needs_update = true;
         }
 
-        // When used with lpf_mod and Arrow, inputs order is:
-        // - First connections are modulation (from lpf_mod)
-        // - Last connection is audio (from Arrow operator)
-        // So: inputs.last() = audio, inputs[0..len-1] = modulation sources
-        let (input, mod_input) = if inputs.len() >= 2 && self.mod_depth != 0.0 {
-            // Last input is audio (from Arrow), first input is modulation (from lpf_mod)
+        // Process embedded modulation source (voice pool path)
+        if self.mod_source.is_some() && self.mod_depth != 0.0 {
+            self.mod_buffer.resize(ctx.block_size, 0.0);
+            self.mod_source.as_mut().unwrap().process(ctx, &[], &mut self.mod_buffer);
+        }
+
+        // Determine audio input and modulation source.
+        // Priority: graph connections > embedded mod_source > none.
+        //
+        // Graph path (lpf_mod + Arrow): inputs = [modulation, audio]
+        // Voice pool path: inputs = [audio], mod from embedded mod_source
+        let (input, graph_mod) = if inputs.len() >= 2 && self.mod_depth != 0.0 {
             (inputs.last().map(|i| *i).unwrap_or(&[]), Some(inputs[0]))
         } else {
-            // Single input or no modulation: just use first as audio
             (inputs.first().map(|i| *i).unwrap_or(&[]), None)
         };
 
-        let has_modulation = mod_input.is_some();
+        let has_embedded_mod = self.mod_source.is_some() && self.mod_depth != 0.0;
+        let has_modulation = graph_mod.is_some() || has_embedded_mod;
 
         if !has_modulation && self.needs_update {
             self.update_coefficients();
         }
 
         for (i, sample) in output.iter_mut().enumerate() {
-            // Apply cutoff modulation if present
             if has_modulation {
-                let mod_val = mod_input
-                    .and_then(|m| m.get(i))
-                    .copied()
-                    .unwrap_or(0.0) as f64;
+                let mod_val = if let Some(gm) = graph_mod {
+                    gm.get(i).copied().unwrap_or(0.0) as f64
+                } else {
+                    self.mod_buffer.get(i).copied().unwrap_or(0.0) as f64
+                };
                 let modulated_freq = self.freq + mod_val * self.mod_depth;
                 self.update_coefficients_for_freq(modulated_freq);
             }
 
             let x = input.get(i).copied().unwrap_or(0.0) as f64;
 
-            let y = self.a0 * x + self.a1 * self.y1 + self.a2 * self.y2
+            let y = self.a0 * x + self.a1 * self.x1 + self.a2 * self.x2
                 - self.b1 * self.y1 - self.b2 * self.y2;
 
+            self.x2 = self.x1;
+            self.x1 = x;
             self.y2 = self.y1;
             self.y1 = y;
 
@@ -159,6 +187,8 @@ impl Processor for Lpf {
     }
 
     fn reset(&mut self) {
+        self.x1 = 0.0;
+        self.x2 = 0.0;
         self.y1 = 0.0;
         self.y2 = 0.0;
     }
@@ -168,7 +198,15 @@ impl Processor for Lpf {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Lpf::new(self.freq, self.resonance).with_mod_depth(self.mod_depth)))
+        let mut filter = Lpf::new(self.freq, self.resonance).with_mod_depth(self.mod_depth);
+        if let Some(ref source) = self.mod_source {
+            filter.mod_source = source.clone_processor();
+        }
+        Some(Box::new(filter))
+    }
+
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        self.mod_source = Some(source);
     }
 }
 
@@ -177,6 +215,8 @@ pub struct Hpf {
     freq: f64,
     resonance: f64,
     // State variables
+    x1: f64,
+    x2: f64,
     y1: f64,
     y2: f64,
     // Coefficients
@@ -194,6 +234,8 @@ impl Hpf {
         Self {
             freq,
             resonance: resonance.clamp(0.0, 1.0),
+            x1: 0.0,
+            x2: 0.0,
             y1: 0.0,
             y2: 0.0,
             a0: 0.0,
@@ -210,7 +252,7 @@ impl Hpf {
         let omega = 2.0 * PI * self.freq / self.sample_rate;
         let sin_omega = omega.sin();
         let cos_omega = omega.cos();
-        let q = 0.5 + self.resonance * 10.0;
+        let q = resonance_to_q(self.resonance);
         let alpha = sin_omega / (2.0 * q);
 
         let a0 = 1.0 + alpha;
@@ -240,9 +282,11 @@ impl Processor for Hpf {
         for (i, sample) in output.iter_mut().enumerate() {
             let x = input.get(i).copied().unwrap_or(0.0) as f64;
 
-            let y = self.a0 * x + self.a1 * self.y1 + self.a2 * self.y2
+            let y = self.a0 * x + self.a1 * self.x1 + self.a2 * self.x2
                 - self.b1 * self.y1 - self.b2 * self.y2;
 
+            self.x2 = self.x1;
+            self.x1 = x;
             self.y2 = self.y1;
             self.y1 = y;
 
@@ -265,6 +309,8 @@ impl Processor for Hpf {
     }
 
     fn reset(&mut self) {
+        self.x1 = 0.0;
+        self.x2 = 0.0;
         self.y1 = 0.0;
         self.y2 = 0.0;
     }
@@ -283,6 +329,8 @@ pub struct Bpf {
     freq: f64,
     q: f64,
     // State variables
+    x1: f64,
+    x2: f64,
     y1: f64,
     y2: f64,
     // Coefficients
@@ -300,6 +348,8 @@ impl Bpf {
         Self {
             freq,
             q: q.max(0.1),
+            x1: 0.0,
+            x2: 0.0,
             y1: 0.0,
             y2: 0.0,
             a0: 0.0,
@@ -345,9 +395,11 @@ impl Processor for Bpf {
         for (i, sample) in output.iter_mut().enumerate() {
             let x = input.get(i).copied().unwrap_or(0.0) as f64;
 
-            let y = self.a0 * x + self.a1 * self.y1 + self.a2 * self.y2
+            let y = self.a0 * x + self.a1 * self.x1 + self.a2 * self.x2
                 - self.b1 * self.y1 - self.b2 * self.y2;
 
+            self.x2 = self.x1;
+            self.x1 = x;
             self.y2 = self.y1;
             self.y1 = y;
 
@@ -370,6 +422,8 @@ impl Processor for Bpf {
     }
 
     fn reset(&mut self) {
+        self.x1 = 0.0;
+        self.x2 = 0.0;
         self.y1 = 0.0;
         self.y2 = 0.0;
     }
@@ -516,6 +570,10 @@ pub struct LadderFilter {
     g: f64,
     /// Sample rate.
     sample_rate: f64,
+    /// Embedded modulation source for voice pool use.
+    mod_source: Option<Box<dyn Processor>>,
+    /// Scratch buffer for embedded mod_source output.
+    mod_buffer: Vec<f32>,
 }
 
 impl LadderFilter {
@@ -535,6 +593,8 @@ impl LadderFilter {
             last_freq: 0.0,
             g: 0.0,
             sample_rate: 44100.0,
+            mod_source: None,
+            mod_buffer: Vec::new(),
         };
         filter.update_coefficients(freq);
         filter
@@ -579,14 +639,21 @@ impl Processor for LadderFilter {
             self.last_freq = 0.0; // Force coefficient recalculation
         }
 
-        // Handle input routing: last input is audio, others are modulation
-        let (input, mod_input) = if inputs.len() >= 2 && self.mod_depth != 0.0 {
+        // Process embedded modulation source (voice pool path)
+        if self.mod_source.is_some() && self.mod_depth != 0.0 {
+            self.mod_buffer.resize(ctx.block_size, 0.0);
+            self.mod_source.as_mut().unwrap().process(ctx, &[], &mut self.mod_buffer);
+        }
+
+        // Handle input routing: graph connections > embedded mod_source > none
+        let (input, graph_mod) = if inputs.len() >= 2 && self.mod_depth != 0.0 {
             (inputs.last().copied().unwrap_or(&[]), Some(inputs[0]))
         } else {
             (inputs.first().copied().unwrap_or(&[]), None)
         };
 
-        let has_modulation = mod_input.is_some();
+        let has_embedded_mod = self.mod_source.is_some() && self.mod_depth != 0.0;
+        let has_modulation = graph_mod.is_some() || has_embedded_mod;
 
         if !has_modulation {
             self.update_coefficients(self.freq);
@@ -599,10 +666,11 @@ impl Processor for LadderFilter {
         for (i, sample) in output.iter_mut().enumerate() {
             // Apply cutoff modulation if present
             if has_modulation {
-                let mod_val = mod_input
-                    .and_then(|m| m.get(i))
-                    .copied()
-                    .unwrap_or(0.0) as f64;
+                let mod_val = if let Some(gm) = graph_mod {
+                    gm.get(i).copied().unwrap_or(0.0) as f64
+                } else {
+                    self.mod_buffer.get(i).copied().unwrap_or(0.0) as f64
+                };
                 let modulated_freq = self.freq + mod_val * self.mod_depth;
                 self.update_coefficients(modulated_freq);
             }
@@ -683,11 +751,17 @@ impl Processor for LadderFilter {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(
-            LadderFilter::new(self.freq, self.resonance)
-                .with_drive(self.drive)
-                .with_mod_depth(self.mod_depth)
-        ))
+        let mut filter = LadderFilter::new(self.freq, self.resonance)
+            .with_drive(self.drive)
+            .with_mod_depth(self.mod_depth);
+        if let Some(ref source) = self.mod_source {
+            filter.mod_source = source.clone_processor();
+        }
+        Some(Box::new(filter))
+    }
+
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        self.mod_source = Some(source);
     }
 }
 
@@ -787,5 +861,64 @@ mod tests {
         // Should have some oscillation (non-zero output)
         let max = output.iter().cloned().fold(0.0f32, |a, b| a.max(b.abs()));
         assert!(max > 0.01, "Expected self-oscillation, got max amplitude: {}", max);
+    }
+
+    #[test]
+    fn test_lpf_embedded_mod_source_varies_output() {
+        use crate::audio::modulation::{Lfo, LfoShape};
+
+        let block_size = 4410; // 100ms at 44.1kHz — enough for LFO at 4Hz to sweep
+        let ctx = make_ctx(44100.0, block_size);
+
+        // Unmodulated filter: constant cutoff
+        let mut static_filter = Lpf::new(300.0, 0.7);
+        let input = vec![0.5f32; block_size]; // constant audio input
+        let mut static_output = vec![0.0f32; block_size];
+        static_filter.process(&ctx, &[&input], &mut static_output);
+
+        // Modulated filter: LFO sweeping cutoff
+        let lfo = Box::new(Lfo::new(4.0, LfoShape::Sine));
+        let mut mod_filter = Lpf::new(300.0, 0.7).with_mod_depth(2000.0);
+        mod_filter.set_mod_source(lfo);
+        let mut mod_output = vec![0.0f32; block_size];
+        mod_filter.process(&ctx, &[&input], &mut mod_output);
+
+        // The modulated output should differ from the static output
+        let diff: f32 = static_output.iter().zip(mod_output.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(diff > 0.1, "embedded LFO should cause output to differ from static filter, diff={}", diff);
+    }
+
+    #[test]
+    fn test_lpf_clone_preserves_mod_source() {
+        use crate::audio::modulation::{Lfo, LfoShape};
+
+        let lfo = Box::new(Lfo::new(4.0, LfoShape::Sine));
+        let mut filter = Lpf::new(300.0, 0.7).with_mod_depth(2000.0);
+        filter.set_mod_source(lfo);
+
+        let cloned = filter.clone_processor().expect("Lpf should be cloneable");
+
+        // Process the clone — it should produce modulated output (not silence or static)
+        let block_size = 4410;
+        let ctx = make_ctx(44100.0, block_size);
+        let input = vec![0.5f32; block_size];
+
+        let mut static_output = vec![0.0f32; block_size];
+        let mut cloned_output = vec![0.0f32; block_size];
+
+        // Static reference (no mod)
+        let mut static_filter = Lpf::new(300.0, 0.7);
+        static_filter.process(&ctx, &[&input], &mut static_output);
+
+        // Cloned modulated filter
+        let ctx2 = make_ctx(44100.0, block_size);
+        cloned.clone_processor().unwrap().process(&ctx2, &[&input], &mut cloned_output);
+
+        let diff: f32 = static_output.iter().zip(cloned_output.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(diff > 0.1, "cloned filter should preserve mod_source, diff={}", diff);
     }
 }

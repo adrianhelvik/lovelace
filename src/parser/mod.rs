@@ -989,7 +989,10 @@ impl<'a> Parser<'a> {
         // Parse: instrument plays pattern [-> effects | fx = effects]
         let instrument = self.parse_expr()?;
         self.expect(&TokenKind::Plays)?;
-        let pattern = self.parse_expr()?;
+        // Stop before Arrow so `->` is left for effects parsing below.
+        let pattern = self.parse_expr_with_precedence(
+            crate::parser::expr::Precedence::Sequence,
+        )?;
 
         // Effects can be specified either:
         // 1. With -> on the same line: instrument plays pattern -> effects

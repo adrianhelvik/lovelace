@@ -517,7 +517,7 @@ impl ModulationRegistry {
             buffer.resize(ctx.block_size, 0.0);
 
             // Create a temporary context without mod_sources to avoid recursion
-            let mut temp_ctx = ProcessContext {
+            let temp_ctx = ProcessContext {
                 sample_rate: ctx.sample_rate,
                 block_size: ctx.block_size,
                 buffers: unsafe { &mut *(ctx.buffers as *const _ as *mut _) },
