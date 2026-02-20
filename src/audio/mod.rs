@@ -167,13 +167,19 @@ impl AudioEngine {
             };
             self.mod_registry.process(&mod_ctx);
         }
+        // Snapshot modulation sources once for this block to avoid repeated
+        // map lookups in per-track processing paths.
+        let mod_sources = self.mod_registry.sources();
+        let mod_sources_opt = if mod_sources.is_empty() {
+            None
+        } else {
+            Some(mod_sources)
+        };
 
         // Process signal graph (inline expressions like `saw(440hz) -> lpf(1000)`).
         self.graph_output_buffer.resize(block_size, 0.0);
         self.graph_output_buffer.fill(0.0);
         {
-            let mod_sources = self.mod_registry.sources();
-            let has_mod = !mod_sources.is_empty();
             let mut ctx = ProcessContext {
                 sample_rate,
                 block_size,
@@ -181,7 +187,7 @@ impl AudioEngine {
                 time_samples: self.time_samples,
                 tempo: self.tempo,
                 time_sig: self.time_sig,
-                mod_sources: if has_mod { Some(mod_sources) } else { None },
+                mod_sources: mod_sources_opt,
             };
             if let Some(graph_out) = self.graph.process(&mut ctx) {
                 let len = graph_out.len().min(self.graph_output_buffer.len());
@@ -211,8 +217,6 @@ impl AudioEngine {
                     .unwrap_or(false);
 
                 if has_active_pool_voices {
-                    let mod_sources = self.mod_registry.sources();
-                    let has_mod = !mod_sources.is_empty();
                     let ctx = ProcessContext {
                         sample_rate,
                         block_size,
@@ -220,7 +224,7 @@ impl AudioEngine {
                         time_samples: self.time_samples,
                         tempo: self.tempo,
                         time_sig: self.time_sig,
-                        mod_sources: if has_mod { Some(mod_sources) } else { None },
+                        mod_sources: mod_sources_opt,
                     };
                     if let Some(pool) = &mut self.tracks[track_idx].synth_voices {
                         let mixed = pool.process(&ctx);
@@ -257,8 +261,6 @@ impl AudioEngine {
                 let block_size = self.track_buffer.len();
                 self.effect_buffer.resize(block_size, 0.0);
 
-                let mod_sources = self.mod_registry.sources();
-                let has_mod = !mod_sources.is_empty();
                 let ctx = ProcessContext {
                     sample_rate,
                     block_size,
@@ -266,7 +268,7 @@ impl AudioEngine {
                     time_samples: self.time_samples,
                     tempo: self.tempo,
                     time_sig: self.time_sig,
-                    mod_sources: if has_mod { Some(mod_sources) } else { None },
+                    mod_sources: mod_sources_opt,
                 };
 
                 let mut src_is_track = true;
