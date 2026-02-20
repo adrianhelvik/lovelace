@@ -37,6 +37,7 @@ struct CliOptions {
     describe_path: Option<String>,
     list_query: Option<String>,
     smoke_query: Option<String>,
+    smoke_fail_on_clipping: bool,
 }
 
 struct ExampleMetadata {
@@ -127,6 +128,7 @@ fn main() {
             opts.randomize_seed,
             opts.print_seed,
             opts.seed_out.as_deref(),
+            opts.smoke_fail_on_clipping,
         ),
     }
 }
@@ -171,6 +173,7 @@ fn print_usage(binary: &str) {
          --describe-example <p>  Print quick metadata for one example\n\
          --example-smoke [query] Compile-smoke examples (parse/resolve/compile)\n\
          --example-smoke-render [query] Render-smoke examples (short, no output files)\n\
+         --fail-on-clipping      With --example-smoke-render: fail if clipping is detected\n\
          --help                  Show this help"
     );
 }
@@ -460,6 +463,7 @@ fn smoke_render_examples(
     randomize_seed: bool,
     print_seed: bool,
     seed_out: Option<&str>,
+    fail_on_clipping: bool,
 ) {
     let root = Path::new("examples");
     let mut files = Vec::new();
@@ -560,7 +564,8 @@ fn smoke_render_examples(
         }
     }
 
-    if failures.is_empty() {
+    let clipping_failed = fail_on_clipping && clipped_samples > 0;
+    if failures.is_empty() && !clipping_failed {
         let passed = total_examples.saturating_sub(skipped);
         println!(
             "Render smoke passed: {} ok, {} skipped, {} total ({} clipped examples, {} clipped samples).",
@@ -581,6 +586,12 @@ fn smoke_render_examples(
             clipped_examples,
             clipped_samples
         );
+        if clipping_failed {
+            eprintln!(
+                "  - clipping gate triggered (--fail-on-clipping): {} clipped samples detected",
+                clipped_samples
+            );
+        }
         for failure in failures {
             eprintln!("  - {}", failure);
         }
@@ -811,6 +822,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             describe_path: None,
             list_query,
             smoke_query: None,
+            smoke_fail_on_clipping: false,
         });
     }
     if args.len() == 3 && args[1] == "--describe-example" {
@@ -829,6 +841,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             describe_path: Some(args[2].clone()),
             list_query: None,
             smoke_query: None,
+            smoke_fail_on_clipping: false,
         });
     }
 
@@ -890,6 +903,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     let mut analyze_output = false;
     let mut analyze_json = false;
     let mut analyze_json_out: Option<String> = None;
+    let mut smoke_fail_on_clipping = false;
 
     while i < args.len() {
         match args[i].as_str() {
@@ -1089,6 +1103,13 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
                 analyze_json = true;
                 analyze_json_out = Some(args[i].clone());
             }
+            "--fail-on-clipping" => {
+                if mode != Mode::ExampleSmokeRender {
+                    eprintln!("--fail-on-clipping is only supported with --example-smoke-render");
+                    return Err(1);
+                }
+                smoke_fail_on_clipping = true;
+            }
             "--help" | "-h" => {
                 print_usage(binary);
                 return Err(0);
@@ -1122,6 +1143,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         describe_path: None,
         list_query: None,
         smoke_query,
+        smoke_fail_on_clipping,
     })
 }
 
@@ -1719,6 +1741,33 @@ mod tests {
         assert_eq!(opts.smoke_query.as_deref(), Some("electronic"));
         assert!((opts.config.duration_seconds - 0.2).abs() < 1e-9);
         assert_eq!(opts.config.rng_seed, Some(4242));
+    }
+
+    #[test]
+    fn test_parse_args_supports_fail_on_clipping_with_render_smoke() {
+        let args = vec![
+            "lovelace".to_string(),
+            "--example-smoke-render".to_string(),
+            "electronic".to_string(),
+            "--fail-on-clipping".to_string(),
+        ];
+        let opts = parse_args(&args).expect("parse_args should accept fail-on-clipping");
+        assert_eq!(opts.mode, Mode::ExampleSmokeRender);
+        assert_eq!(opts.smoke_query.as_deref(), Some("electronic"));
+        assert!(opts.smoke_fail_on_clipping);
+    }
+
+    #[test]
+    fn test_parse_args_rejects_fail_on_clipping_with_example_smoke() {
+        let args = vec![
+            "lovelace".to_string(),
+            "--example-smoke".to_string(),
+            "--fail-on-clipping".to_string(),
+        ];
+        match parse_args(&args) {
+            Ok(_) => panic!("--fail-on-clipping should be rejected with --example-smoke"),
+            Err(code) => assert_eq!(code, 1),
+        }
     }
 
     #[test]
