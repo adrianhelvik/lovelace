@@ -2370,11 +2370,14 @@ impl VM {
                 }
 
                 OpCode::SetIndex => {
-                    let value = self.stack.pop();
-                    let _index = self.stack.pop();
-                    let _object = self.stack.pop();
-                    // TODO: Implement actual index setting with interior mutability
-                    self.stack.push(value);
+                    let _value = self.stack.pop();
+                    let index = self.stack.pop();
+                    let object = self.stack.pop();
+                    return Err(RuntimeError::new(format!(
+                        "index assignment is not supported yet: {}[{}] = ...",
+                        object.type_name(),
+                        index.type_name()
+                    )));
                 }
 
                 OpCode::GetProperty => {
@@ -2400,14 +2403,17 @@ impl VM {
                 OpCode::SetProperty => {
                     let idx = chunk.read_u16(frame.ip);
                     frame.ip += 2;
-                    let _name = match &chunk.constants[idx as usize] {
+                    let name = match &chunk.constants[idx as usize] {
                         Value::String(s) => s.to_string(),
                         _ => return Err(RuntimeError::new("invalid property name")),
                     };
-                    let value = self.stack.pop();
-                    let _object = self.stack.pop();
-                    // Would need interior mutability to actually set
-                    self.stack.push(value);
+                    let _value = self.stack.pop();
+                    let object = self.stack.pop();
+                    return Err(RuntimeError::new(format!(
+                        "property assignment is not supported yet: {}.{} = ...",
+                        object.type_name(),
+                        name
+                    )));
                 }
 
                 OpCode::SetDuration => {
@@ -3130,5 +3136,68 @@ mod tests {
         let bus = audio.graph.get_bus("fx_bus").expect("bus should exist");
         let effect_chain = bus.effect_chain.expect("effect chain should be connected");
         assert_ne!(effect_chain, bus.summing_node, "effect chain should not be the summing node");
+    }
+
+    #[test]
+    fn test_set_index_returns_runtime_error() {
+        let mut vm = VM::new();
+        let mut chunk = Chunk::new("set_index_err");
+
+        let one = chunk.add_constant(Value::Int(1));
+        let zero = chunk.add_constant(Value::Int(0));
+        let nine = chunk.add_constant(Value::Int(9));
+
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(one as u8, 1);
+        chunk.write(OpCode::MakeArray as u8, 1);
+        chunk.write_u16(1, 1);
+
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(zero as u8, 1);
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(nine as u8, 1);
+        chunk.write(OpCode::SetIndex as u8, 1);
+        chunk.write(OpCode::Return as u8, 1);
+
+        let err = vm.run(&chunk).expect_err("SetIndex should error until mutable containers are implemented");
+        assert!(
+            err.to_string().contains("index assignment is not supported yet"),
+            "unexpected error: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_set_property_returns_runtime_error() {
+        use std::rc::Rc;
+
+        let mut vm = VM::new();
+        let mut chunk = Chunk::new("set_property_err");
+
+        let key = chunk.add_constant(Value::String(Rc::from("tone")));
+        let v1 = chunk.add_constant(Value::Int(1));
+        let v2 = chunk.add_constant(Value::Int(2));
+
+        // Build object: { tone: 1 }
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(key as u8, 1);
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(v1 as u8, 1);
+        chunk.write(OpCode::MakeObject as u8, 1);
+        chunk.write_u16(1, 1);
+
+        // Attempt: obj.tone = 2
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(v2 as u8, 1);
+        chunk.write(OpCode::SetProperty as u8, 1);
+        chunk.write_u16(key, 1);
+        chunk.write(OpCode::Return as u8, 1);
+
+        let err = vm.run(&chunk).expect_err("SetProperty should error until mutable containers are implemented");
+        assert!(
+            err.to_string().contains("property assignment is not supported yet"),
+            "unexpected error: {}",
+            err
+        );
     }
 }
