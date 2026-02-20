@@ -498,11 +498,12 @@ impl VM {
         }
     }
 
-    fn parse_compressor_params(args: &[Value]) -> (f64, f64, f64, f64) {
+    fn parse_compressor_params(args: &[Value]) -> (f64, f64, f64, f64, f64) {
         let default_threshold = -20.0;
         let default_ratio = 4.0;
         let default_attack = 0.01;
         let default_release = 0.1;
+        let default_makeup = 0.0;
 
         if let Value::Object(obj) = &args[0] {
             let threshold = obj
@@ -523,7 +524,12 @@ impl VM {
                 .get("release")
                 .and_then(Value::as_float)
                 .unwrap_or(default_release);
-            return (threshold, ratio, attack, release);
+            let makeup = obj
+                .get("makeup")
+                .or_else(|| obj.get("gain"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_makeup);
+            return (threshold, ratio, attack, release, makeup);
         }
 
         let provided = Self::provided_arg_count(args);
@@ -556,8 +562,13 @@ impl VM {
         } else {
             default_release
         };
+        let makeup = if provided >= 5 {
+            args[4].as_float().unwrap_or(default_makeup)
+        } else {
+            default_makeup
+        };
 
-        (threshold, ratio.max(1.0), attack, release)
+        (threshold, ratio.max(1.0), attack, release, makeup)
     }
 
     fn parse_limiter_params(args: &[Value]) -> (f64, f64) {
@@ -928,10 +939,13 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native_variadic("compress", 1, 4, |vm, args| {
+        self.define_native_variadic("compress", 1, 5, |vm, args| {
             use crate::stdlib::Compressor;
-            let (threshold, ratio, attack, release) = Self::parse_compressor_params(args);
-            let processor = Box::new(Compressor::new(threshold, ratio, attack, release));
+            let (threshold, ratio, attack, release, makeup) = Self::parse_compressor_params(args);
+            let processor = Box::new(
+                Compressor::new(threshold, ratio, attack, release)
+                    .with_makeup(makeup)
+            );
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -941,10 +955,13 @@ impl VM {
         });
 
         // Alias: compressor = compress (for convenience/clarity in user code)
-        self.define_native_variadic("compressor", 1, 4, |vm, args| {
+        self.define_native_variadic("compressor", 1, 5, |vm, args| {
             use crate::stdlib::Compressor;
-            let (threshold, ratio, attack, release) = Self::parse_compressor_params(args);
-            let processor = Box::new(Compressor::new(threshold, ratio, attack, release));
+            let (threshold, ratio, attack, release, makeup) = Self::parse_compressor_params(args);
+            let processor = Box::new(
+                Compressor::new(threshold, ratio, attack, release)
+                    .with_makeup(makeup)
+            );
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -3551,11 +3568,11 @@ mod tests {
 
         let native = vm.natives.get("compress").expect("compress should exist");
         assert_eq!(native.min_arity, 1);
-        assert_eq!(native.arity, 4);
+        assert_eq!(native.arity, 5);
 
         let native = vm.natives.get("compressor").expect("compressor should exist");
         assert_eq!(native.min_arity, 1);
-        assert_eq!(native.arity, 4);
+        assert_eq!(native.arity, 5);
 
         let native = vm.natives.get("eq").expect("eq should exist");
         assert_eq!(native.min_arity, 1);
@@ -3592,6 +3609,42 @@ mod tests {
         let native = vm.natives.get("hat").expect("hat should exist");
         assert_eq!(native.min_arity, 0);
         assert_eq!(native.arity, 1);
+    }
+
+    #[test]
+    fn test_parse_compressor_params_supports_positional_makeup() {
+        let args = [
+            Value::Float(-18.0),
+            Value::Float(3.0),
+            Value::Float(0.02),
+            Value::Float(0.20),
+            Value::Float(4.5),
+        ];
+        let (threshold, ratio, attack, release, makeup) = VM::parse_compressor_params(&args);
+        assert_eq!(threshold, -18.0);
+        assert_eq!(ratio, 3.0);
+        assert_eq!(attack, 0.02);
+        assert_eq!(release, 0.20);
+        assert_eq!(makeup, 4.5);
+    }
+
+    #[test]
+    fn test_parse_compressor_params_supports_object_makeup() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("threshold".to_string(), Value::Float(-12.0));
+        obj.insert("ratio".to_string(), Value::Float(2.5));
+        obj.insert("attack".to_string(), Value::Float(0.03));
+        obj.insert("release".to_string(), Value::Float(0.40));
+        obj.insert("makeup".to_string(), Value::Float(6.0));
+        let args = [Value::Object(vm.heap.alloc(obj)), Value::None, Value::None, Value::None, Value::None];
+
+        let (threshold, ratio, attack, release, makeup) = VM::parse_compressor_params(&args);
+        assert_eq!(threshold, -12.0);
+        assert_eq!(ratio, 2.5);
+        assert_eq!(attack, 0.03);
+        assert_eq!(release, 0.40);
+        assert_eq!(makeup, 6.0);
     }
 
     #[test]

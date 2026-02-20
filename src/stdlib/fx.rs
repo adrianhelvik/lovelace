@@ -342,6 +342,11 @@ impl Compressor {
         }
     }
 
+    pub fn with_makeup(mut self, makeup: f64) -> Self {
+        self.makeup = makeup;
+        self
+    }
+
     fn db_to_linear(db: f64) -> f64 {
         10.0_f64.powf(db / 20.0)
     }
