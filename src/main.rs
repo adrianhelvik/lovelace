@@ -27,6 +27,7 @@ struct CliOptions {
     mode: Mode,
     output_path: String,
     config: RenderConfig,
+    include_scheduled_tail: bool,
     seed_from_file: bool,
     randomize_seed: bool,
     print_seed: bool,
@@ -95,6 +96,7 @@ fn main() {
             &opts.path,
             &opts.output_path,
             &opts.config,
+            opts.include_scheduled_tail,
             opts.seed_from_file,
             opts.randomize_seed,
             opts.print_seed,
@@ -106,6 +108,7 @@ fn main() {
         Mode::Play => play_file(
             &opts.path,
             &opts.config,
+            opts.include_scheduled_tail,
             opts.seed_from_file,
             opts.randomize_seed,
             opts.print_seed,
@@ -158,7 +161,8 @@ fn print_usage(binary: &str) {
          or:    {binary} --example <name|path> [--lex | --parse | --render] [options]\n\
          Options:\n\
          --output <path.wav>     Output path for --render (default: output.wav)\n\
-         --duration <seconds>    Render/play duration in seconds (default: 3.0)\n\
+         --duration <seconds>    Max render/play duration in seconds (default: 3.0)\n\
+         --full-song             Ignore --duration cap and include full scheduled song tail\n\
          --sample-rate <hz>      Sample rate (default: 44100)\n\
          --channels <n>          Channel count (default: 2)\n\
          --seed <u64>            Set RNG seed for deterministic random() output\n\
@@ -862,6 +866,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             mode: Mode::ListExamples,
             output_path: "output.wav".to_string(),
             config: default_config(),
+            include_scheduled_tail: false,
             seed_from_file: false,
             randomize_seed: false,
             print_seed: false,
@@ -881,6 +886,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             mode: Mode::DescribeExample,
             output_path: "output.wav".to_string(),
             config: default_config(),
+            include_scheduled_tail: false,
             seed_from_file: false,
             randomize_seed: false,
             print_seed: false,
@@ -945,6 +951,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     };
     let mut output_path = "output.wav".to_string();
     let mut config = default_config();
+    let mut include_scheduled_tail = false;
     let mut seed_from_file = false;
     let mut randomize_seed = false;
     let mut explicit_seed_flag = false;
@@ -1011,6 +1018,13 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
                         return Err(1);
                     }
                 }
+            }
+            "--full-song" => {
+                if matches!(mode, Mode::ExampleSmoke | Mode::ExampleSmokeRender) {
+                    eprintln!("--full-song is not supported with --example-smoke* modes");
+                    return Err(1);
+                }
+                include_scheduled_tail = true;
             }
             "--sample-rate" => {
                 if mode == Mode::ExampleSmoke {
@@ -1183,6 +1197,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         mode,
         output_path,
         config,
+        include_scheduled_tail,
         seed_from_file,
         randomize_seed,
         print_seed,
@@ -1492,6 +1507,7 @@ fn write_seed_out(path: Option<&str>, rng_seed: u64, rng_seed_source: &str) {
 fn play_file(
     path: &str,
     config: &RenderConfig,
+    include_scheduled_tail: bool,
     seed_from_file: bool,
     randomize_seed: bool,
     print_seed: bool,
@@ -1510,7 +1526,11 @@ fn play_file(
         rng_seed: Some(rng_seed),
     };
 
-    let samples = match render_file_to_samples(path, &config) {
+    let samples = match if include_scheduled_tail {
+        render_file_to_samples(path, &config)
+    } else {
+        render_file_to_samples_capped(path, &config)
+    } {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Render error: {}", e);
@@ -1543,6 +1563,7 @@ fn render_to_wav(
     path: &str,
     output_path: &str,
     config: &RenderConfig,
+    include_scheduled_tail: bool,
     seed_from_file: bool,
     randomize_seed: bool,
     print_seed: bool,
@@ -1558,7 +1579,11 @@ fn render_to_wav(
         channels: config.channels,
         rng_seed: Some(rng_seed),
     };
-    let samples = match render_file_to_samples(path, &config) {
+    let samples = match if include_scheduled_tail {
+        render_file_to_samples(path, &config)
+    } else {
+        render_file_to_samples_capped(path, &config)
+    } {
         Ok(samples) => samples,
         Err(e) => {
             eprintln!("Render error: {}", e);
@@ -1863,6 +1888,45 @@ mod tests {
         ];
         match parse_args(&args) {
             Ok(_) => panic!("--duration should be rejected with --example-smoke"),
+            Err(code) => assert_eq!(code, 1),
+        }
+    }
+
+    #[test]
+    fn test_parse_args_defaults_to_duration_capped_render() {
+        let args = vec![
+            "lovelace".to_string(),
+            "examples/scary_monsters/song.lace".to_string(),
+        ];
+        let opts = parse_args(&args).expect("parse_args should accept positional file");
+        assert_eq!(opts.mode, Mode::Play);
+        assert!(
+            !opts.include_scheduled_tail,
+            "full scheduled tail should be opt-in via --full-song"
+        );
+    }
+
+    #[test]
+    fn test_parse_args_supports_full_song_flag() {
+        let args = vec![
+            "lovelace".to_string(),
+            "examples/scary_monsters/song.lace".to_string(),
+            "--full-song".to_string(),
+        ];
+        let opts = parse_args(&args).expect("parse_args should accept --full-song");
+        assert_eq!(opts.mode, Mode::Play);
+        assert!(opts.include_scheduled_tail);
+    }
+
+    #[test]
+    fn test_parse_args_rejects_full_song_with_example_smoke_render() {
+        let args = vec![
+            "lovelace".to_string(),
+            "--example-smoke-render".to_string(),
+            "--full-song".to_string(),
+        ];
+        match parse_args(&args) {
+            Ok(_) => panic!("--full-song should be rejected with --example-smoke-render"),
             Err(code) => assert_eq!(code, 1),
         }
     }
