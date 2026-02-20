@@ -358,7 +358,7 @@ synth VocalPulse = square(550hz)
   -> delay(0.125, 0.24, 0.20)
   -> reverb(0.78, 0.22, 0.14, 0.74, 0.012)
 
-synth VocalFalsetto = square(660hz)
+synth VocalFalsetto = glottal(660hz, 0.24, 0.60)
   -> hpf(760hz, 0.14)
   -> formant(vowel: "ah", mod_depth: 0.30)
   -> tilt(amount: 4.0, pivot: 2600, mix: 0.62)

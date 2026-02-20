@@ -131,6 +131,7 @@ pub struct Reverb {
     // Comb filters
     comb_buffers: [Vec<f32>; 4],
     comb_write: [usize; 4],
+    comb_filter_state: [f32; 4],
     comb_feedback: f64,
 
     // Allpass filters
@@ -218,6 +219,7 @@ impl Reverb {
         self.ap_buffers = [vec![0.0; a0], vec![0.0; a1]];
         self.predelay_buffer = vec![0.0; predelay_len];
         self.comb_write = [0; 4];
+        self.comb_filter_state = [0.0; 4];
         self.ap_write = [0; 2];
         self.predelay_write = 0;
     }
@@ -226,6 +228,7 @@ impl Reverb {
         let mut reverb = Self {
             comb_buffers: [vec![0.0; 1], vec![0.0; 1], vec![0.0; 1], vec![0.0; 1]],
             comb_write: [0; 4],
+            comb_filter_state: [0.0; 4],
             comb_feedback: 0.84,
 
             ap_buffers: [vec![0.0; 1], vec![0.0; 1]],
@@ -251,12 +254,16 @@ impl Reverb {
         let buf = &mut self.comb_buffers[idx];
         let write = &mut self.comb_write[idx];
 
-        let output = buf[*write];
-        let filtered = output * (1.0 - self.damping as f32) + input * self.damping as f32;
+        let delayed = buf[*write];
+        // Frequency-dependent decay in the feedback loop: higher damping means
+        // stronger low-pass smoothing for a darker reverb tail.
+        let filtered =
+            delayed * (1.0 - self.damping as f32) + self.comb_filter_state[idx] * self.damping as f32;
+        self.comb_filter_state[idx] = filtered;
         buf[*write] = input + filtered * self.comb_feedback as f32;
 
         *write = (*write + 1) % buf.len();
-        output
+        delayed
     }
 
     fn process_allpass(&mut self, idx: usize, input: f32) -> f32 {
@@ -354,6 +361,7 @@ impl Processor for Reverb {
         }
         self.predelay_buffer.fill(0.0);
         self.comb_write = [0; 4];
+        self.comb_filter_state = [0.0; 4];
         self.ap_write = [0; 2];
         self.predelay_write = 0;
     }
@@ -3541,6 +3549,40 @@ mod tests {
             .sum();
         assert!(diff > 0.01, "diffusion should alter reverb tail shape, diff={}", diff);
         assert!(high_out.iter().all(|s| s.is_finite()), "reverb output should stay finite");
+    }
+
+    #[test]
+    fn test_reverb_damping_reduces_tail_high_frequency_content() {
+        let ctx = make_ctx(44100.0, 2048);
+        let mut low_damp = Reverb::new(1.0, 0.1, 1.0);
+        let mut high_damp = Reverb::new(1.0, 0.9, 1.0);
+
+        let mut impulse = vec![0.0f32; 2048];
+        impulse[0] = 1.0;
+
+        let mut low_out = vec![0.0f32; 2048];
+        let mut high_out = vec![0.0f32; 2048];
+
+        // Render enough blocks to evaluate the reverb tail.
+        for _ in 0..6 {
+            low_damp.process(&ctx, &[&impulse], &mut low_out);
+            high_damp.process(&ctx, &[&impulse], &mut high_out);
+        }
+
+        let hf_energy = |buf: &[f32]| -> f32 {
+            buf.windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .sum::<f32>()
+        };
+
+        let low_hf = hf_energy(&low_out);
+        let high_hf = hf_energy(&high_out);
+        assert!(
+            high_hf < low_hf * 0.95,
+            "higher damping should darken tail (less HF): low={} high={}",
+            low_hf,
+            high_hf
+        );
     }
 
     #[test]
