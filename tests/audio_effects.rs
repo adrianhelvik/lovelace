@@ -277,6 +277,62 @@ fn test_drive_zero_amount_is_transparent() {
 }
 
 #[test]
+fn test_drive_mix_controls_dry_wet_balance() {
+    let dry_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let mix0_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> drive(5.0, 0.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let mix1_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> drive(5.0, 1.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 1.0);
+    let mix0 = render_to_samples(mix0_source, 1.0);
+    let mix1 = render_to_samples(mix1_source, 1.0);
+
+    let max_diff_mix0 = dry
+        .iter()
+        .zip(mix0.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    let max_diff_mix1 = dry
+        .iter()
+        .zip(mix1.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+
+    assert!(
+        max_diff_mix0 < 1e-6,
+        "drive mix=0 should be transparent: max_diff={:.8}",
+        max_diff_mix0
+    );
+    assert!(
+        max_diff_mix1 > 1e-4,
+        "drive mix=1 should alter the signal: max_diff={:.8}",
+        max_diff_mix1
+    );
+}
+
+#[test]
 fn test_drive_limits_output() {
     // Drive should limit/saturate the output
     let source = r#"
@@ -296,6 +352,72 @@ fn test_drive_limits_output() {
         peak <= 1.5,
         "Drive should limit output: peak = {:.3}",
         peak
+    );
+}
+
+#[test]
+fn test_saturate_positional_mode_and_mix() {
+    let dry_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let mix0_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> saturate(0.8, "tube", 0.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let tube_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> saturate(0.8, "tube", 1.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let hard_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> saturate(0.8, "hard", 1.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 1.0);
+    let mix0 = render_to_samples(mix0_source, 1.0);
+    let tube = render_to_samples(tube_source, 1.0);
+    let hard = render_to_samples(hard_source, 1.0);
+
+    let max_diff_mix0 = dry
+        .iter()
+        .zip(mix0.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    let mode_diff = tube
+        .iter()
+        .zip(hard.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+
+    assert!(
+        max_diff_mix0 < 1e-6,
+        "saturate mix=0 should be transparent: max_diff={:.8}",
+        max_diff_mix0
+    );
+    assert!(
+        mode_diff > 1e-4,
+        "tube and hard saturate modes should differ: max_diff={:.8}",
+        mode_diff
     );
 }
 
