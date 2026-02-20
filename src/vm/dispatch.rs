@@ -1100,10 +1100,11 @@ impl VM {
         (rate, depth, mix)
     }
 
-    fn parse_exciter_params(args: &[Value]) -> (f64, f64, f64) {
+    fn parse_exciter_params(args: &[Value]) -> (f64, f64, f64, f64) {
         let default_amount = 0.5;
         let default_cutoff = 4500.0;
         let default_mix = 1.0;
+        let default_color = 0.5;
 
         if let Value::Object(obj) = &args[0] {
             let amount = obj
@@ -1126,7 +1127,14 @@ impl VM {
                 .and_then(Value::as_float)
                 .unwrap_or(default_mix)
                 .clamp(0.0, 1.0);
-            return (amount, cutoff, mix);
+            let color = obj
+                .get("color")
+                .or_else(|| obj.get("character"))
+                .or_else(|| obj.get("bias"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_color)
+                .clamp(0.0, 1.0);
+            return (amount, cutoff, mix, color);
         }
 
         let provided = Self::provided_arg_count(args);
@@ -1141,7 +1149,12 @@ impl VM {
         } else {
             default_mix
         };
-        (amount, cutoff, mix)
+        let color = if provided >= 4 {
+            args[3].as_float().unwrap_or(default_color).clamp(0.0, 1.0)
+        } else {
+            default_color
+        };
+        (amount, cutoff, mix, color)
     }
 
     fn parse_deess_params(args: &[Value]) -> (f64, f64, f64, f64, f64, f64) {
@@ -1998,10 +2011,10 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native_variadic("exciter", 1, 3, |vm, args| {
+        self.define_native_variadic("exciter", 1, 4, |vm, args| {
             use crate::stdlib::Exciter;
-            let (amount, cutoff, mix) = Self::parse_exciter_params(args);
-            let processor = Box::new(Exciter::new(amount, cutoff, mix));
+            let (amount, cutoff, mix, color) = Self::parse_exciter_params(args);
+            let processor = Box::new(Exciter::new(amount, cutoff, mix).with_color(color));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4974,7 +4987,7 @@ mod tests {
 
         let native = vm.natives.get("exciter").expect("exciter should exist");
         assert_eq!(native.min_arity, 1);
-        assert_eq!(native.arity, 3);
+        assert_eq!(native.arity, 4);
 
         let native = vm.natives.get("deess").expect("deess should exist");
         assert_eq!(native.min_arity, 1);
@@ -5403,11 +5416,13 @@ mod tests {
             Value::Float(0.8),
             Value::Float(5200.0),
             Value::Float(0.4),
+            Value::Float(0.9),
         ];
-        let (amount, cutoff, mix) = VM::parse_exciter_params(&args);
+        let (amount, cutoff, mix, color) = VM::parse_exciter_params(&args);
         assert_eq!(amount, 0.8);
         assert_eq!(cutoff, 5200.0);
         assert_eq!(mix, 0.4);
+        assert_eq!(color, 0.9);
     }
 
     #[test]
@@ -5417,15 +5432,18 @@ mod tests {
         obj.insert("harmonics".to_string(), Value::Float(0.65));
         obj.insert("tone".to_string(), Value::Float(6100.0));
         obj.insert("wet".to_string(), Value::Float(0.35));
+        obj.insert("color".to_string(), Value::Float(0.72));
         let args = [
             Value::Object(vm.heap.alloc(obj)),
             Value::None,
             Value::None,
+            Value::None,
         ];
-        let (amount, cutoff, mix) = VM::parse_exciter_params(&args);
+        let (amount, cutoff, mix, color) = VM::parse_exciter_params(&args);
         assert_eq!(amount, 0.65);
         assert_eq!(cutoff, 6100.0);
         assert_eq!(mix, 0.35);
+        assert_eq!(color, 0.72);
     }
 
     #[test]

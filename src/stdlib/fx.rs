@@ -1287,9 +1287,12 @@ pub struct Exciter {
     amount: f64,
     cutoff: f64,
     mix: f64,
+    color: f64,
     sample_rate: f64,
     hp_x1: f32,
     hp_y1: f32,
+    hp2_x1: f32,
+    hp2_y1: f32,
 }
 
 impl Exciter {
@@ -1298,10 +1301,18 @@ impl Exciter {
             amount: amount.clamp(0.0, 1.0),
             cutoff: cutoff.clamp(500.0, 12000.0),
             mix: mix.clamp(0.0, 1.0),
+            color: 0.5,
             sample_rate: 44100.0,
             hp_x1: 0.0,
             hp_y1: 0.0,
+            hp2_x1: 0.0,
+            hp2_y1: 0.0,
         }
+    }
+
+    pub fn with_color(mut self, color: f64) -> Self {
+        self.color = color.clamp(0.0, 1.0);
+        self
     }
 
     fn highpass_alpha(&self) -> f64 {
@@ -1319,21 +1330,29 @@ impl Processor for Exciter {
         let alpha = self.highpass_alpha() as f32;
         let amount = self.amount as f32;
         let mix = self.mix as f32;
+        let color = self.color as f32;
+        let even_bias = (color - 0.5) * (0.30 * (0.35 + amount * 0.65));
+        let harmonic_gain = amount * (0.55 + 0.45 * color);
 
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
 
         for (i, sample) in output.iter_mut().enumerate() {
             let dry = input.get(i).copied().unwrap_or(0.0);
 
-            // One-pole highpass to isolate the air/presence band.
-            let high = alpha * (self.hp_y1 + dry - self.hp_x1);
+            // Two cascaded one-pole highpass stages reduce low-band bleed into
+            // the nonlinear path.
+            let high1 = alpha * (self.hp_y1 + dry - self.hp_x1);
             self.hp_x1 = dry;
-            self.hp_y1 = high;
+            self.hp_y1 = high1;
+            let high = alpha * (self.hp2_y1 + high1 - self.hp2_x1);
+            self.hp2_x1 = high1;
+            self.hp2_y1 = high;
 
-            // Nonlinear enhancement: generate bright harmonics from the high band only.
+            // Nonlinear enhancement from the high band only.
+            // `color` introduces controlled asymmetry to tilt odd/even balance.
             let drive = 1.0 + amount * 14.0;
-            let shaped = (high * drive).tanh();
-            let harmonic = (shaped - high) * (0.75 * amount);
+            let shaped = (high * drive + even_bias).tanh() - even_bias.tanh();
+            let harmonic = (shaped - high) * harmonic_gain;
             let wet = dry + harmonic;
 
             *sample = dry * (1.0 - mix) + wet * mix;
@@ -1351,6 +1370,9 @@ impl Processor for Exciter {
             "mix" | "wet" => {
                 self.mix = (value as f64).clamp(0.0, 1.0);
             }
+            "color" | "character" | "bias" => {
+                self.color = (value as f64).clamp(0.0, 1.0);
+            }
             _ => {}
         }
     }
@@ -1358,6 +1380,8 @@ impl Processor for Exciter {
     fn reset(&mut self) {
         self.hp_x1 = 0.0;
         self.hp_y1 = 0.0;
+        self.hp2_x1 = 0.0;
+        self.hp2_y1 = 0.0;
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1365,7 +1389,9 @@ impl Processor for Exciter {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Exciter::new(self.amount, self.cutoff, self.mix)))
+        Some(Box::new(
+            Exciter::new(self.amount, self.cutoff, self.mix).with_color(self.color),
+        ))
     }
 }
 
@@ -3294,7 +3320,7 @@ mod tests {
         let ctx = make_ctx(44100.0, 64);
         let input = vec![0.25f32; 64];
 
-        let mut exciter = Exciter::new(0.72, 5200.0, 0.41);
+        let mut exciter = Exciter::new(0.72, 5200.0, 0.41).with_color(0.83);
         let mut cloned = exciter.clone_processor().expect("exciter should clone");
 
         let mut out_a = vec![0.0f32; 64];
@@ -3302,6 +3328,38 @@ mod tests {
         exciter.process(&ctx, &[&input], &mut out_a);
         cloned.process(&ctx, &[&input], &mut out_b);
         assert_buffers_close(&out_a, &out_b, 1e-6);
+    }
+
+    #[test]
+    fn test_exciter_color_changes_output() {
+        let sample_rate = 44100.0;
+        let block = 1024;
+        let ctx = make_ctx(sample_rate, block);
+        let input: Vec<f32> = (0..block)
+            .map(|i| {
+                let t = i as f64 / sample_rate;
+                ((2.0 * PI * 2500.0 * t).sin() * 0.35 + (2.0 * PI * 5200.0 * t).sin() * 0.2)
+                    as f32
+            })
+            .collect();
+
+        let mut neutral = Exciter::new(0.85, 3200.0, 1.0).with_color(0.0);
+        let mut bright = Exciter::new(0.85, 3200.0, 1.0).with_color(1.0);
+        let mut out_neutral = vec![0.0f32; block];
+        let mut out_bright = vec![0.0f32; block];
+        neutral.process(&ctx, &[&input], &mut out_neutral);
+        bright.process(&ctx, &[&input], &mut out_bright);
+
+        let mean_abs_delta = out_neutral
+            .iter()
+            .zip(out_bright.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f32>()
+            / block as f32;
+        assert!(
+            mean_abs_delta > 1e-4,
+            "exciter color should produce measurably different output"
+        );
     }
 
     #[test]
