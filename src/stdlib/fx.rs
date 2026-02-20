@@ -830,6 +830,127 @@ impl Processor for Tremolo {
     }
 }
 
+/// Pitch modulation effect using a short modulated delay line.
+pub struct Vibrato {
+    buffer: Vec<f32>,
+    write_pos: usize,
+    rate: f64,      // Hz
+    depth: f64,     // seconds
+    mix: f64,
+    phase: f64,
+    sample_rate: f64,
+}
+
+impl Vibrato {
+    const BASE_DELAY: f64 = 0.005;
+    const MAX_DEPTH: f64 = 0.012;
+    const EXTRA_HEADROOM: f64 = 0.002;
+
+    pub fn new(rate: f64, depth: f64, mix: f64) -> Self {
+        let sample_rate = 44100.0;
+        let buffer_len = Self::buffer_len_for_sample_rate(sample_rate);
+        Self {
+            buffer: vec![0.0; buffer_len],
+            write_pos: 0,
+            rate: rate.clamp(0.05, 12.0),
+            depth: depth.clamp(0.0, Self::MAX_DEPTH),
+            mix: mix.clamp(0.0, 1.0),
+            phase: 0.0,
+            sample_rate,
+        }
+    }
+
+    fn buffer_len_for_sample_rate(sample_rate: f64) -> usize {
+        ((Self::BASE_DELAY + Self::MAX_DEPTH + Self::EXTRA_HEADROOM) * sample_rate)
+            .round()
+            .max(2.0) as usize
+    }
+
+    fn rebuild_buffer_for_sample_rate(&mut self, sample_rate: f64) {
+        let new_len = Self::buffer_len_for_sample_rate(sample_rate);
+        if self.buffer.len() != new_len {
+            self.buffer = vec![0.0; new_len];
+            self.write_pos = 0;
+        } else if self.write_pos >= new_len {
+            self.write_pos = 0;
+        }
+    }
+
+    fn read_interpolated(&self, delay_samples: f64) -> f32 {
+        let pos = if self.write_pos as f64 >= delay_samples {
+            self.write_pos as f64 - delay_samples
+        } else {
+            self.buffer.len() as f64 - delay_samples + self.write_pos as f64
+        };
+
+        let idx0 = pos as usize % self.buffer.len();
+        let idx1 = (idx0 + 1) % self.buffer.len();
+        let frac = pos - pos.floor();
+
+        self.buffer[idx0] * (1.0 - frac) as f32 + self.buffer[idx1] * frac as f32
+    }
+
+    fn modulated_delay_samples(&self, lfo: f64) -> f64 {
+        let base = Self::BASE_DELAY * self.sample_rate;
+        let depth = self.depth * self.sample_rate;
+        (base + depth * (0.5 + 0.5 * lfo)).max(1.0)
+    }
+}
+
+impl Processor for Vibrato {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.rebuild_buffer_for_sample_rate(self.sample_rate);
+        }
+
+        let phase_inc = self.rate / self.sample_rate.max(1.0);
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+
+            self.buffer[self.write_pos] = dry;
+            self.write_pos = (self.write_pos + 1) % self.buffer.len();
+
+            let lfo = (self.phase * 2.0 * PI).sin();
+            let delay = self.modulated_delay_samples(lfo);
+            let wet = self.read_interpolated(delay);
+
+            self.phase += phase_inc;
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+            }
+
+            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "rate" | "freq" | "speed" => self.rate = (value as f64).clamp(0.05, 12.0),
+            "depth" | "detune" | "mod" => self.depth = (value as f64).clamp(0.0, Self::MAX_DEPTH),
+            "depth_ms" => self.depth = ((value as f64) * 0.001).clamp(0.0, Self::MAX_DEPTH),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.write_pos = 0;
+        self.phase = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Vibrato"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Vibrato::new(self.rate, self.depth, self.mix)))
+    }
+}
+
 /// Vocal doubler / ADT-style effect using dual modulated short delays.
 pub struct Doubler {
     buffer: Vec<f32>,
@@ -2857,6 +2978,53 @@ mod tests {
         let max = output.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         assert!(min < 0.01, "square tremolo should mute half-cycle: min={}", min);
         assert!(max > 0.99, "square tremolo should pass half-cycle: max={}", max);
+    }
+
+    #[test]
+    fn test_vibrato_delay_time_scales_with_sample_rate() {
+        let mut vibrato = Vibrato::new(5.0, 0.003, 1.0);
+
+        vibrato.sample_rate = 44100.0;
+        let delay_44k = vibrato.modulated_delay_samples(1.0);
+        let ms_44k = delay_44k * 1000.0 / vibrato.sample_rate;
+
+        vibrato.sample_rate = 96000.0;
+        let delay_96k = vibrato.modulated_delay_samples(1.0);
+        let ms_96k = delay_96k * 1000.0 / vibrato.sample_rate;
+
+        assert!(
+            (ms_44k - ms_96k).abs() < 1e-9,
+            "vibrato delay should be sample-rate invariant: 44.1k={}ms 96k={}ms",
+            ms_44k,
+            ms_96k
+        );
+    }
+
+    #[test]
+    fn test_vibrato_mix_zero_passthrough() {
+        let ctx = make_ctx(44100.0, 64);
+        let input: Vec<f32> = (0..64).map(|i| (i as f32 / 64.0) * 0.8 - 0.4).collect();
+
+        let mut vibrato = Vibrato::new(5.5, 0.003, 0.0);
+        let mut output = vec![0.0f32; 64];
+        vibrato.process(&ctx, &[&input], &mut output);
+
+        assert_buffers_close(&input, &output, 1e-7);
+    }
+
+    #[test]
+    fn test_vibrato_clone_preserves_params() {
+        let ctx = make_ctx(44100.0, 128);
+        let input = vec![0.6f32; 128];
+
+        let mut vibrato = Vibrato::new(4.8, 0.0034, 0.73);
+        let mut cloned = vibrato.clone_processor().expect("vibrato should clone");
+
+        let mut out_a = vec![0.0f32; 128];
+        let mut out_b = vec![0.0f32; 128];
+        vibrato.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
     }
 
     #[test]
