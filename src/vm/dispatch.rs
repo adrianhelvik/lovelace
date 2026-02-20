@@ -607,12 +607,13 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("reverb", 3, |vm, args| {
+        self.define_native_variadic("reverb", 3, 4, |vm, args| {
             use crate::stdlib::Reverb;
             let size = args[0].as_float().unwrap_or(0.8);
             let damping = args[1].as_float().unwrap_or(0.5);
             let mix = args[2].as_float().unwrap_or(0.3);
-            let processor = Box::new(Reverb::new(size, damping, mix));
+            let diffusion = args[3].as_float().unwrap_or(0.5);
+            let processor = Box::new(Reverb::new(size, damping, mix).with_diffusion(diffusion));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -3097,6 +3098,10 @@ mod tests {
         let native = vm.natives.get("band_merge").expect("band_merge should exist");
         assert_eq!(native.min_arity, 2);
         assert_eq!(native.arity, 8);
+
+        let native = vm.natives.get("reverb").expect("reverb should exist");
+        assert_eq!(native.min_arity, 3);
+        assert_eq!(native.arity, 4);
 
         let native = vm.natives.get("kick").expect("kick should exist");
         assert_eq!(native.min_arity, 0);

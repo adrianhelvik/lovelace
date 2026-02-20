@@ -126,6 +126,12 @@ impl Reverb {
         Self::with_sample_rate(size, damping, mix, 44100.0)
     }
 
+    /// Set allpass diffusion (0.0..0.95).
+    pub fn with_diffusion(mut self, diffusion: f64) -> Self {
+        self.allpass_gain = diffusion.clamp(0.0, 0.95) as f32;
+        self
+    }
+
     fn delay_len(base_samples: f64, size: f64, sample_rate: f64) -> usize {
         let scale = size.clamp(0.1, 2.0);
         let sr_ratio = sample_rate / 44100.0;
