@@ -1,5 +1,7 @@
 use std::env;
 use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process;
 
 use lovelace::lexer::{Lexer, TokenKind};
@@ -13,6 +15,7 @@ enum Mode {
     Lex,
     Parse,
     Render,
+    ListExamples,
 }
 
 struct CliOptions {
@@ -40,6 +43,7 @@ fn main() {
         }
         Mode::Render => render_to_wav(&opts.path, &opts.output_path, &opts.config),
         Mode::Play => play_file(&opts.path, &opts.config),
+        Mode::ListExamples => list_examples(),
     }
 }
 
@@ -69,8 +73,43 @@ fn print_usage(binary: &str) {
          --duration <seconds>    Render/play duration in seconds (default: 3.0)\n\
          --sample-rate <hz>      Sample rate (default: 44100)\n\
          --channels <n>          Channel count (default: 2)\n\
+         --list-examples         List available .lace examples\n\
          --help                  Show this help"
     );
+}
+
+fn collect_lace_files(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_lace_files(&path, out)?;
+        } else if path.extension().and_then(|e| e.to_str()) == Some("lace") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn list_examples() {
+    let root = Path::new("examples");
+    let mut files = Vec::new();
+    if let Err(e) = collect_lace_files(root, &mut files) {
+        eprintln!("Error reading examples: {}", e);
+        process::exit(1);
+    }
+    files.sort();
+    if files.is_empty() {
+        println!("No .lace examples found under {}", root.display());
+        return;
+    }
+    println!("Available examples:");
+    for path in files {
+        println!("  {}", path.display());
+    }
 }
 
 fn parse_f64_flag(flag: &str, value: &str) -> Result<f64, String> {
@@ -91,6 +130,15 @@ fn parse_usize_flag(flag: &str, value: &str) -> Result<usize, String> {
 
 fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     let binary = args.first().map(String::as_str).unwrap_or("lovelace");
+    if args.len() == 2 && args[1] == "--list-examples" {
+        return Ok(CliOptions {
+            path: String::new(),
+            mode: Mode::ListExamples,
+            output_path: "output.wav".to_string(),
+            config: default_config(),
+        });
+    }
+
     if args.len() < 2 || args[1] == "--help" || args[1] == "-h" {
         print_usage(binary);
         return Err(0);
