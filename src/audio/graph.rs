@@ -6,6 +6,8 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
+use smallvec::SmallVec;
+
 use super::BufferPool;
 
 /// Unique identifier for signal graph nodes.
@@ -241,9 +243,10 @@ impl SignalGraph {
             }
         }
 
-        // Reuse scratch buffers to avoid per-node heap allocations.
-        let mut input_ptrs: Vec<(*const f32, usize)> = Vec::new();
-        let mut inputs: Vec<&[f32]> = Vec::new();
+        // Use stack-first temporary buffers to avoid frequent small heap allocations
+        // in per-block processing.
+        let mut input_ptrs: SmallVec<[(*const f32, usize); 16]> = SmallVec::new();
+        let mut inputs: SmallVec<[&[f32]; 16]> = SmallVec::new();
 
         // Process nodes in topological order
         for idx in 0..self.topology.len() {
@@ -253,7 +256,6 @@ impl SignalGraph {
 
             // Collect input buffer pointers before mutating.
             if let Some(node) = self.nodes.get(&id) {
-                input_ptrs.reserve(node.inputs.len().saturating_sub(input_ptrs.capacity()));
                 for &input_id in &node.inputs {
                     if let Some(input_node) = self.nodes.get(&input_id) {
                         input_ptrs.push((input_node.output.as_ptr(), input_node.output.len()));
@@ -264,7 +266,6 @@ impl SignalGraph {
             // Process the node
             if let Some(node) = self.nodes.get_mut(&id) {
                 // Reconstruct slices from pointers (safe because nodes HashMap is stable).
-                inputs.reserve(input_ptrs.len().saturating_sub(inputs.capacity()));
                 for &(ptr, len) in &input_ptrs {
                     inputs.push(unsafe { std::slice::from_raw_parts(ptr, len) });
                 }

@@ -7,6 +7,7 @@ default-run = "lovelace"
 [dependencies]
 rustfft = "6.2"
 cpal = "0.15"
+smallvec = "1.13"
 
 [dev-dependencies]
 
