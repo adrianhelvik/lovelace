@@ -356,7 +356,7 @@ fn test_tremolo_modifies_signal() {
         }
         track test {
             TestSynth plays note
-            fx = tremolo(rate: 6.0, depth: 0.95, mix: 1.0)
+            fx = tremolo(rate: 6.0, depth: 0.95, mix: 1.0, shape: "square")
         }
         section main { test }
         song s { section m { test } }

@@ -727,10 +727,29 @@ impl Processor for Chorus {
 }
 
 /// Amplitude modulation effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TremoloShape {
+    #[default]
+    Sine,
+    Triangle,
+    Square,
+}
+
+impl TremoloShape {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "triangle" | "tri" => TremoloShape::Triangle,
+            "square" | "sq" | "chop" | "gate" => TremoloShape::Square,
+            _ => TremoloShape::Sine,
+        }
+    }
+}
+
 pub struct Tremolo {
     rate: f64,  // Hz
     depth: f64, // 0..1
     mix: f64,
+    shape: TremoloShape,
     phase: f64,
     sample_rate: f64,
 }
@@ -741,8 +760,30 @@ impl Tremolo {
             rate: rate.clamp(0.05, 20.0),
             depth: depth.clamp(0.0, 1.0),
             mix: mix.clamp(0.0, 1.0),
+            shape: TremoloShape::Sine,
             phase: 0.0,
             sample_rate: 44100.0,
+        }
+    }
+
+    pub fn with_shape(mut self, shape: TremoloShape) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    fn lfo(&self) -> f64 {
+        match self.shape {
+            TremoloShape::Sine => 0.5 * (1.0 + (self.phase * 2.0 * PI).sin()),
+            TremoloShape::Triangle => {
+                if self.phase < 0.5 {
+                    self.phase * 2.0
+                } else {
+                    (1.0 - self.phase) * 2.0
+                }
+            }
+            TremoloShape::Square => {
+                if self.phase < 0.5 { 1.0 } else { 0.0 }
+            }
         }
     }
 }
@@ -755,7 +796,7 @@ impl Processor for Tremolo {
 
         for (i, sample) in output.iter_mut().enumerate() {
             let dry = input.get(i).copied().unwrap_or(0.0);
-            let lfo = 0.5 * (1.0 + (self.phase * 2.0 * PI).sin());
+            let lfo = self.lfo();
             let gain = (1.0 - self.depth) + self.depth * lfo;
             let wet = dry * gain as f32;
             *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
@@ -785,7 +826,7 @@ impl Processor for Tremolo {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Tremolo::new(self.rate, self.depth, self.mix)))
+        Some(Box::new(Tremolo::new(self.rate, self.depth, self.mix).with_shape(self.shape)))
     }
 }
 
@@ -2801,6 +2842,21 @@ mod tests {
         tremolo.process(&ctx, &[&input], &mut out_a);
         cloned.process(&ctx, &[&input], &mut out_b);
         assert_buffers_close(&out_a, &out_b, 1e-6);
+    }
+
+    #[test]
+    fn test_tremolo_square_shape_creates_hard_chop() {
+        let ctx = make_ctx(8.0, 8);
+        let input = vec![1.0f32; 8];
+
+        let mut tremolo = Tremolo::new(1.0, 1.0, 1.0).with_shape(TremoloShape::Square);
+        let mut output = vec![0.0f32; 8];
+        tremolo.process(&ctx, &[&input], &mut output);
+
+        let min = output.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = output.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(min < 0.01, "square tremolo should mute half-cycle: min={}", min);
+        assert!(max > 0.99, "square tremolo should pass half-cycle: max={}", max);
     }
 
     #[test]

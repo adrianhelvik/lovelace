@@ -761,10 +761,12 @@ impl VM {
         (time, depth, rate, mix)
     }
 
-    fn parse_tremolo_params(args: &[Value]) -> (f64, f64, f64) {
+    fn parse_tremolo_params(args: &[Value]) -> (f64, f64, f64, crate::stdlib::TremoloShape) {
+        use crate::stdlib::TremoloShape;
         let default_rate = 5.0;
         let default_depth = 0.7;
         let default_mix = 1.0;
+        let default_shape = TremoloShape::Sine;
 
         if let Value::Object(obj) = &args[0] {
             let rate = obj
@@ -786,7 +788,14 @@ impl VM {
                 .and_then(Value::as_float)
                 .unwrap_or(default_mix)
                 .clamp(0.0, 1.0);
-            return (rate, depth, mix);
+            let shape = obj
+                .get("shape")
+                .or_else(|| obj.get("mode"))
+                .or_else(|| obj.get("wave"))
+                .and_then(Value::as_string)
+                .map(TremoloShape::from_str)
+                .unwrap_or(default_shape);
+            return (rate, depth, mix, shape);
         }
 
         let provided = Self::provided_arg_count(args);
@@ -801,7 +810,15 @@ impl VM {
         } else {
             default_mix
         };
-        (rate, depth, mix)
+        let shape = if provided >= 4 {
+            args[3]
+                .as_string()
+                .map(TremoloShape::from_str)
+                .unwrap_or(default_shape)
+        } else {
+            default_shape
+        };
+        (rate, depth, mix, shape)
     }
 
     fn parse_exciter_params(args: &[Value]) -> (f64, f64, f64) {
@@ -1557,10 +1574,10 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native_variadic("tremolo", 1, 3, |vm, args| {
+        self.define_native_variadic("tremolo", 1, 4, |vm, args| {
             use crate::stdlib::Tremolo;
-            let (rate, depth, mix) = Self::parse_tremolo_params(args);
-            let processor = Box::new(Tremolo::new(rate, depth, mix));
+            let (rate, depth, mix, shape) = Self::parse_tremolo_params(args);
+            let processor = Box::new(Tremolo::new(rate, depth, mix).with_shape(shape));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4518,7 +4535,7 @@ mod tests {
 
         let native = vm.natives.get("tremolo").expect("tremolo should exist");
         assert_eq!(native.min_arity, 1);
-        assert_eq!(native.arity, 3);
+        assert_eq!(native.arity, 4);
 
         let native = vm.natives.get("saturate").expect("saturate should exist");
         assert_eq!(native.min_arity, 1);
@@ -4692,12 +4709,14 @@ mod tests {
             Value::Float(6.5),
             Value::Float(0.82),
             Value::Float(0.42),
+            Value::String(Rc::from("square")),
         ];
 
-        let (rate, depth, mix) = VM::parse_tremolo_params(&args);
+        let (rate, depth, mix, shape) = VM::parse_tremolo_params(&args);
         assert_eq!(rate, 6.5);
         assert_eq!(depth, 0.82);
         assert_eq!(mix, 0.42);
+        assert_eq!(shape, crate::stdlib::TremoloShape::Square);
     }
 
     #[test]
@@ -4707,16 +4726,19 @@ mod tests {
         obj.insert("speed".to_string(), Value::Float(4.2));
         obj.insert("amount".to_string(), Value::Float(0.66));
         obj.insert("wet".to_string(), Value::Float(0.58));
+        obj.insert("shape".to_string(), Value::String(Rc::from("tri")));
         let args = [
             Value::Object(vm.heap.alloc(obj)),
             Value::None,
             Value::None,
+            Value::None,
         ];
 
-        let (rate, depth, mix) = VM::parse_tremolo_params(&args);
+        let (rate, depth, mix, shape) = VM::parse_tremolo_params(&args);
         assert_eq!(rate, 4.2);
         assert_eq!(depth, 0.66);
         assert_eq!(mix, 0.58);
+        assert_eq!(shape, crate::stdlib::TremoloShape::Triangle);
     }
 
     #[test]
