@@ -90,6 +90,10 @@ pattern hook_harmony_low {
   C5:1/4 >> C5:1/8 >> B4:1/8 >> A4:1/4 >> B4:1/4 >> C5:1/4 >> E5:1/2
 }
 
+pattern hook_octave_stack {
+  E6:1/4 >> E6:1/8 >> D6:1/8 >> C6:1/4 >> D6:1/4 >> E6:1/4 >> G6:1/2
+}
+
 pattern verse_topline {
   r:1/2 >> C5:1/4 >> D5:1/4 >> E5:1/2 >> r:1/4 >> D5:1/4 >> C5:1/2
 }
@@ -107,6 +111,10 @@ pattern adlib_final {
   C6:1/8 >> B5:1/8 >> A5:1/8 >> G5:1/8 >> E6:1/4 >> D6:1/4 >> C6:1/2
 }
 
+pattern bridge_spoken {
+  r:1/4 >> C5:1/8 >> D5:1/8 >> r:1/4 >> E5:1/8 >> D5:1/8 >> r:1/4 >> C5:1/4
+}
+
 pattern counter_line {
   E4:1/8 >> G4:1/8 >> A4:1/8 >> G4:1/8 >> E4:1/8 >> D4:1/8 >> C4:1/4
 }
@@ -116,6 +124,17 @@ pattern sparkle_line {
   >> E6:1/16 >> G6:1/16 >> A6:1/16 >> C7:1/16
   >> E6:1/16 >> G6:1/16 >> A6:1/16 >> G6:1/16
   >> E6:1/16 >> D6:1/16 >> C6:1/16 >> B5:1/16
+}
+
+pattern air_pulses {
+  C6:1/8 >> r:1/8 >> C6:1/8 >> r:1/8 >> C6:1/8 >> r:1/8 >> C6:1/8 >> r:1/8
+}
+
+pattern arp_lift {
+  E5:1/16 >> G5:1/16 >> C6:1/16 >> E6:1/16
+  >> D5:1/16 >> G5:1/16 >> B5:1/16 >> D6:1/16
+  >> C5:1/16 >> E5:1/16 >> A5:1/16 >> C6:1/16
+  >> B4:1/16 >> D5:1/16 >> G5:1/16 >> B5:1/16
 }
 
 // -----------------------------------------------------------------------------
@@ -243,9 +262,19 @@ synth VocalWhisper = saw(660hz)
   -> bitcrush(11, 0.58, 0.18)
   -> reverb(0.70, 0.22, 0.20, 0.80)
 
+synth VocalAir = noise()
+  -> hpf(5200hz, 0.08)
+  -> bitcrush(12, 0.65, 0.10)
+  -> reverb(0.92, 0.18, 0.34, 0.88)
+
 synth CounterBell = square(660hz)
   -> hpf(460hz, 0.14)
   -> delay(0.1875, 0.24, 0.24)
+
+synth ArpLift = square(880hz)
+  -> bpf(2400hz, 1.20)
+  -> delay(0.125, 0.33, 0.28)
+  -> reverb(0.74, 0.24, 0.22, 0.78)
 
 synth Sparkle = saw(1320hz)
   -> hpf(1080hz, 0.12)
@@ -391,6 +420,11 @@ track lead_response_track {
   VocalDouble plays hook_response
 }
 
+track octave_lead_track {
+  VocalLead plays hook_octave_stack
+  -> chorus(0.20, 4.4, 0.26)
+}
+
 track harmony_hi_track {
   VocalDouble plays hook_harmony_hi
 }
@@ -411,12 +445,24 @@ track adlib_final_track {
   VocalLead plays adlib_final
 }
 
+track bridge_spoken_track {
+  VocalDouble plays bridge_spoken
+}
+
 track counter_track {
   CounterBell plays counter_line
 }
 
+track arp_lift_track {
+  ArpLift plays arp_lift
+}
+
 track sparkle_track {
   Sparkle plays sparkle_line
+}
+
+track vocal_air_track {
+  VocalAir plays air_pulses
 }
 
 track riser_long_track {
@@ -538,6 +584,7 @@ section chorus_b {
   chords_chorus_track
   lead_track
   lead_response_track
+  octave_lead_track
   harmony_hi_track
   harmony_low_track
   sparkle_track
@@ -555,6 +602,17 @@ section post_chorus_b {
   downlifter_track
 }
 
+section breakdown {
+  kick_dropout_track
+  snare_fill_track
+  sub_break_track
+  bass_dropout_track
+  chords_bridge_track
+  bridge_spoken_track
+  vocal_air_track
+  reverse_track
+}
+
 section bridge {
   kick_dropout_track
   snare_fill_track
@@ -563,7 +621,9 @@ section bridge {
   bass_pre_track
   chords_bridge_track
   lead_response_track
+  bridge_spoken_track
   whisper_track
+  arp_lift_track
   reverse_track
 }
 
@@ -576,6 +636,8 @@ section final_build {
   chords_pre_track
   riser_long_track
   noise_bed_track
+  vocal_air_track
+  arp_lift_track
 }
 
 section final_chorus {
@@ -590,9 +652,12 @@ section final_chorus {
   chords_chorus_track
   lead_track
   lead_response_track
+  octave_lead_track
   harmony_hi_track
   harmony_low_track
   adlib_final_track
+  vocal_air_track
+  arp_lift_track
   sparkle_track
   impact_track
 }
@@ -616,6 +681,7 @@ song complex_pop_song {
   pre_chorus_b
   chorus_b
   post_chorus_b
+  breakdown
   bridge
   final_build
   final_chorus
@@ -643,17 +709,17 @@ bus low_bus {
 }
 
 bus music_bus {
-  inputs: [chords_track, chords_intro_track, chords_pre_track, chords_chorus_track, chords_post_track, chords_bridge_track, pluck_track, counter_track, sparkle_track]
+  inputs: [chords_track, chords_intro_track, chords_pre_track, chords_chorus_track, chords_post_track, chords_bridge_track, pluck_track, counter_track, arp_lift_track, sparkle_track]
   -> compress(ratio: 2.0, threshold: -12db)
 }
 
 bus vocal_bus {
-  inputs: [lead_track, lead_response_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track]
+  inputs: [lead_track, lead_response_track, octave_lead_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track, bridge_spoken_track]
   -> compress(ratio: 2.4, threshold: -13db)
 }
 
 bus vocal_space_bus {
-  inputs: [lead_track, lead_response_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track]
+  inputs: [lead_track, lead_response_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, bridge_spoken_track]
   -> delay(0.18, 0.22, 0.28)
   -> reverb(size: 0.96, damping: 0.20, mix: 0.56)
 }
@@ -667,6 +733,12 @@ bus music_parallel_bus {
   inputs: [chords_track, chords_pre_track, chords_chorus_track, pluck_track, counter_track, sparkle_track]
   -> drive(0.24)
   -> compress(ratio: 3.2, threshold: -18db)
+}
+
+bus air_bus {
+  inputs: [sparkle_track, vocal_air_track]
+  -> hpf(5000hz, 0.06)
+  -> reverb(size: 0.98, damping: 0.16, mix: 0.40)
 }
 
 send(sub_track, low_bus)
@@ -709,6 +781,14 @@ duck {
   release: 90ms
 }
 
+duck {
+  trigger: drum_bus
+  target: air_bus
+  amount: -2db
+  attack: 5ms
+  release: 120ms
+}
+
 master {
   mix [
     drum_bus: -1db,
@@ -719,6 +799,7 @@ master {
     vocal_space_bus: -9db,
     fx_bus: -6db,
     music_parallel_bus: -12db,
+    air_bus: -11db,
   ]
   -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
   -> compress(ratio: 1.9, threshold: -8db)
