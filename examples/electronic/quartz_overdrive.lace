@@ -1,0 +1,189 @@
+// =============================================================================
+// Quartz Overdrive
+// Heavy electro suite with layered buses, dual lead lanes, and long-form pacing.
+// =============================================================================
+
+const BPM = 151
+
+pattern kick_main {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_full {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_grid {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_tight {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_wash {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern bass_core {
+  D2:1/8 >> D2:1/8 >> F2:1/8 >> A2:1/8 >> C3:1/8 >> A2:1/8 >> F2:1/8 >> D2:1/8
+}
+
+pattern bass_push {
+  D2:1/4 >> A2:1/8 >> C3:1/8 >> D3:1/4 >> C3:1/8 >> A2:1/8 >> F2:1/4
+}
+
+pattern lead_a {
+  A4:1/8 >> C5:1/8 >> D5:1/8 >> F5:1/8 >> A5:1/4 >> F5:1/8 >> D5:1/8
+}
+
+pattern lead_b {
+  F4:1/8 >> A4:1/8 >> C5:1/8 >> D5:1/8 >> F5:1/8 >> D5:1/8 >> C5:1/8 >> A4:1/8
+}
+
+pattern pad_chords {
+  [D3 F3 A3]:2 >> [C3 E3 G3]:2
+}
+
+synth BassA = supersaw(51hz, 7, 23, 0.83)
+  -> ladder(635hz, 0.85, 0.30, 0.22)
+  -> formant(0.58, 0.25)
+  -> drive(2.4)
+
+synth BassB = supersaw(51hz, 7, 28, 0.87)
+  -> ladder(590hz, 0.90, 0.37, 0.26)
+  -> formant(0.66, 0.30)
+  -> drive(2.9)
+  -> wavefold(2.7)
+
+synth LeadA = square(440hz)
+  -> hpf(315hz, 0.2)
+  -> eq_peak(3480, 4.1, 1.9)
+  -> delay(0.1875, 0.34, 0.23)
+
+synth LeadB = saw(440hz)
+  -> hpf(255hz, 0.16)
+  -> chorus(0.31, 7.4, 0.37)
+  -> delay(0.25, 0.28, 0.18)
+
+synth Pad = saw(220hz)
+  -> lpf(2050hz, 0.18)
+  -> chorus(0.35, 6.9, 0.42)
+  -> reverb(0.91, 0.35, 0.34, 0.92)
+
+track kick_track {
+  kick(0.42) plays kick_main
+}
+
+track kick_full_track {
+  kick(1.0) plays kick_full
+}
+
+track snare_track {
+  snare(0.78) plays snare_grid
+}
+
+track hats_tight_track {
+  hat(0.03) plays hats_tight
+}
+
+track hats_wash_track {
+  hat(0.09) plays hats_wash
+}
+
+track bass_core_track {
+  BassA plays bass_core
+  -> compressor(-17, 3.9, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_push_track {
+  BassB plays bass_push
+  -> compressor(-16, 4.5, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_a_track {
+  LeadA plays lead_a
+}
+
+track lead_b_track {
+  LeadB plays lead_b
+}
+
+track pad_track {
+  Pad plays pad_chords
+}
+
+section dock {
+  pad_track
+  kick_track
+}
+
+section load {
+  bass_core_track
+  kick_track
+  snare_track
+  hats_tight_track
+}
+
+section launch {
+  bass_push_track
+  kick_full_track
+  snare_track
+  hats_tight_track
+  lead_a_track
+}
+
+section overdrive {
+  bass_push_track
+  kick_full_track
+  snare_track
+  hats_wash_track
+  lead_a_track
+  lead_b_track
+  pad_track
+}
+
+section fallout {
+  pad_track
+  bass_core_track
+  snare_track
+}
+
+song quartz_overdrive {
+  ctx tempo = BPM
+  ctx time = 4/4
+  dock
+  load
+  launch
+  overdrive
+  overdrive
+  fallout
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_full_track, snare_track, hats_tight_track, hats_wash_track]
+  -> compress(ratio: 2.5, threshold: -10db)
+}
+
+bus music_bus {
+  inputs: [bass_core_track, bass_push_track, lead_a_track, lead_b_track, pad_track]
+  -> compress(ratio: 2.0, threshold: -11db)
+}
+
+master {
+  mix [
+    drums_bus: -1db,
+    music_bus: -2db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(quartz_overdrive)
