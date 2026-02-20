@@ -1173,38 +1173,38 @@ impl VM {
         // These produce Synth values with pitch_env and adsr metadata but no closure,
         // so they route through the VoiceManager path for simple drum sounds.
         //
-        // kick(drive) — sine with pitch sweep 150hz→40hz
-        self.define_native("kick", 1, |vm, args| {
-            let drive = args[0].as_float().unwrap_or(0.3);
-            let audio = vm.audio.as_mut()
-                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            // Create a sine oscillator node as a placeholder (for the signal chain)
-            let node_id = audio.graph.add_node(Box::new(crate::stdlib::Sine::new(60.0)));
-            // Create a closure from a simple function that outputs the node
-            // Actually, for drum synths without closures, we need a different Value type.
-            // For now, use a simple Value with waveform + metadata.
-            let _ = node_id; // not used — we'll use waveform-based routing
-            let _ = drive;
+        // kick(drive?) — sine with pitch sweep, parameterized by drive/intensity.
+        self.define_native_variadic("kick", 0, 1, |_vm, args| {
+            let drive = args[0].as_float().unwrap_or(0.3).clamp(0.0, 1.0);
+            let pitch_start = 120.0 + drive * 80.0;
+            let pitch_end = 35.0 + drive * 15.0;
+            let pitch_decay = 0.065 - drive * 0.02;
+            let decay = 0.09 - drive * 0.05;
+            let release = 0.12 - drive * 0.06;
             Ok(Value::DrumSynth {
                 waveform: crate::audio::Waveform::Sine,
-                adsr: (0.001, 0.05, 0.0, 0.08),
-                pitch_env: Some((150.0, 40.0, 0.05)),
+                adsr: (0.001, decay, 0.0, release),
+                pitch_env: Some((pitch_start, pitch_end, pitch_decay)),
             })
         });
 
-        // snare(tone) — noise with bandpass character
-        self.define_native("snare", 1, |_vm, args| {
-            let _tone = args[0].as_float().unwrap_or(0.5);
+        // snare(tone?) — brighter/snappier with higher tone.
+        self.define_native_variadic("snare", 0, 1, |_vm, args| {
+            let tone = args[0].as_float().unwrap_or(0.5).clamp(0.0, 1.0);
+            let decay = 0.02 + tone * 0.03;
+            let release = 0.08 + tone * 0.10;
+            let pitch_start = 260.0 + tone * 340.0;
+            let pitch_end = 110.0 + tone * 130.0;
             Ok(Value::DrumSynth {
                 waveform: crate::audio::Waveform::Saw, // Noisy harmonic content
-                adsr: (0.001, 0.03, 0.0, 0.12),
-                pitch_env: Some((400.0, 150.0, 0.02)),
+                adsr: (0.001, decay, 0.0, release),
+                pitch_env: Some((pitch_start, pitch_end, 0.02)),
             })
         });
 
-        // hat(decay) — noise burst, very short
-        self.define_native("hat", 1, |_vm, args| {
-            let decay = args[0].as_float().unwrap_or(0.05);
+        // hat(decay?) — noise burst, very short.
+        self.define_native_variadic("hat", 0, 1, |_vm, args| {
+            let decay = args[0].as_float().unwrap_or(0.05).clamp(0.005, 0.30);
             Ok(Value::DrumSynth {
                 waveform: crate::audio::Waveform::Square, // Harmonically rich for metallic character
                 adsr: (0.001, decay, 0.0, 0.01),
@@ -3097,6 +3097,18 @@ mod tests {
         let native = vm.natives.get("band_merge").expect("band_merge should exist");
         assert_eq!(native.min_arity, 2);
         assert_eq!(native.arity, 8);
+
+        let native = vm.natives.get("kick").expect("kick should exist");
+        assert_eq!(native.min_arity, 0);
+        assert_eq!(native.arity, 1);
+
+        let native = vm.natives.get("snare").expect("snare should exist");
+        assert_eq!(native.min_arity, 0);
+        assert_eq!(native.arity, 1);
+
+        let native = vm.natives.get("hat").expect("hat should exist");
+        assert_eq!(native.min_arity, 0);
+        assert_eq!(native.arity, 1);
     }
 
     #[test]
@@ -3199,5 +3211,33 @@ mod tests {
             "unexpected error: {}",
             err
         );
+    }
+
+    #[test]
+    fn test_kick_parameter_changes_drum_metadata() {
+        let mut vm = VM::new().with_audio(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 256,
+            channels: 2,
+            max_voices: 64,
+        });
+
+        let native = *vm.natives.get("kick").expect("kick native should exist");
+
+        let low = (native.func)(&mut vm, &[Value::Float(0.0)]).expect("kick(0.0) should work");
+        let high = (native.func)(&mut vm, &[Value::Float(1.0)]).expect("kick(1.0) should work");
+
+        match (low, high) {
+            (
+                Value::DrumSynth { adsr: low_adsr, pitch_env: Some((low_start, low_end, _)), .. },
+                Value::DrumSynth { adsr: high_adsr, pitch_env: Some((high_start, high_end, _)), .. },
+            ) => {
+                assert!(high_start > low_start, "high drive kick should start at higher pitch");
+                assert!(high_end >= low_end, "high drive kick should end at same/higher pitch");
+                assert!(high_adsr.1 < low_adsr.1, "high drive kick should have shorter decay");
+                assert!(high_adsr.3 < low_adsr.3, "high drive kick should have shorter release");
+            }
+            _ => panic!("kick() should return DrumSynth with pitch_env"),
+        }
     }
 }
