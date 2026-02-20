@@ -652,9 +652,21 @@ bus vocal_bus {
   -> compress(ratio: 2.4, threshold: -13db)
 }
 
+bus vocal_space_bus {
+  inputs: [lead_track, lead_response_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track]
+  -> delay(0.18, 0.22, 0.28)
+  -> reverb(size: 0.96, damping: 0.20, mix: 0.56)
+}
+
 bus fx_bus {
   inputs: [riser_long_track, riser_short_track, downlifter_track, reverse_track, noise_bed_track]
   -> reverb(size: 0.90, damping: 0.22, mix: 0.24)
+}
+
+bus music_parallel_bus {
+  inputs: [chords_track, chords_pre_track, chords_chorus_track, pluck_track, counter_track, sparkle_track]
+  -> drive(0.24)
+  -> compress(ratio: 3.2, threshold: -18db)
 }
 
 send(sub_track, low_bus)
@@ -689,6 +701,14 @@ duck {
   release: 180ms
 }
 
+duck {
+  trigger: drum_bus
+  target: fx_bus
+  amount: -1.5db
+  attack: 4ms
+  release: 90ms
+}
+
 master {
   mix [
     drum_bus: -1db,
@@ -696,11 +716,13 @@ master {
     low_bus: -2db,
     music_bus: -3db,
     vocal_bus: -2db,
+    vocal_space_bus: -9db,
     fx_bus: -6db,
+    music_parallel_bus: -12db,
   ]
   -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
-  -> compress(ratio: 1.8, threshold: -7db)
-  -> limit(ceiling: -0.35db)
+  -> compress(ratio: 1.9, threshold: -8db)
+  -> limit(ceiling: -0.25db)
 }
 
 play(complex_pop_song)
