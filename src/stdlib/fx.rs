@@ -409,7 +409,9 @@ impl Processor for Compressor {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Compressor::new(self.threshold, self.ratio, self.attack, self.release)))
+        let mut cloned = Compressor::new(self.threshold, self.ratio, self.attack, self.release);
+        cloned.makeup = self.makeup;
+        Some(Box::new(cloned))
     }
 }
 
@@ -2131,6 +2133,22 @@ mod tests {
         let mut out_a = vec![0.0f32; 64];
         let mut out_b = vec![0.0f32; 64];
         phaser.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
+    }
+
+    #[test]
+    fn test_compressor_clone_preserves_makeup_gain() {
+        let ctx = make_ctx(44100.0, 256);
+        let input = vec![0.5f32; 256];
+
+        let mut comp = Compressor::new(-20.0, 3.0, 0.01, 0.1);
+        comp.set_param("makeup", 6.0);
+        let mut cloned = comp.clone_processor().expect("compressor should clone");
+
+        let mut out_a = vec![0.0f32; 256];
+        let mut out_b = vec![0.0f32; 256];
+        comp.process(&ctx, &[&input], &mut out_a);
         cloned.process(&ctx, &[&input], &mut out_b);
         assert_buffers_close(&out_a, &out_b, 1e-6);
     }
