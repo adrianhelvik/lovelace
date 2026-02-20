@@ -705,6 +705,61 @@ impl VM {
         (size, damping, mix, diffusion, predelay)
     }
 
+    fn parse_comb_params(args: &[Value]) -> (f64, f64, f64, f64) {
+        let default_time = 0.012;
+        let default_feedback = 0.4;
+        let default_damping = 0.25;
+        let default_mix = 1.0;
+
+        if let Value::Object(obj) = &args[0] {
+            let time = obj
+                .get("time")
+                .or_else(|| obj.get("delay"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_time)
+                .clamp(0.001, 0.1);
+            let feedback = obj
+                .get("feedback")
+                .or_else(|| obj.get("fb"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_feedback)
+                .clamp(-0.99, 0.99);
+            let damping = obj
+                .get("damping")
+                .or_else(|| obj.get("damp"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_damping)
+                .clamp(0.0, 1.0);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            return (time, feedback, damping, mix);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let time = args[0].as_float().unwrap_or(default_time).clamp(0.001, 0.1);
+        let feedback = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_feedback).clamp(-0.99, 0.99)
+        } else {
+            default_feedback
+        };
+        let damping = if provided >= 3 {
+            args[2].as_float().unwrap_or(default_damping).clamp(0.0, 1.0)
+        } else {
+            default_damping
+        };
+        let mix = if provided >= 4 {
+            args[3].as_float().unwrap_or(default_mix).clamp(0.0, 1.0)
+        } else {
+            default_mix
+        };
+
+        (time, feedback, damping, mix)
+    }
+
     fn parse_doubler_params(args: &[Value]) -> (f64, f64, f64, f64) {
         let default_time = 0.022;
         let default_depth = 0.0035;
@@ -1393,7 +1448,7 @@ impl VM {
     /// Register audio-related native functions (oscillators, filters, etc.)
     fn register_audio_natives(&mut self) {
         use crate::audio::modulation::{Lfo, LfoShape, ModulatedProcessor};
-        use crate::stdlib::{Saw, Sine, Square, Triangle, Noise, Lpf, Hpf, Bpf};
+        use crate::stdlib::{Saw, Sine, Square, Triangle, Noise, Lpf, Hpf, Bpf, CombFilter};
 
         // Oscillators - create graph nodes, return Signal
         self.define_native("saw", 1, |vm, args| {
@@ -1563,6 +1618,17 @@ impl VM {
                     Box::new(Bpf::new(freq, q))
                 }
             };
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native_variadic("comb", 1, 4, |vm, args| {
+            let (time, feedback, damping, mix) = Self::parse_comb_params(args);
+            let processor = Box::new(CombFilter::new(time, feedback, damping, mix));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4639,6 +4705,10 @@ mod tests {
         assert_eq!(native.min_arity, 2);
         assert_eq!(native.arity, 8);
 
+        let native = vm.natives.get("comb").expect("comb should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 4);
+
         let native = vm.natives.get("reverb").expect("reverb should exist");
         assert_eq!(native.min_arity, 3);
         assert_eq!(native.arity, 5);
@@ -4797,6 +4867,43 @@ mod tests {
             "unexpected predelay value: {}",
             predelay
         );
+    }
+
+    #[test]
+    fn test_parse_comb_params_supports_positional_args() {
+        let args = [
+            Value::Float(0.018),
+            Value::Float(-0.35),
+            Value::Float(0.42),
+            Value::Float(0.6),
+        ];
+        let (time, feedback, damping, mix) = VM::parse_comb_params(&args);
+        assert_eq!(time, 0.018);
+        assert_eq!(feedback, -0.35);
+        assert_eq!(damping, 0.42);
+        assert_eq!(mix, 0.6);
+    }
+
+    #[test]
+    fn test_parse_comb_params_supports_object_args() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("delay".to_string(), Value::Float(0.014));
+        obj.insert("fb".to_string(), Value::Float(0.55));
+        obj.insert("damp".to_string(), Value::Float(0.33));
+        obj.insert("wet".to_string(), Value::Float(0.72));
+        let args = [
+            Value::Object(vm.heap.alloc(obj)),
+            Value::None,
+            Value::None,
+            Value::None,
+        ];
+
+        let (time, feedback, damping, mix) = VM::parse_comb_params(&args);
+        assert_eq!(time, 0.014);
+        assert_eq!(feedback, 0.55);
+        assert_eq!(damping, 0.33);
+        assert_eq!(mix, 0.72);
     }
 
     #[test]

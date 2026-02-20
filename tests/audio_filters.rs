@@ -387,6 +387,46 @@ fn test_filter_chain() {
 }
 
 // ============================================================================
+// Comb Filter Tests
+// ============================================================================
+
+#[test]
+fn test_comb_modifies_timbre() {
+    let dry = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let combed = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> comb(time: 0.013, feedback: 0.48, damping: 0.30, mix: 1.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples_dry = render_to_samples(dry, 1.0);
+    let samples_comb = render_to_samples(combed, 1.0);
+
+    let avg_diff = samples_dry
+        .iter()
+        .zip(samples_comb.iter())
+        .map(|(a, b)| (a - b).abs() as f64)
+        .sum::<f64>() / samples_dry.len().min(samples_comb.len()) as f64;
+
+    assert!(
+        avg_diff > 0.001,
+        "comb filter should materially change timbre: avg_diff={:.6}",
+        avg_diff
+    );
+}
+
+// ============================================================================
 // Filter Output Level Tests
 // ============================================================================
 
@@ -413,6 +453,7 @@ fn test_all_filters_produce_output() {
         ("lpf", r#"synth TestSynth = saw(440hz) -> lpf(1000hz, res: 0.5)"#),
         ("hpf", r#"synth TestSynth = saw(440hz) -> hpf(500hz, res: 0.5)"#),
         ("bpf", r#"synth TestSynth = saw(440hz) -> bpf(1000hz, q: 2.0)"#),
+        ("comb", r#"synth TestSynth = saw(440hz) -> comb(time: 0.012, feedback: 0.42, damping: 0.25, mix: 1.0)"#),
         ("ladder", r#"synth TestSynth = saw(440hz) -> ladder(1000hz, res: 0.5)"#),
     ];
 

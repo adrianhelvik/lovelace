@@ -437,6 +437,131 @@ impl Processor for Bpf {
     }
 }
 
+/// Comb filter (short feedback delay).
+pub struct CombFilter {
+    buffer: Vec<f32>,
+    write_pos: usize,
+    delay_samples: usize,
+    delay_time: f64, // seconds
+    feedback: f64,   // -0.99..0.99
+    damping: f64,    // 0..1 (high values are darker)
+    mix: f64,
+    feedback_state: f32,
+    sample_rate: f64,
+}
+
+impl CombFilter {
+    const MAX_DELAY_SECONDS: f64 = 0.1;
+
+    pub fn new(delay_time: f64, feedback: f64, damping: f64, mix: f64) -> Self {
+        let sample_rate = 44100.0;
+        let max_samples = Self::max_delay_samples(sample_rate).max(2);
+        let delay_samples = Self::clamp_delay_samples(delay_time, sample_rate, max_samples);
+        Self {
+            buffer: vec![0.0; max_samples],
+            write_pos: 0,
+            delay_samples,
+            delay_time: delay_time.clamp(0.001, Self::MAX_DELAY_SECONDS),
+            feedback: feedback.clamp(-0.99, 0.99),
+            damping: damping.clamp(0.0, 1.0),
+            mix: mix.clamp(0.0, 1.0),
+            feedback_state: 0.0,
+            sample_rate,
+        }
+    }
+
+    fn max_delay_samples(sample_rate: f64) -> usize {
+        (Self::MAX_DELAY_SECONDS * sample_rate).round() as usize
+    }
+
+    fn clamp_delay_samples(delay_time: f64, sample_rate: f64, max_samples: usize) -> usize {
+        let max_delay = max_samples.saturating_sub(1).max(1);
+        let raw = (delay_time.max(0.0) * sample_rate).round() as usize;
+        raw.clamp(1, max_delay)
+    }
+
+    fn rebuild_buffer_for_sample_rate(&mut self, sample_rate: f64) {
+        let new_len = Self::max_delay_samples(sample_rate).max(2);
+        if self.buffer.len() != new_len {
+            self.buffer = vec![0.0; new_len];
+            self.write_pos = 0;
+        } else if self.write_pos >= new_len {
+            self.write_pos = 0;
+        }
+    }
+
+    fn recalculate_delay(&mut self) {
+        self.delay_samples = Self::clamp_delay_samples(
+            self.delay_time,
+            self.sample_rate,
+            self.buffer.len(),
+        );
+    }
+}
+
+impl Processor for CombFilter {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.rebuild_buffer_for_sample_rate(self.sample_rate);
+            self.recalculate_delay();
+        }
+
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+
+            let read_pos = if self.write_pos >= self.delay_samples {
+                self.write_pos - self.delay_samples
+            } else {
+                self.buffer.len() - self.delay_samples + self.write_pos
+            };
+            let delayed = self.buffer[read_pos];
+            let filtered = delayed * (1.0 - self.damping as f32) + self.feedback_state * self.damping as f32;
+            self.feedback_state = filtered;
+
+            self.buffer[self.write_pos] = dry + filtered * self.feedback as f32;
+            self.write_pos = (self.write_pos + 1) % self.buffer.len();
+
+            let wet = delayed;
+            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "time" | "delay" => {
+                self.delay_time = (value as f64).clamp(0.001, Self::MAX_DELAY_SECONDS);
+                self.recalculate_delay();
+            }
+            "feedback" | "fb" => self.feedback = (value as f64).clamp(-0.99, 0.99),
+            "damping" | "damp" => self.damping = (value as f64).clamp(0.0, 1.0),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.write_pos = 0;
+        self.feedback_state = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "CombFilter"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(CombFilter::new(
+            self.delay_time,
+            self.feedback,
+            self.damping,
+            self.mix,
+        )))
+    }
+}
+
 /// State Variable Filter.
 pub struct Svf {
     freq: f64,
@@ -1015,6 +1140,60 @@ mod tests {
         // LP should pass DC, HP should block it
         assert!(lp_out > 0.5);
         assert!(hp_out.abs() < 0.1);
+    }
+
+    #[test]
+    fn test_comb_mix_zero_passthrough() {
+        let ctx = make_ctx(44100.0, 64);
+        let input: Vec<f32> = (0..64).map(|i| (i as f32 / 64.0) * 0.8 - 0.4).collect();
+        let mut comb = CombFilter::new(0.012, 0.45, 0.25, 0.0);
+        let mut output = vec![0.0f32; 64];
+
+        comb.process(&ctx, &[&input], &mut output);
+
+        let max_diff = input.iter().zip(output.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(max_diff < 1e-6, "comb mix=0 should be transparent: max_diff={}", max_diff);
+    }
+
+    #[test]
+    fn test_comb_delay_time_scales_with_sample_rate() {
+        let mut comb = CombFilter::new(0.015, 0.4, 0.2, 1.0);
+
+        comb.sample_rate = 44100.0;
+        comb.recalculate_delay();
+        let ms_44k = comb.delay_samples as f64 * 1000.0 / comb.sample_rate;
+
+        comb.sample_rate = 96000.0;
+        comb.recalculate_delay();
+        let ms_96k = comb.delay_samples as f64 * 1000.0 / comb.sample_rate;
+
+        assert!(
+            (ms_44k - ms_96k).abs() < 0.05,
+            "comb delay should be sample-rate invariant: 44.1k={}ms 96k={}ms",
+            ms_44k,
+            ms_96k
+        );
+    }
+
+    #[test]
+    fn test_comb_clone_preserves_params() {
+        let ctx = make_ctx(44100.0, 128);
+        let input = vec![0.5f32; 128];
+
+        let mut comb = CombFilter::new(0.013, -0.36, 0.42, 0.73);
+        let mut cloned = comb.clone_processor().expect("comb should clone");
+
+        let mut out_a = vec![0.0f32; 128];
+        let mut out_b = vec![0.0f32; 128];
+        comb.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+
+        let max_diff = out_a.iter().zip(out_b.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(max_diff < 1e-6, "cloned comb should match output: max_diff={}", max_diff);
     }
 
     #[test]
