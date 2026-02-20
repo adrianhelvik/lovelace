@@ -141,6 +141,11 @@ pattern arp_lift {
   >> B4:1/16 >> D5:1/16 >> G5:1/16 >> B5:1/16
 }
 
+pattern lead_throw {
+  r:1/2 >> E6:1/8 >> D6:1/8 >> C6:1/4
+  >> r:1/2 >> G5:1/8 >> A5:1/8 >> C6:1/4
+}
+
 // -----------------------------------------------------------------------------
 // Drum Material
 // -----------------------------------------------------------------------------
@@ -233,7 +238,7 @@ synth BassCore = supersaw(110hz, 5, 14, 0.72)
 
 synth BassEdge = supersaw(110hz, 7, 22, 0.84)
   -> ladder(680hz, 0.82, 0.38, 0.22)
-  -> wavefold(2.8)
+  -> wavefold(amount: 2.8, symmetry: 0.10, mix: 0.72, oversample: 4)
   -> drive(2.3, 0.76)
 
 synth ChordStack = supersaw(220hz, 7, 18, 0.82)
@@ -260,6 +265,12 @@ synth VocalDouble = square(440hz)
   -> hpf(360hz, 0.16)
   -> formant(0.74, 0.30)
   -> chorus(0.22, 4.6, 0.32)
+
+synth VocalThrow = saw(880hz)
+  -> hpf(680hz, 0.16)
+  -> formant(0.78, 0.32)
+  -> wavefold(amount: 2.1, symmetry: 0.14, mix: 0.24, oversample: 4)
+  -> delay(0.1875, 0.38, 0.40)
 
 synth VocalWhisper = saw(660hz)
   -> hpf(520hz, 0.12)
@@ -379,7 +390,7 @@ track bass_verse_track {
 
 track bass_pre_track {
   BassCore plays bass_pre
-  -> wavefold(2.4)
+  -> wavefold(amount: 2.4, symmetry: 0.08, mix: 0.62, oversample: 4)
   -> compressor(-15, 4.6, 0.01, 0.08)
 }
 
@@ -427,6 +438,10 @@ track lead_track {
 
 track lead_response_track {
   VocalDouble plays hook_response
+}
+
+track lead_throw_track {
+  VocalThrow plays lead_throw
 }
 
 track octave_lead_track {
@@ -582,6 +597,7 @@ section pre_chorus_b {
   bass_pre_track
   sub_track
   chords_pre_track
+  lead_throw_track
   riser_long_track
   noise_bed_track
 }
@@ -648,6 +664,7 @@ section final_build {
   bass_pre_track
   sub_track
   chords_pre_track
+  lead_throw_track
   riser_long_track
   noise_bed_track
   vocal_air_track
@@ -666,6 +683,7 @@ section final_chorus {
   chords_chorus_track
   lead_track
   lead_response_track
+  lead_throw_track
   octave_lead_track
   harmony_hi_track
   harmony_low_track
@@ -729,13 +747,13 @@ bus music_bus {
 }
 
 bus vocal_bus {
-  inputs: [lead_track, lead_response_track, octave_lead_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track]
+  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track]
   -> compress(ratio: 2.4, threshold: -13db)
   -> exciter(0.20, 4800, 0.60)
 }
 
 bus vocal_space_bus {
-  inputs: [lead_track, lead_response_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track]
+  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track]
   -> delay(0.18, 0.22, 0.28)
   -> reverb(0.96, 0.20, 0.56, 0.86, 0.028)
 }
