@@ -206,7 +206,22 @@ impl Voice {
     ///
     /// Uses polyBLEP oscillators from stdlib for alias-free waveform generation,
     /// then applies ADSR envelope, velocity, and headroom scaling.
+    /// This standalone variant allocates a temporary buffer pool and is mainly
+    /// intended for direct unit tests and one-off processing.
     pub fn process(&mut self, block_size: usize, sample_rate: f64) {
+        let mut scratch_buffers = BufferPool::new(block_size, 2);
+        self.process_with_buffers(block_size, sample_rate, &mut scratch_buffers);
+    }
+
+    /// Process this voice using a caller-provided scratch buffer pool.
+    ///
+    /// VoiceManager uses this path to avoid per-voice buffer-pool allocations.
+    pub fn process_with_buffers(
+        &mut self,
+        block_size: usize,
+        sample_rate: f64,
+        buffers: &mut BufferPool,
+    ) {
         self.output.resize(block_size, 0.0);
         self.osc_buffer.resize(block_size, 0.0);
 
@@ -225,12 +240,11 @@ impl Voice {
 
         // Generate oscillator output using polyBLEP processor
         if let Some(osc) = &mut self.oscillator {
-            // Create a minimal ProcessContext for the oscillator
-            let mut buffers = BufferPool::new(block_size, 2);
+            // Use shared scratch buffers to avoid per-voice allocations.
             let ctx = ProcessContext {
                 sample_rate,
                 block_size,
-                buffers: &mut buffers,
+                buffers,
                 time_samples: 0,
                 tempo: 120.0,
                 time_sig: (4, 4),
@@ -290,6 +304,9 @@ pub struct VoiceManager {
     _sample_rate: f64,
     /// Temporary mix buffer.
     mix_buffer: Vec<f32>,
+    /// Scratch buffers reused during voice oscillator processing.
+    scratch_buffers: BufferPool,
+    scratch_block_size: usize,
 }
 
 impl VoiceManager {
@@ -316,6 +333,15 @@ impl VoiceManager {
             _block_size: block_size,
             _sample_rate: sample_rate,
             mix_buffer: vec![0.0; block_size],
+            scratch_buffers: BufferPool::new(block_size, 8),
+            scratch_block_size: block_size,
+        }
+    }
+
+    fn ensure_scratch_buffers(&mut self, block_size: usize) {
+        if self.scratch_block_size != block_size {
+            self.scratch_buffers = BufferPool::new(block_size, 8);
+            self.scratch_block_size = block_size;
         }
     }
 
@@ -415,9 +441,12 @@ impl VoiceManager {
 
     /// Process all active voices and mix to output.
     pub fn process(&mut self, block_size: usize, sample_rate: f64) -> &[f32] {
+        self.ensure_scratch_buffers(block_size);
+
         // Ensure mix buffer is correct size
         self.mix_buffer.resize(block_size, 0.0);
         self.mix_buffer.fill(0.0);
+        let scratch_buffers = &mut self.scratch_buffers;
 
         // Process each active voice
         for voice in &mut self.voices {
@@ -425,7 +454,7 @@ impl VoiceManager {
                 VoiceState::Free | VoiceState::Finished => continue,
                 VoiceState::Playing | VoiceState::Releasing => {
                     // Generate audio samples for this voice
-                    voice.process(block_size, sample_rate);
+                    voice.process_with_buffers(block_size, sample_rate, scratch_buffers);
 
                     // Mix voice output into buffer
                     for (i, sample) in self.mix_buffer.iter_mut().enumerate().take(block_size) {
@@ -442,7 +471,9 @@ impl VoiceManager {
 
     /// Process voices for a specific track and mix into the provided buffer.
     pub fn process_track(&mut self, track_id: u32, block_size: usize, sample_rate: f64, out: &mut [f32]) {
+        self.ensure_scratch_buffers(block_size);
         out.iter_mut().take(block_size).for_each(|s| *s = 0.0);
+        let scratch_buffers = &mut self.scratch_buffers;
 
         for voice in &mut self.voices {
             match voice.state {
@@ -451,7 +482,7 @@ impl VoiceManager {
                     if voice.track_id != Some(track_id) {
                         continue;
                     }
-                    voice.process(block_size, sample_rate);
+                    voice.process_with_buffers(block_size, sample_rate, scratch_buffers);
                     for (i, sample) in out.iter_mut().enumerate().take(block_size) {
                         if i < voice.output.len() {
                             *sample += voice.output[i];
@@ -464,8 +495,10 @@ impl VoiceManager {
 
     /// Process voices that don't belong to any track (legacy path).
     pub fn process_untracked(&mut self, block_size: usize, sample_rate: f64) -> &[f32] {
+        self.ensure_scratch_buffers(block_size);
         self.mix_buffer.resize(block_size, 0.0);
         self.mix_buffer.fill(0.0);
+        let scratch_buffers = &mut self.scratch_buffers;
 
         for voice in &mut self.voices {
             match voice.state {
@@ -474,7 +507,7 @@ impl VoiceManager {
                     if voice.track_id.is_some() {
                         continue; // Skip tracked voices
                     }
-                    voice.process(block_size, sample_rate);
+                    voice.process_with_buffers(block_size, sample_rate, scratch_buffers);
                     for (i, sample) in self.mix_buffer.iter_mut().enumerate().take(block_size) {
                         if i < voice.output.len() {
                             *sample += voice.output[i];
