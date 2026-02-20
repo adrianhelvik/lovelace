@@ -179,6 +179,8 @@ pub struct SynthVoicePool {
     _block_size: usize,
     /// Sample rate.
     _sample_rate: f64,
+    /// Number of voices currently active (including release tails).
+    active_voice_count: usize,
     /// Output mix buffer.
     mix_buffer: Vec<f32>,
     /// Temp buffer for individual voice processing.
@@ -208,6 +210,7 @@ impl SynthVoicePool {
             voices,
             _block_size: block_size,
             _sample_rate: sample_rate,
+            active_voice_count: 0,
             mix_buffer: vec![0.0; block_size],
             voice_buffer: vec![0.0; block_size],
         })
@@ -235,7 +238,11 @@ impl SynthVoicePool {
         }
 
         if let Some(i) = idx {
+            let was_active = self.voices[i].active;
             self.voices[i].note_on(pitch, velocity, adsr, self._sample_rate);
+            if !was_active {
+                self.active_voice_count += 1;
+            }
         }
     }
 
@@ -260,6 +267,9 @@ impl SynthVoicePool {
                 continue;
             }
             voice.process(ctx, &mut self.voice_buffer);
+            if !voice.active {
+                self.active_voice_count = self.active_voice_count.saturating_sub(1);
+            }
             for (out, &src) in self.mix_buffer.iter_mut().zip(self.voice_buffer.iter()) {
                 *out += src;
             }
@@ -270,7 +280,7 @@ impl SynthVoicePool {
 
     /// Number of currently active voices.
     pub fn active_count(&self) -> usize {
-        self.voices.iter().filter(|v| v.active).count()
+        self.active_voice_count
     }
 }
 
@@ -383,6 +393,28 @@ mod tests {
         }
 
         assert_eq!(pool.active_count(), 0, "voice should be released after note_off and release envelope");
+    }
+
+    #[test]
+    fn voice_steal_keeps_active_count_capped() {
+        let template: Vec<Box<dyn Processor>> = vec![Box::new(Constant::new(0.5))];
+        let mut pool = SynthVoicePool::new(&template, 2, 256, 44100.0).unwrap();
+        pool.note_on(60, 0.8, None);
+        pool.note_on(64, 0.8, None);
+        assert_eq!(pool.active_count(), 2);
+
+        // Third note steals the oldest active voice; active count should stay capped.
+        pool.note_on(67, 0.8, None);
+        assert_eq!(pool.active_count(), 2);
+
+        pool.note_off(60);
+        pool.note_off(64);
+        pool.note_off(67);
+        let ctx = make_ctx(44100.0, 256);
+        for _ in 0..50 {
+            pool.process(&ctx);
+        }
+        assert_eq!(pool.active_count(), 0);
     }
 
     #[test]
