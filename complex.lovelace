@@ -161,6 +161,27 @@ pattern arp_lift {
   >> B4:1/16 >> D5:1/16 >> G5:1/16 >> B5:1/16
 }
 
+pattern guitar_verse_plucks {
+  A4:1/2 >> E5:1/2 >> C5:1/2 >> E5:1/2
+  >> F4:1/2 >> C5:1/2 >> A4:1/2 >> C5:1/2
+  >> C4:1/2 >> G4:1/2 >> E4:1/2 >> G4:1/2
+  >> G4:1/2 >> D5:1/2 >> B4:1/2 >> D5:1/2
+}
+
+pattern guitar_pre_chugs {
+  A4:1/4 >> r:1/4 >> C5:1/4 >> r:1/4 >> E5:1/4 >> r:1/4 >> C5:1/4 >> r:1/4
+  >> F4:1/4 >> r:1/4 >> A4:1/4 >> r:1/4 >> C5:1/4 >> r:1/4 >> A4:1/4 >> r:1/4
+  >> C4:1/4 >> r:1/4 >> E4:1/4 >> r:1/4 >> G4:1/4 >> r:1/4 >> E4:1/4 >> r:1/4
+  >> G4:1/4 >> r:1/4 >> B4:1/4 >> r:1/4 >> D5:1/4 >> r:1/4 >> B4:1/4 >> r:1/4
+}
+
+pattern guitar_chorus_chimes {
+  C5:1/2 >> E5:1/2 >> G5:1/2 >> E5:1/2
+  >> G4:1/2 >> B4:1/2 >> D5:1/2 >> B4:1/2
+  >> A4:1/2 >> C5:1/2 >> E5:1/2 >> C5:1/2
+  >> F4:1/2 >> A4:1/2 >> C5:1/2 >> A4:1/2
+}
+
 pattern lead_throw {
   r:1/2 >> E6:1/8 >> D6:1/8 >> C6:1/4
   >> r:1/2 >> G5:1/8 >> A5:1/8 >> C6:1/4
@@ -355,6 +376,17 @@ synth ArpLift = square(880hz)
   -> bpf(2400hz, 1.20)
   -> delay(0.125, 0.33, 0.28)
   -> reverb(0.74, 0.24, 0.22, 0.78, 0.018)
+
+synth GuitarPluck = pluck(220hz, decay: 0.991, damping: 0.28, excite: 0.95)
+  -> hpf(180hz, 0.10)
+  -> tilt(amount: 1.8, pivot: 2200, mix: 0.46)
+  -> compress(ratio: 2.4, threshold: -16db)
+  -> delay(0.125, 0.18, 0.16)
+
+synth GuitarMute = pluck(220hz, decay: 0.965, damping: 0.56, excite: 0.82)
+  -> hpf(320hz, 0.10)
+  -> tilt(amount: -1.4, pivot: 1200, mix: 0.58)
+  -> gate(threshold: -36, attack: 0.002, release: 0.08, range: 0.06, mix: 1.0)
 
 synth Sparkle = saw(1320hz)
   -> hpf(1080hz, 0.12)
@@ -570,6 +602,19 @@ track arp_lift_track {
   ArpLift plays arp_lift
 }
 
+track guitar_verse_track {
+  GuitarPluck plays (guitar_verse_plucks |> humanize(0.008, 0.05) |> quantize(0.25, 0.70))
+}
+
+track guitar_pre_track {
+  GuitarMute plays (guitar_pre_chugs |> humanize(0.006, 0.04) |> quantize(0.25, 0.80))
+}
+
+track guitar_chorus_track {
+  GuitarPluck plays (guitar_chorus_chimes |> humanize(0.008, 0.05) |> quantize(0.25, 0.72))
+  -> chorus(0.18, 4.2, 0.16)
+}
+
 track sparkle_track {
   Sparkle plays sparkle_line
 }
@@ -622,6 +667,7 @@ section verse_a {
   sub_track
   chords_track |> pan(-0.08)
   pluck_track |> pan(0.12)
+  guitar_verse_track |> pan(-0.16)
   whisper_track |> pan(0.20)
 }
 
@@ -632,6 +678,7 @@ section pre_chorus_a {
   bass_pre_track
   sub_track
   chords_pre_track |> pan(-0.08)
+  guitar_pre_track |> pan(-0.20)
   riser_short_track |> pan(0.30)
   noise_bed_track |> pan(0.28)
 }
@@ -645,6 +692,7 @@ section chorus_a {
   bass_chorus_track
   sub_chorus_track
   chords_chorus_track |> pan(-0.08)
+  guitar_chorus_track |> pan(-0.18)
   lead_track
   lead_response_track |> pan(-0.22)
   harmony_hi_track |> pan(0.30)
@@ -671,6 +719,7 @@ section verse_b {
   sub_track
   chords_track |> pan(-0.08)
   pluck_track |> pan(0.12)
+  guitar_verse_track |> pan(-0.14)
   whisper_track |> pan(0.20)
   adlib_track |> pan(-0.18)
 }
@@ -683,6 +732,7 @@ section pre_chorus_b {
   bass_pre_track
   sub_track
   chords_pre_track |> pan(-0.08)
+  guitar_pre_track |> pan(-0.18)
   lead_throw_track |> pan(0.16)
   vocal_pulse_track |> pan(-0.10)
   riser_long_track |> pan(0.30)
@@ -698,6 +748,7 @@ section chorus_b {
   bass_chorus_track
   sub_chorus_track
   chords_chorus_track |> pan(-0.08)
+  guitar_chorus_track |> pan(-0.18)
   lead_track
   lead_response_track |> pan(-0.22)
   octave_lead_track |> pan(0.10)
@@ -753,6 +804,7 @@ section final_build {
   bass_pre_track
   sub_track
   chords_pre_track |> pan(-0.08)
+  guitar_pre_track |> pan(-0.18)
   lead_throw_track |> pan(0.16)
   falsetto_track |> pan(0.10)
   vocal_pulse_track |> pan(-0.10)
@@ -773,6 +825,7 @@ section final_chorus {
   bass_chorus_track
   sub_chorus_track
   chords_chorus_track |> pan(-0.08)
+  guitar_chorus_track |> pan(-0.18)
   lead_track
   lead_response_track |> pan(-0.22)
   lead_throw_track |> pan(0.16)
@@ -846,7 +899,7 @@ bus low_bus {
 }
 
 bus music_bus {
-  inputs: [chords_track, chords_intro_track, chords_pre_track, chords_chorus_track, chords_post_track, chords_bridge_track, pluck_track, counter_track, arp_lift_track, sparkle_track]
+  inputs: [chords_track, chords_intro_track, chords_pre_track, chords_chorus_track, chords_post_track, chords_bridge_track, pluck_track, guitar_verse_track, guitar_pre_track, guitar_chorus_track, counter_track, arp_lift_track, sparkle_track]
   -> compress(ratio: 2.0, threshold: -12db)
   -> tilt(amount: 1.5, pivot: 1400, mix: 0.42)
 }
@@ -882,7 +935,7 @@ bus fx_bus {
 }
 
 bus music_parallel_bus {
-  inputs: [chords_track, chords_pre_track, chords_chorus_track, pluck_track, counter_track, sparkle_track]
+  inputs: [chords_track, chords_pre_track, chords_chorus_track, pluck_track, guitar_verse_track, guitar_chorus_track, counter_track, sparkle_track]
   -> drive(0.24)
   -> saturate(0.16, "tube", 0.52)
   -> compress(ratio: 3.2, threshold: -18db)
