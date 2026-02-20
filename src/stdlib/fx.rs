@@ -24,13 +24,13 @@ impl Delay {
     pub fn new(time: f64, feedback: f64, mix: f64) -> Self {
         let sample_rate = 44100.0;
         // Allocate for up to MAX_DELAY_SECONDS at the initial sample rate.
-        let max_samples = Self::max_delay_samples(sample_rate);
-        let delay_samples = (time * sample_rate) as usize;
+        let max_samples = Self::max_delay_samples(sample_rate).max(2);
+        let delay_samples = Self::clamp_delay_samples(time, sample_rate, max_samples);
 
         Self {
             buffer: vec![0.0; max_samples],
             write_pos: 0,
-            delay_samples: delay_samples.min(max_samples - 1),
+            delay_samples,
             delay_time: time,
             feedback: feedback.clamp(0.0, 0.99),
             mix: mix.clamp(0.0, 1.0),
@@ -42,8 +42,14 @@ impl Delay {
         (Self::MAX_DELAY_SECONDS * sample_rate).round() as usize
     }
 
+    fn clamp_delay_samples(delay_time: f64, sample_rate: f64, max_samples: usize) -> usize {
+        let max_delay = max_samples.saturating_sub(1).max(1);
+        let raw = (delay_time.max(0.0) * sample_rate) as usize;
+        raw.clamp(1, max_delay)
+    }
+
     fn rebuild_buffer_for_sample_rate(&mut self, sample_rate: f64) {
-        let new_len = Self::max_delay_samples(sample_rate).max(1);
+        let new_len = Self::max_delay_samples(sample_rate).max(2);
         if self.buffer.len() != new_len {
             self.buffer = vec![0.0; new_len];
             self.write_pos = 0;
@@ -53,8 +59,11 @@ impl Delay {
     }
 
     fn recalculate_delay(&mut self) {
-        let max_samples = self.buffer.len().saturating_sub(1);
-        self.delay_samples = ((self.delay_time * self.sample_rate) as usize).min(max_samples);
+        self.delay_samples = Self::clamp_delay_samples(
+            self.delay_time,
+            self.sample_rate,
+            self.buffer.len(),
+        );
     }
 }
 
@@ -1928,6 +1937,31 @@ mod tests {
 
         // With 0 mix, output should equal input
         assert!((output[0] - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_delay_zero_time_clamps_to_one_sample() {
+        let ctx = make_ctx(44100.0, 8);
+        let mut delay = Delay::new(0.0, 0.0, 1.0); // Fully wet
+        let input = vec![1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mut output = vec![0.0f32; 8];
+
+        delay.process(&ctx, &[&input], &mut output);
+
+        // With minimum one-sample delay: first sample is empty, second carries the impulse.
+        assert!(output[0].abs() < 1e-6, "expected silent first sample, got {}", output[0]);
+        assert!(
+            (output[1] - 1.0).abs() < 1e-6,
+            "expected delayed impulse at sample 1, got {}",
+            output[1]
+        );
+    }
+
+    #[test]
+    fn test_delay_time_param_clamps_to_minimum_one_sample() {
+        let mut delay = Delay::new(0.25, 0.0, 0.5);
+        delay.set_param("time", -1.0);
+        assert_eq!(delay.delay_samples, 1);
     }
 
     #[test]
