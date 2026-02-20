@@ -184,21 +184,89 @@ fn resolve_example_path(input: &str) -> Result<PathBuf, String> {
     collect_lace_files(root, &mut files)
         .map_err(|e| format!("Error reading examples: {}", e))?;
 
-    let mut matches: Vec<PathBuf> = files
-        .into_iter()
+    let query = input.to_ascii_lowercase();
+
+    let mut exact_matches: Vec<PathBuf> = files
+        .iter()
         .filter(|path| {
-            path.file_stem().and_then(|s| s.to_str()) == Some(input)
-                || path.file_name().and_then(|s| s.to_str()) == Some(input)
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case(input))
+                .unwrap_or(false)
+                || path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.eq_ignore_ascii_case(input))
+                    .unwrap_or(false)
         })
+        .cloned()
         .collect();
 
-    matches.sort();
+    exact_matches.sort();
 
-    match matches.len() {
-        0 => Err(format!("Example not found: {}", input)),
-        1 => Ok(matches.remove(0)),
+    match exact_matches.len() {
+        0 => {}
+        1 => return Ok(exact_matches.remove(0)),
         _ => {
-            let list = matches
+            let list = exact_matches
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "Ambiguous example '{}'; matches: {}",
+                input, list
+            ));
+        }
+    }
+
+    // Fallback: allow partial matching by stem or filename.
+    let mut fuzzy_matches: Vec<PathBuf> = files
+        .iter()
+        .filter(|path| {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            stem.contains(&query) || name.contains(&query)
+        })
+        .cloned()
+        .collect();
+
+    fuzzy_matches.sort();
+
+    match fuzzy_matches.len() {
+        0 => {
+            let mut stems: Vec<String> = files
+                .iter()
+                .filter_map(|path| path.file_stem().and_then(|s| s.to_str()))
+                .map(|s| s.to_string())
+                .collect();
+            stems.sort();
+            stems.dedup();
+            let sample_list = stems
+                .into_iter()
+                .take(6)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if sample_list.is_empty() {
+                Err(format!("Example not found: {}", input))
+            } else {
+                Err(format!(
+                    "Example not found: {}. Try --list-examples (e.g. {})",
+                    input, sample_list
+                ))
+            }
+        }
+        1 => Ok(fuzzy_matches.remove(0)),
+        _ => {
+            let list = fuzzy_matches
                 .iter()
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
@@ -522,6 +590,17 @@ mod tests {
     }
 
     #[test]
+    fn test_resolve_example_path_by_partial_stem() {
+        let path = resolve_example_path("helios").expect("partial stem should resolve");
+        let as_str = path.to_string_lossy();
+        assert!(
+            as_str.ends_with("examples/electronic/helios_protocol.lace"),
+            "unexpected path: {}",
+            as_str
+        );
+    }
+
+    #[test]
     fn test_resolve_example_path_detects_ambiguity() {
         let err = resolve_example_path("song").expect_err("song stem should be ambiguous");
         assert!(
@@ -546,6 +625,16 @@ mod tests {
             opts.path.ends_with("examples/electronic/helios_protocol.lace"),
             "unexpected resolved path: {}",
             opts.path
+        );
+    }
+
+    #[test]
+    fn test_resolve_example_path_not_found_has_hint() {
+        let err = resolve_example_path("not_real_example").expect_err("should fail for unknown example");
+        assert!(
+            err.contains("--list-examples"),
+            "expected hint in error message: {}",
+            err
         );
     }
 }
