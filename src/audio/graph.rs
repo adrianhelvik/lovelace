@@ -533,6 +533,11 @@ impl SignalGraph {
         // The actual mixing happens during rendering
         self.master_levels.insert(name.to_string(), level_db);
     }
+
+    /// Get configured master levels by bus/track name.
+    pub fn master_levels(&self) -> &HashMap<String, f64> {
+        &self.master_levels
+    }
 }
 
 /// A pass-through processor for testing.

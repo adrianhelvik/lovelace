@@ -344,6 +344,13 @@ impl Compiler {
                 // Emit MakeBus opcode
                 self.emit_byte(OpCode::MakeBus as u8, line);
 
+                // Compile and route inputs to this bus.
+                // SetBusInputs preserves the bus value on stack for chaining.
+                for input in &bus.inputs {
+                    self.compile_expr(&input.node, input.span.start.line)?;
+                    self.emit_byte(OpCode::SetBusInputs as u8, line);
+                }
+
                 // If there are effects, compile and apply them
                 if let Some(effects) = &bus.effects {
                     self.compile_expr(&effects.node, effects.span.start.line)?;

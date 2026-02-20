@@ -388,6 +388,8 @@ pub enum PatternEvent {
 /// Track runtime value.
 #[derive(Debug, Clone)]
 pub struct TrackValue {
+    /// Optional declared track name (set when bound as a global).
+    pub name: Option<String>,
     pub instrument: Value,
     pub pattern: Value,
     pub effects: Option<Value>,

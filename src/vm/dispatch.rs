@@ -108,6 +108,7 @@ pub enum OpCode {
     MakeBus = 140,
     SetBusEffects = 141,
     SendToBus = 142,
+    SetBusInputs = 143,
 
     // Envelopes
     MakeLineEnvelope = 145,
@@ -193,6 +194,7 @@ impl TryFrom<u8> for OpCode {
             140 => Ok(OpCode::MakeBus),
             141 => Ok(OpCode::SetBusEffects),
             142 => Ok(OpCode::SendToBus),
+            143 => Ok(OpCode::SetBusInputs),
             145 => Ok(OpCode::MakeLineEnvelope),
             146 => Ok(OpCode::MakeCurveEnvelope),
             150 => Ok(OpCode::MakeModulatedParam),
@@ -217,6 +219,8 @@ pub struct VM {
     natives: HashMap<String, Gc<NativeFunction>>,
     /// Optional audio engine for signal processing.
     pub audio: Option<AudioEngine>,
+    /// Bus name -> track names routed to that bus.
+    bus_track_routes: HashMap<String, Vec<String>>,
     /// Base path for resolving relative file references (e.g. in `file()`).
     base_path: Option<PathBuf>,
     /// When set, the dispatch loop returns early when a Return opcode
@@ -237,6 +241,7 @@ impl VM {
             context_stack: vec![HashMap::new()],
             natives: HashMap::new(),
             audio: None,
+            bus_track_routes: HashMap::new(),
             base_path: None,
             return_depth: None,
         };
@@ -562,6 +567,89 @@ impl VM {
             args[2].as_float().unwrap_or(default_high_freq),
             args[3].as_float().unwrap_or(default_high_gain),
         )
+    }
+
+    fn db_to_linear(db: f64) -> f64 {
+        10.0_f64.powf(db / 20.0)
+    }
+
+    fn add_track_route(&mut self, bus_name: &str, track_name: &str) {
+        let routes = self.bus_track_routes.entry(bus_name.to_string()).or_default();
+        if !routes.iter().any(|name| name == track_name) {
+            routes.push(track_name.to_string());
+        }
+    }
+
+    fn route_bus_input_value(&mut self, bus_name: &str, input: Value) -> Result<(), RuntimeError> {
+        match input {
+            Value::Array(values) => {
+                for value in values.iter().cloned() {
+                    self.route_bus_input_value(bus_name, value)?;
+                }
+                Ok(())
+            }
+            Value::Track(track) => {
+                if let Some(name) = track.name.as_deref() {
+                    self.add_track_route(bus_name, name);
+                    Ok(())
+                } else {
+                    Err(RuntimeError::new(format!(
+                        "cannot route unnamed track to bus {}",
+                        bus_name
+                    )))
+                }
+            }
+            Value::Signal(sig_id) => {
+                let audio = self.audio.as_mut()
+                    .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+                use crate::audio::NodeId;
+                if audio.graph.send_to_bus(NodeId(sig_id.0), bus_name) {
+                    Ok(())
+                } else {
+                    Err(RuntimeError::new(format!("bus not found: {}", bus_name)))
+                }
+            }
+            Value::String(name) => {
+                self.add_track_route(bus_name, &name);
+                Ok(())
+            }
+            other => Err(RuntimeError::new(format!(
+                "bus inputs must be track/signal/array, got {}",
+                other.type_name()
+            ))),
+        }
+    }
+
+    fn master_gain_for_track(&self, track_name: Option<&str>) -> f32 {
+        let Some(track_name) = track_name else { return 1.0 };
+        let Some(audio) = &self.audio else { return 1.0 };
+        let levels = audio.graph.master_levels();
+        if levels.is_empty() {
+            return 1.0;
+        }
+
+        let mut linear_gain = 0.0;
+        let mut matched = false;
+
+        if let Some(db) = levels.get(track_name) {
+            linear_gain += Self::db_to_linear(*db);
+            matched = true;
+        }
+
+        for (bus_name, routes) in &self.bus_track_routes {
+            if routes.iter().any(|name| name == track_name) {
+                if let Some(db) = levels.get(bus_name) {
+                    linear_gain += Self::db_to_linear(*db);
+                    matched = true;
+                }
+            }
+        }
+
+        if matched {
+            linear_gain as f32
+        } else {
+            1.0
+        }
     }
 
     /// Register audio-related native functions (oscillators, filters, etc.)
@@ -1238,23 +1326,33 @@ impl VM {
 
         // Bus routing
         self.define_native("send", 2, |vm, args| {
-            use crate::audio::graph::NodeId;
-
-            let signal = args[0].as_signal()
-                .ok_or_else(|| RuntimeError::new("send() requires a Signal as first argument"))?;
             let bus = args[1].as_bus()
                 .ok_or_else(|| RuntimeError::new("send() requires a Bus as second argument"))?;
-            let audio = vm.audio.as_mut()
-                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
 
-            if !audio.graph.send_to_bus(NodeId(signal.0), &bus.name) {
-                return Err(RuntimeError::new(format!(
-                    "bus not found: {}",
-                    bus.name
-                )));
+            match &args[0] {
+                Value::Signal(signal) => {
+                    use crate::audio::graph::NodeId;
+                    let audio = vm.audio.as_mut()
+                        .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+
+                    if !audio.graph.send_to_bus(NodeId(signal.0), &bus.name) {
+                        return Err(RuntimeError::new(format!(
+                            "bus not found: {}",
+                            bus.name
+                        )));
+                    }
+                    Ok(Value::Signal(*signal))
+                }
+                Value::Track(track) => {
+                    if let Some(name) = track.name.as_deref() {
+                        vm.add_track_route(&bus.name, name);
+                        Ok(args[0].clone())
+                    } else {
+                        Err(RuntimeError::new("send() requires a named track or signal as first argument"))
+                    }
+                }
+                _ => Err(RuntimeError::new("send() requires a named track or signal as first argument")),
             }
-
-            Ok(Value::Signal(signal))
         });
 
         self.define_native("create_bus", 1, |vm, args| {
@@ -1492,6 +1590,8 @@ impl VM {
             }
         }
         let track_id = self.audio.as_mut().unwrap().register_track(track_effect_processors);
+        let gain = self.master_gain_for_track(track.name.as_deref());
+        self.audio.as_mut().unwrap().set_track_volume(track_id, gain);
 
         let pattern = match &track.pattern {
             Value::Pattern(p) => p.clone(),
@@ -1807,7 +1907,14 @@ impl VM {
                         Value::String(s) => s.to_string(),
                         _ => return Err(RuntimeError::new("invalid global name")),
                     };
-                    let value = self.stack.pop();
+                    let mut value = self.stack.pop();
+                    if let Value::Track(track) = &value {
+                        if track.name.as_deref() != Some(name.as_str()) {
+                            let mut cloned = (**track).clone();
+                            cloned.name = Some(name.clone());
+                            value = Value::Track(self.heap.alloc(cloned));
+                        }
+                    }
                     self.globals.define(name, value);
                 }
 
@@ -2352,6 +2459,7 @@ impl VM {
                         _ => None,
                     };
                     let track = TrackValue {
+                        name: None,
                         instrument,
                         pattern,
                         effects: None,
@@ -2373,6 +2481,7 @@ impl VM {
                         _ => None,
                     };
                     let track = TrackValue {
+                        name: None,
                         instrument,
                         pattern,
                         effects: Some(effects),
@@ -2673,6 +2782,8 @@ impl VM {
                         Value::String(s) => s.to_string(),
                         _ => return Err(RuntimeError::new("MakeBus expects a string name")),
                     };
+                    // Reset routed track list for this bus on redefinition.
+                    self.bus_track_routes.insert(name.clone(), Vec::new());
 
                     // Create the bus in the audio graph
                     let node_id = if let Some(audio) = &mut self.audio {
@@ -2721,6 +2832,26 @@ impl VM {
                             bus_val.name
                         )));
                     }
+
+                    // Return the bus value for chaining.
+                    self.stack.push(bus);
+                }
+
+                OpCode::SetBusInputs => {
+                    // Pop inputs, then bus.
+                    let inputs = self.stack.pop();
+                    let bus = self.stack.pop();
+                    let bus_name = match &bus {
+                        Value::Bus(bus) => bus.name.clone(),
+                        other => {
+                            return Err(RuntimeError::new(format!(
+                                "SetBusInputs expects Bus on stack, got {}",
+                                other.type_name()
+                            )));
+                        }
+                    };
+
+                    self.route_bus_input_value(&bus_name, inputs)?;
 
                     // Return the bus value for chaining.
                     self.stack.push(bus);

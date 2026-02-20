@@ -160,6 +160,51 @@ fn test_master_chain_with_named_fx_args_renders() {
     assert!(peak > 0.01, "master chain render should not be near-silent: peak={:.6}", peak);
 }
 
+#[test]
+fn test_bus_master_level_attenuates_routed_track() {
+    let dry_source = r#"
+        pattern p { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
+        synth S = saw(440hz) -> lpf(1200hz, res: 0.4)
+        track t { S plays p }
+        section a { t }
+        song s { a a }
+        play(s)
+    "#;
+
+    let bused_source = r#"
+        pattern p { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
+        synth S = saw(440hz) -> lpf(1200hz, res: 0.4)
+        track t { S plays p }
+        section a { t }
+        song s { a a }
+
+        bus low_bus {
+            inputs: [t]
+        }
+
+        master {
+            mix [low_bus: -18db]
+        }
+
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 2.0);
+    let bused = render_to_samples(bused_source, 2.0);
+
+    let dry_rms = compute_rms(&dry);
+    let bused_rms = compute_rms(&bused);
+
+    assert!(dry_rms > 0.001, "dry render should be audible: {:.6}", dry_rms);
+    assert!(bused_rms > 0.0001, "bused render should still be audible: {:.6}", bused_rms);
+    assert!(
+        bused_rms < dry_rms * 0.6,
+        "master bus level should attenuate routed track: dry={:.6}, bused={:.6}",
+        dry_rms,
+        bused_rms
+    );
+}
+
 // ============================================================================
 // Parallel Tracks Tests
 // ============================================================================

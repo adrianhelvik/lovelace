@@ -525,6 +525,14 @@ impl AudioEngine {
         }
     }
 
+    /// Set track volume in linear gain.
+    pub fn set_track_volume(&mut self, track_id: u32, volume: f32) {
+        if let Some(&idx) = self.track_indices.get(&track_id) {
+            let track = &mut self.tracks[idx];
+            track.volume = volume.max(0.0);
+        }
+    }
+
     /// Register a named modulation source (LFO, step sequencer, etc.).
     pub fn register_mod_source(&mut self, name: &str, processor: Box<dyn graph::Processor>) {
         self.mod_registry.register(name, processor);
