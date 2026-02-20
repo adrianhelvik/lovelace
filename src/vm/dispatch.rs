@@ -2481,12 +2481,19 @@ impl VM {
                 }
 
                 OpCode::SetBusEffects => {
-                    // Pop the effects closure, then the bus
-                    let _effects = self.stack.pop();
+                    // Pop effect node/signal, then bus.
+                    let effects = self.stack.pop();
                     let bus = self.stack.pop();
 
-                    // For now, just push the bus back
-                    // Full implementation would compile effects chain and connect
+                    if let (Some(audio), Value::Bus(bus_val), Value::Signal(effect_sig)) =
+                        (&mut self.audio, &bus, &effects)
+                    {
+                        use crate::audio::graph::NodeId;
+                        audio.graph
+                            .set_bus_effects(&bus_val.name, NodeId(effect_sig.0));
+                    }
+
+                    // Return the bus value for chaining.
                     self.stack.push(bus);
                 }
 
@@ -3084,5 +3091,44 @@ mod tests {
         let native = vm.natives.get("band_merge").expect("band_merge should exist");
         assert_eq!(native.min_arity, 2);
         assert_eq!(native.arity, 8);
+    }
+
+    #[test]
+    fn test_set_bus_effects_connects_effect_node() {
+        use std::rc::Rc;
+
+        let mut vm = VM::new().with_audio(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 256,
+            channels: 2,
+            max_voices: 64,
+        });
+
+        let mut chunk = Chunk::new("set_bus_effects");
+        let bus_name_idx = chunk.add_constant(Value::String(Rc::from("fx_bus")));
+        let noise_name_idx = chunk.add_constant(Value::String(Rc::from("noise")));
+
+        // bus fx_bus { ... }
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(bus_name_idx as u8, 1);
+        chunk.write(OpCode::MakeBus as u8, 1);
+
+        // noise()
+        chunk.write(OpCode::GetGlobal as u8, 1);
+        chunk.write_u16(noise_name_idx, 1);
+        chunk.write(OpCode::Call as u8, 1);
+        chunk.write(0, 1); // arg_count
+
+        // bus -> noise()
+        chunk.write(OpCode::SetBusEffects as u8, 1);
+        chunk.write(OpCode::Return as u8, 1);
+
+        let result = vm.run(&chunk).expect("dispatch should run");
+        assert!(matches!(result, Value::Bus(_)));
+
+        let audio = vm.audio.as_ref().expect("audio engine should be present");
+        let bus = audio.graph.get_bus("fx_bus").expect("bus should exist");
+        let effect_chain = bus.effect_chain.expect("effect chain should be connected");
+        assert_ne!(effect_chain, bus.summing_node, "effect chain should not be the summing node");
     }
 }
