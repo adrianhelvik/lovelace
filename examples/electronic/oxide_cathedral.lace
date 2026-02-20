@@ -1,0 +1,141 @@
+// =============================================================================
+// Oxide Cathedral
+// Large-form industrial-electronic sketch with layered rhythm and harmonic motion.
+// =============================================================================
+
+const BPM = 144
+
+pattern kick_main {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_drive {
+  C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4
+  >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/2
+}
+
+pattern snare_backbeat {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_16 {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern bass_phrase_a {
+  E2:1/4 >> G2:1/8 >> B2:1/8 >> D3:1/4
+  >> B2:1/8 >> G2:1/8 >> E2:1/4 >> E2:1/4
+}
+
+pattern bass_phrase_b {
+  E2:1/8 >> E2:1/8 >> G2:1/8 >> B2:1/8
+  >> D3:1/8 >> B2:1/8 >> G2:1/8 >> E2:1/8
+}
+
+pattern lead_call {
+  B4:1/8 >> D5:1/8 >> E5:1/4 >> G5:1/8 >> E5:1/8 >> D5:1/4
+}
+
+pattern pad_mass {
+  [E3 G3 B3]:2 >> [D3 F#3 A3]:2
+}
+
+synth BassWall = supersaw(52hz, 7, 21, 0.82)
+  -> ladder(690hz, 0.78, 0.24, 0.17)
+  -> formant(0.48, 0.26)
+  -> eq_peak(1100, 3.6, 1.2)
+  -> wavefold(1.5)
+
+synth LeadSteel = square(440hz)
+  -> hpf(280hz, 0.25)
+  -> eq_peak(2900, 4.1, 1.7)
+  -> delay(0.25, 0.31, 0.22)
+
+synth PadFog = saw(220hz)
+  -> lpf(2100hz, 0.2)
+  -> chorus(0.28, 7.5, 0.36)
+  -> reverb(0.74, 0.34, 0.30)
+
+track kick_track {
+  kick(0.35) plays kick_main
+}
+
+track kick_drive_track {
+  kick(0.75) plays kick_drive
+}
+
+track snare_track {
+  snare(0.65) plays snare_backbeat
+}
+
+track hats_track {
+  hat(0.03) plays hats_16
+}
+
+track bass_a_track {
+  BassWall plays bass_phrase_a
+  -> compressor(-18, 3.2, 0.01, 0.08)
+  -> limit(-0.8, 0.05)
+}
+
+track bass_b_track {
+  BassWall plays bass_phrase_b
+  -> compressor(-16, 3.8, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_track {
+  LeadSteel plays lead_call
+}
+
+track pad_track {
+  PadFog plays pad_mass
+}
+
+section intro {
+  pad_track
+  kick_track
+  hats_track
+}
+
+section forge {
+  bass_a_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section cathedra {
+  bass_b_track
+  kick_drive_track
+  snare_track
+  hats_track
+  lead_track
+}
+
+section collapse {
+  pad_track
+  bass_a_track
+  snare_track
+}
+
+section outro {
+  pad_track
+  kick_track
+}
+
+song oxide_cathedral {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intro
+  forge
+  cathedra
+  cathedra
+  collapse
+  outro
+}
+
+play(oxide_cathedral)
