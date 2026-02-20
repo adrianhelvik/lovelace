@@ -219,6 +219,10 @@ pub struct VM {
     pub audio: Option<AudioEngine>,
     /// Base path for resolving relative file references (e.g. in `file()`).
     base_path: Option<PathBuf>,
+    /// When set, the dispatch loop returns early when a Return opcode
+    /// pops frames down to this depth.  Used by `call_closure_sync` so that
+    /// re-entrant dispatch only runs the target closure, not the caller.
+    return_depth: Option<usize>,
 }
 
 impl VM {
@@ -234,6 +238,7 @@ impl VM {
             natives: HashMap::new(),
             audio: None,
             base_path: None,
+            return_depth: None,
         };
         vm.register_natives();
         vm
@@ -382,9 +387,22 @@ impl VM {
         arity: u8,
         func: fn(&mut VM, &[Value]) -> Result<Value, RuntimeError>,
     ) {
+        self.define_native_variadic(name, arity, arity, func);
+    }
+
+    /// Define a native function that accepts between `min_arity` and `max_arity` arguments.
+    /// Missing arguments are padded with `Value::None`.
+    fn define_native_variadic(
+        &mut self,
+        name: &str,
+        min_arity: u8,
+        max_arity: u8,
+        func: fn(&mut VM, &[Value]) -> Result<Value, RuntimeError>,
+    ) {
         let native = NativeFunction {
             name: name.to_string(),
-            arity,
+            arity: max_arity,
+            min_arity,
             func,
         };
         let gc = self.heap.alloc(native);
@@ -702,6 +720,20 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        self.define_native("eq_peak", 3, |vm, args| {
+            use crate::stdlib::Eq;
+            let freq = args[0].as_float().unwrap_or(1000.0);
+            let gain_db = args[1].as_float().unwrap_or(0.0);
+            let q = args[2].as_float().unwrap_or(1.0);
+            let processor = Box::new(Eq::new().add_band(freq, gain_db, q));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         self.define_native("limit", 2, |vm, args| {
             use crate::stdlib::Limiter;
             let ceiling = args[0].as_float().unwrap_or(-0.3);
@@ -744,8 +776,8 @@ impl VM {
         });
 
         // Wavefolder - for aggressive harmonic distortion
-        // Usage: wavefold(signal, amount) or wavefold(signal, amount, symmetry, mix)
-        self.define_native("wavefold", 4, |vm, args| {
+        // Usage: wavefold(amount) or wavefold(amount, symmetry, mix)
+        self.define_native_variadic("wavefold", 1, 3, |vm, args| {
             use crate::stdlib::Wavefolder;
 
             let amount = args[0].as_float().unwrap_or(2.0);
@@ -768,7 +800,7 @@ impl VM {
         // Stutter/glitch effect - rhythmic buffer manipulation
         // Usage: stutter(length_seconds, retrigger_seconds)
         // Or: stutter(length_seconds, retrigger_seconds, direction, mix)
-        self.define_native("stutter", 4, |vm, args| {
+        self.define_native_variadic("stutter", 2, 4, |vm, args| {
             use crate::stdlib::{Stutter, StutterDirection};
 
             let length = args[0].as_float().unwrap_or(0.0625); // Default 1/16 at 120bpm
@@ -802,9 +834,9 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        // Ladder filter - 4-pole Moog-style with self-oscillation
+        // Ladder filter - 4-pole Moog-style with self-oscillation.
         // Usage: ladder(freq, resonance) or ladder(freq, resonance, drive, mod_depth)
-        self.define_native("ladder", 4, |vm, args| {
+        self.define_native_variadic("ladder", 2, 4, |vm, args| {
             use crate::stdlib::LadderFilter;
 
             let freq = args[0].as_float().unwrap_or(1000.0);
@@ -823,6 +855,94 @@ impl VM {
             let node_id = audio.graph.add_node(processor);
 
             Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Formant filter - vowel-shaped filtering for dubstep growl bass
+        // Usage: formant(morph, mod_depth)
+        self.define_native("formant", 2, |vm, args| {
+            use crate::stdlib::FormantFilter;
+            let morph = args[0].as_float().unwrap_or(0.0);
+            let mod_depth = args[1].as_float().unwrap_or(0.0);
+            let processor = Box::new(FormantFilter::new(morph, mod_depth));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Formant filter with LFO modulation
+        // Usage: formant_mod(lfo_signal, mod_depth)
+        self.define_native("formant_mod", 2, |vm, args| {
+            use crate::stdlib::FormantFilter;
+            let mod_signal = &args[0];
+            let mod_depth = args[1].as_float().unwrap_or(1.0);
+            let processor = Box::new(FormantFilter::new(0.5, mod_depth));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            // Connect modulation signal
+            if let Value::Signal(mod_id) = mod_signal {
+                audio.graph.connect(
+                    crate::audio::NodeId(mod_id.0),
+                    node_id,
+                );
+            }
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Multiband split: splits a signal into low, mid, high bands
+        // Usage: band_split(input_signal, low_freq, high_freq) -> Array[low, mid, high]
+        self.define_native("band_split", 3, |vm, args| {
+            use crate::stdlib::{LrLpf, LrHpf, BandSplitMid};
+
+            let input = match &args[0] {
+                Value::Signal(id) => crate::audio::NodeId(id.0),
+                _ => return Err(RuntimeError::new("band_split: first arg must be signal")),
+            };
+            let low_freq = args[1].as_float().unwrap_or(200.0);
+            let high_freq = args[2].as_float().unwrap_or(4000.0);
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let low_node = audio.graph.add_node(Box::new(LrLpf::new(low_freq)));
+            let high_node = audio.graph.add_node(Box::new(LrHpf::new(high_freq)));
+            let mid_node = audio.graph.add_node(Box::new(BandSplitMid));
+
+            // input -> low, input -> high
+            audio.graph.connect(input, low_node);
+            audio.graph.connect(input, high_node);
+            // mid = original - low - high
+            audio.graph.connect(input, mid_node);      // inputs[0] = original
+            audio.graph.connect(low_node, mid_node);   // inputs[1] = low
+            audio.graph.connect(high_node, mid_node);  // inputs[2] = high
+
+            let signals = vec![
+                Value::Signal(SignalId(low_node.0)),
+                Value::Signal(SignalId(mid_node.0)),
+                Value::Signal(SignalId(high_node.0)),
+            ];
+            Ok(Value::Array(vm.heap.alloc(signals)))
+        });
+
+        // Multiband merge: sums multiple signals
+        // Usage: band_merge(low, mid, high) -> merged signal
+        self.define_native("band_merge", 3, |vm, args| {
+            use crate::stdlib::BandMerge;
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let merge_node = audio.graph.add_node(Box::new(BandMerge));
+            for arg in args {
+                if let Value::Signal(id) = arg {
+                    audio.graph.connect(crate::audio::NodeId(id.0), merge_node);
+                }
+            }
+            Ok(Value::Signal(SignalId(merge_node.0)))
         });
 
         // Supersaw - unison detuned saw oscillator
@@ -1136,7 +1256,6 @@ impl VM {
         let last_event = audio.scheduler.last_event_time();
         let release_tail = audio.config.sample_rate as u64;
         audio.song_duration_samples = Some(last_event + release_tail);
-
         Ok(Value::None)
     }
 
@@ -1227,8 +1346,7 @@ impl VM {
 
         if let Some(ref dur_val) = track.duration {
             let audio = self.audio.as_ref().unwrap();
-            if let Some(dur_secs) = dur_val.duration_to_seconds(audio.tempo, audio.time_sig) {
-                let dur_beats = dur_secs * audio.tempo / 60.0;
+            if let Some(dur_beats) = Self::duration_value_to_beats(dur_val, audio.tempo, audio.time_sig) {
                 if dur_beats > max_pattern_extent {
                     max_pattern_extent = dur_beats;
                 }
@@ -1236,6 +1354,20 @@ impl VM {
         }
 
         Ok(max_pattern_extent)
+    }
+
+    fn duration_value_to_beats(value: &Value, tempo: f64, time_sig: (u8, u8)) -> Option<f64> {
+        match value {
+            Value::Duration(repr) => Some(repr.to_seconds(tempo, time_sig) * tempo / 60.0),
+            Value::Time { seconds } => Some(seconds * tempo / 60.0),
+            Value::Float(f) => Some(*f),
+            Value::Int(n) => Some(*n as f64),
+            Value::Ratio { num, denom } if *denom != 0 => {
+                // 1/4 = 1 beat, 1/8 = 0.5 beats, 1/2 = 2 beats.
+                Some((*num as f64 / *denom as f64) * 4.0)
+            }
+            _ => None,
+        }
     }
 
     fn setup_synth_voices(&mut self, closure: Gc<Closure>, track_id: u32) -> Result<(), RuntimeError> {
@@ -1267,6 +1399,7 @@ impl VM {
 
             let chain = audio.graph.extract_chain(output_node);
 
+            let mut pool_created = false;
             if let Some(template) = audio.graph.clone_chain_processors(&chain) {
                 let block_size = audio.config.block_size;
                 let sample_rate = audio.config.sample_rate;
@@ -1275,7 +1408,14 @@ impl VM {
                     &template, 8, block_size, sample_rate,
                 ) {
                     audio.set_track_synth_voices(track_id, pool);
+                    pool_created = true;
                 }
+            }
+
+            // Fallback: if the voice pool couldn't be created (e.g. un-clonable
+            // processors), route the graph output node directly to this track.
+            if !pool_created {
+                audio.set_track_synth_output(track_id, output_node);
             }
         }
 
@@ -1305,13 +1445,11 @@ impl VM {
                         _ => 60,
                     };
 
-                    let dur_beats = duration
-                        .duration_to_seconds(audio.tempo, audio.time_sig)
-                        .map(|s| s * audio.tempo / 60.0)
+                    let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig)
                         .unwrap_or(1.0);
 
                     let start_beat = current_beat + offset;
-                    let end_beat = offset + dur_beats;
+                    let end_beat = current_beat + offset + dur_beats;
                     if end_beat > max_pattern_extent {
                         max_pattern_extent = end_beat;
                     }
@@ -1324,13 +1462,11 @@ impl VM {
                     );
                 }
                 PatternEvent::Chord { pitches, duration, velocity, offset } => {
-                    let dur_beats = duration
-                        .duration_to_seconds(audio.tempo, audio.time_sig)
-                        .map(|s| s * audio.tempo / 60.0)
+                    let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig)
                         .unwrap_or(1.0);
 
                     let start_beat = current_beat + offset;
-                    let end_beat = offset + dur_beats;
+                    let end_beat = current_beat + offset + dur_beats;
                     if end_beat > max_pattern_extent {
                         max_pattern_extent = end_beat;
                     }
@@ -1727,6 +1863,16 @@ impl VM {
 
                     if self.frames.is_empty() {
                         return Ok(result);
+                    }
+
+                    // If call_closure_sync set a return depth, stop here
+                    // instead of continuing into the caller's frame.
+                    if let Some(depth) = self.return_depth {
+                        if self.frames.len() <= depth {
+                            self.close_upvalues(frame.bp);
+                            self.stack.truncate(frame.bp);
+                            return Ok(result);
+                        }
                     }
 
                     // Close upvalues
@@ -2563,8 +2709,16 @@ impl VM {
         let bp = self.stack.len() - arity - 1;
         self.frames.push(CallFrame::new(closure_idx, bp));
 
+        // Tell dispatch to return when the closure's frame pops
+        // (prevents re-entrant dispatch from continuing into the caller's frame)
+        let saved_return_depth = self.return_depth;
+        self.return_depth = Some(saved_frames_len);
+
         // Run the dispatch loop until we return from this call
         let result = self.dispatch();
+
+        // Restore previous return depth
+        self.return_depth = saved_return_depth;
 
         // Always clean up frames and stack, even if dispatch returned an error.
         // Without this, a failed closure (e.g., undefined variable) would leak
@@ -2602,14 +2756,25 @@ impl VM {
             }
 
             Value::NativeFunction(native) => {
-                if arg_count != native.arity as usize {
-                    return Err(RuntimeError::new(format!(
-                        "expected {} arguments but got {}",
-                        native.arity, arg_count
-                    )));
+                if arg_count < native.min_arity as usize || arg_count > native.arity as usize {
+                    if native.min_arity == native.arity {
+                        return Err(RuntimeError::new(format!(
+                            "expected {} arguments but got {}",
+                            native.arity, arg_count
+                        )));
+                    } else {
+                        return Err(RuntimeError::new(format!(
+                            "expected {}-{} arguments but got {}",
+                            native.min_arity, native.arity, arg_count
+                        )));
+                    }
                 }
 
-                let args = self.stack.pop_n(arg_count);
+                let mut args = self.stack.pop_n(arg_count);
+                // Pad with Value::None for optional args
+                while args.len() < native.arity as usize {
+                    args.push(Value::None);
+                }
                 self.stack.pop(); // Pop the function itself
                 let result = (native.func)(self, &args)?;
                 self.stack.push(result);

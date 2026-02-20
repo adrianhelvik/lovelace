@@ -165,18 +165,27 @@ fn render_chunk_to_samples(chunk: &Chunk, config: &RenderConfig, base_path: Opti
     let block_size = 256;
 
     if let Some(audio) = &mut vm.audio {
-        // Use computed song duration if available, otherwise fall back to config
-        let total_samples = audio.song_duration_samples
+        // Render for at least the requested duration, and extend if the scheduled
+        // song/events run longer.
+        let requested_samples = (config.duration_seconds * config.sample_rate) as usize;
+        let scheduled_samples = audio.song_duration_samples
             .map(|s| s as usize)
-            .unwrap_or((config.duration_seconds * config.sample_rate) as usize);
+            .unwrap_or(0);
+        let total_samples = requested_samples.max(scheduled_samples);
 
         let mut output = vec![0.0f32; total_samples * config.channels];
 
-        // Use explicit master output if set, otherwise find the last graph node
+        // Select graph output deterministically.
+        // Track-based playback is mixed via AudioEngine::tracks, so avoid
+        // implicitly selecting a graph output node in that mode (it can
+        // duplicate dry/template nodes). For graph-only renders, fall back
+        // to the highest node id instead of HashMap iteration order.
         if let Some(master) = audio.master_output {
             audio.graph.set_output(master);
-        } else if let Some(last_node) = audio.graph.node_ids().last() {
-            audio.graph.set_output(last_node);
+        } else if audio.tracks.is_empty() && audio.graph.output_node().is_none() {
+            if let Some(fallback_node) = audio.graph.node_ids().max_by_key(|id| id.0) {
+                audio.graph.set_output(fallback_node);
+            }
         }
 
         for offset in (0..output.len()).step_by(block_size * config.channels) {

@@ -1,0 +1,95 @@
+// =============================================================================
+// Hypervoid Drop
+// Complex modern bass music sketch with layered tracks and heavy processing.
+// Demonstrates shorthand song structure: `song name { intro drop drop outro }`
+// =============================================================================
+
+const BPM = 146
+
+pattern bass_intro {
+  E2:1/2 >> G2:1/2 >> B2:1/2 >> D3:1/2
+}
+
+pattern bass_drop {
+  E2:1/4 >> E2:1/8 >> G2:1/8 >> B2:1/4
+  >> D3:1/8 >> B2:1/8 >> G2:1/4 >> E2:1/4
+}
+
+pattern lead_hook {
+  B4:1/4 >> D5:1/8 >> E5:1/8 >> G5:1/4
+  >> E5:1/4 >> D5:1/4 >> B4:1/2
+}
+
+pattern pad_chords {
+  [E3 G3 B3]:2 >> [D3 F#3 A3]:2
+}
+
+pattern sub_hold {
+  E1:4
+}
+
+synth Bass = supersaw(55hz, 5, 18, 0.8)
+  -> ladder(700hz, 0.72)
+  -> wavefold(1.8)
+  -> drive(2.0)
+
+synth Sub = sine(55hz)
+  -> lpf(140hz, 0.1)
+
+synth Lead = square(440hz)
+  -> lpf(2600hz, 0.4)
+  -> delay(0.375, 0.35, 0.25)
+
+synth Pad = saw(220hz)
+  -> lpf(1200hz, 0.35)
+  -> chorus(0.3, 10.0, 0.4)
+  -> reverb(0.7, 0.3, 0.25)
+
+track bass_track {
+  Bass plays bass_drop
+  -> compressor(-18, 3.0, 0.01, 0.08)
+}
+
+track sub_track {
+  Sub plays sub_hold
+}
+
+track lead_track {
+  Lead plays lead_hook
+}
+
+track pad_track {
+  Pad plays pad_chords
+}
+
+track intro_bass_track {
+  Bass plays bass_intro
+  -> compressor(-20, 2.0, 0.02, 0.12)
+}
+
+section intro {
+  pad_track
+  intro_bass_track
+}
+
+section drop {
+  bass_track
+  sub_track
+  lead_track
+}
+
+section outro {
+  pad_track
+  sub_track
+}
+
+song hypervoid {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intro
+  drop
+  drop
+  outro
+}
+
+play(hypervoid)

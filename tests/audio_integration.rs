@@ -90,18 +90,21 @@ fn test_song_with_multiple_sections() {
 
     let samples = render_to_samples(source, 4.0);
 
-    // At 120 BPM, 1 beat = 0.5s, so each section is 2 beats = 1 second
-    // Section A: 0-2s (low frequencies)
-    // Section B: 2-4s (high frequencies)
-
-    let section_a_start = 0;
-    let section_a_end = (SAMPLE_RATE * 1.5) as usize;
-    let section_b_start = (SAMPLE_RATE * 2.5) as usize;
-    let section_b_end = (SAMPLE_RATE * 3.5) as usize;
+    // At 120 BPM, each note is 1 beat (0.5s). These two sections are scheduled
+    // sequentially, so analyze early windows around each section's note region.
+    let section_a_start = (SAMPLE_RATE * 0.05) as usize;
+    let section_a_end = (SAMPLE_RATE * 0.45) as usize;
+    let section_b_start = (SAMPLE_RATE * 0.55) as usize;
+    let section_b_end = (SAMPLE_RATE * 0.95) as usize;
 
     if section_b_end < samples.len() {
         let section_a = &samples[section_a_start..section_a_end.min(samples.len())];
         let section_b = &samples[section_b_start..section_b_end.min(samples.len())];
+
+        let rms_a = compute_rms(section_a);
+        let rms_b = compute_rms(section_b);
+        assert!(rms_a > 0.001, "Section A should contain audio");
+        assert!(rms_b > 0.001, "Section B should contain audio");
 
         // Compute spectral centroids
         let spec_a = compute_spectrum(&hanning_window(section_a), SAMPLE_RATE);

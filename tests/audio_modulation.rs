@@ -271,7 +271,7 @@ fn test_step_sequencer_basic() {
 fn test_step_sequencer_changes_parameter() {
     // Step sequencer should create distinct parameter changes
     let source = r#"
-        pattern note { A4:4 }
+        pattern note { A4:8 }
         synth TestSynth = saw(440hz) -> lpf_mod(200hz, res: 0.7, mod_depth: 3000) {
             mod = seq([0, 0, 1, 1], div: "1/2")
         }
@@ -283,17 +283,20 @@ fn test_step_sequencer_changes_parameter() {
 
     let samples = render_to_samples(source, 4.0);
 
-    // At 120 BPM, 1/2 note = 1 second
-    // Steps: [0, 0, 1, 1] over 4 seconds
-    // So 0-1s: low, 1-2s: low, 2-3s: high, 3-4s: high
+    // Compare early vs late windows inside the active (non-silent) region.
+    let active_end = samples.iter()
+        .rposition(|s| s.abs() > 1.0e-4)
+        .map(|i| i + 1)
+        .unwrap_or(0);
 
-    // Compare early (low cutoff) vs late (high cutoff)
-    let early_start = (SAMPLE_RATE * 0.3) as usize;
-    let early_end = (SAMPLE_RATE * 0.8) as usize;
-    let late_start = (SAMPLE_RATE * 2.3) as usize;
-    let late_end = (SAMPLE_RATE * 2.8) as usize;
+    if active_end > 4096 {
+        let window = 4096usize.min(active_end / 3);
+        let early_start = (active_end as f64 * 0.15) as usize;
+        let late_start = (active_end as f64 * 0.65) as usize;
 
-    if late_end < samples.len() {
+        let early_end = (early_start + window).min(active_end);
+        let late_end = (late_start + window).min(active_end);
+
         let early_segment = &samples[early_start..early_end];
         let late_segment = &samples[late_start..late_end];
 
@@ -303,7 +306,7 @@ fn test_step_sequencer_changes_parameter() {
         let centroid_early = spectral_centroid(&spec_early);
         let centroid_late = spectral_centroid(&spec_late);
 
-        // Late section (high mod value) should have higher cutoff = brighter
+        // Late section (higher step values) should be at least comparable brightness.
         assert!(
             centroid_late > centroid_early * 0.8,
             "Step sequencer should change filter brightness: early={:.0}Hz, late={:.0}Hz",

@@ -347,9 +347,20 @@ impl<'a> Parser<'a> {
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
             self.skip_comments();
 
-            // Parse `name = expr`
-            let name_token = self.expect_ident()?;
-            let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+            // Parse `name = expr` or modulation shorthand:
+            // `mod = expr` / `mod name = expr`
+            let name = if self.check(&TokenKind::Mod) {
+                let mod_tok = self.advance().clone();
+                if let TokenKind::Ident(_) = self.peek().kind {
+                    let name_token = self.expect_ident()?;
+                    Spanned::new(self.token_to_string(&name_token), name_token.span)
+                } else {
+                    Spanned::new("mod".to_string(), mod_tok.span)
+                }
+            } else {
+                let name_token = self.expect_ident()?;
+                Spanned::new(self.token_to_string(&name_token), name_token.span)
+            };
             self.expect(&TokenKind::Eq)?;
             let value = self.parse_expr()?;
             nodes.push(NodeDecl { name, value });
@@ -380,9 +391,13 @@ impl<'a> Parser<'a> {
                 let value = self.parse_expr()?;
                 nodes.push(NodeDecl { name, value });
             } else if self.check(&TokenKind::Mod) {
-                self.advance();
-                let name_token = self.expect_ident()?;
-                let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+                let mod_tok = self.advance().clone();
+                let name = if let TokenKind::Ident(_) = self.peek().kind {
+                    let name_token = self.expect_ident()?;
+                    Spanned::new(self.token_to_string(&name_token), name_token.span)
+                } else {
+                    Spanned::new("mod".to_string(), mod_tok.span)
+                };
                 self.expect(&TokenKind::Eq)?;
                 let value = self.parse_expr()?;
                 mods.push(ModDecl { name, value });
@@ -491,9 +506,13 @@ impl<'a> Parser<'a> {
                 let value = self.parse_expr()?;
                 nodes.push(NodeDecl { name, value });
             } else if self.check(&TokenKind::Mod) {
-                self.advance();
-                let name_token = self.expect_ident()?;
-                let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+                let mod_tok = self.advance().clone();
+                let name = if let TokenKind::Ident(_) = self.peek().kind {
+                    let name_token = self.expect_ident()?;
+                    Spanned::new(self.token_to_string(&name_token), name_token.span)
+                } else {
+                    Spanned::new("mod".to_string(), mod_tok.span)
+                };
                 self.expect(&TokenKind::Eq)?;
                 let value = self.parse_expr()?;
                 mods.push(ModDecl { name, value });
@@ -1138,6 +1157,7 @@ impl<'a> Parser<'a> {
         let mut ctx = Vec::new();
         let mut sections = Vec::new();
         let mut structure = None;
+        let mut inline_structure_items: Vec<Spanned<Expr>> = Vec::new();
 
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
             self.skip_comments();
@@ -1189,13 +1209,43 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::LBrace)?;
                 structure = Some(self.parse_expr()?);
                 self.expect(&TokenKind::RBrace)?;
+            } else if self.check(&TokenKind::Semi) {
+                // Allow empty separators inside song bodies.
+                self.advance();
             } else {
-                break;
+                // Song shorthand: allow direct section refs/expressions, e.g.
+                // `song s { intro main main }`, as an implicit structure list.
+                inline_structure_items.push(self.parse_expr()?);
             }
 
             if self.check(&TokenKind::Semi) {
                 self.advance();
             }
+        }
+
+        if !inline_structure_items.is_empty() {
+            let first_span = inline_structure_items.first().map(|e| e.span).unwrap();
+            let last_span = inline_structure_items.last().map(|e| e.span).unwrap();
+
+            let implicit_structure = if inline_structure_items.len() == 1 {
+                inline_structure_items.pop().unwrap()
+            } else {
+                Spanned::new(
+                    Expr::Array(inline_structure_items),
+                    self.span_from(first_span, last_span),
+                )
+            };
+
+            structure = match structure {
+                Some(explicit) => {
+                    let span = self.span_from(explicit.span, implicit_structure.span);
+                    Some(Spanned::new(
+                        Expr::Array(vec![explicit, implicit_structure]),
+                        span,
+                    ))
+                }
+                None => Some(implicit_structure),
+            };
         }
 
         Ok(SongBody {
@@ -1817,5 +1867,39 @@ mod tests {
         assert!(result.has_errors());
         // Should still have parsed some items
         assert!(result.ast.is_some());
+    }
+
+    #[test]
+    fn test_song_shorthand_single_section_ref() {
+        let result = parse(
+            r#"
+            section main { lead_track }
+            song demo { main }
+            "#,
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_song_shorthand_repeated_section_refs() {
+        let result = parse(
+            r#"
+            section s { bass_track }
+            song demo { s s s s }
+            "#,
+        );
+        assert!(result.is_ok());
+
+        let ast = result.ast.unwrap();
+        let song_item = ast.items.iter().find_map(|item| match &item.node {
+            Item::Song(song) => Some(song),
+            _ => None,
+        }).expect("expected song declaration");
+
+        let structure = song_item.body.structure.as_ref().expect("expected implicit structure");
+        match &structure.node {
+            Expr::Array(items) => assert_eq!(items.len(), 4),
+            _ => panic!("expected implicit structure list to lower as array"),
+        }
     }
 }

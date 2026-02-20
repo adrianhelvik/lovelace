@@ -181,7 +181,7 @@ impl LowerCtx {
                 let id = self.resolve.lookup(&decl.name.node).unwrap();
                 let graph = self.lower_synth_body(&decl.body)?;
                 // Extract metadata from the synth's output expression
-                let metadata = extract_synth_metadata(&graph.output.node);
+                let metadata = extract_synth_metadata(&graph.output.node, &graph.nodes);
                 self.defs.get_mut(&id).unwrap().kind = DefKind::Synth(HirSynth { graph, metadata });
                 self.defs.get_mut(&id).unwrap().ty = Type::Instrument;
                 Ok(HirItem::Def(id))
@@ -236,7 +236,7 @@ impl LowerCtx {
             }
 
             ast::Item::Pattern(decl) => {
-                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let id = self.lookup_decl_id(&decl.name.node, span).unwrap();
                 self.resolve.enter_scope(ScopeKind::Pattern);
 
                 let elements = decl
@@ -253,7 +253,7 @@ impl LowerCtx {
             }
 
             ast::Item::Drums(decl) => {
-                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let id = self.lookup_decl_id(&decl.name.node, span).unwrap();
                 // Drums are lowered to patterns
                 let elements = self.lower_drum_lines(&decl.lines, decl.grid.as_ref())?;
                 self.defs.get_mut(&id).unwrap().kind = DefKind::Pattern(HirPattern { elements });
@@ -262,10 +262,22 @@ impl LowerCtx {
             }
 
             ast::Item::Track(decl) => {
-                let id = self.resolve.lookup(&decl.name.node).unwrap();
+                let id = self.lookup_decl_id(&decl.name.node, span).unwrap();
+                let pattern = match &decl.body.pattern.node {
+                    // In `track x { Synth plays x }`, prefer the Pattern/Drums definition
+                    // named `x` over the Track definition named `x`.
+                    ast::Expr::Ident(name) => {
+                        if let Some(pattern_id) = self.find_pattern_def_id(name) {
+                            HirNode::new(HirExpr::Var(pattern_id), decl.body.pattern.span, Type::Pattern)
+                        } else {
+                            self.lower_expr(&decl.body.pattern)?
+                        }
+                    }
+                    _ => self.lower_expr(&decl.body.pattern)?,
+                };
                 let track = HirTrack {
                     instrument: self.lower_expr(&decl.body.instrument)?,
-                    pattern: self.lower_expr(&decl.body.pattern)?,
+                    pattern,
                     effects: decl
                         .body
                         .effects
@@ -523,6 +535,26 @@ impl LowerCtx {
         }
     }
 
+    fn find_pattern_def_id(&self, name: &str) -> Option<DefId> {
+        self.defs.iter().find_map(|(id, def)| {
+            if def.name == name && matches!(def.kind, DefKind::Pattern(_)) {
+                Some(*id)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn lookup_decl_id(&self, name: &str, span: Span) -> Option<DefId> {
+        self.defs.iter().find_map(|(id, def)| {
+            if def.name == name && def.span == span {
+                Some(*id)
+            } else {
+                None
+            }
+        }).or_else(|| self.resolve.lookup(name))
+    }
+
     fn lower_params(&mut self, params: &[ast::Param]) -> Result<Vec<HirParam>, ResolveError> {
         params
             .iter()
@@ -674,8 +706,9 @@ impl LowerCtx {
             },
             "effects" => match name {
                 "reverb" | "delay" | "compress" | "compressor" | "drive" | "chorus"
-                | "bitcrush" | "saturate" | "eq" | "limit" | "flanger" | "phaser"
-                | "wavefold" | "stutter" => {
+                | "bitcrush" | "saturate" | "eq" | "eq_peak" | "limit" | "flanger" | "phaser"
+                | "wavefold" | "stutter" | "formant" | "formant_mod"
+                | "band_split" | "band_merge" => {
                     // Handle compressor alias
                     if name == "compressor" { Some("compress") } else { Some(name) }
                 },
@@ -747,6 +780,15 @@ impl LowerCtx {
                     .iter()
                     .map(|n| {
                         let def_id = self.resolve.define(&n.name.node);
+                        // Register in defs so lower_expr resolves as Var(DefId)
+                        // instead of ModRef (which would emit GetGlobal at runtime)
+                        self.defs.insert(def_id, HirDef {
+                            id: def_id,
+                            name: n.name.node.clone(),
+                            kind: DefKind::Let { mutable: false, value: HirNode::new(HirExpr::Int(0), n.name.span, Type::Any) },
+                            span: n.name.span,
+                            ty: Type::Any,
+                        });
                         Ok((n.name.node.clone(), def_id, self.lower_expr(&n.value)?))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -756,6 +798,13 @@ impl LowerCtx {
                     .iter()
                     .map(|m| {
                         let def_id = self.resolve.define(&m.name.node);
+                        self.defs.insert(def_id, HirDef {
+                            id: def_id,
+                            name: m.name.node.clone(),
+                            kind: DefKind::Let { mutable: false, value: HirNode::new(HirExpr::Int(0), m.name.span, Type::Any) },
+                            span: m.name.span,
+                            ty: Type::Any,
+                        });
                         Ok((m.name.node.clone(), def_id, self.lower_expr(&m.value)?))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -1489,9 +1538,27 @@ fn parse_note_name(s: &str) -> Option<u8> {
 
 /// Extract synthesizer metadata from a HIR expression.
 /// Walks the expression tree to find oscillator calls and extract waveform info.
-fn extract_synth_metadata(expr: &HirExpr) -> SynthMetadata {
+fn extract_synth_metadata(expr: &HirExpr, nodes: &[(String, DefId, HirNode<HirExpr>)]) -> SynthMetadata {
     let mut metadata = SynthMetadata::default();
     walk_for_waveform(expr, &mut metadata);
+
+    // Look for `amp_env = adsr(a, d, s, r)` in the node bindings
+    for (name, _, node_expr) in nodes {
+        if name == "amp_env" {
+            if let HirExpr::Call { callee, args } = &node_expr.node {
+                if let HirExpr::ModRef(fname) = &callee.node {
+                    if fname == "adsr" && args.len() == 4 {
+                        if let (HirExpr::Float(a), HirExpr::Float(d), HirExpr::Float(s), HirExpr::Float(r)) =
+                            (&args[0].value.node, &args[1].value.node, &args[2].value.node, &args[3].value.node)
+                        {
+                            metadata.adsr = Some((*a, *d, *s as f32, *r));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     metadata
 }
 
