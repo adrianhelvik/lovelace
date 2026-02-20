@@ -77,6 +77,14 @@ pub struct AudioEngine {
     pub tracks: Vec<TrackState>,
     /// Temporary buffer for effect processing.
     effect_buffer: Vec<f32>,
+    /// Reusable graph-output buffer for block rendering.
+    graph_output_buffer: Vec<f32>,
+    /// Reusable track-mix buffer for block rendering.
+    track_mix_buffer: Vec<f32>,
+    /// Reusable per-track processing buffer.
+    track_buffer: Vec<f32>,
+    /// Reusable untracked-voice buffer.
+    untracked_buffer: Vec<f32>,
     /// Scheduled one-shot events (value, start_beat).
     pub scheduled_oneshots: Vec<(crate::vm::Value, f64)>,
     /// Next track ID to assign.
@@ -106,6 +114,10 @@ impl AudioEngine {
             active_effects: Vec::new(),
             tracks: Vec::new(),
             effect_buffer: vec![0.0; block_size],
+            graph_output_buffer: vec![0.0; block_size],
+            track_mix_buffer: vec![0.0; block_size],
+            track_buffer: vec![0.0; block_size],
+            untracked_buffer: vec![0.0; block_size],
             scheduled_oneshots: Vec::new(),
             next_track_id: 0,
             mod_registry: ModulationRegistry::new(),
@@ -144,8 +156,10 @@ impl AudioEngine {
             self.mod_registry.process(&mod_ctx);
         }
 
-        // Process signal graph (inline expressions like `saw(440hz) -> lpf(1000)`)
-        let graph_output: Vec<f32> = {
+        // Process signal graph (inline expressions like `saw(440hz) -> lpf(1000)`).
+        self.graph_output_buffer.resize(block_size, 0.0);
+        self.graph_output_buffer.fill(0.0);
+        {
             let mod_sources = self.mod_registry.sources();
             let has_mod = !mod_sources.is_empty();
             let mut ctx = ProcessContext {
@@ -157,15 +171,20 @@ impl AudioEngine {
                 time_sig: self.time_sig,
                 mod_sources: if has_mod { Some(mod_sources) } else { None },
             };
-            self.graph.process(&mut ctx)
-                .map(|s| s.to_vec())
-                .unwrap_or_default()
-        };
+            if let Some(graph_out) = self.graph.process(&mut ctx) {
+                let len = graph_out.len().min(self.graph_output_buffer.len());
+                self.graph_output_buffer[..len].copy_from_slice(&graph_out[..len]);
+            }
+        }
 
-        // Per-track voice rendering: process each registered track independently
-        let mut track_mix = vec![0.0f32; block_size];
-        let mut per_track_buf = vec![0.0f32; block_size];
+        // Per-track voice rendering: process each registered track independently.
+        self.track_mix_buffer.resize(block_size, 0.0);
+        self.track_mix_buffer.fill(0.0);
+        self.track_buffer.resize(block_size, 0.0);
+
         for track_idx in 0..self.tracks.len() {
+            self.track_buffer.fill(0.0);
+
             let track_id = self.tracks[track_idx].track_id;
             let has_synth_voices = self.tracks[track_idx].synth_voices.is_some();
             let synth_output = self.tracks[track_idx].synth_output_node;
@@ -185,25 +204,25 @@ impl AudioEngine {
                 };
                 if let Some(pool) = &mut self.tracks[track_idx].synth_voices {
                     let mixed = pool.process(&ctx);
-                    per_track_buf[..block_size].copy_from_slice(&mixed[..block_size]);
+                    self.track_buffer[..block_size].copy_from_slice(&mixed[..block_size]);
                 }
             } else if let Some(output_node) = synth_output {
                 // Monophonic synth path: read this track's output directly
                 // from the signal graph (already processed above).
                 if let Some(node_output) = self.graph.get_node_output(output_node) {
-                    let len = per_track_buf.len().min(node_output.len());
-                    per_track_buf[..len].copy_from_slice(&node_output[..len]);
+                    let len = self.track_buffer.len().min(node_output.len());
+                    self.track_buffer[..len].copy_from_slice(&node_output[..len]);
                 } else {
-                    per_track_buf.fill(0.0);
+                    self.track_buffer.fill(0.0);
                 }
             } else {
                 // Voice-based path: process voices tagged with this track_id
-                self.voices.process_track(track_id, block_size, sample_rate, &mut per_track_buf);
+                self.voices.process_track(track_id, block_size, sample_rate, &mut self.track_buffer);
             }
 
             // Apply this track's effect chain (owned processors)
             if !self.tracks[track_idx].effects.is_empty() {
-                let block_size = per_track_buf.len();
+                let block_size = self.track_buffer.len();
                 self.effect_buffer.resize(block_size, 0.0);
 
                 let mod_sources = self.mod_registry.sources();
@@ -219,32 +238,38 @@ impl AudioEngine {
                 };
 
                 for proc in &mut self.tracks[track_idx].effects {
-                    self.effect_buffer.copy_from_slice(&per_track_buf);
+                    self.effect_buffer.copy_from_slice(&self.track_buffer);
                     let inputs: &[&[f32]] = &[&self.effect_buffer];
-                    proc.process(&ctx, inputs, &mut per_track_buf);
+                    proc.process(&ctx, inputs, &mut self.track_buffer);
                 }
             }
 
             // Accumulate into track_mix with volume
             let vol = self.tracks[track_idx].volume;
-            for (out, &src) in track_mix.iter_mut().zip(per_track_buf.iter()) {
+            for (out, &src) in self.track_mix_buffer.iter_mut().zip(self.track_buffer.iter()) {
                 *out += src * vol;
             }
         }
 
-        // Process untracked voices (legacy path: voices without track_id)
-        let untracked = self.voices.process_untracked(block_size, sample_rate).to_vec();
-        let mut processed_untracked = untracked;
+        // Process untracked voices (legacy path: voices without track_id).
+        let mut untracked_buffer = std::mem::take(&mut self.untracked_buffer);
+        untracked_buffer.resize(block_size, 0.0);
+        untracked_buffer.fill(0.0);
 
-        // Apply legacy global effects to untracked voices
-        self.apply_effects(&mut processed_untracked);
+        let untracked = self.voices.process_untracked(block_size, sample_rate);
+        let len = untracked_buffer.len().min(untracked.len());
+        untracked_buffer[..len].copy_from_slice(&untracked[..len]);
+
+        // Apply legacy global effects to untracked voices.
+        self.apply_effects(&mut untracked_buffer);
+        self.untracked_buffer = untracked_buffer;
 
         // Copy to output (interleaved stereo)
         let channels = self.config.channels;
         for i in 0..block_size {
-            let graph_sample = graph_output.get(i).copied().unwrap_or(0.0);
-            let track_sample = track_mix.get(i).copied().unwrap_or(0.0);
-            let untracked_sample = processed_untracked.get(i).copied().unwrap_or(0.0);
+            let graph_sample = self.graph_output_buffer.get(i).copied().unwrap_or(0.0);
+            let track_sample = self.track_mix_buffer.get(i).copied().unwrap_or(0.0);
+            let untracked_sample = self.untracked_buffer.get(i).copied().unwrap_or(0.0);
             let mixed = graph_sample + track_sample + untracked_sample;
 
             for ch in 0..channels {
