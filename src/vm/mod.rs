@@ -132,6 +132,7 @@ pub type NativeFn = fn(&mut VM, &[Value]) -> Result<Value, RuntimeError>;
 pub struct NativeFunction {
     pub name: String,
     pub arity: u8,
+    pub min_arity: u8,
     pub func: NativeFn,
 }
 

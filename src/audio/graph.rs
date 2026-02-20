@@ -316,6 +316,11 @@ impl SignalGraph {
         self.output_node
     }
 
+    /// Get a node's output buffer (available after processing).
+    pub fn get_node_output(&self, id: NodeId) -> Option<&[f32]> {
+        self.nodes.get(&id).map(|n| n.output())
+    }
+
     /// Get all connections as (from, to) pairs.
     pub fn connections(&self) -> Vec<(NodeId, NodeId)> {
         let mut conns = Vec::new();

@@ -1,6 +1,6 @@
 //! FFT-based audio analysis tests for pitch verification.
 
-use lovelace::{render, RenderConfig};
+use lovelace::{render_to_samples as lib_render_to_samples, RenderConfig};
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::f64::consts::PI;
 
@@ -82,34 +82,15 @@ pub fn midi_to_freq(midi: u8) -> f64 {
 
 /// Render source code to samples
 pub fn render_to_samples(source: &str, duration_secs: f64) -> Vec<f32> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
     let config = RenderConfig {
         sample_rate: 44100.0,
         channels: 1, // Mono for easier analysis
         duration_seconds: duration_secs,
     };
 
-    // Use unique filename for each test to avoid parallel test conflicts
-    let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let temp_file = std::env::temp_dir().join(format!("lovelace_test_fft_{}.wav", id));
-    render(source, &temp_file, config).expect("render should succeed");
-
-    // Read back the WAV file
-    let data = std::fs::read(&temp_file).expect("should read file");
-    std::fs::remove_file(&temp_file).ok();
-
-    // Skip WAV header (44 bytes) and convert i16 samples to f32
-    let samples: Vec<f32> = data[44..]
-        .chunks_exact(2)
-        .map(|chunk| {
-            let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
-            sample as f32 / 32768.0
-        })
-        .collect();
-
-    samples
+    let samples = lib_render_to_samples(source, &config).expect("render should succeed");
+    // Clamp to [-1, 1] to match real-world DAC output behavior
+    samples.into_iter().map(|s| s.clamp(-1.0, 1.0)).collect()
 }
 
 /// Extract samples for a specific time range

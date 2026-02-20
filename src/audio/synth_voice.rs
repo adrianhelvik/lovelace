@@ -62,14 +62,22 @@ impl SynthVoice {
         })
     }
 
-    /// Trigger a note on this voice.
-    fn note_on(&mut self, pitch: u8, velocity: f64) {
+    /// Trigger a note on this voice, optionally overriding the ADSR envelope.
+    fn note_on(&mut self, pitch: u8, velocity: f64, adsr: Option<(f64, f64, f32, f64)>, sample_rate: f64) {
         self.pitch = pitch;
         self.velocity = velocity;
         self.gate = 1.0;
         self.age = 0;
         self.release_time = 0;
         self.active = true;
+
+        // Apply ADSR if provided
+        if let Some((attack, decay, sustain, release)) = adsr {
+            self.attack_samples = (attack * sample_rate) as u64;
+            self.decay_samples = (decay * sample_rate) as u64;
+            self.sustain_level = sustain;
+            self.release_samples = (release * sample_rate) as u64;
+        }
 
         // Set frequency on the first processor (oscillator)
         let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0) / 12.0);
@@ -206,7 +214,7 @@ impl SynthVoicePool {
     }
 
     /// Trigger a note, stealing the oldest finished voice if needed.
-    pub fn note_on(&mut self, pitch: u8, velocity: f64) {
+    pub fn note_on(&mut self, pitch: u8, velocity: f64, adsr: Option<(f64, f64, f32, f64)>) {
         // Find a free voice index, or steal the oldest
         let mut idx = None;
         for (i, v) in self.voices.iter().enumerate() {
@@ -227,7 +235,7 @@ impl SynthVoicePool {
         }
 
         if let Some(i) = idx {
-            self.voices[i].note_on(pitch, velocity);
+            self.voices[i].note_on(pitch, velocity, adsr, self._sample_rate);
         }
     }
 
@@ -294,7 +302,7 @@ mod tests {
     fn single_processor_chain_produces_output() {
         let template: Vec<Box<dyn Processor>> = vec![Box::new(Constant::new(0.5))];
         let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
-        pool.note_on(69, 0.8);
+        pool.note_on(69, 0.8, None);
 
         let ctx = make_ctx(44100.0, 256);
         let output = pool.process(&ctx);
@@ -309,7 +317,7 @@ mod tests {
             Box::new(PassThrough),
         ];
         let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
-        pool.note_on(69, 0.8);
+        pool.note_on(69, 0.8, None);
 
         let ctx = make_ctx(44100.0, 256);
         let output = pool.process(&ctx);
@@ -322,7 +330,7 @@ mod tests {
 
         let template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(440.0))];
         let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
-        pool.note_on(69, 0.8);
+        pool.note_on(69, 0.8, None);
 
         let ctx = make_ctx(44100.0, 256);
         let output = pool.process(&ctx);
@@ -343,8 +351,8 @@ mod tests {
         let mut dry_pool = SynthVoicePool::new(&dry_template, 4, 256, 44100.0).unwrap();
         let mut filt_pool = SynthVoicePool::new(&filtered_template, 4, 256, 44100.0).unwrap();
 
-        dry_pool.note_on(69, 0.8);
-        filt_pool.note_on(69, 0.8);
+        dry_pool.note_on(69, 0.8, None);
+        filt_pool.note_on(69, 0.8, None);
 
         let ctx = make_ctx(44100.0, 256);
         let dry_output = dry_pool.process(&ctx).to_vec();
@@ -363,7 +371,7 @@ mod tests {
     fn note_off_releases_voice() {
         let template: Vec<Box<dyn Processor>> = vec![Box::new(Constant::new(0.5))];
         let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
-        pool.note_on(69, 0.8);
+        pool.note_on(69, 0.8, None);
         assert_eq!(pool.active_count(), 1);
 
         pool.note_off(69);
@@ -385,10 +393,10 @@ mod tests {
         let mut pool = SynthVoicePool::new(&template, 8, 256, 44100.0).unwrap();
 
         // Trigger 4 simultaneous notes
-        pool.note_on(60, 0.8);
-        pool.note_on(64, 0.8);
-        pool.note_on(67, 0.8);
-        pool.note_on(72, 0.8);
+        pool.note_on(60, 0.8, None);
+        pool.note_on(64, 0.8, None);
+        pool.note_on(67, 0.8, None);
+        pool.note_on(72, 0.8, None);
 
         let ctx = make_ctx(44100.0, 256);
         let output = pool.process(&ctx);
@@ -422,7 +430,7 @@ mod tests {
 
         let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0)
             .expect("pool creation should succeed");
-        pool.note_on(69, 0.8);
+        pool.note_on(69, 0.8, None);
 
         let ctx = make_ctx(44100.0, 256);
         let output = pool.process(&ctx);
@@ -457,7 +465,7 @@ mod tests {
 
         let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0)
             .expect("pool creation should succeed");
-        pool.note_on(69, 0.8);
+        pool.note_on(69, 0.8, None);
 
         let ctx = make_ctx(44100.0, 256);
         let output = pool.process(&ctx);
@@ -482,7 +490,7 @@ mod tests {
         ];
 
         let mut pool = SynthVoicePool::new(&template, 4, 4410, 44100.0).unwrap();
-        pool.note_on(69, 0.8);
+        pool.note_on(69, 0.8, None);
 
         let ctx = make_ctx(44100.0, 4410);
         let output = pool.process(&ctx);

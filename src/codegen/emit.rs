@@ -442,12 +442,17 @@ impl Compiler {
         // Start new scope for function
         self.scope_depth = 1;
 
+        // Reserve slot 0 for the closure/function itself.
+        // The VM's call convention places the closure at bp+0 and arguments
+        // starting at bp+1, so locals must start at slot 1.
+        self.add_local("", None);
+
         // Add parameters as locals
         for param in params {
             self.add_local(&param.name, None);
         }
         self.chunk.arity = params.len() as u8;
-        self.chunk.locals = params.len() as u16;
+        self.chunk.locals = params.len() as u16 + 1; // +1 for closure slot
 
         // Compile body
         self.compile_expr(&body.node, body.span.start.line)?;
@@ -1432,6 +1437,11 @@ impl Compiler {
         // Start new scope for synth
         self.scope_depth = 1;
 
+        // Reserve slot 0 for the closure/function itself.
+        // The VM's call convention places the closure at bp+0 and arguments
+        // starting at bp+1, so locals must start at slot 1.
+        self.add_local("", None);
+
         // Add implicit parameters: @pitch, @gate, @velocity
         // These will be available as context variables in the synth body
         let pitch_slot = self.add_local("@pitch", None);
@@ -1444,13 +1454,20 @@ impl Compiler {
         self.ctx_to_local.insert("velocity".to_string(), vel_slot);
 
         self.chunk.arity = 3; // pitch, gate, velocity
-        self.chunk.locals = 3;
+        self.chunk.locals = 4; // 1 (closure) + 3 (params)
 
         // Compile the signal graph
         // First compile all node bindings
         for (node_name, def_id, node_expr) in &synth.graph.nodes {
             self.compile_expr(&node_expr.node, node_expr.span.start.line)?;
             let slot = self.add_local(node_name, Some(*def_id));
+            self.def_slots.insert(*def_id, VarLocation::Local(slot));
+        }
+
+        // Compile mod bindings
+        for (mod_name, def_id, mod_expr) in &synth.graph.mods {
+            self.compile_expr(&mod_expr.node, mod_expr.span.start.line)?;
+            let slot = self.add_local(mod_name, Some(*def_id));
             self.def_slots.insert(*def_id, VarLocation::Local(slot));
         }
 
@@ -1494,7 +1511,7 @@ impl Compiler {
         let idx = self.chunk.add_constant(Value::Synth {
             closure: closure_gc,
             waveform,
-            adsr: None,
+            adsr: synth.metadata.adsr,
             pitch_env: None,
         });
 
@@ -1522,6 +1539,11 @@ impl Compiler {
         // Start new scope for instrument
         self.scope_depth = 1;
 
+        // Reserve slot 0 for the closure/function itself.
+        // The VM's call convention places the closure at bp+0 and arguments
+        // starting at bp+1, so locals must start at slot 1.
+        self.add_local("", None);
+
         // Instruments have implicit parameters: @pitch, @gate, @velocity
         // Plus any user-defined parameters
         let pitch_slot = self.add_local("@pitch", None);
@@ -1540,7 +1562,7 @@ impl Compiler {
 
         let total_params = 3 + inst.params.len();
         self.chunk.arity = total_params as u8;
-        self.chunk.locals = total_params as u16;
+        self.chunk.locals = total_params as u16 + 1; // +1 for closure slot
 
         // Compile the signal graph
         // First compile all node bindings

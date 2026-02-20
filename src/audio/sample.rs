@@ -100,6 +100,10 @@ impl SampleData {
                     let mut fmt_data = vec![0u8; chunk_size as usize];
                     reader.read_exact(&mut fmt_data)?;
 
+                    if fmt_data.len() < 16 {
+                        return Err(SampleError::InvalidFormat("fmt chunk too small".into()));
+                    }
+
                     audio_format = u16::from_le_bytes([fmt_data[0], fmt_data[1]]);
                     channels = u16::from_le_bytes([fmt_data[2], fmt_data[3]]);
                     sample_rate = u32::from_le_bytes([

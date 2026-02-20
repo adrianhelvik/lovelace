@@ -187,11 +187,15 @@ impl AudioEngine {
                     let mixed = pool.process(&ctx);
                     per_track_buf[..block_size].copy_from_slice(&mixed[..block_size]);
                 }
-            } else if let Some(_output_node) = synth_output {
-                // Monophonic synth path: output comes from the signal graph
-                // (already processed above in graph_output)
-                // The graph output will contain this track's synth output
-                per_track_buf.fill(0.0);
+            } else if let Some(output_node) = synth_output {
+                // Monophonic synth path: read this track's output directly
+                // from the signal graph (already processed above).
+                if let Some(node_output) = self.graph.get_node_output(output_node) {
+                    let len = per_track_buf.len().min(node_output.len());
+                    per_track_buf[..len].copy_from_slice(&node_output[..len]);
+                } else {
+                    per_track_buf.fill(0.0);
+                }
             } else {
                 // Voice-based path: process voices tagged with this track_id
                 self.voices.process_track(track_id, block_size, sample_rate, &mut per_track_buf);
@@ -268,7 +272,7 @@ impl AudioEngine {
                     let tid = track_id.unwrap();
                     if let Some(track) = self.tracks.iter_mut().find(|t| t.track_id == tid) {
                         if let Some(pool) = &mut track.synth_voices {
-                            pool.note_on(pitch, velocity);
+                            pool.note_on(pitch, velocity, adsr);
                         }
                     }
                 } else {
