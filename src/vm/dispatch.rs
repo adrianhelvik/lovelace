@@ -1182,8 +1182,15 @@ impl VM {
             let pitch_decay = 0.065 - drive * 0.02;
             let decay = 0.09 - drive * 0.05;
             let release = 0.12 - drive * 0.06;
+            let waveform = if drive < 0.4 {
+                crate::audio::Waveform::Sine
+            } else if drive < 0.75 {
+                crate::audio::Waveform::Triangle
+            } else {
+                crate::audio::Waveform::Square
+            };
             Ok(Value::DrumSynth {
-                waveform: crate::audio::Waveform::Sine,
+                waveform,
                 adsr: (0.001, decay, 0.0, release),
                 pitch_env: Some((pitch_start, pitch_end, pitch_decay)),
             })
@@ -3324,13 +3331,28 @@ mod tests {
 
         match (low, high) {
             (
-                Value::DrumSynth { adsr: low_adsr, pitch_env: Some((low_start, low_end, _)), .. },
-                Value::DrumSynth { adsr: high_adsr, pitch_env: Some((high_start, high_end, _)), .. },
+                Value::DrumSynth {
+                    waveform: low_waveform,
+                    adsr: low_adsr,
+                    pitch_env: Some((low_start, low_end, _)),
+                    ..
+                },
+                Value::DrumSynth {
+                    waveform: high_waveform,
+                    adsr: high_adsr,
+                    pitch_env: Some((high_start, high_end, _)),
+                    ..
+                },
             ) => {
                 assert!(high_start > low_start, "high drive kick should start at higher pitch");
                 assert!(high_end >= low_end, "high drive kick should end at same/higher pitch");
                 assert!(high_adsr.1 < low_adsr.1, "high drive kick should have shorter decay");
                 assert!(high_adsr.3 < low_adsr.3, "high drive kick should have shorter release");
+                assert_ne!(
+                    low_waveform,
+                    high_waveform,
+                    "kick drive should increase harmonic brightness"
+                );
             }
             _ => panic!("kick() should return DrumSynth with pitch_env"),
         }
