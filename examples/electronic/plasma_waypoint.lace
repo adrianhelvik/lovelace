@@ -1,0 +1,189 @@
+// =============================================================================
+// Plasma Waypoint
+// Large-form electro voyage with stacked rhythm lanes and controlled bus glue.
+// =============================================================================
+
+const BPM = 153
+
+pattern kick_a {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_b {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_a {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_b {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern bass_a {
+  F2:1/8 >> F2:1/8 >> A2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> A2:1/8 >> F2:1/8
+}
+
+pattern bass_b {
+  F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> A2:1/4
+}
+
+pattern lead_a {
+  C5:1/8 >> D#5:1/8 >> F5:1/8 >> G5:1/8 >> A#5:1/4 >> G5:1/8 >> F5:1/8
+}
+
+pattern lead_b {
+  A#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
+}
+
+pattern pad {
+  [F3 A3 C4]:2 >> [D#3 G3 A#3]:2
+}
+
+synth BassCore = supersaw(50hz, 7, 23, 0.83)
+  -> ladder(630hz, 0.86, 0.31, 0.22)
+  -> formant(0.58, 0.24)
+  -> drive(2.5)
+
+synth BassEdge = supersaw(50hz, 7, 28, 0.87)
+  -> ladder(585hz, 0.91, 0.38, 0.26)
+  -> formant(0.66, 0.31)
+  -> drive(3.0)
+  -> wavefold(2.8)
+
+synth LeadCut = square(440hz)
+  -> hpf(315hz, 0.2)
+  -> eq_peak(3520, 4.2, 1.9)
+  -> delay(0.1875, 0.34, 0.23)
+
+synth LeadFog = saw(440hz)
+  -> hpf(250hz, 0.16)
+  -> chorus(0.32, 7.3, 0.38)
+  -> delay(0.25, 0.27, 0.18)
+
+synth PadCloud = saw(220hz)
+  -> lpf(2000hz, 0.18)
+  -> chorus(0.35, 6.8, 0.42)
+  -> reverb(0.91, 0.35, 0.35, 0.92)
+
+track kick_track {
+  kick(0.43) plays kick_a
+}
+
+track kick_full_track {
+  kick(1.0) plays kick_b
+}
+
+track snare_track {
+  snare(0.79) plays snare
+}
+
+track hats_a_track {
+  hat(0.03) plays hats_a
+}
+
+track hats_b_track {
+  hat(0.09) plays hats_b
+}
+
+track bass_a_track {
+  BassCore plays bass_a
+  -> compressor(-17, 3.9, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_b_track {
+  BassEdge plays bass_b
+  -> compressor(-16, 4.6, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_a_track {
+  LeadCut plays lead_a
+}
+
+track lead_b_track {
+  LeadFog plays lead_b
+}
+
+track pad_track {
+  PadCloud plays pad
+}
+
+section ingress {
+  pad_track
+  kick_track
+}
+
+section climb {
+  bass_a_track
+  kick_track
+  snare_track
+  hats_a_track
+}
+
+section breach {
+  bass_b_track
+  kick_full_track
+  snare_track
+  hats_a_track
+  lead_a_track
+}
+
+section waypoint {
+  bass_b_track
+  kick_full_track
+  snare_track
+  hats_b_track
+  lead_a_track
+  lead_b_track
+  pad_track
+}
+
+section burnoff {
+  pad_track
+  bass_a_track
+  snare_track
+}
+
+song plasma_waypoint {
+  ctx tempo = BPM
+  ctx time = 4/4
+  ingress
+  climb
+  breach
+  waypoint
+  waypoint
+  burnoff
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_full_track, snare_track, hats_a_track, hats_b_track]
+  -> compress(ratio: 2.5, threshold: -10db)
+}
+
+bus music_bus {
+  inputs: [bass_a_track, bass_b_track, lead_a_track, lead_b_track, pad_track]
+  -> compress(ratio: 2.0, threshold: -11db)
+}
+
+master {
+  mix [
+    drums_bus: -1db,
+    music_bus: -2db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(plasma_waypoint)
