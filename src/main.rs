@@ -84,6 +84,7 @@ fn default_config() -> RenderConfig {
 fn print_usage(binary: &str) {
     eprintln!(
         "Usage: {binary} <file.lace> [--lex | --parse | --render] [options]\n\
+         or:    {binary} --example <name|path> [--lex | --parse | --render] [options]\n\
          Options:\n\
          --output <path.wav>     Output path for --render (default: output.wav)\n\
          --duration <seconds>    Render/play duration in seconds (default: 3.0)\n\
@@ -291,18 +292,30 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         return Err(0);
     }
 
-    if args[1].starts_with('-') {
+    let (path, mut i) = if args[1] == "--example" {
+        if args.len() < 3 {
+            eprintln!("--example expects an example name or path");
+            return Err(1);
+        }
+        let resolved = match resolve_example_path(&args[2]) {
+            Ok(path) => path,
+            Err(e) => {
+                eprintln!("{e}");
+                return Err(1);
+            }
+        };
+        (resolved.display().to_string(), 3)
+    } else if args[1].starts_with('-') {
         eprintln!("Expected <file.lace> as first argument.");
         print_usage(binary);
         return Err(1);
-    }
-
-    let path = args[1].clone();
+    } else {
+        (args[1].clone(), 2)
+    };
     let mut mode = Mode::Play;
     let mut output_path = "output.wav".to_string();
     let mut config = default_config();
 
-    let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
             "--lex" => mode = Mode::Lex,
