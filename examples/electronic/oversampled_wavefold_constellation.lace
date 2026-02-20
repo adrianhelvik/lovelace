@@ -1,0 +1,294 @@
+// =============================================================================
+// Oversampled Wavefold Constellation
+// High-density electro composition that leans on oversampled folding for
+// aggressive bass design while keeping replayable random-seed workflows.
+// =============================================================================
+
+const BPM = randomChoice([144, 148, 152, 156])
+const SUB_DRIVE = random(0.8, 1.5)
+const BASS_DRIVE = random(2.4, 4.1)
+const LEAD_DRIVE = random(1.1, 2.7)
+const DRUM_BITS = randomInt(6, 10)
+const DRUM_RATE = random(0.44, 0.80)
+const TEXTURE_BITS = randomInt(8, 12)
+const TEXTURE_RATE = random(0.36, 0.68)
+const FOLD_AMOUNT = random(2.4, 4.4)
+const FOLD_SYM = random(-0.3, 0.3)
+
+pattern kick_core {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_surge {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_backbone {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_grid {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_open {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern perc_flicker {
+  C6:1/16 >> C6:1/16 >> C6:1/8 >> C6:1/8 >> C6:1/4 >> C6:1/4
+}
+
+pattern sub_rail {
+  F1:1/4 >> C2:1/8 >> D#2:1/8 >> F1:1/4 >> G1:1/4
+}
+
+pattern bass_lane_a {
+  F2:1/8 >> F2:1/8 >> G#2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> G#2:1/8 >> F2:1/8
+}
+
+pattern bass_lane_b {
+  F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> G#2:1/4
+}
+
+pattern bass_lane_c {
+  F2:1/8 >> C3:1/8 >> D#3:1/8 >> F3:1/8 >> G#3:1/8 >> F3:1/8 >> D#3:1/8 >> C3:1/8
+}
+
+pattern lead_call {
+  C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> C6:1/4 >> G#5:1/8 >> F5:1/8
+}
+
+pattern lead_reply {
+  G#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
+}
+
+pattern arpeggio_glass {
+  F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
+  >> F6:1/16 >> D#6:1/16 >> C6:1/16 >> G#5:1/16
+  >> F5:1/16 >> C6:1/16 >> D#6:1/16 >> F6:1/16
+  >> D#6:1/16 >> C6:1/16 >> G#5:1/16 >> F5:1/16
+}
+
+pattern pad_chords {
+  [F3 G#3 C4]:2 >> [D#3 G3 A#3]:2
+}
+
+pattern noise_sparks {
+  C6:1/32 >> D#6:1/32 >> F6:1/32 >> G#6:1/32
+  >> C7:1/32 >> G#6:1/32 >> F6:1/32 >> D#6:1/32
+  >> C6:1/32 >> D#6:1/32 >> F6:1/32 >> G#6:1/32
+  >> C7:1/32 >> F6:1/32 >> D#6:1/32 >> C6:1/32
+}
+
+synth SubRail = sine(43hz)
+  -> lpf(175hz, 0.10)
+  -> drive(SUB_DRIVE)
+
+synth BassCore = supersaw(49hz, 7, 24, 0.85)
+  -> ladder(620hz, 0.90, 0.34, 0.24)
+  -> formant(0.60, 0.28)
+  -> drive(BASS_DRIVE)
+
+synth BassFold = supersaw(49hz, 7, 31, 0.90)
+  -> ladder(560hz, 0.96, 0.48, 0.32)
+  -> formant(0.72, 0.36)
+  -> drive(BASS_DRIVE)
+  -> wavefold(FOLD_AMOUNT, FOLD_SYM, 0.95, 4)
+
+synth LeadEdge = square(440hz)
+  -> hpf(320hz, 0.18)
+  -> eq_peak(3900, 4.2, 2.0)
+  -> drive(LEAD_DRIVE)
+  -> delay(0.1875, 0.34, 0.22)
+
+synth LeadBloom = saw(440hz)
+  -> hpf(250hz, 0.15)
+  -> chorus(0.34, 6.8, 0.41)
+  -> flanger(0.30, 0.60, 0.38)
+  -> delay(0.25, 0.29, 0.20)
+
+synth ArpGlass = saw(880hz)
+  -> hpf(560hz, 0.12)
+  -> bitcrush(TEXTURE_BITS, TEXTURE_RATE, 0.24)
+  -> phaser(0.34, 0.68, 5)
+  -> delay(0.125, 0.31, 0.28)
+
+synth PadAir = saw(220hz)
+  -> lpf(1880hz, 0.18)
+  -> chorus(0.36, 5.8, 0.44)
+  -> reverb(0.88, 0.31, 0.34, 0.88)
+
+synth SparkNoise = saw(1320hz)
+  -> hpf(1200hz, 0.10)
+  -> bitcrush(TEXTURE_BITS, TEXTURE_RATE * 0.82, 0.30)
+  -> stutter(0.03125, 0.125, "pingpong", 0.26)
+  -> reverb(0.74, 0.24, 0.18, 0.82)
+
+track kick_track {
+  kick(0.46) plays kick_core
+}
+
+track kick_surge_track {
+  kick(0.90) plays kick_surge
+}
+
+track snare_track {
+  snare(0.82) plays snare_backbone
+}
+
+track hats_track {
+  hat(0.03) plays hats_grid
+  -> bitcrush(DRUM_BITS, DRUM_RATE, 0.24)
+}
+
+track hats_open_track {
+  hat(0.10) plays hats_open
+  -> bitcrush(DRUM_BITS - 1, DRUM_RATE * 0.9, 0.30)
+}
+
+track perc_track {
+  hat(0.06) plays perc_flicker
+  -> stutter(0.03125, 0.125, "reverse", 0.20)
+}
+
+track sub_track {
+  SubRail plays sub_rail
+  -> compressor(-18, 2.9, 0.01, 0.10)
+}
+
+track bass_a_track {
+  BassCore plays bass_lane_a
+  -> compressor(-16, 4.6, 0.01, 0.07)
+}
+
+track bass_b_track {
+  BassFold plays bass_lane_b
+  -> compressor(-15, 5.1, 0.01, 0.07)
+}
+
+track bass_c_track {
+  BassFold plays bass_lane_c
+  -> compressor(-15, 5.1, 0.01, 0.07)
+}
+
+track lead_a_track {
+  LeadEdge plays lead_call
+}
+
+track lead_b_track {
+  LeadBloom plays lead_reply
+}
+
+track arp_track {
+  ArpGlass plays arpeggio_glass
+}
+
+track pad_track {
+  PadAir plays pad_chords
+}
+
+track spark_track {
+  SparkNoise plays noise_sparks
+}
+
+section ingress {
+  pad_track
+  kick_track
+}
+
+section forge {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  hats_track
+  perc_track
+}
+
+section fracture {
+  sub_track
+  bass_b_track
+  kick_surge_track
+  snare_track
+  hats_track
+  lead_a_track
+  arp_track
+}
+
+section skyline {
+  sub_track
+  bass_c_track
+  kick_surge_track
+  snare_track
+  hats_open_track
+  lead_a_track
+  lead_b_track
+  arp_track
+  pad_track
+  spark_track
+}
+
+section residue {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  lead_b_track
+  arp_track
+  spark_track
+}
+
+song oversampled_wavefold_constellation {
+  ctx tempo = BPM
+  ctx time = 4/4
+  ingress
+  forge
+  fracture
+  skyline
+  skyline
+  residue
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_surge_track, snare_track, hats_track, hats_open_track, perc_track]
+  -> compress(ratio: 2.8, threshold: -10db)
+}
+
+bus low_bus {
+  inputs: []
+  -> compress(ratio: 2.4, threshold: -11db)
+}
+
+bus music_bus {
+  inputs: [lead_a_track, lead_b_track, arp_track, pad_track]
+  -> compress(ratio: 2.1, threshold: -12db)
+}
+
+bus air_bus {
+  inputs: [spark_track]
+  -> compress(ratio: 1.8, threshold: -13db)
+}
+
+send(sub_track, low_bus)
+send(bass_a_track, low_bus)
+send(bass_b_track, low_bus)
+send(bass_c_track, low_bus)
+
+master {
+  mix [
+    drums_bus: -1db,
+    low_bus: -2db,
+    music_bus: -3db,
+    air_bus: -4db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(oversampled_wavefold_constellation)
