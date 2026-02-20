@@ -1328,10 +1328,16 @@ impl VM {
         // Or: duck(trigger_signal, target_signal, amount_db, attack, release)
         self.define_native("duck", 5, |vm, args| {
             use crate::audio::Ducker;
+            use crate::audio::NodeId;
 
             let trigger = &args[0];
             let target = &args[1];
-            let amount_db = args[2].as_float().unwrap_or(-6.0);
+            let amount_db = match &args[2] {
+                Value::Decibel(db) => *db,
+                Value::Float(f) => *f,
+                Value::Int(i) => *i as f64,
+                _ => -6.0,
+            };
             let attack = args[3].as_float().unwrap_or(0.001);
             let release = args[4].as_float().unwrap_or(0.2);
 
@@ -1344,19 +1350,49 @@ impl VM {
                 .with_release(release);
 
             let ducker_node = audio.graph.add_node(Box::new(ducker));
+            let trigger_node = match trigger {
+                Value::Signal(signal) => Some(NodeId(signal.0)),
+                Value::Bus(bus) => audio
+                    .graph
+                    .get_bus_output(&bus.name)
+                    .or(Some(NodeId(bus.node_id.0))),
+                _ => None,
+            }.ok_or_else(|| {
+                RuntimeError::new(format!(
+                    "duck() requires Signal or Bus trigger, got {}",
+                    trigger.type_name()
+                ))
+            })?;
+            let (target_node, target_bus_name) = match target {
+                Value::Signal(signal) => (Some(NodeId(signal.0)), None),
+                Value::Bus(bus) => (
+                    audio
+                        .graph
+                        .get_bus_output(&bus.name)
+                        .or(Some(NodeId(bus.node_id.0))),
+                    Some(bus.name.clone()),
+                ),
+                _ => (None, None),
+            };
+            let target_node = target_node.ok_or_else(|| {
+                RuntimeError::new(format!(
+                    "duck() requires Signal or Bus target, got {}",
+                    target.type_name()
+                ))
+            })?;
 
-            // Connect trigger and target to ducker inputs
-            if let Value::Signal(trigger_id) = trigger {
-                audio.graph.connect(
-                    crate::audio::NodeId(trigger_id.0),
-                    ducker_node,
-                );
-            }
-            if let Value::Signal(target_id) = target {
-                audio.graph.connect(
-                    crate::audio::NodeId(target_id.0),
-                    ducker_node,
-                );
+            // Connect trigger and target to ducker inputs.
+            audio.graph.connect(trigger_node, ducker_node);
+            audio.graph.connect(target_node, ducker_node);
+
+            // If targeting a bus, route that bus output through the ducker.
+            if let Some(bus_name) = target_bus_name {
+                if !audio.graph.set_bus_output_node(&bus_name, ducker_node) {
+                    return Err(RuntimeError::new(format!(
+                        "bus not found: {}",
+                        bus_name
+                    )));
+                }
             }
 
             Ok(Value::Signal(SignalId(ducker_node.0)))
@@ -3010,26 +3046,59 @@ impl VM {
                     let amount_db = match amount {
                         Value::Decibel(db) => db,
                         Value::Float(f) => f,
+                        Value::Int(i) => i as f64,
                         _ => -3.0, // default
                     };
 
                     // Create a duck/sidechain compressor in the audio graph
                     if let Some(audio) = &mut self.audio {
-                        // Get signal IDs from trigger and target
-                        if let (Value::Signal(trig_id), Value::Signal(tgt_id)) = (&trigger, &target) {
-                            use crate::audio::NodeId;
+                        use crate::audio::NodeId;
+
+                        let trigger_node = match &trigger {
+                            Value::Signal(sig) => Some(NodeId(sig.0)),
+                            Value::Bus(bus) => audio
+                                .graph
+                                .get_bus_output(&bus.name)
+                                .or(Some(NodeId(bus.node_id.0))),
+                            _ => None,
+                        };
+
+                        let (target_node, target_bus_name) = match &target {
+                            Value::Signal(sig) => (Some(NodeId(sig.0)), None),
+                            Value::Bus(bus) => (
+                                audio
+                                    .graph
+                                    .get_bus_output(&bus.name)
+                                    .or(Some(NodeId(bus.node_id.0))),
+                                Some(bus.name.clone()),
+                            ),
+                            _ => (None, None),
+                        };
+
+                        if let (Some(trig_node), Some(tgt_node)) = (trigger_node, target_node) {
                             // Create ducker node and connect
-                            let _ducker_id = audio.graph.create_ducker(
-                                NodeId(trig_id.0),
-                                NodeId(tgt_id.0),
+                            let ducker_id = audio.graph.create_ducker(
+                                trig_node,
+                                tgt_node,
                                 amount_db,
                                 attack,
                                 release,
                             );
+
+                            // If targeting a bus, route that bus output through the ducker.
+                            if let Some(bus_name) = target_bus_name {
+                                let _ = audio.graph.set_bus_output_node(&bus_name, ducker_id);
+                                self.stack.push(target);
+                                continue;
+                            }
+
+                            // For pure signal targets, replace with ducked signal.
+                            self.stack.push(Value::Signal(SignalId(ducker_id.0)));
+                            continue;
                         }
                     }
 
-                    // Push the target back (ducked signal replaces original)
+                    // If ducking could not be applied, pass target through unchanged.
                     self.stack.push(target);
                 }
 
@@ -3767,6 +3836,81 @@ mod tests {
             err.to_string().contains("expects Signal"),
             "unexpected error: {}",
             err
+        );
+    }
+
+    #[test]
+    fn test_make_duck_retargets_bus_output_chain() {
+        use std::rc::Rc;
+
+        let mut vm = VM::new().with_audio(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 256,
+            channels: 2,
+            max_voices: 64,
+        });
+
+        let mut chunk = Chunk::new("make_duck_bus");
+        let drum_name_idx = chunk.add_constant(Value::String(Rc::from("drum_bus")));
+        let bass_name_idx = chunk.add_constant(Value::String(Rc::from("bass_bus")));
+        let drum_var_idx = chunk.add_constant(Value::String(Rc::from("drum")));
+        let bass_var_idx = chunk.add_constant(Value::String(Rc::from("bass")));
+        let amount_idx = chunk.add_constant(Value::Float(-9.0));
+        let attack_idx = chunk.add_constant(Value::Float(0.005));
+        let release_idx = chunk.add_constant(Value::Float(0.12));
+
+        // drum = make_bus("drum_bus")
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(drum_name_idx as u8, 1);
+        chunk.write(OpCode::MakeBus as u8, 1);
+        chunk.write(OpCode::DefineGlobal as u8, 1);
+        chunk.write_u16(drum_var_idx, 1);
+
+        // bass = make_bus("bass_bus")
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(bass_name_idx as u8, 1);
+        chunk.write(OpCode::MakeBus as u8, 1);
+        chunk.write(OpCode::DefineGlobal as u8, 1);
+        chunk.write_u16(bass_var_idx, 1);
+
+        // duck { trigger: drum, target: bass, amount: -9, attack: 5ms, release: 120ms }
+        chunk.write(OpCode::GetGlobal as u8, 1);
+        chunk.write_u16(drum_var_idx, 1);
+        chunk.write(OpCode::GetGlobal as u8, 1);
+        chunk.write_u16(bass_var_idx, 1);
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(amount_idx as u8, 1);
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(attack_idx as u8, 1);
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(release_idx as u8, 1);
+        chunk.write(OpCode::MakeDuck as u8, 1);
+        chunk.write(OpCode::Return as u8, 1);
+
+        let result = vm.run(&chunk).expect("dispatch should run");
+        assert!(matches!(result, Value::Bus(_)));
+
+        let audio = vm.audio.as_ref().expect("audio engine should be present");
+        let drum_bus = audio.graph.get_bus("drum_bus").expect("drum bus should exist");
+        let bass_bus = audio.graph.get_bus("bass_bus").expect("bass bus should exist");
+        let ducker_node = bass_bus
+            .effect_chain
+            .expect("ducking should retarget bass bus output through ducker");
+
+        assert_ne!(
+            ducker_node,
+            bass_bus.summing_node,
+            "ducking should not leave bass bus output on its original summing node"
+        );
+
+        let conns = audio.graph.connections();
+        assert!(
+            conns.contains(&(drum_bus.summing_node, ducker_node)),
+            "ducker should receive trigger bus output"
+        );
+        assert!(
+            conns.contains(&(bass_bus.summing_node, ducker_node)),
+            "ducker should receive target bus output"
         );
     }
 

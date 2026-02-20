@@ -545,6 +545,19 @@ impl SignalGraph {
         }
     }
 
+    /// Override the bus output node without rewiring the existing bus chain.
+    ///
+    /// This is useful for post-bus processors (e.g., ducking) that already have
+    /// an explicit input connection from the previous bus output.
+    pub fn set_bus_output_node(&mut self, bus_name: &str, output_node: NodeId) -> bool {
+        if let Some(bus) = self.busses.get_mut(bus_name) {
+            bus.effect_chain = Some(output_node);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Get a bus by name.
     pub fn get_bus(&self, name: &str) -> Option<&BusNode> {
         self.busses.get(name)
@@ -891,6 +904,30 @@ mod tests {
         assert!(
             conns.contains(&(bus.summing_node, fx_b)),
             "new summing->effect link should exist"
+        );
+    }
+
+    #[test]
+    fn test_set_bus_output_node_retargets_without_rewiring_chain() {
+        let mut graph = SignalGraph::new(44100.0, 256);
+        graph.create_bus("fx");
+        let fx_chain = graph.add_node(Box::new(PassThrough));
+        let post_fx = graph.add_node(Box::new(PassThrough));
+
+        assert!(graph.set_bus_effects("fx", fx_chain));
+        assert!(graph.set_bus_output_node("fx", post_fx));
+
+        let bus = graph.get_bus("fx").expect("bus should exist");
+        assert_eq!(bus.effect_chain, Some(post_fx), "bus output should be retargeted");
+
+        let conns = graph.connections();
+        assert!(
+            conns.contains(&(bus.summing_node, fx_chain)),
+            "retargeting output should not remove existing summing->chain link"
+        );
+        assert!(
+            !conns.contains(&(bus.summing_node, post_fx)),
+            "retargeting output should not add a new direct summing->post link"
         );
     }
 
