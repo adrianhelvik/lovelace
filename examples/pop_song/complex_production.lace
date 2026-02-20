@@ -1,0 +1,728 @@
+// =============================================================================
+// Complex Pop Production Template (Expanded)
+// A production-oriented pop arrangement template with layered vocal proxies,
+// modern drum/bass architecture, transition design, and multi-bus mix staging.
+// =============================================================================
+
+const BPM = 118
+
+// -----------------------------------------------------------------------------
+// Harmonic Material (A minor / C major)
+// -----------------------------------------------------------------------------
+
+pattern chords_intro {
+  [A3 C4 E4]:2 >> [F3 A3 C4]:2 >> [C3 E3 G3]:2 >> [G3 B3 D4]:2
+}
+
+pattern chords_verse {
+  [A3 C4 E4]:2 >> [F3 A3 C4]:2 >> [C3 E3 G3]:2 >> [G3 B3 D4]:2
+}
+
+pattern chords_pre {
+  [F3 A3 C4]:1 >> [G3 B3 D4]:1 >> [A3 C4 E4]:1 >> [G3 B3 D4]:1
+  >> [F3 A3 C4]:1 >> [G3 B3 D4]:1 >> [A3 C4 E4]:1 >> [G3 B3 D4]:1
+}
+
+pattern chords_chorus {
+  [C4 E4 G4]:2 >> [G3 B3 D4]:2 >> [A3 C4 E4]:2 >> [F3 A3 C4]:2
+}
+
+pattern chords_post {
+  [A3 C4 E4]:1 >> [G3 B3 D4]:1 >> [F3 A3 C4]:1 >> [G3 B3 D4]:1
+  >> [A3 C4 E4]:1 >> [G3 B3 D4]:1 >> [F3 A3 C4]:1 >> [G3 B3 D4]:1
+}
+
+pattern chords_bridge {
+  [F3 A3 C4]:2 >> [A3 C4 E4]:2 >> [G3 B3 D4]:2 >> [E3 G3 B3]:2
+}
+
+// -----------------------------------------------------------------------------
+// Bass / Sub Material
+// -----------------------------------------------------------------------------
+
+pattern bass_verse {
+  A2:1/2 >> A2:1/2 >> F2:1/2 >> F2:1/2 >> C2:1/2 >> C2:1/2 >> G2:1/2 >> G2:1/2
+}
+
+pattern bass_pre {
+  F2:1/4 >> G2:1/4 >> A2:1/4 >> G2:1/4
+  >> F2:1/4 >> G2:1/4 >> A2:1/4 >> G2:1/4
+}
+
+pattern bass_chorus {
+  C2:1/4 >> C2:1/4 >> G2:1/4 >> G2:1/4
+  >> A2:1/4 >> A2:1/4 >> F2:1/4 >> F2:1/4
+}
+
+pattern bass_dropout {
+  A2:1 >> r:1 >> F2:1 >> r:1 >> C2:1 >> r:1 >> G2:1 >> r:1
+}
+
+pattern sub_hold {
+  A1:8
+}
+
+pattern sub_chorus {
+  C2:2 >> G1:2 >> A1:2 >> F1:2
+}
+
+pattern sub_break {
+  A1:4 >> r:4
+}
+
+// -----------------------------------------------------------------------------
+// Lead / Vocal-Proxy Material
+// -----------------------------------------------------------------------------
+
+pattern hook_main {
+  E5:1/4 >> E5:1/8 >> D5:1/8 >> C5:1/4 >> D5:1/4 >> E5:1/4 >> G5:1/2
+}
+
+pattern hook_response {
+  C5:1/4 >> D5:1/4 >> E5:1/4 >> G5:1/4 >> E5:1/4 >> D5:1/4 >> C5:1/2
+}
+
+pattern hook_harmony_hi {
+  G5:1/4 >> G5:1/8 >> F5:1/8 >> E5:1/4 >> F5:1/4 >> G5:1/4 >> B5:1/2
+}
+
+pattern hook_harmony_low {
+  C5:1/4 >> C5:1/8 >> B4:1/8 >> A4:1/4 >> B4:1/4 >> C5:1/4 >> E5:1/2
+}
+
+pattern verse_topline {
+  r:1/2 >> C5:1/4 >> D5:1/4 >> E5:1/2 >> r:1/4 >> D5:1/4 >> C5:1/2
+}
+
+pattern whisper_chops {
+  r:1/8 >> E5:1/8 >> r:1/8 >> D5:1/8 >> r:1/8 >> C5:1/8 >> r:1/8 >> D5:1/8
+  >> r:1/8 >> E5:1/8 >> r:1/8 >> D5:1/8 >> r:1/8 >> C5:1/8 >> r:1/8 >> D5:1/8
+}
+
+pattern adlib_tail {
+  G5:1/8 >> A5:1/8 >> G5:1/8 >> E5:1/8 >> D5:1/4 >> C5:1/2
+}
+
+pattern adlib_final {
+  C6:1/8 >> B5:1/8 >> A5:1/8 >> G5:1/8 >> E6:1/4 >> D6:1/4 >> C6:1/2
+}
+
+pattern counter_line {
+  E4:1/8 >> G4:1/8 >> A4:1/8 >> G4:1/8 >> E4:1/8 >> D4:1/8 >> C4:1/4
+}
+
+pattern sparkle_line {
+  E6:1/16 >> G6:1/16 >> A6:1/16 >> G6:1/16
+  >> E6:1/16 >> G6:1/16 >> A6:1/16 >> C7:1/16
+  >> E6:1/16 >> G6:1/16 >> A6:1/16 >> G6:1/16
+  >> E6:1/16 >> D6:1/16 >> C6:1/16 >> B5:1/16
+}
+
+// -----------------------------------------------------------------------------
+// Drum Material
+// -----------------------------------------------------------------------------
+
+pattern kick_intro {
+  C2:1/2 >> r:1/2 >> C2:1/2 >> r:1/2 >> C2:1/2 >> r:1/2 >> C2:1/2 >> r:1/2
+}
+
+pattern kick_verse {
+  C2:1/2 >> C2:1/2 >> r:1/2 >> C2:1/2 >> C2:1/2 >> C2:1/2 >> r:1/2 >> C2:1/2
+}
+
+pattern kick_chorus {
+  C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4
+}
+
+pattern kick_dropout {
+  C2:1 >> r:1 >> C2:1 >> r:1 >> C2:1 >> r:1 >> C2:1 >> r:1
+}
+
+pattern snare_backbeat {
+  r:1/2 >> C3:1/2 >> r:1/2 >> C3:1/2 >> r:1/2 >> C3:1/2 >> r:1/2 >> C3:1/2
+}
+
+pattern snare_fill {
+  C3:1/8 >> C3:1/8 >> C3:1/8 >> C3:1/8
+  >> C3:1/16 >> C3:1/16 >> C3:1/16 >> C3:1/16
+  >> C3:1/16 >> C3:1/16 >> C3:1/16 >> C3:1/16
+}
+
+pattern clap_offbeat {
+  r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4
+}
+
+pattern hats_8ths {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern hats_16ths {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern perc_ticks {
+  C6:1/16 >> C6:1/16 >> r:1/8 >> C6:1/8 >> r:1/4 >> C6:1/4
+}
+
+// -----------------------------------------------------------------------------
+// Transitions / Ear Candy
+// -----------------------------------------------------------------------------
+
+pattern riser_hold_long {
+  A5:8
+}
+
+pattern riser_hold_short {
+  A5:4
+}
+
+pattern downlifter_hold {
+  C6:8
+}
+
+pattern reverse_swell {
+  E6:1
+}
+
+pattern impact_hit {
+  C2:1/8
+}
+
+pattern noise_bed {
+  C6:1/16 >> C6:1/16 >> C6:1/16 >> C6:1/16
+  >> C6:1/16 >> C6:1/16 >> C6:1/16 >> C6:1/16
+}
+
+// -----------------------------------------------------------------------------
+// Synth Design
+// -----------------------------------------------------------------------------
+
+synth SubCore = sine(55hz)
+  -> lpf(170hz, 0.08)
+  -> drive(0.9)
+
+synth BassCore = supersaw(110hz, 5, 14, 0.72)
+  -> ladder(760hz, 0.66, 0.22, 0.16)
+  -> drive(1.9)
+
+synth BassEdge = supersaw(110hz, 7, 22, 0.84)
+  -> ladder(680hz, 0.82, 0.38, 0.22)
+  -> wavefold(2.8)
+  -> drive(2.3)
+
+synth ChordStack = supersaw(220hz, 7, 18, 0.82)
+  -> lpf(2100hz, 0.22)
+  -> chorus(0.28, 6.0, 0.34)
+  -> reverb(0.72, 0.28, 0.20, 0.82)
+
+synth StringBed = saw(330hz)
+  -> lpf(1800hz, 0.18)
+  -> chorus(0.24, 5.2, 0.30)
+  -> reverb(0.84, 0.24, 0.30, 0.86)
+
+synth PluckKeys = square(440hz)
+  -> hpf(260hz, 0.14)
+  -> delay(0.375, 0.26, 0.25)
+
+synth VocalLead = saw(440hz)
+  -> hpf(320hz, 0.16)
+  -> formant(0.62, 0.28)
+  -> drive(1.2)
+  -> delay(0.25, 0.30, 0.28)
+
+synth VocalDouble = square(440hz)
+  -> hpf(360hz, 0.16)
+  -> formant(0.74, 0.30)
+  -> chorus(0.22, 4.6, 0.32)
+
+synth VocalWhisper = saw(660hz)
+  -> hpf(520hz, 0.12)
+  -> bitcrush(11, 0.58, 0.18)
+  -> reverb(0.70, 0.22, 0.20, 0.80)
+
+synth CounterBell = square(660hz)
+  -> hpf(460hz, 0.14)
+  -> delay(0.1875, 0.24, 0.24)
+
+synth Sparkle = saw(1320hz)
+  -> hpf(1080hz, 0.12)
+  -> bitcrush(10, 0.52, 0.22)
+  -> reverb(0.68, 0.26, 0.22, 0.76)
+
+synth RiserFx = saw(880hz)
+  -> hpf(500hz, 0.10)
+  -> stutter(0.03125, 0.125, "pingpong", 0.20)
+  -> reverb(0.86, 0.20, 0.30, 0.84)
+
+synth DownlifterFx = saw(660hz)
+  -> hpf(380hz, 0.10)
+  -> delay(0.125, 0.25, 0.20)
+  -> reverb(0.84, 0.24, 0.28, 0.82)
+
+synth ReverseFx = saw(990hz)
+  -> hpf(700hz, 0.10)
+  -> delay(0.0625, 0.22, 0.20)
+
+synth NoiseFx = saw(1760hz)
+  -> hpf(1400hz, 0.08)
+  -> bitcrush(9, 0.50, 0.24)
+  -> reverb(0.60, 0.28, 0.16, 0.72)
+
+// -----------------------------------------------------------------------------
+// Tracks
+// -----------------------------------------------------------------------------
+
+track kick_track {
+  kick(0.46) plays kick_verse
+}
+
+track kick_intro_track {
+  kick(0.36) plays kick_intro
+}
+
+track kick_chorus_track {
+  kick(0.58) plays kick_chorus
+}
+
+track kick_dropout_track {
+  kick(0.40) plays kick_dropout
+}
+
+track snare_track {
+  snare(0.74) plays snare_backbeat
+  -> reverb(0.34, 0.46, 0.18)
+}
+
+track snare_fill_track {
+  snare(0.82) plays snare_fill
+  -> reverb(0.26, 0.58, 0.16)
+}
+
+track clap_track {
+  snare(0.48) plays clap_offbeat
+  -> hpf(1200hz, 0.10)
+}
+
+track hats_track {
+  hat(0.035) plays hats_8ths
+}
+
+track hats_fast_track {
+  hat(0.030) plays hats_16ths
+}
+
+track perc_track {
+  hat(0.050) plays perc_ticks
+  -> stutter(0.0625, 0.125, "reverse", 0.18)
+}
+
+track sub_track {
+  SubCore plays sub_hold
+  -> compressor(-18, 2.8, 0.01, 0.10)
+}
+
+track sub_chorus_track {
+  SubCore plays sub_chorus
+  -> compressor(-18, 3.2, 0.01, 0.10)
+}
+
+track sub_break_track {
+  SubCore plays sub_break
+  -> compressor(-18, 2.4, 0.01, 0.10)
+}
+
+track bass_verse_track {
+  BassCore plays bass_verse
+  -> compressor(-16, 4.2, 0.01, 0.08)
+}
+
+track bass_pre_track {
+  BassCore plays bass_pre
+  -> wavefold(2.4)
+  -> compressor(-15, 4.6, 0.01, 0.08)
+}
+
+track bass_chorus_track {
+  BassEdge plays bass_chorus
+  -> compressor(-15, 5.0, 0.01, 0.07)
+}
+
+track bass_dropout_track {
+  BassCore plays bass_dropout
+  -> compressor(-16, 3.8, 0.01, 0.08)
+}
+
+track chords_track {
+  ChordStack plays chords_verse
+}
+
+track chords_intro_track {
+  ChordStack plays chords_intro
+}
+
+track chords_pre_track {
+  ChordStack plays chords_pre
+}
+
+track chords_chorus_track {
+  ChordStack plays chords_chorus
+}
+
+track chords_post_track {
+  ChordStack plays chords_post
+}
+
+track chords_bridge_track {
+  StringBed plays chords_bridge
+}
+
+track pluck_track {
+  PluckKeys plays verse_topline
+}
+
+track lead_track {
+  VocalLead plays hook_main
+}
+
+track lead_response_track {
+  VocalDouble plays hook_response
+}
+
+track harmony_hi_track {
+  VocalDouble plays hook_harmony_hi
+}
+
+track harmony_low_track {
+  VocalDouble plays hook_harmony_low
+}
+
+track whisper_track {
+  VocalWhisper plays whisper_chops
+}
+
+track adlib_track {
+  VocalLead plays adlib_tail
+}
+
+track adlib_final_track {
+  VocalLead plays adlib_final
+}
+
+track counter_track {
+  CounterBell plays counter_line
+}
+
+track sparkle_track {
+  Sparkle plays sparkle_line
+}
+
+track riser_long_track {
+  RiserFx plays riser_hold_long
+}
+
+track riser_short_track {
+  RiserFx plays riser_hold_short
+}
+
+track downlifter_track {
+  DownlifterFx plays downlifter_hold
+}
+
+track reverse_track {
+  ReverseFx plays reverse_swell
+}
+
+track impact_track {
+  kick(0.95) plays impact_hit
+}
+
+track noise_bed_track {
+  NoiseFx plays noise_bed
+}
+
+// -----------------------------------------------------------------------------
+// Sections
+// -----------------------------------------------------------------------------
+
+section intro {
+  kick_intro_track
+  chords_intro_track
+  pluck_track
+  reverse_track
+  riser_short_track
+}
+
+section verse_a {
+  kick_track
+  snare_track
+  hats_track
+  bass_verse_track
+  sub_track
+  chords_track
+  pluck_track
+  whisper_track
+}
+
+section pre_chorus_a {
+  kick_track
+  snare_track
+  hats_fast_track
+  bass_pre_track
+  sub_track
+  chords_pre_track
+  riser_short_track
+  noise_bed_track
+}
+
+section chorus_a {
+  kick_chorus_track
+  snare_track
+  clap_track
+  hats_fast_track
+  perc_track
+  bass_chorus_track
+  sub_chorus_track
+  chords_chorus_track
+  lead_track
+  lead_response_track
+  harmony_hi_track
+  harmony_low_track
+  sparkle_track
+  impact_track
+}
+
+section post_chorus_a {
+  kick_track
+  hats_track
+  bass_dropout_track
+  sub_break_track
+  chords_post_track
+  counter_track
+  downlifter_track
+}
+
+section verse_b {
+  kick_track
+  snare_track
+  hats_track
+  bass_verse_track
+  sub_track
+  chords_track
+  pluck_track
+  whisper_track
+  adlib_track
+}
+
+section pre_chorus_b {
+  kick_track
+  snare_track
+  hats_fast_track
+  bass_pre_track
+  sub_track
+  chords_pre_track
+  riser_long_track
+  noise_bed_track
+}
+
+section chorus_b {
+  kick_chorus_track
+  snare_track
+  clap_track
+  hats_fast_track
+  perc_track
+  bass_chorus_track
+  sub_chorus_track
+  chords_chorus_track
+  lead_track
+  lead_response_track
+  harmony_hi_track
+  harmony_low_track
+  sparkle_track
+  impact_track
+  adlib_track
+}
+
+section post_chorus_b {
+  kick_track
+  hats_track
+  bass_dropout_track
+  sub_break_track
+  chords_post_track
+  counter_track
+  downlifter_track
+}
+
+section bridge {
+  kick_dropout_track
+  snare_fill_track
+  hats_track
+  sub_break_track
+  bass_pre_track
+  chords_bridge_track
+  lead_response_track
+  whisper_track
+  reverse_track
+}
+
+section final_build {
+  kick_track
+  snare_fill_track
+  hats_fast_track
+  bass_pre_track
+  sub_track
+  chords_pre_track
+  riser_long_track
+  noise_bed_track
+}
+
+section final_chorus {
+  kick_chorus_track
+  snare_track
+  snare_fill_track
+  clap_track
+  hats_fast_track
+  perc_track
+  bass_chorus_track
+  sub_chorus_track
+  chords_chorus_track
+  lead_track
+  lead_response_track
+  harmony_hi_track
+  harmony_low_track
+  adlib_final_track
+  sparkle_track
+  impact_track
+}
+
+section outro {
+  kick_intro_track
+  chords_intro_track
+  pluck_track
+  downlifter_track
+}
+
+song complex_pop_song {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intro
+  verse_a
+  pre_chorus_a
+  chorus_a
+  post_chorus_a
+  verse_b
+  pre_chorus_b
+  chorus_b
+  post_chorus_b
+  bridge
+  final_build
+  final_chorus
+  final_chorus
+  outro
+}
+
+// -----------------------------------------------------------------------------
+// Mix Buses / Master Processing
+// -----------------------------------------------------------------------------
+
+bus drum_bus {
+  inputs: [kick_track, kick_intro_track, kick_chorus_track, kick_dropout_track, snare_track, snare_fill_track, clap_track, hats_track, hats_fast_track, perc_track, impact_track]
+  -> compress(ratio: 2.8, threshold: -10db)
+}
+
+bus drum_crush_bus {
+  inputs: [kick_chorus_track, snare_track, clap_track]
+  -> compress(ratio: 6.0, threshold: -18db)
+}
+
+bus low_bus {
+  inputs: []
+  -> compress(ratio: 2.6, threshold: -11db)
+}
+
+bus music_bus {
+  inputs: [chords_track, chords_intro_track, chords_pre_track, chords_chorus_track, chords_post_track, chords_bridge_track, pluck_track, counter_track, sparkle_track]
+  -> compress(ratio: 2.0, threshold: -12db)
+}
+
+bus vocal_bus {
+  inputs: [lead_track, lead_response_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track]
+  -> compress(ratio: 2.4, threshold: -13db)
+}
+
+bus vocal_space_bus {
+  inputs: [lead_track, lead_response_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track]
+  -> delay(0.18, 0.22, 0.28)
+  -> reverb(size: 0.96, damping: 0.20, mix: 0.56)
+}
+
+bus fx_bus {
+  inputs: [riser_long_track, riser_short_track, downlifter_track, reverse_track, noise_bed_track]
+  -> reverb(size: 0.90, damping: 0.22, mix: 0.24)
+}
+
+bus music_parallel_bus {
+  inputs: [chords_track, chords_pre_track, chords_chorus_track, pluck_track, counter_track, sparkle_track]
+  -> drive(0.24)
+  -> compress(ratio: 3.2, threshold: -18db)
+}
+
+send(sub_track, low_bus)
+send(sub_chorus_track, low_bus)
+send(sub_break_track, low_bus)
+send(bass_verse_track, low_bus)
+send(bass_pre_track, low_bus)
+send(bass_chorus_track, low_bus)
+send(bass_dropout_track, low_bus)
+
+duck {
+  trigger: drum_bus
+  target: low_bus
+  amount: -4db
+  attack: 6ms
+  release: 120ms
+}
+
+duck {
+  trigger: drum_bus
+  target: music_bus
+  amount: -2db
+  attack: 8ms
+  release: 140ms
+}
+
+duck {
+  trigger: vocal_bus
+  target: music_bus
+  amount: -1db
+  attack: 10ms
+  release: 180ms
+}
+
+duck {
+  trigger: drum_bus
+  target: fx_bus
+  amount: -1.5db
+  attack: 4ms
+  release: 90ms
+}
+
+master {
+  mix [
+    drum_bus: -1db,
+    drum_crush_bus: -11db,
+    low_bus: -2db,
+    music_bus: -3db,
+    vocal_bus: -2db,
+    vocal_space_bus: -9db,
+    fx_bus: -6db,
+    music_parallel_bus: -12db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 1.9, threshold: -8db)
+  -> limit(ceiling: -0.25db)
+}
+
+play(complex_pop_song)
