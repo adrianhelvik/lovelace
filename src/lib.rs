@@ -25,6 +25,9 @@ pub use module::{ModuleLoader, ModuleEntry, ModuleError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+/// Default RNG seed used when RenderConfig::rng_seed is not specified.
+pub const DEFAULT_RNG_SEED: u64 = 12_345;
+
 /// Render error type.
 #[derive(Debug)]
 pub enum RenderError {
@@ -160,9 +163,7 @@ fn render_chunk_to_samples(chunk: &Chunk, config: &RenderConfig, base_path: Opti
     };
 
     let mut vm = VM::new().with_audio(audio_config);
-    if let Some(seed) = config.rng_seed {
-        vm.set_random_seed(seed);
-    }
+    vm.set_random_seed(config.rng_seed.unwrap_or(DEFAULT_RNG_SEED));
     if let Some(bp) = base_path {
         vm = vm.with_base_path(bp);
     }
