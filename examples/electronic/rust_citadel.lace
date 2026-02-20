@@ -1,0 +1,134 @@
+// =============================================================================
+// Rust Citadel
+// Massive electro-cinematic arrangement with stacked rhythm and spectral motion.
+// =============================================================================
+
+const BPM = 146
+
+pattern kick_pat {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_push {
+  C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4
+  >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/2
+}
+
+pattern snare_pat {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_pat {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern bass_a {
+  E2:1/4 >> G2:1/8 >> B2:1/8 >> D3:1/4
+  >> B2:1/8 >> G2:1/8 >> E2:1/4 >> E2:1/4
+}
+
+pattern bass_b {
+  E2:1/8 >> E2:1/8 >> G2:1/8 >> B2:1/8
+  >> D3:1/8 >> B2:1/8 >> G2:1/8 >> E2:1/8
+}
+
+pattern lead_pat {
+  B4:1/8 >> D5:1/8 >> E5:1/4 >> G5:1/8 >> E5:1/8 >> D5:1/4
+}
+
+pattern pad_pat {
+  [E3 G3 B3]:2 >> [D3 F#3 A3]:2
+}
+
+synth Bass = supersaw(55hz, 7, 22, 0.82)
+  -> ladder(710hz, 0.79, 0.24, 0.18)
+  -> formant(0.46, 0.22)
+  -> eq_peak(1150, 3.7, 1.2)
+  -> drive(2.0)
+
+synth Lead = square(440hz)
+  -> hpf(300hz, 0.22)
+  -> eq_peak(2800, 4.2, 1.7)
+  -> delay(0.25, 0.34, 0.22)
+
+synth Pad = saw(220hz)
+  -> lpf(2400hz, 0.2)
+  -> chorus(0.28, 8.0, 0.38)
+  -> reverb(0.8, 0.35, 0.30, 0.88)
+
+track kick_track {
+  kick(0.45) plays kick_pat
+}
+
+track kick_push_track {
+  kick(0.85) plays kick_push
+}
+
+track snare_track {
+  snare(0.7) plays snare_pat
+}
+
+track hats_track {
+  hat(0.03) plays hats_pat
+}
+
+track bass_a_track {
+  Bass plays bass_a
+  -> compressor(-17, 3.4, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_b_track {
+  Bass plays bass_b
+  -> compressor(-16, 3.9, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_track {
+  Lead plays lead_pat
+}
+
+track pad_track {
+  Pad plays pad_pat
+}
+
+section gate {
+  pad_track
+  kick_track
+}
+
+section wall {
+  bass_a_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section siege {
+  bass_b_track
+  kick_push_track
+  snare_track
+  hats_track
+  lead_track
+}
+
+section aftermath {
+  pad_track
+  bass_a_track
+  snare_track
+}
+
+song rust_citadel {
+  ctx tempo = BPM
+  ctx time = 4/4
+  gate
+  wall
+  siege
+  siege
+  aftermath
+}
+
+play(rust_citadel)
