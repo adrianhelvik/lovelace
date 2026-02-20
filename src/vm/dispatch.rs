@@ -411,6 +411,159 @@ impl VM {
             .define(name.to_string(), Value::NativeFunction(gc));
     }
 
+    fn provided_arg_count(args: &[Value]) -> usize {
+        args.iter()
+            .rposition(|v| !matches!(v, Value::None))
+            .map(|idx| idx + 1)
+            .unwrap_or(0)
+    }
+
+    fn parse_freq_qualified(value: &Value) -> Option<(f64, f64)> {
+        if let Value::Object(obj) = value {
+            let gain = obj.get("value").and_then(Value::as_float)?;
+            let freq = obj.get("freq").and_then(Value::as_float)?;
+            Some((gain, freq))
+        } else {
+            None
+        }
+    }
+
+    fn parse_compressor_params(args: &[Value]) -> (f64, f64, f64, f64) {
+        let default_threshold = -20.0;
+        let default_ratio = 4.0;
+        let default_attack = 0.01;
+        let default_release = 0.1;
+
+        if let Value::Object(obj) = &args[0] {
+            let threshold = obj
+                .get("threshold")
+                .or_else(|| obj.get("thresh"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_threshold);
+            let ratio = obj
+                .get("ratio")
+                .and_then(Value::as_float)
+                .unwrap_or(default_ratio)
+                .max(1.0);
+            let attack = obj
+                .get("attack")
+                .and_then(Value::as_float)
+                .unwrap_or(default_attack);
+            let release = obj
+                .get("release")
+                .and_then(Value::as_float)
+                .unwrap_or(default_release);
+            return (threshold, ratio, attack, release);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let a0 = args[0].as_float();
+        let a1 = args[1].as_float();
+        let a2 = args[2].as_float();
+        let a3 = args[3].as_float();
+
+        let (threshold, ratio) = match provided {
+            0 => (default_threshold, default_ratio),
+            1 => (a0.unwrap_or(default_threshold), default_ratio),
+            _ => {
+                let first = a0.unwrap_or(default_threshold);
+                let second = a1.unwrap_or(default_ratio);
+                if first > 0.0 && second < 0.0 {
+                    (second, first)
+                } else {
+                    (first, second)
+                }
+            }
+        };
+
+        let attack = if provided >= 3 {
+            a2.unwrap_or(default_attack)
+        } else {
+            default_attack
+        };
+        let release = if provided >= 4 {
+            a3.unwrap_or(default_release)
+        } else {
+            default_release
+        };
+
+        (threshold, ratio.max(1.0), attack, release)
+    }
+
+    fn parse_limiter_params(args: &[Value]) -> (f64, f64) {
+        let default_ceiling = -0.3;
+        let default_release = 0.05;
+
+        if let Value::Object(obj) = &args[0] {
+            let ceiling = obj
+                .get("ceiling")
+                .or_else(|| obj.get("threshold"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_ceiling);
+            let release = obj
+                .get("release")
+                .and_then(Value::as_float)
+                .unwrap_or(default_release);
+            return (ceiling, release);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let ceiling = args[0].as_float().unwrap_or(default_ceiling);
+        let release = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_release)
+        } else {
+            default_release
+        };
+        (ceiling, release)
+    }
+
+    fn parse_eq_params(args: &[Value]) -> (f64, f64, f64, f64) {
+        let default_low_freq = 100.0;
+        let default_low_gain = 0.0;
+        let default_high_freq = 8000.0;
+        let default_high_gain = 0.0;
+
+        let provided = Self::provided_arg_count(args);
+
+        if provided == 1 {
+            if let Some((gain, freq)) = Self::parse_freq_qualified(&args[0]) {
+                if freq < 1000.0 {
+                    return (freq, gain, default_high_freq, default_high_gain);
+                }
+                return (default_low_freq, default_low_gain, freq, gain);
+            }
+        }
+
+        if provided == 2 {
+            if let Some((high_gain, high_freq)) = Self::parse_freq_qualified(&args[1]) {
+                let low_cut = args[0].as_float().unwrap_or(30.0);
+                return (low_cut, -24.0, high_freq, high_gain);
+            }
+            return (
+                args[0].as_float().unwrap_or(default_low_freq),
+                args[1].as_float().unwrap_or(default_low_gain),
+                default_high_freq,
+                default_high_gain,
+            );
+        }
+
+        if provided == 3 {
+            return (
+                args[0].as_float().unwrap_or(default_low_freq),
+                args[1].as_float().unwrap_or(default_low_gain),
+                args[2].as_float().unwrap_or(default_high_freq),
+                default_high_gain,
+            );
+        }
+
+        (
+            args[0].as_float().unwrap_or(default_low_freq),
+            args[1].as_float().unwrap_or(default_low_gain),
+            args[2].as_float().unwrap_or(default_high_freq),
+            args[3].as_float().unwrap_or(default_high_gain),
+        )
+    }
+
     /// Register audio-related native functions (oscillators, filters, etc.)
     fn register_audio_natives(&mut self) {
         use crate::audio::modulation::{Lfo, LfoShape, ModulatedProcessor};
@@ -622,12 +775,9 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("compress", 4, |vm, args| {
+        self.define_native_variadic("compress", 1, 4, |vm, args| {
             use crate::stdlib::Compressor;
-            let threshold = args[0].as_float().unwrap_or(-20.0);
-            let ratio = args[1].as_float().unwrap_or(4.0);
-            let attack = args[2].as_float().unwrap_or(0.01);
-            let release = args[3].as_float().unwrap_or(0.1);
+            let (threshold, ratio, attack, release) = Self::parse_compressor_params(args);
             let processor = Box::new(Compressor::new(threshold, ratio, attack, release));
 
             let audio = vm.audio.as_mut()
@@ -638,12 +788,9 @@ impl VM {
         });
 
         // Alias: compressor = compress (for convenience/clarity in user code)
-        self.define_native("compressor", 4, |vm, args| {
+        self.define_native_variadic("compressor", 1, 4, |vm, args| {
             use crate::stdlib::Compressor;
-            let threshold = args[0].as_float().unwrap_or(-20.0);
-            let ratio = args[1].as_float().unwrap_or(4.0);
-            let attack = args[2].as_float().unwrap_or(0.01);
-            let release = args[3].as_float().unwrap_or(0.1);
+            let (threshold, ratio, attack, release) = Self::parse_compressor_params(args);
             let processor = Box::new(Compressor::new(threshold, ratio, attack, release));
 
             let audio = vm.audio.as_mut()
@@ -704,12 +851,10 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("eq", 4, |vm, args| {
+        self.define_native_variadic("eq", 1, 4, |vm, args| {
             use crate::stdlib::Eq;
-            let low_shelf_freq = args[0].as_float().unwrap_or(100.0);
-            let low_shelf_gain = args[1].as_float().unwrap_or(0.0);
-            let high_shelf_freq = args[2].as_float().unwrap_or(8000.0);
-            let high_shelf_gain = args[3].as_float().unwrap_or(0.0);
+            let (low_shelf_freq, low_shelf_gain, high_shelf_freq, high_shelf_gain) =
+                Self::parse_eq_params(args);
             let processor = Box::new(Eq::new()
                 .low_shelf(low_shelf_freq, low_shelf_gain)
                 .high_shelf(high_shelf_freq, high_shelf_gain));
@@ -735,10 +880,9 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("limit", 2, |vm, args| {
+        self.define_native_variadic("limit", 1, 2, |vm, args| {
             use crate::stdlib::Limiter;
-            let ceiling = args[0].as_float().unwrap_or(-0.3);
-            let release = args[1].as_float().unwrap_or(0.05);
+            let (ceiling, release) = Self::parse_limiter_params(args);
             let processor = Box::new(Limiter::new(ceiling, release));
 
             let audio = vm.audio.as_mut()
@@ -1163,10 +1307,26 @@ impl VM {
             Ok(Value::Object(gc))
         });
 
-        self.define_native("mix", 2, |vm, _args| {
+        self.define_native_variadic("mix", 1, 2, |vm, args| {
+            // Master declaration path: mix [bus_a: -1db, ...]
+            if let Value::Object(obj) = &args[0] {
+                return Ok(Value::Object(obj.clone()));
+            }
+
+            // Signal path: mix(signal_a, signal_b)
+            let a = args[0]
+                .as_signal()
+                .ok_or_else(|| RuntimeError::new("mix() requires an object config or two signals"))?;
+            let b = args[1]
+                .as_signal()
+                .ok_or_else(|| RuntimeError::new("mix() requires an object config or two signals"))?;
+
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
             let node_id = audio.graph.add_node(Box::new(crate::stdlib::Mixer::new()));
+            use crate::audio::NodeId;
+            audio.graph.connect(NodeId(a.0), node_id);
+            audio.graph.connect(NodeId(b.0), node_id);
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 

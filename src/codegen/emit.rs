@@ -1052,15 +1052,16 @@ impl Compiler {
             HirExpr::FreqQualified { value, freq } => {
                 // Frequency-qualified value (e.g., +1db @ 60hz)
                 // Compile as an object with value and freq properties
-                self.compile_expr(&value.node, value.span.start.line)?;
-                self.compile_expr(&freq.node, freq.span.start.line)?;
-                // MakeObject with 2 keys: "value" and "freq"
                 let value_idx = self.add_string_constant("value");
                 let freq_idx = self.add_string_constant("freq");
+
+                // Stack order for MakeObject expects [key, value, key, value].
                 self.emit_const(value_idx, line);
+                self.compile_expr(&value.node, value.span.start.line)?;
                 self.emit_const(freq_idx, line);
+                self.compile_expr(&freq.node, freq.span.start.line)?;
                 self.emit_byte(OpCode::MakeObject as u8, line);
-                self.emit_byte(2, line); // 2 key-value pairs
+                self.emit_u16(2, line); // 2 key-value pairs
             }
 
             HirExpr::Error => {

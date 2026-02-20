@@ -123,6 +123,43 @@ fn test_song_with_multiple_sections() {
     }
 }
 
+#[test]
+fn test_master_chain_with_named_fx_args_renders() {
+    let source = r#"
+        pattern bass { C2:1/2 >> C2:1/2 >> G2:1/2 >> A2:1/2 }
+        synth Bass = saw(440hz) -> lpf(500hz, res: 0.4)
+        track bass_track { Bass plays bass }
+
+        section main { bass_track }
+        song s {
+            ctx tempo = 150
+            main
+            main
+        }
+
+        bus fx_bus {
+            inputs: [bass_track]
+            -> compress(ratio: 2.5, threshold: -10db)
+        }
+
+        master {
+            mix [fx_bus: 0db]
+            -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+            -> compress(ratio: 2.0, threshold: -7db)
+            -> limit(ceiling: -0.35db)
+        }
+
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 2.0);
+    let rms = compute_rms(&samples);
+    let peak = compute_peak(&samples);
+
+    assert!(rms > 0.001, "master chain render should produce audible output: rms={:.6}", rms);
+    assert!(peak > 0.01, "master chain render should not be near-silent: peak={:.6}", peak);
+}
+
 // ============================================================================
 // Parallel Tracks Tests
 // ============================================================================
