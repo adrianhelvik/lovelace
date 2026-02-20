@@ -192,16 +192,80 @@ pub fn render_file_to_samples_capped<P: AsRef<Path>>(
     render_chunk_to_samples(&chunk, config, Some(base_path), false)
 }
 
-/// Shared: run a compiled chunk through the audio engine, return interleaved samples.
-fn render_chunk_to_samples(
+/// Render Lovelace source from a file and stream interleaved blocks to a callback.
+///
+/// Returning `false` from `on_block` stops rendering early.
+pub fn render_file_to_blocks<P, F>(
+    file_path: P,
+    config: &RenderConfig,
+    include_scheduled_tail: bool,
+    mut on_block: F,
+) -> Result<(), RenderError>
+where
+    P: AsRef<Path>,
+    F: FnMut(&[f32]) -> bool,
+{
+    let file_path = file_path.as_ref();
+    let source = std::fs::read_to_string(file_path).map_err(RenderError::Io)?;
+    let base_path = file_path.parent().unwrap_or(Path::new(".")).to_path_buf();
+
+    let parse_result = Parser::parse(&source);
+    if !parse_result.errors.is_empty() {
+        return Err(RenderError::Parser(
+            parse_result.errors.iter()
+                .map(|e| format!("{:?}", e))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    let ast = parse_result.ast.ok_or_else(|| {
+        RenderError::Parser("failed to parse program".to_string())
+    })?;
+
+    let mut lower_ctx = hir::lower::LowerCtx::with_module_loader(base_path.clone());
+    let hir_program = lower_ctx.lower_program(&ast).map_err(|errs| {
+        RenderError::Resolve(
+            errs.iter()
+                .map(|e| format!("{:?}", e))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
+
+    let chunk = compile(&hir_program)?;
+    render_chunk_with_callback(&chunk, config, Some(base_path), include_scheduled_tail, &mut on_block)
+}
+
+fn select_render_output_node(audio: &mut AudioEngine) {
+    // Select graph output deterministically.
+    // Track-based playback is mixed via AudioEngine::tracks, so avoid
+    // implicitly selecting a graph output node in that mode (it can
+    // duplicate dry/template nodes). For graph-only renders, fall back
+    // to the highest node id instead of HashMap iteration order.
+    if let Some(master) = audio.master_output {
+        audio.graph.set_output(master);
+    } else if audio.tracks.is_empty() && audio.graph.output_node().is_none() {
+        if let Some(fallback_node) = audio.graph.node_ids().max_by_key(|id| id.0) {
+            audio.graph.set_output(fallback_node);
+        }
+    }
+}
+
+/// Shared: run a compiled chunk through the audio engine and emit interleaved blocks.
+fn render_chunk_with_callback<F>(
     chunk: &Chunk,
     config: &RenderConfig,
     base_path: Option<PathBuf>,
     include_scheduled_tail: bool,
-) -> Result<Vec<f32>, RenderError> {
+    on_block: &mut F,
+) -> Result<(), RenderError>
+where
+    F: FnMut(&[f32]) -> bool,
+{
+    let block_size = 256;
     let audio_config = AudioConfig {
         sample_rate: config.sample_rate,
-        block_size: 256,
+        block_size,
         channels: config.channels,
         max_voices: 64,
     };
@@ -213,11 +277,11 @@ fn render_chunk_to_samples(
     }
     vm.run(chunk)?;
 
-    let block_size = 256;
+    let block_len = block_size * config.channels;
+    let requested_samples = (config.duration_seconds * config.sample_rate) as usize;
 
     if let Some(audio) = &mut vm.audio {
         // Render for at least the requested duration.
-        let requested_samples = (config.duration_seconds * config.sample_rate) as usize;
         let total_samples = if include_scheduled_tail {
             let scheduled_samples = audio.song_duration_samples
                 .map(|s| s as usize)
@@ -227,32 +291,43 @@ fn render_chunk_to_samples(
             requested_samples
         };
 
-        let mut output = vec![0.0f32; total_samples * config.channels];
-
-        // Select graph output deterministically.
-        // Track-based playback is mixed via AudioEngine::tracks, so avoid
-        // implicitly selecting a graph output node in that mode (it can
-        // duplicate dry/template nodes). For graph-only renders, fall back
-        // to the highest node id instead of HashMap iteration order.
-        if let Some(master) = audio.master_output {
-            audio.graph.set_output(master);
-        } else if audio.tracks.is_empty() && audio.graph.output_node().is_none() {
-            if let Some(fallback_node) = audio.graph.node_ids().max_by_key(|id| id.0) {
-                audio.graph.set_output(fallback_node);
+        select_render_output_node(audio);
+        for offset in (0..total_samples * config.channels).step_by(block_len.max(1)) {
+            let len = (total_samples * config.channels - offset).min(block_len);
+            let mut block = vec![0.0f32; len];
+            audio.process(&mut block);
+            if !on_block(&block) {
+                break;
             }
         }
-
-        for offset in (0..output.len()).step_by(block_size * config.channels) {
-            let end = (offset + block_size * config.channels).min(output.len());
-            audio.process(&mut output[offset..end]);
-        }
-
-        Ok(output)
     } else {
-        // No audio engine — return silence for the configured duration
-        let total_samples = (config.duration_seconds * config.sample_rate) as usize;
-        Ok(vec![0.0f32; total_samples * config.channels])
+        // No audio engine — emit silence for the configured duration.
+        for offset in (0..requested_samples * config.channels).step_by(block_len.max(1)) {
+            let len = (requested_samples * config.channels - offset).min(block_len);
+            let block = vec![0.0f32; len];
+            if !on_block(&block) {
+                break;
+            }
+        }
     }
+
+    Ok(())
+}
+
+/// Shared: run a compiled chunk through the audio engine, return interleaved samples.
+fn render_chunk_to_samples(
+    chunk: &Chunk,
+    config: &RenderConfig,
+    base_path: Option<PathBuf>,
+    include_scheduled_tail: bool,
+) -> Result<Vec<f32>, RenderError> {
+    let mut output = Vec::new();
+    output.reserve((config.duration_seconds * config.sample_rate) as usize * config.channels);
+    render_chunk_with_callback(chunk, config, base_path, include_scheduled_tail, &mut |block| {
+        output.extend_from_slice(block);
+        true
+    })?;
+    Ok(output)
 }
 
 /// Render Lovelace source code to a WAV file.

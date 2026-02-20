@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 const PLAYBACK_HEADROOM: f32 = 0.98;
@@ -43,6 +44,10 @@ fn prepare_playback_samples(samples: &[f32]) -> Arc<[f32]> {
         let scaled: Vec<f32> = samples.iter().map(|s| *s * gain).collect();
         Arc::from(scaled)
     }
+}
+
+fn scale_stream_sample(sample: f32) -> f32 {
+    (sample * PLAYBACK_HEADROOM).clamp(-1.0, 1.0)
 }
 
 /// Play interleaved f32 samples to the default audio output device.
@@ -104,6 +109,97 @@ pub fn play_samples(samples: &[f32], sample_rate: u32, channels: u16) -> Result<
     Ok(())
 }
 
+/// Play streamed interleaved blocks from `rx`.
+///
+/// The stream ends when the sender side is dropped and any buffered block data
+/// has been consumed.
+pub fn play_streamed_samples(
+    rx: Receiver<Vec<f32>>,
+    sample_rate: u32,
+    channels: u16,
+) -> Result<(), PlaybackError> {
+    let host = cpal::default_host();
+    let device = host.default_output_device().ok_or(PlaybackError::NoDevice)?;
+
+    let config = cpal::StreamConfig {
+        channels,
+        sample_rate: cpal::SampleRate(sample_rate),
+        buffer_size: cpal::BufferSize::Default,
+    };
+
+    struct StreamState {
+        rx: Receiver<Vec<f32>>,
+        current: Vec<f32>,
+        pos: usize,
+        disconnected: bool,
+    }
+
+    let state = Arc::new(std::sync::Mutex::new(StreamState {
+        rx,
+        current: Vec::new(),
+        pos: 0,
+        disconnected: false,
+    }));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let state_c = Arc::clone(&state);
+    let done_c = Arc::clone(&done);
+
+    let stream = device
+        .build_output_stream(
+            &config,
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                let mut state = match state_c.lock() {
+                    Ok(state) => state,
+                    Err(_) => {
+                        data.fill(0.0);
+                        done_c.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
+                };
+
+                for sample in data.iter_mut() {
+                    if state.pos >= state.current.len() {
+                        state.current.clear();
+                        state.pos = 0;
+                        if !state.disconnected {
+                            match state.rx.try_recv() {
+                                Ok(block) => state.current = block,
+                                Err(TryRecvError::Empty) => {}
+                                Err(TryRecvError::Disconnected) => state.disconnected = true,
+                            }
+                        }
+                    }
+
+                    if state.pos < state.current.len() {
+                        *sample = scale_stream_sample(state.current[state.pos]);
+                        state.pos += 1;
+                    } else {
+                        *sample = 0.0;
+                    }
+                }
+
+                if state.disconnected && state.pos >= state.current.len() {
+                    done_c.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+            move |err| {
+                eprintln!("audio stream error: {err}");
+            },
+            None,
+        )
+        .map_err(|e| PlaybackError::Build(e.to_string()))?;
+
+    stream.play().map_err(|e| PlaybackError::Stream(e.to_string()))?;
+
+    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +229,17 @@ mod tests {
             "expected peak at headroom, got {}",
             peak
         );
+    }
+
+    #[test]
+    fn test_scale_stream_sample_applies_headroom_and_clamp() {
+        let clipped = scale_stream_sample(2.0);
+        assert!((clipped - 1.0).abs() < 1e-6);
+
+        let neg_clipped = scale_stream_sample(-2.0);
+        assert!((neg_clipped + 1.0).abs() < 1e-6);
+
+        let linear = scale_stream_sample(0.5);
+        assert!((linear - 0.5 * PLAYBACK_HEADROOM).abs() < 1e-6);
     }
 }

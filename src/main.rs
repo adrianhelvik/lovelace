@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use lovelace::lexer::{Lexer, TokenKind};
 use lovelace::parser::Parser;
 use lovelace::playback;
-use lovelace::{render_file_to_samples, render_file_to_samples_capped, write_wav, RenderConfig, DEFAULT_RNG_SEED};
+use lovelace::{render_file_to_blocks, render_file_to_samples, render_file_to_samples_capped, write_wav, RenderConfig, DEFAULT_RNG_SEED};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -1525,23 +1525,23 @@ fn play_file(
         channels: config.channels,
         rng_seed: Some(rng_seed),
     };
-
-    let samples = match if include_scheduled_tail {
-        render_file_to_samples(path, &config)
-    } else {
-        render_file_to_samples_capped(path, &config)
-    } {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Render error: {}", e);
-            process::exit(1);
-        }
-    };
     write_seed_out(seed_out, rng_seed, rng_seed_source);
     if (print_seed || randomize_seed) && (!analyze_output || analyze_json) {
         eprintln!("RNG seed: {} ({})", rng_seed, rng_seed_source);
     }
+
     if analyze_output {
+        let samples = match if include_scheduled_tail {
+            render_file_to_samples(path, &config)
+        } else {
+            render_file_to_samples_capped(path, &config)
+        } {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Render error: {}", e);
+                process::exit(1);
+            }
+        };
         print_audio_analysis(
             &samples,
             config.channels,
@@ -1551,11 +1551,45 @@ fn play_file(
             analyze_json,
             analyze_json_out,
         );
+        if let Err(e) = playback::play_samples(&samples, sample_rate, channels) {
+            eprintln!("Playback error: {}", e);
+            process::exit(1);
+        }
+        return;
     }
 
-    if let Err(e) = playback::play_samples(&samples, sample_rate, channels) {
+    // Stream render blocks to playback so output can start before full-song rendering completes.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(32);
+    let path_owned = path.to_string();
+    let render_config = RenderConfig {
+        sample_rate: config.sample_rate,
+        duration_seconds: config.duration_seconds,
+        channels: config.channels,
+        rng_seed: config.rng_seed,
+    };
+    let producer = std::thread::spawn(move || {
+        render_file_to_blocks(&path_owned, &render_config, include_scheduled_tail, |block| {
+            tx.send(block.to_vec()).is_ok()
+        })
+        .map_err(|e| e.to_string())
+    });
+
+    if let Err(e) = playback::play_streamed_samples(rx, sample_rate, channels) {
+        let _ = producer.join();
         eprintln!("Playback error: {}", e);
         process::exit(1);
+    }
+
+    match producer.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            eprintln!("Render error: {}", e);
+            process::exit(1);
+        }
+        Err(_) => {
+            eprintln!("Render error: render worker panicked");
+            process::exit(1);
+        }
     }
 }
 
