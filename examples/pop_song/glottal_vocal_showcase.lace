@@ -1,0 +1,184 @@
+// -----------------------------------------------------------------------------
+// Glottal Vocal Showcase
+//
+// Focused pop mini-production using the glottal oscillator as a source-filter
+// vocal model, with doubles, formant shaping, and modern bus/master glue.
+// -----------------------------------------------------------------------------
+
+const BPM = 124
+
+pattern vox_lead_a {
+  A4:1/2 >> C5:1/2 >> E5:1/2 >> C5:1/2
+  >> G4:1/2 >> A4:1/2 >> C5:1/2 >> E5:1/2
+}
+
+pattern vox_lead_b {
+  E5:1/4 >> G5:1/4 >> A5:1/2 >> G5:1/2
+  >> E5:1/4 >> D5:1/4 >> C5:1/2 >> A4:1/2
+}
+
+pattern vox_harmony {
+  E4:1/2 >> G4:1/2 >> C5:1/2 >> G4:1/2
+  >> D4:1/2 >> E4:1/2 >> G4:1/2 >> C5:1/2
+}
+
+pattern bass_line {
+  A2:1/2 >> A2:1/2 >> C3:1/2 >> E3:1/2
+  >> G2:1/2 >> G2:1/2 >> A2:1/2 >> C3:1/2
+}
+
+pattern chord_plucks {
+  A3:1/4 >> C4:1/4 >> E4:1/4 >> C4:1/4
+  >> G3:1/4 >> B3:1/4 >> D4:1/4 >> B3:1/4
+}
+
+pattern kick_pat {
+  C2:1/4 >> r:1/4 >> C2:1/4 >> r:1/4
+  >> C2:1/4 >> r:1/4 >> C2:1/4 >> r:1/4
+}
+
+pattern snare_pat {
+  r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4
+  >> r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4
+}
+
+pattern hat_pat {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+synth VoxMain = glottal(440hz, 0.16, 0.74)
+  -> hpf(300hz, 0.16)
+  -> formant(vowel: "eh", mod_depth: 0.32)
+  -> compress(ratio: 2.8, threshold: -14db)
+  -> deess(cutoff: 6500, threshold: -31, ratio: 4.8, attack: 0.0018, release: 0.09, mix: 1.0)
+  -> delay(0.25, 0.28, 0.26)
+
+synth VoxDouble = glottal(440hz, 0.30, 0.56)
+  -> hpf(360hz, 0.14)
+  -> formant(vowel: "oh", mod_depth: 0.28)
+  -> chorus(0.20, 4.4, 0.30)
+  -> doubler(time: 0.022, depth: 0.0032, rate: 0.34, mix: 0.48)
+
+synth Bass = supersaw(110hz, 5, 16, 0.68)
+  -> ladder(720hz, 0.62, 0.22, 0.14)
+  -> drive(1.8, 0.74)
+
+synth ChordPluck = pluck(220hz, decay: 0.992, damping: 0.26, excite: 0.96)
+  -> hpf(220hz, 0.10)
+  -> tilt(amount: 1.4, pivot: 2100, mix: 0.42)
+  -> delay(0.125, 0.22, 0.16)
+
+synth Air = noise("pink")
+  -> hpf(4600hz, 0.08)
+  -> gate(threshold: -50, attack: 0.001, release: 0.05, range: 0.08, mix: 1.0)
+  -> reverb(0.94, 0.20, 0.32, 0.86, 0.030)
+
+track vox_main_track {
+  VoxMain plays (vox_lead_a |> humanize(0.008, 0.06) |> quantize(0.25, 0.72))
+}
+
+track vox_main_b_track {
+  VoxMain plays (vox_lead_b |> humanize(0.008, 0.06) |> quantize(0.25, 0.72))
+}
+
+track vox_double_track {
+  VoxDouble plays (vox_harmony |> humanize(0.006, 0.05) |> quantize(0.25, 0.76))
+}
+
+track bass_track {
+  Bass plays bass_line
+}
+
+track chords_track {
+  ChordPluck plays (chord_plucks |> humanize(0.006, 0.04) |> quantize(0.25, 0.78))
+}
+
+track kick_track {
+  kick(0.52) plays kick_pat
+}
+
+track snare_track {
+  snare(0.62) plays snare_pat
+}
+
+track hat_track {
+  hat(0.05) plays hat_pat
+}
+
+track air_track {
+  Air plays vox_harmony
+}
+
+section verse {
+  kick_track
+  hat_track |> pan(0.10)
+  bass_track
+  chords_track |> pan(-0.12)
+  vox_main_track
+  vox_double_track |> pan(0.22)
+}
+
+section chorus {
+  kick_track
+  snare_track
+  hat_track |> pan(0.14)
+  bass_track
+  chords_track |> pan(-0.10)
+  vox_main_b_track
+  vox_double_track |> pan(0.26)
+  air_track |> pan(0.30)
+}
+
+song glottal_vocal_showcase {
+  ctx tempo = BPM
+  verse
+  chorus
+  chorus
+}
+
+bus drum_bus {
+  inputs: [kick_track, snare_track, hat_track]
+  -> compress(ratio: 2.2, threshold: -14db)
+}
+
+bus music_bus {
+  inputs: [bass_track, chords_track]
+  -> compress(ratio: 1.8, threshold: -12db)
+  -> tilt(amount: 1.2, pivot: 1500, mix: 0.36)
+}
+
+bus vocal_bus {
+  inputs: [vox_main_track, vox_main_b_track, vox_double_track, air_track]
+  -> compress(ratio: 2.6, threshold: -13db)
+  -> exciter(0.18, 5200, 0.58)
+}
+
+bus vocal_space_bus {
+  inputs: [vox_main_track, vox_main_b_track, vox_double_track]
+  -> delay(0.19, 0.24, 0.24)
+  -> reverb(0.94, 0.22, 0.50, 0.84, 0.024)
+}
+
+duck {
+  trigger: drum_bus
+  target: music_bus
+  amount: -2db
+  attack: 8ms
+  release: 130ms
+}
+
+master {
+  mix [
+    drum_bus: -1db,
+    music_bus: -2db,
+    vocal_bus: -1db,
+    vocal_space_bus: -8db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 10khz)
+  -> compress(ratio: 1.9, threshold: -8db)
+  -> saturate(0.08, "tube", 0.30)
+  -> limit(ceiling: -0.30db)
+}
+
+play(glottal_vocal_showcase)
