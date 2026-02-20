@@ -25,6 +25,7 @@ struct CliOptions {
     output_path: String,
     config: RenderConfig,
     analyze_output: bool,
+    analyze_json: bool,
     describe_path: Option<String>,
     list_query: Option<String>,
 }
@@ -76,8 +77,14 @@ fn main() {
             let source = read_source(&opts.path);
             parse_file(&source);
         }
-        Mode::Render => render_to_wav(&opts.path, &opts.output_path, &opts.config, opts.analyze_output),
-        Mode::Play => play_file(&opts.path, &opts.config, opts.analyze_output),
+        Mode::Render => render_to_wav(
+            &opts.path,
+            &opts.output_path,
+            &opts.config,
+            opts.analyze_output,
+            opts.analyze_json,
+        ),
+        Mode::Play => play_file(&opts.path, &opts.config, opts.analyze_output, opts.analyze_json),
         Mode::ListExamples => list_examples(opts.list_query.as_deref()),
         Mode::DescribeExample => {
             if let Some(path) = &opts.describe_path {
@@ -115,6 +122,7 @@ fn print_usage(binary: &str) {
          --sample-rate <hz>      Sample rate (default: 44100)\n\
          --channels <n>          Channel count (default: 2)\n\
          --analyze               Print overall + per-channel audio stats\n\
+         --analyze-json          Print audio stats as single-line JSON\n\
          --list-examples [query] List available .lace examples (optional filter)\n\
          --describe-example <p>  Print quick metadata for one example\n\
          --help                  Show this help"
@@ -423,6 +431,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             output_path: "output.wav".to_string(),
             config: default_config(),
             analyze_output: false,
+            analyze_json: false,
             describe_path: None,
             list_query,
         });
@@ -434,6 +443,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             output_path: "output.wav".to_string(),
             config: default_config(),
             analyze_output: false,
+            analyze_json: false,
             describe_path: Some(args[2].clone()),
             list_query: None,
         });
@@ -476,6 +486,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     let mut output_path = "output.wav".to_string();
     let mut config = default_config();
     let mut analyze_output = false;
+    let mut analyze_json = false;
 
     while i < args.len() {
         match args[i].as_str() {
@@ -539,6 +550,10 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
                 }
             }
             "--analyze" => analyze_output = true,
+            "--analyze-json" => {
+                analyze_output = true;
+                analyze_json = true;
+            }
             "--help" | "-h" => {
                 print_usage(binary);
                 return Err(0);
@@ -558,6 +573,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         output_path,
         config,
         analyze_output,
+        analyze_json,
         describe_path: None,
         list_query: None,
     })
@@ -669,9 +685,48 @@ fn print_audio_stats_line(label: &str, stats: &AudioStats) {
     );
 }
 
-fn print_audio_analysis(samples: &[f32], channels: usize) {
+fn audio_stats_to_json(stats: &AudioStats) -> String {
+    let clip_pct = if stats.total_samples > 0 {
+        (stats.clip_samples as f64 / stats.total_samples as f64) * 100.0
+    } else {
+        0.0
+    };
+    format!(
+        "{{\"peak\":{:.6},\"peak_dbfs\":{:.3},\"rms\":{:.6},\"rms_dbfs\":{:.3},\"crest_factor\":{:.6},\"crest_db\":{:.3},\"dc_offset\":{:.9},\"clip_samples\":{},\"total_samples\":{},\"clip_percent\":{:.6}}}",
+        stats.peak,
+        linear_to_dbfs(stats.peak),
+        stats.rms,
+        linear_to_dbfs(stats.rms),
+        stats.crest_factor,
+        linear_to_dbfs(stats.crest_factor),
+        stats.dc_offset,
+        stats.clip_samples,
+        stats.total_samples,
+        clip_pct
+    )
+}
+
+fn audio_analysis_to_json(overall: &AudioStats, per_channel: &[AudioStats], channels: usize) -> String {
+    let per_channel_json = per_channel
+        .iter()
+        .map(audio_stats_to_json)
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"channels\":{},\"overall\":{},\"per_channel\":[{}]}}",
+        channels.max(1),
+        audio_stats_to_json(overall),
+        per_channel_json
+    )
+}
+
+fn print_audio_analysis(samples: &[f32], channels: usize, as_json: bool) {
     let (overall, per_channel) = analyze_interleaved_audio(samples, channels);
     let ch_count = channels.max(1);
+    if as_json {
+        println!("{}", audio_analysis_to_json(&overall, &per_channel, ch_count));
+        return;
+    }
     println!("Audio Analysis ({} channels):", ch_count);
     print_audio_stats_line("  Overall:", &overall);
     if ch_count > 1 {
@@ -682,7 +737,7 @@ fn print_audio_analysis(samples: &[f32], channels: usize) {
     }
 }
 
-fn play_file(path: &str, config: &RenderConfig, analyze_output: bool) {
+fn play_file(path: &str, config: &RenderConfig, analyze_output: bool, analyze_json: bool) {
     let sample_rate = config.sample_rate as u32;
     let channels = config.channels as u16;
 
@@ -694,7 +749,7 @@ fn play_file(path: &str, config: &RenderConfig, analyze_output: bool) {
         }
     };
     if analyze_output {
-        print_audio_analysis(&samples, config.channels);
+        print_audio_analysis(&samples, config.channels, analyze_json);
     }
 
     if let Err(e) = playback::play_samples(&samples, sample_rate, channels) {
@@ -703,7 +758,7 @@ fn play_file(path: &str, config: &RenderConfig, analyze_output: bool) {
     }
 }
 
-fn render_to_wav(path: &str, output_path: &str, config: &RenderConfig, analyze_output: bool) {
+fn render_to_wav(path: &str, output_path: &str, config: &RenderConfig, analyze_output: bool, analyze_json: bool) {
     let config = RenderConfig {
         sample_rate: config.sample_rate,
         duration_seconds: config.duration_seconds,
@@ -717,7 +772,7 @@ fn render_to_wav(path: &str, output_path: &str, config: &RenderConfig, analyze_o
         }
     };
     if analyze_output {
-        print_audio_analysis(&samples, config.channels);
+        print_audio_analysis(&samples, config.channels, analyze_json);
     }
     match write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16) {
         Ok(()) => println!("Rendered to {}", output_path),
@@ -895,6 +950,21 @@ mod tests {
         let opts = parse_args(&args).expect("parse_args should accept analyze");
         assert_eq!(opts.mode, Mode::Render);
         assert!(opts.analyze_output);
+        assert!(!opts.analyze_json);
+    }
+
+    #[test]
+    fn test_parse_args_supports_analyze_json_flag() {
+        let args = vec![
+            "lovelace".to_string(),
+            "examples/electronic/arcology_pulse.lace".to_string(),
+            "--render".to_string(),
+            "--analyze-json".to_string(),
+        ];
+        let opts = parse_args(&args).expect("parse_args should accept analyze-json");
+        assert_eq!(opts.mode, Mode::Render);
+        assert!(opts.analyze_output, "analyze-json should imply analyze");
+        assert!(opts.analyze_json);
     }
 
     #[test]
@@ -932,6 +1002,17 @@ mod tests {
         assert_eq!(per_channel[1].total_samples, 2);
         assert_eq!(per_channel[1].clip_samples, 0);
         assert_eq!(per_channel[1].rms, 0.0);
+    }
+
+    #[test]
+    fn test_audio_analysis_to_json_contains_expected_keys() {
+        let samples = [1.0f32, 0.0, -1.0, 0.0];
+        let (overall, per_channel) = analyze_interleaved_audio(&samples, 2);
+        let json = audio_analysis_to_json(&overall, &per_channel, 2);
+        assert!(json.contains("\"channels\":2"), "json should contain channels: {}", json);
+        assert!(json.contains("\"overall\""), "json should contain overall section: {}", json);
+        assert!(json.contains("\"per_channel\""), "json should contain per_channel section: {}", json);
+        assert!(json.contains("\"clip_samples\":2"), "json should include clip count: {}", json);
     }
 
     #[test]
