@@ -1,0 +1,320 @@
+// =============================================================================
+// Neural Pressure Cathedral
+// Dense bass-music arrangement with sidechain ducking, send buses,
+// modulation-heavy bass layers, and multi-stage mastering.
+// =============================================================================
+
+const BPM = randomChoice([136, 140, 144, 148])
+const BASS_DRIVE = random(2.2, 3.8)
+const SUB_DRIVE = random(0.7, 1.4)
+const LEAD_DRIVE = random(1.0, 2.3)
+const WOBBLE_RATE = randomChoice([2hz, 3hz, 4hz, 6hz])
+const WOBBLE_DEPTH = random(900, 2400)
+const HAT_BITS = randomInt(8, 12)
+const HAT_RATE = random(0.44, 0.82)
+const AIR_BITS = randomInt(8, 12)
+const AIR_RATE = random(0.32, 0.64)
+
+pattern kick_grid {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_fill {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_grid {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_grid {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_open {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern perc_ticks {
+  C6:1/16 >> C6:1/16 >> C6:1/8 >> C6:1/8 >> C6:1/4 >> C6:1/4
+}
+
+pattern subline {
+  F1:1/4 >> C2:1/8 >> D#2:1/8 >> F1:1/4 >> G1:1/4
+}
+
+pattern bassline_a {
+  F2:1/8 >> F2:1/8 >> G#2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> G#2:1/8 >> F2:1/8
+}
+
+pattern bassline_b {
+  F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> G#2:1/4
+}
+
+pattern wobbleline {
+  F2:1/4 >> C3:1/4 >> D#3:1/4 >> C3:1/4
+}
+
+pattern lead_call {
+  C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> C6:1/4 >> G#5:1/8 >> F5:1/8
+}
+
+pattern lead_reply {
+  G#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
+}
+
+pattern arp_shards {
+  F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
+  >> F6:1/16 >> D#6:1/16 >> C6:1/16 >> G#5:1/16
+  >> F5:1/16 >> C6:1/16 >> D#6:1/16 >> F6:1/16
+  >> D#6:1/16 >> C6:1/16 >> G#5:1/16 >> F5:1/16
+}
+
+pattern pad_chords {
+  [F3 G#3 C4]:2 >> [D#3 G3 A#3]:2
+}
+
+pattern air_noise {
+  C6:1/32 >> D#6:1/32 >> F6:1/32 >> G#6:1/32
+  >> C7:1/32 >> G#6:1/32 >> F6:1/32 >> D#6:1/32
+  >> C6:1/32 >> D#6:1/32 >> F6:1/32 >> G#6:1/32
+  >> C7:1/32 >> F6:1/32 >> D#6:1/32 >> C6:1/32
+}
+
+synth SubAnchor = sine(43hz)
+  -> lpf(170hz, 0.10)
+  -> drive(SUB_DRIVE)
+
+synth BassStack = supersaw(49hz, 7, 26, 0.88)
+  -> ladder(620hz, 0.91, 0.32, 0.22)
+  -> formant(0.60, 0.28)
+  -> drive(BASS_DRIVE)
+
+synth BassFold = supersaw(49hz, 7, 31, 0.90)
+  -> ladder(560hz, 0.96, 0.44, 0.28)
+  -> formant(0.74, 0.38)
+  -> drive(BASS_DRIVE)
+  -> wavefold(3.1, 0.10, 0.88, 4)
+
+synth WobbleGate = saw(49hz)
+  -> lpf_mod(360hz, res: 0.70, mod_depth: WOBBLE_DEPTH) {
+    mod = lfo(WOBBLE_RATE, shape: "triangle")
+  }
+
+synth LeadWire = square(440hz)
+  -> hpf(340hz, 0.18)
+  -> eq_peak(3960, 4.2, 1.8)
+  -> drive(LEAD_DRIVE)
+  -> delay(0.1875, 0.34, 0.24)
+
+synth LeadBloom = saw(440hz)
+  -> hpf(280hz, 0.16)
+  -> chorus(0.34, 6.8, 0.40)
+  -> flanger(0.30, 0.62, 0.39)
+  -> delay(0.25, 0.30, 0.22)
+
+synth ArpGlass = saw(880hz)
+  -> hpf(560hz, 0.12)
+  -> bitcrush(AIR_BITS, AIR_RATE, 0.24)
+  -> phaser(0.33, 0.67, 5)
+  -> delay(0.125, 0.30, 0.28)
+
+synth PadMist = saw(220hz)
+  -> lpf(1820hz, 0.20)
+  -> chorus(0.36, 5.8, 0.44)
+  -> reverb(0.88, 0.32, 0.34, 0.88)
+
+synth AirSpark = saw(1320hz)
+  -> hpf(1180hz, 0.10)
+  -> bitcrush(AIR_BITS, AIR_RATE * 0.82, 0.28)
+  -> stutter(0.03125, 0.125, "pingpong", 0.24)
+  -> reverb(0.74, 0.24, 0.18, 0.80)
+
+track kick_track {
+  kick(0.48) plays kick_grid
+}
+
+track kick_fill_track {
+  kick(0.90) plays kick_fill
+}
+
+track snare_track {
+  snare(0.82) plays snare_grid
+}
+
+track hats_track {
+  hat(0.03) plays hats_grid
+  -> bitcrush(HAT_BITS, HAT_RATE, 0.24)
+}
+
+track hats_open_track {
+  hat(0.10) plays hats_open
+  -> bitcrush(HAT_BITS - 1, HAT_RATE * 0.9, 0.30)
+}
+
+track perc_track {
+  hat(0.06) plays perc_ticks
+  -> stutter(0.03125, 0.125, "reverse", 0.20)
+}
+
+track sub_track {
+  SubAnchor plays subline
+  -> compressor(-18, 2.8, 0.01, 0.10)
+}
+
+track bass_a_track {
+  BassStack plays bassline_a
+  -> compressor(-16, 4.5, 0.01, 0.07)
+}
+
+track bass_b_track {
+  BassFold plays bassline_b
+  -> compressor(-15, 5.0, 0.01, 0.07)
+}
+
+track wobble_track {
+  WobbleGate plays wobbleline
+  -> drive(BASS_DRIVE)
+  -> wavefold(2.7)
+  -> compressor(-15, 5.1, 0.01, 0.07)
+}
+
+track lead_a_track {
+  LeadWire plays lead_call
+}
+
+track lead_b_track {
+  LeadBloom plays lead_reply
+}
+
+track arp_track {
+  ArpGlass plays arp_shards
+}
+
+track pad_track {
+  PadMist plays pad_chords
+}
+
+track air_track {
+  AirSpark plays air_noise
+}
+
+section intake {
+  pad_track
+  kick_track
+}
+
+section pressure {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  hats_track
+  perc_track
+}
+
+section rupture {
+  sub_track
+  bass_b_track
+  wobble_track
+  kick_fill_track
+  snare_track
+  hats_open_track
+  lead_a_track
+  arp_track
+}
+
+section overdrive {
+  sub_track
+  bass_b_track
+  wobble_track
+  kick_fill_track
+  snare_track
+  hats_open_track
+  lead_a_track
+  lead_b_track
+  arp_track
+  pad_track
+  air_track
+}
+
+section residue {
+  sub_track
+  wobble_track
+  kick_track
+  snare_track
+  lead_b_track
+  arp_track
+  air_track
+}
+
+song neural_pressure_cathedral {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intake
+  pressure
+  rupture
+  overdrive
+  overdrive
+  residue
+}
+
+bus drum_bus {
+  inputs: [kick_track, kick_fill_track, snare_track, hats_track, hats_open_track, perc_track]
+  -> compress(ratio: 2.8, threshold: -10db)
+}
+
+bus bass_bus {
+  inputs: []
+  -> compress(ratio: 2.6, threshold: -11db)
+}
+
+bus music_bus {
+  inputs: [lead_a_track, lead_b_track, arp_track, pad_track]
+  -> compress(ratio: 2.2, threshold: -12db)
+}
+
+bus air_bus {
+  inputs: [air_track]
+  -> compress(ratio: 1.9, threshold: -13db)
+}
+
+bus space_bus {
+  inputs: []
+  -> reverb(size: 0.86, damping: 0.28, mix: 0.26)
+}
+
+send(sub_track, bass_bus)
+send(bass_a_track, bass_bus)
+send(bass_b_track, bass_bus)
+send(wobble_track, bass_bus)
+send(lead_a_track, space_bus)
+send(lead_b_track, space_bus)
+send(pad_track, space_bus)
+
+duck {
+  trigger: drum_bus
+  target: music_bus
+  amount: -4db
+  attack: 8ms
+  release: 120ms
+}
+
+master {
+  mix [
+    drum_bus: -1db,
+    bass_bus: -2db,
+    music_bus: -3db,
+    air_bus: -4db,
+    space_bus: -8db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(neural_pressure_cathedral)
