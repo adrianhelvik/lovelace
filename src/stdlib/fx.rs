@@ -1267,6 +1267,8 @@ pub struct Wavefolder {
     oversample: usize,
     /// DC blocker state.
     dc_state: [f64; 2],
+    /// Previous dry sample for sub-sample interpolation.
+    prev_input: f64,
 }
 
 impl Wavefolder {
@@ -1281,6 +1283,7 @@ impl Wavefolder {
             mix: 1.0,
             oversample: 1,
             dc_state: [0.0; 2],
+            prev_input: 0.0,
         }
     }
 
@@ -1341,16 +1344,27 @@ impl Wavefolder {
 impl Processor for Wavefolder {
     fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let input = inputs.first().copied().unwrap_or(&[]);
+        let os = self.oversample.clamp(1, 4);
+        let os_inv = 1.0 / os as f64;
 
         for (i, sample) in output.iter_mut().enumerate() {
             let dry = input.get(i).copied().unwrap_or(0.0) as f64;
 
-            // Apply wavefold
-            let wet = if self.symmetry.abs() < 0.01 {
-                Self::fold(dry, self.amount)
-            } else {
-                Self::asymmetric_fold(dry, self.amount, self.symmetry)
-            };
+            // Optional oversampling: interpolate sub-samples between previous
+            // and current input, fold at the higher rate, then average.
+            let mut wet_sum = 0.0;
+            for sub in 0..os {
+                let t = (sub + 1) as f64 * os_inv;
+                let x = self.prev_input + (dry - self.prev_input) * t;
+                let folded = if self.symmetry.abs() < 0.01 {
+                    Self::fold(x, self.amount)
+                } else {
+                    Self::asymmetric_fold(x, self.amount, self.symmetry)
+                };
+                wet_sum += folded;
+            }
+            self.prev_input = dry;
+            let wet = wet_sum * os_inv;
 
             // DC block the folded signal
             let wet = self.dc_block(wet);
@@ -1372,6 +1386,7 @@ impl Processor for Wavefolder {
 
     fn reset(&mut self) {
         self.dc_state = [0.0; 2];
+        self.prev_input = 0.0;
     }
 
     fn debug_name(&self) -> &'static str {
@@ -2350,6 +2365,38 @@ mod tests {
         assert!(last.abs() < 1.0, "Output should be bounded, got {}", last);
         // The folded signal should differ from input
         assert!((last - 0.3).abs() < 0.5, "Wavefolder output should be close to expected range");
+    }
+
+    #[test]
+    fn test_wavefolder_oversample_changes_output() {
+        let ctx = make_ctx(44100.0, 1024);
+        let input: Vec<f32> = (0..1024)
+            .map(|i| {
+                // High-frequency content makes aliasing behavior easier to observe.
+                let t = i as f64 / 44100.0;
+                (2.0 * PI * 7000.0 * t).sin() as f32 * 0.9
+            })
+            .collect();
+
+        let mut low_os = Wavefolder::new(4.0).with_symmetry(0.2).with_mix(1.0).with_oversample(1);
+        let mut high_os = Wavefolder::new(4.0).with_symmetry(0.2).with_mix(1.0).with_oversample(4);
+
+        let mut out_low = vec![0.0f32; 1024];
+        let mut out_high = vec![0.0f32; 1024];
+        low_os.process(&ctx, &[&input], &mut out_low);
+        high_os.process(&ctx, &[&input], &mut out_high);
+
+        let mean_abs_diff: f32 = out_low
+            .iter()
+            .zip(out_high.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f32>() / out_low.len() as f32;
+
+        assert!(
+            mean_abs_diff > 0.001,
+            "oversampling should materially change folded output (diff={})",
+            mean_abs_diff
+        );
     }
 
     #[test]

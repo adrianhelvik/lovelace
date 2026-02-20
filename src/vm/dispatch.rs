@@ -1075,18 +1075,20 @@ impl VM {
         });
 
         // Wavefolder - for aggressive harmonic distortion
-        // Usage: wavefold(amount) or wavefold(amount, symmetry, mix)
-        self.define_native_variadic("wavefold", 1, 3, |vm, args| {
+        // Usage: wavefold(amount) or wavefold(amount, symmetry, mix, oversample)
+        self.define_native_variadic("wavefold", 1, 4, |vm, args| {
             use crate::stdlib::Wavefolder;
 
             let amount = args[0].as_float().unwrap_or(2.0);
             let symmetry = args[1].as_float().unwrap_or(0.0);
             let mix = args[2].as_float().unwrap_or(1.0);
+            let oversample = args[3].as_float().unwrap_or(1.0) as usize;
 
             let processor = Box::new(
                 Wavefolder::new(amount)
                     .with_symmetry(symmetry)
                     .with_mix(mix)
+                    .with_oversample(oversample)
             );
 
             let audio = vm.audio.as_mut()
@@ -3562,6 +3564,10 @@ mod tests {
         let native = vm.natives.get("bitcrush").expect("bitcrush should exist");
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 3);
+
+        let native = vm.natives.get("wavefold").expect("wavefold should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 4);
 
         let native = vm.natives.get("random").expect("random should exist");
         assert_eq!(native.min_arity, 0);
