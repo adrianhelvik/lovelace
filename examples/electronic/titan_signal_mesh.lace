@@ -1,0 +1,222 @@
+// =============================================================================
+// Titan Signal Mesh
+// Large-form electro pressure arc with layered percussion, dual bass rails,
+// and three-bus macro mix glue.
+// =============================================================================
+
+const BPM = 154
+
+pattern kick_anchor {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_surge {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_lane {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_micro {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_open {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern bass_grid {
+  E2:1/8 >> E2:1/8 >> G2:1/8 >> B2:1/8 >> D3:1/8 >> B2:1/8 >> G2:1/8 >> E2:1/8
+}
+
+pattern bass_break {
+  E2:1/4 >> B2:1/8 >> D3:1/8 >> E3:1/4 >> D3:1/8 >> B2:1/8 >> G2:1/4
+}
+
+pattern lead_arc {
+  B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> B5:1/4 >> G5:1/8 >> E5:1/8
+}
+
+pattern lead_reply {
+  G4:1/8 >> B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> E5:1/8 >> D5:1/8 >> B4:1/8
+}
+
+pattern chord_bed {
+  [E3 G3 B3]:2 >> [D3 F#3 A3]:2
+}
+
+pattern arp_spark {
+  E5:1/16 >> G5:1/16 >> B5:1/16 >> D6:1/16
+  >> E6:1/16 >> D6:1/16 >> B5:1/16 >> G5:1/16
+  >> E5:1/16 >> G5:1/16 >> B5:1/16 >> D6:1/16
+  >> E6:1/16 >> B5:1/16 >> G5:1/16 >> E5:1/16
+}
+
+synth BassCore = supersaw(49hz, 7, 22, 0.83)
+  -> ladder(620hz, 0.86, 0.33, 0.23)
+  -> formant(0.59, 0.25)
+  -> drive(2.6)
+
+synth BassRaze = supersaw(49hz, 7, 28, 0.87)
+  -> ladder(575hz, 0.91, 0.39, 0.26)
+  -> formant(0.67, 0.31)
+  -> drive(3.0)
+  -> wavefold(2.9)
+
+synth LeadShard = square(440hz)
+  -> hpf(330hz, 0.2)
+  -> eq_peak(3600, 4.3, 2.0)
+  -> delay(0.1875, 0.34, 0.22)
+
+synth LeadMist = saw(440hz)
+  -> hpf(255hz, 0.16)
+  -> chorus(0.34, 7.1, 0.4)
+  -> delay(0.25, 0.29, 0.2)
+
+synth PadBloom = saw(220hz)
+  -> lpf(1940hz, 0.18)
+  -> chorus(0.36, 6.6, 0.43)
+  -> reverb(0.93, 0.34, 0.36, 0.92)
+
+synth ArpGlass = saw(880hz)
+  -> hpf(520hz, 0.12)
+  -> delay(0.125, 0.31, 0.27)
+  -> reverb(0.7, 0.22, 0.18, 0.85)
+
+track kick_anchor_track {
+  kick(0.45) plays kick_anchor
+}
+
+track kick_surge_track {
+  kick(1.0) plays kick_surge
+}
+
+track snare_track {
+  snare(0.8) plays snare_lane
+}
+
+track hats_micro_track {
+  hat(0.03) plays hats_micro
+}
+
+track hats_open_track {
+  hat(0.1) plays hats_open
+}
+
+track bass_a_track {
+  BassCore plays bass_grid
+  -> compressor(-17, 4.0, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_b_track {
+  BassRaze plays bass_break
+  -> compressor(-16, 4.6, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_a_track {
+  LeadShard plays lead_arc
+}
+
+track lead_b_track {
+  LeadMist plays lead_reply
+}
+
+track pad_track {
+  PadBloom plays chord_bed
+}
+
+track arp_track {
+  ArpGlass plays arp_spark
+}
+
+section boot {
+  pad_track
+  kick_anchor_track
+}
+
+section stride {
+  bass_a_track
+  kick_anchor_track
+  snare_track
+  hats_micro_track
+}
+
+section uplink {
+  bass_b_track
+  kick_surge_track
+  snare_track
+  hats_micro_track
+  lead_a_track
+}
+
+section mesh {
+  bass_b_track
+  kick_surge_track
+  snare_track
+  hats_open_track
+  lead_a_track
+  lead_b_track
+  pad_track
+  arp_track
+}
+
+section collapse {
+  bass_a_track
+  kick_anchor_track
+  snare_track
+  lead_b_track
+  arp_track
+}
+
+section outro {
+  pad_track
+  bass_a_track
+  lead_b_track
+}
+
+song titan_signal_mesh {
+  ctx tempo = BPM
+  ctx time = 4/4
+  boot
+  stride
+  uplink
+  mesh
+  mesh
+  collapse
+  outro
+}
+
+bus drums_bus {
+  inputs: [kick_anchor_track, kick_surge_track, snare_track, hats_micro_track, hats_open_track]
+  -> compress(ratio: 2.6, threshold: -10db)
+}
+
+bus low_bus {
+  inputs: [bass_a_track, bass_b_track]
+  -> compress(ratio: 2.2, threshold: -11db)
+}
+
+bus music_bus {
+  inputs: [lead_a_track, lead_b_track, pad_track, arp_track]
+  -> compress(ratio: 1.9, threshold: -12db)
+}
+
+master {
+  mix [
+    drums_bus: -1db,
+    low_bus: -2db,
+    music_bus: -2db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(titan_signal_mesh)
