@@ -2997,9 +2997,14 @@ impl VM {
         match callee {
             Value::Closure(closure) => {
                 if arg_count != closure.function.arity as usize {
+                    let name = if closure.function.name.is_empty() {
+                        "<closure>"
+                    } else {
+                        closure.function.name.as_str()
+                    };
                     return Err(RuntimeError::new(format!(
-                        "expected {} arguments but got {}",
-                        closure.function.arity, arg_count
+                        "{} expected {} arguments but got {}",
+                        name, closure.function.arity, arg_count
                     )));
                 }
 
@@ -3015,13 +3020,13 @@ impl VM {
                 if arg_count < native.min_arity as usize || arg_count > native.arity as usize {
                     if native.min_arity == native.arity {
                         return Err(RuntimeError::new(format!(
-                            "expected {} arguments but got {}",
-                            native.arity, arg_count
+                            "{} expected {} arguments but got {}",
+                            native.name, native.arity, arg_count
                         )));
                     } else {
                         return Err(RuntimeError::new(format!(
-                            "expected {}-{} arguments but got {}",
-                            native.min_arity, native.arity, arg_count
+                            "{} expected {}-{} arguments but got {}",
+                            native.name, native.min_arity, native.arity, arg_count
                         )));
                     }
                 }
@@ -3344,6 +3349,26 @@ mod tests {
         let native = vm.natives.get("reverb").expect("reverb should exist");
         assert_eq!(native.min_arity, 3);
         assert_eq!(native.arity, 4);
+
+        let native = vm.natives.get("compress").expect("compress should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 4);
+
+        let native = vm.natives.get("compressor").expect("compressor should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 4);
+
+        let native = vm.natives.get("eq").expect("eq should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 4);
+
+        let native = vm.natives.get("limit").expect("limit should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 2);
+
+        let native = vm.natives.get("mix").expect("mix should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 2);
 
         let native = vm.natives.get("kick").expect("kick should exist");
         assert_eq!(native.min_arity, 0);
