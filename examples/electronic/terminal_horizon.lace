@@ -1,0 +1,119 @@
+// =============================================================================
+// Terminal Horizon
+// Progressive bass arrangement with layered leads, motion pads, and FX tails.
+// =============================================================================
+
+const BPM = 150
+
+pattern riff_a {
+  D2:1/4 >> D2:1/8 >> F2:1/8 >> A2:1/4
+  >> C3:1/8 >> A2:1/8 >> F2:1/4 >> D2:1/4
+}
+
+pattern riff_b {
+  D2:1/8 >> F2:1/8 >> A2:1/8 >> C3:1/8
+  >> A2:1/8 >> F2:1/8 >> D2:1/4 >> D2:1/4
+}
+
+pattern subline {
+  D1:2 >> C1:2
+}
+
+pattern lead_motif {
+  A4:1/8 >> C5:1/8 >> D5:1/4 >> F5:1/8 >> D5:1/8 >> C5:1/4
+}
+
+pattern top_arp {
+  D5:1/16 >> F5:1/16 >> A5:1/16 >> C6:1/16
+  >> A5:1/16 >> F5:1/16 >> D5:1/16 >> C5:1/16
+}
+
+pattern pad_scene {
+  [D3 F3 A3]:2 >> [C3 E3 G3]:2
+}
+
+synth BassCore = supersaw(58hz, 6, 20, 0.8)
+  -> ladder(760hz, 0.74, 0.2, 0.16)
+  -> formant(0.55, 0.25)
+  -> eq_peak(1050, 3.5, 1.2)
+  -> drive(1.9)
+
+synth SubCore = sine(58hz)
+  -> lpf(130hz, 0.1)
+
+synth LeadCore = square(440hz)
+  -> hpf(320hz, 0.2)
+  -> eq_peak(2600, 4.0, 1.8)
+  -> delay(0.25, 0.34, 0.22)
+
+synth Air = saw(330hz)
+  -> lpf(4200hz, 0.2)
+  -> chorus(0.3, 8.5, 0.4)
+  -> reverb(0.72, 0.33, 0.32)
+
+synth ArpCore = triangle(440hz)
+  -> formant(0.35, 0.12)
+  -> eq_peak(3200, 2.5, 2.2)
+  -> delay(0.125, 0.28, 0.25)
+
+track bass_intro {
+  BassCore plays riff_a
+  -> compressor(-19, 2.8, 0.01, 0.09)
+}
+
+track bass_drop {
+  BassCore plays riff_b
+  -> compressor(-16, 3.6, 0.01, 0.08)
+  -> limit(-0.9, 0.04)
+}
+
+track sub_track {
+  SubCore plays subline
+}
+
+track lead_track {
+  LeadCore plays lead_motif
+}
+
+track arp_track {
+  ArpCore plays top_arp
+}
+
+track pad_track {
+  Air plays pad_scene
+}
+
+section intro {
+  pad_track
+  bass_intro
+}
+
+section build {
+  bass_intro
+  sub_track
+  arp_track
+}
+
+section drop {
+  bass_drop
+  sub_track
+  lead_track
+  arp_track
+}
+
+section outro {
+  pad_track
+  sub_track
+}
+
+song terminal_horizon {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intro
+  build
+  drop
+  drop
+  outro
+}
+
+play(terminal_horizon)
