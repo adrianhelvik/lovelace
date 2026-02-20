@@ -1761,6 +1761,101 @@ impl Default for Eq {
     }
 }
 
+/// One-knob tilt EQ.
+///
+/// Positive amount brightens (boost highs / cut lows), negative amount darkens.
+/// Internally this splits the signal into low/high components around a pivot
+/// frequency and applies opposite gains.
+pub struct TiltEq {
+    amount_db: f64,
+    pivot_freq: f64,
+    mix: f64,
+    sample_rate: f64,
+    low_state: f64,
+    low_coeff: f64,
+    needs_update: bool,
+}
+
+impl TiltEq {
+    pub fn new(amount_db: f64, pivot_freq: f64, mix: f64) -> Self {
+        Self {
+            amount_db: amount_db.clamp(-24.0, 24.0),
+            pivot_freq: pivot_freq.clamp(60.0, 12000.0),
+            mix: mix.clamp(0.0, 1.0),
+            sample_rate: 44100.0,
+            low_state: 0.0,
+            low_coeff: 0.0,
+            needs_update: true,
+        }
+    }
+
+    fn db_to_linear(db: f64) -> f64 {
+        10.0_f64.powf(db / 20.0)
+    }
+
+    fn update_coeff(&mut self) {
+        let omega = 2.0 * PI * self.pivot_freq / self.sample_rate.max(1.0);
+        self.low_coeff = (-omega).exp().clamp(0.0, 0.999999);
+        self.needs_update = false;
+    }
+}
+
+impl Processor for TiltEq {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.needs_update = true;
+        }
+        if self.needs_update {
+            self.update_coeff();
+        }
+
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+        let a = self.low_coeff;
+        let low_gain = Self::db_to_linear(-0.5 * self.amount_db) as f32;
+        let high_gain = Self::db_to_linear(0.5 * self.amount_db) as f32;
+        let mix = self.mix as f32;
+        let dry_mix = 1.0 - mix;
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+            let low = ((1.0 - a) as f32) * dry + (a as f32) * self.low_state as f32;
+            self.low_state = low as f64;
+            let high = dry - low;
+            let wet = low * low_gain + high * high_gain;
+            *sample = dry * dry_mix + wet * mix;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "amount" | "tilt" | "db" | "gain" => {
+                self.amount_db = (value as f64).clamp(-24.0, 24.0);
+            }
+            "pivot" | "freq" | "cutoff" => {
+                self.pivot_freq = (value as f64).clamp(60.0, 12000.0);
+                self.needs_update = true;
+            }
+            "mix" | "wet" => {
+                self.mix = (value as f64).clamp(0.0, 1.0);
+            }
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.low_state = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "TiltEq"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(TiltEq::new(self.amount_db, self.pivot_freq, self.mix)))
+    }
+}
+
 /// Brick-wall limiter.
 pub struct Limiter {
     ceiling: f64,      // dB
@@ -3674,6 +3769,71 @@ mod tests {
         for (inp, out) in input.iter().zip(output.iter()) {
             assert!((inp - out).abs() < 0.001, "0dB peak band should pass through, got diff {}", (inp - out).abs());
         }
+    }
+
+    fn goertzel_mag(samples: &[f32], sample_rate: f64, target_freq: f64) -> f64 {
+        let omega = 2.0 * PI * target_freq / sample_rate;
+        let coeff = 2.0 * omega.cos();
+        let mut s_prev = 0.0;
+        let mut s_prev2 = 0.0;
+
+        for &x in samples {
+            let s = x as f64 + coeff * s_prev - s_prev2;
+            s_prev2 = s_prev;
+            s_prev = s;
+        }
+
+        let real = s_prev - s_prev2 * omega.cos();
+        let imag = s_prev2 * omega.sin();
+        (real * real + imag * imag).sqrt()
+    }
+
+    #[test]
+    fn test_tilt_eq_mix_zero_passthrough() {
+        let ctx = make_ctx(44100.0, 128);
+        let input: Vec<f32> = (0..128)
+            .map(|i| ((2.0 * PI * 440.0 * i as f64 / 44100.0).sin() * 0.4) as f32)
+            .collect();
+
+        let mut tilt = TiltEq::new(8.0, 1200.0, 0.0);
+        let mut output = vec![0.0f32; 128];
+        tilt.process(&ctx, &[&input], &mut output);
+
+        assert_buffers_close(&input, &output, 1e-7);
+    }
+
+    #[test]
+    fn test_tilt_eq_positive_amount_brightens_relative_balance() {
+        let sample_rate = 44100.0;
+        let block_size = 4096;
+        let ctx = make_ctx(sample_rate, block_size);
+        let input: Vec<f32> = (0..block_size)
+            .map(|i| {
+                let t = i as f64 / sample_rate;
+                ((2.0 * PI * 220.0 * t).sin() * 0.45 + (2.0 * PI * 5500.0 * t).sin() * 0.35) as f32
+            })
+            .collect();
+
+        let mut bright = TiltEq::new(12.0, 1400.0, 1.0);
+        let mut dark = TiltEq::new(-12.0, 1400.0, 1.0);
+        let mut bright_out = vec![0.0f32; block_size];
+        let mut dark_out = vec![0.0f32; block_size];
+        bright.process(&ctx, &[&input], &mut bright_out);
+        dark.process(&ctx, &[&input], &mut dark_out);
+
+        let bright_low = goertzel_mag(&bright_out, sample_rate, 220.0);
+        let bright_high = goertzel_mag(&bright_out, sample_rate, 5500.0);
+        let dark_low = goertzel_mag(&dark_out, sample_rate, 220.0);
+        let dark_high = goertzel_mag(&dark_out, sample_rate, 5500.0);
+
+        let bright_ratio = bright_high / bright_low.max(1e-9);
+        let dark_ratio = dark_high / dark_low.max(1e-9);
+        assert!(
+            bright_ratio > dark_ratio * 2.0,
+            "positive tilt should raise high/low balance: bright={} dark={}",
+            bright_ratio,
+            dark_ratio
+        );
     }
 
     #[test]

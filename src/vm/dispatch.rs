@@ -1362,6 +1362,52 @@ impl VM {
         )
     }
 
+    fn parse_tilt_params(args: &[Value]) -> (f64, f64, f64) {
+        let default_amount = 0.0;
+        let default_pivot = 1200.0;
+        let default_mix = 1.0;
+
+        if let Value::Object(obj) = &args[0] {
+            let amount = obj
+                .get("amount")
+                .or_else(|| obj.get("tilt"))
+                .or_else(|| obj.get("db"))
+                .or_else(|| obj.get("gain"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_amount)
+                .clamp(-24.0, 24.0);
+            let pivot = obj
+                .get("pivot")
+                .or_else(|| obj.get("freq"))
+                .or_else(|| obj.get("cutoff"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_pivot)
+                .clamp(60.0, 12000.0);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            return (amount, pivot, mix);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let amount = args[0].as_float().unwrap_or(default_amount).clamp(-24.0, 24.0);
+        let pivot = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_pivot).clamp(60.0, 12000.0)
+        } else {
+            default_pivot
+        };
+        let mix = if provided >= 3 {
+            args[2].as_float().unwrap_or(default_mix).clamp(0.0, 1.0)
+        } else {
+            default_mix
+        };
+
+        (amount, pivot, mix)
+    }
+
     fn db_to_linear(db: f64) -> f64 {
         10.0_f64.powf(db / 20.0)
     }
@@ -1856,6 +1902,18 @@ impl VM {
             let gain_db = args[1].as_float().unwrap_or(0.0);
             let q = args[2].as_float().unwrap_or(1.0);
             let processor = Box::new(Eq::new().add_band(freq, gain_db, q));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native_variadic("tilt", 1, 3, |vm, args| {
+            use crate::stdlib::TiltEq;
+            let (amount, pivot, mix) = Self::parse_tilt_params(args);
+            let processor = Box::new(TiltEq::new(amount, pivot, mix));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4725,6 +4783,10 @@ mod tests {
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 4);
 
+        let native = vm.natives.get("tilt").expect("tilt should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 3);
+
         let native = vm.natives.get("bitcrush").expect("bitcrush should exist");
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 3);
@@ -5231,6 +5293,38 @@ mod tests {
         assert_eq!(symmetry, -0.12);
         assert_eq!(mix, 0.55);
         assert_eq!(oversample, 6);
+    }
+
+    #[test]
+    fn test_parse_tilt_params_supports_positional_args() {
+        let args = [
+            Value::Float(6.0),
+            Value::Float(1800.0),
+            Value::Float(0.62),
+        ];
+        let (amount, pivot, mix) = VM::parse_tilt_params(&args);
+        assert_eq!(amount, 6.0);
+        assert_eq!(pivot, 1800.0);
+        assert_eq!(mix, 0.62);
+    }
+
+    #[test]
+    fn test_parse_tilt_params_supports_object_args() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("db".to_string(), Value::Float(-4.0));
+        obj.insert("pivot".to_string(), Value::Float(950.0));
+        obj.insert("wet".to_string(), Value::Float(0.48));
+        let args = [
+            Value::Object(vm.heap.alloc(obj)),
+            Value::None,
+            Value::None,
+        ];
+
+        let (amount, pivot, mix) = VM::parse_tilt_params(&args);
+        assert_eq!(amount, -4.0);
+        assert_eq!(pivot, 950.0);
+        assert_eq!(mix, 0.48);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Effects tests - verify audio effects processing.
 //!
-//! Tests delay, reverb, gate, tremolo/vibrato, drive/saturation, wavefolder, compressor, and stutter effects.
+//! Tests delay, reverb, gate, tremolo/vibrato, tilt EQ, drive/saturation, wavefolder, compressor, and stutter effects.
 
 mod audio_fft;
 
@@ -244,6 +244,46 @@ fn test_deess_reduces_high_band_energy() {
         "deess should preserve low/mid body: dry_low={:.4}, deess_low={:.4}",
         dry_low,
         deess_low
+    );
+}
+
+// ============================================================================
+// Tilt EQ Tests
+// ============================================================================
+
+#[test]
+fn test_tilt_eq_positive_amount_brightens_spectrum() {
+    let dry = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let bright = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> tilt(8.0, 1600.0, 1.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry_samples = render_to_samples(dry, 1.2);
+    let bright_samples = render_to_samples(bright, 1.2);
+
+    let dry_spec = compute_spectrum(&hanning_window(&dry_samples), SAMPLE_RATE);
+    let bright_spec = compute_spectrum(&hanning_window(&bright_samples), SAMPLE_RATE);
+    let dry_centroid = spectral_centroid(&dry_spec);
+    let bright_centroid = spectral_centroid(&bright_spec);
+
+    assert!(
+        bright_centroid > dry_centroid * 1.06,
+        "positive tilt should brighten spectrum: dry={:.0}Hz bright={:.0}Hz",
+        dry_centroid,
+        bright_centroid
     );
 }
 
@@ -1234,6 +1274,7 @@ fn test_effects_maintain_reasonable_levels() {
         ("gate", r#"fx = gate(threshold: -38, attack: 0.004, release: 0.08, range: 0.08, mix: 1.0)"#),
         ("tremolo", r#"fx = tremolo(rate: 5.0, depth: 0.55, mix: 1.0)"#),
         ("vibrato", r#"fx = vibrato(rate: 5.5, depth: 0.0032, mix: 0.85)"#),
+        ("tilt", r#"fx = tilt(amount: 3.0, pivot: 1500, mix: 0.6)"#),
         ("drive", r#"fx = drive(2.0)"#),
         ("doubler", r#"fx = doubler(time: 0.024, depth: 0.004, rate: 0.35, mix: 0.55)"#),
         ("compressor", r#"fx = compressor(threshold: -12, ratio: 3, attack: 0.01, release: 0.1)"#),
