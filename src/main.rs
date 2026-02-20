@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use lovelace::lexer::{Lexer, TokenKind};
 use lovelace::parser::Parser;
 use lovelace::playback;
-use lovelace::{render_file_to_samples, write_wav, RenderConfig, DEFAULT_RNG_SEED};
+use lovelace::{render_file_to_samples, render_file_to_samples_capped, write_wav, RenderConfig, DEFAULT_RNG_SEED};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -19,6 +19,7 @@ enum Mode {
     ListExamples,
     DescribeExample,
     ExampleSmoke,
+    ExampleSmokeRender,
 }
 
 struct CliOptions {
@@ -119,6 +120,14 @@ fn main() {
             }
         }
         Mode::ExampleSmoke => smoke_examples(opts.smoke_query.as_deref()),
+        Mode::ExampleSmokeRender => smoke_render_examples(
+            opts.smoke_query.as_deref(),
+            &opts.config,
+            opts.seed_from_file,
+            opts.randomize_seed,
+            opts.print_seed,
+            opts.seed_out.as_deref(),
+        ),
     }
 }
 
@@ -161,6 +170,7 @@ fn print_usage(binary: &str) {
          --list-examples [query] List available .lace examples (optional filter)\n\
          --describe-example <p>  Print quick metadata for one example\n\
          --example-smoke [query] Compile-smoke examples (parse/resolve/compile)\n\
+         --example-smoke-render [query] Render-smoke examples (short, no output files)\n\
          --help                  Show this help"
     );
 }
@@ -430,6 +440,134 @@ fn smoke_examples(query: Option<&str>) {
     }
 }
 
+const EXAMPLE_SMOKE_RENDER_MAX_DURATION_SECONDS: f64 = 0.35;
+
+fn smoke_render_examples(
+    query: Option<&str>,
+    config: &RenderConfig,
+    seed_from_file: bool,
+    randomize_seed: bool,
+    print_seed: bool,
+    seed_out: Option<&str>,
+) {
+    let root = Path::new("examples");
+    let mut files = Vec::new();
+    if let Err(e) = collect_lace_files(root, &mut files) {
+        eprintln!("Error reading examples: {}", e);
+        process::exit(1);
+    }
+    files.sort();
+
+    if files.is_empty() {
+        eprintln!("No .lace examples found under {}", root.display());
+        process::exit(1);
+    }
+
+    let mut selected = Vec::new();
+    for path in files {
+        match read_example_metadata(&path) {
+            Ok(meta) => {
+                if example_matches_query(&path, &meta.title, query) {
+                    selected.push(path);
+                }
+            }
+            Err(err) => {
+                eprintln!("Skipping unreadable example {}: {}", path.display(), err);
+            }
+        }
+    }
+
+    if selected.is_empty() {
+        if let Some(q) = query {
+            eprintln!("No examples matched query: {}", q);
+        } else {
+            eprintln!("No readable examples found.");
+        }
+        process::exit(1);
+    }
+
+    let capped_duration = config.duration_seconds.min(EXAMPLE_SMOKE_RENDER_MAX_DURATION_SECONDS);
+    let (rng_seed, rng_seed_source) = effective_rng_seed(config, seed_from_file, randomize_seed);
+    let smoke_config = RenderConfig {
+        sample_rate: config.sample_rate,
+        duration_seconds: capped_duration,
+        channels: config.channels,
+        rng_seed: Some(rng_seed),
+    };
+
+    write_seed_out(seed_out, rng_seed, rng_seed_source);
+    if print_seed || randomize_seed {
+        eprintln!("RNG seed: {} ({})", rng_seed, rng_seed_source);
+    }
+
+    println!(
+        "Example render smoke: {} examples, {:.3}s, {:.0} Hz, {} channels",
+        selected.len(),
+        smoke_config.duration_seconds,
+        smoke_config.sample_rate,
+        smoke_config.channels
+    );
+
+    let total_examples = selected.len();
+    let mut skipped = 0usize;
+    let mut failures = Vec::new();
+    for path in selected {
+        if let Some(reason) = example_smoke_skip_reason(&path) {
+            println!("  [skip] {:<56} [{}]", path.display(), reason);
+            skipped += 1;
+            continue;
+        }
+
+        let started = Instant::now();
+        match render_file_to_samples_capped(&path, &smoke_config) {
+            Ok(samples) => {
+                let frames = if smoke_config.channels > 0 {
+                    samples.len() / smoke_config.channels
+                } else {
+                    0
+                };
+                let peak = samples
+                    .iter()
+                    .fold(0.0f32, |acc, &s| acc.max(s.abs()));
+                println!(
+                    "  [ok]   {:<56} {:>7} frames, peak {:>6.3} ({:.1} ms)",
+                    path.display(),
+                    frames,
+                    peak,
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            Err(err) => {
+                println!("  [fail] {}", path.display());
+                failures.push(format!("{}: {}", path.display(), err));
+            }
+        }
+    }
+
+    if failures.is_empty() {
+        let passed = total_examples.saturating_sub(skipped);
+        println!(
+            "Render smoke passed: {} ok, {} skipped, {} total.",
+            passed,
+            skipped,
+            total_examples
+        );
+    } else {
+        let passed = total_examples.saturating_sub(skipped + failures.len());
+        eprintln!(
+            "Render smoke failed: {} failed, {} ok, {} skipped, {} total.",
+            failures.len(),
+            passed,
+            skipped,
+            total_examples
+        );
+        for failure in failures {
+            eprintln!("  - {}", failure);
+        }
+        process::exit(1);
+    }
+}
+
 fn resolve_example_path(input: &str) -> Result<PathBuf, String> {
     let direct = PathBuf::from(input);
     if direct.exists() {
@@ -687,6 +825,13 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             idx += 1;
         }
         (String::new(), idx, Mode::ExampleSmoke)
+    } else if args[1] == "--example-smoke-render" {
+        let mut idx = 2;
+        if idx < args.len() && !args[idx].starts_with('-') {
+            smoke_query = Some(args[idx].clone());
+            idx += 1;
+        }
+        (String::new(), idx, Mode::ExampleSmokeRender)
     } else if args[1] == "--example" {
         if args.len() < 3 {
             eprintln!("--example expects an example name or path");
@@ -729,22 +874,22 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     while i < args.len() {
         match args[i].as_str() {
             "--lex" => {
-                if mode == Mode::ExampleSmoke {
-                    eprintln!("--lex cannot be combined with --example-smoke");
+                if matches!(mode, Mode::ExampleSmoke | Mode::ExampleSmokeRender) {
+                    eprintln!("--lex cannot be combined with --example-smoke* modes");
                     return Err(1);
                 }
                 mode = Mode::Lex;
             }
             "--parse" => {
-                if mode == Mode::ExampleSmoke {
-                    eprintln!("--parse cannot be combined with --example-smoke");
+                if matches!(mode, Mode::ExampleSmoke | Mode::ExampleSmokeRender) {
+                    eprintln!("--parse cannot be combined with --example-smoke* modes");
                     return Err(1);
                 }
                 mode = Mode::Parse;
             }
             "--render" => {
-                if mode == Mode::ExampleSmoke {
-                    eprintln!("--render cannot be combined with --example-smoke");
+                if matches!(mode, Mode::ExampleSmoke | Mode::ExampleSmokeRender) {
+                    eprintln!("--render cannot be combined with --example-smoke* modes");
                     return Err(1);
                 }
                 mode = Mode::Render;
@@ -754,8 +899,8 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
                 }
             }
             "--output" => {
-                if mode == Mode::ExampleSmoke {
-                    eprintln!("--output is not supported with --example-smoke");
+                if matches!(mode, Mode::ExampleSmoke | Mode::ExampleSmokeRender) {
+                    eprintln!("--output is not supported with --example-smoke* modes");
                     return Err(1);
                 }
                 i += 1;
@@ -896,23 +1041,23 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
                 seed_out = Some(args[i].clone());
             }
             "--analyze" => {
-                if mode == Mode::ExampleSmoke {
-                    eprintln!("--analyze is not supported with --example-smoke");
+                if matches!(mode, Mode::ExampleSmoke | Mode::ExampleSmokeRender) {
+                    eprintln!("--analyze is not supported with --example-smoke* modes");
                     return Err(1);
                 }
                 analyze_output = true;
             }
             "--analyze-json" => {
-                if mode == Mode::ExampleSmoke {
-                    eprintln!("--analyze-json is not supported with --example-smoke");
+                if matches!(mode, Mode::ExampleSmoke | Mode::ExampleSmokeRender) {
+                    eprintln!("--analyze-json is not supported with --example-smoke* modes");
                     return Err(1);
                 }
                 analyze_output = true;
                 analyze_json = true;
             }
             "--analyze-json-out" => {
-                if mode == Mode::ExampleSmoke {
-                    eprintln!("--analyze-json-out is not supported with --example-smoke");
+                if matches!(mode, Mode::ExampleSmoke | Mode::ExampleSmokeRender) {
+                    eprintln!("--analyze-json-out is not supported with --example-smoke* modes");
                     return Err(1);
                 }
                 i += 1;
@@ -1539,6 +1684,24 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_args_supports_example_smoke_render_with_duration() {
+        let args = vec![
+            "lovelace".to_string(),
+            "--example-smoke-render".to_string(),
+            "electronic".to_string(),
+            "--duration".to_string(),
+            "0.2".to_string(),
+            "--seed".to_string(),
+            "4242".to_string(),
+        ];
+        let opts = parse_args(&args).expect("parse_args should accept render smoke options");
+        assert_eq!(opts.mode, Mode::ExampleSmokeRender);
+        assert_eq!(opts.smoke_query.as_deref(), Some("electronic"));
+        assert!((opts.config.duration_seconds - 0.2).abs() < 1e-9);
+        assert_eq!(opts.config.rng_seed, Some(4242));
+    }
+
+    #[test]
     fn test_parse_args_rejects_render_with_example_smoke() {
         let args = vec![
             "lovelace".to_string(),
@@ -1547,6 +1710,19 @@ mod tests {
         ];
         match parse_args(&args) {
             Ok(_) => panic!("--render should be rejected with --example-smoke"),
+            Err(code) => assert_eq!(code, 1),
+        }
+    }
+
+    #[test]
+    fn test_parse_args_rejects_render_with_example_smoke_render() {
+        let args = vec![
+            "lovelace".to_string(),
+            "--example-smoke-render".to_string(),
+            "--render".to_string(),
+        ];
+        match parse_args(&args) {
+            Ok(_) => panic!("--render should be rejected with --example-smoke-render"),
             Err(code) => assert_eq!(code, 1),
         }
     }

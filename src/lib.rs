@@ -112,7 +112,7 @@ pub fn render_to_samples(source: &str, config: &RenderConfig) -> Result<Vec<f32>
     })?;
 
     let chunk = compile(&hir_program)?;
-    render_chunk_to_samples(&chunk, config, None)
+    render_chunk_to_samples(&chunk, config, None, true)
 }
 
 /// Render Lovelace source from a file to samples.
@@ -150,11 +150,55 @@ pub fn render_file_to_samples<P: AsRef<Path>>(
     })?;
 
     let chunk = compile(&hir_program)?;
-    render_chunk_to_samples(&chunk, config, Some(base_path))
+    render_chunk_to_samples(&chunk, config, Some(base_path), true)
+}
+
+/// Render Lovelace source from a file to samples, clamped to requested duration.
+///
+/// Unlike [`render_file_to_samples`], this does not extend render length to include
+/// the full scheduled song tail and is intended for smoke/perf checks.
+pub fn render_file_to_samples_capped<P: AsRef<Path>>(
+    file_path: P,
+    config: &RenderConfig,
+) -> Result<Vec<f32>, RenderError> {
+    let file_path = file_path.as_ref();
+    let source = std::fs::read_to_string(file_path).map_err(RenderError::Io)?;
+    let base_path = file_path.parent().unwrap_or(Path::new(".")).to_path_buf();
+
+    let parse_result = Parser::parse(&source);
+    if !parse_result.errors.is_empty() {
+        return Err(RenderError::Parser(
+            parse_result.errors.iter()
+                .map(|e| format!("{:?}", e))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    let ast = parse_result.ast.ok_or_else(|| {
+        RenderError::Parser("failed to parse program".to_string())
+    })?;
+
+    let mut lower_ctx = hir::lower::LowerCtx::with_module_loader(base_path.clone());
+    let hir_program = lower_ctx.lower_program(&ast).map_err(|errs| {
+        RenderError::Resolve(
+            errs.iter()
+                .map(|e| format!("{:?}", e))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
+
+    let chunk = compile(&hir_program)?;
+    render_chunk_to_samples(&chunk, config, Some(base_path), false)
 }
 
 /// Shared: run a compiled chunk through the audio engine, return interleaved samples.
-fn render_chunk_to_samples(chunk: &Chunk, config: &RenderConfig, base_path: Option<PathBuf>) -> Result<Vec<f32>, RenderError> {
+fn render_chunk_to_samples(
+    chunk: &Chunk,
+    config: &RenderConfig,
+    base_path: Option<PathBuf>,
+    include_scheduled_tail: bool,
+) -> Result<Vec<f32>, RenderError> {
     let audio_config = AudioConfig {
         sample_rate: config.sample_rate,
         block_size: 256,
@@ -172,13 +216,16 @@ fn render_chunk_to_samples(chunk: &Chunk, config: &RenderConfig, base_path: Opti
     let block_size = 256;
 
     if let Some(audio) = &mut vm.audio {
-        // Render for at least the requested duration, and extend if the scheduled
-        // song/events run longer.
+        // Render for at least the requested duration.
         let requested_samples = (config.duration_seconds * config.sample_rate) as usize;
-        let scheduled_samples = audio.song_duration_samples
-            .map(|s| s as usize)
-            .unwrap_or(0);
-        let total_samples = requested_samples.max(scheduled_samples);
+        let total_samples = if include_scheduled_tail {
+            let scheduled_samples = audio.song_duration_samples
+                .map(|s| s as usize)
+                .unwrap_or(0);
+            requested_samples.max(scheduled_samples)
+        } else {
+            requested_samples
+        };
 
         let mut output = vec![0.0f32; total_samples * config.channels];
 
