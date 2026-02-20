@@ -126,6 +126,125 @@ impl Processor for Sine {
     }
 }
 
+/// Glottal pulse oscillator (voice-like excitation source).
+///
+/// Uses a Rosenberg-style pulse shape plus aspirate noise and a DC blocker.
+pub struct Glottal {
+    phase: f64,
+    freq: f64,
+    breath: f64,
+    tenseness: f64,
+    noise_state: u64,
+    dc_x1: f32,
+    dc_y1: f32,
+}
+
+impl Glottal {
+    pub fn new(freq: f64, breath: f64, tenseness: f64) -> Self {
+        Self {
+            phase: 0.0,
+            freq: freq.clamp(20.0, 5000.0),
+            breath: breath.clamp(0.0, 1.0),
+            tenseness: tenseness.clamp(0.0, 1.0),
+            noise_state: 0x243f_6a88_85a3_08d3,
+            dc_x1: 0.0,
+            dc_y1: 0.0,
+        }
+    }
+
+    fn next_noise(&mut self) -> f32 {
+        self.noise_state ^= self.noise_state << 13;
+        self.noise_state ^= self.noise_state >> 7;
+        self.noise_state ^= self.noise_state << 17;
+        (self.noise_state as f32 / u64::MAX as f32) * 2.0 - 1.0
+    }
+
+    fn pulse(&self, phase: f64) -> f32 {
+        // Tense voices have shorter open phase and steeper closure.
+        let open_q = (0.70 - 0.35 * self.tenseness).clamp(0.35, 0.80);
+        let opening_ratio = 0.40 + 0.20 * self.tenseness;
+        let t_open_end = (open_q * opening_ratio).clamp(0.05, open_q - 1e-6);
+        let t_close_end = open_q;
+
+        if phase < t_open_end {
+            let u = phase / t_open_end;
+            (0.5 * (1.0 - (PI * u).cos())) as f32
+        } else if phase < t_close_end {
+            let u = (phase - t_open_end) / (t_close_end - t_open_end);
+            ((0.5 * PI * (1.0 - u)).cos()) as f32
+        } else {
+            0.0
+        }
+    }
+}
+
+impl Processor for Glottal {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        let fm_input = inputs.get(0);
+        let breath = self.breath as f32;
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let freq = if let Some(fm) = fm_input {
+                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+            } else {
+                self.freq
+            }
+            .clamp(20.0, 12000.0);
+
+            let phase_inc = freq / ctx.sample_rate.max(1.0);
+            let pulse = self.pulse(self.phase);
+
+            // High-pass/DC-block to remove pulse train offset.
+            let hp = pulse - self.dc_x1 + 0.995 * self.dc_y1;
+            self.dc_x1 = pulse;
+            self.dc_y1 = hp;
+
+            // Aspirate component, stronger around open glottis.
+            let aspiration_env = 0.35 + 0.65 * pulse;
+            let aspiration = self.next_noise() * breath * aspiration_env;
+
+            let voiced = hp * (1.0 - 0.5 * breath);
+            *sample = (voiced + 0.35 * aspiration).clamp(-1.0, 1.0);
+
+            self.phase += phase_inc;
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+            }
+            if self.phase < 0.0 {
+                self.phase += 1.0;
+            }
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "freq" | "frequency" => self.freq = (value as f64).clamp(20.0, 5000.0),
+            "breath" | "noise" | "aspiration" => {
+                self.breath = (value as f64).clamp(0.0, 1.0);
+            }
+            "tenseness" | "tension" | "voice" => {
+                self.tenseness = (value as f64).clamp(0.0, 1.0);
+            }
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.phase = 0.0;
+        self.dc_x1 = 0.0;
+        self.dc_y1 = 0.0;
+        self.noise_state = 0x243f_6a88_85a3_08d3;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Glottal"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Glottal::new(self.freq, self.breath, self.tenseness)))
+    }
+}
+
 /// Square oscillator with pulse width.
 pub struct Square {
     phase: f64,
@@ -963,6 +1082,37 @@ mod tests {
         for sample in &output {
             assert!(*sample >= -1.0 && *sample <= 1.0);
         }
+    }
+
+    #[test]
+    fn test_glottal_output_range() {
+        let (ctx, _) = make_ctx(44100.0, 256);
+        let mut osc = Glottal::new(180.0, 0.2, 0.7);
+        let mut output = vec![0.0f32; 256];
+
+        osc.process(&ctx, &[], &mut output);
+
+        for sample in &output {
+            assert!(*sample >= -1.0 && *sample <= 1.0);
+        }
+    }
+
+    #[test]
+    fn test_glottal_clone_preserves_params() {
+        let (ctx, _) = make_ctx(44100.0, 512);
+        let mut a = Glottal::new(190.0, 0.28, 0.63);
+        let mut b = a.clone_processor().expect("glottal should clone");
+        let mut out_a = vec![0.0f32; 512];
+        let mut out_b = vec![0.0f32; 512];
+        a.process(&ctx, &[], &mut out_a);
+        b.process(&ctx, &[], &mut out_b);
+
+        let max_diff = out_a
+            .iter()
+            .zip(out_b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-6, "cloned glottal should match output: diff={}", max_diff);
     }
 
     #[test]

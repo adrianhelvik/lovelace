@@ -365,6 +365,7 @@ fn test_oscillator_output_levels() {
         ("saw", r#"synth TestSynth = saw(440hz)"#, 0.01, 0.10),
         ("square", r#"synth TestSynth = square(440hz)"#, 0.01, 0.10),
         ("triangle", r#"synth TestSynth = triangle(440hz)"#, 0.01, 0.10),
+        ("glottal", r#"synth TestSynth = glottal(220hz, 0.18, 0.70)"#, 0.008, 0.08),
         // Pluck is intentionally more percussive/decaying than sustained oscillators.
         ("pluck", r#"synth TestSynth = pluck(440hz, 0.998, 0.22, 1.0)"#, 0.007, 0.07),
     ];
@@ -568,5 +569,43 @@ fn test_pink_noise_has_low_frequency_tilt() {
         "pink noise should be more low-tilted than white noise: white={:.3}, pink={:.3}",
         white_tilt,
         pink_tilt
+    );
+}
+
+#[test]
+fn test_glottal_has_voiced_harmonic_structure() {
+    let sine_source = r#"
+        pattern note { A3:2 }
+        synth TestSynth = sine(220hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let glottal_source = r#"
+        pattern note { A3:2 }
+        synth TestSynth = glottal(220hz, 0.20, 0.72)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let sine = render_to_samples(sine_source, 1.0);
+    let glottal = render_to_samples(glottal_source, 1.0);
+    let sine_spec = compute_spectrum(&hanning_window(&sine), SAMPLE_RATE);
+    let glottal_spec = compute_spectrum(&hanning_window(&glottal), SAMPLE_RATE);
+
+    let glottal_fund = find_dominant_near(&glottal_spec, 220.0, 20.0);
+    assert!(glottal_fund.is_some(), "glottal oscillator should include fundamental");
+
+    let sine_harm = count_harmonics(&sine_spec, 220.0, -35.0);
+    let glottal_harm = count_harmonics(&glottal_spec, 220.0, -35.0);
+    assert!(
+        glottal_harm >= sine_harm + 2,
+        "glottal should contain richer harmonic structure than sine: sine={}, glottal={}",
+        sine_harm,
+        glottal_harm
     );
 }
