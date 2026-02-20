@@ -574,6 +574,71 @@ impl VM {
         (threshold, ratio.max(1.0), attack, release, makeup)
     }
 
+    fn parse_gate_params(args: &[Value]) -> (f64, f64, f64, f64, f64) {
+        let default_threshold = -36.0;
+        let default_attack = 0.004;
+        let default_release = 0.08;
+        let default_range = 0.0;
+        let default_mix = 1.0;
+
+        if let Value::Object(obj) = &args[0] {
+            let threshold = obj
+                .get("threshold")
+                .or_else(|| obj.get("thresh"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_threshold)
+                .clamp(-80.0, 0.0);
+            let attack = obj
+                .get("attack")
+                .and_then(Value::as_float)
+                .unwrap_or(default_attack)
+                .clamp(0.0001, 0.2);
+            let release = obj
+                .get("release")
+                .and_then(Value::as_float)
+                .unwrap_or(default_release)
+                .clamp(0.001, 1.0);
+            let range = obj
+                .get("range")
+                .or_else(|| obj.get("floor"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_range)
+                .clamp(0.0, 1.0);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            return (threshold, attack, release, range, mix);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let threshold = args[0].as_float().unwrap_or(default_threshold).clamp(-80.0, 0.0);
+        let attack = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_attack).clamp(0.0001, 0.2)
+        } else {
+            default_attack
+        };
+        let release = if provided >= 3 {
+            args[2].as_float().unwrap_or(default_release).clamp(0.001, 1.0)
+        } else {
+            default_release
+        };
+        let range = if provided >= 4 {
+            args[3].as_float().unwrap_or(default_range).clamp(0.0, 1.0)
+        } else {
+            default_range
+        };
+        let mix = if provided >= 5 {
+            args[4].as_float().unwrap_or(default_mix).clamp(0.0, 1.0)
+        } else {
+            default_mix
+        };
+
+        (threshold, attack, release, range, mix)
+    }
+
     fn parse_reverb_params(args: &[Value]) -> (f64, f64, f64, f64, Option<f64>) {
         let default_size = 0.8;
         let default_damping = 0.5;
@@ -1403,6 +1468,18 @@ impl VM {
                 Compressor::new(threshold, ratio, attack, release)
                     .with_makeup(makeup)
             );
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native_variadic("gate", 1, 5, |vm, args| {
+            use crate::stdlib::Gate;
+            let (threshold, attack, release, range, mix) = Self::parse_gate_params(args);
+            let processor = Box::new(Gate::new(threshold, attack, release, range, mix));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4548,6 +4625,49 @@ mod tests {
         assert_eq!(depth, 0.0038);
         assert_eq!(rate, 0.33);
         assert_eq!(mix, 0.58);
+    }
+
+    #[test]
+    fn test_parse_gate_params_supports_positional_args() {
+        let args = [
+            Value::Float(-42.0),
+            Value::Float(0.006),
+            Value::Float(0.11),
+            Value::Float(0.15),
+            Value::Float(0.75),
+        ];
+
+        let (threshold, attack, release, range, mix) = VM::parse_gate_params(&args);
+        assert_eq!(threshold, -42.0);
+        assert_eq!(attack, 0.006);
+        assert_eq!(release, 0.11);
+        assert_eq!(range, 0.15);
+        assert_eq!(mix, 0.75);
+    }
+
+    #[test]
+    fn test_parse_gate_params_supports_object_args() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("thresh".to_string(), Value::Float(-34.0));
+        obj.insert("attack".to_string(), Value::Float(0.003));
+        obj.insert("release".to_string(), Value::Float(0.09));
+        obj.insert("floor".to_string(), Value::Float(0.12));
+        obj.insert("wet".to_string(), Value::Float(0.66));
+        let args = [
+            Value::Object(vm.heap.alloc(obj)),
+            Value::None,
+            Value::None,
+            Value::None,
+            Value::None,
+        ];
+
+        let (threshold, attack, release, range, mix) = VM::parse_gate_params(&args);
+        assert_eq!(threshold, -34.0);
+        assert_eq!(attack, 0.003);
+        assert_eq!(release, 0.09);
+        assert_eq!(range, 0.12);
+        assert_eq!(mix, 0.66);
     }
 
     #[test]

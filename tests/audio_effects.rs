@@ -1,6 +1,6 @@
 //! Effects tests - verify audio effects processing.
 //!
-//! Tests delay, reverb, drive/saturation, wavefolder, compressor, and stutter effects.
+//! Tests delay, reverb, gate, drive/saturation, wavefolder, compressor, and stutter effects.
 
 mod audio_fft;
 
@@ -282,6 +282,53 @@ fn test_deess_mix_zero_is_transparent() {
         max_diff < 1e-6,
         "deess mix=0 should be transparent: max_diff={:.8}",
         max_diff
+    );
+}
+
+// ============================================================================
+// Gate Tests
+// ============================================================================
+
+#[test]
+fn test_gate_reduces_low_level_sustain_tail() {
+    let dry_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) {
+            amp_env = adsr(0.001, 0.02, 0.04, 0.05)
+        }
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let gated_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) {
+            amp_env = adsr(0.001, 0.02, 0.04, 0.05)
+        }
+        track test {
+            TestSynth plays note
+            fx = gate(threshold: -20, attack: 0.002, release: 0.08, range: 0.0, mix: 1.0)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 1.2);
+    let gated = render_to_samples(gated_source, 1.2);
+
+    let tail_start = (SAMPLE_RATE * 0.30) as usize;
+    let tail_end = (SAMPLE_RATE * 0.80) as usize;
+    let dry_tail = compute_rms(&dry[tail_start..tail_end.min(dry.len())]);
+    let gated_tail = compute_rms(&gated[tail_start..tail_end.min(gated.len())]);
+
+    assert!(
+        gated_tail < dry_tail * 0.35,
+        "gate should reduce low-level sustain tail: dry_tail={:.5}, gated_tail={:.5}",
+        dry_tail,
+        gated_tail
     );
 }
 
@@ -1058,6 +1105,7 @@ fn test_effects_maintain_reasonable_levels() {
     let effects_to_test = vec![
         ("delay", r#"fx = delay(time: 0.2, feedback: 0.3, mix: 0.5)"#),
         ("reverb", r#"fx = reverb(size: 0.8, damping: 0.3, mix: 0.5)"#),
+        ("gate", r#"fx = gate(threshold: -38, attack: 0.004, release: 0.08, range: 0.08, mix: 1.0)"#),
         ("drive", r#"fx = drive(2.0)"#),
         ("doubler", r#"fx = doubler(time: 0.024, depth: 0.004, rate: 0.35, mix: 0.55)"#),
         ("compressor", r#"fx = compressor(threshold: -12, ratio: 3, attack: 0.01, release: 0.1)"#),

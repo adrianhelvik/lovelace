@@ -475,6 +475,91 @@ impl Processor for Compressor {
     }
 }
 
+/// Noise gate: attenuates low-level signal while preserving transients.
+pub struct Gate {
+    threshold_db: f64,
+    attack: f64,  // seconds
+    release: f64, // seconds
+    range: f64,   // 0.0 = full mute when closed, 1.0 = no attenuation
+    mix: f64,
+    envelope: f64,
+    sample_rate: f64,
+}
+
+impl Gate {
+    pub fn new(threshold_db: f64, attack: f64, release: f64, range: f64, mix: f64) -> Self {
+        Self {
+            threshold_db: threshold_db.clamp(-80.0, 0.0),
+            attack: attack.clamp(0.0001, 0.2),
+            release: release.clamp(0.001, 1.0),
+            range: range.clamp(0.0, 1.0),
+            mix: mix.clamp(0.0, 1.0),
+            envelope: 0.0,
+            sample_rate: 44100.0,
+        }
+    }
+
+    fn db_to_linear(db: f64) -> f64 {
+        10.0_f64.powf(db / 20.0)
+    }
+}
+
+impl Processor for Gate {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+        let threshold = Self::db_to_linear(self.threshold_db).max(1e-6);
+        let attack_coef = (-1.0 / (self.attack * self.sample_rate.max(1.0))).exp();
+        let release_coef = (-1.0 / (self.release * self.sample_rate.max(1.0))).exp();
+
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+            let detector = dry.abs() as f64;
+            let target = if detector >= threshold { 1.0 } else { 0.0 };
+
+            let coef = if target > self.envelope {
+                attack_coef
+            } else {
+                release_coef
+            };
+            self.envelope = coef * self.envelope + (1.0 - coef) * target;
+
+            let gain = self.range + (1.0 - self.range) * self.envelope;
+            let wet = dry * gain as f32;
+            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "threshold" | "thresh" => self.threshold_db = (value as f64).clamp(-80.0, 0.0),
+            "attack" => self.attack = (value as f64).clamp(0.0001, 0.2),
+            "release" => self.release = (value as f64).clamp(0.001, 1.0),
+            "range" | "floor" => self.range = (value as f64).clamp(0.0, 1.0),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.envelope = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Gate"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Gate::new(
+            self.threshold_db,
+            self.attack,
+            self.release,
+            self.range,
+            self.mix,
+        )))
+    }
+}
+
 /// Soft clipping distortion.
 pub struct Drive {
     amount: f64,
@@ -2639,6 +2724,52 @@ mod tests {
         let mut out_a = vec![0.0f32; 128];
         let mut out_b = vec![0.0f32; 128];
         doubler.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
+    }
+
+    #[test]
+    fn test_gate_mix_zero_passthrough() {
+        let ctx = make_ctx(44100.0, 64);
+        let input: Vec<f32> = (0..64).map(|i| (i as f32 / 64.0) * 0.8 - 0.4).collect();
+
+        let mut gate = Gate::new(-36.0, 0.004, 0.08, 0.0, 0.0);
+        let mut output = vec![0.0f32; 64];
+        gate.process(&ctx, &[&input], &mut output);
+
+        assert_buffers_close(&input, &output, 1e-7);
+    }
+
+    #[test]
+    fn test_gate_attenuates_below_threshold_with_zero_range() {
+        let ctx = make_ctx(44100.0, 128);
+        let input = vec![0.03f32; 128];
+
+        let mut gate = Gate::new(-18.0, 0.003, 0.08, 0.0, 1.0);
+        let mut output = vec![0.0f32; 128];
+        gate.process(&ctx, &[&input], &mut output);
+
+        let peak = output.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+        assert!(
+            peak < 1e-6,
+            "gate should mute below-threshold signal when range=0, peak={}",
+            peak
+        );
+    }
+
+    #[test]
+    fn test_gate_clone_preserves_params() {
+        let ctx = make_ctx(44100.0, 128);
+        let input: Vec<f32> = (0..128)
+            .map(|i| if i % 2 == 0 { 0.7 } else { 0.04 })
+            .collect();
+
+        let mut gate = Gate::new(-30.0, 0.002, 0.12, 0.08, 0.74);
+        let mut cloned = gate.clone_processor().expect("gate should clone");
+
+        let mut out_a = vec![0.0f32; 128];
+        let mut out_b = vec![0.0f32; 128];
+        gate.process(&ctx, &[&input], &mut out_a);
         cloned.process(&ctx, &[&input], &mut out_b);
         assert_buffers_close(&out_a, &out_b, 1e-6);
     }
