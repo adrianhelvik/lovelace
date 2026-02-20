@@ -139,6 +139,11 @@ pub struct Reverb {
     allpass_gain: f32,
     diffusion: f64,
 
+    // Early reflection spacing before dense tail buildup.
+    predelay_buffer: Vec<f32>,
+    predelay_write: usize,
+    predelay_time: f64,
+
     size: f64,
     damping: f64,
     mix: f64,
@@ -148,6 +153,8 @@ pub struct Reverb {
 impl Reverb {
     const COMB_BASE_TIMES: [f64; 4] = [1557.0, 1617.0, 1491.0, 1422.0];
     const AP_BASE_TIMES: [f64; 2] = [225.0, 556.0];
+    const PREDELAY_MIN_SEC: f64 = 0.004;
+    const PREDELAY_MAX_SEC: f64 = 0.028;
 
     pub fn new(size: f64, damping: f64, mix: f64) -> Self {
         Self::with_sample_rate(size, damping, mix, 44100.0)
@@ -172,6 +179,11 @@ impl Reverb {
         self.allpass_gain = Self::allpass_gain_from_params(self.diffusion, self.size);
     }
 
+    fn default_predelay_seconds(size: f64) -> f64 {
+        let room_norm = ((size.clamp(0.1, 2.0) - 0.1) / 1.9).clamp(0.0, 1.0);
+        Self::PREDELAY_MIN_SEC + room_norm * (Self::PREDELAY_MAX_SEC - Self::PREDELAY_MIN_SEC)
+    }
+
     fn delay_len(base_samples: f64, size: f64, sample_rate: f64) -> usize {
         let scale = size.clamp(0.1, 2.0);
         let sr_ratio = sample_rate / 44100.0;
@@ -185,6 +197,7 @@ impl Reverb {
         let c3 = Self::delay_len(Self::COMB_BASE_TIMES[3], self.size, self.sample_rate);
         let a0 = Self::delay_len(Self::AP_BASE_TIMES[0], self.size, self.sample_rate);
         let a1 = Self::delay_len(Self::AP_BASE_TIMES[1], self.size, self.sample_rate);
+        let predelay_len = ((self.predelay_time * self.sample_rate).round() as usize).max(1);
 
         self.comb_buffers = [
             vec![0.0; c0],
@@ -193,8 +206,10 @@ impl Reverb {
             vec![0.0; c3],
         ];
         self.ap_buffers = [vec![0.0; a0], vec![0.0; a1]];
+        self.predelay_buffer = vec![0.0; predelay_len];
         self.comb_write = [0; 4];
         self.ap_write = [0; 2];
+        self.predelay_write = 0;
     }
 
     fn with_sample_rate(size: f64, damping: f64, mix: f64, sample_rate: f64) -> Self {
@@ -207,6 +222,9 @@ impl Reverb {
             ap_write: [0; 2],
             allpass_gain: 0.0,
             diffusion: 0.75,
+            predelay_buffer: vec![0.0; 1],
+            predelay_write: 0,
+            predelay_time: Self::default_predelay_seconds(size),
 
             size: size.clamp(0.1, 2.0),
             damping: damping.clamp(0.0, 1.0),
@@ -245,6 +263,13 @@ impl Reverb {
         *write = (*write + 1) % buf.len();
         output
     }
+
+    fn process_predelay(&mut self, input: f32) -> f32 {
+        let delayed = self.predelay_buffer[self.predelay_write];
+        self.predelay_buffer[self.predelay_write] = input;
+        self.predelay_write = (self.predelay_write + 1) % self.predelay_buffer.len();
+        delayed
+    }
 }
 
 impl Processor for Reverb {
@@ -258,11 +283,12 @@ impl Processor for Reverb {
 
         for (i, sample) in output.iter_mut().enumerate() {
             let dry = input.get(i).copied().unwrap_or(0.0);
+            let predelayed = self.process_predelay(dry);
 
             // Sum comb filter outputs
             let mut wet = 0.0;
             for j in 0..4 {
-                wet += self.process_comb(j, dry);
+                wet += self.process_comb(j, predelayed);
             }
             wet *= 0.25;
 
@@ -281,6 +307,7 @@ impl Processor for Reverb {
                 let new_size = (value as f64).clamp(0.1, 2.0);
                 if self.size != new_size {
                     self.size = new_size;
+                    self.predelay_time = Self::default_predelay_seconds(self.size);
                     self.update_allpass_gain();
                     self.rebuild_delay_lines();
                 }
@@ -302,8 +329,10 @@ impl Processor for Reverb {
         for buf in &mut self.ap_buffers {
             buf.fill(0.0);
         }
+        self.predelay_buffer.fill(0.0);
         self.comb_write = [0; 4];
         self.ap_write = [0; 2];
+        self.predelay_write = 0;
     }
 
     fn debug_name(&self) -> &'static str {
@@ -313,7 +342,9 @@ impl Processor for Reverb {
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let mut cloned = Reverb::with_sample_rate(self.size, self.damping, self.mix, self.sample_rate);
         cloned.diffusion = self.diffusion;
+        cloned.predelay_time = self.predelay_time;
         cloned.update_allpass_gain();
+        cloned.rebuild_delay_lines();
         Some(Box::new(cloned))
     }
 }
@@ -2305,6 +2336,7 @@ mod tests {
     fn test_reverb_sample_rate_change_rebuilds_delay_lines() {
         let mut reverb = Reverb::new(1.0, 0.2, 0.4);
         let old_len = reverb.comb_buffers[0].len();
+        let old_predelay = reverb.predelay_buffer.len();
 
         let ctx = make_ctx(48000.0, 256);
         let input = vec![0.0f32; 256];
@@ -2312,7 +2344,12 @@ mod tests {
         reverb.process(&ctx, &[&input], &mut output);
 
         let new_len = reverb.comb_buffers[0].len();
+        let new_predelay = reverb.predelay_buffer.len();
         assert_ne!(new_len, old_len, "delay length should update with sample rate");
+        assert_ne!(
+            new_predelay, old_predelay,
+            "predelay length should update with sample rate"
+        );
     }
 
     #[test]
@@ -2333,6 +2370,20 @@ mod tests {
             "larger rooms should allow stronger allpass diffusion: small={} large={}",
             small_gain,
             large_gain
+        );
+    }
+
+    #[test]
+    fn test_reverb_predelay_increases_with_room_size() {
+        let mut reverb = Reverb::new(0.2, 0.3, 0.4);
+        let small_room_predelay = reverb.predelay_buffer.len();
+        reverb.set_param("size", 2.0);
+        let large_room_predelay = reverb.predelay_buffer.len();
+        assert!(
+            large_room_predelay > small_room_predelay,
+            "larger room should increase predelay: small={} large={}",
+            small_room_predelay,
+            large_room_predelay
         );
     }
 
