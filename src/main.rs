@@ -114,7 +114,7 @@ fn print_usage(binary: &str) {
          --duration <seconds>    Render/play duration in seconds (default: 3.0)\n\
          --sample-rate <hz>      Sample rate (default: 44100)\n\
          --channels <n>          Channel count (default: 2)\n\
-         --analyze               Print render/play audio stats (peak/RMS/crest)\n\
+         --analyze               Print overall + per-channel audio stats\n\
          --list-examples [query] List available .lace examples (optional filter)\n\
          --describe-example <p>  Print quick metadata for one example\n\
          --help                  Show this help"
@@ -572,6 +572,73 @@ struct AudioStats {
     total_samples: usize,
 }
 
+#[derive(Clone, Copy)]
+struct StatsAccumulator {
+    peak: f64,
+    sum_sq: f64,
+    sum: f64,
+    clip_samples: usize,
+    total_samples: usize,
+}
+
+impl StatsAccumulator {
+    fn update(&mut self, sample: f32) {
+        let s = sample as f64;
+        let abs = s.abs();
+        self.peak = self.peak.max(abs);
+        self.sum_sq += s * s;
+        self.sum += s;
+        if abs >= 1.0 {
+            self.clip_samples += 1;
+        }
+        self.total_samples += 1;
+    }
+
+    fn finalize(self) -> AudioStats {
+        if self.total_samples == 0 {
+            return AudioStats {
+                peak: 0.0,
+                rms: 0.0,
+                crest_factor: 0.0,
+                dc_offset: 0.0,
+                clip_samples: 0,
+                total_samples: 0,
+            };
+        }
+        let rms = (self.sum_sq / self.total_samples as f64).sqrt();
+        let dc_offset = self.sum / self.total_samples as f64;
+        let crest_factor = if rms > 0.0 { self.peak / rms } else { 0.0 };
+        AudioStats {
+            peak: self.peak,
+            rms,
+            crest_factor,
+            dc_offset,
+            clip_samples: self.clip_samples,
+            total_samples: self.total_samples,
+        }
+    }
+}
+
+fn analyze_interleaved_audio(samples: &[f32], channels: usize) -> (AudioStats, Vec<AudioStats>) {
+    let ch_count = channels.max(1);
+    let mut overall = StatsAccumulator {
+        peak: 0.0,
+        sum_sq: 0.0,
+        sum: 0.0,
+        clip_samples: 0,
+        total_samples: 0,
+    };
+    let mut per_channel = vec![overall; ch_count];
+
+    for (idx, &sample) in samples.iter().enumerate() {
+        overall.update(sample);
+        per_channel[idx % ch_count].update(sample);
+    }
+
+    let channel_stats = per_channel.into_iter().map(StatsAccumulator::finalize).collect();
+    (overall.finalize(), channel_stats)
+}
+
 fn linear_to_dbfs(linear: f64) -> f64 {
     if linear <= 0.0 {
         -120.0
@@ -580,62 +647,39 @@ fn linear_to_dbfs(linear: f64) -> f64 {
     }
 }
 
+#[cfg(test)]
 fn analyze_audio(samples: &[f32]) -> AudioStats {
-    let total_samples = samples.len();
-    if total_samples == 0 {
-        return AudioStats {
-            peak: 0.0,
-            rms: 0.0,
-            crest_factor: 0.0,
-            dc_offset: 0.0,
-            clip_samples: 0,
-            total_samples: 0,
-        };
-    }
-
-    let mut peak = 0.0f64;
-    let mut sum_sq = 0.0f64;
-    let mut sum = 0.0f64;
-    let mut clip_samples = 0usize;
-    for &sample in samples {
-        let s = sample as f64;
-        let abs = s.abs();
-        peak = peak.max(abs);
-        sum_sq += s * s;
-        sum += s;
-        if abs >= 1.0 {
-            clip_samples += 1;
-        }
-    }
-    let rms = (sum_sq / total_samples as f64).sqrt();
-    let dc_offset = sum / total_samples as f64;
-    let crest_factor = if rms > 0.0 { peak / rms } else { 0.0 };
-
-    AudioStats {
-        peak,
-        rms,
-        crest_factor,
-        dc_offset,
-        clip_samples,
-        total_samples,
-    }
+    analyze_interleaved_audio(samples, 1).0
 }
 
-fn print_audio_stats(stats: &AudioStats) {
+fn print_audio_stats_line(label: &str, stats: &AudioStats) {
     let clip_pct = if stats.total_samples > 0 {
         (stats.clip_samples as f64 / stats.total_samples as f64) * 100.0
     } else {
         0.0
     };
-    println!("Audio Analysis:");
-    println!("  Peak:  {:.4} ({:.1} dBFS)", stats.peak, linear_to_dbfs(stats.peak));
-    println!("  RMS:   {:.4} ({:.1} dBFS)", stats.rms, linear_to_dbfs(stats.rms));
-    println!("  Crest: {:.2}x ({:.1} dB)", stats.crest_factor, linear_to_dbfs(stats.crest_factor));
-    println!("  DC:    {:.6}", stats.dc_offset);
+    println!("{label}");
+    println!("    Peak:  {:.4} ({:.1} dBFS)", stats.peak, linear_to_dbfs(stats.peak));
+    println!("    RMS:   {:.4} ({:.1} dBFS)", stats.rms, linear_to_dbfs(stats.rms));
+    println!("    Crest: {:.2}x ({:.1} dB)", stats.crest_factor, linear_to_dbfs(stats.crest_factor));
+    println!("    DC:    {:.6}", stats.dc_offset);
     println!(
-        "  Clips: {} / {} samples ({:.3}%)",
+        "    Clips: {} / {} samples ({:.3}%)",
         stats.clip_samples, stats.total_samples, clip_pct
     );
+}
+
+fn print_audio_analysis(samples: &[f32], channels: usize) {
+    let (overall, per_channel) = analyze_interleaved_audio(samples, channels);
+    let ch_count = channels.max(1);
+    println!("Audio Analysis ({} channels):", ch_count);
+    print_audio_stats_line("  Overall:", &overall);
+    if ch_count > 1 {
+        for (idx, stats) in per_channel.iter().enumerate() {
+            let label = format!("  Channel {}:", idx + 1);
+            print_audio_stats_line(&label, stats);
+        }
+    }
 }
 
 fn play_file(path: &str, config: &RenderConfig, analyze_output: bool) {
@@ -650,7 +694,7 @@ fn play_file(path: &str, config: &RenderConfig, analyze_output: bool) {
         }
     };
     if analyze_output {
-        print_audio_stats(&analyze_audio(&samples));
+        print_audio_analysis(&samples, config.channels);
     }
 
     if let Err(e) = playback::play_samples(&samples, sample_rate, channels) {
@@ -673,7 +717,7 @@ fn render_to_wav(path: &str, output_path: &str, config: &RenderConfig, analyze_o
         }
     };
     if analyze_output {
-        print_audio_stats(&analyze_audio(&samples));
+        print_audio_analysis(&samples, config.channels);
     }
     match write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16) {
         Ok(()) => println!("Rendered to {}", output_path),
@@ -868,6 +912,26 @@ mod tests {
         assert_eq!(stats.clip_samples, 1);
         assert_eq!(stats.total_samples, 4);
         assert!(stats.rms > 0.0);
+    }
+
+    #[test]
+    fn test_analyze_interleaved_audio_reports_per_channel_stats() {
+        // Stereo interleaved: ch1 = [1.0, -1.0], ch2 = [0.0, 0.0]
+        let samples = [1.0f32, 0.0, -1.0, 0.0];
+        let (overall, per_channel) = analyze_interleaved_audio(&samples, 2);
+
+        assert_eq!(overall.total_samples, 4);
+        assert_eq!(overall.clip_samples, 2);
+        assert!((overall.peak - 1.0).abs() < 1e-9);
+
+        assert_eq!(per_channel.len(), 2);
+        assert_eq!(per_channel[0].total_samples, 2);
+        assert_eq!(per_channel[0].clip_samples, 2);
+        assert!((per_channel[0].rms - 1.0).abs() < 1e-9);
+
+        assert_eq!(per_channel[1].total_samples, 2);
+        assert_eq!(per_channel[1].clip_samples, 0);
+        assert_eq!(per_channel[1].rms, 0.0);
     }
 
     #[test]
