@@ -136,6 +136,8 @@ pub struct SignalGraph {
     nodes: HashMap<NodeId, SignalNode>,
     /// Topologically sorted node order.
     topology: Vec<NodeId>,
+    /// Cached outgoing adjacency (from -> [to...]) for fast cycle checks.
+    outgoing: HashMap<NodeId, Vec<NodeId>>,
     /// Output node (final mix point).
     output_node: Option<NodeId>,
     _sample_rate: f64,
@@ -153,6 +155,7 @@ impl SignalGraph {
         Self {
             nodes: HashMap::new(),
             topology: Vec::new(),
+            outgoing: HashMap::new(),
             output_node: None,
             _sample_rate: sample_rate,
             block_size,
@@ -208,8 +211,14 @@ impl SignalGraph {
 
     /// Disconnect two nodes.
     pub fn disconnect(&mut self, from: NodeId, to: NodeId) {
+        let mut changed = false;
         if let Some(node) = self.nodes.get_mut(&to) {
+            let before = node.inputs.len();
             node.inputs.retain(|&id| id != from);
+            changed = node.inputs.len() != before;
+        }
+        if changed {
+            self.rebuild_topology();
         }
     }
 
@@ -276,15 +285,6 @@ impl SignalGraph {
             return true;
         }
 
-        // Build outgoing adjacency once so traversal is O(V + E) instead of
-        // repeatedly scanning all nodes for each visited vertex.
-        let mut outgoing: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
-        for (&node_id, node) in &self.nodes {
-            for &input in &node.inputs {
-                outgoing.entry(input).or_default().push(node_id);
-            }
-        }
-
         let mut stack = vec![start];
         let mut visited: HashSet<NodeId> = HashSet::new();
 
@@ -293,7 +293,7 @@ impl SignalGraph {
                 continue;
             }
 
-            if let Some(successors) = outgoing.get(&current) {
+            if let Some(successors) = self.outgoing.get(&current) {
                 for &succ in successors {
                     if succ == target {
                         return true;
@@ -361,6 +361,7 @@ impl SignalGraph {
             sorted.extend(remaining);
         }
 
+        self.outgoing = edges;
         self.topology = sorted;
     }
 
@@ -835,6 +836,25 @@ mod tests {
             graph.connect(c, d);
             assert_eq!(graph.topology(), expected.as_slice());
         }
+    }
+
+    #[test]
+    fn test_disconnect_refreshes_cycle_checks() {
+        let mut graph = SignalGraph::new(44100.0, 256);
+        let a = graph.add_node(Box::new(Constant::new(1.0)));
+        let b = graph.add_node(Box::new(PassThrough));
+        let c = graph.add_node(Box::new(PassThrough));
+
+        graph.connect(a, b);
+        graph.connect(b, c);
+        graph.disconnect(b, c);
+        graph.connect(c, a); // Should be allowed: no remaining path a -> c.
+
+        let node_a = graph.get_node(a).unwrap();
+        assert!(
+            node_a.inputs.contains(&c),
+            "disconnect should refresh adjacency so valid edge is accepted"
+        );
     }
 
     #[test]
