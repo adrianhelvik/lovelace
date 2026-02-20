@@ -1,0 +1,134 @@
+// =============================================================================
+// Cryo Foundry
+// Heavy electro-industrial arrangement with long-space diffusion and layered drums.
+// =============================================================================
+
+const BPM = 136
+
+pattern kick_a {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_b {
+  C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4
+  >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/2
+}
+
+pattern snare_back {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_line {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern bass_root {
+  D2:1/4 >> F2:1/8 >> A2:1/8 >> C3:1/4
+  >> A2:1/8 >> F2:1/8 >> D2:1/4 >> D2:1/4
+}
+
+pattern bass_rush {
+  D2:1/8 >> D2:1/8 >> F2:1/8 >> A2:1/8
+  >> C3:1/8 >> A2:1/8 >> F2:1/8 >> D2:1/8
+}
+
+pattern lead_frag {
+  A4:1/8 >> C5:1/8 >> D5:1/4 >> F5:1/8 >> D5:1/8 >> C5:1/4
+}
+
+pattern pad_cloud {
+  [D3 F3 A3]:2 >> [C3 E3 G3]:2
+}
+
+synth Bass = supersaw(57hz, 6, 20, 0.8)
+  -> ladder(730hz, 0.77, 0.23, 0.16)
+  -> formant(0.52, 0.22)
+  -> eq_peak(1000, 3.8, 1.2)
+  -> drive(1.9)
+
+synth Lead = square(440hz)
+  -> hpf(310hz, 0.2)
+  -> eq_peak(2600, 3.9, 1.7)
+  -> delay(0.25, 0.32, 0.20)
+
+synth Pad = saw(220hz)
+  -> lpf(2200hz, 0.2)
+  -> chorus(0.27, 7.9, 0.38)
+  -> reverb(0.82, 0.36, 0.28, 0.9)
+
+track kick_track {
+  kick(0.5) plays kick_a
+}
+
+track kick_drive_track {
+  kick(0.85) plays kick_b
+}
+
+track snare_track {
+  snare(0.68) plays snare_back
+}
+
+track hats_track {
+  hat(0.03) plays hats_line
+}
+
+track bass_track {
+  Bass plays bass_root
+  -> compressor(-17, 3.4, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_rush_track {
+  Bass plays bass_rush
+  -> compressor(-16, 3.9, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_track {
+  Lead plays lead_frag
+}
+
+track pad_track {
+  Pad plays pad_cloud
+}
+
+section intro {
+  pad_track
+  kick_track
+}
+
+section foundry {
+  bass_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section surge {
+  bass_rush_track
+  kick_drive_track
+  snare_track
+  hats_track
+  lead_track
+}
+
+section vault {
+  pad_track
+  bass_track
+  snare_track
+}
+
+song cryo_foundry {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intro
+  foundry
+  surge
+  surge
+  vault
+}
+
+play(cryo_foundry)
