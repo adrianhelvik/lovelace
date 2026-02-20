@@ -1,0 +1,163 @@
+// =============================================================================
+// Arcology Pulse
+// Dense club-tech arrangement with evolving drive and spatial contrast.
+// =============================================================================
+
+const BPM = 148
+
+pattern kick_floor {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_surge {
+  C2:1/4 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_backbeat {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_tight {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_open {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern bass_main {
+  D2:1/8 >> D2:1/8 >> F2:1/8 >> A2:1/8 >> C3:1/8 >> A2:1/8 >> F2:1/8 >> D2:1/8
+}
+
+pattern bass_lift {
+  D2:1/4 >> A2:1/8 >> C3:1/8 >> D3:1/4 >> C3:1/8 >> A2:1/8 >> F2:1/4
+}
+
+pattern lead_main {
+  A4:1/8 >> C5:1/8 >> D5:1/8 >> F5:1/8 >> A5:1/4 >> F5:1/8 >> D5:1/8
+}
+
+pattern lead_reply {
+  F4:1/8 >> A4:1/8 >> C5:1/8 >> D5:1/8 >> F5:1/8 >> D5:1/8 >> C5:1/8 >> A4:1/8
+}
+
+pattern pad_field {
+  [D3 F3 A3]:2 >> [C3 E3 G3]:2
+}
+
+synth BassCore = supersaw(50hz, 7, 20, 0.8)
+  -> ladder(670hz, 0.8, 0.25, 0.18)
+  -> formant(0.5, 0.2)
+  -> drive(2.0)
+
+synth BassEdge = supersaw(50hz, 7, 24, 0.83)
+  -> ladder(620hz, 0.84, 0.31, 0.22)
+  -> formant(0.6, 0.25)
+  -> drive(2.4)
+  -> wavefold(2.2)
+
+synth GlassLead = square(440hz)
+  -> hpf(280hz, 0.2)
+  -> eq_peak(3200, 4.2, 1.8)
+  -> delay(0.1875, 0.34, 0.22)
+
+synth AtmosPad = saw(220hz)
+  -> lpf(2300hz, 0.18)
+  -> chorus(0.33, 7.4, 0.38)
+  -> reverb(0.84, 0.36, 0.32, 0.9)
+
+track kick_track {
+  kick(0.35) plays kick_floor
+}
+
+track kick_surge_track {
+  kick(0.95) plays kick_surge
+}
+
+track snare_track {
+  snare(0.72) plays snare_backbeat
+}
+
+track hats_tight_track {
+  hat(0.03) plays hats_tight
+}
+
+track hats_open_track {
+  hat(0.07) plays hats_open
+}
+
+track bass_main_track {
+  BassCore plays bass_main
+  -> compressor(-17, 3.5, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_lift_track {
+  BassEdge plays bass_lift
+  -> compressor(-16, 4.0, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_main_track {
+  GlassLead plays lead_main
+}
+
+track lead_reply_track {
+  GlassLead plays lead_reply
+}
+
+track pad_track {
+  AtmosPad plays pad_field
+}
+
+section dawn {
+  pad_track
+  kick_track
+}
+
+section pressure {
+  bass_main_track
+  kick_track
+  snare_track
+  hats_tight_track
+}
+
+section ascent {
+  bass_lift_track
+  kick_surge_track
+  snare_track
+  hats_tight_track
+  lead_main_track
+}
+
+section flare {
+  bass_lift_track
+  kick_surge_track
+  snare_track
+  hats_open_track
+  lead_reply_track
+  pad_track
+}
+
+section fade {
+  pad_track
+  bass_main_track
+  snare_track
+}
+
+song arcology_pulse {
+  ctx tempo = BPM
+  ctx time = 4/4
+  dawn
+  pressure
+  ascent
+  flare
+  flare
+  fade
+}
+
+play(arcology_pulse)
