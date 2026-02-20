@@ -1935,6 +1935,37 @@ impl VM {
             Ok(Value::Object(gc))
         });
 
+        self.define_native_variadic("humanize", 1, 2, |vm, args| {
+            let time_jitter = args[0].as_float().unwrap_or(0.0).max(0.0);
+            let velocity_jitter = args[1].as_float().unwrap_or(0.0).max(0.0);
+            let mut obj = HashMap::new();
+            obj.insert("__transform__".to_string(), Value::String(Rc::from("humanize")));
+            obj.insert("time_jitter".to_string(), Value::Float(time_jitter));
+            obj.insert("velocity_jitter".to_string(), Value::Float(velocity_jitter));
+            let gc = vm.heap.alloc(obj);
+            Ok(Value::Object(gc))
+        });
+
+        self.define_native("swing", 1, |vm, args| {
+            let amount = args[0].as_float().unwrap_or(0.0).clamp(0.0, 1.0);
+            let mut obj = HashMap::new();
+            obj.insert("__transform__".to_string(), Value::String(Rc::from("swing")));
+            obj.insert("amount".to_string(), Value::Float(amount));
+            let gc = vm.heap.alloc(obj);
+            Ok(Value::Object(gc))
+        });
+
+        self.define_native_variadic("quantize", 1, 2, |vm, args| {
+            let grid = args[0].as_float().unwrap_or(0.25).max(0.0001);
+            let strength = args[1].as_float().unwrap_or(1.0).clamp(0.0, 1.0);
+            let mut obj = HashMap::new();
+            obj.insert("__transform__".to_string(), Value::String(Rc::from("quantize")));
+            obj.insert("grid".to_string(), Value::Float(grid));
+            obj.insert("strength".to_string(), Value::Float(strength));
+            let gc = vm.heap.alloc(obj);
+            Ok(Value::Object(gc))
+        });
+
         self.define_native("pan", 1, |vm, args| {
             let position = args[0].as_float().unwrap_or(0.0).clamp(-1.0, 1.0);
             let mut obj = HashMap::new();
@@ -3781,6 +3812,9 @@ impl VM {
     /// - `pan(position)`: Set track pan from -1.0 (left) to 1.0 (right)
     /// - `transpose(semitones)`: Transpose the track pattern
     /// - `volume(level)`: Scale track-pattern velocities
+    /// - `humanize(time, velocity)`: Randomize timing/velocity
+    /// - `swing(amount)`: Delay off-beat eighth notes
+    /// - `quantize(grid, strength)`: Pull events toward a timing grid
     fn apply_track_transform(
         &mut self,
         track: Gc<TrackValue>,
@@ -3790,8 +3824,8 @@ impl VM {
         let mut new_track = (*track).clone();
 
         match transform_type {
-            // Reuse pattern transforms when piping a track through transpose/volume.
-            "transpose" | "volume" => {
+            // Reuse pattern transforms when piping a track through pattern transforms.
+            "transpose" | "volume" | "humanize" | "swing" | "quantize" => {
                 if let Value::Pattern(pattern) = &new_track.pattern {
                     new_track.pattern =
                         self.apply_pattern_transform(pattern.clone(), transform_obj, transform_type)?;
@@ -3831,6 +3865,9 @@ impl VM {
     /// Supported transforms:
     /// - `transpose(semitones)`: Shift all pitches by N semitones
     /// - `volume(level)`: Scale all velocities by a factor
+    /// - `humanize(time, velocity)`: Add random timing/velocity variation
+    /// - `swing(amount)`: Delay off-beat eighth-note starts
+    /// - `quantize(grid, strength)`: Move starts toward a timing grid
     fn apply_pattern_transform(
         &mut self,
         pattern: Gc<PatternValue>,
@@ -3908,6 +3945,143 @@ impl VM {
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
+                    }
+                }).collect()
+            }
+
+            "humanize" => {
+                let time_jitter = transform_obj
+                    .get("time_jitter")
+                    .and_then(|v| v.as_float())
+                    .unwrap_or(0.0)
+                    .max(0.0);
+                let velocity_jitter = transform_obj
+                    .get("velocity_jitter")
+                    .and_then(|v| v.as_float())
+                    .unwrap_or(0.0)
+                    .max(0.0);
+
+                let mut events = Vec::with_capacity(pattern.elements.len());
+                for event in &pattern.elements {
+                    match event {
+                        PatternEvent::Note { pitch, duration, velocity, offset } => {
+                            let time_rand = self.next_random_f64() * 2.0 - 1.0;
+                            let vel_rand = self.next_random_f64() * 2.0 - 1.0;
+                            events.push(PatternEvent::Note {
+                                pitch: pitch.clone(),
+                                duration: duration.clone(),
+                                velocity: (*velocity * (1.0 + vel_rand * velocity_jitter)).clamp(0.0, 1.0),
+                                offset: (*offset + time_rand * time_jitter).max(0.0),
+                            });
+                        }
+                        PatternEvent::Chord { pitches, duration, velocity, offset } => {
+                            let time_rand = self.next_random_f64() * 2.0 - 1.0;
+                            let vel_rand = self.next_random_f64() * 2.0 - 1.0;
+                            events.push(PatternEvent::Chord {
+                                pitches: pitches.clone(),
+                                duration: duration.clone(),
+                                velocity: (*velocity * (1.0 + vel_rand * velocity_jitter)).clamp(0.0, 1.0),
+                                offset: (*offset + time_rand * time_jitter).max(0.0),
+                            });
+                        }
+                        PatternEvent::Rest { duration, offset } => {
+                            events.push(PatternEvent::Rest {
+                                duration: duration.clone(),
+                                offset: *offset,
+                            });
+                        }
+                    }
+                }
+                events
+            }
+
+            "swing" => {
+                let amount = transform_obj
+                    .get("amount")
+                    .and_then(|v| v.as_float())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                let swing_delay = amount * 0.25;
+
+                let apply_swing = |offset: f64| -> f64 {
+                    let eighth = offset * 2.0;
+                    let nearest = eighth.round();
+                    if (eighth - nearest).abs() < 1e-6 && (nearest as i64).rem_euclid(2) == 1 {
+                        offset + swing_delay
+                    } else {
+                        offset
+                    }
+                };
+
+                pattern.elements.iter().map(|event| {
+                    match event {
+                        PatternEvent::Note { pitch, duration, velocity, offset } => {
+                            PatternEvent::Note {
+                                pitch: pitch.clone(),
+                                duration: duration.clone(),
+                                velocity: *velocity,
+                                offset: apply_swing(*offset),
+                            }
+                        }
+                        PatternEvent::Chord { pitches, duration, velocity, offset } => {
+                            PatternEvent::Chord {
+                                pitches: pitches.clone(),
+                                duration: duration.clone(),
+                                velocity: *velocity,
+                                offset: apply_swing(*offset),
+                            }
+                        }
+                        PatternEvent::Rest { duration, offset } => {
+                            PatternEvent::Rest {
+                                duration: duration.clone(),
+                                offset: apply_swing(*offset),
+                            }
+                        }
+                    }
+                }).collect()
+            }
+
+            "quantize" => {
+                let grid = transform_obj
+                    .get("grid")
+                    .and_then(|v| v.as_float())
+                    .unwrap_or(0.25)
+                    .max(0.0001);
+                let strength = transform_obj
+                    .get("strength")
+                    .and_then(|v| v.as_float())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 1.0);
+
+                let quantize_offset = |offset: f64| -> f64 {
+                    let snapped = (offset / grid).round() * grid;
+                    (offset + (snapped - offset) * strength).max(0.0)
+                };
+
+                pattern.elements.iter().map(|event| {
+                    match event {
+                        PatternEvent::Note { pitch, duration, velocity, offset } => {
+                            PatternEvent::Note {
+                                pitch: pitch.clone(),
+                                duration: duration.clone(),
+                                velocity: *velocity,
+                                offset: quantize_offset(*offset),
+                            }
+                        }
+                        PatternEvent::Chord { pitches, duration, velocity, offset } => {
+                            PatternEvent::Chord {
+                                pitches: pitches.clone(),
+                                duration: duration.clone(),
+                                velocity: *velocity,
+                                offset: quantize_offset(*offset),
+                            }
+                        }
+                        PatternEvent::Rest { duration, offset } => {
+                            PatternEvent::Rest {
+                                duration: duration.clone(),
+                                offset: quantize_offset(*offset),
+                            }
+                        }
                     }
                 }).collect()
             }
@@ -4514,6 +4688,143 @@ mod tests {
             first,
             second
         );
+    }
+
+    #[test]
+    fn test_apply_pattern_transform_swing_delays_offbeats() {
+        let mut vm = VM::new();
+        let pattern = PatternValue {
+            elements: vec![
+                PatternEvent::Note {
+                    pitch: Value::Pitch { midi: 60, cents: 0 },
+                    duration: Value::Duration(DurationRepr::Beats(0.5)),
+                    velocity: 0.8,
+                    offset: 0.0,
+                },
+                PatternEvent::Note {
+                    pitch: Value::Pitch { midi: 62, cents: 0 },
+                    duration: Value::Duration(DurationRepr::Beats(0.5)),
+                    velocity: 0.8,
+                    offset: 0.5,
+                },
+            ],
+        };
+        let gc = vm.heap.alloc(pattern);
+        let mut transform = HashMap::new();
+        transform.insert("amount".to_string(), Value::Float(1.0));
+
+        let out = vm
+            .apply_pattern_transform(gc, &transform, "swing")
+            .expect("swing transform should succeed");
+        let Value::Pattern(swung) = out else {
+            panic!("expected pattern result");
+        };
+
+        match &swung.elements[0] {
+            PatternEvent::Note { offset, .. } => assert!((*offset - 0.0).abs() < 1e-9),
+            _ => panic!("expected note"),
+        }
+        match &swung.elements[1] {
+            PatternEvent::Note { offset, .. } => assert!((*offset - 0.75).abs() < 1e-9),
+            _ => panic!("expected note"),
+        }
+    }
+
+    #[test]
+    fn test_apply_pattern_transform_quantize_snaps_to_grid() {
+        let mut vm = VM::new();
+        let pattern = PatternValue {
+            elements: vec![PatternEvent::Note {
+                pitch: Value::Pitch { midi: 60, cents: 0 },
+                duration: Value::Duration(DurationRepr::Beats(0.25)),
+                velocity: 0.8,
+                offset: 0.37,
+            }],
+        };
+        let gc = vm.heap.alloc(pattern);
+        let mut transform = HashMap::new();
+        transform.insert("grid".to_string(), Value::Float(0.25));
+        transform.insert("strength".to_string(), Value::Float(1.0));
+
+        let out = vm
+            .apply_pattern_transform(gc, &transform, "quantize")
+            .expect("quantize transform should succeed");
+        let Value::Pattern(quantized) = out else {
+            panic!("expected pattern result");
+        };
+
+        match &quantized.elements[0] {
+            PatternEvent::Note { offset, .. } => assert!((*offset - 0.25).abs() < 1e-9),
+            _ => panic!("expected note"),
+        }
+    }
+
+    #[test]
+    fn test_apply_pattern_transform_humanize_is_seed_reproducible() {
+        let pattern = PatternValue {
+            elements: vec![
+                PatternEvent::Note {
+                    pitch: Value::Pitch { midi: 60, cents: 0 },
+                    duration: Value::Duration(DurationRepr::Beats(0.5)),
+                    velocity: 0.7,
+                    offset: 0.0,
+                },
+                PatternEvent::Chord {
+                    pitches: vec![
+                        Value::Pitch { midi: 64, cents: 0 },
+                        Value::Pitch { midi: 67, cents: 0 },
+                    ],
+                    duration: Value::Duration(DurationRepr::Beats(0.5)),
+                    velocity: 0.75,
+                    offset: 0.5,
+                },
+            ],
+        };
+
+        let mut vm_a = VM::new();
+        vm_a.set_random_seed(2026);
+        let pattern_a = vm_a.heap.alloc(pattern.clone());
+        let mut transform = HashMap::new();
+        transform.insert("time_jitter".to_string(), Value::Float(0.02));
+        transform.insert("velocity_jitter".to_string(), Value::Float(0.10));
+        let out_a = vm_a
+            .apply_pattern_transform(pattern_a, &transform, "humanize")
+            .expect("humanize transform should succeed");
+
+        let mut vm_b = VM::new();
+        vm_b.set_random_seed(2026);
+        let pattern_b = vm_b.heap.alloc(pattern);
+        let out_b = vm_b
+            .apply_pattern_transform(pattern_b, &transform, "humanize")
+            .expect("humanize transform should succeed");
+
+        let Value::Pattern(pa) = out_a else {
+            panic!("expected pattern result");
+        };
+        let Value::Pattern(pb) = out_b else {
+            panic!("expected pattern result");
+        };
+
+        assert_eq!(pa.elements.len(), pb.elements.len());
+        for (a, b) in pa.elements.iter().zip(pb.elements.iter()) {
+            match (a, b) {
+                (
+                    PatternEvent::Note { velocity: va, offset: oa, .. },
+                    PatternEvent::Note { velocity: vb, offset: ob, .. },
+                ) => {
+                    assert!((va - vb).abs() < 1e-12);
+                    assert!((oa - ob).abs() < 1e-12);
+                }
+                (
+                    PatternEvent::Chord { velocity: va, offset: oa, .. },
+                    PatternEvent::Chord { velocity: vb, offset: ob, .. },
+                ) => {
+                    assert!((va - vb).abs() < 1e-12);
+                    assert!((oa - ob).abs() < 1e-12);
+                }
+                _ => panic!("mismatched event types"),
+            }
+        }
     }
 
     #[test]
