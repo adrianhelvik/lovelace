@@ -86,6 +86,8 @@ pub struct AudioEngine {
     track_buffer: Vec<f32>,
     /// Reusable untracked-voice buffer.
     untracked_buffer: Vec<f32>,
+    /// Reusable scheduled-event buffer to avoid per-block allocations.
+    event_buffer: Vec<ScheduledEvent>,
     /// Scheduled one-shot events (value, start_beat).
     pub scheduled_oneshots: Vec<(crate::vm::Value, f64)>,
     /// Next track ID to assign.
@@ -121,6 +123,7 @@ impl AudioEngine {
             track_mix_buffer: vec![0.0; block_size],
             track_buffer: vec![0.0; block_size],
             untracked_buffer: vec![0.0; block_size],
+            event_buffer: Vec::new(),
             scheduled_oneshots: Vec::new(),
             next_track_id: 0,
             track_indices: HashMap::new(),
@@ -136,14 +139,16 @@ impl AudioEngine {
         let sample_rate = self.config.sample_rate;
 
         // Process scheduled events for this block
-        let events = self.scheduler.events_in_range(
+        self.scheduler.drain_events_in_range(
             self.time_samples,
             self.time_samples + block_size as u64,
+            &mut self.event_buffer,
         );
-
-        for event in events {
+        let mut events = std::mem::take(&mut self.event_buffer);
+        for event in events.drain(..) {
             self.handle_event(event);
         }
+        self.event_buffer = events;
 
         // Process modulation sources first (LFOs, step sequencers)
         // so their buffers are available for modulated processors
@@ -661,5 +666,38 @@ mod tests {
         let mut out = vec![1.0f32; 20]; // 10 frames; only 8 frames are rendered
         engine.process(&mut out);
         assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn test_process_reuses_event_buffer_capacity() {
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 16,
+            channels: 2,
+            max_voices: 8,
+        });
+        engine.event_buffer = Vec::with_capacity(8);
+        let initial_capacity = engine.event_buffer.capacity();
+
+        engine.scheduler.schedule(ScheduledEvent {
+            time_samples: 0,
+            event: MusicalEvent::SectionStart { id: 1 },
+        });
+        engine.scheduler.schedule(ScheduledEvent {
+            time_samples: 8,
+            event: MusicalEvent::SectionStart { id: 2 },
+        });
+
+        let mut out = vec![0.0f32; 32];
+        engine.process(&mut out);
+        assert!(
+            engine.event_buffer.capacity() >= initial_capacity,
+            "event buffer capacity should be retained for reuse"
+        );
+
+        // Re-run with no events to ensure the same reusable buffer path remains stable.
+        let capacity_after_first = engine.event_buffer.capacity();
+        engine.process(&mut out);
+        assert_eq!(engine.event_buffer.capacity(), capacity_after_first);
     }
 }

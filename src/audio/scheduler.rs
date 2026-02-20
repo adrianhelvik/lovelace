@@ -179,6 +179,14 @@ impl Scheduler {
     /// Get events in a sample range.
     pub fn events_in_range(&mut self, start: u64, end: u64) -> Vec<ScheduledEvent> {
         let mut result = Vec::new();
+        self.drain_events_in_range(start, end, &mut result);
+        result
+    }
+
+    /// Drain events in a sample range into a caller-provided buffer.
+    /// This lets callers reuse allocation capacity across process blocks.
+    pub fn drain_events_in_range(&mut self, start: u64, end: u64, out: &mut Vec<ScheduledEvent>) {
+        out.clear();
 
         while let Some(Reverse(event)) = self.events.peek() {
             if event.time_samples >= end {
@@ -186,15 +194,13 @@ impl Scheduler {
             }
             if event.time_samples >= start {
                 if let Some(Reverse(event)) = self.events.pop() {
-                    result.push(event);
+                    out.push(event);
                 }
             } else {
                 // Event is in the past, discard it
                 self.events.pop();
             }
         }
-
-        result
     }
 
     /// Peek at the next event without removing it.
@@ -326,6 +332,32 @@ mod tests {
         let events = scheduler.events_in_range(150, 300);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].time_samples, 200);
+    }
+
+    #[test]
+    fn test_drain_events_in_range_reuses_output_buffer() {
+        let mut scheduler = Scheduler::new(44100.0);
+        scheduler.schedule(ScheduledEvent {
+            time_samples: 100,
+            event: MusicalEvent::SectionStart { id: 1 },
+        });
+        scheduler.schedule(ScheduledEvent {
+            time_samples: 200,
+            event: MusicalEvent::SectionStart { id: 2 },
+        });
+
+        let mut out = Vec::with_capacity(8);
+        let initial_capacity = out.capacity();
+
+        scheduler.drain_events_in_range(0, 150, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].time_samples, 100);
+        assert_eq!(out.capacity(), initial_capacity);
+
+        scheduler.drain_events_in_range(150, 300, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].time_samples, 200);
+        assert_eq!(out.capacity(), initial_capacity);
     }
 
     #[test]
