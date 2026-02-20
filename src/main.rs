@@ -414,7 +414,15 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         print_usage(binary);
         return Err(1);
     } else {
-        (args[1].clone(), 2)
+        let raw = args[1].clone();
+        let path = if Path::new(&raw).exists() {
+            raw
+        } else if let Ok(resolved) = resolve_example_path(&raw) {
+            resolved.display().to_string()
+        } else {
+            raw
+        };
+        (path, 2)
     };
     let mut mode = Mode::Play;
     let mut output_path = "output.wav".to_string();
@@ -660,6 +668,22 @@ mod tests {
         assert_eq!(opts.mode, Mode::Parse);
         assert!(
             opts.path.ends_with("examples/electronic/helios_protocol.lace"),
+            "unexpected resolved path: {}",
+            opts.path
+        );
+    }
+
+    #[test]
+    fn test_parse_args_resolves_positional_example_name() {
+        let args = vec![
+            "lovelace".to_string(),
+            "cinder_exchange".to_string(),
+            "--parse".to_string(),
+        ];
+        let opts = parse_args(&args).expect("positional example name should resolve");
+        assert_eq!(opts.mode, Mode::Parse);
+        assert!(
+            opts.path.ends_with("examples/electronic/cinder_exchange.lace"),
             "unexpected resolved path: {}",
             opts.path
         );
