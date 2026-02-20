@@ -439,7 +439,8 @@ impl SignalGraph {
     }
 
     /// Send a signal to a bus.
-    pub fn send_to_bus(&mut self, from: NodeId, bus_name: &str) {
+    /// Returns true if the bus existed and the connection was made.
+    pub fn send_to_bus(&mut self, from: NodeId, bus_name: &str) -> bool {
         let summing_node = if let Some(bus) = self.busses.get_mut(bus_name) {
             bus.inputs.push(from);
             Some(bus.summing_node)
@@ -449,11 +450,15 @@ impl SignalGraph {
 
         if let Some(summing_node) = summing_node {
             self.connect(from, summing_node);
+            true
+        } else {
+            false
         }
     }
 
     /// Set the effects chain for a bus.
-    pub fn set_bus_effects(&mut self, bus_name: &str, effect_node: NodeId) {
+    /// Returns true if the bus existed and was updated.
+    pub fn set_bus_effects(&mut self, bus_name: &str, effect_node: NodeId) -> bool {
         let summing_node = if let Some(bus) = self.busses.get_mut(bus_name) {
             bus.effect_chain = Some(effect_node);
             Some(bus.summing_node)
@@ -463,6 +468,9 @@ impl SignalGraph {
 
         if let Some(summing_node) = summing_node {
             self.connect(summing_node, effect_node);
+            true
+        } else {
+            false
         }
     }
 

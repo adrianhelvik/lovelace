@@ -1096,17 +1096,21 @@ impl VM {
         self.define_native("send", 2, |vm, args| {
             use crate::audio::graph::NodeId;
 
-            let signal = &args[0];
+            let signal = args[0].as_signal()
+                .ok_or_else(|| RuntimeError::new("send() requires a Signal as first argument"))?;
             let bus = args[1].as_bus()
                 .ok_or_else(|| RuntimeError::new("send() requires a Bus as second argument"))?;
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
 
-            if let Value::Signal(sig_id) = signal {
-                if let Some(audio) = &mut vm.audio {
-                    audio.graph.send_to_bus(NodeId(sig_id.0), &bus.name);
-                }
+            if !audio.graph.send_to_bus(NodeId(signal.0), &bus.name) {
+                return Err(RuntimeError::new(format!(
+                    "bus not found: {}",
+                    bus.name
+                )));
             }
 
-            Ok(signal.clone())
+            Ok(Value::Signal(signal))
         });
 
         self.define_native("create_bus", 1, |vm, args| {
@@ -2530,13 +2534,32 @@ impl VM {
                     // Pop effect node/signal, then bus.
                     let effects = self.stack.pop();
                     let bus = self.stack.pop();
-
-                    if let (Some(audio), Value::Bus(bus_val), Value::Signal(effect_sig)) =
-                        (&mut self.audio, &bus, &effects)
-                    {
-                        use crate::audio::graph::NodeId;
-                        audio.graph
-                            .set_bus_effects(&bus_val.name, NodeId(effect_sig.0));
+                    let bus_val = match &bus {
+                        Value::Bus(bus) => bus,
+                        other => {
+                            return Err(RuntimeError::new(format!(
+                                "SetBusEffects expects Bus on stack, got {}",
+                                other.type_name()
+                            )));
+                        }
+                    };
+                    let effect_sig = match effects {
+                        Value::Signal(sig) => sig,
+                        other => {
+                            return Err(RuntimeError::new(format!(
+                                "SetBusEffects expects Signal effect chain, got {}",
+                                other.type_name()
+                            )));
+                        }
+                    };
+                    let audio = self.audio.as_mut()
+                        .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+                    use crate::audio::graph::NodeId;
+                    if !audio.graph.set_bus_effects(&bus_val.name, NodeId(effect_sig.0)) {
+                        return Err(RuntimeError::new(format!(
+                            "bus not found: {}",
+                            bus_val.name
+                        )));
                     }
 
                     // Return the bus value for chaining.
@@ -2547,12 +2570,32 @@ impl VM {
                     // Pop the bus, then the signal
                     let bus = self.stack.pop();
                     let signal = self.stack.pop();
-
-                    if let (Value::Signal(sig_id), Value::Bus(bus_val)) = (&signal, &bus) {
-                        if let Some(audio) = &mut self.audio {
-                            use crate::audio::graph::NodeId;
-                            audio.graph.send_to_bus(NodeId(sig_id.0), &bus_val.name);
+                    let sig_id = match &signal {
+                        Value::Signal(sig) => *sig,
+                        other => {
+                            return Err(RuntimeError::new(format!(
+                                "SendToBus expects Signal source, got {}",
+                                other.type_name()
+                            )));
                         }
+                    };
+                    let bus_val = match &bus {
+                        Value::Bus(bus) => bus,
+                        other => {
+                            return Err(RuntimeError::new(format!(
+                                "SendToBus expects Bus destination, got {}",
+                                other.type_name()
+                            )));
+                        }
+                    };
+                    let audio = self.audio.as_mut()
+                        .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+                    use crate::audio::graph::NodeId;
+                    if !audio.graph.send_to_bus(NodeId(sig_id.0), &bus_val.name) {
+                        return Err(RuntimeError::new(format!(
+                            "bus not found: {}",
+                            bus_val.name
+                        )));
                     }
 
                     // Return the signal (pass-through)
@@ -3192,6 +3235,102 @@ mod tests {
         let bus = audio.graph.get_bus("fx_bus").expect("bus should exist");
         let effect_chain = bus.effect_chain.expect("effect chain should be connected");
         assert_ne!(effect_chain, bus.summing_node, "effect chain should not be the summing node");
+    }
+
+    #[test]
+    fn test_set_bus_effects_requires_signal_effect() {
+        use std::rc::Rc;
+
+        let mut vm = VM::new().with_audio(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 256,
+            channels: 2,
+            max_voices: 64,
+        });
+
+        let mut chunk = Chunk::new("set_bus_effects_type_error");
+        let bus_name_idx = chunk.add_constant(Value::String(Rc::from("fx_bus")));
+        let one_idx = chunk.add_constant(Value::Int(1));
+
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(bus_name_idx as u8, 1);
+        chunk.write(OpCode::MakeBus as u8, 1);
+
+        // Invalid: effect must be Signal
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(one_idx as u8, 1);
+        chunk.write(OpCode::SetBusEffects as u8, 1);
+        chunk.write(OpCode::Return as u8, 1);
+
+        let err = vm.run(&chunk).expect_err("SetBusEffects should reject non-signal effect");
+        assert!(
+            err.to_string().contains("expects Signal"),
+            "unexpected error: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_send_to_bus_requires_signal_source() {
+        use std::rc::Rc;
+
+        let mut vm = VM::new().with_audio(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 256,
+            channels: 2,
+            max_voices: 64,
+        });
+
+        let mut chunk = Chunk::new("send_to_bus_type_error");
+        let bus_name_idx = chunk.add_constant(Value::String(Rc::from("fx_bus")));
+        let bus_var_idx = chunk.add_constant(Value::String(Rc::from("bus")));
+        let one_idx = chunk.add_constant(Value::Int(1));
+
+        // bus = make_bus("fx_bus")
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(bus_name_idx as u8, 1);
+        chunk.write(OpCode::MakeBus as u8, 1);
+        chunk.write(OpCode::DefineGlobal as u8, 1);
+        chunk.write_u16(bus_var_idx, 1);
+
+        // Invalid: source must be Signal
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(one_idx as u8, 1);
+        chunk.write(OpCode::GetGlobal as u8, 1);
+        chunk.write_u16(bus_var_idx, 1);
+        chunk.write(OpCode::SendToBus as u8, 1);
+        chunk.write(OpCode::Return as u8, 1);
+
+        let err = vm.run(&chunk).expect_err("SendToBus should reject non-signal source");
+        assert!(
+            err.to_string().contains("expects Signal source"),
+            "unexpected error: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_send_native_errors_for_missing_bus() {
+        let mut vm = VM::new().with_audio(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 256,
+            channels: 2,
+            max_voices: 64,
+        });
+
+        let native = *vm.natives.get("send").expect("send native should exist");
+        let ghost_bus = Value::Bus(vm.heap.alloc(BusValue {
+            name: "ghost_bus".to_string(),
+            node_id: SignalId(0),
+        }));
+
+        let err = (native.func)(&mut vm, &[Value::Signal(SignalId(1)), ghost_bus])
+            .expect_err("send() should fail if bus doesn't exist");
+        assert!(
+            err.to_string().contains("bus not found"),
+            "unexpected error: {}",
+            err
+        );
     }
 
     #[test]
