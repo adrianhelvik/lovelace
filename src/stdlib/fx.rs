@@ -433,15 +433,21 @@ impl Drive {
 impl Processor for Drive {
     fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+        let amount = self.amount as f32;
+        let drive = 1.0 + amount;
+        let normalize = drive.tanh().max(1e-6);
+        let transparent = amount <= f32::EPSILON;
 
         for (i, sample) in output.iter_mut().enumerate() {
             let dry = input.get(i).copied().unwrap_or(0.0);
 
-            // Apply gain
-            let gained = dry * (1.0 + self.amount as f32);
-
-            // Soft clipping using tanh
-            let wet = gained.tanh();
+            // Keep amount=0 fully transparent while normalizing wet output
+            // so higher drive doesn't collapse output level unpredictably.
+            let wet = if transparent {
+                dry
+            } else {
+                (dry * drive).tanh() / normalize
+            };
 
             // Mix
             *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;

@@ -241,6 +241,42 @@ fn test_drive_adds_harmonics() {
 }
 
 #[test]
+fn test_drive_zero_amount_is_transparent() {
+    let dry_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let zero_drive_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> drive(0.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 1.0);
+    let zero_drive = render_to_samples(zero_drive_source, 1.0);
+
+    let max_diff = dry
+        .iter()
+        .zip(zero_drive.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+
+    assert!(
+        max_diff < 1e-6,
+        "drive(0.0) should be transparent: max_diff={:.8}",
+        max_diff
+    );
+}
+
+#[test]
 fn test_drive_limits_output() {
     // Drive should limit/saturate the output
     let source = r#"
