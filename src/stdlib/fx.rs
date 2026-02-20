@@ -502,6 +502,14 @@ impl Chorus {
 
         self.buffer[idx0] * (1.0 - frac) as f32 + self.buffer[idx1] * frac as f32
     }
+
+    fn modulated_delay_samples(&self, lfo: f64) -> f64 {
+        // Preserve the same chorus timing in milliseconds across sample rates.
+        let sr_scale = self.sample_rate / 44100.0;
+        let base_delay = 20.0 * sr_scale;
+        let depth = self.depth * sr_scale;
+        base_delay + depth * (1.0 + lfo) * 0.5
+    }
 }
 
 impl Processor for Chorus {
@@ -520,7 +528,7 @@ impl Processor for Chorus {
 
             // Calculate modulated delay
             let lfo = (self.phase * 2.0 * PI).sin();
-            let delay = 20.0 + self.depth * (1.0 + lfo) * 0.5;
+            let delay = self.modulated_delay_samples(lfo);
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
@@ -1029,6 +1037,14 @@ impl Flanger {
 
         self.buffer[idx0] * (1.0 - frac) as f32 + self.buffer[idx1] * frac as f32
     }
+
+    fn modulated_delay_samples(&self, lfo: f64) -> f64 {
+        // Preserve flanger timing (in milliseconds) across sample rates.
+        let sr_scale = self.sample_rate / 44100.0;
+        let base_delay = 1.0 * sr_scale;
+        let max_depth = 200.0 * sr_scale; // ~4.5ms at 44.1kHz
+        base_delay + (1.0 + lfo) * 0.5 * self.depth * max_depth
+    }
 }
 
 impl Processor for Flanger {
@@ -1037,15 +1053,13 @@ impl Processor for Flanger {
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
 
         let phase_inc = self.rate / self.sample_rate;
-        let base_delay = 1.0; // 1 sample minimum
-        let max_depth = 200.0; // ~4.5ms at 44.1kHz
 
         for (i, sample) in output.iter_mut().enumerate() {
             let dry = input.get(i).copied().unwrap_or(0.0);
 
             // Calculate modulated delay using triangle LFO for flanger characteristic
             let lfo = (self.phase * 2.0 * PI).sin();
-            let delay = base_delay + (1.0 + lfo) * 0.5 * self.depth * max_depth;
+            let delay = self.modulated_delay_samples(lfo);
 
             // Read delayed sample
             let delayed = self.read_interpolated(delay);
@@ -1977,6 +1991,46 @@ mod tests {
 
         assert_eq!(delay.buffer.len(), 96000);
         assert_eq!(delay.delay_samples, 48000);
+    }
+
+    #[test]
+    fn test_chorus_delay_time_scales_with_sample_rate() {
+        let mut chorus = Chorus::new(0.8, 20.0, 0.5);
+
+        chorus.sample_rate = 44100.0;
+        let delay_44k = chorus.modulated_delay_samples(1.0);
+        let ms_44k = delay_44k * 1000.0 / chorus.sample_rate;
+
+        chorus.sample_rate = 96000.0;
+        let delay_96k = chorus.modulated_delay_samples(1.0);
+        let ms_96k = delay_96k * 1000.0 / chorus.sample_rate;
+
+        assert!(
+            (ms_44k - ms_96k).abs() < 1e-9,
+            "chorus delay should be sample-rate invariant: 44.1k={}ms 96k={}ms",
+            ms_44k,
+            ms_96k
+        );
+    }
+
+    #[test]
+    fn test_flanger_delay_time_scales_with_sample_rate() {
+        let mut flanger = Flanger::new(0.5, 1.0, 0.2);
+
+        flanger.sample_rate = 44100.0;
+        let delay_44k = flanger.modulated_delay_samples(1.0);
+        let ms_44k = delay_44k * 1000.0 / flanger.sample_rate;
+
+        flanger.sample_rate = 96000.0;
+        let delay_96k = flanger.modulated_delay_samples(1.0);
+        let ms_96k = delay_96k * 1000.0 / flanger.sample_rate;
+
+        assert!(
+            (ms_44k - ms_96k).abs() < 1e-9,
+            "flanger delay should be sample-rate invariant: 44.1k={}ms 96k={}ms",
+            ms_44k,
+            ms_96k
+        );
     }
 
     #[test]
