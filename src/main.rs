@@ -27,6 +27,15 @@ struct CliOptions {
     describe_path: Option<String>,
 }
 
+struct ExampleMetadata {
+    title: String,
+    line_count: usize,
+    pattern_count: usize,
+    synth_count: usize,
+    track_count: usize,
+    section_count: usize,
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let opts = match parse_args(&args) {
@@ -114,21 +123,53 @@ fn list_examples() {
         println!("No .lace examples found under {}", root.display());
         return;
     }
-    println!("Available examples:");
+
+    println!("Available examples (path | lines | patterns/synths/tracks/sections | title):");
     for path in files {
-        println!("  {}", path.display());
+        match read_example_metadata(&path) {
+            Ok(meta) => {
+                println!(
+                    "  {:<52} {:>4}L  {:>2}/{:>2}/{:>2}/{:>2}  {}",
+                    path.display(),
+                    meta.line_count,
+                    meta.pattern_count,
+                    meta.synth_count,
+                    meta.track_count,
+                    meta.section_count,
+                    meta.title
+                );
+            }
+            Err(err) => {
+                println!("  {}  [unreadable: {}]", path.display(), err);
+            }
+        }
     }
 }
 
 fn describe_example(path: &str) {
-    let source = match fs::read_to_string(path) {
-        Ok(s) => s,
+    let metadata = match read_example_metadata(Path::new(path)) {
+        Ok(meta) => meta,
         Err(e) => {
             eprintln!("Error reading {}: {}", path, e);
             process::exit(1);
         }
     };
 
+    println!("Example: {}", path);
+    println!("Title: {}", metadata.title);
+    println!("Lines: {}", metadata.line_count);
+    println!("Patterns: {}", metadata.pattern_count);
+    println!("Synths: {}", metadata.synth_count);
+    println!("Tracks: {}", metadata.track_count);
+    println!("Sections: {}", metadata.section_count);
+}
+
+fn read_example_metadata(path: &Path) -> io::Result<ExampleMetadata> {
+    let source = fs::read_to_string(path)?;
+    Ok(analyze_example_source(&source))
+}
+
+fn analyze_example_source(source: &str) -> ExampleMetadata {
     let title = source
         .lines()
         .map(str::trim)
@@ -137,34 +178,29 @@ fn describe_example(path: &str) {
                 && line.len() > 2
                 && line.chars().any(|c| c.is_alphanumeric())
         })
-        .map(|line| line.trim_start_matches('/').trim())
-        .unwrap_or("Untitled");
+        .map(|line| line.trim_start_matches('/').trim().to_string())
+        .unwrap_or_else(|| "Untitled".to_string());
 
-    let line_count = source.lines().count();
-    let pattern_count = source
-        .lines()
-        .filter(|l| l.trim_start().starts_with("pattern "))
-        .count();
-    let synth_count = source
-        .lines()
-        .filter(|l| l.trim_start().starts_with("synth "))
-        .count();
-    let track_count = source
-        .lines()
-        .filter(|l| l.trim_start().starts_with("track "))
-        .count();
-    let section_count = source
-        .lines()
-        .filter(|l| l.trim_start().starts_with("section "))
-        .count();
-
-    println!("Example: {}", path);
-    println!("Title: {}", title);
-    println!("Lines: {}", line_count);
-    println!("Patterns: {}", pattern_count);
-    println!("Synths: {}", synth_count);
-    println!("Tracks: {}", track_count);
-    println!("Sections: {}", section_count);
+    ExampleMetadata {
+        title,
+        line_count: source.lines().count(),
+        pattern_count: source
+            .lines()
+            .filter(|l| l.trim_start().starts_with("pattern "))
+            .count(),
+        synth_count: source
+            .lines()
+            .filter(|l| l.trim_start().starts_with("synth "))
+            .count(),
+        track_count: source
+            .lines()
+            .filter(|l| l.trim_start().starts_with("track "))
+            .count(),
+        section_count: source
+            .lines()
+            .filter(|l| l.trim_start().starts_with("section "))
+            .count(),
+    }
 }
 
 fn parse_f64_flag(flag: &str, value: &str) -> Result<f64, String> {
