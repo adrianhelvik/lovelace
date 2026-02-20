@@ -226,8 +226,8 @@ pub fn render_file<P: AsRef<Path>, Q: AsRef<Path>>(
     Ok(())
 }
 
-/// Write samples to a WAV file.
-fn write_wav<P: AsRef<Path>>(
+/// Write interleaved samples to a WAV file.
+pub fn write_wav<P: AsRef<Path>>(
     path: P,
     samples: &[f32],
     sample_rate: u32,

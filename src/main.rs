@@ -7,7 +7,7 @@ use std::process;
 use lovelace::lexer::{Lexer, TokenKind};
 use lovelace::parser::Parser;
 use lovelace::playback;
-use lovelace::{render_file_to_samples, RenderConfig};
+use lovelace::{render_file_to_samples, write_wav, RenderConfig};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -24,6 +24,7 @@ struct CliOptions {
     mode: Mode,
     output_path: String,
     config: RenderConfig,
+    analyze_output: bool,
     describe_path: Option<String>,
     list_query: Option<String>,
 }
@@ -75,8 +76,8 @@ fn main() {
             let source = read_source(&opts.path);
             parse_file(&source);
         }
-        Mode::Render => render_to_wav(&opts.path, &opts.output_path, &opts.config),
-        Mode::Play => play_file(&opts.path, &opts.config),
+        Mode::Render => render_to_wav(&opts.path, &opts.output_path, &opts.config, opts.analyze_output),
+        Mode::Play => play_file(&opts.path, &opts.config, opts.analyze_output),
         Mode::ListExamples => list_examples(opts.list_query.as_deref()),
         Mode::DescribeExample => {
             if let Some(path) = &opts.describe_path {
@@ -113,6 +114,7 @@ fn print_usage(binary: &str) {
          --duration <seconds>    Render/play duration in seconds (default: 3.0)\n\
          --sample-rate <hz>      Sample rate (default: 44100)\n\
          --channels <n>          Channel count (default: 2)\n\
+         --analyze               Print render/play audio stats (peak/RMS/crest)\n\
          --list-examples [query] List available .lace examples (optional filter)\n\
          --describe-example <p>  Print quick metadata for one example\n\
          --help                  Show this help"
@@ -420,6 +422,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             mode: Mode::ListExamples,
             output_path: "output.wav".to_string(),
             config: default_config(),
+            analyze_output: false,
             describe_path: None,
             list_query,
         });
@@ -430,6 +433,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             mode: Mode::DescribeExample,
             output_path: "output.wav".to_string(),
             config: default_config(),
+            analyze_output: false,
             describe_path: Some(args[2].clone()),
             list_query: None,
         });
@@ -471,6 +475,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     let mut mode = Mode::Play;
     let mut output_path = "output.wav".to_string();
     let mut config = default_config();
+    let mut analyze_output = false;
 
     while i < args.len() {
         match args[i].as_str() {
@@ -533,6 +538,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
                     }
                 }
             }
+            "--analyze" => analyze_output = true,
             "--help" | "-h" => {
                 print_usage(binary);
                 return Err(0);
@@ -551,12 +557,88 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         mode,
         output_path,
         config,
+        analyze_output,
         describe_path: None,
         list_query: None,
     })
 }
 
-fn play_file(path: &str, config: &RenderConfig) {
+struct AudioStats {
+    peak: f64,
+    rms: f64,
+    crest_factor: f64,
+    dc_offset: f64,
+    clip_samples: usize,
+    total_samples: usize,
+}
+
+fn linear_to_dbfs(linear: f64) -> f64 {
+    if linear <= 0.0 {
+        -120.0
+    } else {
+        20.0 * linear.log10()
+    }
+}
+
+fn analyze_audio(samples: &[f32]) -> AudioStats {
+    let total_samples = samples.len();
+    if total_samples == 0 {
+        return AudioStats {
+            peak: 0.0,
+            rms: 0.0,
+            crest_factor: 0.0,
+            dc_offset: 0.0,
+            clip_samples: 0,
+            total_samples: 0,
+        };
+    }
+
+    let mut peak = 0.0f64;
+    let mut sum_sq = 0.0f64;
+    let mut sum = 0.0f64;
+    let mut clip_samples = 0usize;
+    for &sample in samples {
+        let s = sample as f64;
+        let abs = s.abs();
+        peak = peak.max(abs);
+        sum_sq += s * s;
+        sum += s;
+        if abs >= 1.0 {
+            clip_samples += 1;
+        }
+    }
+    let rms = (sum_sq / total_samples as f64).sqrt();
+    let dc_offset = sum / total_samples as f64;
+    let crest_factor = if rms > 0.0 { peak / rms } else { 0.0 };
+
+    AudioStats {
+        peak,
+        rms,
+        crest_factor,
+        dc_offset,
+        clip_samples,
+        total_samples,
+    }
+}
+
+fn print_audio_stats(stats: &AudioStats) {
+    let clip_pct = if stats.total_samples > 0 {
+        (stats.clip_samples as f64 / stats.total_samples as f64) * 100.0
+    } else {
+        0.0
+    };
+    println!("Audio Analysis:");
+    println!("  Peak:  {:.4} ({:.1} dBFS)", stats.peak, linear_to_dbfs(stats.peak));
+    println!("  RMS:   {:.4} ({:.1} dBFS)", stats.rms, linear_to_dbfs(stats.rms));
+    println!("  Crest: {:.2}x ({:.1} dB)", stats.crest_factor, linear_to_dbfs(stats.crest_factor));
+    println!("  DC:    {:.6}", stats.dc_offset);
+    println!(
+        "  Clips: {} / {} samples ({:.3}%)",
+        stats.clip_samples, stats.total_samples, clip_pct
+    );
+}
+
+fn play_file(path: &str, config: &RenderConfig, analyze_output: bool) {
     let sample_rate = config.sample_rate as u32;
     let channels = config.channels as u16;
 
@@ -567,6 +649,9 @@ fn play_file(path: &str, config: &RenderConfig) {
             process::exit(1);
         }
     };
+    if analyze_output {
+        print_audio_stats(&analyze_audio(&samples));
+    }
 
     if let Err(e) = playback::play_samples(&samples, sample_rate, channels) {
         eprintln!("Playback error: {}", e);
@@ -574,16 +659,26 @@ fn play_file(path: &str, config: &RenderConfig) {
     }
 }
 
-fn render_to_wav(path: &str, output_path: &str, config: &RenderConfig) {
+fn render_to_wav(path: &str, output_path: &str, config: &RenderConfig, analyze_output: bool) {
     let config = RenderConfig {
         sample_rate: config.sample_rate,
         duration_seconds: config.duration_seconds,
         channels: config.channels,
     };
-    match lovelace::render_file(path, output_path, config) {
-        Ok(()) => println!("Rendered to {}", output_path),
+    let samples = match render_file_to_samples(path, &config) {
+        Ok(samples) => samples,
         Err(e) => {
             eprintln!("Render error: {}", e);
+            process::exit(1);
+        }
+    };
+    if analyze_output {
+        print_audio_stats(&analyze_audio(&samples));
+    }
+    match write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16) {
+        Ok(()) => println!("Rendered to {}", output_path),
+        Err(e) => {
+            eprintln!("WAV write error: {}", e);
             process::exit(1);
         }
     }
@@ -746,11 +841,33 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_args_supports_analyze_flag() {
+        let args = vec![
+            "lovelace".to_string(),
+            "examples/electronic/arcology_pulse.lace".to_string(),
+            "--render".to_string(),
+            "--analyze".to_string(),
+        ];
+        let opts = parse_args(&args).expect("parse_args should accept analyze");
+        assert_eq!(opts.mode, Mode::Render);
+        assert!(opts.analyze_output);
+    }
+
+    #[test]
     fn test_example_matches_query_by_title_or_path() {
         let path = PathBuf::from("examples/electronic/helios_protocol.lace");
         assert!(example_matches_query(&path, "Helios Protocol", Some("helios")));
         assert!(example_matches_query(&path, "Helios Protocol", Some("electronic")));
         assert!(!example_matches_query(&path, "Helios Protocol", Some("jazz")));
+    }
+
+    #[test]
+    fn test_analyze_audio_reports_clip_count_and_peak() {
+        let stats = analyze_audio(&[0.0, 0.5, -1.2, 0.2]);
+        assert!((stats.peak - 1.2).abs() < 1e-5, "unexpected peak: {}", stats.peak);
+        assert_eq!(stats.clip_samples, 1);
+        assert_eq!(stats.total_samples, 4);
+        assert!(stats.rms > 0.0);
     }
 
     #[test]
