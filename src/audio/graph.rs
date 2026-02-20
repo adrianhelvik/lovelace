@@ -442,7 +442,9 @@ impl SignalGraph {
     /// Returns true if the bus existed and the connection was made.
     pub fn send_to_bus(&mut self, from: NodeId, bus_name: &str) -> bool {
         let summing_node = if let Some(bus) = self.busses.get_mut(bus_name) {
-            bus.inputs.push(from);
+            if !bus.inputs.contains(&from) {
+                bus.inputs.push(from);
+            }
             Some(bus.summing_node)
         } else {
             None
@@ -459,14 +461,21 @@ impl SignalGraph {
     /// Set the effects chain for a bus.
     /// Returns true if the bus existed and was updated.
     pub fn set_bus_effects(&mut self, bus_name: &str, effect_node: NodeId) -> bool {
-        let summing_node = if let Some(bus) = self.busses.get_mut(bus_name) {
+        let (summing_node, old_effect) = if let Some(bus) = self.busses.get_mut(bus_name) {
+            let old = bus.effect_chain;
             bus.effect_chain = Some(effect_node);
-            Some(bus.summing_node)
+            (Some(bus.summing_node), old)
         } else {
-            None
+            (None, None)
         };
 
         if let Some(summing_node) = summing_node {
+            // Replace existing effect-chain link if this bus already had one.
+            if let Some(old) = old_effect {
+                if old != effect_node {
+                    self.disconnect(summing_node, old);
+                }
+            }
             self.connect(summing_node, effect_node);
             true
         } else {
@@ -731,5 +740,42 @@ mod tests {
             graph.connect(c, d);
             assert_eq!(graph.topology(), expected.as_slice());
         }
+    }
+
+    #[test]
+    fn test_send_to_bus_deduplicates_inputs() {
+        let mut graph = SignalGraph::new(44100.0, 256);
+        let src = graph.add_node(Box::new(Constant::new(1.0)));
+        graph.create_bus("mix");
+
+        assert!(graph.send_to_bus(src, "mix"));
+        assert!(graph.send_to_bus(src, "mix"));
+
+        let bus = graph.get_bus("mix").expect("bus should exist");
+        assert_eq!(bus.inputs.len(), 1, "bus input list should not duplicate sources");
+    }
+
+    #[test]
+    fn test_set_bus_effects_replaces_old_chain_connection() {
+        let mut graph = SignalGraph::new(44100.0, 256);
+        graph.create_bus("fx");
+        let fx_a = graph.add_node(Box::new(PassThrough));
+        let fx_b = graph.add_node(Box::new(PassThrough));
+
+        assert!(graph.set_bus_effects("fx", fx_a));
+        assert!(graph.set_bus_effects("fx", fx_b));
+
+        let bus = graph.get_bus("fx").expect("bus should exist");
+        assert_eq!(bus.effect_chain, Some(fx_b), "latest effect chain should be active");
+
+        let conns = graph.connections();
+        assert!(
+            !conns.contains(&(bus.summing_node, fx_a)),
+            "old summing->effect link should be removed"
+        );
+        assert!(
+            conns.contains(&(bus.summing_node, fx_b)),
+            "new summing->effect link should exist"
+        );
     }
 }

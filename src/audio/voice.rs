@@ -457,10 +457,12 @@ impl VoiceManager {
                     voice.process_with_buffers(block_size, sample_rate, scratch_buffers);
 
                     // Mix voice output into buffer
-                    for (i, sample) in self.mix_buffer.iter_mut().enumerate().take(block_size) {
-                        if i < voice.output.len() {
-                            *sample += voice.output[i];
-                        }
+                    for (sample, &voice_sample) in self.mix_buffer
+                        .iter_mut()
+                        .take(block_size)
+                        .zip(voice.output.iter())
+                    {
+                        *sample += voice_sample;
                     }
                 }
             }
@@ -483,10 +485,12 @@ impl VoiceManager {
                         continue;
                     }
                     voice.process_with_buffers(block_size, sample_rate, scratch_buffers);
-                    for (i, sample) in out.iter_mut().enumerate().take(block_size) {
-                        if i < voice.output.len() {
-                            *sample += voice.output[i];
-                        }
+                    for (sample, &voice_sample) in out
+                        .iter_mut()
+                        .take(block_size)
+                        .zip(voice.output.iter())
+                    {
+                        *sample += voice_sample;
                     }
                 }
             }
@@ -508,10 +512,12 @@ impl VoiceManager {
                         continue; // Skip tracked voices
                     }
                     voice.process_with_buffers(block_size, sample_rate, scratch_buffers);
-                    for (i, sample) in self.mix_buffer.iter_mut().enumerate().take(block_size) {
-                        if i < voice.output.len() {
-                            *sample += voice.output[i];
-                        }
+                    for (sample, &voice_sample) in self.mix_buffer
+                        .iter_mut()
+                        .take(block_size)
+                        .zip(voice.output.iter())
+                    {
+                        *sample += voice_sample;
                     }
                 }
             }
