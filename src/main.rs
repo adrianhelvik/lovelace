@@ -39,6 +39,26 @@ struct ExampleMetadata {
     master_count: usize,
 }
 
+fn complexity_score(meta: &ExampleMetadata) -> usize {
+    // Weighted toward structural complexity over raw line count.
+    let structural = meta.pattern_count
+        + meta.synth_count * 2
+        + meta.track_count * 2
+        + meta.section_count * 2
+        + meta.bus_count * 2
+        + meta.master_count * 3;
+    structural + meta.line_count / 48
+}
+
+fn complexity_label(score: usize) -> &'static str {
+    match score {
+        0..=16 => "small",
+        17..=36 => "medium",
+        37..=62 => "large",
+        _ => "epic",
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let opts = match parse_args(&args) {
@@ -139,7 +159,7 @@ fn list_examples(query: Option<&str>) {
     }
     let total = files.len();
 
-    println!("Available examples (path | lines | patt/syn/trk/sec/bus/mst | title):");
+    println!("Available examples (path | lines | patt/syn/trk/sec/bus/mst | complexity | title):");
     let mut shown = 0usize;
     for path in files {
         match read_example_metadata(&path) {
@@ -147,8 +167,9 @@ fn list_examples(query: Option<&str>) {
                 if !example_matches_query(&path, &meta.title, query) {
                     continue;
                 }
+                let complexity = complexity_score(&meta);
                 println!(
-                    "  {:<52} {:>4}L  {:>2}/{:>2}/{:>2}/{:>2}/{:>2}/{:>2}  {}",
+                    "  {:<52} {:>4}L  {:>2}/{:>2}/{:>2}/{:>2}/{:>2}/{:>2}  {:>3} {:<6}  {}",
                     path.display(),
                     meta.line_count,
                     meta.pattern_count,
@@ -157,6 +178,8 @@ fn list_examples(query: Option<&str>) {
                     meta.section_count,
                     meta.bus_count,
                     meta.master_count,
+                    complexity,
+                    complexity_label(complexity),
                     meta.title
                 );
                 shown += 1;
@@ -207,6 +230,8 @@ fn describe_example(path: &str) {
     println!("Sections: {}", metadata.section_count);
     println!("Buses: {}", metadata.bus_count);
     println!("Masters: {}", metadata.master_count);
+    let complexity = complexity_score(&metadata);
+    println!("Complexity: {} ({})", complexity_label(complexity), complexity);
 }
 
 fn resolve_example_path(input: &str) -> Result<PathBuf, String> {
