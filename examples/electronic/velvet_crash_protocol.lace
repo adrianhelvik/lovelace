@@ -1,0 +1,270 @@
+// =============================================================================
+// Velvet Crash Protocol
+// Large-form electro grid with layered percussion, dual-bass transition lanes,
+// and split melodic buses for wide but controlled impact sections.
+// =============================================================================
+
+const BPM = 162
+
+pattern kick_main {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_turbo {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_main {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern snare_roll {
+  C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2
+}
+
+pattern hats_dense {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_open {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern sub_motion {
+  E1:1/4 >> E1:1/8 >> B1:1/8 >> D2:1/4 >> B1:1/8 >> E1:1/8 >> G1:1/4
+}
+
+pattern bass_line_a {
+  E2:1/8 >> E2:1/8 >> G2:1/8 >> B2:1/8 >> D3:1/8 >> B2:1/8 >> G2:1/8 >> E2:1/8
+}
+
+pattern bass_line_b {
+  E2:1/4 >> B2:1/8 >> D3:1/8 >> E3:1/4 >> D3:1/8 >> B2:1/8 >> G2:1/4
+}
+
+pattern lead_top {
+  B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> B5:1/4 >> G5:1/8 >> E5:1/8
+}
+
+pattern lead_shadow {
+  G4:1/8 >> B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> E5:1/8 >> D5:1/8 >> B4:1/8
+}
+
+pattern chord_wash {
+  [E3 G3 B3]:2 >> [D3 F#3 A3]:2
+}
+
+pattern arp_sting {
+  E5:1/16 >> G5:1/16 >> B5:1/16 >> D6:1/16
+  >> E6:1/16 >> D6:1/16 >> B5:1/16 >> G5:1/16
+  >> E5:1/16 >> G5:1/16 >> B5:1/16 >> D6:1/16
+  >> E6:1/16 >> B5:1/16 >> G5:1/16 >> E5:1/16
+}
+
+pattern stab_lane {
+  [E4 G4 B4]:1/2 >> r:1/2 >> [D4 F#4 A4]:1/2 >> r:1/2
+  >> [E4 G4 B4]:1/2 >> r:1/2 >> [G4 B4 D5]:1/2 >> r:1/2
+}
+
+synth SubCore = sine(42hz)
+  -> lpf(165hz, 0.09)
+  -> drive(1.4)
+
+synth BassCore = supersaw(47hz, 7, 25, 0.85)
+  -> ladder(585hz, 0.89, 0.35, 0.25)
+  -> formant(0.60, 0.27)
+  -> drive(2.9)
+
+synth BassRift = supersaw(47hz, 7, 31, 0.89)
+  -> ladder(550hz, 0.94, 0.43, 0.30)
+  -> formant(0.69, 0.35)
+  -> drive(3.4)
+  -> wavefold(3.2)
+
+synth LeadShard = square(440hz)
+  -> hpf(330hz, 0.2)
+  -> eq_peak(3740, 4.3, 2.1)
+  -> delay(0.1875, 0.36, 0.24)
+
+synth LeadGlow = saw(440hz)
+  -> hpf(250hz, 0.16)
+  -> chorus(0.35, 7.0, 0.42)
+  -> delay(0.25, 0.30, 0.21)
+
+synth PadVeil = saw(220hz)
+  -> lpf(1880hz, 0.19)
+  -> chorus(0.38, 6.3, 0.45)
+  -> reverb(0.93, 0.34, 0.37, 0.92)
+
+synth ArpGlass = saw(880hz)
+  -> hpf(520hz, 0.12)
+  -> delay(0.125, 0.33, 0.29)
+  -> reverb(0.74, 0.22, 0.18, 0.84)
+
+synth StabSteel = square(660hz)
+  -> hpf(430hz, 0.2)
+  -> drive(1.8)
+  -> delay(0.25, 0.24, 0.16)
+
+track kick_track {
+  kick(0.46) plays kick_main
+}
+
+track kick_turbo_track {
+  kick(1.0) plays kick_turbo
+}
+
+track snare_track {
+  snare(0.84) plays snare_main
+}
+
+track snare_roll_track {
+  snare(0.66) plays snare_roll
+}
+
+track hats_track {
+  hat(0.03) plays hats_dense
+}
+
+track hats_open_track {
+  hat(0.10) plays hats_open
+}
+
+track sub_track {
+  SubCore plays sub_motion
+  -> compressor(-18, 3.2, 0.01, 0.09)
+}
+
+track bass_a_track {
+  BassCore plays bass_line_a
+  -> compressor(-16, 4.9, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track bass_b_track {
+  BassRift plays bass_line_b
+  -> compressor(-15, 5.3, 0.01, 0.07)
+  -> limit(-0.6, 0.04)
+}
+
+track lead_a_track {
+  LeadShard plays lead_top
+}
+
+track lead_b_track {
+  LeadGlow plays lead_shadow
+}
+
+track pad_track {
+  PadVeil plays chord_wash
+}
+
+track arp_track {
+  ArpGlass plays arp_sting
+}
+
+track stab_track {
+  StabSteel plays stab_lane
+}
+
+section calm {
+  pad_track
+  kick_track
+}
+
+section lift {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section surge {
+  sub_track
+  bass_b_track
+  kick_turbo_track
+  snare_track
+  snare_roll_track
+  hats_track
+  lead_a_track
+}
+
+section blast {
+  sub_track
+  bass_b_track
+  kick_turbo_track
+  snare_track
+  snare_roll_track
+  hats_open_track
+  lead_a_track
+  lead_b_track
+  pad_track
+  arp_track
+  stab_track
+}
+
+section residue {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  lead_b_track
+  arp_track
+}
+
+section afterglow {
+  pad_track
+  stab_track
+  bass_a_track
+}
+
+song velvet_crash_protocol {
+  ctx tempo = BPM
+  ctx time = 4/4
+  calm
+  lift
+  surge
+  blast
+  blast
+  residue
+  afterglow
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_turbo_track, snare_track, snare_roll_track, hats_track, hats_open_track]
+  -> compress(ratio: 2.8, threshold: -10db)
+}
+
+bus low_bus {
+  inputs: [sub_track, bass_a_track, bass_b_track]
+  -> compress(ratio: 2.4, threshold: -11db)
+}
+
+bus leads_bus {
+  inputs: [lead_a_track, lead_b_track, arp_track, stab_track]
+  -> compress(ratio: 2.1, threshold: -12db)
+}
+
+bus pad_bus {
+  inputs: [pad_track]
+  -> compress(ratio: 1.9, threshold: -13db)
+}
+
+master {
+  mix [
+    drums_bus: -1db,
+    low_bus: -2db,
+    leads_bus: -2db,
+    pad_bus: -3db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(velvet_crash_protocol)
