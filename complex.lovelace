@@ -265,7 +265,7 @@ synth VocalWhisper = saw(660hz)
 synth VocalAir = noise()
   -> hpf(5200hz, 0.08)
   -> bitcrush(12, 0.65, 0.10)
-  -> reverb(0.92, 0.18, 0.34, 0.88)
+  -> reverb(0.92, 0.18, 0.34, 0.88, 0.032)
 
 synth CounterBell = square(660hz)
   -> hpf(460hz, 0.14)
@@ -274,7 +274,7 @@ synth CounterBell = square(660hz)
 synth ArpLift = square(880hz)
   -> bpf(2400hz, 1.20)
   -> delay(0.125, 0.33, 0.28)
-  -> reverb(0.74, 0.24, 0.22, 0.78)
+  -> reverb(0.74, 0.24, 0.22, 0.78, 0.018)
 
 synth Sparkle = saw(1320hz)
   -> hpf(1080hz, 0.12)
@@ -721,12 +721,12 @@ bus vocal_bus {
 bus vocal_space_bus {
   inputs: [lead_track, lead_response_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, bridge_spoken_track]
   -> delay(0.18, 0.22, 0.28)
-  -> reverb(size: 0.96, damping: 0.20, mix: 0.56)
+  -> reverb(0.96, 0.20, 0.56, 0.86, 0.028)
 }
 
 bus fx_bus {
   inputs: [riser_long_track, riser_short_track, downlifter_track, reverse_track, noise_bed_track]
-  -> reverb(size: 0.90, damping: 0.22, mix: 0.24)
+  -> reverb(0.90, 0.22, 0.24, 0.68, 0.012)
 }
 
 bus music_parallel_bus {
@@ -738,7 +738,7 @@ bus music_parallel_bus {
 bus air_bus {
   inputs: [sparkle_track, vocal_air_track]
   -> hpf(5000hz, 0.06)
-  -> reverb(size: 0.98, damping: 0.16, mix: 0.40)
+  -> reverb(0.98, 0.16, 0.40, 0.90, 0.036)
 }
 
 send(sub_track, low_bus)
