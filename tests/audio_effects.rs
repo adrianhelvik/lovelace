@@ -1012,6 +1012,42 @@ fn test_chorus_creates_movement() {
     assert!(rms_chorus > 0.01, "Chorus signal should have output");
 }
 
+#[test]
+fn test_doubler_modifies_vocal_like_signal() {
+    let dry_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> hpf(320hz, 0.16)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let doubled_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> hpf(320hz, 0.16) -> doubler(time: 0.024, depth: 0.004, rate: 0.35, mix: 0.55)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 1.2);
+    let doubled = render_to_samples(doubled_source, 1.2);
+
+    let avg_diff = dry
+        .iter()
+        .zip(doubled.iter())
+        .map(|(a, b)| (a - b).abs() as f64)
+        .sum::<f64>() / dry.len().min(doubled.len()) as f64;
+
+    assert!(
+        avg_diff > 0.001,
+        "doubler should materially change the signal: avg_diff={:.6}",
+        avg_diff
+    );
+}
+
 // ============================================================================
 // Effect Output Level Tests
 // ============================================================================
@@ -1023,6 +1059,7 @@ fn test_effects_maintain_reasonable_levels() {
         ("delay", r#"fx = delay(time: 0.2, feedback: 0.3, mix: 0.5)"#),
         ("reverb", r#"fx = reverb(size: 0.8, damping: 0.3, mix: 0.5)"#),
         ("drive", r#"fx = drive(2.0)"#),
+        ("doubler", r#"fx = doubler(time: 0.024, depth: 0.004, rate: 0.35, mix: 0.55)"#),
         ("compressor", r#"fx = compressor(threshold: -12, ratio: 3, attack: 0.01, release: 0.1)"#),
     ];
 

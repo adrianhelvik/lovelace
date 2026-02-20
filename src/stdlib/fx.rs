@@ -641,6 +641,135 @@ impl Processor for Chorus {
     }
 }
 
+/// Vocal doubler / ADT-style effect using dual modulated short delays.
+pub struct Doubler {
+    buffer: Vec<f32>,
+    write_pos: usize,
+    delay_time: f64, // seconds
+    depth: f64,      // seconds
+    rate: f64,       // Hz
+    mix: f64,
+    phase: f64,
+    sample_rate: f64,
+}
+
+impl Doubler {
+    const MAX_DELAY_TIME: f64 = 0.080;
+    const MAX_DEPTH: f64 = 0.020;
+    const STATIC_SPREAD: f64 = 0.0015; // 1.5ms static separation between taps
+
+    pub fn new(delay_time: f64, depth: f64, rate: f64, mix: f64) -> Self {
+        let sample_rate = 44100.0;
+        let buffer_len = Self::buffer_len_for_sample_rate(sample_rate);
+        Self {
+            buffer: vec![0.0; buffer_len],
+            write_pos: 0,
+            delay_time: delay_time.clamp(0.005, Self::MAX_DELAY_TIME),
+            depth: depth.clamp(0.0, Self::MAX_DEPTH),
+            rate: rate.clamp(0.05, 6.0),
+            mix: mix.clamp(0.0, 1.0),
+            phase: 0.0,
+            sample_rate,
+        }
+    }
+
+    fn buffer_len_for_sample_rate(sample_rate: f64) -> usize {
+        ((Self::MAX_DELAY_TIME + Self::MAX_DEPTH + Self::STATIC_SPREAD) * sample_rate)
+            .round()
+            .max(2.0) as usize
+    }
+
+    fn rebuild_buffer_for_sample_rate(&mut self, sample_rate: f64) {
+        let new_len = Self::buffer_len_for_sample_rate(sample_rate);
+        if self.buffer.len() != new_len {
+            self.buffer = vec![0.0; new_len];
+            self.write_pos = 0;
+        } else if self.write_pos >= new_len {
+            self.write_pos = 0;
+        }
+    }
+
+    fn read_interpolated(&self, delay_samples: f64) -> f32 {
+        let pos = if self.write_pos as f64 >= delay_samples {
+            self.write_pos as f64 - delay_samples
+        } else {
+            self.buffer.len() as f64 - delay_samples + self.write_pos as f64
+        };
+
+        let idx0 = pos as usize % self.buffer.len();
+        let idx1 = (idx0 + 1) % self.buffer.len();
+        let frac = pos - pos.floor();
+
+        self.buffer[idx0] * (1.0 - frac) as f32 + self.buffer[idx1] * frac as f32
+    }
+
+    fn tap_delays_samples(&self, lfo: f64) -> (f64, f64) {
+        let base = (self.delay_time * self.sample_rate).max(1.0);
+        let depth = (self.depth * self.sample_rate).max(0.0);
+        let spread = (Self::STATIC_SPREAD * self.sample_rate).max(1.0);
+
+        let d1 = (base + spread + depth * (0.5 + 0.5 * lfo)).max(1.0);
+        let d2 = (base - spread + depth * (0.5 - 0.5 * lfo)).max(1.0);
+        (d1, d2)
+    }
+}
+
+impl Processor for Doubler {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.rebuild_buffer_for_sample_rate(self.sample_rate);
+        }
+
+        let phase_inc = self.rate / self.sample_rate.max(1.0);
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+
+            self.buffer[self.write_pos] = dry;
+            self.write_pos = (self.write_pos + 1) % self.buffer.len();
+
+            let lfo = (self.phase * 2.0 * PI).sin();
+            let (delay_a, delay_b) = self.tap_delays_samples(lfo);
+            let wet_a = self.read_interpolated(delay_a);
+            let wet_b = self.read_interpolated(delay_b);
+            let wet = 0.5 * (wet_a + wet_b);
+
+            self.phase += phase_inc;
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+            }
+
+            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "time" | "delay" => self.delay_time = (value as f64).clamp(0.005, Self::MAX_DELAY_TIME),
+            "depth" | "detune" | "mod" => self.depth = (value as f64).clamp(0.0, Self::MAX_DEPTH),
+            "rate" | "speed" => self.rate = (value as f64).clamp(0.05, 6.0),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.write_pos = 0;
+        self.phase = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Doubler"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Doubler::new(self.delay_time, self.depth, self.rate, self.mix)))
+    }
+}
+
 /// Bit crusher / sample rate reducer.
 pub struct Bitcrush {
     bits: f64,
@@ -2465,6 +2594,53 @@ mod tests {
             ms_44k,
             ms_96k
         );
+    }
+
+    #[test]
+    fn test_doubler_delay_time_scales_with_sample_rate() {
+        let mut doubler = Doubler::new(0.024, 0.004, 0.35, 0.5);
+
+        doubler.sample_rate = 44100.0;
+        let (d1_44k, d2_44k) = doubler.tap_delays_samples(0.75);
+        let avg_ms_44k = ((d1_44k + d2_44k) * 0.5) * 1000.0 / doubler.sample_rate;
+
+        doubler.sample_rate = 96000.0;
+        let (d1_96k, d2_96k) = doubler.tap_delays_samples(0.75);
+        let avg_ms_96k = ((d1_96k + d2_96k) * 0.5) * 1000.0 / doubler.sample_rate;
+
+        assert!(
+            (avg_ms_44k - avg_ms_96k).abs() < 1e-9,
+            "doubler delay should be sample-rate invariant: 44.1k={}ms 96k={}ms",
+            avg_ms_44k,
+            avg_ms_96k
+        );
+    }
+
+    #[test]
+    fn test_doubler_mix_zero_passthrough() {
+        let ctx = make_ctx(44100.0, 64);
+        let input: Vec<f32> = (0..64).map(|i| (i as f32 / 64.0) * 0.8 - 0.4).collect();
+
+        let mut doubler = Doubler::new(0.024, 0.004, 0.35, 0.0);
+        let mut output = vec![0.0f32; 64];
+        doubler.process(&ctx, &[&input], &mut output);
+
+        assert_buffers_close(&input, &output, 1e-7);
+    }
+
+    #[test]
+    fn test_doubler_clone_preserves_params() {
+        let ctx = make_ctx(44100.0, 128);
+        let input = vec![0.5f32; 128];
+
+        let mut doubler = Doubler::new(0.022, 0.003, 0.41, 0.57);
+        let mut cloned = doubler.clone_processor().expect("doubler should clone");
+
+        let mut out_a = vec![0.0f32; 128];
+        let mut out_b = vec![0.0f32; 128];
+        doubler.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
     }
 
     #[test]

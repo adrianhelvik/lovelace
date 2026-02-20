@@ -640,6 +640,62 @@ impl VM {
         (size, damping, mix, diffusion, predelay)
     }
 
+    fn parse_doubler_params(args: &[Value]) -> (f64, f64, f64, f64) {
+        let default_time = 0.022;
+        let default_depth = 0.0035;
+        let default_rate = 0.35;
+        let default_mix = 0.5;
+
+        if let Value::Object(obj) = &args[0] {
+            let time = obj
+                .get("time")
+                .or_else(|| obj.get("delay"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_time)
+                .clamp(0.005, 0.080);
+            let depth = obj
+                .get("depth")
+                .or_else(|| obj.get("detune"))
+                .or_else(|| obj.get("mod"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_depth)
+                .clamp(0.0, 0.020);
+            let rate = obj
+                .get("rate")
+                .or_else(|| obj.get("speed"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_rate)
+                .clamp(0.05, 6.0);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            return (time, depth, rate, mix);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let time = args[0].as_float().unwrap_or(default_time).clamp(0.005, 0.080);
+        let depth = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_depth).clamp(0.0, 0.020)
+        } else {
+            default_depth
+        };
+        let rate = if provided >= 3 {
+            args[2].as_float().unwrap_or(default_rate).clamp(0.05, 6.0)
+        } else {
+            default_rate
+        };
+        let mix = if provided >= 4 {
+            args[3].as_float().unwrap_or(default_mix).clamp(0.0, 1.0)
+        } else {
+            default_mix
+        };
+
+        (time, depth, rate, mix)
+    }
+
     fn parse_exciter_params(args: &[Value]) -> (f64, f64, f64) {
         let default_amount = 0.5;
         let default_cutoff = 4500.0;
@@ -1373,6 +1429,18 @@ impl VM {
             let depth = args[1].as_float().unwrap_or(5.0);
             let mix = args[2].as_float().unwrap_or(0.5);
             let processor = Box::new(Chorus::new(rate, depth, mix));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native_variadic("doubler", 1, 4, |vm, args| {
+            use crate::stdlib::Doubler;
+            let (time, depth, rate, mix) = Self::parse_doubler_params(args);
+            let processor = Box::new(Doubler::new(time, depth, rate, mix));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4442,6 +4510,44 @@ mod tests {
             "unexpected predelay value: {}",
             predelay
         );
+    }
+
+    #[test]
+    fn test_parse_doubler_params_supports_positional_args() {
+        let args = [
+            Value::Float(0.024),
+            Value::Float(0.0045),
+            Value::Float(0.42),
+            Value::Float(0.65),
+        ];
+
+        let (time, depth, rate, mix) = VM::parse_doubler_params(&args);
+        assert_eq!(time, 0.024);
+        assert_eq!(depth, 0.0045);
+        assert_eq!(rate, 0.42);
+        assert_eq!(mix, 0.65);
+    }
+
+    #[test]
+    fn test_parse_doubler_params_supports_object_args() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("delay".to_string(), Value::Float(0.026));
+        obj.insert("detune".to_string(), Value::Float(0.0038));
+        obj.insert("speed".to_string(), Value::Float(0.33));
+        obj.insert("wet".to_string(), Value::Float(0.58));
+        let args = [
+            Value::Object(vm.heap.alloc(obj)),
+            Value::None,
+            Value::None,
+            Value::None,
+        ];
+
+        let (time, depth, rate, mix) = VM::parse_doubler_params(&args);
+        assert_eq!(time, 0.026);
+        assert_eq!(depth, 0.0038);
+        assert_eq!(rate, 0.33);
+        assert_eq!(mix, 0.58);
     }
 
     #[test]
