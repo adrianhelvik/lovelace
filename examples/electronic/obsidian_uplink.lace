@@ -1,0 +1,189 @@
+// =============================================================================
+// Obsidian Uplink
+// High-momentum electro architecture with dual bass rails and cinematic tops.
+// =============================================================================
+
+const BPM = 150
+
+pattern kick_base {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_drive {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_grid {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_dense {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_wide {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern bass_line_a {
+  G2:1/8 >> G2:1/8 >> A#2:1/8 >> D3:1/8 >> F3:1/8 >> D3:1/8 >> A#2:1/8 >> G2:1/8
+}
+
+pattern bass_line_b {
+  G2:1/4 >> D3:1/8 >> F3:1/8 >> G3:1/4 >> F3:1/8 >> D3:1/8 >> A#2:1/4
+}
+
+pattern lead_line_a {
+  D5:1/8 >> F5:1/8 >> G5:1/8 >> A#5:1/8 >> D6:1/4 >> A#5:1/8 >> G5:1/8
+}
+
+pattern lead_line_b {
+  A#4:1/8 >> D5:1/8 >> F5:1/8 >> G5:1/8 >> A#5:1/8 >> G5:1/8 >> F5:1/8 >> D5:1/8
+}
+
+pattern pad_chords {
+  [G3 A#3 D4]:2 >> [F3 A3 C4]:2
+}
+
+synth BassForge = supersaw(52hz, 7, 23, 0.84)
+  -> ladder(625hz, 0.87, 0.33, 0.23)
+  -> formant(0.6, 0.26)
+  -> drive(2.7)
+
+synth BassRift = supersaw(52hz, 7, 29, 0.88)
+  -> ladder(580hz, 0.92, 0.40, 0.27)
+  -> formant(0.68, 0.32)
+  -> drive(3.1)
+  -> wavefold(2.9)
+
+synth LeadSpire = square(440hz)
+  -> hpf(320hz, 0.2)
+  -> eq_peak(3550, 4.3, 2.0)
+  -> delay(0.1875, 0.35, 0.23)
+
+synth LeadHalo = saw(440hz)
+  -> hpf(250hz, 0.16)
+  -> chorus(0.33, 7.2, 0.39)
+  -> delay(0.25, 0.27, 0.19)
+
+synth Pad = saw(220hz)
+  -> lpf(1980hz, 0.18)
+  -> chorus(0.36, 6.7, 0.43)
+  -> reverb(0.92, 0.35, 0.35, 0.93)
+
+track kick_track {
+  kick(0.44) plays kick_base
+}
+
+track kick_drive_track {
+  kick(1.0) plays kick_drive
+}
+
+track snare_track {
+  snare(0.8) plays snare_grid
+}
+
+track hats_dense_track {
+  hat(0.03) plays hats_dense
+}
+
+track hats_wide_track {
+  hat(0.095) plays hats_wide
+}
+
+track bass_a_track {
+  BassForge plays bass_line_a
+  -> compressor(-17, 4.0, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_b_track {
+  BassRift plays bass_line_b
+  -> compressor(-16, 4.7, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_a_track {
+  LeadSpire plays lead_line_a
+}
+
+track lead_b_track {
+  LeadHalo plays lead_line_b
+}
+
+track pad_track {
+  Pad plays pad_chords
+}
+
+section gateway {
+  pad_track
+  kick_track
+}
+
+section pressure {
+  bass_a_track
+  kick_track
+  snare_track
+  hats_dense_track
+}
+
+section uplink {
+  bass_b_track
+  kick_drive_track
+  snare_track
+  hats_dense_track
+  lead_a_track
+}
+
+section singularity {
+  bass_b_track
+  kick_drive_track
+  snare_track
+  hats_wide_track
+  lead_a_track
+  lead_b_track
+  pad_track
+}
+
+section ash {
+  pad_track
+  bass_a_track
+  snare_track
+}
+
+song obsidian_uplink {
+  ctx tempo = BPM
+  ctx time = 4/4
+  gateway
+  pressure
+  uplink
+  singularity
+  singularity
+  ash
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_drive_track, snare_track, hats_dense_track, hats_wide_track]
+  -> compress(ratio: 2.6, threshold: -10db)
+}
+
+bus music_bus {
+  inputs: [bass_a_track, bass_b_track, lead_a_track, lead_b_track, pad_track]
+  -> compress(ratio: 2.1, threshold: -11db)
+}
+
+master {
+  mix [
+    drums_bus: -1db,
+    music_bus: -2db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(obsidian_uplink)
