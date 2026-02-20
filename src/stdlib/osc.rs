@@ -413,6 +413,16 @@ impl Noise {
     pub fn new() -> Self {
         Self { state: 12345 }
     }
+
+    fn next_white_sample(&mut self) -> f32 {
+        // xorshift64* style state update
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+
+        // Convert to float in range [-1, 1]
+        (self.state as f32 / u64::MAX as f32) * 2.0 - 1.0
+    }
 }
 
 impl Default for Noise {
@@ -424,13 +434,7 @@ impl Default for Noise {
 impl Processor for Noise {
     fn process(&mut self, _ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
         for sample in output.iter_mut() {
-            // Simple xorshift
-            self.state ^= self.state << 13;
-            self.state ^= self.state >> 7;
-            self.state ^= self.state << 17;
-
-            // Convert to float in range [-1, 1]
-            *sample = (self.state as f32 / u64::MAX as f32) * 2.0 - 1.0;
+            *sample = self.next_white_sample();
         }
     }
 
@@ -446,6 +450,85 @@ impl Processor for Noise {
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         Some(Box::new(Noise::new()))
+    }
+}
+
+/// Pink noise generator (approximately 1/f spectral tilt).
+pub struct PinkNoise {
+    state: u64,
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    b3: f32,
+    b4: f32,
+    b5: f32,
+    b6: f32,
+}
+
+impl PinkNoise {
+    pub fn new() -> Self {
+        Self {
+            state: 12345,
+            b0: 0.0,
+            b1: 0.0,
+            b2: 0.0,
+            b3: 0.0,
+            b4: 0.0,
+            b5: 0.0,
+            b6: 0.0,
+        }
+    }
+
+    fn next_white_sample(&mut self) -> f32 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        (self.state as f32 / u64::MAX as f32) * 2.0 - 1.0
+    }
+}
+
+impl Default for PinkNoise {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Processor for PinkNoise {
+    fn process(&mut self, _ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        // Paul Kellet's pink-noise filter approximation.
+        for sample in output.iter_mut() {
+            let white = self.next_white_sample();
+            self.b0 = 0.99886 * self.b0 + white * 0.0555179;
+            self.b1 = 0.99332 * self.b1 + white * 0.0750759;
+            self.b2 = 0.96900 * self.b2 + white * 0.1538520;
+            self.b3 = 0.86650 * self.b3 + white * 0.3104856;
+            self.b4 = 0.55000 * self.b4 + white * 0.5329522;
+            self.b5 = -0.7616 * self.b5 - white * 0.0168980;
+            let pink = self.b0 + self.b1 + self.b2 + self.b3 + self.b4 + self.b5 + self.b6 + white * 0.5362;
+            self.b6 = white * 0.115926;
+            *sample = (pink * 0.11).clamp(-1.0, 1.0);
+        }
+    }
+
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+
+    fn reset(&mut self) {
+        self.state = 12345;
+        self.b0 = 0.0;
+        self.b1 = 0.0;
+        self.b2 = 0.0;
+        self.b3 = 0.0;
+        self.b4 = 0.0;
+        self.b5 = 0.0;
+        self.b6 = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "PinkNoise"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(PinkNoise::new()))
     }
 }
 
@@ -873,6 +956,19 @@ mod tests {
     fn test_noise_output_range() {
         let (ctx, _) = make_ctx(44100.0, 256);
         let mut noise = Noise::new();
+        let mut output = vec![0.0f32; 256];
+
+        noise.process(&ctx, &[], &mut output);
+
+        for sample in &output {
+            assert!(*sample >= -1.0 && *sample <= 1.0);
+        }
+    }
+
+    #[test]
+    fn test_pink_noise_output_range() {
+        let (ctx, _) = make_ctx(44100.0, 256);
+        let mut noise = PinkNoise::new();
         let mut output = vec![0.0f32; 256];
 
         noise.process(&ctx, &[], &mut output);

@@ -818,6 +818,30 @@ impl VM {
         (freq, decay, damping, excite)
     }
 
+    fn parse_noise_pink(args: &[Value]) -> bool {
+        let normalize = |name: &str| {
+            let key = name.trim().to_ascii_lowercase();
+            matches!(key.as_str(), "pink" | "pink_noise" | "pinknoise")
+        };
+
+        if let Some(name) = args[0].as_string() {
+            return normalize(name);
+        }
+
+        if let Value::Object(obj) = &args[0] {
+            if let Some(name) = obj
+                .get("color")
+                .or_else(|| obj.get("type"))
+                .or_else(|| obj.get("mode"))
+                .and_then(Value::as_string)
+            {
+                return normalize(name);
+            }
+        }
+
+        false
+    }
+
     fn parse_doubler_params(args: &[Value]) -> (f64, f64, f64, f64) {
         let default_time = 0.022;
         let default_depth = 0.0035;
@@ -1552,7 +1576,7 @@ impl VM {
     /// Register audio-related native functions (oscillators, filters, etc.)
     fn register_audio_natives(&mut self) {
         use crate::audio::modulation::{Lfo, LfoShape, ModulatedProcessor};
-        use crate::stdlib::{Saw, Sine, Square, Triangle, Pluck, Noise, Lpf, Hpf, Bpf, CombFilter};
+        use crate::stdlib::{Saw, Sine, Square, Triangle, Pluck, Noise, PinkNoise, Lpf, Hpf, Bpf, CombFilter};
 
         // Oscillators - create graph nodes, return Signal
         self.define_native("saw", 1, |vm, args| {
@@ -1630,8 +1654,12 @@ impl VM {
             }
         });
 
-        self.define_native("noise", 0, |vm, _args| {
-            let processor = Box::new(Noise::new());
+        self.define_native_variadic("noise", 0, 1, |vm, args| {
+            let processor: Box<dyn crate::audio::Processor> = if Self::parse_noise_pink(args) {
+                Box::new(PinkNoise::new())
+            } else {
+                Box::new(Noise::new())
+            };
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4840,6 +4868,10 @@ mod tests {
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 4);
 
+        let native = vm.natives.get("noise").expect("noise should exist");
+        assert_eq!(native.min_arity, 0);
+        assert_eq!(native.arity, 1);
+
         let native = vm.natives.get("reverb").expect("reverb should exist");
         assert_eq!(native.min_arity, 3);
         assert_eq!(native.arity, 5);
@@ -5076,6 +5108,21 @@ mod tests {
         assert_eq!(decay, 0.993);
         assert_eq!(damping, 0.31);
         assert_eq!(excite, 0.74);
+    }
+
+    #[test]
+    fn test_parse_noise_pink_supports_string_arg() {
+        let args = [Value::String(Rc::from("pink"))];
+        assert!(VM::parse_noise_pink(&args));
+    }
+
+    #[test]
+    fn test_parse_noise_pink_supports_object_args() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("color".to_string(), Value::String(Rc::from("pink_noise")));
+        let args = [Value::Object(vm.heap.alloc(obj))];
+        assert!(VM::parse_noise_pink(&args));
     }
 
     #[test]

@@ -526,3 +526,47 @@ fn test_noise_is_broadband() {
         ratio_mid_high
     );
 }
+
+#[test]
+fn test_pink_noise_has_low_frequency_tilt() {
+    let white_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = noise()
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let pink_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = noise("pink")
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let white = render_to_samples(white_source, 1.0);
+    let pink = render_to_samples(pink_source, 1.0);
+
+    let white_spec = compute_spectrum(&hanning_window(&white), SAMPLE_RATE);
+    let pink_spec = compute_spectrum(&hanning_window(&pink), SAMPLE_RATE);
+
+    let low_white = band_energy(&white_spec, 80.0, 400.0);
+    let high_white = band_energy(&white_spec, 4000.0, 10000.0);
+    let low_pink = band_energy(&pink_spec, 80.0, 400.0);
+    let high_pink = band_energy(&pink_spec, 4000.0, 10000.0);
+
+    assert!(high_white > 0.0001, "white noise high-band energy should be non-zero");
+    assert!(high_pink > 0.0001, "pink noise high-band energy should be non-zero");
+
+    let white_tilt = low_white / high_white;
+    let pink_tilt = low_pink / high_pink;
+    assert!(
+        pink_tilt > white_tilt * 1.5,
+        "pink noise should be more low-tilted than white noise: white={:.3}, pink={:.3}",
+        white_tilt,
+        pink_tilt
+    );
+}
