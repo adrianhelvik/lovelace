@@ -488,6 +488,11 @@ impl Drive {
             mix: 1.0,
         }
     }
+
+    pub fn with_mix(mut self, mix: f64) -> Self {
+        self.mix = mix.clamp(0.0, 1.0);
+        self
+    }
 }
 
 impl Processor for Drive {
@@ -758,6 +763,11 @@ impl Saturate {
 
     pub fn with_mode(mut self, mode: SaturateMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    pub fn with_mix(mut self, mix: f64) -> Self {
+        self.mix = mix.clamp(0.0, 1.0);
         self
     }
 }

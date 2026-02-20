@@ -681,6 +681,98 @@ impl VM {
         (amount, cutoff, mix)
     }
 
+    fn parse_drive_params(args: &[Value]) -> (f64, f64) {
+        let default_amount = 0.5;
+        let default_mix = 1.0;
+
+        if let Value::Object(obj) = &args[0] {
+            let amount = obj
+                .get("amount")
+                .or_else(|| obj.get("drive"))
+                .or_else(|| obj.get("gain"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_amount)
+                .clamp(0.0, 10.0);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            return (amount, mix);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let amount = args[0].as_float().unwrap_or(default_amount).clamp(0.0, 10.0);
+        let mix = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_mix).clamp(0.0, 1.0)
+        } else {
+            default_mix
+        };
+        (amount, mix)
+    }
+
+    fn parse_saturate_mode(value: &Value) -> crate::stdlib::SaturateMode {
+        use crate::stdlib::SaturateMode;
+
+        if let Some(mode_str) = value.as_string() {
+            return match mode_str {
+                "tube" => SaturateMode::Tube,
+                "hard" => SaturateMode::Hard,
+                _ => SaturateMode::Tape,
+            };
+        }
+
+        match value.as_float().unwrap_or(0.0) as i32 {
+            1 => SaturateMode::Tube,
+            2 => SaturateMode::Hard,
+            _ => SaturateMode::Tape,
+        }
+    }
+
+    fn parse_saturate_params(args: &[Value]) -> (f64, crate::stdlib::SaturateMode, f64) {
+        use crate::stdlib::SaturateMode;
+
+        let default_amount = 0.5;
+        let default_mode = SaturateMode::Tape;
+        let default_mix = 1.0;
+
+        if let Value::Object(obj) = &args[0] {
+            let amount = obj
+                .get("amount")
+                .or_else(|| obj.get("drive"))
+                .or_else(|| obj.get("saturation"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_amount)
+                .clamp(0.0, 1.0);
+            let mode = obj
+                .get("mode")
+                .map(Self::parse_saturate_mode)
+                .unwrap_or(default_mode);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            return (amount, mode, mix);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let amount = args[0].as_float().unwrap_or(default_amount).clamp(0.0, 1.0);
+        let mode = if provided >= 2 {
+            Self::parse_saturate_mode(&args[1])
+        } else {
+            default_mode
+        };
+        let mix = if provided >= 3 {
+            args[2].as_float().unwrap_or(default_mix).clamp(0.0, 1.0)
+        } else {
+            default_mix
+        };
+        (amount, mode, mix)
+    }
+
     fn parse_limiter_params(args: &[Value]) -> (f64, f64) {
         let default_ceiling = -0.3;
         let default_release = 0.05;
@@ -1081,10 +1173,10 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("drive", 1, |vm, args| {
+        self.define_native_variadic("drive", 1, 2, |vm, args| {
             use crate::stdlib::Drive;
-            let amount = args[0].as_float().unwrap_or(0.5);
-            let processor = Box::new(Drive::new(amount));
+            let (amount, mix) = Self::parse_drive_params(args);
+            let processor = Box::new(Drive::new(amount).with_mix(mix));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -1121,10 +1213,10 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("saturate", 1, |vm, args| {
+        self.define_native_variadic("saturate", 1, 3, |vm, args| {
             use crate::stdlib::Saturate;
-            let amount = args[0].as_float().unwrap_or(0.5);
-            let processor = Box::new(Saturate::new(amount));
+            let (amount, mode, mix) = Self::parse_saturate_params(args);
+            let processor = Box::new(Saturate::new(amount).with_mode(mode).with_mix(mix));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -3774,6 +3866,14 @@ mod tests {
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 3);
 
+        let native = vm.natives.get("drive").expect("drive should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 2);
+
+        let native = vm.natives.get("saturate").expect("saturate should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 3);
+
         let native = vm.natives.get("exciter").expect("exciter should exist");
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 3);
@@ -3919,6 +4019,55 @@ mod tests {
         assert_eq!(amount, 0.65);
         assert_eq!(cutoff, 6100.0);
         assert_eq!(mix, 0.35);
+    }
+
+    #[test]
+    fn test_parse_drive_params_supports_mix() {
+        let args = [Value::Float(2.4), Value::Float(0.35)];
+        let (amount, mix) = VM::parse_drive_params(&args);
+        assert_eq!(amount, 2.4);
+        assert_eq!(mix, 0.35);
+    }
+
+    #[test]
+    fn test_parse_drive_params_supports_object_mix() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("drive".to_string(), Value::Float(1.8));
+        obj.insert("wet".to_string(), Value::Float(0.22));
+        let args = [Value::Object(vm.heap.alloc(obj)), Value::None];
+
+        let (amount, mix) = VM::parse_drive_params(&args);
+        assert_eq!(amount, 1.8);
+        assert_eq!(mix, 0.22);
+    }
+
+    #[test]
+    fn test_parse_saturate_params_supports_string_mode_and_mix() {
+        let args = [
+            Value::Float(0.7),
+            Value::String(Rc::from("tube")),
+            Value::Float(0.45),
+        ];
+        let (amount, mode, mix) = VM::parse_saturate_params(&args);
+        assert_eq!(amount, 0.7);
+        assert!(matches!(mode, crate::stdlib::SaturateMode::Tube));
+        assert_eq!(mix, 0.45);
+    }
+
+    #[test]
+    fn test_parse_saturate_params_supports_object_mode() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("saturation".to_string(), Value::Float(0.55));
+        obj.insert("mode".to_string(), Value::String(Rc::from("hard")));
+        obj.insert("mix".to_string(), Value::Float(0.30));
+        let args = [Value::Object(vm.heap.alloc(obj)), Value::None, Value::None];
+
+        let (amount, mode, mix) = VM::parse_saturate_params(&args);
+        assert_eq!(amount, 0.55);
+        assert!(matches!(mode, crate::stdlib::SaturateMode::Hard));
+        assert_eq!(mix, 0.30);
     }
 
     #[test]
