@@ -119,40 +119,55 @@ pub struct Reverb {
 }
 
 impl Reverb {
+    const COMB_BASE_TIMES: [f64; 4] = [1557.0, 1617.0, 1491.0, 1422.0];
+    const AP_BASE_TIMES: [f64; 2] = [225.0, 556.0];
+
     pub fn new(size: f64, damping: f64, mix: f64) -> Self {
         Self::with_sample_rate(size, damping, mix, 44100.0)
     }
 
-    fn with_sample_rate(size: f64, damping: f64, mix: f64, sample_rate: f64) -> Self {
-        // Comb filter delay times (in samples at 44100 Hz)
-        let comb_times = [1557.0, 1617.0, 1491.0, 1422.0];
-        let ap_times = [225.0, 556.0];
-
+    fn delay_len(base_samples: f64, size: f64, sample_rate: f64) -> usize {
         let scale = size.clamp(0.1, 2.0);
         let sr_ratio = sample_rate / 44100.0;
+        ((base_samples * scale * sr_ratio).round() as usize).max(1)
+    }
 
-        Self {
-            comb_buffers: [
-                vec![0.0; (comb_times[0] * scale * sr_ratio) as usize],
-                vec![0.0; (comb_times[1] * scale * sr_ratio) as usize],
-                vec![0.0; (comb_times[2] * scale * sr_ratio) as usize],
-                vec![0.0; (comb_times[3] * scale * sr_ratio) as usize],
-            ],
+    fn rebuild_delay_lines(&mut self) {
+        let c0 = Self::delay_len(Self::COMB_BASE_TIMES[0], self.size, self.sample_rate);
+        let c1 = Self::delay_len(Self::COMB_BASE_TIMES[1], self.size, self.sample_rate);
+        let c2 = Self::delay_len(Self::COMB_BASE_TIMES[2], self.size, self.sample_rate);
+        let c3 = Self::delay_len(Self::COMB_BASE_TIMES[3], self.size, self.sample_rate);
+        let a0 = Self::delay_len(Self::AP_BASE_TIMES[0], self.size, self.sample_rate);
+        let a1 = Self::delay_len(Self::AP_BASE_TIMES[1], self.size, self.sample_rate);
+
+        self.comb_buffers = [
+            vec![0.0; c0],
+            vec![0.0; c1],
+            vec![0.0; c2],
+            vec![0.0; c3],
+        ];
+        self.ap_buffers = [vec![0.0; a0], vec![0.0; a1]];
+        self.comb_write = [0; 4];
+        self.ap_write = [0; 2];
+    }
+
+    fn with_sample_rate(size: f64, damping: f64, mix: f64, sample_rate: f64) -> Self {
+        let mut reverb = Self {
+            comb_buffers: [vec![0.0; 1], vec![0.0; 1], vec![0.0; 1], vec![0.0; 1]],
             comb_write: [0; 4],
             comb_feedback: 0.84,
 
-            ap_buffers: [
-                vec![0.0; (ap_times[0] * scale * sr_ratio) as usize],
-                vec![0.0; (ap_times[1] * scale * sr_ratio) as usize],
-            ],
+            ap_buffers: [vec![0.0; 1], vec![0.0; 1]],
             ap_write: [0; 2],
             allpass_gain: 0.5,
 
-            size,
+            size: size.clamp(0.1, 2.0),
             damping: damping.clamp(0.0, 1.0),
             mix: mix.clamp(0.0, 1.0),
             sample_rate,
-        }
+        };
+        reverb.rebuild_delay_lines();
+        reverb
     }
 
     fn process_comb(&mut self, idx: usize, input: f32) -> f32 {
@@ -186,7 +201,10 @@ impl Reverb {
 
 impl Processor for Reverb {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        self.sample_rate = ctx.sample_rate;
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.rebuild_delay_lines();
+        }
 
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
 
@@ -211,7 +229,13 @@ impl Processor for Reverb {
 
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
-            "size" | "room" => self.size = (value as f64).clamp(0.1, 2.0),
+            "size" | "room" => {
+                let new_size = (value as f64).clamp(0.1, 2.0);
+                if self.size != new_size {
+                    self.size = new_size;
+                    self.rebuild_delay_lines();
+                }
+            }
             "damping" | "damp" => self.damping = (value as f64).clamp(0.0, 1.0),
             "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
             "diffusion" | "diff" => self.allpass_gain = value.clamp(0.0, 0.95),
@@ -1916,6 +1940,29 @@ mod tests {
             .sum();
         assert!(diff > 0.01, "diffusion should alter reverb tail shape, diff={}", diff);
         assert!(high_out.iter().all(|s| s.is_finite()), "reverb output should stay finite");
+    }
+
+    #[test]
+    fn test_reverb_size_param_rebuilds_delay_lines() {
+        let mut reverb = Reverb::new(0.3, 0.2, 0.4);
+        let old_len = reverb.comb_buffers[0].len();
+        reverb.set_param("size", 1.8);
+        let new_len = reverb.comb_buffers[0].len();
+        assert!(new_len > old_len, "larger room size should increase delay length");
+    }
+
+    #[test]
+    fn test_reverb_sample_rate_change_rebuilds_delay_lines() {
+        let mut reverb = Reverb::new(1.0, 0.2, 0.4);
+        let old_len = reverb.comb_buffers[0].len();
+
+        let ctx = make_ctx(48000.0, 256);
+        let input = vec![0.0f32; 256];
+        let mut output = vec![0.0f32; 256];
+        reverb.process(&ctx, &[&input], &mut output);
+
+        let new_len = reverb.comb_buffers[0].len();
+        assert_ne!(new_len, old_len, "delay length should update with sample rate");
     }
 
     #[test]
