@@ -1,0 +1,232 @@
+// =============================================================================
+// Umbra Transit Array
+// Large-form electro sequence with split low-end buses, polyrhythmic hats,
+// and layered lead architecture for stage-style arrangements.
+// =============================================================================
+
+const BPM = 156
+
+pattern kick_foundation {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_impulse {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_axis {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern clap_axis {
+  C4:1 >> C4:1 >> C4:1 >> C4:1
+}
+
+pattern hats_tight {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_air {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern bass_cell_a {
+  A1:1/8 >> A1:1/8 >> C2:1/8 >> E2:1/8 >> G2:1/8 >> E2:1/8 >> C2:1/8 >> A1:1/8
+}
+
+pattern bass_cell_b {
+  A1:1/4 >> E2:1/8 >> G2:1/8 >> A2:1/4 >> G2:1/8 >> E2:1/8 >> C2:1/4
+}
+
+pattern lead_main {
+  E5:1/8 >> G5:1/8 >> A5:1/8 >> C6:1/8 >> E6:1/4 >> C6:1/8 >> A5:1/8
+}
+
+pattern lead_counter {
+  C5:1/8 >> E5:1/8 >> G5:1/8 >> A5:1/8 >> C6:1/8 >> A5:1/8 >> G5:1/8 >> E5:1/8
+}
+
+pattern chord_air {
+  [A3 C4 E4]:2 >> [G3 B3 D4]:2
+}
+
+pattern arp_shards {
+  A5:1/16 >> C6:1/16 >> E6:1/16 >> G6:1/16
+  >> A6:1/16 >> G6:1/16 >> E6:1/16 >> C6:1/16
+  >> A5:1/16 >> C6:1/16 >> E6:1/16 >> G6:1/16
+  >> A6:1/16 >> E6:1/16 >> C6:1/16 >> A5:1/16
+}
+
+synth BassMonolith = supersaw(46hz, 7, 22, 0.83)
+  -> ladder(590hz, 0.87, 0.34, 0.25)
+  -> formant(0.58, 0.23)
+  -> drive(2.6)
+
+synth BassArc = supersaw(46hz, 7, 27, 0.87)
+  -> ladder(560hz, 0.92, 0.41, 0.28)
+  -> formant(0.67, 0.32)
+  -> drive(3.2)
+  -> wavefold(3.0)
+
+synth LeadNeedle = square(440hz)
+  -> hpf(330hz, 0.2)
+  -> eq_peak(3720, 4.1, 2.0)
+  -> delay(0.1875, 0.36, 0.23)
+
+synth LeadBloom = saw(440hz)
+  -> hpf(250hz, 0.16)
+  -> chorus(0.35, 7.0, 0.4)
+  -> delay(0.25, 0.28, 0.2)
+
+synth PadCinder = saw(220hz)
+  -> lpf(1840hz, 0.19)
+  -> chorus(0.37, 6.4, 0.44)
+  -> reverb(0.92, 0.33, 0.36, 0.9)
+
+synth ArpGlass = saw(880hz)
+  -> hpf(520hz, 0.12)
+  -> delay(0.125, 0.31, 0.28)
+  -> reverb(0.72, 0.21, 0.18, 0.84)
+
+track kick_foundation_track {
+  kick(0.46) plays kick_foundation
+}
+
+track kick_impulse_track {
+  kick(1.0) plays kick_impulse
+}
+
+track snare_track {
+  snare(0.82) plays snare_axis
+}
+
+track clap_track {
+  snare(0.58) plays clap_axis
+}
+
+track hats_tight_track {
+  hat(0.03) plays hats_tight
+}
+
+track hats_air_track {
+  hat(0.1) plays hats_air
+}
+
+track bass_a_track {
+  BassMonolith plays bass_cell_a
+  -> compressor(-17, 4.0, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_b_track {
+  BassArc plays bass_cell_b
+  -> compressor(-16, 4.7, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_a_track {
+  LeadNeedle plays lead_main
+}
+
+track lead_b_track {
+  LeadBloom plays lead_counter
+}
+
+track pad_track {
+  PadCinder plays chord_air
+}
+
+track arp_track {
+  ArpGlass plays arp_shards
+}
+
+section wake {
+  pad_track
+  kick_foundation_track
+}
+
+section lock {
+  bass_a_track
+  kick_foundation_track
+  snare_track
+  hats_tight_track
+}
+
+section drive {
+  bass_b_track
+  kick_impulse_track
+  snare_track
+  clap_track
+  hats_tight_track
+  lead_a_track
+}
+
+section array {
+  bass_b_track
+  kick_impulse_track
+  snare_track
+  clap_track
+  hats_air_track
+  lead_a_track
+  lead_b_track
+  pad_track
+  arp_track
+}
+
+section fracture {
+  bass_a_track
+  kick_foundation_track
+  snare_track
+  lead_b_track
+  arp_track
+}
+
+section ember {
+  pad_track
+  bass_a_track
+  lead_b_track
+}
+
+song umbra_transit_array {
+  ctx tempo = BPM
+  ctx time = 4/4
+  wake
+  lock
+  drive
+  array
+  array
+  fracture
+  ember
+}
+
+bus drums_bus {
+  inputs: [kick_foundation_track, kick_impulse_track, snare_track, clap_track, hats_tight_track, hats_air_track]
+  -> compress(ratio: 2.7, threshold: -10db)
+}
+
+bus bass_bus {
+  inputs: [bass_a_track, bass_b_track]
+  -> compress(ratio: 2.2, threshold: -11db)
+}
+
+bus music_bus {
+  inputs: [lead_a_track, lead_b_track, pad_track, arp_track]
+  -> compress(ratio: 2.0, threshold: -12db)
+}
+
+master {
+  mix [
+    drums_bus: -1db,
+    bass_bus: -2db,
+    music_bus: -2db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(umbra_transit_array)
