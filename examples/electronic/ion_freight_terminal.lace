@@ -1,0 +1,189 @@
+// =============================================================================
+// Ion Freight Terminal
+// Cinematic club arrangement with bus-group glue and stacked lead contrast.
+// =============================================================================
+
+const BPM = 152
+
+pattern kick_root {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_rush {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_backbeat {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_precision {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_air {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern bass_hold {
+  F2:1/8 >> F2:1/8 >> A2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> A2:1/8 >> F2:1/8
+}
+
+pattern bass_chase {
+  F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> A2:1/4
+}
+
+pattern lead_shard {
+  C5:1/8 >> D#5:1/8 >> F5:1/8 >> G5:1/8 >> A#5:1/4 >> G5:1/8 >> F5:1/8
+}
+
+pattern lead_glide {
+  A#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
+}
+
+pattern pad_haze {
+  [F3 A3 C4]:2 >> [D#3 G3 A#3]:2
+}
+
+synth BassDense = supersaw(50hz, 7, 22, 0.82)
+  -> ladder(640hz, 0.84, 0.29, 0.21)
+  -> formant(0.57, 0.24)
+  -> drive(2.3)
+
+synth BassCracked = supersaw(50hz, 7, 27, 0.86)
+  -> ladder(600hz, 0.88, 0.36, 0.25)
+  -> formant(0.64, 0.29)
+  -> drive(2.7)
+  -> wavefold(2.5)
+
+synth LeadCut = square(440hz)
+  -> hpf(320hz, 0.2)
+  -> eq_peak(3500, 4.2, 1.9)
+  -> delay(0.1875, 0.34, 0.23)
+
+synth LeadWide = saw(440hz)
+  -> hpf(260hz, 0.15)
+  -> chorus(0.28, 7.8, 0.35)
+  -> delay(0.25, 0.28, 0.18)
+
+synth PadCloud = saw(220hz)
+  -> lpf(2100hz, 0.18)
+  -> chorus(0.35, 7.1, 0.41)
+  -> reverb(0.9, 0.34, 0.34, 0.92)
+
+track kick_track {
+  kick(0.4) plays kick_root
+}
+
+track kick_rush_track {
+  kick(1.0) plays kick_rush
+}
+
+track snare_track {
+  snare(0.76) plays snare_backbeat
+}
+
+track hats_precision_track {
+  hat(0.03) plays hats_precision
+}
+
+track hats_air_track {
+  hat(0.08) plays hats_air
+}
+
+track bass_hold_track {
+  BassDense plays bass_hold
+  -> compressor(-17, 3.7, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_chase_track {
+  BassCracked plays bass_chase
+  -> compressor(-16, 4.3, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_shard_track {
+  LeadCut plays lead_shard
+}
+
+track lead_glide_track {
+  LeadWide plays lead_glide
+}
+
+track pad_track {
+  PadCloud plays pad_haze
+}
+
+section dock {
+  pad_track
+  kick_track
+}
+
+section convoy {
+  bass_hold_track
+  kick_track
+  snare_track
+  hats_precision_track
+}
+
+section transit {
+  bass_chase_track
+  kick_rush_track
+  snare_track
+  hats_precision_track
+  lead_shard_track
+}
+
+section overload {
+  bass_chase_track
+  kick_rush_track
+  snare_track
+  hats_air_track
+  lead_shard_track
+  lead_glide_track
+  pad_track
+}
+
+section departure {
+  pad_track
+  bass_hold_track
+  snare_track
+}
+
+song ion_freight_terminal {
+  ctx tempo = BPM
+  ctx time = 4/4
+  dock
+  convoy
+  transit
+  overload
+  overload
+  departure
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_rush_track, snare_track, hats_precision_track, hats_air_track]
+  -> compress(ratio: 2.3, threshold: -10db)
+}
+
+bus music_bus {
+  inputs: [bass_hold_track, bass_chase_track, lead_shard_track, lead_glide_track, pad_track]
+  -> compress(ratio: 1.8, threshold: -11db)
+}
+
+master {
+  mix [
+    drums_bus: -1db,
+    music_bus: -2db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 1.9, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(ion_freight_terminal)
