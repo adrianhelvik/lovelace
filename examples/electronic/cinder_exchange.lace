@@ -1,0 +1,189 @@
+// =============================================================================
+// Cinder Exchange
+// Long-form industrial club arrangement with dual bass lanes and bus glue.
+// =============================================================================
+
+const BPM = 149
+
+pattern kick_anchor {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_burst {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_backbeat {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_machine {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_open {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern bass_lane_a {
+  E2:1/8 >> E2:1/8 >> G2:1/8 >> B2:1/8 >> D3:1/8 >> B2:1/8 >> G2:1/8 >> E2:1/8
+}
+
+pattern bass_lane_b {
+  E2:1/4 >> B2:1/8 >> D3:1/8 >> E3:1/4 >> D3:1/8 >> B2:1/8 >> G2:1/4
+}
+
+pattern lead_shock {
+  B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> B5:1/4 >> G5:1/8 >> E5:1/8
+}
+
+pattern lead_response {
+  G4:1/8 >> B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> E5:1/8 >> D5:1/8 >> B4:1/8
+}
+
+pattern pad_smoke {
+  [E3 G3 B3]:2 >> [D3 F#3 A3]:2
+}
+
+synth BassA = supersaw(53hz, 7, 22, 0.82)
+  -> ladder(645hz, 0.84, 0.29, 0.21)
+  -> formant(0.56, 0.23)
+  -> drive(2.2)
+
+synth BassB = supersaw(53hz, 7, 27, 0.86)
+  -> ladder(600hz, 0.89, 0.36, 0.25)
+  -> formant(0.64, 0.29)
+  -> drive(2.8)
+  -> wavefold(2.6)
+
+synth LeadEdge = square(440hz)
+  -> hpf(310hz, 0.2)
+  -> eq_peak(3450, 4.2, 1.8)
+  -> delay(0.1875, 0.33, 0.23)
+
+synth LeadMist = saw(440hz)
+  -> hpf(250hz, 0.16)
+  -> chorus(0.3, 7.5, 0.36)
+  -> delay(0.25, 0.27, 0.18)
+
+synth Pad = saw(220hz)
+  -> lpf(2100hz, 0.18)
+  -> chorus(0.35, 7.0, 0.41)
+  -> reverb(0.9, 0.35, 0.34, 0.92)
+
+track kick_track {
+  kick(0.4) plays kick_anchor
+}
+
+track kick_burst_track {
+  kick(1.0) plays kick_burst
+}
+
+track snare_track {
+  snare(0.77) plays snare_backbeat
+}
+
+track hats_machine_track {
+  hat(0.03) plays hats_machine
+}
+
+track hats_open_track {
+  hat(0.085) plays hats_open
+}
+
+track bass_a_track {
+  BassA plays bass_lane_a
+  -> compressor(-17, 3.8, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_b_track {
+  BassB plays bass_lane_b
+  -> compressor(-16, 4.4, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_shock_track {
+  LeadEdge plays lead_shock
+}
+
+track lead_response_track {
+  LeadMist plays lead_response
+}
+
+track pad_track {
+  Pad plays pad_smoke
+}
+
+section ignition {
+  pad_track
+  kick_track
+}
+
+section circuit {
+  bass_a_track
+  kick_track
+  snare_track
+  hats_machine_track
+}
+
+section fracture {
+  bass_b_track
+  kick_burst_track
+  snare_track
+  hats_machine_track
+  lead_shock_track
+}
+
+section inferno {
+  bass_b_track
+  kick_burst_track
+  snare_track
+  hats_open_track
+  lead_shock_track
+  lead_response_track
+  pad_track
+}
+
+section residue {
+  pad_track
+  bass_a_track
+  snare_track
+}
+
+song cinder_exchange {
+  ctx tempo = BPM
+  ctx time = 4/4
+  ignition
+  circuit
+  fracture
+  inferno
+  inferno
+  residue
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_burst_track, snare_track, hats_machine_track, hats_open_track]
+  -> compress(ratio: 2.4, threshold: -10db)
+}
+
+bus music_bus {
+  inputs: [bass_a_track, bass_b_track, lead_shock_track, lead_response_track, pad_track]
+  -> compress(ratio: 1.9, threshold: -11db)
+}
+
+master {
+  mix [
+    drums_bus: -1db,
+    music_bus: -2db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 1.9, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(cinder_exchange)
