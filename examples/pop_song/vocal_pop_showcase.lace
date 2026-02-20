@@ -101,6 +101,7 @@ synth VocalPulse = square(550hz)
   -> hpf(460hz, 0.12)
   -> formant(vowel: "oo", mod_depth: 0.24)
   -> gate(threshold: -36, attack: 0.003, release: 0.09, range: 0.10, mix: 1.0)
+  -> comb(time: 0.011, feedback: 0.34, damping: 0.24, mix: 0.18)
   -> tremolo(rate: 7.8, depth: 0.82, mix: 0.86, shape: "square")
   -> delay(0.125, 0.24, 0.20)
 
