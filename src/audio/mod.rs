@@ -303,18 +303,25 @@ impl AudioEngine {
 
         // Copy to output (interleaved stereo)
         let channels = self.config.channels;
-        for i in 0..block_size {
-            let graph_sample = self.graph_output_buffer.get(i).copied().unwrap_or(0.0);
-            let track_sample = self.track_mix_buffer.get(i).copied().unwrap_or(0.0);
-            let untracked_sample = self.untracked_buffer.get(i).copied().unwrap_or(0.0);
-            let mixed = graph_sample + track_sample + untracked_sample;
+        if channels == 0 {
+            output.fill(0.0);
+            self.time_samples += block_size as u64;
+            return;
+        }
+        let frame_capacity = output.len() / channels;
+        let frames = block_size.min(frame_capacity);
 
-            for ch in 0..channels {
-                let idx = i * channels + ch;
-                if idx < output.len() {
-                    output[idx] = mixed;
-                }
+        for (i, frame) in output.chunks_exact_mut(channels).take(frames).enumerate() {
+            let mixed = self.graph_output_buffer[i] + self.track_mix_buffer[i] + self.untracked_buffer[i];
+            for sample in frame.iter_mut() {
+                *sample = mixed;
             }
+        }
+
+        // Zero any tail samples if caller provided a non-block-sized buffer.
+        let written = frames * channels;
+        if written < output.len() {
+            output[written..].fill(0.0);
         }
 
         self.time_samples += block_size as u64;
@@ -628,5 +635,31 @@ mod tests {
         let id_b = engine.register_track(Vec::new());
         assert_eq!(engine.track_indices.get(&id_a), Some(&0));
         assert_eq!(engine.track_indices.get(&id_b), Some(&1));
+    }
+
+    #[test]
+    fn test_process_handles_zero_output_channels() {
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 16,
+            channels: 0,
+            max_voices: 8,
+        });
+        let mut out = vec![1.0f32; 32];
+        engine.process(&mut out);
+        assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn test_process_zeroes_output_tail_for_oversized_buffer() {
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 8,
+            channels: 2,
+            max_voices: 8,
+        });
+        let mut out = vec![1.0f32; 20]; // 10 frames; only 8 frames are rendered
+        engine.process(&mut out);
+        assert!(out.iter().all(|&s| s == 0.0));
     }
 }
