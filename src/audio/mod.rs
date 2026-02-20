@@ -473,8 +473,12 @@ impl AudioEngine {
 
     /// Apply active global effects to a buffer in-place.
     fn apply_effects(&mut self, buffer: &mut [f32]) {
-        let effects = self.active_effects.clone();
+        if self.active_effects.is_empty() {
+            return;
+        }
+        let effects = std::mem::take(&mut self.active_effects);
         self.apply_effects_to(&effects, buffer);
+        self.active_effects = effects;
     }
 
     /// Apply a specific effect chain to a buffer in-place.
