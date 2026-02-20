@@ -726,6 +726,69 @@ impl Processor for Chorus {
     }
 }
 
+/// Amplitude modulation effect.
+pub struct Tremolo {
+    rate: f64,  // Hz
+    depth: f64, // 0..1
+    mix: f64,
+    phase: f64,
+    sample_rate: f64,
+}
+
+impl Tremolo {
+    pub fn new(rate: f64, depth: f64, mix: f64) -> Self {
+        Self {
+            rate: rate.clamp(0.05, 20.0),
+            depth: depth.clamp(0.0, 1.0),
+            mix: mix.clamp(0.0, 1.0),
+            phase: 0.0,
+            sample_rate: 44100.0,
+        }
+    }
+}
+
+impl Processor for Tremolo {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate.max(1.0);
+        let phase_inc = self.rate / self.sample_rate;
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+            let lfo = 0.5 * (1.0 + (self.phase * 2.0 * PI).sin());
+            let gain = (1.0 - self.depth) + self.depth * lfo;
+            let wet = dry * gain as f32;
+            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
+
+            self.phase += phase_inc;
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+            }
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "rate" | "freq" | "speed" => self.rate = (value as f64).clamp(0.05, 20.0),
+            "depth" | "amount" => self.depth = (value as f64).clamp(0.0, 1.0),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.phase = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Tremolo"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Tremolo::new(self.rate, self.depth, self.mix)))
+    }
+}
+
 /// Vocal doubler / ADT-style effect using dual modulated short delays.
 pub struct Doubler {
     buffer: Vec<f32>,
@@ -2699,6 +2762,45 @@ mod tests {
             avg_ms_44k,
             avg_ms_96k
         );
+    }
+
+    #[test]
+    fn test_tremolo_mix_zero_passthrough() {
+        let ctx = make_ctx(44100.0, 64);
+        let input: Vec<f32> = (0..64).map(|i| (i as f32 / 64.0) * 0.8 - 0.4).collect();
+
+        let mut tremolo = Tremolo::new(5.0, 0.8, 0.0);
+        let mut output = vec![0.0f32; 64];
+        tremolo.process(&ctx, &[&input], &mut output);
+
+        assert_buffers_close(&input, &output, 1e-7);
+    }
+
+    #[test]
+    fn test_tremolo_depth_zero_passthrough() {
+        let ctx = make_ctx(44100.0, 64);
+        let input: Vec<f32> = (0..64).map(|i| (i as f32 / 64.0) * 0.8 - 0.4).collect();
+
+        let mut tremolo = Tremolo::new(8.0, 0.0, 1.0);
+        let mut output = vec![0.0f32; 64];
+        tremolo.process(&ctx, &[&input], &mut output);
+
+        assert_buffers_close(&input, &output, 1e-7);
+    }
+
+    #[test]
+    fn test_tremolo_clone_preserves_params() {
+        let ctx = make_ctx(44100.0, 128);
+        let input = vec![0.6f32; 128];
+
+        let mut tremolo = Tremolo::new(6.4, 0.72, 0.55);
+        let mut cloned = tremolo.clone_processor().expect("tremolo should clone");
+
+        let mut out_a = vec![0.0f32; 128];
+        let mut out_b = vec![0.0f32; 128];
+        tremolo.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
     }
 
     #[test]

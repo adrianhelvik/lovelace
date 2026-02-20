@@ -705,8 +705,9 @@ impl LowerCtx {
                 _ => None,
             },
             "effects" => match name {
-                "reverb" | "delay" | "compress" | "compressor" | "drive" | "chorus"
-                | "bitcrush" | "saturate" | "exciter" | "eq" | "eq_peak" | "limit" | "flanger" | "phaser"
+                "reverb" | "delay" | "compress" | "compressor" | "gate" | "drive" | "chorus" | "tremolo" | "doubler"
+                | "bitcrush" | "saturate" | "exciter" | "deess" | "transient"
+                | "eq" | "eq_peak" | "limit" | "flanger" | "phaser"
                 | "wavefold" | "stutter" | "formant" | "formant_mod"
                 | "band_split" | "band_merge" => {
                     // Handle compressor alias

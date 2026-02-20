@@ -1,6 +1,6 @@
 //! Effects tests - verify audio effects processing.
 //!
-//! Tests delay, reverb, gate, drive/saturation, wavefolder, compressor, and stutter effects.
+//! Tests delay, reverb, gate, tremolo, drive/saturation, wavefolder, compressor, and stutter effects.
 
 mod audio_fft;
 
@@ -329,6 +329,53 @@ fn test_gate_reduces_low_level_sustain_tail() {
         "gate should reduce low-level sustain tail: dry_tail={:.5}, gated_tail={:.5}",
         dry_tail,
         gated_tail
+    );
+}
+
+// ============================================================================
+// Tremolo Tests
+// ============================================================================
+
+#[test]
+fn test_tremolo_modifies_signal() {
+    let dry_source = r#"
+        pattern note { A4:4 }
+        synth TestSynth = sine(440hz) {
+            amp_env = adsr(0.001, 0.01, 1.0, 0.01)
+        }
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let tremolo_source = r#"
+        pattern note { A4:4 }
+        synth TestSynth = sine(440hz) {
+            amp_env = adsr(0.001, 0.01, 1.0, 0.01)
+        }
+        track test {
+            TestSynth plays note
+            fx = tremolo(rate: 6.0, depth: 0.95, mix: 1.0)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 1.2);
+    let trem = render_to_samples(tremolo_source, 1.2);
+
+    let avg_diff = dry
+        .iter()
+        .zip(trem.iter())
+        .map(|(a, b)| (a - b).abs() as f64)
+        .sum::<f64>() / dry.len().min(trem.len()) as f64;
+
+    assert!(
+        avg_diff > 0.001,
+        "tremolo should materially change the signal: avg_diff={:.6}",
+        avg_diff
     );
 }
 
@@ -1106,6 +1153,7 @@ fn test_effects_maintain_reasonable_levels() {
         ("delay", r#"fx = delay(time: 0.2, feedback: 0.3, mix: 0.5)"#),
         ("reverb", r#"fx = reverb(size: 0.8, damping: 0.3, mix: 0.5)"#),
         ("gate", r#"fx = gate(threshold: -38, attack: 0.004, release: 0.08, range: 0.08, mix: 1.0)"#),
+        ("tremolo", r#"fx = tremolo(rate: 5.0, depth: 0.55, mix: 1.0)"#),
         ("drive", r#"fx = drive(2.0)"#),
         ("doubler", r#"fx = doubler(time: 0.024, depth: 0.004, rate: 0.35, mix: 0.55)"#),
         ("compressor", r#"fx = compressor(threshold: -12, ratio: 3, attack: 0.01, release: 0.1)"#),

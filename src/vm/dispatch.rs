@@ -761,6 +761,49 @@ impl VM {
         (time, depth, rate, mix)
     }
 
+    fn parse_tremolo_params(args: &[Value]) -> (f64, f64, f64) {
+        let default_rate = 5.0;
+        let default_depth = 0.7;
+        let default_mix = 1.0;
+
+        if let Value::Object(obj) = &args[0] {
+            let rate = obj
+                .get("rate")
+                .or_else(|| obj.get("speed"))
+                .or_else(|| obj.get("freq"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_rate)
+                .clamp(0.05, 20.0);
+            let depth = obj
+                .get("depth")
+                .or_else(|| obj.get("amount"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_depth)
+                .clamp(0.0, 1.0);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            return (rate, depth, mix);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let rate = args[0].as_float().unwrap_or(default_rate).clamp(0.05, 20.0);
+        let depth = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_depth).clamp(0.0, 1.0)
+        } else {
+            default_depth
+        };
+        let mix = if provided >= 3 {
+            args[2].as_float().unwrap_or(default_mix).clamp(0.0, 1.0)
+        } else {
+            default_mix
+        };
+        (rate, depth, mix)
+    }
+
     fn parse_exciter_params(args: &[Value]) -> (f64, f64, f64) {
         let default_amount = 0.5;
         let default_cutoff = 4500.0;
@@ -1506,6 +1549,18 @@ impl VM {
             let depth = args[1].as_float().unwrap_or(5.0);
             let mix = args[2].as_float().unwrap_or(0.5);
             let processor = Box::new(Chorus::new(rate, depth, mix));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native_variadic("tremolo", 1, 3, |vm, args| {
+            use crate::stdlib::Tremolo;
+            let (rate, depth, mix) = Self::parse_tremolo_params(args);
+            let processor = Box::new(Tremolo::new(rate, depth, mix));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4461,6 +4516,10 @@ mod tests {
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 2);
 
+        let native = vm.natives.get("tremolo").expect("tremolo should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 3);
+
         let native = vm.natives.get("saturate").expect("saturate should exist");
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 3);
@@ -4624,6 +4683,39 @@ mod tests {
         assert_eq!(time, 0.026);
         assert_eq!(depth, 0.0038);
         assert_eq!(rate, 0.33);
+        assert_eq!(mix, 0.58);
+    }
+
+    #[test]
+    fn test_parse_tremolo_params_supports_positional_args() {
+        let args = [
+            Value::Float(6.5),
+            Value::Float(0.82),
+            Value::Float(0.42),
+        ];
+
+        let (rate, depth, mix) = VM::parse_tremolo_params(&args);
+        assert_eq!(rate, 6.5);
+        assert_eq!(depth, 0.82);
+        assert_eq!(mix, 0.42);
+    }
+
+    #[test]
+    fn test_parse_tremolo_params_supports_object_args() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("speed".to_string(), Value::Float(4.2));
+        obj.insert("amount".to_string(), Value::Float(0.66));
+        obj.insert("wet".to_string(), Value::Float(0.58));
+        let args = [
+            Value::Object(vm.heap.alloc(obj)),
+            Value::None,
+            Value::None,
+        ];
+
+        let (rate, depth, mix) = VM::parse_tremolo_params(&args);
+        assert_eq!(rate, 4.2);
+        assert_eq!(depth, 0.66);
         assert_eq!(mix, 0.58);
     }
 

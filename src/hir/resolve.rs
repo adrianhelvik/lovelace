@@ -181,7 +181,7 @@ impl ResolveCtx {
             "adsr", "ar", "lfo",
             "seq",       // Phase 2: Step sequencer
             // Effects
-            "reverb", "delay", "compress", "compressor", "gate", "drive", "chorus", "doubler",
+            "reverb", "delay", "compress", "compressor", "gate", "drive", "chorus", "tremolo", "doubler",
             "bitcrush", "saturate", "exciter", "deess", "transient", "eq", "eq_peak", "limit", "flanger", "phaser",
             "wavefold", "stutter",
             "formant", "formant_mod", "band_split", "band_merge",
