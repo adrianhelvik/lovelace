@@ -1,6 +1,7 @@
 //! Audio engine for Lovelace.
 //!
 //! Provides signal graph processing, scheduling, and voice management.
+use std::collections::HashMap;
 
 pub mod buffer;
 pub mod ducker;
@@ -89,6 +90,8 @@ pub struct AudioEngine {
     pub scheduled_oneshots: Vec<(crate::vm::Value, f64)>,
     /// Next track ID to assign.
     next_track_id: u32,
+    /// Track ID -> index mapping for fast event routing.
+    track_indices: HashMap<u32, usize>,
     /// Modulation source registry (LFOs, step sequencers, etc.).
     pub mod_registry: ModulationRegistry,
     /// Explicit master output node (set by play()).
@@ -120,6 +123,7 @@ impl AudioEngine {
             untracked_buffer: vec![0.0; block_size],
             scheduled_oneshots: Vec::new(),
             next_track_id: 0,
+            track_indices: HashMap::new(),
             mod_registry: ModulationRegistry::new(),
             master_output: None,
             song_duration_samples: None,
@@ -286,16 +290,16 @@ impl AudioEngine {
     fn handle_event(&mut self, event: ScheduledEvent) {
         match event.event {
             MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env } => {
-                // Check if this track has a SynthVoicePool
-                let has_synth_pool = track_id
-                    .and_then(|tid| self.tracks.iter().find(|t| t.track_id == tid))
+                let track_idx = track_id.and_then(|tid| self.track_indices.get(&tid).copied());
+                let has_synth_pool = track_idx
+                    .and_then(|idx| self.tracks.get(idx))
                     .map(|t| t.synth_voices.is_some())
                     .unwrap_or(false);
 
                 if has_synth_pool {
                     // Route to the SynthVoicePool for polyphonic synth rendering
-                    let tid = track_id.unwrap();
-                    if let Some(track) = self.tracks.iter_mut().find(|t| t.track_id == tid) {
+                    if let Some(idx) = track_idx {
+                        let track = &mut self.tracks[idx];
                         if let Some(pool) = &mut track.synth_voices {
                             pool.note_on(pitch, velocity, adsr);
                         }
@@ -322,14 +326,15 @@ impl AudioEngine {
                 }
             }
             MusicalEvent::NoteOff { voice, pitch, track_id } => {
-                let has_synth_pool = track_id
-                    .and_then(|tid| self.tracks.iter().find(|t| t.track_id == tid))
+                let track_idx = track_id.and_then(|tid| self.track_indices.get(&tid).copied());
+                let has_synth_pool = track_idx
+                    .and_then(|idx| self.tracks.get(idx))
                     .map(|t| t.synth_voices.is_some())
                     .unwrap_or(false);
 
                 if has_synth_pool {
-                    let tid = track_id.unwrap();
-                    if let Some(track) = self.tracks.iter_mut().find(|t| t.track_id == tid) {
+                    if let Some(idx) = track_idx {
+                        let track = &mut self.tracks[idx];
                         if let Some(pool) = &mut track.synth_voices {
                             pool.note_off(pitch);
                         }
@@ -425,6 +430,7 @@ impl AudioEngine {
     pub fn register_track(&mut self, effects: Vec<Box<dyn graph::Processor>>) -> u32 {
         let track_id = self.next_track_id;
         self.next_track_id += 1;
+        let idx = self.tracks.len();
         self.tracks.push(TrackState {
             track_id,
             effects,
@@ -432,19 +438,22 @@ impl AudioEngine {
             synth_voices: None,
             synth_output_node: None,
         });
+        self.track_indices.insert(track_id, idx);
         track_id
     }
 
     /// Set a synth voice pool for a track (for polyphonic graph synths).
     pub fn set_track_synth_voices(&mut self, track_id: u32, pool: SynthVoicePool) {
-        if let Some(track) = self.tracks.iter_mut().find(|t| t.track_id == track_id) {
+        if let Some(&idx) = self.track_indices.get(&track_id) {
+            let track = &mut self.tracks[idx];
             track.synth_voices = Some(pool);
         }
     }
 
     /// Set the monophonic synth output node for a track.
     pub fn set_track_synth_output(&mut self, track_id: u32, node_id: graph::NodeId) {
-        if let Some(track) = self.tracks.iter_mut().find(|t| t.track_id == track_id) {
+        if let Some(&idx) = self.track_indices.get(&track_id) {
+            let track = &mut self.tracks[idx];
             track.synth_output_node = Some(node_id);
         }
     }
@@ -569,5 +578,14 @@ mod tests {
         let engine = AudioEngine::new(AudioConfig::default());
         // At 120 BPM, 1 beat = 0.5 seconds = 22050 samples at 44100 Hz
         assert_eq!(engine.beats_to_samples(1.0), 22050);
+    }
+
+    #[test]
+    fn test_register_track_populates_index_map() {
+        let mut engine = AudioEngine::new(AudioConfig::default());
+        let id_a = engine.register_track(Vec::new());
+        let id_b = engine.register_track(Vec::new());
+        assert_eq!(engine.track_indices.get(&id_a), Some(&0));
+        assert_eq!(engine.track_indices.get(&id_b), Some(&1));
     }
 }
