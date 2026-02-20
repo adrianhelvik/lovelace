@@ -57,16 +57,15 @@ impl ModulatedProcessor {
 
 impl Processor for ModulatedProcessor {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        // If we have modulation sources, apply per-sample modulation
+        // The inner processor runs once per block, so apply each modulated
+        // parameter once using the most recent modulation sample in this block.
         if let Some(mod_sources) = ctx.mod_sources {
-            for i in 0..output.len() {
-                // Update each modulated parameter
-                for (param_name, mod_param) in &self.param_mods {
-                    if let Some(mod_buffer) = mod_sources.get(&mod_param.source) {
-                        let mod_value = mod_buffer.get(i).copied().unwrap_or(0.0) as f64;
-                        let value = mod_param.base + mod_value * mod_param.depth;
-                        self.inner.set_param(param_name, value as f32);
-                    }
+            let sample_idx = output.len().saturating_sub(1);
+            for (param_name, mod_param) in &self.param_mods {
+                if let Some(mod_buffer) = mod_sources.get(&mod_param.source) {
+                    let mod_value = mod_buffer.get(sample_idx).copied().unwrap_or(0.0) as f64;
+                    let value = mod_param.base + mod_value * mod_param.depth;
+                    self.inner.set_param(param_name, value as f32);
                 }
             }
         }
@@ -546,6 +545,8 @@ impl ModulationRegistry {
 mod tests {
     use super::*;
     use crate::audio::BufferPool;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
     fn make_ctx(sample_rate: f64, block_size: usize) -> ProcessContext<'static> {
         let buffers = Box::leak(Box::new(BufferPool::new(block_size, 4)));
@@ -672,5 +673,80 @@ mod tests {
         // Due to glide, won't instantly jump to 1.0
         assert!(after_step_change > 0.0 && after_step_change < 1.0,
             "Glide should create smooth transition, got {}", after_step_change);
+    }
+
+    struct CountingProcessor {
+        set_param_calls: Arc<AtomicUsize>,
+        last_cutoff_bits: Arc<AtomicU32>,
+    }
+
+    impl Processor for CountingProcessor {
+        fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+            if let Some(input) = inputs.first() {
+                let len = output.len().min(input.len());
+                output[..len].copy_from_slice(&input[..len]);
+                if len < output.len() {
+                    output[len..].fill(0.0);
+                }
+            } else {
+                output.fill(0.0);
+            }
+        }
+
+        fn set_param(&mut self, name: &str, value: f32) {
+            if name == "cutoff" {
+                self.set_param_calls.fetch_add(1, Ordering::SeqCst);
+                self.last_cutoff_bits.store(value.to_bits(), Ordering::SeqCst);
+            }
+        }
+
+        fn reset(&mut self) {}
+    }
+
+    #[test]
+    fn test_modulated_processor_updates_params_once_per_block() {
+        let block_size = 64usize;
+        let buffers = Box::leak(Box::new(BufferPool::new(block_size, 4)));
+
+        let mut mod_sources = HashMap::new();
+        let mut lfo = vec![0.0f32; block_size];
+        lfo[block_size - 1] = 1.0;
+        mod_sources.insert("lfo".to_string(), lfo);
+
+        let ctx = ProcessContext {
+            sample_rate: 44100.0,
+            block_size,
+            buffers,
+            time_samples: 0,
+            tempo: 120.0,
+            time_sig: (4, 4),
+            mod_sources: Some(&mod_sources),
+        };
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let last_cutoff_bits = Arc::new(AtomicU32::new(0));
+        let inner = CountingProcessor {
+            set_param_calls: Arc::clone(&calls),
+            last_cutoff_bits: Arc::clone(&last_cutoff_bits),
+        };
+        let mut proc = ModulatedProcessor::new(Box::new(inner))
+            .with_mod("cutoff", 1000.0, "lfo", 500.0);
+
+        let input = vec![0.25f32; block_size];
+        let mut output = vec![0.0f32; block_size];
+        proc.process(&ctx, &[&input], &mut output);
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "modulated parameter should be set once per block"
+        );
+        let last_cutoff = f32::from_bits(last_cutoff_bits.load(Ordering::SeqCst));
+        assert!(
+            (last_cutoff - 1500.0).abs() < 1e-3,
+            "expected cutoff of 1500Hz from final LFO sample, got {}",
+            last_cutoff
+        );
+        assert_eq!(input, output, "inner processor should still process audio");
     }
 }
