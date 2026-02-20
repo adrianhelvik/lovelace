@@ -265,6 +265,7 @@ synth VocalDouble = square(440hz)
   -> hpf(360hz, 0.16)
   -> formant(0.74, 0.30)
   -> chorus(0.22, 4.6, 0.32)
+  -> doubler(time: 0.024, depth: 0.0038, rate: 0.36, mix: 0.52)
 
 synth VocalThrow = saw(880hz)
   -> hpf(680hz, 0.16)
@@ -285,6 +286,7 @@ synth VocalAir = noise()
 synth ShoutLayer = supersaw(550hz, 3, 12, 0.40)
   -> formant(0.70, 0.30)
   -> exciter(0.42, 4200, 0.70)
+  -> doubler(time: 0.018, depth: 0.0028, rate: 0.44, mix: 0.36)
   -> delay(0.125, 0.20, 0.18)
 
 synth CounterBell = square(660hz)
@@ -434,6 +436,7 @@ track pluck_track {
 
 track lead_track {
   VocalLead plays hook_main
+  -> doubler(time: 0.020, depth: 0.0025, rate: 0.30, mix: 0.22)
 }
 
 track lead_response_track {
