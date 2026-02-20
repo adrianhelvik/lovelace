@@ -750,6 +750,7 @@ bus vocal_bus {
   inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track]
   -> compress(ratio: 2.4, threshold: -13db)
   -> exciter(0.20, 4800, 0.60)
+  -> deess(cutoff: 6400, threshold: -29, ratio: 5.5, attack: 0.0015, release: 0.09, mix: 1.0)
 }
 
 bus vocal_space_bus {
@@ -773,6 +774,7 @@ bus music_parallel_bus {
 bus air_bus {
   inputs: [sparkle_track, vocal_air_track]
   -> exciter(0.26, 7000, 0.80)
+  -> deess(7800, -32, 3.0, 0.001, 0.12, 0.45)
   -> hpf(5000hz, 0.06)
   -> reverb(0.98, 0.16, 0.40, 0.90, 0.036)
 }
