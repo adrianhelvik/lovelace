@@ -174,7 +174,6 @@ impl AudioEngine {
 
         // Process signal graph (inline expressions like `saw(440hz) -> lpf(1000)`).
         self.graph_output_buffer.resize(block_size, 0.0);
-        self.graph_output_buffer.fill(0.0);
         {
             let mut ctx = ProcessContext {
                 sample_rate,
@@ -188,6 +187,11 @@ impl AudioEngine {
             if let Some(graph_out) = self.graph.process(&mut ctx) {
                 let len = graph_out.len().min(self.graph_output_buffer.len());
                 self.graph_output_buffer[..len].copy_from_slice(&graph_out[..len]);
+                if len < self.graph_output_buffer.len() {
+                    self.graph_output_buffer[len..].fill(0.0);
+                }
+            } else {
+                self.graph_output_buffer.fill(0.0);
             }
         }
 
@@ -235,10 +239,14 @@ impl AudioEngine {
             } else if let Some(output_node) = synth_output {
                 // Monophonic synth path: read this track's output directly
                 // from the signal graph (already processed above).
-                self.track_buffer.fill(0.0);
                 if let Some(node_output) = self.graph.get_node_output(output_node) {
                     let len = self.track_buffer.len().min(node_output.len());
                     self.track_buffer[..len].copy_from_slice(&node_output[..len]);
+                    if len < self.track_buffer.len() {
+                        self.track_buffer[len..].fill(0.0);
+                    }
+                } else {
+                    self.track_buffer.fill(0.0);
                 }
             } else {
                 // Voice-based path: process voices tagged with this track_id
