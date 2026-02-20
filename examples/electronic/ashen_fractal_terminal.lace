@@ -1,0 +1,241 @@
+// =============================================================================
+// Ashen Fractal Terminal
+// Large-form techno piece with layered buses, focused low-end control,
+// and blended melodic texture lanes.
+// =============================================================================
+
+const BPM = 148
+
+pattern kick_main {
+  C2:1/2 >> C2:1/2 >> C2:1/2 >> C2:1/2
+}
+
+pattern kick_push {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/4
+}
+
+pattern snare_grid {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_tight {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_wide {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern subline {
+  F1:1/4 >> C2:1/8 >> D#2:1/8 >> F1:1/4 >> G1:1/4
+}
+
+pattern bass_core {
+  F2:1/8 >> G#2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> G#2:1/8 >> F2:1/4
+}
+
+pattern bass_reply {
+  F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> G#2:1/4
+}
+
+pattern lead_a {
+  C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> C6:1/4 >> F5:1/8 >> D#5:1/8
+}
+
+pattern lead_b {
+  G#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> D#5:1/8 >> C5:1/8 >> G#4:1/8
+}
+
+pattern chord_pad {
+  [F3 G#3 C4]:2 >> [D#3 G3 A#3]:2
+}
+
+pattern arp_stream {
+  F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
+  >> F6:1/16 >> D#6:1/16 >> C6:1/16 >> G#5:1/16
+  >> F5:1/16 >> C6:1/16 >> D#6:1/16 >> F6:1/16
+  >> D#6:1/16 >> C6:1/16 >> G#5:1/16 >> F5:1/16
+}
+
+synth SubRail = sine(43hz)
+  -> lpf(170hz, 0.10)
+  -> drive(1.0)
+
+synth BassCore = supersaw(49hz, 7, 20, 0.82)
+  -> ladder(640hz, 0.86, 0.30, 0.22)
+  -> formant(0.59, 0.26)
+  -> drive(2.4)
+
+synth BassSpark = supersaw(49hz, 7, 30, 0.88)
+  -> ladder(600hz, 0.92, 0.40, 0.28)
+  -> formant(0.70, 0.34)
+  -> drive(2.9)
+  -> wavefold(2.3)
+
+synth LeadShard = square(440hz)
+  -> hpf(340hz, 0.20)
+  -> eq_peak(3950, 4.2, 2.0)
+  -> delay(0.1875, 0.35, 0.22)
+
+synth LeadHalo = saw(440hz)
+  -> hpf(260hz, 0.16)
+  -> chorus(0.33, 6.6, 0.42)
+  -> delay(0.25, 0.29, 0.20)
+
+synth PadArc = saw(220hz)
+  -> lpf(1840hz, 0.18)
+  -> chorus(0.36, 5.8, 0.44)
+  -> reverb(0.86, 0.30, 0.32, 0.86)
+
+synth ArpGlass = saw(880hz)
+  -> hpf(560hz, 0.12)
+  -> delay(0.125, 0.30, 0.28)
+  -> reverb(0.66, 0.22, 0.15, 0.78)
+
+track kick_track {
+  kick(0.44) plays kick_main
+}
+
+track kick_push_track {
+  kick(0.86) plays kick_push
+}
+
+track snare_track {
+  snare(0.78) plays snare_grid
+}
+
+track hats_track {
+  hat(0.03) plays hats_tight
+}
+
+track hats_open_track {
+  hat(0.09) plays hats_wide
+}
+
+track sub_track {
+  SubRail plays subline
+  -> compressor(-18, 2.8, 0.01, 0.10)
+}
+
+track bass_a_track {
+  BassCore plays bass_core
+  -> compressor(-16, 4.2, 0.01, 0.08)
+}
+
+track bass_b_track {
+  BassSpark plays bass_reply
+  -> compressor(-15, 4.8, 0.01, 0.08)
+}
+
+track lead_a_track {
+  LeadShard plays lead_a
+}
+
+track lead_b_track {
+  LeadHalo plays lead_b
+}
+
+track pad_track {
+  PadArc plays chord_pad
+}
+
+track arp_track {
+  ArpGlass plays arp_stream
+}
+
+section intro {
+  pad_track
+  kick_track
+}
+
+section drive {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section breach {
+  sub_track
+  bass_b_track
+  kick_push_track
+  snare_track
+  hats_track
+  lead_a_track
+}
+
+section apex {
+  sub_track
+  bass_b_track
+  kick_push_track
+  snare_track
+  hats_open_track
+  lead_a_track
+  lead_b_track
+  pad_track
+  arp_track
+}
+
+section release {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  lead_b_track
+  arp_track
+}
+
+song ashen_fractal_terminal {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intro
+  drive
+  breach
+  apex
+  apex
+  release
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_push_track, snare_track, hats_track, hats_open_track]
+  -> compress(ratio: 2.5, threshold: -10db)
+}
+
+bus low_bus {
+  inputs: []
+  -> compress(ratio: 2.2, threshold: -11db)
+}
+
+bus melody_bus {
+  inputs: [lead_a_track, lead_b_track, arp_track]
+  -> compress(ratio: 2.0, threshold: -12db)
+}
+
+bus texture_bus {
+  inputs: [pad_track]
+  -> compress(ratio: 1.8, threshold: -13db)
+}
+
+// Use send() for low-end routing to show imperative bus graph flow.
+send(sub_track, low_bus)
+send(bass_a_track, low_bus)
+send(bass_b_track, low_bus)
+
+master {
+  mix [
+    drums_bus: -1db,
+    low_bus: -2db,
+    melody_bus: -3db,
+    texture_bus: -4db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(ashen_fractal_terminal)
