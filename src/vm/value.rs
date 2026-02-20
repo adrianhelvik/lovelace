@@ -393,6 +393,8 @@ pub struct TrackValue {
     pub instrument: Value,
     pub pattern: Value,
     pub effects: Option<Value>,
+    /// Optional track pan override (-1.0 left, 0.0 center, 1.0 right).
+    pub pan: Option<f64>,
     /// Waveform extracted from the synth definition, used for voice synthesis.
     pub waveform: Option<crate::audio::Waveform>,
     /// Duration override (e.g., from `track_name:8bars` in section body).

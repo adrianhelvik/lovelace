@@ -433,6 +433,9 @@ impl VM {
                     if let Some(e) = obj.get("effects") {
                         new_track.effects = Some(e.clone());
                     }
+                    if let Some(pan) = obj.get("pan").and_then(Value::as_float) {
+                        new_track.pan = Some(pan.clamp(-1.0, 1.0));
+                    }
                     Ok(Value::Track(vm.heap.alloc(new_track)))
                 }
                 (Value::Object(base_obj), Value::Object(override_obj)) => {
@@ -1932,6 +1935,15 @@ impl VM {
             Ok(Value::Object(gc))
         });
 
+        self.define_native("pan", 1, |vm, args| {
+            let position = args[0].as_float().unwrap_or(0.0).clamp(-1.0, 1.0);
+            let mut obj = HashMap::new();
+            obj.insert("__transform__".to_string(), Value::String(Rc::from("pan")));
+            obj.insert("position".to_string(), Value::Float(position));
+            let gc = vm.heap.alloc(obj);
+            Ok(Value::Object(gc))
+        });
+
         self.define_native("silence", 1, |vm, args| {
             let duration = args[0].as_float().unwrap_or(1.0);
             let mut obj = HashMap::new();
@@ -2128,6 +2140,8 @@ impl VM {
         let track_id = self.audio.as_mut().unwrap().register_track(track_effect_processors);
         let gain = self.master_gain_for_track(track.name.as_deref());
         self.audio.as_mut().unwrap().set_track_volume(track_id, gain);
+        let pan = track.pan.unwrap_or(0.0) as f32;
+        self.audio.as_mut().unwrap().set_track_pan(track_id, pan);
 
         let pattern = match &track.pattern {
             Value::Pattern(p) => p.clone(),
@@ -2762,6 +2776,16 @@ impl VM {
                             // Return the destination signal
                             self.stack.push(right);
                         }
+                        // Track |> Transform
+                        (Value::Track(track), Value::Object(transform_obj)) => {
+                            if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
+                                let result = self.apply_track_transform(track.clone(), &transform_obj, &transform_type)?;
+                                self.stack.push(result);
+                            } else {
+                                // Not a transform object, just push left
+                                self.stack.push(left);
+                            }
+                        }
                         // Pattern |> Transform
                         (Value::Pattern(pattern), Value::Object(transform_obj)) => {
                             if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
@@ -2999,6 +3023,7 @@ impl VM {
                         instrument,
                         pattern,
                         effects: None,
+                        pan: None,
                         waveform,
                         duration: None,
                     };
@@ -3021,6 +3046,7 @@ impl VM {
                         instrument,
                         pattern,
                         effects: Some(effects),
+                        pan: None,
                         waveform,
                         duration: None,
                     };
@@ -3747,6 +3773,52 @@ impl VM {
                 callee.type_name()
             ))),
         }
+    }
+
+    /// Apply a track transform from a pipe expression (`track |> pan(-0.3)`).
+    ///
+    /// Supported transforms:
+    /// - `pan(position)`: Set track pan from -1.0 (left) to 1.0 (right)
+    /// - `transpose(semitones)`: Transpose the track pattern
+    /// - `volume(level)`: Scale track-pattern velocities
+    fn apply_track_transform(
+        &mut self,
+        track: Gc<TrackValue>,
+        transform_obj: &HashMap<String, Value>,
+        transform_type: &str,
+    ) -> Result<Value, RuntimeError> {
+        let mut new_track = (*track).clone();
+
+        match transform_type {
+            // Reuse pattern transforms when piping a track through transpose/volume.
+            "transpose" | "volume" => {
+                if let Value::Pattern(pattern) = &new_track.pattern {
+                    new_track.pattern =
+                        self.apply_pattern_transform(pattern.clone(), transform_obj, transform_type)?;
+                } else {
+                    return Err(RuntimeError::new(format!(
+                        "{}() track transform requires a track pattern",
+                        transform_type
+                    )));
+                }
+            }
+            "pan" => {
+                let pan = transform_obj
+                    .get("position")
+                    .and_then(|v| v.as_float())
+                    .unwrap_or(0.0)
+                    .clamp(-1.0, 1.0);
+                new_track.pan = Some(pan);
+            }
+            _ => {
+                return Err(RuntimeError::new(format!(
+                    "unknown track transform: {}",
+                    transform_type
+                )));
+            }
+        }
+
+        Ok(Value::Track(self.heap.alloc(new_track)))
     }
 
     /// Apply a pattern transform.

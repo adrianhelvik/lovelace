@@ -53,6 +53,8 @@ pub struct TrackState {
     pub effects: Vec<Box<dyn graph::Processor>>,
     /// Track volume (linear, 0.0-1.0).
     pub volume: f32,
+    /// Track pan position (-1.0 = left, 0.0 = center, 1.0 = right).
+    pub pan: f32,
     /// Optional polyphonic synth voice pool (for synths with closures).
     pub synth_voices: Option<SynthVoicePool>,
     /// Signal graph output node for monophonic synth chains.
@@ -80,8 +82,12 @@ pub struct AudioEngine {
     effect_buffer: Vec<f32>,
     /// Reusable graph-output buffer for block rendering.
     graph_output_buffer: Vec<f32>,
-    /// Reusable track-mix buffer for block rendering.
+    /// Reusable mono track-mix buffer for mono output mode.
     track_mix_buffer: Vec<f32>,
+    /// Reusable stereo left track-mix buffer for stereo output mode.
+    track_mix_left_buffer: Vec<f32>,
+    /// Reusable stereo right track-mix buffer for stereo output mode.
+    track_mix_right_buffer: Vec<f32>,
     /// Reusable per-track processing buffer.
     track_buffer: Vec<f32>,
     /// Reusable untracked-voice buffer.
@@ -125,6 +131,8 @@ impl AudioEngine {
             effect_buffer: vec![0.0; block_size],
             graph_output_buffer: vec![0.0; block_size],
             track_mix_buffer: vec![0.0; block_size],
+            track_mix_left_buffer: vec![0.0; block_size],
+            track_mix_right_buffer: vec![0.0; block_size],
             track_buffer: vec![0.0; block_size],
             untracked_buffer: vec![0.0; block_size],
             active_track_ids: Vec::new(),
@@ -143,6 +151,8 @@ impl AudioEngine {
     pub fn process(&mut self, output: &mut [f32]) {
         let block_size = self.config.block_size;
         let sample_rate = self.config.sample_rate;
+        let channels = self.config.channels;
+        let stereo_output = channels >= 2;
 
         // Process scheduled events for this block
         self.scheduler.drain_events_in_range(
@@ -201,6 +211,10 @@ impl AudioEngine {
         // Per-track voice rendering: process each registered track independently.
         self.track_mix_buffer.resize(block_size, 0.0);
         self.track_mix_buffer.fill(0.0);
+        self.track_mix_left_buffer.resize(block_size, 0.0);
+        self.track_mix_left_buffer.fill(0.0);
+        self.track_mix_right_buffer.resize(block_size, 0.0);
+        self.track_mix_right_buffer.fill(0.0);
         self.track_buffer.resize(block_size, 0.0);
         let has_untracked = self.voices.collect_active_tracks(&mut self.active_track_ids);
         self.active_track_flags.resize(self.tracks.len(), false);
@@ -303,10 +317,25 @@ impl AudioEngine {
                 }
             }
 
-            // Accumulate into track_mix with volume
+            // Accumulate into track mix with volume and optional stereo pan.
             let vol = self.tracks[track_idx].volume;
-            for (out, &src) in self.track_mix_buffer.iter_mut().zip(self.track_buffer.iter()) {
-                *out += src * vol;
+            if stereo_output {
+                let (pan_left, pan_right) =
+                    Self::constant_power_pan_gains(self.tracks[track_idx].pan);
+                for ((out_l, out_r), &src) in self
+                    .track_mix_left_buffer
+                    .iter_mut()
+                    .zip(self.track_mix_right_buffer.iter_mut())
+                    .zip(self.track_buffer.iter())
+                {
+                    let scaled = src * vol;
+                    *out_l += scaled * pan_left;
+                    *out_r += scaled * pan_right;
+                }
+            } else {
+                for (out, &src) in self.track_mix_buffer.iter_mut().zip(self.track_buffer.iter()) {
+                    *out += src * vol;
+                }
             }
         }
 
@@ -328,8 +357,7 @@ impl AudioEngine {
         }
         self.untracked_buffer = untracked_buffer;
 
-        // Copy to output (interleaved stereo)
-        let channels = self.config.channels;
+        // Copy to output (interleaved channels)
         if channels == 0 {
             output.fill(0.0);
             self.time_samples += block_size as u64;
@@ -338,10 +366,26 @@ impl AudioEngine {
         let frame_capacity = output.len() / channels;
         let frames = block_size.min(frame_capacity);
 
-        for (i, frame) in output.chunks_exact_mut(channels).take(frames).enumerate() {
-            let mixed = self.graph_output_buffer[i] + self.track_mix_buffer[i] + self.untracked_buffer[i];
-            for sample in frame.iter_mut() {
-                *sample = mixed;
+        if channels == 1 {
+            for i in 0..frames {
+                output[i] = self.graph_output_buffer[i]
+                    + self.track_mix_buffer[i]
+                    + self.untracked_buffer[i];
+            }
+        } else {
+            for (i, frame) in output.chunks_exact_mut(channels).take(frames).enumerate() {
+                let graph = self.graph_output_buffer[i];
+                let untracked = self.untracked_buffer[i];
+                let left = graph + self.track_mix_left_buffer[i] + untracked;
+                let right = graph + self.track_mix_right_buffer[i] + untracked;
+                frame[0] = left;
+                frame[1] = right;
+                if channels > 2 {
+                    let mono = (left + right) * 0.5;
+                    for sample in frame.iter_mut().skip(2) {
+                        *sample = mono;
+                    }
+                }
             }
         }
 
@@ -352,6 +396,13 @@ impl AudioEngine {
         }
 
         self.time_samples += block_size as u64;
+    }
+
+    #[inline]
+    fn constant_power_pan_gains(pan: f32) -> (f32, f32) {
+        let clamped = pan.clamp(-1.0, 1.0) as f64;
+        let angle = (clamped + 1.0) * std::f64::consts::FRAC_PI_4;
+        (angle.cos() as f32, angle.sin() as f32)
     }
 
     fn handle_event(&mut self, event: ScheduledEvent) {
@@ -502,6 +553,7 @@ impl AudioEngine {
             track_id,
             effects,
             volume: 1.0,
+            pan: 0.0,
             synth_voices: None,
             synth_output_node: None,
         });
@@ -530,6 +582,14 @@ impl AudioEngine {
         if let Some(&idx) = self.track_indices.get(&track_id) {
             let track = &mut self.tracks[idx];
             track.volume = volume.max(0.0);
+        }
+    }
+
+    /// Set track pan position (-1.0 left to 1.0 right).
+    pub fn set_track_pan(&mut self, track_id: u32, pan: f32) {
+        if let Some(&idx) = self.track_indices.get(&track_id) {
+            let track = &mut self.tracks[idx];
+            track.pan = pan.clamp(-1.0, 1.0);
         }
     }
 
