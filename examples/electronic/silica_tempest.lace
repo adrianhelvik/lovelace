@@ -1,0 +1,149 @@
+// =============================================================================
+// Silica Tempest
+// High-energy electro arrangement with layered bass motion and evolving pad space.
+// =============================================================================
+
+const BPM = 152
+
+pattern kick_core {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_drive {
+  C2:1/4 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern snare_grid {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hat_grid {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern bass_riff_a {
+  F2:1/8 >> F2:1/8 >> A#2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> A#2:1/8 >> F2:1/8
+}
+
+pattern bass_riff_b {
+  F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> A#2:1/4
+}
+
+pattern lead_phrase {
+  C5:1/8 >> D#5:1/8 >> F5:1/8 >> G5:1/8 >> A#5:1/4 >> G5:1/8 >> F5:1/8
+}
+
+pattern lead_alt {
+  A#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
+}
+
+pattern pad_chords {
+  [F3 A#3 C4]:2 >> [D#3 G3 A#3]:2
+}
+
+synth GrowlBass = supersaw(49hz, 7, 21, 0.8)
+  -> ladder(640hz, 0.82, 0.28, 0.2)
+  -> formant(0.56, 0.24)
+  -> drive(2.2)
+  -> wavefold(2.1)
+
+synth PulseLead = square(440hz)
+  -> hpf(260hz, 0.18)
+  -> eq_peak(3100, 3.8, 1.8)
+  -> delay(0.1875, 0.32, 0.22)
+
+synth AirPad = saw(220hz)
+  -> lpf(2100hz, 0.18)
+  -> chorus(0.31, 7.6, 0.4)
+  -> reverb(0.86, 0.34, 0.31, 0.9)
+
+track kick_track {
+  kick(0.5) plays kick_core
+}
+
+track kick_drive_track {
+  kick(0.9) plays kick_drive
+}
+
+track snare_track {
+  snare(0.72) plays snare_grid
+}
+
+track hats_track {
+  hat(0.035) plays hat_grid
+}
+
+track bass_a_track {
+  GrowlBass plays bass_riff_a
+  -> compressor(-18, 3.6, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_b_track {
+  GrowlBass plays bass_riff_b
+  -> compressor(-17, 3.9, 0.01, 0.08)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_a_track {
+  PulseLead plays lead_phrase
+}
+
+track lead_b_track {
+  PulseLead plays lead_alt
+}
+
+track pad_track {
+  AirPad plays pad_chords
+}
+
+section skyline {
+  pad_track
+  kick_track
+}
+
+section charge {
+  bass_a_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section rupture {
+  bass_b_track
+  kick_drive_track
+  snare_track
+  hats_track
+  lead_a_track
+}
+
+section apex {
+  bass_b_track
+  kick_drive_track
+  snare_track
+  hats_track
+  lead_b_track
+  pad_track
+}
+
+section fallout {
+  pad_track
+  bass_a_track
+  snare_track
+}
+
+song silica_tempest {
+  ctx tempo = BPM
+  ctx time = 4/4
+  skyline
+  charge
+  rupture
+  apex
+  apex
+  fallout
+}
+
+play(silica_tempest)
