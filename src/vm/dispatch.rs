@@ -758,6 +758,48 @@ impl VM {
         (cutoff, threshold, ratio, attack, release, mix)
     }
 
+    fn parse_transient_params(args: &[Value]) -> (f64, f64, f64) {
+        let default_attack = 0.5;
+        let default_sustain = 0.0;
+        let default_mix = 1.0;
+
+        if let Value::Object(obj) = &args[0] {
+            let attack = obj
+                .get("attack")
+                .or_else(|| obj.get("punch"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_attack)
+                .clamp(-1.0, 2.0);
+            let sustain = obj
+                .get("sustain")
+                .or_else(|| obj.get("body"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_sustain)
+                .clamp(-1.0, 2.0);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            return (attack, sustain, mix);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let attack = args[0].as_float().unwrap_or(default_attack).clamp(-1.0, 2.0);
+        let sustain = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_sustain).clamp(-1.0, 2.0)
+        } else {
+            default_sustain
+        };
+        let mix = if provided >= 3 {
+            args[2].as_float().unwrap_or(default_mix).clamp(0.0, 1.0)
+        } else {
+            default_mix
+        };
+        (attack, sustain, mix)
+    }
+
     fn parse_wavefold_params(args: &[Value]) -> (f64, f64, f64, usize) {
         let default_amount = 2.0;
         let default_symmetry = 0.0;
@@ -1378,6 +1420,18 @@ impl VM {
             use crate::stdlib::DeEsser;
             let (cutoff, threshold, ratio, attack, release, mix) = Self::parse_deess_params(args);
             let processor = Box::new(DeEsser::new(cutoff, threshold, ratio, attack, release, mix));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native_variadic("transient", 1, 3, |vm, args| {
+            use crate::stdlib::Transient;
+            let (attack, sustain, mix) = Self::parse_transient_params(args);
+            let processor = Box::new(Transient::new(attack, sustain, mix));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4028,6 +4082,10 @@ mod tests {
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 6);
 
+        let native = vm.natives.get("transient").expect("transient should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 3);
+
         let native = vm.natives.get("wavefold").expect("wavefold should exist");
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 4);
@@ -4216,6 +4274,38 @@ mod tests {
         assert_eq!(attack, 0.0025);
         assert_eq!(release, 0.09);
         assert_eq!(mix, 0.65);
+    }
+
+    #[test]
+    fn test_parse_transient_params_supports_positional_args() {
+        let args = [
+            Value::Float(0.9),
+            Value::Float(-0.25),
+            Value::Float(0.55),
+        ];
+        let (attack, sustain, mix) = VM::parse_transient_params(&args);
+        assert_eq!(attack, 0.9);
+        assert_eq!(sustain, -0.25);
+        assert_eq!(mix, 0.55);
+    }
+
+    #[test]
+    fn test_parse_transient_params_supports_object_args() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("punch".to_string(), Value::Float(0.75));
+        obj.insert("body".to_string(), Value::Float(-0.30));
+        obj.insert("wet".to_string(), Value::Float(0.66));
+        let args = [
+            Value::Object(vm.heap.alloc(obj)),
+            Value::None,
+            Value::None,
+        ];
+
+        let (attack, sustain, mix) = VM::parse_transient_params(&args);
+        assert_eq!(attack, 0.75);
+        assert_eq!(sustain, -0.30);
+        assert_eq!(mix, 0.66);
     }
 
     #[test]

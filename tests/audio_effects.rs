@@ -286,6 +286,100 @@ fn test_deess_mix_zero_is_transparent() {
 }
 
 // ============================================================================
+// Transient Shaper Tests
+// ============================================================================
+
+#[test]
+fn test_transient_increases_onset_to_tail_contrast() {
+    let dry_source = r#"
+        pattern note { A4:1 }
+        synth TestSynth = saw(440hz) {
+            amp_env = adsr(0.001, 0.10, 0.35, 0.18)
+        }
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let shaped_source = r#"
+        pattern note { A4:1 }
+        synth TestSynth = saw(440hz) {
+            amp_env = adsr(0.001, 0.10, 0.35, 0.18)
+        }
+        track test {
+            TestSynth plays note
+            fx = transient(attack: 1.0, sustain: -0.45, mix: 1.0)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 1.2);
+    let shaped = render_to_samples(shaped_source, 1.2);
+
+    let onset_start = 0;
+    let onset_end = (SAMPLE_RATE * 0.06) as usize;
+    let tail_start = (SAMPLE_RATE * 0.24) as usize;
+    let tail_end = (SAMPLE_RATE * 0.44) as usize;
+
+    let onset_dry = compute_rms(&dry[onset_start..onset_end.min(dry.len())]);
+    let onset_shaped = compute_rms(&shaped[onset_start..onset_end.min(shaped.len())]);
+    let tail_dry = compute_rms(&dry[tail_start..tail_end.min(dry.len())]);
+    let tail_shaped = compute_rms(&shaped[tail_start..tail_end.min(shaped.len())]);
+
+    let ratio_dry = onset_dry / tail_dry.max(1e-6);
+    let ratio_shaped = onset_shaped / tail_shaped.max(1e-6);
+
+    assert!(
+        ratio_shaped > ratio_dry * 1.05,
+        "transient shaper should increase onset/tail contrast: dry={:.3}, shaped={:.3}",
+        ratio_dry,
+        ratio_shaped
+    );
+}
+
+#[test]
+fn test_transient_mix_zero_is_transparent() {
+    let dry_source = r#"
+        pattern note { A4:1 }
+        synth TestSynth = saw(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let mix0_source = r#"
+        pattern note { A4:1 }
+        synth TestSynth = saw(440hz)
+        track test {
+            TestSynth plays note
+            fx = transient(attack: 1.0, sustain: -0.5, mix: 0.0)
+        }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 1.0);
+    let mix0 = render_to_samples(mix0_source, 1.0);
+
+    let max_diff = dry
+        .iter()
+        .zip(mix0.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+
+    assert!(
+        max_diff < 1e-6,
+        "transient mix=0 should be transparent: max_diff={:.8}",
+        max_diff
+    );
+}
+
+// ============================================================================
 // Drive/Saturation Tests
 // ============================================================================
 

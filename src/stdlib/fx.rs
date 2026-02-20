@@ -1042,6 +1042,86 @@ impl Processor for DeEsser {
     }
 }
 
+/// Transient shaper: independent attack/sustain emphasis control.
+pub struct Transient {
+    attack: f64,
+    sustain: f64,
+    mix: f64,
+    sample_rate: f64,
+    env_fast: f32,
+    env_slow: f32,
+}
+
+impl Transient {
+    pub fn new(attack: f64, sustain: f64, mix: f64) -> Self {
+        Self {
+            attack: attack.clamp(-1.0, 2.0),
+            sustain: sustain.clamp(-1.0, 2.0),
+            mix: mix.clamp(0.0, 1.0),
+            sample_rate: 44100.0,
+            env_fast: 0.0,
+            env_slow: 0.0,
+        }
+    }
+
+    fn coeff(time_sec: f64, sample_rate: f64) -> f32 {
+        (-1.0 / (time_sec.max(1e-4) * sample_rate.max(1.0))).exp() as f32
+    }
+}
+
+impl Processor for Transient {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+        let fast_coeff = Self::coeff(0.003, self.sample_rate);
+        let slow_coeff = Self::coeff(0.060, self.sample_rate);
+        let attack_amt = self.attack as f32;
+        let sustain_amt = self.sustain as f32;
+        let mix = self.mix as f32;
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+            let level = dry.abs();
+
+            self.env_fast = fast_coeff * self.env_fast + (1.0 - fast_coeff) * level;
+            self.env_slow = slow_coeff * self.env_slow + (1.0 - slow_coeff) * level;
+
+            // Normalize by slow envelope so shaping responds consistently across levels.
+            let delta = self.env_fast - self.env_slow;
+            let norm = delta / (self.env_slow + 0.02);
+            let attack_term = norm.max(0.0);
+            let sustain_term = (-norm).max(0.0);
+
+            let gain = ((1.0 + attack_amt * attack_term) * (1.0 + sustain_amt * sustain_term))
+                .clamp(0.0, 4.0);
+            let wet = dry * gain;
+            *sample = dry * (1.0 - mix) + wet * mix;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "attack" | "punch" => self.attack = (value as f64).clamp(-1.0, 2.0),
+            "sustain" | "body" => self.sustain = (value as f64).clamp(-1.0, 2.0),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.env_fast = 0.0;
+        self.env_slow = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Transient"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Transient::new(self.attack, self.sustain, self.mix)))
+    }
+}
+
 /// Parametric EQ with low shelf, high shelf, and peak bands.
 pub struct Eq {
     low_shelf_freq: f64,
@@ -2537,6 +2617,69 @@ mod tests {
         let mut out_a = vec![0.0f32; 64];
         let mut out_b = vec![0.0f32; 64];
         deess.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
+    }
+
+    #[test]
+    fn test_transient_mix_zero_passthrough() {
+        let ctx = make_ctx(44100.0, 64);
+        let input: Vec<f32> = (0..64).map(|i| (i as f32 / 64.0) * 0.8 - 0.4).collect();
+
+        let mut transient = Transient::new(1.0, -0.5, 0.0);
+        let mut output = vec![0.0f32; 64];
+        transient.process(&ctx, &[&input], &mut output);
+
+        assert_buffers_close(&input, &output, 1e-7);
+    }
+
+    #[test]
+    fn test_transient_attack_increases_onset() {
+        let ctx = make_ctx(44100.0, 128);
+        let mut input = vec![0.0f32; 128];
+        input[0] = 1.0;
+        for sample in input.iter_mut().take(80).skip(1) {
+            *sample = 0.25;
+        }
+
+        let mut neutral = Transient::new(0.0, 0.0, 1.0);
+        let mut boosted = Transient::new(1.6, -0.2, 1.0);
+        let mut out_neutral = vec![0.0f32; 128];
+        let mut out_boosted = vec![0.0f32; 128];
+
+        neutral.process(&ctx, &[&input], &mut out_neutral);
+        boosted.process(&ctx, &[&input], &mut out_boosted);
+
+        let mean_abs_diff: f32 = out_neutral
+            .iter()
+            .zip(out_boosted.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f32>() / out_neutral.len() as f32;
+
+        let peak_neutral = out_neutral.iter().fold(0.0_f32, |acc, &x| acc.max(x.abs()));
+        let peak_boosted = out_boosted.iter().fold(0.0_f32, |acc, &x| acc.max(x.abs()));
+
+        assert!(
+            mean_abs_diff > 1e-4,
+            "transient shaper should modify burst signal"
+        );
+        assert!(
+            peak_boosted >= peak_neutral,
+            "attack emphasis should not reduce peak transient level"
+        );
+    }
+
+    #[test]
+    fn test_transient_clone_preserves_params() {
+        let ctx = make_ctx(44100.0, 64);
+        let input = vec![0.7f32; 64];
+
+        let mut transient = Transient::new(0.8, -0.4, 0.66);
+        let mut cloned = transient.clone_processor().expect("transient should clone");
+
+        let mut out_a = vec![0.0f32; 64];
+        let mut out_b = vec![0.0f32; 64];
+        transient.process(&ctx, &[&input], &mut out_a);
         cloned.process(&ctx, &[&input], &mut out_b);
         assert_buffers_close(&out_a, &out_b, 1e-6);
     }
