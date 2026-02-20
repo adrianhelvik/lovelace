@@ -137,6 +137,7 @@ fn list_examples(query: Option<&str>) {
         println!("No .lace examples found under {}", root.display());
         return;
     }
+    let total = files.len();
 
     println!("Available examples (path | lines | patt/syn/trk/sec/bus/mst | title):");
     let mut shown = 0usize;
@@ -173,6 +174,10 @@ fn list_examples(query: Option<&str>) {
         } else {
             println!("No readable examples found.");
         }
+    } else if let Some(q) = query {
+        println!("Shown {} of {} examples matching '{}'.", shown, total, q);
+    } else {
+        println!("Shown {} of {} examples.", shown, total);
     }
 }
 
