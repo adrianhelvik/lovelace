@@ -136,7 +136,7 @@ fn test_attack_time_long() {
 
     // Extract envelope with larger windows for longer sounds
     let window_size = 2048;
-    let envelope = amplitude_envelope(&samples, window_size);
+    let _envelope = amplitude_envelope(&samples, window_size);
 
     // Compare early vs later amplitude
     let early_samples = samples.len().min(10000); // First ~220ms

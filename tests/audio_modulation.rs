@@ -84,7 +84,7 @@ fn test_lfo_produces_cyclic_variation() {
         let max = envelope.iter().cloned().fold(0.0f64, f64::max);
 
         // Should have some amplitude variation
-        let variation_ratio = if min > 0.0 { max / min } else { 0.0 };
+        let _variation_ratio = if min > 0.0 { max / min } else { 0.0 };
 
         // At 2Hz with sine shape, we expect noticeable variation
         // Just verify we get reasonable output
@@ -220,7 +220,7 @@ fn test_filter_cutoff_modulation() {
 
     let early_segment = &samples[0..window_samples.min(samples.len())];
     let mid_start = (SAMPLE_RATE * 0.5) as usize;
-    let late_start = (SAMPLE_RATE * 1.0) as usize;
+    let _late_start = (SAMPLE_RATE * 1.0) as usize;
 
     let spec_early = compute_spectrum(&hanning_window(early_segment), SAMPLE_RATE);
     let centroid_early = spectral_centroid(&spec_early);

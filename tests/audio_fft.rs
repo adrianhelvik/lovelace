@@ -1,4 +1,5 @@
 //! FFT-based audio analysis tests for pitch verification.
+#![allow(dead_code)]
 
 use lovelace::{render_to_samples as lib_render_to_samples, RenderConfig};
 use rustfft::{num_complex::Complex, FftPlanner};
