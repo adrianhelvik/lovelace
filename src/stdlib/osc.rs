@@ -274,6 +274,136 @@ impl Processor for Triangle {
     }
 }
 
+/// Karplus-Strong plucked-string oscillator.
+pub struct Pluck {
+    freq: f64,
+    decay: f64,
+    damping: f64,
+    excite: f64,
+    sample_rate: f64,
+    delay_line: Vec<f32>,
+    write_idx: usize,
+    lp_state: f32,
+    noise_state: u64,
+}
+
+impl Pluck {
+    pub fn new(freq: f64, decay: f64, damping: f64, excite: f64) -> Self {
+        let sample_rate = 44100.0;
+        let mut pluck = Self {
+            freq: freq.clamp(20.0, 5000.0),
+            decay: decay.clamp(0.90, 0.9999),
+            damping: damping.clamp(0.0, 1.0),
+            excite: excite.clamp(0.0, 1.0),
+            sample_rate,
+            delay_line: Vec::new(),
+            write_idx: 0,
+            lp_state: 0.0,
+            noise_state: 0x9e37_79b9_7f4a_7c15,
+        };
+        pluck.rebuild_delay_line();
+        pluck.excite_delay_line();
+        pluck
+    }
+
+    fn delay_len(freq: f64, sample_rate: f64) -> usize {
+        ((sample_rate / freq.max(1.0)).round() as usize).clamp(2, 8192)
+    }
+
+    fn rebuild_delay_line(&mut self) {
+        let len = Self::delay_len(self.freq, self.sample_rate);
+        if self.delay_line.len() != len {
+            self.delay_line.resize(len, 0.0);
+            self.write_idx = 0;
+        } else if self.write_idx >= self.delay_line.len() {
+            self.write_idx = 0;
+        }
+    }
+
+    fn next_noise(&mut self) -> f32 {
+        self.noise_state ^= self.noise_state << 13;
+        self.noise_state ^= self.noise_state >> 7;
+        self.noise_state ^= self.noise_state << 17;
+        (self.noise_state as f32 / u64::MAX as f32) * 2.0 - 1.0
+    }
+
+    fn excite_delay_line(&mut self) {
+        if self.delay_line.is_empty() {
+            return;
+        }
+
+        // Initialize with filtered noise so each reset behaves like a fresh pluck.
+        let smooth = (self.damping as f32).clamp(0.0, 0.95);
+        let mut prev = 0.0f32;
+        for i in 0..self.delay_line.len() {
+            let noise = self.next_noise() * self.excite as f32;
+            prev = prev * smooth + noise * (1.0 - smooth);
+            self.delay_line[i] = prev;
+        }
+        self.lp_state = 0.0;
+        self.write_idx = 0;
+    }
+}
+
+impl Processor for Pluck {
+    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.rebuild_delay_line();
+            self.excite_delay_line();
+        }
+
+        if self.delay_line.is_empty() {
+            output.fill(0.0);
+            return;
+        }
+
+        let len = self.delay_line.len();
+        let damp = self.damping as f32;
+        let decay = self.decay as f32;
+
+        for sample in output.iter_mut() {
+            let read_idx = self.write_idx;
+            let next_idx = (read_idx + 1) % len;
+
+            let current = self.delay_line[read_idx];
+            let avg = 0.5 * (current + self.delay_line[next_idx]);
+            let filtered = avg * (1.0 - damp) + self.lp_state * damp;
+            self.lp_state = filtered;
+
+            self.delay_line[read_idx] = filtered * decay;
+            *sample = current;
+
+            self.write_idx = next_idx;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "freq" | "frequency" => {
+                self.freq = (value as f64).clamp(20.0, 5000.0);
+                self.rebuild_delay_line();
+            }
+            "decay" | "feedback" => self.decay = (value as f64).clamp(0.90, 0.9999),
+            "damping" | "damp" | "tone" => self.damping = (value as f64).clamp(0.0, 1.0),
+            "excite" | "pluck" | "noise" => self.excite = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.excite_delay_line();
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Pluck"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Pluck::new(self.freq, self.decay, self.damping, self.excite)))
+    }
+}
+
 /// White noise generator.
 pub struct Noise {
     state: u64,
@@ -823,5 +953,48 @@ mod tests {
             .sum();
 
         assert!(diff > 10.0, "Detune should create audible difference");
+    }
+
+    #[test]
+    fn test_pluck_produces_output_and_decays() {
+        let (ctx, _) = make_ctx(44100.0, 1024);
+        let mut pluck = Pluck::new(220.0, 0.992, 0.28, 1.0);
+
+        let mut block_a = vec![0.0f32; 1024];
+        let mut block_b = vec![0.0f32; 1024];
+        pluck.process(&ctx, &[], &mut block_a);
+        pluck.process(&ctx, &[], &mut block_b);
+
+        let rms = |buf: &[f32]| -> f32 {
+            (buf.iter().map(|x| x * x).sum::<f32>() / buf.len() as f32).sqrt()
+        };
+        let rms_a = rms(&block_a);
+        let rms_b = rms(&block_b);
+        assert!(rms_a > 0.01, "pluck should produce audible output: rms={}", rms_a);
+        assert!(
+            rms_b < rms_a,
+            "pluck should decay over time: first={} second={}",
+            rms_a,
+            rms_b
+        );
+    }
+
+    #[test]
+    fn test_pluck_clone_preserves_params() {
+        let (ctx, _) = make_ctx(44100.0, 512);
+        let mut pluck = Pluck::new(330.0, 0.987, 0.42, 0.75);
+        let mut clone = pluck.clone_processor().expect("pluck should clone");
+
+        let mut out_a = vec![0.0f32; 512];
+        let mut out_b = vec![0.0f32; 512];
+        pluck.process(&ctx, &[], &mut out_a);
+        clone.process(&ctx, &[], &mut out_b);
+
+        let max_diff = out_a
+            .iter()
+            .zip(out_b.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-6, "cloned pluck should match output: diff={}", max_diff);
     }
 }

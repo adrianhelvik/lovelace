@@ -172,7 +172,7 @@ impl ResolveCtx {
         // Register standard library functions
         let builtins = [
             // Oscillators
-            "saw", "sine", "square", "triangle", "tri", "noise", "wavetable",
+            "saw", "sine", "square", "triangle", "tri", "pluck", "noise", "wavetable",
             "supersaw",  // Phase 1: Unison supersaw
             // Filters
             "lpf", "lpf_mod", "hpf", "bpf", "svf", "comb",

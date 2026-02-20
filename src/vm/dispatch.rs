@@ -760,6 +760,64 @@ impl VM {
         (time, feedback, damping, mix)
     }
 
+    fn parse_pluck_params(args: &[Value]) -> (f64, f64, f64, f64) {
+        let default_freq = 440.0;
+        let default_decay = 0.992;
+        let default_damping = 0.25;
+        let default_excite = 1.0;
+
+        if let Value::Object(obj) = &args[0] {
+            let freq = obj
+                .get("freq")
+                .or_else(|| obj.get("frequency"))
+                .or_else(|| obj.get("pitch"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_freq)
+                .clamp(20.0, 5000.0);
+            let decay = obj
+                .get("decay")
+                .or_else(|| obj.get("feedback"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_decay)
+                .clamp(0.90, 0.9999);
+            let damping = obj
+                .get("damping")
+                .or_else(|| obj.get("damp"))
+                .or_else(|| obj.get("tone"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_damping)
+                .clamp(0.0, 1.0);
+            let excite = obj
+                .get("excite")
+                .or_else(|| obj.get("pluck"))
+                .or_else(|| obj.get("noise"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_excite)
+                .clamp(0.0, 1.0);
+            return (freq, decay, damping, excite);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let freq = args[0].as_float().unwrap_or(default_freq).clamp(20.0, 5000.0);
+        let decay = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_decay).clamp(0.90, 0.9999)
+        } else {
+            default_decay
+        };
+        let damping = if provided >= 3 {
+            args[2].as_float().unwrap_or(default_damping).clamp(0.0, 1.0)
+        } else {
+            default_damping
+        };
+        let excite = if provided >= 4 {
+            args[3].as_float().unwrap_or(default_excite).clamp(0.0, 1.0)
+        } else {
+            default_excite
+        };
+
+        (freq, decay, damping, excite)
+    }
+
     fn parse_doubler_params(args: &[Value]) -> (f64, f64, f64, f64) {
         let default_time = 0.022;
         let default_depth = 0.0035;
@@ -1494,7 +1552,7 @@ impl VM {
     /// Register audio-related native functions (oscillators, filters, etc.)
     fn register_audio_natives(&mut self) {
         use crate::audio::modulation::{Lfo, LfoShape, ModulatedProcessor};
-        use crate::stdlib::{Saw, Sine, Square, Triangle, Noise, Lpf, Hpf, Bpf, CombFilter};
+        use crate::stdlib::{Saw, Sine, Square, Triangle, Pluck, Noise, Lpf, Hpf, Bpf, CombFilter};
 
         // Oscillators - create graph nodes, return Signal
         self.define_native("saw", 1, |vm, args| {
@@ -1533,6 +1591,17 @@ impl VM {
         self.define_native("triangle", 1, |vm, args| {
             let freq = args[0].as_float().unwrap_or(440.0);
             let processor = Box::new(Triangle::new(freq));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native_variadic("pluck", 1, 4, |vm, args| {
+            let (freq, decay, damping, excite) = Self::parse_pluck_params(args);
+            let processor = Box::new(Pluck::new(freq, decay, damping, excite));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4767,6 +4836,10 @@ mod tests {
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 4);
 
+        let native = vm.natives.get("pluck").expect("pluck should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 4);
+
         let native = vm.natives.get("reverb").expect("reverb should exist");
         assert_eq!(native.min_arity, 3);
         assert_eq!(native.arity, 5);
@@ -4966,6 +5039,43 @@ mod tests {
         assert_eq!(feedback, 0.55);
         assert_eq!(damping, 0.33);
         assert_eq!(mix, 0.72);
+    }
+
+    #[test]
+    fn test_parse_pluck_params_supports_positional_args() {
+        let args = [
+            Value::Float(330.0),
+            Value::Float(0.987),
+            Value::Float(0.42),
+            Value::Float(0.66),
+        ];
+        let (freq, decay, damping, excite) = VM::parse_pluck_params(&args);
+        assert_eq!(freq, 330.0);
+        assert_eq!(decay, 0.987);
+        assert_eq!(damping, 0.42);
+        assert_eq!(excite, 0.66);
+    }
+
+    #[test]
+    fn test_parse_pluck_params_supports_object_args() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("pitch".to_string(), Value::Float(550.0));
+        obj.insert("feedback".to_string(), Value::Float(0.993));
+        obj.insert("tone".to_string(), Value::Float(0.31));
+        obj.insert("pluck".to_string(), Value::Float(0.74));
+        let args = [
+            Value::Object(vm.heap.alloc(obj)),
+            Value::None,
+            Value::None,
+            Value::None,
+        ];
+
+        let (freq, decay, damping, excite) = VM::parse_pluck_params(&args);
+        assert_eq!(freq, 550.0);
+        assert_eq!(decay, 0.993);
+        assert_eq!(damping, 0.31);
+        assert_eq!(excite, 0.74);
     }
 
     #[test]

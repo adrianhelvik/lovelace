@@ -365,6 +365,7 @@ fn test_oscillator_output_levels() {
         ("saw", r#"synth TestSynth = saw(440hz)"#),
         ("square", r#"synth TestSynth = square(440hz)"#),
         ("triangle", r#"synth TestSynth = triangle(440hz)"#),
+        ("pluck", r#"synth TestSynth = pluck(440hz, 0.992, 0.25, 1.0)"#),
     ];
 
     for (name, synth_def) in oscillators {
@@ -410,6 +411,32 @@ fn test_oscillator_output_levels() {
             peak
         );
     }
+}
+
+#[test]
+fn test_pluck_has_fast_attack_and_decay_tail() {
+    let source = r#"
+        pattern note { A4:1 }
+        synth TestSynth = pluck(440hz, decay: 0.989, damping: 0.28, excite: 1.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 1.0);
+    let early = &samples[(SAMPLE_RATE * 0.02) as usize..(SAMPLE_RATE * 0.12) as usize];
+    let late = &samples[(SAMPLE_RATE * 0.55) as usize..(SAMPLE_RATE * 0.75) as usize];
+
+    let early_rms = compute_rms(early);
+    let late_rms = compute_rms(late);
+    assert!(early_rms > 0.01, "pluck attack should be audible: early_rms={}", early_rms);
+    assert!(
+        late_rms < early_rms * 0.65,
+        "pluck tail should decay: early_rms={} late_rms={}",
+        early_rms,
+        late_rms
+    );
 }
 
 // ============================================================================
