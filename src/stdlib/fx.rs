@@ -18,11 +18,13 @@ pub struct Delay {
 }
 
 impl Delay {
+    const MAX_DELAY_SECONDS: f64 = 2.0;
+
     /// Create a new delay with time in seconds.
     pub fn new(time: f64, feedback: f64, mix: f64) -> Self {
         let sample_rate = 44100.0;
-        // Allocate for up to 2 seconds at the initial sample rate
-        let max_samples = (2.0 * sample_rate) as usize;
+        // Allocate for up to MAX_DELAY_SECONDS at the initial sample rate.
+        let max_samples = Self::max_delay_samples(sample_rate);
         let delay_samples = (time * sample_rate) as usize;
 
         Self {
@@ -36,6 +38,20 @@ impl Delay {
         }
     }
 
+    fn max_delay_samples(sample_rate: f64) -> usize {
+        (Self::MAX_DELAY_SECONDS * sample_rate).round() as usize
+    }
+
+    fn rebuild_buffer_for_sample_rate(&mut self, sample_rate: f64) {
+        let new_len = Self::max_delay_samples(sample_rate).max(1);
+        if self.buffer.len() != new_len {
+            self.buffer = vec![0.0; new_len];
+            self.write_pos = 0;
+        } else if self.write_pos >= new_len {
+            self.write_pos = 0;
+        }
+    }
+
     fn recalculate_delay(&mut self) {
         let max_samples = self.buffer.len().saturating_sub(1);
         self.delay_samples = ((self.delay_time * self.sample_rate) as usize).min(max_samples);
@@ -46,6 +62,7 @@ impl Processor for Delay {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
+            self.rebuild_buffer_for_sample_rate(self.sample_rate);
             self.recalculate_delay();
         }
 
@@ -1890,6 +1907,21 @@ mod tests {
 
         // With 0 mix, output should equal input
         assert!((output[0] - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_delay_resizes_for_sample_rate_change() {
+        let mut delay = Delay::new(1.0, 0.2, 0.5);
+        assert_eq!(delay.buffer.len(), 88200);
+
+        // Trigger sample-rate update path.
+        let ctx_48k = make_ctx(48000.0, 256);
+        let input = vec![0.0f32; 256];
+        let mut output = vec![0.0f32; 256];
+        delay.process(&ctx_48k, &[&input], &mut output);
+
+        assert_eq!(delay.buffer.len(), 96000);
+        assert_eq!(delay.delay_samples, 48000);
     }
 
     #[test]
