@@ -229,12 +229,12 @@ synth SubCore = sine(55hz)
 
 synth BassCore = supersaw(110hz, 5, 14, 0.72)
   -> ladder(760hz, 0.66, 0.22, 0.16)
-  -> drive(1.9)
+  -> drive(1.9, 0.82)
 
 synth BassEdge = supersaw(110hz, 7, 22, 0.84)
   -> ladder(680hz, 0.82, 0.38, 0.22)
   -> wavefold(2.8)
-  -> drive(2.3)
+  -> drive(2.3, 0.76)
 
 synth ChordStack = supersaw(220hz, 7, 18, 0.82)
   -> lpf(2100hz, 0.22)
@@ -253,7 +253,7 @@ synth PluckKeys = square(440hz)
 synth VocalLead = saw(440hz)
   -> hpf(320hz, 0.16)
   -> formant(0.62, 0.28)
-  -> drive(1.2)
+  -> drive(1.2, 0.64)
   -> delay(0.25, 0.30, 0.28)
 
 synth VocalDouble = square(440hz)
@@ -748,6 +748,7 @@ bus fx_bus {
 bus music_parallel_bus {
   inputs: [chords_track, chords_pre_track, chords_chorus_track, pluck_track, counter_track, sparkle_track]
   -> drive(0.24)
+  -> saturate(0.16, "tube", 0.52)
   -> compress(ratio: 3.2, threshold: -18db)
 }
 
@@ -820,6 +821,7 @@ master {
   ]
   -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
   -> compress(ratio: 1.9, threshold: -8db)
+  -> saturate(0.10, "tube", 0.34)
   -> limit(ceiling: -0.25db)
 }
 
