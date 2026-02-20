@@ -86,6 +86,8 @@ pub struct AudioEngine {
     track_buffer: Vec<f32>,
     /// Reusable untracked-voice buffer.
     untracked_buffer: Vec<f32>,
+    /// Reusable sorted list of active voice track IDs for this block.
+    active_track_ids: Vec<u32>,
     /// Reusable scheduled-event buffer to avoid per-block allocations.
     event_buffer: Vec<ScheduledEvent>,
     /// Scheduled one-shot events (value, start_beat).
@@ -123,6 +125,7 @@ impl AudioEngine {
             track_mix_buffer: vec![0.0; block_size],
             track_buffer: vec![0.0; block_size],
             untracked_buffer: vec![0.0; block_size],
+            active_track_ids: Vec::new(),
             event_buffer: Vec::new(),
             scheduled_oneshots: Vec::new(),
             next_track_id: 0,
@@ -190,6 +193,8 @@ impl AudioEngine {
         self.track_mix_buffer.resize(block_size, 0.0);
         self.track_mix_buffer.fill(0.0);
         self.track_buffer.resize(block_size, 0.0);
+        let has_untracked = self.voices.collect_active_tracks(&mut self.active_track_ids);
+        let has_global_effects = !self.active_effects.is_empty();
 
         for track_idx in 0..self.tracks.len() {
             self.track_buffer.fill(0.0);
@@ -237,7 +242,7 @@ impl AudioEngine {
                 }
             } else {
                 // Voice-based path: process voices tagged with this track_id
-                if self.voices.has_active_track(track_id) {
+                if self.active_track_ids.binary_search(&track_id).is_ok() {
                     self.voices.process_track(track_id, block_size, sample_rate, &mut self.track_buffer);
                 } else if !has_track_effects {
                     continue;
@@ -291,8 +296,6 @@ impl AudioEngine {
         untracked_buffer.resize(block_size, 0.0);
         untracked_buffer.fill(0.0);
 
-        let has_untracked = self.voices.has_active_untracked();
-        let has_global_effects = !self.active_effects.is_empty();
         if has_untracked {
             let untracked = self.voices.process_untracked(block_size, sample_rate);
             let len = untracked_buffer.len().min(untracked.len());

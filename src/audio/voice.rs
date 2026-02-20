@@ -526,6 +526,33 @@ impl VoiceManager {
         &self.mix_buffer
     }
 
+    /// Collect active tracked voice IDs for this block and report untracked activity.
+    ///
+    /// `active_tracks` is cleared and filled with unique, sorted track IDs that
+    /// currently have Playing/Releasing voices.
+    /// Returns `true` if any active voice has no assigned track.
+    pub fn collect_active_tracks(&self, active_tracks: &mut Vec<u32>) -> bool {
+        active_tracks.clear();
+        let mut has_untracked = false;
+
+        for voice in &self.voices {
+            match voice.state {
+                VoiceState::Playing | VoiceState::Releasing => {
+                    if let Some(track_id) = voice.track_id {
+                        active_tracks.push(track_id);
+                    } else {
+                        has_untracked = true;
+                    }
+                }
+                VoiceState::Free | VoiceState::Finished => {}
+            }
+        }
+
+        active_tracks.sort_unstable();
+        active_tracks.dedup();
+        has_untracked
+    }
+
     /// Whether a track has any currently active voices.
     pub fn has_active_track(&self, track_id: u32) -> bool {
         self.voices.iter().any(|voice| {
@@ -794,5 +821,31 @@ mod tests {
         assert!(manager.has_active_track(77));
         assert!(!manager.has_active_untracked());
         assert!(!manager.has_active_track(1234));
+    }
+
+    #[test]
+    fn test_collect_active_tracks_reports_unique_sorted_ids() {
+        let mut manager = VoiceManager::new(6);
+
+        let a = manager.allocate();
+        manager.note_on(a, 60, 0.8);
+        manager.get_mut(a).unwrap().track_id = Some(42);
+
+        let b = manager.allocate();
+        manager.note_on(b, 64, 0.8);
+        manager.get_mut(b).unwrap().track_id = Some(7);
+
+        let c = manager.allocate();
+        manager.note_on(c, 67, 0.8);
+        manager.get_mut(c).unwrap().track_id = Some(42); // duplicate track
+
+        let d = manager.allocate();
+        manager.note_on(d, 69, 0.8);
+        manager.get_mut(d).unwrap().track_id = None; // untracked
+
+        let mut tracks = Vec::new();
+        let has_untracked = manager.collect_active_tracks(&mut tracks);
+        assert!(has_untracked);
+        assert_eq!(tracks, vec![7, 42]);
     }
 }
