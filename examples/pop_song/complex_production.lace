@@ -111,6 +111,18 @@ pattern adlib_final {
   C6:1/8 >> B5:1/8 >> A5:1/8 >> G5:1/8 >> E6:1/4 >> D6:1/4 >> C6:1/2
 }
 
+pattern falsetto_lift {
+  E6:1/4 >> G6:1/4 >> A6:1/4 >> B6:1/4
+  >> C7:1/4 >> B6:1/4 >> A6:1/4 >> G6:1/4
+  >> E6:1/4 >> G6:1/4 >> A6:1/4 >> C7:1/4
+  >> B6:1/4 >> A6:1/4 >> G6:1/4 >> E6:1/4
+}
+
+pattern tail_chops {
+  r:1/8 >> C6:1/8 >> r:1/8 >> B5:1/8 >> r:1/8 >> A5:1/8 >> r:1/8 >> G5:1/8
+  >> r:1/8 >> E6:1/8 >> r:1/8 >> D6:1/8 >> r:1/8 >> C6:1/8 >> r:1/8 >> B5:1/8
+}
+
 pattern bridge_spoken {
   r:1/4 >> C5:1/8 >> D5:1/8 >> r:1/4 >> E5:1/8 >> D5:1/8 >> r:1/4 >> C5:1/4
 }
@@ -180,6 +192,12 @@ pattern snare_backbeat {
 
 pattern snare_fill {
   C3:1/8 >> C3:1/8 >> C3:1/8 >> C3:1/8
+  >> C3:1/16 >> C3:1/16 >> C3:1/16 >> C3:1/16
+  >> C3:1/16 >> C3:1/16 >> C3:1/16 >> C3:1/16
+}
+
+pattern snare_roll_build {
+  r:2 >> C3:1/8 >> C3:1/8 >> C3:1/8 >> C3:1/8
   >> C3:1/16 >> C3:1/16 >> C3:1/16 >> C3:1/16
   >> C3:1/16 >> C3:1/16 >> C3:1/16 >> C3:1/16
 }
@@ -319,6 +337,15 @@ synth VocalPulse = square(550hz)
   -> delay(0.125, 0.24, 0.20)
   -> reverb(0.78, 0.22, 0.14, 0.74, 0.012)
 
+synth VocalFalsetto = square(660hz)
+  -> hpf(760hz, 0.14)
+  -> formant(vowel: "ah", mod_depth: 0.30)
+  -> exciter(0.34, 5600, 0.72)
+  -> vibrato(rate: 6.8, depth: 0.0018, mix: 0.28)
+  -> doubler(time: 0.018, depth: 0.0024, rate: 0.46, mix: 0.36)
+  -> delay(0.1875, 0.30, 0.22)
+  -> reverb(0.84, 0.20, 0.18, 0.80, 0.016)
+
 synth CounterBell = square(660hz)
   -> hpf(460hz, 0.14)
   -> delay(0.1875, 0.24, 0.24)
@@ -382,6 +409,11 @@ track snare_track {
 track snare_fill_track {
   snare(0.82) plays snare_fill
   -> reverb(0.26, 0.58, 0.16)
+}
+
+track snare_roll_build_track {
+  snare(0.90) plays snare_roll_build
+  -> reverb(0.22, 0.60, 0.20)
 }
 
 track clap_track {
@@ -502,6 +534,15 @@ track adlib_track {
 
 track adlib_final_track {
   VocalLead plays (adlib_final |> humanize(0.014, 0.08))
+}
+
+track falsetto_track {
+  VocalFalsetto plays (falsetto_lift |> humanize(0.010, 0.06))
+}
+
+track tail_chop_track {
+  VocalPulse plays (tail_chops |> humanize(0.008, 0.05) |> quantize(0.25, 0.58))
+  -> stutter(0.03125, 0.0625, "pingpong", 0.16)
 }
 
 track bridge_spoken_track {
@@ -636,6 +677,7 @@ section verse_b {
 section pre_chorus_b {
   kick_track
   snare_track
+  snare_roll_build_track
   hats_fast_track |> pan(0.24)
   bass_pre_track
   sub_track
@@ -705,11 +747,13 @@ section bridge {
 section final_build {
   kick_track
   snare_fill_track
+  snare_roll_build_track
   hats_fast_track |> pan(0.24)
   bass_pre_track
   sub_track
   chords_pre_track |> pan(-0.08)
   lead_throw_track |> pan(0.16)
+  falsetto_track |> pan(0.10)
   vocal_pulse_track |> pan(-0.10)
   riser_long_track |> pan(0.30)
   noise_bed_track |> pan(0.28)
@@ -721,6 +765,7 @@ section final_chorus {
   kick_chorus_track
   snare_track
   snare_fill_track
+  snare_roll_build_track
   clap_track |> pan(-0.15)
   hats_fast_track |> pan(0.24)
   perc_track |> pan(-0.22)
@@ -731,11 +776,13 @@ section final_chorus {
   lead_response_track |> pan(-0.22)
   lead_throw_track |> pan(0.16)
   octave_lead_track |> pan(0.10)
+  falsetto_track |> pan(0.12)
   harmony_hi_track |> pan(0.30)
   harmony_low_track |> pan(-0.28)
   shout_layer_track |> pan(0.26)
   crowd_track |> pan(-0.06)
   vocal_pulse_track |> pan(-0.10)
+  tail_chop_track |> pan(0.08)
   adlib_final_track |> pan(-0.18)
   vocal_air_track |> pan(0.38)
   arp_lift_track |> pan(0.22)
@@ -775,18 +822,18 @@ song complex_pop_song {
 // -----------------------------------------------------------------------------
 
 bus drum_bus {
-  inputs: [kick_track, kick_intro_track, kick_chorus_track, kick_dropout_track, snare_track, snare_fill_track, clap_track, hats_track, hats_fast_track, perc_track, impact_track]
+  inputs: [kick_track, kick_intro_track, kick_chorus_track, kick_dropout_track, snare_track, snare_fill_track, snare_roll_build_track, clap_track, hats_track, hats_fast_track, perc_track, impact_track]
   -> transient(attack: 0.46, sustain: -0.18, mix: 0.42)
   -> compress(ratio: 2.8, threshold: -10db)
 }
 
 bus drum_crush_bus {
-  inputs: [kick_chorus_track, snare_track, clap_track]
+  inputs: [kick_chorus_track, snare_track, snare_roll_build_track, clap_track]
   -> compress(ratio: 6.0, threshold: -18db)
 }
 
 bus drum_transient_bus {
-  inputs: [kick_track, kick_chorus_track, snare_track, clap_track, perc_track]
+  inputs: [kick_track, kick_chorus_track, snare_track, snare_roll_build_track, clap_track, perc_track]
   -> transient(attack: 1.20, sustain: -0.40, mix: 1.0)
   -> compress(ratio: 3.8, threshold: -20db)
 }
@@ -802,7 +849,7 @@ bus music_bus {
 }
 
 bus vocal_bus {
-  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track, crowd_track, vocal_pulse_track]
+  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track, falsetto_track, tail_chop_track, bridge_spoken_track, shout_layer_track, crowd_track, vocal_pulse_track]
   -> compress(ratio: 2.4, threshold: -13db)
   -> transient(attack: 0.28, sustain: -0.10, mix: 0.35)
   -> exciter(0.20, 4800, 0.60)
@@ -811,9 +858,17 @@ bus vocal_bus {
 }
 
 bus vocal_space_bus {
-  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track, crowd_track, vocal_pulse_track]
+  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, falsetto_track, bridge_spoken_track, shout_layer_track, crowd_track, vocal_pulse_track]
   -> delay(0.18, 0.22, 0.28)
   -> reverb(0.96, 0.20, 0.56, 0.86, 0.028)
+}
+
+bus vocal_parallel_bus {
+  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, falsetto_track, tail_chop_track, shout_layer_track]
+  -> drive(0.20)
+  -> saturate(0.18, "tape", 0.56)
+  -> compress(ratio: 4.0, threshold: -20db)
+  -> hpf(240hz, 0.10)
 }
 
 bus fx_bus {
@@ -872,6 +927,14 @@ duck {
 
 duck {
   trigger: drum_bus
+  target: vocal_parallel_bus
+  amount: -1db
+  attack: 4ms
+  release: 80ms
+}
+
+duck {
+  trigger: drum_bus
   target: fx_bus
   amount: -1.5db
   attack: 4ms
@@ -894,6 +957,7 @@ master {
     low_bus: -2db,
     music_bus: -3db,
     vocal_bus: -2db,
+    vocal_parallel_bus: -13db,
     vocal_space_bus: -9db,
     fx_bus: -6db,
     music_parallel_bus: -12db,

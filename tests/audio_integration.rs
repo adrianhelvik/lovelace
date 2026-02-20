@@ -6,13 +6,54 @@
 mod audio_fft;
 
 use audio_fft::*;
-use lovelace::RenderConfig;
+use lovelace::{render_file_to_samples_capped, RenderConfig};
 
 const SAMPLE_RATE: f64 = 44100.0;
+
+fn smoke_render_config(duration_seconds: f64) -> RenderConfig {
+    RenderConfig {
+        sample_rate: SAMPLE_RATE,
+        duration_seconds,
+        channels: 2,
+        rng_seed: Some(20260220),
+    }
+}
 
 // ============================================================================
 // End-to-End Rendering Tests
 // ============================================================================
+
+#[test]
+fn test_scary_monsters_example_render_smoke() {
+    let samples = render_file_to_samples_capped(
+        "examples/scary_monsters/song.lace",
+        &smoke_render_config(2.0),
+    )
+    .expect("scary_monsters example should render");
+
+    let rms = compute_rms(&samples);
+    let peak = compute_peak(&samples);
+
+    assert!(samples.len() > 1000, "smoke render should produce enough samples");
+    assert!(rms > 0.0005, "smoke render should be audible: rms={:.6}", rms);
+    assert!(peak > 0.005, "smoke render should have non-trivial peaks: peak={:.6}", peak);
+}
+
+#[test]
+fn test_complex_production_example_render_smoke() {
+    let samples = render_file_to_samples_capped(
+        "examples/pop_song/complex_production.lace",
+        &smoke_render_config(0.5),
+    )
+    .expect("complex production example should render");
+
+    let rms = compute_rms(&samples);
+    let peak = compute_peak(&samples);
+
+    assert!(samples.len() > 1000, "smoke render should produce enough samples");
+    assert!(rms > 0.0005, "smoke render should be audible: rms={:.6}", rms);
+    assert!(peak > 0.005, "smoke render should have non-trivial peaks: peak={:.6}", peak);
+}
 
 #[test]
 fn test_complete_song_structure() {
