@@ -441,6 +441,17 @@ fn smoke_examples(query: Option<&str>) {
 }
 
 const EXAMPLE_SMOKE_RENDER_MAX_DURATION_SECONDS: f64 = 0.35;
+const EXAMPLE_SMOKE_CLIP_THRESHOLD: f32 = 1.0;
+
+fn peak_and_clip_count(samples: &[f32]) -> (f32, usize) {
+    samples.iter().fold((0.0f32, 0usize), |(peak, clips), &sample| {
+        let abs = sample.abs();
+        (
+            peak.max(abs),
+            clips + usize::from(abs >= EXAMPLE_SMOKE_CLIP_THRESHOLD),
+        )
+    })
+}
 
 fn smoke_render_examples(
     query: Option<&str>,
@@ -510,6 +521,8 @@ fn smoke_render_examples(
 
     let total_examples = selected.len();
     let mut skipped = 0usize;
+    let mut clipped_examples = 0usize;
+    let mut clipped_samples = 0usize;
     let mut failures = Vec::new();
     for path in selected {
         if let Some(reason) = example_smoke_skip_reason(&path) {
@@ -526,14 +539,17 @@ fn smoke_render_examples(
                 } else {
                     0
                 };
-                let peak = samples
-                    .iter()
-                    .fold(0.0f32, |acc, &s| acc.max(s.abs()));
+                let (peak, clip_count) = peak_and_clip_count(&samples);
+                if clip_count > 0 {
+                    clipped_examples += 1;
+                    clipped_samples += clip_count;
+                }
                 println!(
-                    "  [ok]   {:<56} {:>7} frames, peak {:>6.3} ({:.1} ms)",
+                    "  [ok]   {:<56} {:>7} frames, peak {:>6.3}, clips {:>5} ({:.1} ms)",
                     path.display(),
                     frames,
                     peak,
+                    clip_count,
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
@@ -547,19 +563,23 @@ fn smoke_render_examples(
     if failures.is_empty() {
         let passed = total_examples.saturating_sub(skipped);
         println!(
-            "Render smoke passed: {} ok, {} skipped, {} total.",
+            "Render smoke passed: {} ok, {} skipped, {} total ({} clipped examples, {} clipped samples).",
             passed,
             skipped,
-            total_examples
+            total_examples,
+            clipped_examples,
+            clipped_samples
         );
     } else {
         let passed = total_examples.saturating_sub(skipped + failures.len());
         eprintln!(
-            "Render smoke failed: {} failed, {} ok, {} skipped, {} total.",
+            "Render smoke failed: {} failed, {} ok, {} skipped, {} total ({} clipped examples, {} clipped samples).",
             failures.len(),
             passed,
             skipped,
-            total_examples
+            total_examples,
+            clipped_examples,
+            clipped_samples
         );
         for failure in failures {
             eprintln!("  - {}", failure);
@@ -1699,6 +1719,13 @@ mod tests {
         assert_eq!(opts.smoke_query.as_deref(), Some("electronic"));
         assert!((opts.config.duration_seconds - 0.2).abs() < 1e-9);
         assert_eq!(opts.config.rng_seed, Some(4242));
+    }
+
+    #[test]
+    fn test_peak_and_clip_count_detects_clipping() {
+        let (peak, clip_count) = peak_and_clip_count(&[-0.1, 0.9, -1.0, 1.2, 0.3]);
+        assert!((peak - 1.2).abs() < 1e-6);
+        assert_eq!(clip_count, 2);
     }
 
     #[test]
