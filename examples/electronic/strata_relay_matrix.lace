@@ -1,0 +1,254 @@
+// =============================================================================
+// Strata Relay Matrix
+// Large-form electro architecture with two-kick architecture, stacked bass lanes,
+// and split melodic buses for controlled wide-stage movement.
+// =============================================================================
+
+const BPM = 158
+
+pattern kick_grid {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_push {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_grid {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern rim_grid {
+  C4:1/2 >> C4:1/2 >> C4:1/2 >> C4:1/2 >> C4:1/2 >> C4:1/2 >> C4:1/2 >> C4:1/2
+}
+
+pattern hats_pulse {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_open {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern sub_line {
+  F1:1/4 >> F1:1/8 >> C2:1/8 >> D#2:1/4 >> C2:1/8 >> F1:1/8 >> G1:1/4
+}
+
+pattern bass_line {
+  F2:1/8 >> F2:1/8 >> A2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> A2:1/8 >> F2:1/8
+}
+
+pattern lead_call {
+  C5:1/8 >> D#5:1/8 >> F5:1/8 >> G5:1/8 >> A#5:1/4 >> G5:1/8 >> F5:1/8
+}
+
+pattern lead_reply {
+  A#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
+}
+
+pattern pad_layer {
+  [F3 A3 C4]:2 >> [D#3 G3 A#3]:2
+}
+
+pattern arp_glint {
+  F5:1/16 >> A5:1/16 >> C6:1/16 >> D#6:1/16
+  >> F6:1/16 >> D#6:1/16 >> C6:1/16 >> A5:1/16
+  >> F5:1/16 >> A5:1/16 >> C6:1/16 >> D#6:1/16
+  >> F6:1/16 >> C6:1/16 >> A5:1/16 >> F5:1/16
+}
+
+pattern stab_layer {
+  [F4 A4 C5]:1/2 >> r:1/2 >> [D#4 G4 A#4]:1/2 >> r:1/2
+  >> [F4 A4 C5]:1/2 >> r:1/2 >> [G4 A#4 D5]:1/2 >> r:1/2
+}
+
+synth SubRail = sine(46hz)
+  -> lpf(180hz, 0.08)
+  -> drive(1.4)
+
+synth BassRail = supersaw(50hz, 7, 24, 0.85)
+  -> ladder(600hz, 0.88, 0.34, 0.25)
+  -> formant(0.61, 0.26)
+  -> drive(2.8)
+
+synth LeadEdge = square(440hz)
+  -> hpf(320hz, 0.2)
+  -> eq_peak(3560, 4.1, 2.1)
+  -> delay(0.1875, 0.35, 0.24)
+
+synth LeadAir = saw(440hz)
+  -> hpf(245hz, 0.16)
+  -> chorus(0.34, 7.1, 0.41)
+  -> delay(0.25, 0.29, 0.2)
+
+synth PadField = saw(220hz)
+  -> lpf(1960hz, 0.18)
+  -> chorus(0.37, 6.5, 0.44)
+  -> reverb(0.93, 0.34, 0.37, 0.92)
+
+synth ArpPrism = saw(880hz)
+  -> hpf(520hz, 0.12)
+  -> delay(0.125, 0.32, 0.28)
+  -> reverb(0.74, 0.22, 0.18, 0.85)
+
+synth StabGlass = square(660hz)
+  -> hpf(420hz, 0.2)
+  -> drive(1.7)
+  -> delay(0.25, 0.22, 0.15)
+
+track kick_track {
+  kick(0.45) plays kick_grid
+}
+
+track kick_push_track {
+  kick(1.0) plays kick_push
+}
+
+track snare_track {
+  snare(0.82) plays snare_grid
+}
+
+track rim_track {
+  hat(0.06) plays rim_grid
+}
+
+track hats_track {
+  hat(0.03) plays hats_pulse
+}
+
+track hats_open_track {
+  hat(0.1) plays hats_open
+}
+
+track sub_track {
+  SubRail plays sub_line
+  -> compressor(-18, 3.0, 0.01, 0.09)
+}
+
+track bass_track {
+  BassRail plays bass_line
+  -> compressor(-16, 4.8, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_a_track {
+  LeadEdge plays lead_call
+}
+
+track lead_b_track {
+  LeadAir plays lead_reply
+}
+
+track pad_track {
+  PadField plays pad_layer
+}
+
+track arp_track {
+  ArpPrism plays arp_glint
+}
+
+track stab_track {
+  StabGlass plays stab_layer
+}
+
+section ignition {
+  pad_track
+  kick_track
+}
+
+section pressure {
+  sub_track
+  bass_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section breach {
+  sub_track
+  bass_track
+  kick_push_track
+  snare_track
+  rim_track
+  hats_track
+  lead_a_track
+}
+
+section matrix {
+  sub_track
+  bass_track
+  kick_push_track
+  snare_track
+  rim_track
+  hats_open_track
+  lead_a_track
+  lead_b_track
+  pad_track
+  arp_track
+  stab_track
+}
+
+section fallout {
+  sub_track
+  bass_track
+  kick_track
+  snare_track
+  lead_b_track
+  arp_track
+}
+
+section fade {
+  pad_track
+  stab_track
+  bass_track
+}
+
+song strata_relay_matrix {
+  ctx tempo = BPM
+  ctx time = 4/4
+  ignition
+  pressure
+  breach
+  matrix
+  matrix
+  fallout
+  fade
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_push_track, snare_track, rim_track, hats_track, hats_open_track]
+  -> compress(ratio: 2.7, threshold: -10db)
+}
+
+bus low_bus {
+  inputs: [sub_track, bass_track]
+  -> compress(ratio: 2.3, threshold: -11db)
+}
+
+bus melody_bus {
+  inputs: [lead_a_track, lead_b_track, arp_track, stab_track]
+  -> compress(ratio: 2.0, threshold: -12db)
+}
+
+bus pad_bus {
+  inputs: [pad_track]
+  -> compress(ratio: 1.8, threshold: -13db)
+}
+
+master {
+  mix [
+    drums_bus: -1db,
+    low_bus: -2db,
+    melody_bus: -2db,
+    pad_bus: -3db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(strata_relay_matrix)
