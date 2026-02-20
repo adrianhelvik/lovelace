@@ -356,15 +356,15 @@ track clap_track {
 }
 
 track hats_track {
-  hat(0.035) plays hats_8ths
+  hat(0.035) plays (hats_8ths |> swing(0.28) |> humanize(0.008, 0.05))
 }
 
 track hats_fast_track {
-  hat(0.030) plays hats_16ths
+  hat(0.030) plays (hats_16ths |> swing(0.22) |> humanize(0.006, 0.08) |> quantize(0.25, 0.65))
 }
 
 track perc_track {
-  hat(0.050) plays perc_ticks
+  hat(0.050) plays (perc_ticks |> humanize(0.010, 0.10) |> quantize(0.25, 0.55))
   -> stutter(0.0625, 0.125, "reverse", 0.18)
 }
 
@@ -458,19 +458,19 @@ track harmony_low_track {
 }
 
 track whisper_track {
-  VocalWhisper plays whisper_chops
+  VocalWhisper plays (whisper_chops |> humanize(0.012, 0.06))
 }
 
 track adlib_track {
-  VocalLead plays adlib_tail
+  VocalLead plays (adlib_tail |> humanize(0.014, 0.07))
 }
 
 track adlib_final_track {
-  VocalLead plays adlib_final
+  VocalLead plays (adlib_final |> humanize(0.014, 0.08))
 }
 
 track bridge_spoken_track {
-  VocalDouble plays bridge_spoken
+  VocalDouble plays (bridge_spoken |> humanize(0.016, 0.09))
 }
 
 track shout_layer_track {
