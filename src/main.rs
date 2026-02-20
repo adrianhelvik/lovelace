@@ -147,21 +147,67 @@ fn list_examples() {
 }
 
 fn describe_example(path: &str) {
-    let metadata = match read_example_metadata(Path::new(path)) {
-        Ok(meta) => meta,
+    let resolved_path = match resolve_example_path(path) {
+        Ok(path) => path,
         Err(e) => {
-            eprintln!("Error reading {}: {}", path, e);
+            eprintln!("{e}");
             process::exit(1);
         }
     };
 
-    println!("Example: {}", path);
+    let metadata = match read_example_metadata(&resolved_path) {
+        Ok(meta) => meta,
+        Err(e) => {
+            eprintln!("Error reading {}: {}", resolved_path.display(), e);
+            process::exit(1);
+        }
+    };
+
+    println!("Example: {}", resolved_path.display());
     println!("Title: {}", metadata.title);
     println!("Lines: {}", metadata.line_count);
     println!("Patterns: {}", metadata.pattern_count);
     println!("Synths: {}", metadata.synth_count);
     println!("Tracks: {}", metadata.track_count);
     println!("Sections: {}", metadata.section_count);
+}
+
+fn resolve_example_path(input: &str) -> Result<PathBuf, String> {
+    let direct = PathBuf::from(input);
+    if direct.exists() {
+        return Ok(direct);
+    }
+
+    let root = Path::new("examples");
+    let mut files = Vec::new();
+    collect_lace_files(root, &mut files)
+        .map_err(|e| format!("Error reading examples: {}", e))?;
+
+    let mut matches: Vec<PathBuf> = files
+        .into_iter()
+        .filter(|path| {
+            path.file_stem().and_then(|s| s.to_str()) == Some(input)
+                || path.file_name().and_then(|s| s.to_str()) == Some(input)
+        })
+        .collect();
+
+    matches.sort();
+
+    match matches.len() {
+        0 => Err(format!("Example not found: {}", input)),
+        1 => Ok(matches.remove(0)),
+        _ => {
+            let list = matches
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(format!(
+                "Ambiguous example '{}'; matches: {}",
+                input, list
+            ))
+        }
+    }
 }
 
 fn read_example_metadata(path: &Path) -> io::Result<ExampleMetadata> {
