@@ -115,6 +115,10 @@ pattern bridge_spoken {
   r:1/4 >> C5:1/8 >> D5:1/8 >> r:1/4 >> E5:1/8 >> D5:1/8 >> r:1/4 >> C5:1/4
 }
 
+pattern shout_lift {
+  G5:1/8 >> A5:1/8 >> B5:1/8 >> C6:1/8 >> B5:1/8 >> A5:1/8 >> G5:1/4
+}
+
 pattern counter_line {
   E4:1/8 >> G4:1/8 >> A4:1/8 >> G4:1/8 >> E4:1/8 >> D4:1/8 >> C4:1/4
 }
@@ -266,6 +270,11 @@ synth VocalAir = noise()
   -> hpf(5200hz, 0.08)
   -> bitcrush(12, 0.65, 0.10)
   -> reverb(0.92, 0.18, 0.34, 0.88, 0.032)
+
+synth ShoutLayer = supersaw(550hz, 3, 12, 0.40)
+  -> formant(0.70, 0.30)
+  -> exciter(0.42, 4200, 0.70)
+  -> delay(0.125, 0.20, 0.18)
 
 synth CounterBell = square(660hz)
   -> hpf(460hz, 0.14)
@@ -449,6 +458,10 @@ track bridge_spoken_track {
   VocalDouble plays bridge_spoken
 }
 
+track shout_layer_track {
+  ShoutLayer plays shout_lift
+}
+
 track counter_track {
   CounterBell plays counter_line
 }
@@ -587,6 +600,7 @@ section chorus_b {
   octave_lead_track
   harmony_hi_track
   harmony_low_track
+  shout_layer_track
   sparkle_track
   impact_track
   adlib_track
@@ -655,6 +669,7 @@ section final_chorus {
   octave_lead_track
   harmony_hi_track
   harmony_low_track
+  shout_layer_track
   adlib_final_track
   vocal_air_track
   arp_lift_track
@@ -714,12 +729,13 @@ bus music_bus {
 }
 
 bus vocal_bus {
-  inputs: [lead_track, lead_response_track, octave_lead_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track, bridge_spoken_track]
+  inputs: [lead_track, lead_response_track, octave_lead_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track]
   -> compress(ratio: 2.4, threshold: -13db)
+  -> exciter(0.20, 4800, 0.60)
 }
 
 bus vocal_space_bus {
-  inputs: [lead_track, lead_response_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, bridge_spoken_track]
+  inputs: [lead_track, lead_response_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track]
   -> delay(0.18, 0.22, 0.28)
   -> reverb(0.96, 0.20, 0.56, 0.86, 0.028)
 }
@@ -737,6 +753,7 @@ bus music_parallel_bus {
 
 bus air_bus {
   inputs: [sparkle_track, vocal_air_track]
+  -> exciter(0.26, 7000, 0.80)
   -> hpf(5000hz, 0.06)
   -> reverb(0.98, 0.16, 0.40, 0.90, 0.036)
 }
