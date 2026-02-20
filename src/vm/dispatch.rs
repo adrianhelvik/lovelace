@@ -681,6 +681,83 @@ impl VM {
         (amount, cutoff, mix)
     }
 
+    fn parse_deess_params(args: &[Value]) -> (f64, f64, f64, f64, f64, f64) {
+        let default_cutoff = 6500.0;
+        let default_threshold = -26.0;
+        let default_ratio = 4.0;
+        let default_attack = 0.002;
+        let default_release = 0.08;
+        let default_mix = 1.0;
+
+        if let Value::Object(obj) = &args[0] {
+            let cutoff = obj
+                .get("cutoff")
+                .or_else(|| obj.get("freq"))
+                .or_else(|| obj.get("tone"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_cutoff)
+                .clamp(2000.0, 12000.0);
+            let threshold = obj
+                .get("threshold")
+                .or_else(|| obj.get("thresh"))
+                .or_else(|| obj.get("sensitivity"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_threshold)
+                .clamp(-60.0, -3.0);
+            let ratio = obj
+                .get("ratio")
+                .and_then(Value::as_float)
+                .unwrap_or(default_ratio)
+                .clamp(1.0, 20.0);
+            let attack = obj
+                .get("attack")
+                .and_then(Value::as_float)
+                .unwrap_or(default_attack)
+                .clamp(0.0005, 0.05);
+            let release = obj
+                .get("release")
+                .and_then(Value::as_float)
+                .unwrap_or(default_release)
+                .clamp(0.005, 0.4);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            return (cutoff, threshold, ratio, attack, release, mix);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let cutoff = args[0].as_float().unwrap_or(default_cutoff).clamp(2000.0, 12000.0);
+        let threshold = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_threshold).clamp(-60.0, -3.0)
+        } else {
+            default_threshold
+        };
+        let ratio = if provided >= 3 {
+            args[2].as_float().unwrap_or(default_ratio).clamp(1.0, 20.0)
+        } else {
+            default_ratio
+        };
+        let attack = if provided >= 4 {
+            args[3].as_float().unwrap_or(default_attack).clamp(0.0005, 0.05)
+        } else {
+            default_attack
+        };
+        let release = if provided >= 5 {
+            args[4].as_float().unwrap_or(default_release).clamp(0.005, 0.4)
+        } else {
+            default_release
+        };
+        let mix = if provided >= 6 {
+            args[5].as_float().unwrap_or(default_mix).clamp(0.0, 1.0)
+        } else {
+            default_mix
+        };
+        (cutoff, threshold, ratio, attack, release, mix)
+    }
+
     fn parse_wavefold_params(args: &[Value]) -> (f64, f64, f64, usize) {
         let default_amount = 2.0;
         let default_symmetry = 0.0;
@@ -1289,6 +1366,18 @@ impl VM {
             use crate::stdlib::Exciter;
             let (amount, cutoff, mix) = Self::parse_exciter_params(args);
             let processor = Box::new(Exciter::new(amount, cutoff, mix));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native_variadic("deess", 1, 6, |vm, args| {
+            use crate::stdlib::DeEsser;
+            let (cutoff, threshold, ratio, attack, release, mix) = Self::parse_deess_params(args);
+            let processor = Box::new(DeEsser::new(cutoff, threshold, ratio, attack, release, mix));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -3935,6 +4024,10 @@ mod tests {
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 3);
 
+        let native = vm.natives.get("deess").expect("deess should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 6);
+
         let native = vm.natives.get("wavefold").expect("wavefold should exist");
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 4);
@@ -4076,6 +4169,53 @@ mod tests {
         assert_eq!(amount, 0.65);
         assert_eq!(cutoff, 6100.0);
         assert_eq!(mix, 0.35);
+    }
+
+    #[test]
+    fn test_parse_deess_params_supports_positional_args() {
+        let args = [
+            Value::Float(6200.0),
+            Value::Float(-30.0),
+            Value::Float(5.5),
+            Value::Float(0.003),
+            Value::Float(0.10),
+            Value::Float(0.7),
+        ];
+        let (cutoff, threshold, ratio, attack, release, mix) = VM::parse_deess_params(&args);
+        assert_eq!(cutoff, 6200.0);
+        assert_eq!(threshold, -30.0);
+        assert_eq!(ratio, 5.5);
+        assert_eq!(attack, 0.003);
+        assert_eq!(release, 0.10);
+        assert_eq!(mix, 0.7);
+    }
+
+    #[test]
+    fn test_parse_deess_params_supports_object_args() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("freq".to_string(), Value::Float(7000.0));
+        obj.insert("thresh".to_string(), Value::Float(-24.0));
+        obj.insert("ratio".to_string(), Value::Float(6.0));
+        obj.insert("attack".to_string(), Value::Float(0.0025));
+        obj.insert("release".to_string(), Value::Float(0.09));
+        obj.insert("wet".to_string(), Value::Float(0.65));
+        let args = [
+            Value::Object(vm.heap.alloc(obj)),
+            Value::None,
+            Value::None,
+            Value::None,
+            Value::None,
+            Value::None,
+        ];
+
+        let (cutoff, threshold, ratio, attack, release, mix) = VM::parse_deess_params(&args);
+        assert_eq!(cutoff, 7000.0);
+        assert_eq!(threshold, -24.0);
+        assert_eq!(ratio, 6.0);
+        assert_eq!(attack, 0.0025);
+        assert_eq!(release, 0.09);
+        assert_eq!(mix, 0.65);
     }
 
     #[test]

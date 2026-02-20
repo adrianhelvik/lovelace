@@ -922,6 +922,126 @@ impl Processor for Exciter {
     }
 }
 
+/// De-esser: dynamic attenuation of high-frequency sibilance.
+pub struct DeEsser {
+    cutoff: f64,
+    threshold_db: f64,
+    ratio: f64,
+    attack: f64,
+    release: f64,
+    mix: f64,
+    sample_rate: f64,
+    hp_x1: f32,
+    hp_y1: f32,
+    envelope: f32,
+}
+
+impl DeEsser {
+    pub fn new(cutoff: f64, threshold_db: f64, ratio: f64, attack: f64, release: f64, mix: f64) -> Self {
+        Self {
+            cutoff: cutoff.clamp(2000.0, 12000.0),
+            threshold_db: threshold_db.clamp(-60.0, -3.0),
+            ratio: ratio.clamp(1.0, 20.0),
+            attack: attack.clamp(0.0005, 0.05),
+            release: release.clamp(0.005, 0.4),
+            mix: mix.clamp(0.0, 1.0),
+            sample_rate: 44100.0,
+            hp_x1: 0.0,
+            hp_y1: 0.0,
+            envelope: 0.0,
+        }
+    }
+
+    fn highpass_alpha(&self) -> f64 {
+        let sr = self.sample_rate.max(1.0);
+        let fc = self.cutoff.clamp(20.0, sr * 0.45);
+        let rc = 1.0 / (2.0 * PI * fc);
+        let dt = 1.0 / sr;
+        rc / (rc + dt)
+    }
+
+    fn time_coeff(time_sec: f64, sample_rate: f64) -> f32 {
+        (-1.0 / (time_sec.max(1e-4) * sample_rate.max(1.0))).exp() as f32
+    }
+}
+
+impl Processor for DeEsser {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+
+        let alpha = self.highpass_alpha() as f32;
+        let attack_coeff = Self::time_coeff(self.attack, self.sample_rate);
+        let release_coeff = Self::time_coeff(self.release, self.sample_rate);
+        let threshold_lin = 10.0_f32.powf(self.threshold_db as f32 / 20.0).max(1e-6);
+        let ratio_factor = 1.0_f32 - (1.0_f32 / self.ratio as f32);
+        let mix = self.mix as f32;
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+
+            // Isolate the sibilance band with a one-pole highpass detector path.
+            let high = alpha * (self.hp_y1 + dry - self.hp_x1);
+            self.hp_x1 = dry;
+            self.hp_y1 = high;
+
+            let detector = high.abs();
+            let coeff = if detector > self.envelope {
+                attack_coeff
+            } else {
+                release_coeff
+            };
+            self.envelope = coeff * self.envelope + (1.0 - coeff) * detector;
+
+            let mut gain = 1.0_f32;
+            if self.envelope > threshold_lin {
+                let over = (self.envelope / threshold_lin).max(1.0 + f32::EPSILON);
+                let over_db = 20.0 * over.log10();
+                let reduction_db = over_db * ratio_factor;
+                gain = 10.0_f32.powf(-reduction_db / 20.0);
+            }
+
+            let wet = dry - high + high * gain;
+            *sample = dry * (1.0 - mix) + wet * mix;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "cutoff" | "freq" | "tone" => self.cutoff = (value as f64).clamp(2000.0, 12000.0),
+            "threshold" | "thresh" | "sensitivity" => {
+                self.threshold_db = (value as f64).clamp(-60.0, -3.0)
+            }
+            "ratio" => self.ratio = (value as f64).clamp(1.0, 20.0),
+            "attack" => self.attack = (value as f64).clamp(0.0005, 0.05),
+            "release" => self.release = (value as f64).clamp(0.005, 0.4),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.hp_x1 = 0.0;
+        self.hp_y1 = 0.0;
+        self.envelope = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "DeEsser"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(DeEsser::new(
+            self.cutoff,
+            self.threshold_db,
+            self.ratio,
+            self.attack,
+            self.release,
+            self.mix,
+        )))
+    }
+}
+
 /// Parametric EQ with low shelf, high shelf, and peak bands.
 pub struct Eq {
     low_shelf_freq: f64,
@@ -2364,6 +2484,59 @@ mod tests {
         let mut out_a = vec![0.0f32; 64];
         let mut out_b = vec![0.0f32; 64];
         exciter.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
+    }
+
+    #[test]
+    fn test_deesser_mix_zero_passthrough() {
+        let ctx = make_ctx(44100.0, 64);
+        let input: Vec<f32> = (0..64).map(|i| (i as f32 / 64.0) * 0.8 - 0.4).collect();
+
+        let mut deess = DeEsser::new(6500.0, -28.0, 6.0, 0.002, 0.08, 0.0);
+        let mut output = vec![0.0f32; 64];
+        deess.process(&ctx, &[&input], &mut output);
+
+        assert_buffers_close(&input, &output, 1e-7);
+    }
+
+    #[test]
+    fn test_deesser_reduces_high_band_energy() {
+        let sample_rate = 44100.0;
+        let block = 2048;
+        let ctx = make_ctx(sample_rate, block);
+
+        let input: Vec<f32> = (0..block)
+            .map(|i| {
+                let t = i as f64 / sample_rate;
+                (2.0 * PI * 7000.0 * t).sin() as f32 * 0.85
+            })
+            .collect();
+
+        let mut deess = DeEsser::new(6000.0, -30.0, 8.0, 0.001, 0.05, 1.0);
+        let mut output = vec![0.0f32; block];
+        deess.process(&ctx, &[&input], &mut output);
+
+        let rms = |buf: &[f32]| -> f32 {
+            (buf.iter().map(|x| x * x).sum::<f32>() / buf.len() as f32).sqrt()
+        };
+        assert!(
+            rms(&output) < rms(&input) * 0.90,
+            "de-esser should attenuate strong high-band content"
+        );
+    }
+
+    #[test]
+    fn test_deesser_clone_preserves_params() {
+        let ctx = make_ctx(44100.0, 64);
+        let input = vec![0.7f32; 64];
+
+        let mut deess = DeEsser::new(6800.0, -26.0, 4.5, 0.003, 0.09, 0.77);
+        let mut cloned = deess.clone_processor().expect("deesser should clone");
+
+        let mut out_a = vec![0.0f32; 64];
+        let mut out_b = vec![0.0f32; 64];
+        deess.process(&ctx, &[&input], &mut out_a);
         cloned.process(&ctx, &[&input], &mut out_b);
         assert_buffers_close(&out_a, &out_b, 1e-6);
     }

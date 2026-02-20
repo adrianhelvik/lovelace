@@ -197,6 +197,95 @@ fn test_reverb_adds_diffusion() {
 }
 
 // ============================================================================
+// De-Esser Tests
+// ============================================================================
+
+#[test]
+fn test_deess_reduces_high_band_energy() {
+    let no_deess = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> exciter(0.9, 4500, 1.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let with_deess = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz)
+          -> exciter(0.9, 4500, 1.0)
+          -> deess(6500, -28, 6.0, 0.0015, 0.08, 1.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(no_deess, 1.0);
+    let deessed = render_to_samples(with_deess, 1.0);
+
+    let spec_dry = compute_spectrum(&hanning_window(&dry), SAMPLE_RATE);
+    let spec_deess = compute_spectrum(&hanning_window(&deessed), SAMPLE_RATE);
+
+    let dry_high = band_energy(&spec_dry, 6000.0, 12000.0);
+    let deess_high = band_energy(&spec_deess, 6000.0, 12000.0);
+    let dry_low = band_energy(&spec_dry, 200.0, 2000.0);
+    let deess_low = band_energy(&spec_deess, 200.0, 2000.0);
+
+    assert!(
+        deess_high < dry_high * 0.9,
+        "deess should reduce sibilant band energy: dry_high={:.4}, deess_high={:.4}",
+        dry_high,
+        deess_high
+    );
+    assert!(
+        deess_low > dry_low * 0.7,
+        "deess should preserve low/mid body: dry_low={:.4}, deess_low={:.4}",
+        dry_low,
+        deess_low
+    );
+}
+
+#[test]
+fn test_deess_mix_zero_is_transparent() {
+    let dry_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> exciter(0.8, 4200, 1.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let mix0_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz)
+          -> exciter(0.8, 4200, 1.0)
+          -> deess(cutoff: 6400, threshold: -28, ratio: 5.0, attack: 0.002, release: 0.09, mix: 0.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 1.0);
+    let mix0 = render_to_samples(mix0_source, 1.0);
+
+    let max_diff = dry
+        .iter()
+        .zip(mix0.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+
+    assert!(
+        max_diff < 1e-6,
+        "deess mix=0 should be transparent: max_diff={:.8}",
+        max_diff
+    );
+}
+
+// ============================================================================
 // Drive/Saturation Tests
 // ============================================================================
 
