@@ -181,6 +181,17 @@ impl SignalGraph {
 
     /// Connect two nodes.
     pub fn connect(&mut self, from: NodeId, to: NodeId) {
+        // Reject invalid connections that would create undefined processing order.
+        if from == to {
+            return;
+        }
+        if !self.nodes.contains_key(&from) || !self.nodes.contains_key(&to) {
+            return;
+        }
+        if self.path_exists(to, from) {
+            return;
+        }
+
         if let Some(node) = self.nodes.get_mut(&to) {
             node.add_input(from);
         }
@@ -249,6 +260,33 @@ impl SignalGraph {
         self.output_node.and_then(|id| {
             self.nodes.get(&id).map(|n| n.output.as_slice())
         })
+    }
+
+    /// Return true if `target` is reachable from `start` by following node outputs.
+    fn path_exists(&self, start: NodeId, target: NodeId) -> bool {
+        if start == target {
+            return true;
+        }
+
+        let mut stack = vec![start];
+        let mut visited: HashSet<NodeId> = HashSet::new();
+
+        while let Some(current) = stack.pop() {
+            if !visited.insert(current) {
+                continue;
+            }
+
+            for (&node_id, node) in &self.nodes {
+                if node.inputs.contains(&current) {
+                    if node_id == target {
+                        return true;
+                    }
+                    stack.push(node_id);
+                }
+            }
+        }
+
+        false
     }
 
     /// Rebuild topological sort after graph changes.
@@ -677,6 +715,35 @@ mod tests {
 
         let node_b = graph.get_node(b).unwrap();
         assert!(node_b.inputs.contains(&a));
+    }
+
+    #[test]
+    fn test_signal_graph_rejects_self_loop_connection() {
+        let mut graph = SignalGraph::new(44100.0, 256);
+        let a = graph.add_node(Box::new(PassThrough));
+
+        graph.connect(a, a);
+
+        let node_a = graph.get_node(a).unwrap();
+        assert!(node_a.inputs.is_empty(), "self-loop should be ignored");
+    }
+
+    #[test]
+    fn test_signal_graph_rejects_connection_that_creates_cycle() {
+        let mut graph = SignalGraph::new(44100.0, 256);
+        let a = graph.add_node(Box::new(Constant::new(1.0)));
+        let b = graph.add_node(Box::new(PassThrough));
+        let c = graph.add_node(Box::new(PassThrough));
+
+        graph.connect(a, b);
+        graph.connect(b, c);
+        graph.connect(c, a); // would create cycle, should be ignored
+
+        let node_a = graph.get_node(a).unwrap();
+        assert!(
+            !node_a.inputs.contains(&c),
+            "cycle-closing edge should be rejected"
+        );
     }
 
     #[test]
