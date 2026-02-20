@@ -817,7 +817,7 @@ fn print_audio_analysis(
                 eprintln!("Failed to write analysis JSON to {}: {}", path, err);
                 process::exit(1);
             }
-            println!("Audio analysis JSON written to {}", path);
+            eprintln!("Audio analysis JSON written to {}", path);
         } else {
             println!("{}", json);
         }
@@ -896,7 +896,14 @@ fn render_to_wav(
         );
     }
     match write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16) {
-        Ok(()) => println!("Rendered to {}", output_path),
+        Ok(()) => {
+            // Keep stdout clean for machine-readable analysis mode.
+            if analyze_json && analyze_json_out.is_none() {
+                eprintln!("Rendered to {}", output_path);
+            } else {
+                println!("Rendered to {}", output_path);
+            }
+        }
         Err(e) => {
             eprintln!("WAV write error: {}", e);
             process::exit(1);
