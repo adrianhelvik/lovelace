@@ -313,12 +313,65 @@ pub fn write_wav<P: AsRef<Path>>(
     file.write_all(b"data")?;
     file.write_all(&data_size.to_le_bytes())?;
 
-    // Write samples as 16-bit PCM
+    // Write PCM payload in one buffered call to reduce syscall overhead.
+    let mut pcm_bytes = Vec::with_capacity(samples.len() * 2);
     for &sample in samples {
         let clamped = sample.clamp(-1.0, 1.0);
         let i16_sample = (clamped * 32767.0) as i16;
-        file.write_all(&i16_sample.to_le_bytes())?;
+        pcm_bytes.extend_from_slice(&i16_sample.to_le_bytes());
     }
+    file.write_all(&pcm_bytes)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_wav;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static WAV_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_wav_path(name: &str) -> PathBuf {
+        let pid = std::process::id();
+        let id = WAV_TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        std::env::temp_dir().join(format!("lovelace_{}_{}_{}.wav", name, pid, id))
+    }
+
+    #[test]
+    fn test_write_wav_writes_expected_header_and_size() {
+        let path = temp_wav_path("header");
+        let samples = [0.0_f32, 0.5, -0.5, 1.0];
+
+        write_wav(&path, &samples, 44100, 1).expect("write_wav should succeed");
+        let bytes = std::fs::read(&path).expect("wav file should be readable");
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(&bytes[12..16], b"fmt ");
+        assert_eq!(&bytes[36..40], b"data");
+
+        let data_size = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]);
+        assert_eq!(data_size, (samples.len() * 2) as u32);
+        assert_eq!(bytes.len(), 44 + samples.len() * 2);
+    }
+
+    #[test]
+    fn test_write_wav_clamps_samples_to_pcm_range() {
+        let path = temp_wav_path("clamp");
+        let samples = [-2.0_f32, -1.0, 0.0, 1.0, 2.0];
+
+        write_wav(&path, &samples, 44100, 1).expect("write_wav should succeed");
+        let bytes = std::fs::read(&path).expect("wav file should be readable");
+        std::fs::remove_file(&path).ok();
+
+        let mut decoded = Vec::new();
+        for chunk in bytes[44..].chunks_exact(2) {
+            decoded.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+
+        assert_eq!(decoded, vec![-32767, -32767, 0, 32767, 32767]);
+    }
 }
