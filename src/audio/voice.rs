@@ -487,6 +487,22 @@ impl VoiceManager {
         &self.mix_buffer
     }
 
+    /// Whether a track has any currently active voices.
+    pub fn has_active_track(&self, track_id: u32) -> bool {
+        self.voices.iter().any(|voice| {
+            (voice.state == VoiceState::Playing || voice.state == VoiceState::Releasing)
+                && voice.track_id == Some(track_id)
+        })
+    }
+
+    /// Whether there are currently active voices not assigned to any track.
+    pub fn has_active_untracked(&self) -> bool {
+        self.voices.iter().any(|voice| {
+            (voice.state == VoiceState::Playing || voice.state == VoiceState::Releasing)
+                && voice.track_id.is_none()
+        })
+    }
+
     /// Get count of active voices.
     pub fn active_count(&self) -> usize {
         self.voices
@@ -724,5 +740,20 @@ mod tests {
             VoiceState::Finished,
             "Voice should be finished after release completes"
         );
+    }
+
+    #[test]
+    fn test_track_activity_queries() {
+        let mut manager = VoiceManager::new(4);
+        let id = manager.allocate();
+
+        if let Some(voice) = manager.get_mut(id) {
+            voice.track_id = Some(77);
+        }
+        manager.note_on(id, 60, 0.8);
+
+        assert!(manager.has_active_track(77));
+        assert!(!manager.has_active_untracked());
+        assert!(!manager.has_active_track(1234));
     }
 }

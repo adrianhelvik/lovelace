@@ -192,23 +192,34 @@ impl AudioEngine {
             let track_id = self.tracks[track_idx].track_id;
             let has_synth_voices = self.tracks[track_idx].synth_voices.is_some();
             let synth_output = self.tracks[track_idx].synth_output_node;
+            let has_track_effects = !self.tracks[track_idx].effects.is_empty();
 
             if has_synth_voices {
-                // Polyphonic synth path: use the SynthVoicePool
-                let mod_sources = self.mod_registry.sources();
-                let has_mod = !mod_sources.is_empty();
-                let ctx = ProcessContext {
-                    sample_rate,
-                    block_size,
-                    buffers: &mut self.buffers,
-                    time_samples: self.time_samples,
-                    tempo: self.tempo,
-                    time_sig: self.time_sig,
-                    mod_sources: if has_mod { Some(mod_sources) } else { None },
-                };
-                if let Some(pool) = &mut self.tracks[track_idx].synth_voices {
-                    let mixed = pool.process(&ctx);
-                    self.track_buffer[..block_size].copy_from_slice(&mixed[..block_size]);
+                // Polyphonic synth path: only process pool when active.
+                let has_active_pool_voices = self.tracks[track_idx]
+                    .synth_voices
+                    .as_ref()
+                    .map(|pool| pool.active_count() > 0)
+                    .unwrap_or(false);
+
+                if has_active_pool_voices {
+                    let mod_sources = self.mod_registry.sources();
+                    let has_mod = !mod_sources.is_empty();
+                    let ctx = ProcessContext {
+                        sample_rate,
+                        block_size,
+                        buffers: &mut self.buffers,
+                        time_samples: self.time_samples,
+                        tempo: self.tempo,
+                        time_sig: self.time_sig,
+                        mod_sources: if has_mod { Some(mod_sources) } else { None },
+                    };
+                    if let Some(pool) = &mut self.tracks[track_idx].synth_voices {
+                        let mixed = pool.process(&ctx);
+                        self.track_buffer[..block_size].copy_from_slice(&mixed[..block_size]);
+                    }
+                } else if !has_track_effects {
+                    continue;
                 }
             } else if let Some(output_node) = synth_output {
                 // Monophonic synth path: read this track's output directly
@@ -221,11 +232,15 @@ impl AudioEngine {
                 }
             } else {
                 // Voice-based path: process voices tagged with this track_id
-                self.voices.process_track(track_id, block_size, sample_rate, &mut self.track_buffer);
+                if self.voices.has_active_track(track_id) {
+                    self.voices.process_track(track_id, block_size, sample_rate, &mut self.track_buffer);
+                } else if !has_track_effects {
+                    continue;
+                }
             }
 
             // Apply this track's effect chain (owned processors)
-            if !self.tracks[track_idx].effects.is_empty() {
+            if has_track_effects {
                 let block_size = self.track_buffer.len();
                 self.effect_buffer.resize(block_size, 0.0);
 
@@ -271,12 +286,19 @@ impl AudioEngine {
         untracked_buffer.resize(block_size, 0.0);
         untracked_buffer.fill(0.0);
 
-        let untracked = self.voices.process_untracked(block_size, sample_rate);
-        let len = untracked_buffer.len().min(untracked.len());
-        untracked_buffer[..len].copy_from_slice(&untracked[..len]);
+        let has_untracked = self.voices.has_active_untracked();
+        let has_global_effects = !self.active_effects.is_empty();
+        if has_untracked {
+            let untracked = self.voices.process_untracked(block_size, sample_rate);
+            let len = untracked_buffer.len().min(untracked.len());
+            untracked_buffer[..len].copy_from_slice(&untracked[..len]);
+        }
 
         // Apply legacy global effects to untracked voices.
-        self.apply_effects(&mut untracked_buffer);
+        // Keep this path active if effects exist so stateful tails can decay.
+        if has_untracked || has_global_effects {
+            self.apply_effects(&mut untracked_buffer);
+        }
         self.untracked_buffer = untracked_buffer;
 
         // Copy to output (interleaved stereo)
