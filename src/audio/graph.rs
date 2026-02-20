@@ -422,6 +422,12 @@ impl SignalGraph {
     /// Create a new mixing bus.
     /// Returns the node ID of the bus's summing node.
     pub fn create_bus(&mut self, name: &str) -> NodeId {
+        // Reuse existing bus if already created for this name.
+        // This avoids leaking orphan summing nodes when users redefine a bus.
+        if let Some(bus) = self.busses.get(name) {
+            return bus.summing_node;
+        }
+
         // Create a summing mixer node for the bus
         let mixer = Box::new(BusMixer::new());
         let summing_node = self.add_node(mixer);
@@ -776,6 +782,21 @@ mod tests {
         assert!(
             conns.contains(&(bus.summing_node, fx_b)),
             "new summing->effect link should exist"
+        );
+    }
+
+    #[test]
+    fn test_create_bus_reuses_existing_named_bus() {
+        let mut graph = SignalGraph::new(44100.0, 256);
+        let id_a = graph.create_bus("dup");
+        let count_after_first = graph.node_count();
+        let id_b = graph.create_bus("dup");
+        let count_after_second = graph.node_count();
+
+        assert_eq!(id_a, id_b, "same bus name should return same summing node");
+        assert_eq!(
+            count_after_first, count_after_second,
+            "re-creating existing bus should not allocate a new node"
         );
     }
 }
