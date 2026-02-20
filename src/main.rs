@@ -505,3 +505,47 @@ fn item_summary(item: &lovelace::parser::ast::Item) -> String {
         Item::Error => "error".to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_example_path_by_stem() {
+        let path = resolve_example_path("arcology_pulse").expect("example stem should resolve");
+        let as_str = path.to_string_lossy();
+        assert!(
+            as_str.ends_with("examples/electronic/arcology_pulse.lace"),
+            "unexpected path: {}",
+            as_str
+        );
+    }
+
+    #[test]
+    fn test_resolve_example_path_detects_ambiguity() {
+        let err = resolve_example_path("song").expect_err("song stem should be ambiguous");
+        assert!(
+            err.contains("Ambiguous example"),
+            "unexpected error: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_parse_args_supports_example_flag() {
+        let args = vec![
+            "lovelace".to_string(),
+            "--example".to_string(),
+            "helios_protocol".to_string(),
+            "--parse".to_string(),
+        ];
+
+        let opts = parse_args(&args).expect("parse_args should resolve example flag");
+        assert_eq!(opts.mode, Mode::Parse);
+        assert!(
+            opts.path.ends_with("examples/electronic/helios_protocol.lace"),
+            "unexpected resolved path: {}",
+            opts.path
+        );
+    }
+}
