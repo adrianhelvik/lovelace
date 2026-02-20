@@ -213,26 +213,33 @@ impl SignalGraph {
             }
         }
 
+        // Reuse scratch buffers to avoid per-node heap allocations.
+        let mut input_ptrs: Vec<(*const f32, usize)> = Vec::new();
+        let mut inputs: Vec<&[f32]> = Vec::new();
+
         // Process nodes in topological order
         for idx in 0..self.topology.len() {
             let id = self.topology[idx];
-            // Collect input buffer pointers before mutating
-            let input_ids: Vec<NodeId> = self.nodes.get(&id)
-                .map(|n| n.inputs.clone())
-                .unwrap_or_default();
+            input_ptrs.clear();
+            inputs.clear();
 
-            // Gather input slices as raw pointers to work around borrow checker
-            let input_ptrs: Vec<(*const f32, usize)> = input_ids.iter()
-                .filter_map(|&input_id| self.nodes.get(&input_id))
-                .map(|n| (n.output.as_ptr(), n.output.len()))
-                .collect();
+            // Collect input buffer pointers before mutating.
+            if let Some(node) = self.nodes.get(&id) {
+                input_ptrs.reserve(node.inputs.len().saturating_sub(input_ptrs.capacity()));
+                for &input_id in &node.inputs {
+                    if let Some(input_node) = self.nodes.get(&input_id) {
+                        input_ptrs.push((input_node.output.as_ptr(), input_node.output.len()));
+                    }
+                }
+            }
 
             // Process the node
             if let Some(node) = self.nodes.get_mut(&id) {
-                // Reconstruct slices from pointers (safe because nodes HashMap is stable)
-                let inputs: Vec<&[f32]> = input_ptrs.iter()
-                    .map(|&(ptr, len)| unsafe { std::slice::from_raw_parts(ptr, len) })
-                    .collect();
+                // Reconstruct slices from pointers (safe because nodes HashMap is stable).
+                inputs.reserve(input_ptrs.len().saturating_sub(inputs.capacity()));
+                for &(ptr, len) in &input_ptrs {
+                    inputs.push(unsafe { std::slice::from_raw_parts(ptr, len) });
+                }
 
                 node.processor.process(ctx, &inputs, &mut node.output);
             }
