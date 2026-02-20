@@ -186,6 +186,7 @@ bus music_bus {
 bus vocal_bus {
   inputs: [lead_main_track, lead_hook_track, lead_double_track, lead_pulse_track, vocal_air_track]
   -> compress(ratio: 2.5, threshold: -13db)
+  -> tilt(amount: 2.4, pivot: 2100, mix: 0.46)
   -> deess(cutoff: 6500, threshold: -29, ratio: 5.2, attack: 0.0015, release: 0.09, mix: 1.0)
   -> gate(threshold: -48, attack: 0.005, release: 0.16, range: 0.24, mix: 0.24)
 }

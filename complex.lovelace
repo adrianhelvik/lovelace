@@ -340,6 +340,7 @@ synth VocalPulse = square(550hz)
 synth VocalFalsetto = square(660hz)
   -> hpf(760hz, 0.14)
   -> formant(vowel: "ah", mod_depth: 0.30)
+  -> tilt(amount: 4.0, pivot: 2600, mix: 0.62)
   -> exciter(0.34, 5600, 0.72)
   -> vibrato(rate: 6.8, depth: 0.0018, mix: 0.28)
   -> doubler(time: 0.018, depth: 0.0024, rate: 0.46, mix: 0.36)
@@ -841,11 +842,13 @@ bus drum_transient_bus {
 bus low_bus {
   inputs: []
   -> compress(ratio: 2.6, threshold: -11db)
+  -> tilt(amount: -3.0, pivot: 180, mix: 0.70)
 }
 
 bus music_bus {
   inputs: [chords_track, chords_intro_track, chords_pre_track, chords_chorus_track, chords_post_track, chords_bridge_track, pluck_track, counter_track, arp_lift_track, sparkle_track]
   -> compress(ratio: 2.0, threshold: -12db)
+  -> tilt(amount: 1.5, pivot: 1400, mix: 0.42)
 }
 
 bus vocal_bus {
@@ -867,6 +870,7 @@ bus vocal_parallel_bus {
   inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, falsetto_track, tail_chop_track, shout_layer_track]
   -> drive(0.20)
   -> saturate(0.18, "tape", 0.56)
+  -> tilt(amount: 3.6, pivot: 2400, mix: 0.60)
   -> compress(ratio: 4.0, threshold: -20db)
   -> hpf(240hz, 0.10)
 }
@@ -964,6 +968,7 @@ master {
     air_bus: -11db,
   ]
   -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> tilt(amount: 0.9, pivot: 1700, mix: 0.28)
   -> compress(ratio: 1.9, threshold: -8db)
   -> saturate(0.10, "tube", 0.34)
   -> limit(ceiling: -0.25db)
