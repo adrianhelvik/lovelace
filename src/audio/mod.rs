@@ -155,18 +155,14 @@ impl AudioEngine {
 
         // Process modulation sources first (LFOs, step sequencers)
         // so their buffers are available for modulated processors
-        {
-            let mod_ctx = ProcessContext {
-                sample_rate,
-                block_size,
-                buffers: &mut self.buffers,
-                time_samples: self.time_samples,
-                tempo: self.tempo,
-                time_sig: self.time_sig,
-                mod_sources: None,
-            };
-            self.mod_registry.process(&mod_ctx);
-        }
+        self.mod_registry.process(
+            sample_rate,
+            block_size,
+            &mut self.buffers,
+            self.time_samples,
+            self.tempo,
+            self.time_sig,
+        );
         // Snapshot modulation sources once for this block to avoid repeated
         // map lookups in per-track processing paths.
         let mod_sources = self.mod_registry.sources();

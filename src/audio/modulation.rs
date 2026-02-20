@@ -510,19 +510,27 @@ impl ModulationRegistry {
     }
 
     /// Process all modulation sources and update their buffers.
-    pub fn process(&mut self, ctx: &ProcessContext) {
+    pub fn process(
+        &mut self,
+        sample_rate: f64,
+        block_size: usize,
+        buffers: &mut crate::audio::BufferPool,
+        time_samples: u64,
+        tempo: f64,
+        time_sig: (u8, u8),
+    ) {
         for (name, processor) in &mut self.processors {
             let buffer = self.sources.get_mut(name).unwrap();
-            buffer.resize(ctx.block_size, 0.0);
+            buffer.resize(block_size, 0.0);
 
-            // Create a temporary context without mod_sources to avoid recursion
+            // Modulation sources do not recursively read from other sources.
             let temp_ctx = ProcessContext {
-                sample_rate: ctx.sample_rate,
-                block_size: ctx.block_size,
-                buffers: unsafe { &mut *(ctx.buffers as *const _ as *mut _) },
-                time_samples: ctx.time_samples,
-                tempo: ctx.tempo,
-                time_sig: ctx.time_sig,
+                sample_rate,
+                block_size,
+                buffers,
+                time_samples,
+                tempo,
+                time_sig,
                 mod_sources: None,
             };
 
@@ -607,11 +615,11 @@ mod tests {
 
     #[test]
     fn test_modulation_registry() {
-        let ctx = make_ctx(44100.0, 256);
         let mut registry = ModulationRegistry::new();
+        let mut buffers = BufferPool::new(256, 4);
 
         registry.register("lfo", Box::new(Lfo::new(2.0, LfoShape::Sine)));
-        registry.process(&ctx);
+        registry.process(44100.0, 256, &mut buffers, 0, 120.0, (4, 4));
 
         let buffer = registry.get_buffer("lfo").unwrap();
         assert_eq!(buffer.len(), 256);
