@@ -561,6 +561,42 @@ fn test_wavefolder_increases_spectral_complexity() {
     );
 }
 
+#[test]
+fn test_wavefolder_named_args_mix_zero_is_transparent() {
+    let dry_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let folded_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> wavefold(amount: 3.0, symmetry: 0.2, mix: 0.0, oversample: 4)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 1.0);
+    let folded = render_to_samples(folded_source, 1.0);
+
+    let max_diff = dry
+        .iter()
+        .zip(folded.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+
+    assert!(
+        max_diff < 1e-6,
+        "wavefold named-args mix=0 should be transparent: max_diff={:.8}",
+        max_diff
+    );
+}
+
 // ============================================================================
 // Compressor Tests
 // ============================================================================

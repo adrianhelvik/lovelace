@@ -681,6 +681,66 @@ impl VM {
         (amount, cutoff, mix)
     }
 
+    fn parse_wavefold_params(args: &[Value]) -> (f64, f64, f64, usize) {
+        let default_amount = 2.0;
+        let default_symmetry = 0.0;
+        let default_mix = 1.0;
+        let default_oversample = 1usize;
+
+        if let Value::Object(obj) = &args[0] {
+            let amount = obj
+                .get("amount")
+                .or_else(|| obj.get("fold"))
+                .or_else(|| obj.get("drive"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_amount)
+                .clamp(0.0, 10.0);
+            let symmetry = obj
+                .get("symmetry")
+                .or_else(|| obj.get("bias"))
+                .or_else(|| obj.get("asymmetry"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_symmetry)
+                .clamp(-1.0, 1.0);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            let oversample = obj
+                .get("oversample")
+                .or_else(|| obj.get("os"))
+                .or_else(|| obj.get("quality"))
+                .and_then(Value::as_float)
+                .map(|v| (v.round() as i32).clamp(1, 8) as usize)
+                .unwrap_or(default_oversample);
+            return (amount, symmetry, mix, oversample);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let amount = args[0].as_float().unwrap_or(default_amount).clamp(0.0, 10.0);
+        let symmetry = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_symmetry).clamp(-1.0, 1.0)
+        } else {
+            default_symmetry
+        };
+        let mix = if provided >= 3 {
+            args[2].as_float().unwrap_or(default_mix).clamp(0.0, 1.0)
+        } else {
+            default_mix
+        };
+        let oversample = if provided >= 4 {
+            args[3]
+                .as_float()
+                .map(|v| (v.round() as i32).clamp(1, 8) as usize)
+                .unwrap_or(default_oversample)
+        } else {
+            default_oversample
+        };
+        (amount, symmetry, mix, oversample)
+    }
+
     fn parse_drive_params(args: &[Value]) -> (f64, f64) {
         let default_amount = 0.5;
         let default_mix = 1.0;
@@ -1311,10 +1371,7 @@ impl VM {
         self.define_native_variadic("wavefold", 1, 4, |vm, args| {
             use crate::stdlib::Wavefolder;
 
-            let amount = args[0].as_float().unwrap_or(2.0);
-            let symmetry = args[1].as_float().unwrap_or(0.0);
-            let mix = args[2].as_float().unwrap_or(1.0);
-            let oversample = args[3].as_float().unwrap_or(1.0) as usize;
+            let (amount, symmetry, mix, oversample) = Self::parse_wavefold_params(args);
 
             let processor = Box::new(
                 Wavefolder::new(amount)
@@ -4019,6 +4076,42 @@ mod tests {
         assert_eq!(amount, 0.65);
         assert_eq!(cutoff, 6100.0);
         assert_eq!(mix, 0.35);
+    }
+
+    #[test]
+    fn test_parse_wavefold_params_supports_positional_args() {
+        let args = [
+            Value::Float(3.2),
+            Value::Float(0.18),
+            Value::Float(0.42),
+            Value::Float(4.0),
+        ];
+        let (amount, symmetry, mix, oversample) = VM::parse_wavefold_params(&args);
+        assert_eq!(amount, 3.2);
+        assert_eq!(symmetry, 0.18);
+        assert_eq!(mix, 0.42);
+        assert_eq!(oversample, 4);
+    }
+
+    #[test]
+    fn test_parse_wavefold_params_supports_object_args() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("fold".to_string(), Value::Float(2.6));
+        obj.insert("bias".to_string(), Value::Float(-0.12));
+        obj.insert("wet".to_string(), Value::Float(0.55));
+        obj.insert("quality".to_string(), Value::Float(6.0));
+        let args = [
+            Value::Object(vm.heap.alloc(obj)),
+            Value::None,
+            Value::None,
+            Value::None,
+        ];
+        let (amount, symmetry, mix, oversample) = VM::parse_wavefold_params(&args);
+        assert_eq!(amount, 2.6);
+        assert_eq!(symmetry, -0.12);
+        assert_eq!(mix, 0.55);
+        assert_eq!(oversample, 6);
     }
 
     #[test]
