@@ -101,14 +101,16 @@ impl SampleData {
 
             match chunk_id {
                 b"fmt " => {
+                    if chunk_len < 16 {
+                        return Err(SampleError::InvalidFormat(format!(
+                            "fmt chunk too small: {} bytes",
+                            chunk_len
+                        )));
+                    }
                     let mut fmt_data = vec![0u8; chunk_len];
                     reader.read_exact(&mut fmt_data)?;
                     if pad == 1 {
                         reader.seek(SeekFrom::Current(1))?;
-                    }
-
-                    if fmt_data.len() < 16 {
-                        return Err(SampleError::InvalidFormat("fmt chunk too small".into()));
                     }
 
                     audio_format = u16::from_le_bytes([fmt_data[0], fmt_data[1]]);
@@ -410,6 +412,24 @@ mod tests {
             let err = SampleData::load_wav(path).expect_err("zero channels must fail");
             assert!(
                 err.to_string().contains("channel count"),
+                "unexpected error: {}",
+                err
+            );
+        });
+    }
+
+    #[test]
+    fn test_load_wav_rejects_small_fmt_chunk() {
+        // Deliberately malformed fmt chunk (< 16 bytes).
+        let wav = make_wav(
+            vec![1, 0, 1, 0, 0, 0, 0, 0],
+            Vec::new(),
+            vec![0, 0, 0, 0],
+        );
+        with_temp_wav(&wav, |path| {
+            let err = SampleData::load_wav(path).expect_err("small fmt chunk must fail");
+            assert!(
+                err.to_string().contains("fmt chunk too small"),
                 "unexpected error: {}",
                 err
             );
