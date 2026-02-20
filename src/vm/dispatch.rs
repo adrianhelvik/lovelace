@@ -2371,14 +2371,37 @@ impl VM {
                 }
 
                 OpCode::SetIndex => {
-                    let _value = self.stack.pop();
+                    let value = self.stack.pop();
                     let index = self.stack.pop();
                     let object = self.stack.pop();
-                    return Err(RuntimeError::new(format!(
-                        "index assignment is not supported yet: {}[{}] = ...",
-                        object.type_name(),
-                        index.type_name()
-                    )));
+                    let updated = match (object, index) {
+                        (Value::Array(arr), Value::Int(i)) => {
+                            let len = arr.len() as i64;
+                            let idx_i64 = if i < 0 { len + i } else { i };
+                            if idx_i64 < 0 || idx_i64 >= len {
+                                return Err(RuntimeError::new(format!(
+                                    "array index out of bounds: {} for len {}",
+                                    i, len
+                                )));
+                            }
+                            let mut new_arr = (*arr).clone();
+                            new_arr[idx_i64 as usize] = value;
+                            Value::Array(self.heap.alloc(new_arr))
+                        }
+                        (Value::Object(obj), Value::String(key)) => {
+                            let mut new_obj = (*obj).clone();
+                            new_obj.insert(key.to_string(), value);
+                            Value::Object(self.heap.alloc(new_obj))
+                        }
+                        (object, index) => {
+                            return Err(RuntimeError::new(format!(
+                                "cannot assign {} with index {}",
+                                object.type_name(),
+                                index.type_name()
+                            )));
+                        }
+                    };
+                    self.stack.push(updated);
                 }
 
                 OpCode::GetProperty => {
@@ -2408,13 +2431,22 @@ impl VM {
                         Value::String(s) => s.to_string(),
                         _ => return Err(RuntimeError::new("invalid property name")),
                     };
-                    let _value = self.stack.pop();
+                    let value = self.stack.pop();
                     let object = self.stack.pop();
-                    return Err(RuntimeError::new(format!(
-                        "property assignment is not supported yet: {}.{} = ...",
-                        object.type_name(),
-                        name
-                    )));
+                    let updated = match object {
+                        Value::Object(obj) => {
+                            let mut new_obj = (*obj).clone();
+                            new_obj.insert(name, value);
+                            Value::Object(self.heap.alloc(new_obj))
+                        }
+                        object => {
+                            return Err(RuntimeError::new(format!(
+                                "cannot set property on {}",
+                                object.type_name()
+                            )));
+                        }
+                    };
+                    self.stack.push(updated);
                 }
 
                 OpCode::SetDuration => {
@@ -3156,66 +3188,124 @@ mod tests {
     }
 
     #[test]
-    fn test_set_index_returns_runtime_error() {
+    fn test_set_index_updates_array_without_mutating_original() {
+        use std::rc::Rc;
+
         let mut vm = VM::new();
-        let mut chunk = Chunk::new("set_index_err");
+        let mut chunk = Chunk::new("set_index_cow");
 
         let one = chunk.add_constant(Value::Int(1));
         let zero = chunk.add_constant(Value::Int(0));
         let nine = chunk.add_constant(Value::Int(9));
+        let arr_name = chunk.add_constant(Value::String(Rc::from("arr")));
+        let arr2_name = chunk.add_constant(Value::String(Rc::from("arr2")));
 
+        // arr = [1]
         chunk.write(OpCode::Const as u8, 1);
         chunk.write(one as u8, 1);
         chunk.write(OpCode::MakeArray as u8, 1);
         chunk.write_u16(1, 1);
+        chunk.write(OpCode::DefineGlobal as u8, 1);
+        chunk.write_u16(arr_name, 1);
 
+        // arr2 = arr[0] <- 9
+        chunk.write(OpCode::GetGlobal as u8, 1);
+        chunk.write_u16(arr_name, 1);
         chunk.write(OpCode::Const as u8, 1);
         chunk.write(zero as u8, 1);
         chunk.write(OpCode::Const as u8, 1);
         chunk.write(nine as u8, 1);
         chunk.write(OpCode::SetIndex as u8, 1);
+        chunk.write(OpCode::DefineGlobal as u8, 1);
+        chunk.write_u16(arr2_name, 1);
+
+        // Read arr[0]
+        chunk.write(OpCode::GetGlobal as u8, 1);
+        chunk.write_u16(arr_name, 1);
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(zero as u8, 1);
+        chunk.write(OpCode::GetIndex as u8, 1);
+
+        // Read arr2[0]
+        chunk.write(OpCode::GetGlobal as u8, 1);
+        chunk.write_u16(arr2_name, 1);
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(zero as u8, 1);
+        chunk.write(OpCode::GetIndex as u8, 1);
+
+        // Return [arr[0], arr2[0]]
+        chunk.write(OpCode::MakeArray as u8, 1);
+        chunk.write_u16(2, 1);
         chunk.write(OpCode::Return as u8, 1);
 
-        let err = vm.run(&chunk).expect_err("SetIndex should error until mutable containers are implemented");
-        assert!(
-            err.to_string().contains("index assignment is not supported yet"),
-            "unexpected error: {}",
-            err
-        );
+        let result = vm.run(&chunk).expect("SetIndex should produce a new array");
+        let pair = match result {
+            Value::Array(values) => values,
+            other => panic!("expected array result, got {}", other.type_name()),
+        };
+        assert_eq!(pair.len(), 2);
+        assert_eq!(pair[0], Value::Int(1), "original array should remain unchanged");
+        assert_eq!(pair[1], Value::Int(9), "updated array should contain new value");
     }
 
     #[test]
-    fn test_set_property_returns_runtime_error() {
+    fn test_set_property_updates_object_without_mutating_original() {
         use std::rc::Rc;
 
         let mut vm = VM::new();
-        let mut chunk = Chunk::new("set_property_err");
+        let mut chunk = Chunk::new("set_property_cow");
 
         let key = chunk.add_constant(Value::String(Rc::from("tone")));
         let v1 = chunk.add_constant(Value::Int(1));
         let v2 = chunk.add_constant(Value::Int(2));
+        let obj_name = chunk.add_constant(Value::String(Rc::from("obj")));
+        let obj2_name = chunk.add_constant(Value::String(Rc::from("obj2")));
 
-        // Build object: { tone: 1 }
+        // obj = { tone: 1 }
         chunk.write(OpCode::Const as u8, 1);
         chunk.write(key as u8, 1);
         chunk.write(OpCode::Const as u8, 1);
         chunk.write(v1 as u8, 1);
         chunk.write(OpCode::MakeObject as u8, 1);
         chunk.write_u16(1, 1);
+        chunk.write(OpCode::DefineGlobal as u8, 1);
+        chunk.write_u16(obj_name, 1);
 
-        // Attempt: obj.tone = 2
+        // obj2 = obj.tone <- 2
+        chunk.write(OpCode::GetGlobal as u8, 1);
+        chunk.write_u16(obj_name, 1);
         chunk.write(OpCode::Const as u8, 1);
         chunk.write(v2 as u8, 1);
         chunk.write(OpCode::SetProperty as u8, 1);
         chunk.write_u16(key, 1);
+        chunk.write(OpCode::DefineGlobal as u8, 1);
+        chunk.write_u16(obj2_name, 1);
+
+        // Read obj.tone
+        chunk.write(OpCode::GetGlobal as u8, 1);
+        chunk.write_u16(obj_name, 1);
+        chunk.write(OpCode::GetProperty as u8, 1);
+        chunk.write_u16(key, 1);
+
+        // Read obj2.tone
+        chunk.write(OpCode::GetGlobal as u8, 1);
+        chunk.write_u16(obj2_name, 1);
+        chunk.write(OpCode::GetProperty as u8, 1);
+        chunk.write_u16(key, 1);
+
+        // Return [obj.tone, obj2.tone]
+        chunk.write(OpCode::MakeArray as u8, 1);
+        chunk.write_u16(2, 1);
         chunk.write(OpCode::Return as u8, 1);
 
-        let err = vm.run(&chunk).expect_err("SetProperty should error until mutable containers are implemented");
-        assert!(
-            err.to_string().contains("property assignment is not supported yet"),
-            "unexpected error: {}",
-            err
-        );
+        let result = vm.run(&chunk).expect("SetProperty should produce a new object");
+        let pair = match result {
+            Value::Array(values) => values,
+            other => panic!("expected array result, got {}", other.type_name()),
+        };
+        assert_eq!(pair.len(), 2);
+        assert_eq!(pair[0], Value::Int(1), "original object should remain unchanged");
+        assert_eq!(pair[1], Value::Int(2), "updated object should contain new property value");
     }
 
     #[test]
