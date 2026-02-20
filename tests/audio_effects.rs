@@ -299,6 +299,63 @@ fn test_drive_limits_output() {
     );
 }
 
+#[test]
+fn test_bitcrush_mix_controls_dry_wet_balance() {
+    let dry_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let mix0_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> bitcrush(bits: 4, rate: 0.5, mix: 0.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let mix1_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> bitcrush(bits: 4, rate: 0.5, mix: 1.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 1.0);
+    let mix0 = render_to_samples(mix0_source, 1.0);
+    let mix1 = render_to_samples(mix1_source, 1.0);
+
+    let max_diff_mix0 = dry
+        .iter()
+        .zip(mix0.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+
+    let max_diff_mix1 = dry
+        .iter()
+        .zip(mix1.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+
+    assert!(
+        max_diff_mix0 < 1e-5,
+        "bitcrush mix=0.0 should be near-transparent: max_diff={:.8}",
+        max_diff_mix0
+    );
+    assert!(
+        max_diff_mix1 > 1e-3,
+        "bitcrush mix=1.0 should alter the signal: max_diff={:.8}",
+        max_diff_mix1
+    );
+}
+
 // ============================================================================
 // Wavefolder Tests
 // ============================================================================

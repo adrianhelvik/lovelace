@@ -580,6 +580,7 @@ impl Processor for Chorus {
 pub struct Bitcrush {
     bits: f64,
     rate_reduction: f64,
+    mix: f64,
     sample_hold: f32,
     sample_count: usize,
 }
@@ -591,9 +592,33 @@ impl Bitcrush {
     pub fn new(bits: f64, rate_reduction: f64) -> Self {
         Self {
             bits: bits.clamp(1.0, 16.0),
-            rate_reduction: rate_reduction.clamp(1.0, 64.0),
+            rate_reduction: Self::clamp_rate_reduction(rate_reduction),
+            mix: 1.0,
             sample_hold: 0.0,
             sample_count: 0,
+        }
+    }
+
+    pub fn with_mix(mut self, mix: f64) -> Self {
+        self.mix = mix.clamp(0.0, 1.0);
+        self
+    }
+
+    fn clamp_rate_reduction(rate_reduction: f64) -> f64 {
+        rate_reduction.clamp(1.0, 64.0)
+    }
+
+    fn normalized_rate_to_reduction(rate: f64) -> f64 {
+        let rate = if rate.is_finite() { rate } else { 1.0 };
+        // Accept normalized sample-rate values (0..1], where 1 = no reduction.
+        // Example: rate=0.5 => hold every 2 samples.
+        if rate <= 1.0 {
+            let min_rate = 1.0 / 64.0;
+            let safe_rate = rate.max(min_rate);
+            Self::clamp_rate_reduction(1.0 / safe_rate)
+        } else {
+            // Backward-compatible absolute reduction factor mode.
+            Self::clamp_rate_reduction(rate)
         }
     }
 }
@@ -603,7 +628,8 @@ impl Processor for Bitcrush {
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
 
         let levels = (2.0_f64.powf(self.bits) - 1.0) as f32;
-        let hold_period = self.rate_reduction as usize;
+        let hold_period = self.rate_reduction.round().max(1.0) as usize;
+        let mix = self.mix as f32;
 
         for (i, sample) in output.iter_mut().enumerate() {
             let dry = input.get(i).copied().unwrap_or(0.0);
@@ -616,14 +642,17 @@ impl Processor for Bitcrush {
 
             self.sample_count = (self.sample_count + 1) % hold_period.max(1);
 
-            *sample = self.sample_hold;
+            let wet = self.sample_hold;
+            *sample = dry * (1.0 - mix) + wet * mix;
         }
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "bits" | "depth" => self.bits = (value as f64).clamp(1.0, 16.0),
-            "rate" | "reduction" => self.rate_reduction = (value as f64).clamp(1.0, 64.0),
+            "rate" => self.rate_reduction = Self::normalized_rate_to_reduction(value as f64),
+            "reduction" => self.rate_reduction = Self::clamp_rate_reduction(value as f64),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
             _ => {}
         }
     }
@@ -638,7 +667,9 @@ impl Processor for Bitcrush {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Bitcrush::new(self.bits, self.rate_reduction)))
+        let mut cloned = Bitcrush::new(self.bits, self.rate_reduction);
+        cloned.mix = self.mix;
+        Some(Box::new(cloned))
     }
 }
 
@@ -2106,6 +2137,46 @@ mod tests {
         let mut out_a = vec![0.0f32; 64];
         let mut out_b = vec![0.0f32; 64];
         sat.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
+    }
+
+    #[test]
+    fn test_bitcrush_mix_zero_passthrough() {
+        let ctx = make_ctx(44100.0, 64);
+        let input: Vec<f32> = (0..64).map(|i| i as f32 / 64.0).collect();
+
+        let mut bitcrush = Bitcrush::new(4.0, 8.0);
+        bitcrush.set_param("mix", 0.0);
+
+        let mut output = vec![0.0f32; 64];
+        bitcrush.process(&ctx, &[&input], &mut output);
+        assert_buffers_close(&input, &output, 1e-7);
+    }
+
+    #[test]
+    fn test_bitcrush_rate_param_accepts_normalized_values() {
+        let mut bitcrush = Bitcrush::new(16.0, 1.0);
+        bitcrush.set_param("rate", 0.5);
+        assert!(
+            (bitcrush.rate_reduction - 2.0).abs() < 1e-9,
+            "rate=0.5 should map to a 2-sample hold period, got {}",
+            bitcrush.rate_reduction
+        );
+    }
+
+    #[test]
+    fn test_bitcrush_clone_preserves_mix() {
+        let ctx = make_ctx(44100.0, 64);
+        let input = vec![0.6f32; 64];
+
+        let mut bitcrush = Bitcrush::new(6.0, 8.0);
+        bitcrush.set_param("mix", 0.35);
+        let mut cloned = bitcrush.clone_processor().expect("bitcrush should clone");
+
+        let mut out_a = vec![0.0f32; 64];
+        let mut out_b = vec![0.0f32; 64];
+        bitcrush.process(&ctx, &[&input], &mut out_a);
         cloned.process(&ctx, &[&input], &mut out_b);
         assert_buffers_close(&out_a, &out_b, 1e-6);
     }

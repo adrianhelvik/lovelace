@@ -914,15 +914,16 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("bitcrush", 2, |vm, args| {
+        self.define_native_variadic("bitcrush", 1, 3, |vm, args| {
             use crate::stdlib::Bitcrush;
             let bits = args[0].as_float().unwrap_or(8.0);
             let rate_reduction = args[1].as_float().unwrap_or(4.0);
-            let processor = Box::new(Bitcrush::new(bits, rate_reduction));
+            let mix = args[2].as_float().unwrap_or(1.0);
+            let processor = Bitcrush::new(bits, rate_reduction).with_mix(mix);
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Box::new(processor));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -3492,6 +3493,10 @@ mod tests {
         let native = vm.natives.get("eq").expect("eq should exist");
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 4);
+
+        let native = vm.natives.get("bitcrush").expect("bitcrush should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 3);
 
         let native = vm.natives.get("limit").expect("limit should exist");
         assert_eq!(native.min_arity, 1);
