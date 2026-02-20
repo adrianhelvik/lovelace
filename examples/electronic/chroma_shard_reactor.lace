@@ -1,0 +1,246 @@
+// =============================================================================
+// Chroma Shard Reactor
+// Large-form electro/industrial arrangement emphasizing controlled bitcrush
+// blending (mix + normalized rate) in melodic and percussion lanes.
+// =============================================================================
+
+const BPM = 160
+
+pattern kick_main {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_rush {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_grid {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_core {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_burst {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern subline {
+  F1:1/4 >> C2:1/8 >> D#2:1/8 >> F1:1/4 >> G1:1/4
+}
+
+pattern bass_motor {
+  F2:1/8 >> F2:1/8 >> G#2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> G#2:1/8 >> F2:1/8
+}
+
+pattern bass_counter {
+  F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> G#2:1/4
+}
+
+pattern lead_line_a {
+  C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> C6:1/4 >> G#5:1/8 >> F5:1/8
+}
+
+pattern lead_line_b {
+  G#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
+}
+
+pattern pad_field {
+  [F3 G#3 C4]:2 >> [D#3 G3 A#3]:2
+}
+
+pattern arp_shards {
+  F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
+  >> F6:1/16 >> D#6:1/16 >> C6:1/16 >> G#5:1/16
+  >> F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
+  >> F6:1/16 >> C6:1/16 >> G#5:1/16 >> F5:1/16
+}
+
+synth SubCore = sine(43hz)
+  -> lpf(170hz, 0.10)
+  -> drive(1.0)
+
+synth BassForge = supersaw(49hz, 7, 22, 0.84)
+  -> ladder(610hz, 0.89, 0.34, 0.24)
+  -> formant(0.60, 0.27)
+  -> drive(2.5)
+
+synth BassShard = supersaw(49hz, 7, 31, 0.89)
+  -> ladder(570hz, 0.94, 0.42, 0.29)
+  -> formant(0.72, 0.35)
+  -> drive(3.0)
+  -> wavefold(2.4)
+
+synth LeadPrism = square(440hz)
+  -> hpf(340hz, 0.18)
+  -> eq_peak(3920, 4.3, 2.0)
+  -> bitcrush(bits: 9, rate: 0.75, mix: 0.22)
+  -> delay(0.1875, 0.34, 0.22)
+
+synth LeadHalo = saw(440hz)
+  -> hpf(260hz, 0.15)
+  -> chorus(0.35, 6.8, 0.41)
+  -> bitcrush(bits: 10, rate: 0.85, mix: 0.16)
+  -> delay(0.25, 0.28, 0.20)
+
+synth PadGlass = saw(220hz)
+  -> lpf(1900hz, 0.18)
+  -> chorus(0.36, 6.0, 0.44)
+  -> reverb(0.86, 0.31, 0.33, 0.86)
+
+synth ArpWire = saw(880hz)
+  -> hpf(560hz, 0.12)
+  -> bitcrush(bits: 8, rate: 0.50, mix: 0.28)
+  -> delay(0.125, 0.31, 0.29)
+  -> reverb(0.68, 0.21, 0.16, 0.78)
+
+track kick_track {
+  kick(0.45) plays kick_main
+}
+
+track kick_rush_track {
+  kick(0.92) plays kick_rush
+}
+
+track snare_track {
+  snare(0.80) plays snare_grid
+}
+
+track hats_track {
+  hat(0.03) plays hats_core
+  -> bitcrush(bits: 7, rate: 0.60, mix: 0.25)
+}
+
+track hats_open_track {
+  hat(0.10) plays hats_burst
+  -> bitcrush(bits: 6, rate: 0.45, mix: 0.30)
+}
+
+track sub_track {
+  SubCore plays subline
+  -> compressor(-18, 2.8, 0.01, 0.10)
+}
+
+track bass_a_track {
+  BassForge plays bass_motor
+  -> compressor(-16, 4.4, 0.01, 0.07)
+}
+
+track bass_b_track {
+  BassShard plays bass_counter
+  -> compressor(-15, 4.9, 0.01, 0.07)
+}
+
+track lead_a_track {
+  LeadPrism plays lead_line_a
+}
+
+track lead_b_track {
+  LeadHalo plays lead_line_b
+}
+
+track pad_track {
+  PadGlass plays pad_field
+}
+
+track arp_track {
+  ArpWire plays arp_shards
+}
+
+section ingress {
+  pad_track
+  kick_track
+}
+
+section forge {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section fracture {
+  sub_track
+  bass_b_track
+  kick_rush_track
+  snare_track
+  hats_track
+  lead_a_track
+}
+
+section overload {
+  sub_track
+  bass_b_track
+  kick_rush_track
+  snare_track
+  hats_open_track
+  lead_a_track
+  lead_b_track
+  pad_track
+  arp_track
+}
+
+section residue {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  lead_b_track
+  arp_track
+}
+
+song chroma_shard_reactor {
+  ctx tempo = BPM
+  ctx time = 4/4
+  ingress
+  forge
+  fracture
+  overload
+  overload
+  residue
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_rush_track, snare_track, hats_track, hats_open_track]
+  -> compress(ratio: 2.7, threshold: -10db)
+}
+
+bus low_bus {
+  inputs: []
+  -> compress(ratio: 2.3, threshold: -11db)
+}
+
+bus lead_bus {
+  inputs: [lead_a_track, lead_b_track, arp_track]
+  -> compress(ratio: 2.1, threshold: -12db)
+}
+
+bus pad_bus {
+  inputs: [pad_track]
+  -> compress(ratio: 1.9, threshold: -13db)
+}
+
+// Imperative routing for low end.
+send(sub_track, low_bus)
+send(bass_a_track, low_bus)
+send(bass_b_track, low_bus)
+
+master {
+  mix [
+    drums_bus: -1db,
+    low_bus: -2db,
+    lead_bus: -3db,
+    pad_bus: -4db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(chroma_shard_reactor)
