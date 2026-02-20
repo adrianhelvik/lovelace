@@ -523,113 +523,113 @@ track noise_bed_track {
 
 section intro {
   kick_intro_track
-  chords_intro_track
-  pluck_track
-  reverse_track
-  riser_short_track
+  chords_intro_track |> pan(-0.08)
+  pluck_track |> pan(0.12)
+  reverse_track |> pan(-0.24)
+  riser_short_track |> pan(0.30)
 }
 
 section verse_a {
   kick_track
   snare_track
-  hats_track
+  hats_track |> pan(0.18)
   bass_verse_track
   sub_track
-  chords_track
-  pluck_track
-  whisper_track
+  chords_track |> pan(-0.08)
+  pluck_track |> pan(0.12)
+  whisper_track |> pan(0.20)
 }
 
 section pre_chorus_a {
   kick_track
   snare_track
-  hats_fast_track
+  hats_fast_track |> pan(0.24)
   bass_pre_track
   sub_track
-  chords_pre_track
-  riser_short_track
-  noise_bed_track
+  chords_pre_track |> pan(-0.08)
+  riser_short_track |> pan(0.30)
+  noise_bed_track |> pan(0.28)
 }
 
 section chorus_a {
   kick_chorus_track
   snare_track
-  clap_track
-  hats_fast_track
-  perc_track
+  clap_track |> pan(-0.15)
+  hats_fast_track |> pan(0.24)
+  perc_track |> pan(-0.22)
   bass_chorus_track
   sub_chorus_track
-  chords_chorus_track
+  chords_chorus_track |> pan(-0.08)
   lead_track
-  lead_response_track
-  harmony_hi_track
-  harmony_low_track
-  sparkle_track
+  lead_response_track |> pan(-0.22)
+  harmony_hi_track |> pan(0.30)
+  harmony_low_track |> pan(-0.28)
+  sparkle_track |> pan(0.34)
   impact_track
 }
 
 section post_chorus_a {
   kick_track
-  hats_track
+  hats_track |> pan(0.18)
   bass_dropout_track
   sub_break_track
-  chords_post_track
-  counter_track
-  downlifter_track
+  chords_post_track |> pan(-0.08)
+  counter_track |> pan(-0.32)
+  downlifter_track |> pan(-0.32)
 }
 
 section verse_b {
   kick_track
   snare_track
-  hats_track
+  hats_track |> pan(0.18)
   bass_verse_track
   sub_track
-  chords_track
-  pluck_track
-  whisper_track
-  adlib_track
+  chords_track |> pan(-0.08)
+  pluck_track |> pan(0.12)
+  whisper_track |> pan(0.20)
+  adlib_track |> pan(-0.18)
 }
 
 section pre_chorus_b {
   kick_track
   snare_track
-  hats_fast_track
+  hats_fast_track |> pan(0.24)
   bass_pre_track
   sub_track
-  chords_pre_track
-  lead_throw_track
-  riser_long_track
-  noise_bed_track
+  chords_pre_track |> pan(-0.08)
+  lead_throw_track |> pan(0.16)
+  riser_long_track |> pan(0.30)
+  noise_bed_track |> pan(0.28)
 }
 
 section chorus_b {
   kick_chorus_track
   snare_track
-  clap_track
-  hats_fast_track
-  perc_track
+  clap_track |> pan(-0.15)
+  hats_fast_track |> pan(0.24)
+  perc_track |> pan(-0.22)
   bass_chorus_track
   sub_chorus_track
-  chords_chorus_track
+  chords_chorus_track |> pan(-0.08)
   lead_track
-  lead_response_track
-  octave_lead_track
-  harmony_hi_track
-  harmony_low_track
-  shout_layer_track
-  sparkle_track
+  lead_response_track |> pan(-0.22)
+  octave_lead_track |> pan(0.10)
+  harmony_hi_track |> pan(0.30)
+  harmony_low_track |> pan(-0.28)
+  shout_layer_track |> pan(0.26)
+  sparkle_track |> pan(0.34)
   impact_track
-  adlib_track
+  adlib_track |> pan(-0.18)
 }
 
 section post_chorus_b {
   kick_track
-  hats_track
+  hats_track |> pan(0.18)
   bass_dropout_track
   sub_break_track
-  chords_post_track
-  counter_track
-  downlifter_track
+  chords_post_track |> pan(-0.08)
+  counter_track |> pan(-0.32)
+  downlifter_track |> pan(-0.32)
 }
 
 section breakdown {
@@ -637,69 +637,69 @@ section breakdown {
   snare_fill_track
   sub_break_track
   bass_dropout_track
-  chords_bridge_track
-  bridge_spoken_track
-  vocal_air_track
-  reverse_track
+  chords_bridge_track |> pan(-0.08)
+  bridge_spoken_track |> pan(-0.12)
+  vocal_air_track |> pan(0.38)
+  reverse_track |> pan(-0.24)
 }
 
 section bridge {
   kick_dropout_track
   snare_fill_track
-  hats_track
+  hats_track |> pan(0.18)
   sub_break_track
   bass_pre_track
-  chords_bridge_track
-  lead_response_track
-  bridge_spoken_track
-  whisper_track
-  arp_lift_track
-  reverse_track
+  chords_bridge_track |> pan(-0.08)
+  lead_response_track |> pan(-0.22)
+  bridge_spoken_track |> pan(-0.12)
+  whisper_track |> pan(0.20)
+  arp_lift_track |> pan(0.22)
+  reverse_track |> pan(-0.24)
 }
 
 section final_build {
   kick_track
   snare_fill_track
-  hats_fast_track
+  hats_fast_track |> pan(0.24)
   bass_pre_track
   sub_track
-  chords_pre_track
-  lead_throw_track
-  riser_long_track
-  noise_bed_track
-  vocal_air_track
-  arp_lift_track
+  chords_pre_track |> pan(-0.08)
+  lead_throw_track |> pan(0.16)
+  riser_long_track |> pan(0.30)
+  noise_bed_track |> pan(0.28)
+  vocal_air_track |> pan(0.38)
+  arp_lift_track |> pan(0.22)
 }
 
 section final_chorus {
   kick_chorus_track
   snare_track
   snare_fill_track
-  clap_track
-  hats_fast_track
-  perc_track
+  clap_track |> pan(-0.15)
+  hats_fast_track |> pan(0.24)
+  perc_track |> pan(-0.22)
   bass_chorus_track
   sub_chorus_track
-  chords_chorus_track
+  chords_chorus_track |> pan(-0.08)
   lead_track
-  lead_response_track
-  lead_throw_track
-  octave_lead_track
-  harmony_hi_track
-  harmony_low_track
-  shout_layer_track
-  adlib_final_track
-  vocal_air_track
-  arp_lift_track
-  sparkle_track
+  lead_response_track |> pan(-0.22)
+  lead_throw_track |> pan(0.16)
+  octave_lead_track |> pan(0.10)
+  harmony_hi_track |> pan(0.30)
+  harmony_low_track |> pan(-0.28)
+  shout_layer_track |> pan(0.26)
+  adlib_final_track |> pan(-0.18)
+  vocal_air_track |> pan(0.38)
+  arp_lift_track |> pan(0.22)
+  sparkle_track |> pan(0.34)
   impact_track
 }
 
 section outro {
   kick_intro_track
-  chords_intro_track
-  pluck_track
-  downlifter_track
+  chords_intro_track |> pan(-0.08)
+  pluck_track |> pan(0.12)
+  downlifter_track |> pan(-0.32)
 }
 
 song complex_pop_song {
