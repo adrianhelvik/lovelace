@@ -724,7 +724,8 @@ impl LowerCtx {
             },
             "math" => match name {
                 "sin" | "cos" | "tan" | "sqrt" | "abs" | "floor" | "ceil" | "round"
-                | "min" | "max" | "pow" | "clamp" | "lerp" => Some(name),
+                | "min" | "max" | "pow" | "clamp" | "lerp"
+                | "random" | "randomInt" | "randomChoice" | "seed" => Some(name),
                 _ => None,
             },
             "array" => match name {

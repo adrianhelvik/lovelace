@@ -6,6 +6,7 @@
 mod audio_fft;
 
 use audio_fft::*;
+use lovelace::RenderConfig;
 
 const SAMPLE_RATE: f64 = 44100.0;
 
@@ -248,6 +249,54 @@ fn test_send_track_to_bus_routes_into_master_mix() {
         "master bus level should attenuate track routed via send(): dry={:.6}, sent={:.6}",
         dry_rms,
         sent_rms
+    );
+}
+
+#[test]
+fn test_seeded_random_render_is_reproducible() {
+    let source = r#"
+        pattern p { A4:1/8 >> C5:1/8 >> E5:1/8 >> G5:1/8 }
+        synth S = saw(440hz) -> drive(random(0.5, 4.0))
+        track t { S plays p }
+        section a { t }
+        song s { a a a }
+        play(s)
+    "#;
+
+    let cfg_a = RenderConfig {
+        sample_rate: 44100.0,
+        duration_seconds: 2.0,
+        channels: 1,
+        rng_seed: Some(77),
+    };
+    let cfg_b = RenderConfig {
+        sample_rate: 44100.0,
+        duration_seconds: 2.0,
+        channels: 1,
+        rng_seed: Some(77),
+    };
+    let cfg_c = RenderConfig {
+        sample_rate: 44100.0,
+        duration_seconds: 2.0,
+        channels: 1,
+        rng_seed: Some(78),
+    };
+
+    let a = lovelace::render_to_samples(source, &cfg_a).expect("render a should succeed");
+    let b = lovelace::render_to_samples(source, &cfg_b).expect("render b should succeed");
+    let c = lovelace::render_to_samples(source, &cfg_c).expect("render c should succeed");
+
+    assert_eq!(a, b, "same seed should produce identical sample stream");
+
+    let max_diff = a
+        .iter()
+        .zip(c.iter())
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_diff > 1e-6,
+        "different seeds should produce different sample stream: max_diff={:.8}",
+        max_diff
     );
 }
 

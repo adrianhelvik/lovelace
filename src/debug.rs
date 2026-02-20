@@ -225,6 +225,7 @@ pub fn render_to_samples(source: &str, duration_secs: f64) -> Result<Vec<f32>, c
         sample_rate: 44100.0,
         channels: 1, // Mono for easier analysis
         duration_seconds: duration_secs,
+        rng_seed: None,
     };
 
     // Keep analysis-path behavior consistent with WAV output: clamp to [-1, 1].

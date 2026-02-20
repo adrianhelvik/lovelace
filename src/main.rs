@@ -117,6 +117,7 @@ fn default_config() -> RenderConfig {
         sample_rate: 44100.0,
         duration_seconds: 3.0,
         channels: 2,
+        rng_seed: None,
     }
 }
 
@@ -129,6 +130,7 @@ fn print_usage(binary: &str) {
          --duration <seconds>    Render/play duration in seconds (default: 3.0)\n\
          --sample-rate <hz>      Sample rate (default: 44100)\n\
          --channels <n>          Channel count (default: 2)\n\
+         --seed <u64>            Set RNG seed for deterministic random() output\n\
          --analyze               Print overall + per-channel audio stats\n\
          --analyze-json          Print audio stats as single-line JSON\n\
          --analyze-json-out <p>  Write audio stats JSON to path <p>\n\
@@ -422,6 +424,12 @@ fn parse_usize_flag(flag: &str, value: &str) -> Result<usize, String> {
     Ok(parsed)
 }
 
+fn parse_u64_flag(flag: &str, value: &str) -> Result<u64, String> {
+    value
+        .parse::<u64>()
+        .map_err(|_| format!("{flag} expects an unsigned integer, got '{value}'"))
+}
+
 fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     let binary = args.first().map(String::as_str).unwrap_or("lovelace");
     if args.len() >= 2 && args[1] == "--list-examples" {
@@ -555,6 +563,20 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
                 }
                 match parse_usize_flag("--channels", &args[i]) {
                     Ok(v) => config.channels = v,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return Err(1);
+                    }
+                }
+            }
+            "--seed" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("--seed expects an unsigned integer");
+                    return Err(1);
+                }
+                match parse_u64_flag("--seed", &args[i]) {
+                    Ok(v) => config.rng_seed = Some(v),
                     Err(e) => {
                         eprintln!("{e}");
                         return Err(1);
@@ -878,6 +900,7 @@ fn render_to_wav(
         sample_rate: config.sample_rate,
         duration_seconds: config.duration_seconds,
         channels: config.channels,
+        rng_seed: config.rng_seed,
     };
     let samples = match render_file_to_samples(path, &config) {
         Ok(samples) => samples,
@@ -1111,6 +1134,19 @@ mod tests {
         assert!(opts.analyze_output);
         assert!(opts.analyze_json);
         assert_eq!(opts.analyze_json_out.as_deref(), Some("/tmp/lovelace_stats.json"));
+    }
+
+    #[test]
+    fn test_parse_args_supports_seed_flag() {
+        let args = vec![
+            "lovelace".to_string(),
+            "examples/electronic/arcology_pulse.lace".to_string(),
+            "--render".to_string(),
+            "--seed".to_string(),
+            "123456".to_string(),
+        ];
+        let opts = parse_args(&args).expect("parse_args should accept --seed");
+        assert_eq!(opts.config.rng_seed, Some(123456));
     }
 
     #[test]

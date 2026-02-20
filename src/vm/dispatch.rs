@@ -221,6 +221,8 @@ pub struct VM {
     pub audio: Option<AudioEngine>,
     /// Bus name -> track names routed to that bus.
     bus_track_routes: HashMap<String, Vec<String>>,
+    /// VM-level RNG state used by random helpers.
+    random_state: u64,
     /// Base path for resolving relative file references (e.g. in `file()`).
     base_path: Option<PathBuf>,
     /// When set, the dispatch loop returns early when a Return opcode
@@ -230,6 +232,8 @@ pub struct VM {
 }
 
 impl VM {
+    const DEFAULT_RANDOM_SEED: u64 = 12_345;
+
     pub fn new() -> Self {
         let mut vm = Self {
             stack: Stack::new(),
@@ -242,6 +246,7 @@ impl VM {
             natives: HashMap::new(),
             audio: None,
             bus_track_routes: HashMap::new(),
+            random_state: Self::DEFAULT_RANDOM_SEED,
             base_path: None,
             return_depth: None,
         };
@@ -260,6 +265,19 @@ impl VM {
     pub fn with_base_path(mut self, base_path: PathBuf) -> Self {
         self.base_path = Some(base_path);
         self
+    }
+
+    /// Set RNG seed for deterministic random() / randomInt() / randomChoice().
+    pub fn set_random_seed(&mut self, seed: u64) {
+        self.random_state = seed;
+    }
+
+    fn next_random_f64(&mut self) -> f64 {
+        self.random_state = self
+            .random_state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.random_state >> 33) as f64 / (1u64 << 31) as f64
     }
 
     fn register_natives(&mut self) {
@@ -306,6 +324,53 @@ impl VM {
             let b = args[1].as_float().unwrap_or(0.0);
             let t = args[2].as_float().unwrap_or(0.0);
             Ok(Value::Float(a + (b - a) * t))
+        });
+        self.define_native_variadic("random", 0, 2, |vm, args| {
+            match (&args[0], &args[1]) {
+                (Value::None, Value::None) => Ok(Value::Float(vm.next_random_f64())),
+                (min, max) if !matches!(min, Value::None) && !matches!(max, Value::None) => {
+                    let min = min
+                        .as_float()
+                        .ok_or_else(|| RuntimeError::new("random() min must be numeric"))?;
+                    let max = max
+                        .as_float()
+                        .ok_or_else(|| RuntimeError::new("random() max must be numeric"))?;
+                    Ok(Value::Float(min + vm.next_random_f64() * (max - min)))
+                }
+                _ => Err(RuntimeError::new("random() expects 0 or 2 arguments")),
+            }
+        });
+        self.define_native("randomInt", 2, |vm, args| {
+            let min = args[0]
+                .as_int()
+                .ok_or_else(|| RuntimeError::new("randomInt() min must be integer"))?;
+            let max = args[1]
+                .as_int()
+                .ok_or_else(|| RuntimeError::new("randomInt() max must be integer"))?;
+
+            let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+            let span = (hi - lo + 1) as f64;
+            Ok(Value::Int(lo + (vm.next_random_f64() * span).floor() as i64))
+        });
+        self.define_native("randomChoice", 1, |vm, args| {
+            match &args[0] {
+                Value::Array(arr) => {
+                    if arr.is_empty() {
+                        Ok(Value::None)
+                    } else {
+                        let idx = (vm.next_random_f64() * arr.len() as f64).floor() as usize;
+                        Ok(arr[idx.min(arr.len() - 1)].clone())
+                    }
+                }
+                _ => Err(RuntimeError::new("randomChoice() requires an array")),
+            }
+        });
+        self.define_native("seed", 1, |vm, args| {
+            let seed = args[0]
+                .as_int()
+                .ok_or_else(|| RuntimeError::new("seed() requires an integer"))?;
+            vm.set_random_seed(seed as u64);
+            Ok(Value::Int(seed))
         });
 
         // Array functions
@@ -3498,6 +3563,10 @@ mod tests {
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 3);
 
+        let native = vm.natives.get("random").expect("random should exist");
+        assert_eq!(native.min_arity, 0);
+        assert_eq!(native.arity, 2);
+
         let native = vm.natives.get("limit").expect("limit should exist");
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 2);
@@ -3517,6 +3586,57 @@ mod tests {
         let native = vm.natives.get("hat").expect("hat should exist");
         assert_eq!(native.min_arity, 0);
         assert_eq!(native.arity, 1);
+    }
+
+    #[test]
+    fn test_random_sequence_reproducible_with_seed() {
+        let mut vm_a = VM::new();
+        vm_a.set_random_seed(42);
+        let random_a = *vm_a.natives.get("random").expect("random should exist");
+
+        let mut seq_a = Vec::new();
+        for _ in 0..4 {
+            let out = (random_a.func)(&mut vm_a, &[Value::None, Value::None]).expect("random() should succeed");
+            seq_a.push(out.as_float().expect("random() should return number"));
+        }
+
+        let mut vm_b = VM::new();
+        vm_b.set_random_seed(42);
+        let random_b = *vm_b.natives.get("random").expect("random should exist");
+
+        let mut seq_b = Vec::new();
+        for _ in 0..4 {
+            let out = (random_b.func)(&mut vm_b, &[Value::None, Value::None]).expect("random() should succeed");
+            seq_b.push(out.as_float().expect("random() should return number"));
+        }
+
+        assert_eq!(seq_a, seq_b, "same seed should produce identical random sequence");
+    }
+
+    #[test]
+    fn test_seed_native_resets_random_sequence() {
+        let mut vm = VM::new();
+        let seed = *vm.natives.get("seed").expect("seed should exist");
+        let random = *vm.natives.get("random").expect("random should exist");
+
+        (seed.func)(&mut vm, &[Value::Int(99)]).expect("seed(99) should succeed");
+        let first = (random.func)(&mut vm, &[Value::None, Value::None])
+            .expect("random() should succeed")
+            .as_float()
+            .expect("random should return float");
+
+        (seed.func)(&mut vm, &[Value::Int(99)]).expect("seed(99) should succeed");
+        let second = (random.func)(&mut vm, &[Value::None, Value::None])
+            .expect("random() should succeed")
+            .as_float()
+            .expect("random should return float");
+
+        assert!(
+            (first - second).abs() < 1e-12,
+            "seeding should reset random sequence: first={}, second={}",
+            first,
+            second
+        );
     }
 
     #[test]

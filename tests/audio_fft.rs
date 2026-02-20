@@ -87,6 +87,7 @@ pub fn render_to_samples(source: &str, duration_secs: f64) -> Vec<f32> {
         sample_rate: 44100.0,
         channels: 1, // Mono for easier analysis
         duration_seconds: duration_secs,
+        rng_seed: None,
     };
 
     let samples = lib_render_to_samples(source, &config).expect("render should succeed");

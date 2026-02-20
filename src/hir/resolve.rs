@@ -192,6 +192,8 @@ impl ResolveCtx {
             // Math
             "sin", "cos", "tan", "sqrt", "abs", "floor", "ceil", "round",
             "min", "max", "pow", "clamp", "lerp",
+            // Random
+            "random", "randomInt", "randomChoice", "seed",
             // Array
             "len", "map", "filter", "reduce", "concat", "reverse",
             // Pattern
@@ -325,6 +327,7 @@ mod tests {
         assert!(ctx.is_builtin("saw"));
         assert!(ctx.is_builtin("lpf"));
         assert!(ctx.is_builtin("send"));
+        assert!(ctx.is_builtin("random"));
         assert!(ctx.lookup("saw").is_some());
     }
 

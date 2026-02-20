@@ -68,6 +68,8 @@ pub struct RenderConfig {
     pub sample_rate: f64,
     pub duration_seconds: f64,
     pub channels: usize,
+    /// Optional RNG seed for deterministic random() results in script evaluation.
+    pub rng_seed: Option<u64>,
 }
 
 impl Default for RenderConfig {
@@ -76,6 +78,7 @@ impl Default for RenderConfig {
             sample_rate: 44100.0,
             duration_seconds: 5.0,
             channels: 2,
+            rng_seed: None,
         }
     }
 }
@@ -157,6 +160,9 @@ fn render_chunk_to_samples(chunk: &Chunk, config: &RenderConfig, base_path: Opti
     };
 
     let mut vm = VM::new().with_audio(audio_config);
+    if let Some(seed) = config.rng_seed {
+        vm.set_random_seed(seed);
+    }
     if let Some(bp) = base_path {
         vm = vm.with_base_path(bp);
     }
