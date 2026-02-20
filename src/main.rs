@@ -310,6 +310,7 @@ fn describe_example(path: &str) {
 }
 
 fn smoke_examples(query: Option<&str>) {
+    let started_all = Instant::now();
     let root = Path::new("examples");
     let mut files = Vec::new();
     if let Err(e) = collect_lace_files(root, &mut files) {
@@ -350,6 +351,7 @@ fn smoke_examples(query: Option<&str>) {
 
     let total_examples = selected.len();
     let mut skipped = 0usize;
+    let mut slowest: Option<(PathBuf, f64)> = None;
     let mut failures = Vec::new();
     for path in selected {
         if let Some(reason) = example_smoke_skip_reason(&path) {
@@ -363,7 +365,9 @@ fn smoke_examples(query: Option<&str>) {
             Ok(source) => source,
             Err(err) => {
                 failures.push(format!("{}: read error: {}", path.display(), err));
-                println!("  [fail] {}", path.display());
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                update_slowest_example(&mut slowest, &path, elapsed_ms);
+                println!("  [fail] {:<56} ({:.1} ms)", path.display(), elapsed_ms);
                 continue;
             }
         };
@@ -377,7 +381,9 @@ fn smoke_examples(query: Option<&str>) {
                 .collect::<Vec<_>>()
                 .join("; ");
             failures.push(format!("{}: parser error: {}", path.display(), joined));
-            println!("  [fail] {}", path.display());
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            update_slowest_example(&mut slowest, &path, elapsed_ms);
+            println!("  [fail] {:<56} ({:.1} ms)", path.display(), elapsed_ms);
             continue;
         }
 
@@ -385,7 +391,9 @@ fn smoke_examples(query: Option<&str>) {
             Some(ast) => ast,
             None => {
                 failures.push(format!("{}: parser error: failed to parse program", path.display()));
-                println!("  [fail] {}", path.display());
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                update_slowest_example(&mut slowest, &path, elapsed_ms);
+                println!("  [fail] {:<56} ({:.1} ms)", path.display(), elapsed_ms);
                 continue;
             }
         };
@@ -401,21 +409,37 @@ fn smoke_examples(query: Option<&str>) {
                     .collect::<Vec<_>>()
                     .join("; ");
                 failures.push(format!("{}: resolve error: {}", path.display(), joined));
-                println!("  [fail] {}", path.display());
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                update_slowest_example(&mut slowest, &path, elapsed_ms);
+                println!("  [fail] {:<56} ({:.1} ms)", path.display(), elapsed_ms);
                 continue;
             }
         };
 
         if let Err(err) = lovelace::compile(&hir_program) {
             failures.push(format!("{}: compile error: {}", path.display(), err));
-            println!("  [fail] {}", path.display());
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            update_slowest_example(&mut slowest, &path, elapsed_ms);
+            println!("  [fail] {:<56} ({:.1} ms)", path.display(), elapsed_ms);
             continue;
         }
 
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        update_slowest_example(&mut slowest, &path, elapsed_ms);
         println!(
             "  [ok]   {:<56} ({:.1} ms)",
             path.display(),
-            started.elapsed().as_secs_f64() * 1000.0
+            elapsed_ms
+        );
+    }
+
+    let total_elapsed_ms = started_all.elapsed().as_secs_f64() * 1000.0;
+    if let Some((path, elapsed_ms)) = &slowest {
+        println!(
+            "Timing: total {:.1} ms, slowest {} ({:.1} ms).",
+            total_elapsed_ms,
+            path.display(),
+            elapsed_ms
         );
     }
 
@@ -446,6 +470,16 @@ fn smoke_examples(query: Option<&str>) {
 const EXAMPLE_SMOKE_RENDER_MAX_DURATION_SECONDS: f64 = 0.35;
 const EXAMPLE_SMOKE_CLIP_THRESHOLD: f32 = 1.0;
 
+fn update_slowest_example(slowest: &mut Option<(PathBuf, f64)>, path: &Path, elapsed_ms: f64) {
+    let should_update = match slowest {
+        Some((_, current)) => elapsed_ms > *current,
+        None => true,
+    };
+    if should_update {
+        *slowest = Some((path.to_path_buf(), elapsed_ms));
+    }
+}
+
 fn peak_and_clip_count(samples: &[f32]) -> (f32, usize) {
     samples.iter().fold((0.0f32, 0usize), |(peak, clips), &sample| {
         let abs = sample.abs();
@@ -465,6 +499,7 @@ fn smoke_render_examples(
     seed_out: Option<&str>,
     fail_on_clipping: bool,
 ) {
+    let started_all = Instant::now();
     let root = Path::new("examples");
     let mut files = Vec::new();
     if let Err(e) = collect_lace_files(root, &mut files) {
@@ -527,6 +562,7 @@ fn smoke_render_examples(
     let mut skipped = 0usize;
     let mut clipped_examples = 0usize;
     let mut clipped_samples = 0usize;
+    let mut slowest: Option<(PathBuf, f64)> = None;
     let mut failures = Vec::new();
     for path in selected {
         if let Some(reason) = example_smoke_skip_reason(&path) {
@@ -548,20 +584,34 @@ fn smoke_render_examples(
                     clipped_examples += 1;
                     clipped_samples += clip_count;
                 }
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                update_slowest_example(&mut slowest, &path, elapsed_ms);
                 println!(
                     "  [ok]   {:<56} {:>7} frames, peak {:>6.3}, clips {:>5} ({:.1} ms)",
                     path.display(),
                     frames,
                     peak,
                     clip_count,
-                    started.elapsed().as_secs_f64() * 1000.0
+                    elapsed_ms
                 );
             }
             Err(err) => {
-                println!("  [fail] {}", path.display());
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                update_slowest_example(&mut slowest, &path, elapsed_ms);
+                println!("  [fail] {:<56} ({:.1} ms)", path.display(), elapsed_ms);
                 failures.push(format!("{}: {}", path.display(), err));
             }
         }
+    }
+
+    let total_elapsed_ms = started_all.elapsed().as_secs_f64() * 1000.0;
+    if let Some((path, elapsed_ms)) = &slowest {
+        println!(
+            "Timing: total {:.1} ms, slowest {} ({:.1} ms).",
+            total_elapsed_ms,
+            path.display(),
+            elapsed_ms
+        );
     }
 
     let clipping_failed = fail_on_clipping && clipped_samples > 0;
