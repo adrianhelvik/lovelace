@@ -35,6 +35,8 @@ struct ExampleMetadata {
     synth_count: usize,
     track_count: usize,
     section_count: usize,
+    bus_count: usize,
+    master_count: usize,
 }
 
 fn main() {
@@ -136,7 +138,7 @@ fn list_examples(query: Option<&str>) {
         return;
     }
 
-    println!("Available examples (path | lines | patterns/synths/tracks/sections | title):");
+    println!("Available examples (path | lines | patt/syn/trk/sec/bus/mst | title):");
     let mut shown = 0usize;
     for path in files {
         match read_example_metadata(&path) {
@@ -145,13 +147,15 @@ fn list_examples(query: Option<&str>) {
                     continue;
                 }
                 println!(
-                    "  {:<52} {:>4}L  {:>2}/{:>2}/{:>2}/{:>2}  {}",
+                    "  {:<52} {:>4}L  {:>2}/{:>2}/{:>2}/{:>2}/{:>2}/{:>2}  {}",
                     path.display(),
                     meta.line_count,
                     meta.pattern_count,
                     meta.synth_count,
                     meta.track_count,
                     meta.section_count,
+                    meta.bus_count,
+                    meta.master_count,
                     meta.title
                 );
                 shown += 1;
@@ -196,6 +200,8 @@ fn describe_example(path: &str) {
     println!("Synths: {}", metadata.synth_count);
     println!("Tracks: {}", metadata.track_count);
     println!("Sections: {}", metadata.section_count);
+    println!("Buses: {}", metadata.bus_count);
+    println!("Masters: {}", metadata.master_count);
 }
 
 fn resolve_example_path(input: &str) -> Result<PathBuf, String> {
@@ -339,6 +345,14 @@ fn analyze_example_source(source: &str) -> ExampleMetadata {
         section_count: source
             .lines()
             .filter(|l| l.trim_start().starts_with("section "))
+            .count(),
+        bus_count: source
+            .lines()
+            .filter(|l| l.trim_start().starts_with("bus "))
+            .count(),
+        master_count: source
+            .lines()
+            .filter(|l| l.trim_start().starts_with("master"))
             .count(),
     }
 }
@@ -707,6 +721,27 @@ mod tests {
         assert!(example_matches_query(&path, "Helios Protocol", Some("helios")));
         assert!(example_matches_query(&path, "Helios Protocol", Some("electronic")));
         assert!(!example_matches_query(&path, "Helios Protocol", Some("jazz")));
+    }
+
+    #[test]
+    fn test_analyze_example_source_counts_bus_and_master() {
+        let src = r#"
+            pattern p { C4:1 }
+            synth S = saw(440hz)
+            track t { S plays p }
+            section a { t }
+            song demo { section s { t } }
+            bus fx { inputs: [t] -> compress(ratio: 2, threshold: -10db) }
+            master { mix [fx: 0db] }
+        "#;
+
+        let meta = analyze_example_source(src);
+        assert_eq!(meta.pattern_count, 1);
+        assert_eq!(meta.synth_count, 1);
+        assert_eq!(meta.track_count, 1);
+        assert_eq!(meta.section_count, 1);
+        assert_eq!(meta.bus_count, 1);
+        assert_eq!(meta.master_count, 1);
     }
 
     #[test]
