@@ -461,7 +461,9 @@ impl Processor for Drive {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Drive::new(self.amount)))
+        let mut cloned = Drive::new(self.amount);
+        cloned.mix = self.mix;
+        Some(Box::new(cloned))
     }
 }
 
@@ -718,7 +720,9 @@ impl Processor for Saturate {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Saturate::new(self.amount).with_mode(self.mode)))
+        let mut cloned = Saturate::new(self.amount).with_mode(self.mode);
+        cloned.mix = self.mix;
+        Some(Box::new(cloned))
     }
 }
 
@@ -1099,7 +1103,9 @@ impl Processor for Flanger {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Flanger::new(self.rate, self.depth, self.feedback)))
+        let mut cloned = Flanger::new(self.rate, self.depth, self.feedback);
+        cloned.mix = self.mix;
+        Some(Box::new(cloned))
     }
 }
 
@@ -1200,7 +1206,10 @@ impl Processor for Phaser {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Phaser::new(self.rate, self.depth, self.stages)))
+        let mut cloned = Phaser::new(self.rate, self.depth, self.stages);
+        cloned.feedback = self.feedback;
+        cloned.mix = self.mix;
+        Some(Box::new(cloned))
     }
 }
 
@@ -1940,6 +1949,20 @@ mod tests {
         }
     }
 
+    fn assert_buffers_close(a: &[f32], b: &[f32], eps: f32) {
+        assert_eq!(a.len(), b.len(), "buffer length mismatch");
+        for (idx, (&x, &y)) in a.iter().zip(b.iter()).enumerate() {
+            assert!(
+                (x - y).abs() <= eps,
+                "buffers differ at sample {}: {} vs {} (eps={})",
+                idx,
+                x,
+                y,
+                eps
+            );
+        }
+    }
+
     #[test]
     fn test_delay_passthrough() {
         let ctx = make_ctx(44100.0, 256);
@@ -2045,6 +2068,71 @@ mod tests {
         // Output should be clipped below input * gain
         assert!(output[0] < 6.0);
         assert!(output[0] > 0.9);
+    }
+
+    #[test]
+    fn test_drive_clone_preserves_mix() {
+        let ctx = make_ctx(44100.0, 64);
+        let input = vec![0.6f32; 64];
+
+        let mut drive = Drive::new(2.5);
+        drive.set_param("mix", 0.25);
+        let mut cloned = drive.clone_processor().expect("drive should clone");
+
+        let mut out_a = vec![0.0f32; 64];
+        let mut out_b = vec![0.0f32; 64];
+        drive.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
+    }
+
+    #[test]
+    fn test_saturate_clone_preserves_mix() {
+        let ctx = make_ctx(44100.0, 64);
+        let input = vec![0.6f32; 64];
+
+        let mut sat = Saturate::new(0.7).with_mode(SaturateMode::Tube);
+        sat.set_param("mix", 0.35);
+        let mut cloned = sat.clone_processor().expect("saturate should clone");
+
+        let mut out_a = vec![0.0f32; 64];
+        let mut out_b = vec![0.0f32; 64];
+        sat.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
+    }
+
+    #[test]
+    fn test_flanger_clone_preserves_mix() {
+        let ctx = make_ctx(44100.0, 64);
+        let input = vec![0.4f32; 64];
+
+        let mut flanger = Flanger::new(0.8, 0.6, 0.2);
+        flanger.set_param("mix", 0.12);
+        let mut cloned = flanger.clone_processor().expect("flanger should clone");
+
+        let mut out_a = vec![0.0f32; 64];
+        let mut out_b = vec![0.0f32; 64];
+        flanger.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
+    }
+
+    #[test]
+    fn test_phaser_clone_preserves_feedback_and_mix() {
+        let ctx = make_ctx(44100.0, 64);
+        let input = vec![0.4f32; 64];
+
+        let mut phaser = Phaser::new(0.7, 0.5, 6);
+        phaser.set_param("feedback", 0.77);
+        phaser.set_param("mix", 0.21);
+        let mut cloned = phaser.clone_processor().expect("phaser should clone");
+
+        let mut out_a = vec![0.0f32; 64];
+        let mut out_b = vec![0.0f32; 64];
+        phaser.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
     }
 
     #[test]
