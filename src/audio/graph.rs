@@ -107,10 +107,12 @@ impl SignalNode {
         }
     }
 
-    pub fn add_input(&mut self, input: NodeId) {
-        if !self.inputs.contains(&input) {
-            self.inputs.push(input);
+    pub fn add_input(&mut self, input: NodeId) -> bool {
+        if self.inputs.contains(&input) {
+            return false;
         }
+        self.inputs.push(input);
+        true
     }
 
     pub fn output(&self) -> &[f32] {
@@ -188,14 +190,20 @@ impl SignalGraph {
         if !self.nodes.contains_key(&from) || !self.nodes.contains_key(&to) {
             return;
         }
+        if self.nodes.get(&to).is_some_and(|node| node.inputs.contains(&from)) {
+            return;
+        }
         if self.path_exists(to, from) {
             return;
         }
 
+        let mut changed = false;
         if let Some(node) = self.nodes.get_mut(&to) {
-            node.add_input(from);
+            changed = node.add_input(from);
         }
-        self.rebuild_topology();
+        if changed {
+            self.rebuild_topology();
+        }
     }
 
     /// Disconnect two nodes.
@@ -268,6 +276,15 @@ impl SignalGraph {
             return true;
         }
 
+        // Build outgoing adjacency once so traversal is O(V + E) instead of
+        // repeatedly scanning all nodes for each visited vertex.
+        let mut outgoing: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+        for (&node_id, node) in &self.nodes {
+            for &input in &node.inputs {
+                outgoing.entry(input).or_default().push(node_id);
+            }
+        }
+
         let mut stack = vec![start];
         let mut visited: HashSet<NodeId> = HashSet::new();
 
@@ -276,12 +293,12 @@ impl SignalGraph {
                 continue;
             }
 
-            for (&node_id, node) in &self.nodes {
-                if node.inputs.contains(&current) {
-                    if node_id == target {
+            if let Some(successors) = outgoing.get(&current) {
+                for &succ in successors {
+                    if succ == target {
                         return true;
                     }
-                    stack.push(node_id);
+                    stack.push(succ);
                 }
             }
         }
