@@ -1,0 +1,253 @@
+// =============================================================================
+// Kinetic Null Station
+// Large-form electro arrangement with split low-end engines, alternating lead
+// grids, and four-bus mastering for dense but controlled transitions.
+// =============================================================================
+
+const BPM = 170
+
+pattern kick_grid {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_sprint {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_core {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern snare_twitch {
+  C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2
+}
+
+pattern hats_tick {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_sweep {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern sub_chassis {
+  D1:1/4 >> D1:1/8 >> A1:1/8 >> C2:1/4 >> A1:1/8 >> D1:1/8 >> F1:1/4
+}
+
+pattern bass_lane_alpha {
+  D2:1/8 >> D2:1/8 >> F2:1/8 >> A2:1/8 >> C3:1/8 >> A2:1/8 >> F2:1/8 >> D2:1/8
+}
+
+pattern bass_lane_beta {
+  D2:1/4 >> A2:1/8 >> C3:1/8 >> D3:1/4 >> C3:1/8 >> A2:1/8 >> F2:1/4
+}
+
+pattern lead_spire {
+  A4:1/8 >> C5:1/8 >> D5:1/8 >> F5:1/8 >> A5:1/4 >> F5:1/8 >> D5:1/8
+}
+
+pattern lead_echo {
+  F4:1/8 >> A4:1/8 >> C5:1/8 >> D5:1/8 >> F5:1/8 >> D5:1/8 >> C5:1/8 >> A4:1/8
+}
+
+pattern chord_plane {
+  [D3 F3 A3]:2 >> [C3 E3 G3]:2
+}
+
+pattern arp_wire {
+  D5:1/16 >> F5:1/16 >> A5:1/16 >> C6:1/16
+  >> D6:1/16 >> C6:1/16 >> A5:1/16 >> F5:1/16
+  >> D5:1/16 >> F5:1/16 >> A5:1/16 >> C6:1/16
+  >> D6:1/16 >> A5:1/16 >> F5:1/16 >> D5:1/16
+}
+
+pattern stab_field {
+  [D4 F4 A4]:1/2 >> r:1/2 >> [C4 E4 G4]:1/2 >> r:1/2
+  >> [D4 F4 A4]:1/2 >> r:1/2 >> [F4 A4 C5]:1/2 >> r:1/2
+}
+
+pattern perc_rim {
+  C4:1/8 >> r:1/8 >> C4:1/8 >> r:1/8 >> C4:1/8 >> r:1/8 >> C4:1/8 >> r:1/8
+}
+
+synth SubRail = sine(37hz)
+  -> lpf(150hz, 0.10)
+  -> drive(1.5)
+
+synth BassPrime = supersaw(50hz, 7, 26, 0.86)
+  -> ladder(610hz, 0.89, 0.36, 0.27)
+  -> formant(0.60, 0.27)
+  -> drive(3.0)
+
+synth BassCrush = supersaw(50hz, 7, 34, 0.90)
+  -> ladder(560hz, 0.95, 0.45, 0.30)
+  -> formant(0.71, 0.36)
+  -> drive(3.7)
+  -> wavefold(3.4)
+
+synth LeadSpine = square(440hz)
+  -> hpf(340hz, 0.20)
+  -> eq_peak(3920, 4.5, 2.1)
+  -> delay(0.1875, 0.37, 0.24)
+
+synth LeadMist = saw(440hz)
+  -> hpf(260hz, 0.17)
+  -> chorus(0.36, 7.2, 0.43)
+  -> delay(0.25, 0.30, 0.22)
+
+synth PadHalo = saw(220hz)
+  -> lpf(1950hz, 0.20)
+  -> chorus(0.39, 6.4, 0.46)
+  -> reverb(0.93, 0.34, 0.37, 0.92)
+
+synth ArpFlux = saw(880hz)
+  -> hpf(540hz, 0.12)
+  -> delay(0.125, 0.33, 0.30)
+  -> reverb(0.74, 0.22, 0.18, 0.84)
+
+synth StabPlate = square(660hz)
+  -> hpf(435hz, 0.20)
+  -> drive(1.9)
+  -> delay(0.25, 0.24, 0.16)
+
+synth RimClick = square(1760hz)
+  -> hpf(1100hz, 0.12)
+  -> drive(1.1)
+
+track kick_track {
+  kick(0.47) plays kick_grid
+}
+
+track kick_sprint_track {
+  kick(1.0) plays kick_sprint
+}
+
+track snare_track {
+  snare(0.84) plays snare_core
+}
+
+track snare_twitch_track {
+  snare(0.66) plays snare_twitch
+}
+
+track hats_track {
+  hat(0.03) plays hats_tick
+}
+
+track hats_open_track {
+  hat(0.10) plays hats_sweep
+}
+
+track rim_track {
+  RimClick plays perc_rim
+  -> delay(0.125, 0.21, 0.16)
+}
+
+track sub_track {
+  SubRail plays sub_chassis
+  -> compressor(-18, 3.2, 0.01, 0.09)
+}
+
+track bass_alpha_track {
+  BassPrime plays bass_lane_alpha
+  -> compressor(-16, 5.0, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track bass_beta_track {
+  BassCrush plays bass_lane_beta
+  -> compressor(-15, 5.4, 0.01, 0.07)
+  -> limit(-0.6, 0.04)
+}
+
+track lead_a_track {
+  LeadSpine plays lead_spire
+}
+
+track lead_b_track {
+  LeadMist plays lead_echo
+}
+
+track pad_track {
+  PadHalo plays chord_plane
+}
+
+track arp_track {
+  ArpFlux plays arp_wire
+}
+
+track stab_track {
+  StabPlate plays stab_field
+}
+
+section intake {
+  pad_track
+  kick_track
+}
+
+section pressure {
+  sub_track
+  bass_alpha_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section ignition {
+  sub_track
+  bass_beta_track
+  kick_sprint_track
+  snare_track
+  snare_twitch_track
+  hats_track
+  rim_track
+  lead_a_track
+}
+
+section rupture {
+  sub_track
+  bass_beta_track
+  kick_sprint_track
+  snare_track
+  snare_twitch_track
+  hats_open_track
+  rim_track
+  lead_a_track
+  lead_b_track
+  pad_track
+  arp_track
+  stab_track
+}
+
+section recoil {
+  sub_track
+  bass_alpha_track
+  kick_track
+  snare_track
+  lead_b_track
+  arp_track
+}
+
+section burnoff {
+  pad_track
+  stab_track
+  bass_alpha_track
+}
+
+song kinetic_null_station {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intake
+  pressure
+  ignition
+  rupture
+  rupture
+  recoil
+  burnoff
+}
+
+play(kinetic_null_station)
