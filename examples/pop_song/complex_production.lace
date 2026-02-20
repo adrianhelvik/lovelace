@@ -123,6 +123,10 @@ pattern crowd_chants {
   C5:1/2 >> r:1/2 >> D5:1/2 >> r:1/2 >> E5:1/2 >> r:1/2 >> G5:1/2 >> r:1/2
 }
 
+pattern chant_pulse {
+  E5:1/8 >> r:1/8 >> G5:1/8 >> r:1/8 >> A5:1/8 >> r:1/8 >> G5:1/8 >> r:1/8
+}
+
 pattern counter_line {
   E4:1/8 >> G4:1/8 >> A4:1/8 >> G4:1/8 >> E4:1/8 >> D4:1/8 >> C4:1/4
 }
@@ -299,8 +303,17 @@ synth CrowdLayer = supersaw(330hz, 5, 14, 0.54)
   -> hpf(260hz, 0.14)
   -> formant(0.62, 0.26)
   -> gate(threshold: -34, attack: 0.003, release: 0.14, range: 0.18, mix: 1.0)
+  -> tremolo(rate: 5.2, depth: 0.28, mix: 0.46)
   -> doubler(time: 0.028, depth: 0.0032, rate: 0.30, mix: 0.44)
   -> reverb(0.90, 0.22, 0.18, 0.80, 0.020)
+
+synth VocalPulse = square(550hz)
+  -> hpf(460hz, 0.12)
+  -> formant(0.68, 0.24)
+  -> gate(threshold: -36, attack: 0.003, release: 0.09, range: 0.10, mix: 1.0)
+  -> tremolo(rate: 7.6, depth: 0.82, mix: 0.86)
+  -> delay(0.125, 0.24, 0.20)
+  -> reverb(0.78, 0.22, 0.14, 0.74, 0.012)
 
 synth CounterBell = square(660hz)
   -> hpf(460hz, 0.14)
@@ -498,6 +511,10 @@ track crowd_track {
   CrowdLayer plays (crowd_chants |> humanize(0.010, 0.06))
 }
 
+track vocal_pulse_track {
+  VocalPulse plays (chant_pulse |> humanize(0.008, 0.05) |> quantize(0.25, 0.60))
+}
+
 track counter_track {
   CounterBell plays counter_line
 }
@@ -619,6 +636,7 @@ section pre_chorus_b {
   sub_track
   chords_pre_track |> pan(-0.08)
   lead_throw_track |> pan(0.16)
+  vocal_pulse_track |> pan(-0.10)
   riser_long_track |> pan(0.30)
   noise_bed_track |> pan(0.28)
 }
@@ -687,6 +705,7 @@ section final_build {
   sub_track
   chords_pre_track |> pan(-0.08)
   lead_throw_track |> pan(0.16)
+  vocal_pulse_track |> pan(-0.10)
   riser_long_track |> pan(0.30)
   noise_bed_track |> pan(0.28)
   vocal_air_track |> pan(0.38)
@@ -711,6 +730,7 @@ section final_chorus {
   harmony_low_track |> pan(-0.28)
   shout_layer_track |> pan(0.26)
   crowd_track |> pan(-0.06)
+  vocal_pulse_track |> pan(-0.10)
   adlib_final_track |> pan(-0.18)
   vocal_air_track |> pan(0.38)
   arp_lift_track |> pan(0.22)
@@ -777,7 +797,7 @@ bus music_bus {
 }
 
 bus vocal_bus {
-  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track, crowd_track]
+  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track, crowd_track, vocal_pulse_track]
   -> compress(ratio: 2.4, threshold: -13db)
   -> transient(attack: 0.28, sustain: -0.10, mix: 0.35)
   -> exciter(0.20, 4800, 0.60)
@@ -786,7 +806,7 @@ bus vocal_bus {
 }
 
 bus vocal_space_bus {
-  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track, crowd_track]
+  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, bridge_spoken_track, shout_layer_track, crowd_track, vocal_pulse_track]
   -> delay(0.18, 0.22, 0.28)
   -> reverb(0.96, 0.20, 0.56, 0.86, 0.028)
 }
