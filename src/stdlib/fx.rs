@@ -110,6 +110,7 @@ pub struct Reverb {
     // Allpass filters
     ap_buffers: [Vec<f32>; 2],
     ap_write: [usize; 2],
+    allpass_gain: f32,
 
     size: f64,
     damping: f64,
@@ -145,6 +146,7 @@ impl Reverb {
                 vec![0.0; (ap_times[1] * scale * sr_ratio) as usize],
             ],
             ap_write: [0; 2],
+            allpass_gain: 0.5,
 
             size,
             damping: damping.clamp(0.0, 1.0),
@@ -168,10 +170,14 @@ impl Reverb {
     fn process_allpass(&mut self, idx: usize, input: f32) -> f32 {
         let buf = &mut self.ap_buffers[idx];
         let write = &mut self.ap_write[idx];
+        let g = self.allpass_gain;
 
-        let buffered = buf[*write];
-        let output = -input + buffered;
-        buf[*write] = input + buffered * 0.5;
+        // Schroeder allpass:
+        // y[n] = d[n] - g * x[n]
+        // d[n+N] = x[n] + g * y[n]
+        let delayed = buf[*write];
+        let output = delayed - g * input;
+        buf[*write] = input + g * output;
 
         *write = (*write + 1) % buf.len();
         output
@@ -208,6 +214,7 @@ impl Processor for Reverb {
             "size" | "room" => self.size = (value as f64).clamp(0.1, 2.0),
             "damping" | "damp" => self.damping = (value as f64).clamp(0.0, 1.0),
             "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            "diffusion" | "diff" => self.allpass_gain = value.clamp(0.0, 0.95),
             _ => {}
         }
     }
@@ -228,7 +235,9 @@ impl Processor for Reverb {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Reverb::with_sample_rate(self.size, self.damping, self.mix, self.sample_rate)))
+        let mut cloned = Reverb::with_sample_rate(self.size, self.damping, self.mix, self.sample_rate);
+        cloned.allpass_gain = self.allpass_gain;
+        Some(Box::new(cloned))
     }
 }
 
@@ -1878,6 +1887,35 @@ mod tests {
 
         // Should compress the signal
         assert!(output[4409] < 1.0);
+    }
+
+    #[test]
+    fn test_reverb_diffusion_parameter_changes_tail() {
+        let ctx = make_ctx(44100.0, 2048);
+        let mut low_diff = Reverb::new(0.8, 0.3, 1.0);
+        let mut high_diff = Reverb::new(0.8, 0.3, 1.0);
+        low_diff.set_param("diffusion", 0.1);
+        high_diff.set_param("diffusion", 0.9);
+
+        let mut impulse = vec![0.0f32; 2048];
+        impulse[0] = 1.0;
+
+        let mut low_out = vec![0.0f32; 2048];
+        let mut high_out = vec![0.0f32; 2048];
+
+        // Process a few blocks to expose the reverb tail behavior.
+        for _ in 0..4 {
+            low_diff.process(&ctx, &[&impulse], &mut low_out);
+            high_diff.process(&ctx, &[&impulse], &mut high_out);
+        }
+
+        let diff: f32 = low_out
+            .iter()
+            .zip(high_out.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(diff > 0.01, "diffusion should alter reverb tail shape, diff={}", diff);
+        assert!(high_out.iter().all(|s| s.is_finite()), "reverb output should stay finite");
     }
 
     #[test]
