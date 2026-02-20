@@ -13,7 +13,7 @@ pattern kick_b {
   C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
 }
 
-pattern snare {
+pattern snare_pat {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
@@ -84,7 +84,7 @@ track kick_full_track {
 }
 
 track snare_track {
-  snare(0.79) plays snare
+  snare(0.79) plays snare_pat
 }
 
 track hats_a_track {
