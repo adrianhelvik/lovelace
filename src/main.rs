@@ -3,6 +3,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use lovelace::lexer::{Lexer, TokenKind};
 use lovelace::parser::Parser;
@@ -24,6 +25,7 @@ struct CliOptions {
     mode: Mode,
     output_path: String,
     config: RenderConfig,
+    randomize_seed: bool,
     print_seed: bool,
     analyze_output: bool,
     analyze_json: bool,
@@ -83,6 +85,7 @@ fn main() {
             &opts.path,
             &opts.output_path,
             &opts.config,
+            opts.randomize_seed,
             opts.print_seed,
             opts.analyze_output,
             opts.analyze_json,
@@ -91,6 +94,7 @@ fn main() {
         Mode::Play => play_file(
             &opts.path,
             &opts.config,
+            opts.randomize_seed,
             opts.print_seed,
             opts.analyze_output,
             opts.analyze_json,
@@ -134,6 +138,7 @@ fn print_usage(binary: &str) {
          --sample-rate <hz>      Sample rate (default: 44100)\n\
          --channels <n>          Channel count (default: 2)\n\
          --seed <u64>            Set RNG seed for deterministic random() output\n\
+         --randomize-seed        Use a fresh RNG seed for this run (prints seed)\n\
          --print-seed            Print effective RNG seed used for this run\n\
          --analyze               Print overall + per-channel audio stats\n\
          --analyze-json          Print audio stats as single-line JSON\n\
@@ -451,6 +456,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             mode: Mode::ListExamples,
             output_path: "output.wav".to_string(),
             config: default_config(),
+            randomize_seed: false,
             print_seed: false,
             analyze_output: false,
             analyze_json: false,
@@ -465,6 +471,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             mode: Mode::DescribeExample,
             output_path: "output.wav".to_string(),
             config: default_config(),
+            randomize_seed: false,
             print_seed: false,
             analyze_output: false,
             analyze_json: false,
@@ -510,6 +517,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     let mut mode = Mode::Play;
     let mut output_path = "output.wav".to_string();
     let mut config = default_config();
+    let mut randomize_seed = false;
     let mut print_seed = false;
     let mut analyze_output = false;
     let mut analyze_json = false;
@@ -590,6 +598,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
                     }
                 }
             }
+            "--randomize-seed" => randomize_seed = true,
             "--print-seed" => print_seed = true,
             "--analyze" => analyze_output = true,
             "--analyze-json" => {
@@ -619,11 +628,17 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         i += 1;
     }
 
+    if randomize_seed && config.rng_seed.is_some() {
+        eprintln!("--seed and --randomize-seed are mutually exclusive");
+        return Err(1);
+    }
+
     Ok(CliOptions {
         path,
         mode,
         output_path,
         config,
+        randomize_seed,
         print_seed,
         analyze_output,
         analyze_json,
@@ -734,8 +749,32 @@ fn linear_to_dbfs(linear: f64) -> f64 {
     }
 }
 
-fn effective_rng_seed(config: &RenderConfig) -> u64 {
-    config.rng_seed.unwrap_or(DEFAULT_RNG_SEED)
+fn random_u64_seed() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let pid = process::id() as u64;
+    let mut x = now.as_secs()
+        ^ (now.subsec_nanos() as u64).rotate_left(21)
+        ^ pid.rotate_left(37)
+        ^ 0x9E37_79B9_7F4A_7C15;
+    // SplitMix64 finalizer for better bit diffusion.
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    if x == 0 { DEFAULT_RNG_SEED } else { x }
+}
+
+fn effective_rng_seed(config: &RenderConfig, randomize_seed: bool) -> (u64, &'static str) {
+    if let Some(seed) = config.rng_seed {
+        (seed, "explicit")
+    } else if randomize_seed {
+        (random_u64_seed(), "randomized")
+    } else {
+        (DEFAULT_RNG_SEED, "default")
+    }
 }
 
 #[cfg(test)]
@@ -812,6 +851,7 @@ fn audio_analysis_to_json(
     channels: usize,
     sample_rate: f64,
     rng_seed: u64,
+    rng_seed_source: &str,
 ) -> String {
     let ch_count = channels.max(1);
     let frame_count = overall.total_samples / ch_count;
@@ -826,12 +866,13 @@ fn audio_analysis_to_json(
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"sample_rate\":{:.1},\"channels\":{},\"frame_count\":{},\"duration_seconds\":{:.6},\"rng_seed\":{},\"silence_threshold_dbfs\":{:.1},\"overall\":{},\"per_channel\":[{}]}}",
+        "{{\"sample_rate\":{:.1},\"channels\":{},\"frame_count\":{},\"duration_seconds\":{:.6},\"rng_seed\":{},\"rng_seed_source\":\"{}\",\"silence_threshold_dbfs\":{:.1},\"overall\":{},\"per_channel\":[{}]}}",
         sample_rate,
         ch_count,
         frame_count,
         duration_seconds,
         rng_seed,
+        rng_seed_source,
         linear_to_dbfs(SILENCE_THRESHOLD),
         audio_stats_to_json(overall),
         per_channel_json
@@ -843,13 +884,21 @@ fn print_audio_analysis(
     channels: usize,
     sample_rate: f64,
     rng_seed: u64,
+    rng_seed_source: &str,
     as_json: bool,
     json_out: Option<&str>,
 ) {
     let (overall, per_channel) = analyze_interleaved_audio(samples, channels);
     let ch_count = channels.max(1);
     if as_json {
-        let json = audio_analysis_to_json(&overall, &per_channel, ch_count, sample_rate, rng_seed);
+        let json = audio_analysis_to_json(
+            &overall,
+            &per_channel,
+            ch_count,
+            sample_rate,
+            rng_seed,
+            rng_seed_source,
+        );
         if let Some(path) = json_out {
             if let Err(err) = fs::write(path, &json) {
                 eprintln!("Failed to write analysis JSON to {}: {}", path, err);
@@ -862,7 +911,7 @@ fn print_audio_analysis(
         return;
     }
     println!("Audio Analysis ({} channels):", ch_count);
-    println!("  RNG seed: {}", rng_seed);
+    println!("  RNG seed: {} ({})", rng_seed, rng_seed_source);
     print_audio_stats_line("  Overall:", &overall);
     if ch_count > 1 {
         for (idx, stats) in per_channel.iter().enumerate() {
@@ -875,6 +924,7 @@ fn print_audio_analysis(
 fn play_file(
     path: &str,
     config: &RenderConfig,
+    randomize_seed: bool,
     print_seed: bool,
     analyze_output: bool,
     analyze_json: bool,
@@ -882,7 +932,13 @@ fn play_file(
 ) {
     let sample_rate = config.sample_rate as u32;
     let channels = config.channels as u16;
-    let rng_seed = effective_rng_seed(config);
+    let (rng_seed, rng_seed_source) = effective_rng_seed(config, randomize_seed);
+    let config = RenderConfig {
+        sample_rate: config.sample_rate,
+        duration_seconds: config.duration_seconds,
+        channels: config.channels,
+        rng_seed: Some(rng_seed),
+    };
 
     let samples = match render_file_to_samples(path, &config) {
         Ok(s) => s,
@@ -891,8 +947,8 @@ fn play_file(
             process::exit(1);
         }
     };
-    if print_seed {
-        eprintln!("RNG seed: {}", rng_seed);
+    if (print_seed || randomize_seed) && (!analyze_output || analyze_json) {
+        eprintln!("RNG seed: {} ({})", rng_seed, rng_seed_source);
     }
     if analyze_output {
         print_audio_analysis(
@@ -900,6 +956,7 @@ fn play_file(
             config.channels,
             config.sample_rate,
             rng_seed,
+            rng_seed_source,
             analyze_json,
             analyze_json_out,
         );
@@ -915,12 +972,13 @@ fn render_to_wav(
     path: &str,
     output_path: &str,
     config: &RenderConfig,
+    randomize_seed: bool,
     print_seed: bool,
     analyze_output: bool,
     analyze_json: bool,
     analyze_json_out: Option<&str>,
 ) {
-    let rng_seed = effective_rng_seed(config);
+    let (rng_seed, rng_seed_source) = effective_rng_seed(config, randomize_seed);
     let config = RenderConfig {
         sample_rate: config.sample_rate,
         duration_seconds: config.duration_seconds,
@@ -934,8 +992,8 @@ fn render_to_wav(
             process::exit(1);
         }
     };
-    if print_seed {
-        eprintln!("RNG seed: {}", rng_seed);
+    if (print_seed || randomize_seed) && (!analyze_output || analyze_json) {
+        eprintln!("RNG seed: {} ({})", rng_seed, rng_seed_source);
     }
     if analyze_output {
         print_audio_analysis(
@@ -943,6 +1001,7 @@ fn render_to_wav(
             config.channels,
             config.sample_rate,
             rng_seed,
+            rng_seed_source,
             analyze_json,
             analyze_json_out,
         );
@@ -1179,6 +1238,35 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_args_supports_randomize_seed_flag() {
+        let args = vec![
+            "lovelace".to_string(),
+            "examples/electronic/arcology_pulse.lace".to_string(),
+            "--render".to_string(),
+            "--randomize-seed".to_string(),
+        ];
+        let opts = parse_args(&args).expect("parse_args should accept --randomize-seed");
+        assert!(opts.randomize_seed);
+        assert!(opts.config.rng_seed.is_none());
+    }
+
+    #[test]
+    fn test_parse_args_rejects_seed_and_randomize_seed_combination() {
+        let args = vec![
+            "lovelace".to_string(),
+            "examples/electronic/arcology_pulse.lace".to_string(),
+            "--render".to_string(),
+            "--seed".to_string(),
+            "123456".to_string(),
+            "--randomize-seed".to_string(),
+        ];
+        match parse_args(&args) {
+            Ok(_) => panic!("should reject --seed with --randomize-seed"),
+            Err(code) => assert_eq!(code, 1),
+        }
+    }
+
+    #[test]
     fn test_parse_args_supports_print_seed_flag() {
         let args = vec![
             "lovelace".to_string(),
@@ -1234,12 +1322,13 @@ mod tests {
     fn test_audio_analysis_to_json_contains_expected_keys() {
         let samples = [1.0f32, 0.0, -1.0, 0.0];
         let (overall, per_channel) = analyze_interleaved_audio(&samples, 2);
-        let json = audio_analysis_to_json(&overall, &per_channel, 2, 48000.0, 777);
+        let json = audio_analysis_to_json(&overall, &per_channel, 2, 48000.0, 777, "explicit");
         assert!(json.contains("\"sample_rate\":48000.0"), "json should contain sample_rate: {}", json);
         assert!(json.contains("\"channels\":2"), "json should contain channels: {}", json);
         assert!(json.contains("\"frame_count\":2"), "json should contain frame_count: {}", json);
         assert!(json.contains("\"duration_seconds\":"), "json should contain duration_seconds: {}", json);
         assert!(json.contains("\"rng_seed\":777"), "json should contain rng_seed: {}", json);
+        assert!(json.contains("\"rng_seed_source\":\"explicit\""), "json should contain rng_seed_source: {}", json);
         assert!(json.contains("\"overall\""), "json should contain overall section: {}", json);
         assert!(json.contains("\"per_channel\""), "json should contain per_channel section: {}", json);
         assert!(json.contains("\"clip_samples\":2"), "json should include clip count: {}", json);
