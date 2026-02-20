@@ -27,6 +27,7 @@ struct CliOptions {
     config: RenderConfig,
     randomize_seed: bool,
     print_seed: bool,
+    seed_out: Option<String>,
     analyze_output: bool,
     analyze_json: bool,
     analyze_json_out: Option<String>,
@@ -87,6 +88,7 @@ fn main() {
             &opts.config,
             opts.randomize_seed,
             opts.print_seed,
+            opts.seed_out.as_deref(),
             opts.analyze_output,
             opts.analyze_json,
             opts.analyze_json_out.as_deref(),
@@ -96,6 +98,7 @@ fn main() {
             &opts.config,
             opts.randomize_seed,
             opts.print_seed,
+            opts.seed_out.as_deref(),
             opts.analyze_output,
             opts.analyze_json,
             opts.analyze_json_out.as_deref(),
@@ -140,6 +143,7 @@ fn print_usage(binary: &str) {
          --seed <u64>            Set RNG seed for deterministic random() output\n\
          --randomize-seed        Use a fresh RNG seed for this run (prints seed)\n\
          --print-seed            Print effective RNG seed used for this run\n\
+         --seed-out <path>       Write effective RNG seed to file\n\
          --analyze               Print overall + per-channel audio stats\n\
          --analyze-json          Print audio stats as single-line JSON\n\
          --analyze-json-out <p>  Write audio stats JSON to path <p>\n\
@@ -458,6 +462,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             config: default_config(),
             randomize_seed: false,
             print_seed: false,
+            seed_out: None,
             analyze_output: false,
             analyze_json: false,
             analyze_json_out: None,
@@ -473,6 +478,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             config: default_config(),
             randomize_seed: false,
             print_seed: false,
+            seed_out: None,
             analyze_output: false,
             analyze_json: false,
             analyze_json_out: None,
@@ -519,6 +525,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     let mut config = default_config();
     let mut randomize_seed = false;
     let mut print_seed = false;
+    let mut seed_out: Option<String> = None;
     let mut analyze_output = false;
     let mut analyze_json = false;
     let mut analyze_json_out: Option<String> = None;
@@ -600,6 +607,14 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             }
             "--randomize-seed" => randomize_seed = true,
             "--print-seed" => print_seed = true,
+            "--seed-out" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("--seed-out expects a file path");
+                    return Err(1);
+                }
+                seed_out = Some(args[i].clone());
+            }
             "--analyze" => analyze_output = true,
             "--analyze-json" => {
                 analyze_output = true;
@@ -640,6 +655,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         config,
         randomize_seed,
         print_seed,
+        seed_out,
         analyze_output,
         analyze_json,
         analyze_json_out,
@@ -921,11 +937,23 @@ fn print_audio_analysis(
     }
 }
 
+fn write_seed_out(path: Option<&str>, rng_seed: u64, rng_seed_source: &str) {
+    if let Some(path) = path {
+        let payload = format!("{}\t{}\n", rng_seed, rng_seed_source);
+        if let Err(err) = fs::write(path, payload) {
+            eprintln!("Failed to write seed file to {}: {}", path, err);
+            process::exit(1);
+        }
+        eprintln!("RNG seed written to {}", path);
+    }
+}
+
 fn play_file(
     path: &str,
     config: &RenderConfig,
     randomize_seed: bool,
     print_seed: bool,
+    seed_out: Option<&str>,
     analyze_output: bool,
     analyze_json: bool,
     analyze_json_out: Option<&str>,
@@ -947,6 +975,7 @@ fn play_file(
             process::exit(1);
         }
     };
+    write_seed_out(seed_out, rng_seed, rng_seed_source);
     if (print_seed || randomize_seed) && (!analyze_output || analyze_json) {
         eprintln!("RNG seed: {} ({})", rng_seed, rng_seed_source);
     }
@@ -974,6 +1003,7 @@ fn render_to_wav(
     config: &RenderConfig,
     randomize_seed: bool,
     print_seed: bool,
+    seed_out: Option<&str>,
     analyze_output: bool,
     analyze_json: bool,
     analyze_json_out: Option<&str>,
@@ -992,6 +1022,7 @@ fn render_to_wav(
             process::exit(1);
         }
     };
+    write_seed_out(seed_out, rng_seed, rng_seed_source);
     if (print_seed || randomize_seed) && (!analyze_output || analyze_json) {
         eprintln!("RNG seed: {} ({})", rng_seed, rng_seed_source);
     }
@@ -1251,6 +1282,33 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_args_supports_seed_out_flag() {
+        let args = vec![
+            "lovelace".to_string(),
+            "examples/electronic/arcology_pulse.lace".to_string(),
+            "--render".to_string(),
+            "--seed-out".to_string(),
+            "/tmp/lovelace_seed.txt".to_string(),
+        ];
+        let opts = parse_args(&args).expect("parse_args should accept --seed-out");
+        assert_eq!(opts.seed_out.as_deref(), Some("/tmp/lovelace_seed.txt"));
+    }
+
+    #[test]
+    fn test_parse_args_seed_out_requires_path() {
+        let args = vec![
+            "lovelace".to_string(),
+            "examples/electronic/arcology_pulse.lace".to_string(),
+            "--render".to_string(),
+            "--seed-out".to_string(),
+        ];
+        match parse_args(&args) {
+            Ok(_) => panic!("--seed-out without path should fail"),
+            Err(code) => assert_eq!(code, 1),
+        }
+    }
+
+    #[test]
     fn test_parse_args_rejects_seed_and_randomize_seed_combination() {
         let args = vec![
             "lovelace".to_string(),
@@ -1334,6 +1392,15 @@ mod tests {
         assert!(json.contains("\"clip_samples\":2"), "json should include clip count: {}", json);
         assert!(json.contains("\"silent_samples\""), "json should include silence stats: {}", json);
         assert!(json.contains("\"headroom_db\""), "json should include headroom: {}", json);
+    }
+
+    #[test]
+    fn test_write_seed_out_writes_seed_and_source() {
+        let path = "/tmp/lovelace_seed_out_test.txt";
+        write_seed_out(Some(path), 4242, "explicit");
+        let content = fs::read_to_string(path).expect("seed file should be readable");
+        assert_eq!(content, "4242\texplicit\n");
+        let _ = fs::remove_file(path);
     }
 
     #[test]
