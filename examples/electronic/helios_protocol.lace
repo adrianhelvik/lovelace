@@ -1,0 +1,163 @@
+// =============================================================================
+// Helios Protocol
+// Expansive high-tempo club arrangement with layered rhythmic pressure.
+// =============================================================================
+
+const BPM = 154
+
+pattern kick_pulse {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_impact {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_pulse {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_sharp {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_wide {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern bass_core {
+  E2:1/8 >> E2:1/8 >> G2:1/8 >> B2:1/8 >> D3:1/8 >> B2:1/8 >> G2:1/8 >> E2:1/8
+}
+
+pattern bass_run {
+  E2:1/4 >> B2:1/8 >> D3:1/8 >> E3:1/4 >> D3:1/8 >> B2:1/8 >> G2:1/4
+}
+
+pattern lead_main {
+  B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> B5:1/4 >> G5:1/8 >> E5:1/8
+}
+
+pattern lead_answer {
+  G4:1/8 >> B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> E5:1/8 >> D5:1/8 >> B4:1/8
+}
+
+pattern pad_field {
+  [E3 G3 B3]:2 >> [D3 F#3 A3]:2
+}
+
+synth BassStage = supersaw(54hz, 7, 20, 0.8)
+  -> ladder(660hz, 0.81, 0.27, 0.2)
+  -> formant(0.52, 0.22)
+  -> drive(2.1)
+
+synth BassCrush = supersaw(54hz, 7, 25, 0.84)
+  -> ladder(620hz, 0.86, 0.33, 0.23)
+  -> formant(0.61, 0.27)
+  -> drive(2.5)
+  -> wavefold(2.3)
+
+synth RazorLead = square(440hz)
+  -> hpf(300hz, 0.2)
+  -> eq_peak(3400, 4.0, 1.9)
+  -> delay(0.1875, 0.33, 0.23)
+
+synth HaloPad = saw(220hz)
+  -> lpf(2200hz, 0.18)
+  -> chorus(0.34, 7.3, 0.39)
+  -> reverb(0.87, 0.35, 0.33, 0.91)
+
+track kick_track {
+  kick(0.38) plays kick_pulse
+}
+
+track kick_impact_track {
+  kick(0.98) plays kick_impact
+}
+
+track snare_track {
+  snare(0.74) plays snare_pulse
+}
+
+track hats_sharp_track {
+  hat(0.03) plays hats_sharp
+}
+
+track hats_wide_track {
+  hat(0.08) plays hats_wide
+}
+
+track bass_stage_track {
+  BassStage plays bass_core
+  -> compressor(-17, 3.6, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_crush_track {
+  BassCrush plays bass_run
+  -> compressor(-16, 4.1, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track lead_main_track {
+  RazorLead plays lead_main
+}
+
+track lead_answer_track {
+  RazorLead plays lead_answer
+}
+
+track pad_track {
+  HaloPad plays pad_field
+}
+
+section aperture {
+  pad_track
+  kick_track
+}
+
+section engine {
+  bass_stage_track
+  kick_track
+  snare_track
+  hats_sharp_track
+}
+
+section ignition {
+  bass_crush_track
+  kick_impact_track
+  snare_track
+  hats_sharp_track
+  lead_main_track
+}
+
+section corona {
+  bass_crush_track
+  kick_impact_track
+  snare_track
+  hats_wide_track
+  lead_answer_track
+  pad_track
+}
+
+section drift {
+  pad_track
+  bass_stage_track
+  snare_track
+}
+
+song helios_protocol {
+  ctx tempo = BPM
+  ctx time = 4/4
+  aperture
+  engine
+  ignition
+  corona
+  corona
+  drift
+}
+
+play(helios_protocol)
