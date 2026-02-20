@@ -637,6 +637,50 @@ impl VM {
         (size, damping, mix, diffusion, predelay)
     }
 
+    fn parse_exciter_params(args: &[Value]) -> (f64, f64, f64) {
+        let default_amount = 0.5;
+        let default_cutoff = 4500.0;
+        let default_mix = 1.0;
+
+        if let Value::Object(obj) = &args[0] {
+            let amount = obj
+                .get("amount")
+                .or_else(|| obj.get("drive"))
+                .or_else(|| obj.get("harmonics"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_amount)
+                .clamp(0.0, 1.0);
+            let cutoff = obj
+                .get("freq")
+                .or_else(|| obj.get("cutoff"))
+                .or_else(|| obj.get("tone"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_cutoff)
+                .clamp(500.0, 12000.0);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            return (amount, cutoff, mix);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let amount = args[0].as_float().unwrap_or(default_amount).clamp(0.0, 1.0);
+        let cutoff = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_cutoff).clamp(500.0, 12000.0)
+        } else {
+            default_cutoff
+        };
+        let mix = if provided >= 3 {
+            args[2].as_float().unwrap_or(default_mix).clamp(0.0, 1.0)
+        } else {
+            default_mix
+        };
+        (amount, cutoff, mix)
+    }
+
     fn parse_limiter_params(args: &[Value]) -> (f64, f64) {
         let default_ceiling = -0.3;
         let default_release = 0.05;
@@ -1081,6 +1125,18 @@ impl VM {
             use crate::stdlib::Saturate;
             let amount = args[0].as_float().unwrap_or(0.5);
             let processor = Box::new(Saturate::new(amount));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        self.define_native_variadic("exciter", 1, 3, |vm, args| {
+            use crate::stdlib::Exciter;
+            let (amount, cutoff, mix) = Self::parse_exciter_params(args);
+            let processor = Box::new(Exciter::new(amount, cutoff, mix));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -3718,6 +3774,10 @@ mod tests {
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 3);
 
+        let native = vm.natives.get("exciter").expect("exciter should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 3);
+
         let native = vm.natives.get("wavefold").expect("wavefold should exist");
         assert_eq!(native.min_arity, 1);
         assert_eq!(native.arity, 4);
@@ -3828,6 +3888,37 @@ mod tests {
             "unexpected predelay value: {}",
             predelay
         );
+    }
+
+    #[test]
+    fn test_parse_exciter_params_supports_positional_args() {
+        let args = [
+            Value::Float(0.8),
+            Value::Float(5200.0),
+            Value::Float(0.4),
+        ];
+        let (amount, cutoff, mix) = VM::parse_exciter_params(&args);
+        assert_eq!(amount, 0.8);
+        assert_eq!(cutoff, 5200.0);
+        assert_eq!(mix, 0.4);
+    }
+
+    #[test]
+    fn test_parse_exciter_params_supports_object_args() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("harmonics".to_string(), Value::Float(0.65));
+        obj.insert("tone".to_string(), Value::Float(6100.0));
+        obj.insert("wet".to_string(), Value::Float(0.35));
+        let args = [
+            Value::Object(vm.heap.alloc(obj)),
+            Value::None,
+            Value::None,
+        ];
+        let (amount, cutoff, mix) = VM::parse_exciter_params(&args);
+        assert_eq!(amount, 0.65);
+        assert_eq!(cutoff, 6100.0);
+        assert_eq!(mix, 0.35);
     }
 
     #[test]

@@ -825,6 +825,93 @@ impl Processor for Saturate {
     }
 }
 
+/// Harmonic exciter: high-band extraction + nonlinear enhancement mixed back in.
+pub struct Exciter {
+    amount: f64,
+    cutoff: f64,
+    mix: f64,
+    sample_rate: f64,
+    hp_x1: f32,
+    hp_y1: f32,
+}
+
+impl Exciter {
+    pub fn new(amount: f64, cutoff: f64, mix: f64) -> Self {
+        Self {
+            amount: amount.clamp(0.0, 1.0),
+            cutoff: cutoff.clamp(500.0, 12000.0),
+            mix: mix.clamp(0.0, 1.0),
+            sample_rate: 44100.0,
+            hp_x1: 0.0,
+            hp_y1: 0.0,
+        }
+    }
+
+    fn highpass_alpha(&self) -> f64 {
+        let sr = self.sample_rate.max(1.0);
+        let fc = self.cutoff.clamp(20.0, sr * 0.45);
+        let rc = 1.0 / (2.0 * PI * fc);
+        let dt = 1.0 / sr;
+        rc / (rc + dt)
+    }
+}
+
+impl Processor for Exciter {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.sample_rate = ctx.sample_rate;
+        let alpha = self.highpass_alpha() as f32;
+        let amount = self.amount as f32;
+        let mix = self.mix as f32;
+
+        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let dry = input.get(i).copied().unwrap_or(0.0);
+
+            // One-pole highpass to isolate the air/presence band.
+            let high = alpha * (self.hp_y1 + dry - self.hp_x1);
+            self.hp_x1 = dry;
+            self.hp_y1 = high;
+
+            // Nonlinear enhancement: generate bright harmonics from the high band only.
+            let drive = 1.0 + amount * 14.0;
+            let shaped = (high * drive).tanh();
+            let harmonic = (shaped - high) * (0.75 * amount);
+            let wet = dry + harmonic;
+
+            *sample = dry * (1.0 - mix) + wet * mix;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "amount" | "drive" | "harmonics" => {
+                self.amount = (value as f64).clamp(0.0, 1.0);
+            }
+            "freq" | "cutoff" | "tone" => {
+                self.cutoff = (value as f64).clamp(500.0, 12000.0);
+            }
+            "mix" | "wet" => {
+                self.mix = (value as f64).clamp(0.0, 1.0);
+            }
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.hp_x1 = 0.0;
+        self.hp_y1 = 0.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Exciter"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Exciter::new(self.amount, self.cutoff, self.mix)))
+    }
+}
+
 /// Parametric EQ with low shelf, high shelf, and peak bands.
 pub struct Eq {
     low_shelf_freq: f64,
@@ -2212,6 +2299,61 @@ mod tests {
         let mut out_a = vec![0.0f32; 64];
         let mut out_b = vec![0.0f32; 64];
         sat.process(&ctx, &[&input], &mut out_a);
+        cloned.process(&ctx, &[&input], &mut out_b);
+        assert_buffers_close(&out_a, &out_b, 1e-6);
+    }
+
+    #[test]
+    fn test_exciter_zero_amount_is_transparent() {
+        let ctx = make_ctx(44100.0, 64);
+        let input: Vec<f32> = (0..64).map(|i| (i as f32 / 64.0) * 0.8 - 0.4).collect();
+
+        let mut exciter = Exciter::new(0.0, 4500.0, 1.0);
+        let mut output = vec![0.0f32; 64];
+        exciter.process(&ctx, &[&input], &mut output);
+
+        assert_buffers_close(&input, &output, 1e-7);
+    }
+
+    #[test]
+    fn test_exciter_increases_high_band_energy() {
+        let sample_rate = 44100.0;
+        let block = 1024;
+        let ctx = make_ctx(sample_rate, block);
+        let input: Vec<f32> = (0..block)
+            .map(|i| {
+                let t = i as f64 / sample_rate;
+                (2.0 * PI * 4000.0 * t).sin() as f32 * 0.45
+            })
+            .collect();
+
+        let mut dry_exciter = Exciter::new(0.0, 3500.0, 1.0);
+        let mut wet_exciter = Exciter::new(1.0, 3500.0, 1.0);
+        let mut dry_out = vec![0.0f32; block];
+        let mut wet_out = vec![0.0f32; block];
+        dry_exciter.process(&ctx, &[&input], &mut dry_out);
+        wet_exciter.process(&ctx, &[&input], &mut wet_out);
+
+        let rms = |buf: &[f32]| -> f32 {
+            (buf.iter().map(|x| x * x).sum::<f32>() / buf.len() as f32).sqrt()
+        };
+        assert!(
+            rms(&wet_out) > rms(&dry_out) * 1.01,
+            "exciter should increase high-band energy"
+        );
+    }
+
+    #[test]
+    fn test_exciter_clone_preserves_params() {
+        let ctx = make_ctx(44100.0, 64);
+        let input = vec![0.25f32; 64];
+
+        let mut exciter = Exciter::new(0.72, 5200.0, 0.41);
+        let mut cloned = exciter.clone_processor().expect("exciter should clone");
+
+        let mut out_a = vec![0.0f32; 64];
+        let mut out_b = vec![0.0f32; 64];
+        exciter.process(&ctx, &[&input], &mut out_a);
         cloned.process(&ctx, &[&input], &mut out_b);
         assert_buffers_close(&out_a, &out_b, 1e-6);
     }
