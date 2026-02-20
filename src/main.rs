@@ -45,6 +45,8 @@ struct ExampleMetadata {
     section_count: usize,
     bus_count: usize,
     master_count: usize,
+    random_call_count: usize,
+    send_count: usize,
 }
 
 fn complexity_score(meta: &ExampleMetadata) -> usize {
@@ -54,7 +56,9 @@ fn complexity_score(meta: &ExampleMetadata) -> usize {
         + meta.track_count * 2
         + meta.section_count * 2
         + meta.bus_count * 2
-        + meta.master_count * 3;
+        + meta.master_count * 3
+        + meta.random_call_count
+        + meta.send_count;
     structural + meta.line_count / 48
 }
 
@@ -197,7 +201,7 @@ fn list_examples(query: Option<&str>) {
     }
     let total = files.len();
 
-    println!("Available examples (path | lines | patt/syn/trk/sec/bus/mst | complexity | title):");
+    println!("Available examples (path | lines | patt/syn/trk/sec/bus/mst/rnd/send | complexity | title):");
     let mut shown = 0usize;
     for path in files {
         match read_example_metadata(&path) {
@@ -207,7 +211,7 @@ fn list_examples(query: Option<&str>) {
                 }
                 let complexity = complexity_score(&meta);
                 println!(
-                    "  {:<52} {:>4}L  {:>2}/{:>2}/{:>2}/{:>2}/{:>2}/{:>2}  {:>3} {:<6}  {}",
+                    "  {:<52} {:>4}L  {:>2}/{:>2}/{:>2}/{:>2}/{:>2}/{:>2}/{:>2}/{:>2}  {:>3} {:<6}  {}",
                     path.display(),
                     meta.line_count,
                     meta.pattern_count,
@@ -216,6 +220,8 @@ fn list_examples(query: Option<&str>) {
                     meta.section_count,
                     meta.bus_count,
                     meta.master_count,
+                    meta.random_call_count,
+                    meta.send_count,
                     complexity,
                     complexity_label(complexity),
                     meta.title
@@ -268,6 +274,12 @@ fn describe_example(path: &str) {
     println!("Sections: {}", metadata.section_count);
     println!("Buses: {}", metadata.bus_count);
     println!("Masters: {}", metadata.master_count);
+    println!("Random calls: {}", metadata.random_call_count);
+    println!("Send routes: {}", metadata.send_count);
+    println!(
+        "Seed-reactive: {}",
+        if metadata.random_call_count > 0 { "yes" } else { "no" }
+    );
     let complexity = complexity_score(&metadata);
     println!("Complexity: {} ({})", complexity_label(complexity), complexity);
 }
@@ -421,6 +433,15 @@ fn analyze_example_source(source: &str) -> ExampleMetadata {
         master_count: source
             .lines()
             .filter(|l| l.trim_start().starts_with("master"))
+            .count(),
+        random_call_count: source
+            .matches("random(")
+            .count()
+            + source.matches("randomInt(").count()
+            + source.matches("randomChoice(").count(),
+        send_count: source
+            .lines()
+            .filter(|l| l.trim_start().starts_with("send("))
             .count(),
     }
 }
@@ -1533,6 +1554,23 @@ mod tests {
         assert_eq!(meta.section_count, 1);
         assert_eq!(meta.bus_count, 1);
         assert_eq!(meta.master_count, 1);
+        assert_eq!(meta.random_call_count, 0);
+        assert_eq!(meta.send_count, 0);
+    }
+
+    #[test]
+    fn test_analyze_example_source_counts_random_and_send_usage() {
+        let src = r#"
+            const BPM = randomChoice([120, 128])
+            const JITTER = random(0.1, 0.3)
+            const STEPS = randomInt(4, 12)
+            send(track_a, bus_fx)
+            send(track_b, bus_fx)
+        "#;
+
+        let meta = analyze_example_source(src);
+        assert_eq!(meta.random_call_count, 3);
+        assert_eq!(meta.send_count, 2);
     }
 
     #[test]
