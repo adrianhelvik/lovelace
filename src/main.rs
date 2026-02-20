@@ -25,6 +25,7 @@ struct CliOptions {
     output_path: String,
     config: RenderConfig,
     describe_path: Option<String>,
+    list_query: Option<String>,
 }
 
 struct ExampleMetadata {
@@ -54,7 +55,7 @@ fn main() {
         }
         Mode::Render => render_to_wav(&opts.path, &opts.output_path, &opts.config),
         Mode::Play => play_file(&opts.path, &opts.config),
-        Mode::ListExamples => list_examples(),
+        Mode::ListExamples => list_examples(opts.list_query.as_deref()),
         Mode::DescribeExample => {
             if let Some(path) = &opts.describe_path {
                 describe_example(path);
@@ -90,7 +91,7 @@ fn print_usage(binary: &str) {
          --duration <seconds>    Render/play duration in seconds (default: 3.0)\n\
          --sample-rate <hz>      Sample rate (default: 44100)\n\
          --channels <n>          Channel count (default: 2)\n\
-         --list-examples         List available .lace examples\n\
+         --list-examples [query] List available .lace examples (optional filter)\n\
          --describe-example <p>  Print quick metadata for one example\n\
          --help                  Show this help"
     );
@@ -112,7 +113,17 @@ fn collect_lace_files(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-fn list_examples() {
+fn example_matches_query(path: &Path, title: &str, query: Option<&str>) -> bool {
+    let Some(query) = query else {
+        return true;
+    };
+    let q = query.to_ascii_lowercase();
+    let path_match = path.display().to_string().to_ascii_lowercase().contains(&q);
+    let title_match = title.to_ascii_lowercase().contains(&q);
+    path_match || title_match
+}
+
+fn list_examples(query: Option<&str>) {
     let root = Path::new("examples");
     let mut files = Vec::new();
     if let Err(e) = collect_lace_files(root, &mut files) {
@@ -126,9 +137,13 @@ fn list_examples() {
     }
 
     println!("Available examples (path | lines | patterns/synths/tracks/sections | title):");
+    let mut shown = 0usize;
     for path in files {
         match read_example_metadata(&path) {
             Ok(meta) => {
+                if !example_matches_query(&path, &meta.title, query) {
+                    continue;
+                }
                 println!(
                     "  {:<52} {:>4}L  {:>2}/{:>2}/{:>2}/{:>2}  {}",
                     path.display(),
@@ -139,10 +154,20 @@ fn list_examples() {
                     meta.section_count,
                     meta.title
                 );
+                shown += 1;
             }
             Err(err) => {
-                println!("  {}  [unreadable: {}]", path.display(), err);
+                if query.is_none() {
+                    println!("  {}  [unreadable: {}]", path.display(), err);
+                }
             }
+        }
+    }
+    if shown == 0 {
+        if let Some(q) = query {
+            println!("No examples matched query: {}", q);
+        } else {
+            println!("No readable examples found.");
         }
     }
 }
@@ -336,13 +361,23 @@ fn parse_usize_flag(flag: &str, value: &str) -> Result<usize, String> {
 
 fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     let binary = args.first().map(String::as_str).unwrap_or("lovelace");
-    if args.len() == 2 && args[1] == "--list-examples" {
+    if args.len() >= 2 && args[1] == "--list-examples" {
+        let list_query = if args.len() >= 3 {
+            if args.len() > 3 {
+                eprintln!("--list-examples accepts at most one optional query");
+                return Err(1);
+            }
+            Some(args[2].clone())
+        } else {
+            None
+        };
         return Ok(CliOptions {
             path: String::new(),
             mode: Mode::ListExamples,
             output_path: "output.wav".to_string(),
             config: default_config(),
             describe_path: None,
+            list_query,
         });
     }
     if args.len() == 3 && args[1] == "--describe-example" {
@@ -352,6 +387,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             output_path: "output.wav".to_string(),
             config: default_config(),
             describe_path: Some(args[2].clone()),
+            list_query: None,
         });
     }
 
@@ -464,6 +500,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         output_path,
         config,
         describe_path: None,
+        list_query: None,
     })
 }
 
@@ -626,6 +663,26 @@ mod tests {
             "unexpected resolved path: {}",
             opts.path
         );
+    }
+
+    #[test]
+    fn test_parse_args_supports_list_examples_query() {
+        let args = vec![
+            "lovelace".to_string(),
+            "--list-examples".to_string(),
+            "electronic".to_string(),
+        ];
+        let opts = parse_args(&args).expect("parse_args should accept list query");
+        assert_eq!(opts.mode, Mode::ListExamples);
+        assert_eq!(opts.list_query.as_deref(), Some("electronic"));
+    }
+
+    #[test]
+    fn test_example_matches_query_by_title_or_path() {
+        let path = PathBuf::from("examples/electronic/helios_protocol.lace");
+        assert!(example_matches_query(&path, "Helios Protocol", Some("helios")));
+        assert!(example_matches_query(&path, "Helios Protocol", Some("electronic")));
+        assert!(!example_matches_query(&path, "Helios Protocol", Some("jazz")));
     }
 
     #[test]
