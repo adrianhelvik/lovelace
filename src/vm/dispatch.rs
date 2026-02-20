@@ -821,6 +821,52 @@ impl VM {
         (rate, depth, mix, shape)
     }
 
+    fn parse_formant_morph_value(value: &Value) -> Option<f64> {
+        if let Some(s) = value.as_string() {
+            let morph = match s.to_lowercase().as_str() {
+                "a" | "ah" => 0.0,
+                "e" | "eh" => 0.25,
+                "i" | "ee" => 0.5,
+                "o" | "oh" => 0.75,
+                "u" | "oo" => 1.0,
+                _ => return None,
+            };
+            return Some(morph);
+        }
+        value.as_float().map(|v| v.clamp(0.0, 1.0))
+    }
+
+    fn parse_formant_params(
+        args: &[Value],
+        default_morph: f64,
+        default_mod_depth: f64,
+    ) -> (f64, f64) {
+        if let Value::Object(obj) = &args[0] {
+            let morph = obj
+                .get("vowel")
+                .or_else(|| obj.get("morph"))
+                .or_else(|| obj.get("formant"))
+                .and_then(Self::parse_formant_morph_value)
+                .unwrap_or(default_morph)
+                .clamp(0.0, 1.0);
+            let mod_depth = obj
+                .get("mod_depth")
+                .or_else(|| obj.get("depth"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mod_depth);
+            return (morph, mod_depth);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let morph = Self::parse_formant_morph_value(&args[0]).unwrap_or(default_morph);
+        let mod_depth = if provided >= 2 {
+            args[1].as_float().unwrap_or(default_mod_depth)
+        } else {
+            default_mod_depth
+        };
+        (morph.clamp(0.0, 1.0), mod_depth)
+    }
+
     fn parse_vibrato_params(args: &[Value]) -> (f64, f64, f64) {
         let default_rate = 5.0;
         let default_depth = 0.003;
@@ -1874,11 +1920,13 @@ impl VM {
         });
 
         // Formant filter - vowel-shaped filtering for dubstep growl bass.
-        // Usage: formant(morph) or formant(morph, mod_depth)
+        // Usage:
+        // - formant(morph) / formant(morph, mod_depth)
+        // - formant("ah")
+        // - formant({ vowel: "ee", mod_depth: 0.2 })
         self.define_native_variadic("formant", 1, 2, |vm, args| {
             use crate::stdlib::FormantFilter;
-            let morph = args[0].as_float().unwrap_or(0.0);
-            let mod_depth = args[1].as_float().unwrap_or(0.0);
+            let (morph, mod_depth) = Self::parse_formant_params(args, 0.0, 0.0);
             let processor = Box::new(FormantFilter::new(morph, mod_depth));
 
             let audio = vm.audio.as_mut()
@@ -1889,12 +1937,31 @@ impl VM {
         });
 
         // Formant filter with modulation signal input.
-        // Usage: formant_mod(mod_signal) or formant_mod(mod_signal, mod_depth)
-        self.define_native_variadic("formant_mod", 1, 2, |vm, args| {
+        // Usage:
+        // - formant_mod(mod_signal)
+        // - formant_mod(mod_signal, mod_depth)
+        // - formant_mod(mod_signal, mod_depth, "oo")
+        // - formant_mod(mod_signal, { vowel: "ah", mod_depth: 0.8 })
+        self.define_native_variadic("formant_mod", 1, 3, |vm, args| {
             use crate::stdlib::FormantFilter;
             let mod_signal = &args[0];
-            let mod_depth = args[1].as_float().unwrap_or(1.0);
-            let processor = Box::new(FormantFilter::new(0.5, mod_depth));
+            let provided = Self::provided_arg_count(args);
+            let (morph, mod_depth) = if provided >= 2 {
+                if matches!(&args[1], Value::Object(_)) {
+                    Self::parse_formant_params(&args[1..], 0.5, 1.0)
+                } else {
+                    let mod_depth = args[1].as_float().unwrap_or(1.0);
+                    let morph = if provided >= 3 {
+                        Self::parse_formant_morph_value(&args[2]).unwrap_or(0.5)
+                    } else {
+                        0.5
+                    };
+                    (morph, mod_depth)
+                }
+            } else {
+                (0.5, 1.0)
+            };
+            let processor = Box::new(FormantFilter::new(morph, mod_depth));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4566,7 +4633,7 @@ mod tests {
 
         let native = vm.natives.get("formant_mod").expect("formant_mod should exist");
         assert_eq!(native.min_arity, 1);
-        assert_eq!(native.arity, 2);
+        assert_eq!(native.arity, 3);
 
         let native = vm.natives.get("band_merge").expect("band_merge should exist");
         assert_eq!(native.min_arity, 2);
@@ -4806,6 +4873,35 @@ mod tests {
         assert_eq!(depth, 0.66);
         assert_eq!(mix, 0.58);
         assert_eq!(shape, crate::stdlib::TremoloShape::Triangle);
+    }
+
+    #[test]
+    fn test_parse_formant_morph_value_supports_vowel_strings() {
+        assert_eq!(
+            VM::parse_formant_morph_value(&Value::String(Rc::from("ah"))),
+            Some(0.0)
+        );
+        assert_eq!(
+            VM::parse_formant_morph_value(&Value::String(Rc::from("ee"))),
+            Some(0.5)
+        );
+        assert_eq!(
+            VM::parse_formant_morph_value(&Value::String(Rc::from("oo"))),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn test_parse_formant_params_supports_object_vowel_aliases() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("vowel".to_string(), Value::String(Rc::from("oh")));
+        obj.insert("depth".to_string(), Value::Float(0.22));
+        let args = [Value::Object(vm.heap.alloc(obj)), Value::None];
+
+        let (morph, mod_depth) = VM::parse_formant_params(&args, 0.0, 0.0);
+        assert_eq!(morph, 0.75);
+        assert_eq!(mod_depth, 0.22);
     }
 
     #[test]

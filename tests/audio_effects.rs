@@ -422,6 +422,42 @@ fn test_vibrato_modifies_signal() {
     );
 }
 
+#[test]
+fn test_formant_named_vowels_change_timbre() {
+    let ah_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> formant(vowel: "ah", mod_depth: 0.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let oo_source = r#"
+        pattern note { A4:2 }
+        synth TestSynth = saw(440hz) -> formant(vowel: "oo", mod_depth: 0.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let ah = render_to_samples(ah_source, 1.0);
+    let oo = render_to_samples(oo_source, 1.0);
+
+    let avg_diff = ah
+        .iter()
+        .zip(oo.iter())
+        .map(|(a, b)| (a - b).abs() as f64)
+        .sum::<f64>() / ah.len().min(oo.len()) as f64;
+
+    assert!(
+        avg_diff > 0.001,
+        "different named vowels should materially change timbre: avg_diff={:.6}",
+        avg_diff
+    );
+}
+
 // ============================================================================
 // Transient Shaper Tests
 // ============================================================================
