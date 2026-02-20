@@ -1,0 +1,174 @@
+// =============================================================================
+// Polaris Switchyard
+// Large-form electro arrangement with explicit bus and master staging.
+// =============================================================================
+
+const BPM = 150
+
+pattern kick_grid {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_drive_grid {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_grid {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_grid {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern bass_a {
+  G2:1/8 >> G2:1/8 >> A#2:1/8 >> D3:1/8 >> F3:1/8 >> D3:1/8 >> A#2:1/8 >> G2:1/8
+}
+
+pattern bass_b {
+  G2:1/4 >> D3:1/8 >> F3:1/8 >> G3:1/4 >> F3:1/8 >> D3:1/8 >> A#2:1/4
+}
+
+pattern arp_a {
+  D4:1/8 >> F4:1/8 >> A#4:1/8 >> D5:1/8 >> F5:1/8 >> D5:1/8 >> A#4:1/8 >> F4:1/8
+}
+
+pattern arp_b {
+  F4:1/8 >> A#4:1/8 >> D5:1/8 >> F5:1/8 >> A#5:1/8 >> F5:1/8 >> D5:1/8 >> A#4:1/8
+}
+
+pattern pad_field {
+  [G3 A#3 D4]:2 >> [F3 A3 C4]:2
+}
+
+synth BassCore = supersaw(52hz, 7, 21, 0.81)
+  -> ladder(650hz, 0.82, 0.26, 0.2)
+  -> formant(0.54, 0.22)
+  -> drive(2.1)
+
+synth BassEdge = supersaw(52hz, 7, 26, 0.85)
+  -> ladder(610hz, 0.87, 0.34, 0.24)
+  -> formant(0.62, 0.28)
+  -> drive(2.6)
+  -> wavefold(2.4)
+
+synth Arp = square(440hz)
+  -> hpf(300hz, 0.2)
+  -> eq_peak(3300, 4.1, 1.9)
+  -> delay(0.1875, 0.35, 0.22)
+
+synth Pad = saw(220hz)
+  -> lpf(2200hz, 0.18)
+  -> chorus(0.34, 7.2, 0.4)
+  -> reverb(0.88, 0.34, 0.33, 0.9)
+
+track kick_track {
+  kick(0.36) plays kick_grid
+}
+
+track kick_drive_track {
+  kick(0.99) plays kick_drive_grid
+}
+
+track snare_track {
+  snare(0.75) plays snare_grid
+}
+
+track hats_track {
+  hat(0.035) plays hats_grid
+}
+
+track bass_a_track {
+  BassCore plays bass_a
+  -> compressor(-17, 3.6, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track bass_b_track {
+  BassEdge plays bass_b
+  -> compressor(-16, 4.2, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track arp_a_track {
+  Arp plays arp_a
+}
+
+track arp_b_track {
+  Arp plays arp_b
+}
+
+track pad_track {
+  Pad plays pad_field
+}
+
+section inlet {
+  pad_track
+  kick_track
+}
+
+section pressure {
+  bass_a_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section transfer {
+  bass_b_track
+  kick_drive_track
+  snare_track
+  hats_track
+  arp_a_track
+}
+
+section rupture {
+  bass_b_track
+  kick_drive_track
+  snare_track
+  hats_track
+  arp_b_track
+  pad_track
+}
+
+section decay {
+  pad_track
+  bass_a_track
+  snare_track
+}
+
+song polaris_switchyard {
+  ctx tempo = BPM
+  ctx time = 4/4
+  inlet
+  pressure
+  transfer
+  rupture
+  rupture
+  decay
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_drive_track, snare_track, hats_track]
+  -> compress(ratio: 2.2, threshold: -10db)
+}
+
+bus music_bus {
+  inputs: [bass_a_track, bass_b_track, arp_a_track, arp_b_track, pad_track]
+  -> compress(ratio: 1.7, threshold: -11db)
+}
+
+master {
+  mix [
+    drums_bus: -1db,
+    music_bus: -2db,
+  ]
+  -> eq(low_cut: 30hz, high_shelf: +1db @ 8khz)
+  -> compress(ratio: 1.8, threshold: -7db)
+  -> limit(ceiling: -0.4db)
+}
+
+play(polaris_switchyard)
