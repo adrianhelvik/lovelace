@@ -143,6 +143,7 @@ pub struct Reverb {
     predelay_buffer: Vec<f32>,
     predelay_write: usize,
     predelay_time: f64,
+    predelay_is_manual: bool,
 
     size: f64,
     damping: f64,
@@ -153,8 +154,9 @@ pub struct Reverb {
 impl Reverb {
     const COMB_BASE_TIMES: [f64; 4] = [1557.0, 1617.0, 1491.0, 1422.0];
     const AP_BASE_TIMES: [f64; 2] = [225.0, 556.0];
-    const PREDELAY_MIN_SEC: f64 = 0.004;
-    const PREDELAY_MAX_SEC: f64 = 0.028;
+    const PREDELAY_AUTO_MIN_SEC: f64 = 0.004;
+    const PREDELAY_AUTO_MAX_SEC: f64 = 0.028;
+    const PREDELAY_MAX_SEC: f64 = 0.120;
 
     pub fn new(size: f64, damping: f64, mix: f64) -> Self {
         Self::with_sample_rate(size, damping, mix, 44100.0)
@@ -164,6 +166,14 @@ impl Reverb {
     pub fn with_diffusion(mut self, diffusion: f64) -> Self {
         self.diffusion = diffusion.clamp(0.0, 1.0);
         self.update_allpass_gain();
+        self
+    }
+
+    /// Override predelay explicitly in seconds.
+    pub fn with_predelay(mut self, predelay_sec: f64) -> Self {
+        self.predelay_time = predelay_sec.clamp(0.0, Self::PREDELAY_MAX_SEC);
+        self.predelay_is_manual = true;
+        self.rebuild_delay_lines();
         self
     }
 
@@ -181,7 +191,7 @@ impl Reverb {
 
     fn default_predelay_seconds(size: f64) -> f64 {
         let room_norm = ((size.clamp(0.1, 2.0) - 0.1) / 1.9).clamp(0.0, 1.0);
-        Self::PREDELAY_MIN_SEC + room_norm * (Self::PREDELAY_MAX_SEC - Self::PREDELAY_MIN_SEC)
+        Self::PREDELAY_AUTO_MIN_SEC + room_norm * (Self::PREDELAY_AUTO_MAX_SEC - Self::PREDELAY_AUTO_MIN_SEC)
     }
 
     fn delay_len(base_samples: f64, size: f64, sample_rate: f64) -> usize {
@@ -225,6 +235,7 @@ impl Reverb {
             predelay_buffer: vec![0.0; 1],
             predelay_write: 0,
             predelay_time: Self::default_predelay_seconds(size),
+            predelay_is_manual: false,
 
             size: size.clamp(0.1, 2.0),
             damping: damping.clamp(0.0, 1.0),
@@ -307,7 +318,9 @@ impl Processor for Reverb {
                 let new_size = (value as f64).clamp(0.1, 2.0);
                 if self.size != new_size {
                     self.size = new_size;
-                    self.predelay_time = Self::default_predelay_seconds(self.size);
+                    if !self.predelay_is_manual {
+                        self.predelay_time = Self::default_predelay_seconds(self.size);
+                    }
                     self.update_allpass_gain();
                     self.rebuild_delay_lines();
                 }
@@ -317,6 +330,16 @@ impl Processor for Reverb {
             "diffusion" | "diff" => {
                 self.diffusion = (value as f64).clamp(0.0, 1.0);
                 self.update_allpass_gain();
+            }
+            "predelay" | "pre_delay" | "pre" => {
+                self.predelay_time = (value as f64).clamp(0.0, Self::PREDELAY_MAX_SEC);
+                self.predelay_is_manual = true;
+                self.rebuild_delay_lines();
+            }
+            "predelay_ms" | "pre_ms" => {
+                self.predelay_time = ((value as f64) * 0.001).clamp(0.0, Self::PREDELAY_MAX_SEC);
+                self.predelay_is_manual = true;
+                self.rebuild_delay_lines();
             }
             _ => {}
         }
@@ -343,6 +366,7 @@ impl Processor for Reverb {
         let mut cloned = Reverb::with_sample_rate(self.size, self.damping, self.mix, self.sample_rate);
         cloned.diffusion = self.diffusion;
         cloned.predelay_time = self.predelay_time;
+        cloned.predelay_is_manual = self.predelay_is_manual;
         cloned.update_allpass_gain();
         cloned.rebuild_delay_lines();
         Some(Box::new(cloned))
@@ -2384,6 +2408,34 @@ mod tests {
             "larger room should increase predelay: small={} large={}",
             small_room_predelay,
             large_room_predelay
+        );
+    }
+
+    #[test]
+    fn test_reverb_predelay_param_rebuilds_delay_line() {
+        let mut reverb = Reverb::new(0.8, 0.3, 0.4);
+        let old_len = reverb.predelay_buffer.len();
+        reverb.set_param("predelay", 0.06);
+        let new_len = reverb.predelay_buffer.len();
+        assert!(
+            new_len > old_len,
+            "explicit predelay should increase delay length: old={} new={}",
+            old_len,
+            new_len
+        );
+    }
+
+    #[test]
+    fn test_reverb_manual_predelay_persists_across_size_change() {
+        let mut reverb = Reverb::new(0.8, 0.3, 0.4);
+        reverb.set_param("predelay", 0.05);
+        let manual_len = reverb.predelay_buffer.len();
+        reverb.set_param("size", 1.8);
+        let resized_len = reverb.predelay_buffer.len();
+        assert_eq!(
+            resized_len,
+            manual_len,
+            "manual predelay should remain stable after room-size changes"
         );
     }
 

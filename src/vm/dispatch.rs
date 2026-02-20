@@ -571,6 +571,72 @@ impl VM {
         (threshold, ratio.max(1.0), attack, release, makeup)
     }
 
+    fn parse_reverb_params(args: &[Value]) -> (f64, f64, f64, f64, Option<f64>) {
+        let default_size = 0.8;
+        let default_damping = 0.5;
+        let default_mix = 0.3;
+        let default_diffusion = 0.5;
+
+        if let Value::Object(obj) = &args[0] {
+            let size = obj
+                .get("size")
+                .or_else(|| obj.get("room"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_size)
+                .clamp(0.1, 2.0);
+            let damping = obj
+                .get("damping")
+                .or_else(|| obj.get("damp"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_damping)
+                .clamp(0.0, 1.0);
+            let mix = obj
+                .get("mix")
+                .or_else(|| obj.get("wet"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_mix)
+                .clamp(0.0, 1.0);
+            let diffusion = obj
+                .get("diffusion")
+                .or_else(|| obj.get("diff"))
+                .and_then(Value::as_float)
+                .unwrap_or(default_diffusion)
+                .clamp(0.0, 1.0);
+
+            let predelay = if let Some(v) = obj
+                .get("predelay")
+                .or_else(|| obj.get("pre_delay"))
+                .or_else(|| obj.get("pre"))
+                .and_then(Value::as_float)
+            {
+                Some(v)
+            } else {
+                obj.get("predelay_ms")
+                    .or_else(|| obj.get("pre_ms"))
+                    .and_then(Value::as_float)
+                    .map(|ms| ms * 0.001)
+            };
+
+            return (size, damping, mix, diffusion, predelay);
+        }
+
+        let provided = Self::provided_arg_count(args);
+        let size = args[0].as_float().unwrap_or(default_size).clamp(0.1, 2.0);
+        let damping = args[1].as_float().unwrap_or(default_damping).clamp(0.0, 1.0);
+        let mix = args[2].as_float().unwrap_or(default_mix).clamp(0.0, 1.0);
+        let diffusion = if provided >= 4 {
+            args[3].as_float().unwrap_or(default_diffusion).clamp(0.0, 1.0)
+        } else {
+            default_diffusion
+        };
+        let predelay = if provided >= 5 {
+            args[4].as_float()
+        } else {
+            None
+        };
+        (size, damping, mix, diffusion, predelay)
+    }
+
     fn parse_limiter_params(args: &[Value]) -> (f64, f64) {
         let default_ceiling = -0.3;
         let default_release = 0.05;
@@ -924,13 +990,14 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native_variadic("reverb", 3, 4, |vm, args| {
+        self.define_native_variadic("reverb", 3, 5, |vm, args| {
             use crate::stdlib::Reverb;
-            let size = args[0].as_float().unwrap_or(0.8);
-            let damping = args[1].as_float().unwrap_or(0.5);
-            let mix = args[2].as_float().unwrap_or(0.3);
-            let diffusion = args[3].as_float().unwrap_or(0.5);
-            let processor = Box::new(Reverb::new(size, damping, mix).with_diffusion(diffusion));
+            let (size, damping, mix, diffusion, predelay) = Self::parse_reverb_params(args);
+            let mut reverb = Reverb::new(size, damping, mix).with_diffusion(diffusion);
+            if let Some(predelay_sec) = predelay {
+                reverb = reverb.with_predelay(predelay_sec);
+            }
+            let processor = Box::new(reverb);
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -3633,7 +3700,7 @@ mod tests {
 
         let native = vm.natives.get("reverb").expect("reverb should exist");
         assert_eq!(native.min_arity, 3);
-        assert_eq!(native.arity, 4);
+        assert_eq!(native.arity, 5);
 
         let native = vm.natives.get("compress").expect("compress should exist");
         assert_eq!(native.min_arity, 1);
@@ -3714,6 +3781,53 @@ mod tests {
         assert_eq!(attack, 0.03);
         assert_eq!(release, 0.40);
         assert_eq!(makeup, 6.0);
+    }
+
+    #[test]
+    fn test_parse_reverb_params_supports_positional_predelay() {
+        let args = [
+            Value::Float(0.9),
+            Value::Float(0.2),
+            Value::Float(0.4),
+            Value::Float(0.8),
+            Value::Float(0.03),
+        ];
+        let (size, damping, mix, diffusion, predelay) = VM::parse_reverb_params(&args);
+        assert_eq!(size, 0.9);
+        assert_eq!(damping, 0.2);
+        assert_eq!(mix, 0.4);
+        assert_eq!(diffusion, 0.8);
+        assert_eq!(predelay, Some(0.03));
+    }
+
+    #[test]
+    fn test_parse_reverb_params_supports_object_predelay_ms() {
+        let vm = VM::new();
+        let mut obj = HashMap::new();
+        obj.insert("size".to_string(), Value::Float(1.2));
+        obj.insert("damping".to_string(), Value::Float(0.25));
+        obj.insert("mix".to_string(), Value::Float(0.45));
+        obj.insert("diffusion".to_string(), Value::Float(0.9));
+        obj.insert("predelay_ms".to_string(), Value::Float(36.0));
+        let args = [
+            Value::Object(vm.heap.alloc(obj)),
+            Value::None,
+            Value::None,
+            Value::None,
+            Value::None,
+        ];
+
+        let (size, damping, mix, diffusion, predelay) = VM::parse_reverb_params(&args);
+        assert_eq!(size, 1.2);
+        assert_eq!(damping, 0.25);
+        assert_eq!(mix, 0.45);
+        assert_eq!(diffusion, 0.9);
+        let predelay = predelay.expect("predelay should be parsed");
+        assert!(
+            (predelay - 0.036).abs() < 1e-9,
+            "unexpected predelay value: {}",
+            predelay
+        );
     }
 
     #[test]
