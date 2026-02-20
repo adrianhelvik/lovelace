@@ -16,6 +16,7 @@ enum Mode {
     Parse,
     Render,
     ListExamples,
+    DescribeExample,
 }
 
 struct CliOptions {
@@ -23,6 +24,7 @@ struct CliOptions {
     mode: Mode,
     output_path: String,
     config: RenderConfig,
+    describe_path: Option<String>,
 }
 
 fn main() {
@@ -44,6 +46,11 @@ fn main() {
         Mode::Render => render_to_wav(&opts.path, &opts.output_path, &opts.config),
         Mode::Play => play_file(&opts.path, &opts.config),
         Mode::ListExamples => list_examples(),
+        Mode::DescribeExample => {
+            if let Some(path) = &opts.describe_path {
+                describe_example(path);
+            }
+        }
     }
 }
 
@@ -74,6 +81,7 @@ fn print_usage(binary: &str) {
          --sample-rate <hz>      Sample rate (default: 44100)\n\
          --channels <n>          Channel count (default: 2)\n\
          --list-examples         List available .lace examples\n\
+         --describe-example <p>  Print quick metadata for one example\n\
          --help                  Show this help"
     );
 }
@@ -112,6 +120,53 @@ fn list_examples() {
     }
 }
 
+fn describe_example(path: &str) {
+    let source = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error reading {}: {}", path, e);
+            process::exit(1);
+        }
+    };
+
+    let title = source
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            line.starts_with("//")
+                && line.len() > 2
+                && line.chars().any(|c| c.is_alphanumeric())
+        })
+        .map(|line| line.trim_start_matches('/').trim())
+        .unwrap_or("Untitled");
+
+    let line_count = source.lines().count();
+    let pattern_count = source
+        .lines()
+        .filter(|l| l.trim_start().starts_with("pattern "))
+        .count();
+    let synth_count = source
+        .lines()
+        .filter(|l| l.trim_start().starts_with("synth "))
+        .count();
+    let track_count = source
+        .lines()
+        .filter(|l| l.trim_start().starts_with("track "))
+        .count();
+    let section_count = source
+        .lines()
+        .filter(|l| l.trim_start().starts_with("section "))
+        .count();
+
+    println!("Example: {}", path);
+    println!("Title: {}", title);
+    println!("Lines: {}", line_count);
+    println!("Patterns: {}", pattern_count);
+    println!("Synths: {}", synth_count);
+    println!("Tracks: {}", track_count);
+    println!("Sections: {}", section_count);
+}
+
 fn parse_f64_flag(flag: &str, value: &str) -> Result<f64, String> {
     let parsed = value.parse::<f64>().map_err(|_| format!("{flag} expects a number, got '{value}'"))?;
     if parsed <= 0.0 {
@@ -136,6 +191,16 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             mode: Mode::ListExamples,
             output_path: "output.wav".to_string(),
             config: default_config(),
+            describe_path: None,
+        });
+    }
+    if args.len() == 3 && args[1] == "--describe-example" {
+        return Ok(CliOptions {
+            path: String::new(),
+            mode: Mode::DescribeExample,
+            output_path: "output.wav".to_string(),
+            config: default_config(),
+            describe_path: Some(args[2].clone()),
         });
     }
 
@@ -235,6 +300,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         mode,
         output_path,
         config,
+        describe_path: None,
     })
 }
 
