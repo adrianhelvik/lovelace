@@ -26,6 +26,7 @@ struct CliOptions {
     config: RenderConfig,
     analyze_output: bool,
     analyze_json: bool,
+    analyze_json_out: Option<String>,
     describe_path: Option<String>,
     list_query: Option<String>,
 }
@@ -83,8 +84,15 @@ fn main() {
             &opts.config,
             opts.analyze_output,
             opts.analyze_json,
+            opts.analyze_json_out.as_deref(),
         ),
-        Mode::Play => play_file(&opts.path, &opts.config, opts.analyze_output, opts.analyze_json),
+        Mode::Play => play_file(
+            &opts.path,
+            &opts.config,
+            opts.analyze_output,
+            opts.analyze_json,
+            opts.analyze_json_out.as_deref(),
+        ),
         Mode::ListExamples => list_examples(opts.list_query.as_deref()),
         Mode::DescribeExample => {
             if let Some(path) = &opts.describe_path {
@@ -123,6 +131,7 @@ fn print_usage(binary: &str) {
          --channels <n>          Channel count (default: 2)\n\
          --analyze               Print overall + per-channel audio stats\n\
          --analyze-json          Print audio stats as single-line JSON\n\
+         --analyze-json-out <p>  Write audio stats JSON to path <p>\n\
          --list-examples [query] List available .lace examples (optional filter)\n\
          --describe-example <p>  Print quick metadata for one example\n\
          --help                  Show this help"
@@ -432,6 +441,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             config: default_config(),
             analyze_output: false,
             analyze_json: false,
+            analyze_json_out: None,
             describe_path: None,
             list_query,
         });
@@ -444,6 +454,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             config: default_config(),
             analyze_output: false,
             analyze_json: false,
+            analyze_json_out: None,
             describe_path: Some(args[2].clone()),
             list_query: None,
         });
@@ -487,6 +498,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     let mut config = default_config();
     let mut analyze_output = false;
     let mut analyze_json = false;
+    let mut analyze_json_out: Option<String> = None;
 
     while i < args.len() {
         match args[i].as_str() {
@@ -554,6 +566,16 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
                 analyze_output = true;
                 analyze_json = true;
             }
+            "--analyze-json-out" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("--analyze-json-out expects a file path");
+                    return Err(1);
+                }
+                analyze_output = true;
+                analyze_json = true;
+                analyze_json_out = Some(args[i].clone());
+            }
             "--help" | "-h" => {
                 print_usage(binary);
                 return Err(0);
@@ -574,6 +596,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         config,
         analyze_output,
         analyze_json,
+        analyze_json_out,
         describe_path: None,
         list_query: None,
     })
@@ -720,11 +743,20 @@ fn audio_analysis_to_json(overall: &AudioStats, per_channel: &[AudioStats], chan
     )
 }
 
-fn print_audio_analysis(samples: &[f32], channels: usize, as_json: bool) {
+fn print_audio_analysis(samples: &[f32], channels: usize, as_json: bool, json_out: Option<&str>) {
     let (overall, per_channel) = analyze_interleaved_audio(samples, channels);
     let ch_count = channels.max(1);
     if as_json {
-        println!("{}", audio_analysis_to_json(&overall, &per_channel, ch_count));
+        let json = audio_analysis_to_json(&overall, &per_channel, ch_count);
+        if let Some(path) = json_out {
+            if let Err(err) = fs::write(path, &json) {
+                eprintln!("Failed to write analysis JSON to {}: {}", path, err);
+                process::exit(1);
+            }
+            println!("Audio analysis JSON written to {}", path);
+        } else {
+            println!("{}", json);
+        }
         return;
     }
     println!("Audio Analysis ({} channels):", ch_count);
@@ -737,7 +769,13 @@ fn print_audio_analysis(samples: &[f32], channels: usize, as_json: bool) {
     }
 }
 
-fn play_file(path: &str, config: &RenderConfig, analyze_output: bool, analyze_json: bool) {
+fn play_file(
+    path: &str,
+    config: &RenderConfig,
+    analyze_output: bool,
+    analyze_json: bool,
+    analyze_json_out: Option<&str>,
+) {
     let sample_rate = config.sample_rate as u32;
     let channels = config.channels as u16;
 
@@ -749,7 +787,7 @@ fn play_file(path: &str, config: &RenderConfig, analyze_output: bool, analyze_js
         }
     };
     if analyze_output {
-        print_audio_analysis(&samples, config.channels, analyze_json);
+        print_audio_analysis(&samples, config.channels, analyze_json, analyze_json_out);
     }
 
     if let Err(e) = playback::play_samples(&samples, sample_rate, channels) {
@@ -758,7 +796,14 @@ fn play_file(path: &str, config: &RenderConfig, analyze_output: bool, analyze_js
     }
 }
 
-fn render_to_wav(path: &str, output_path: &str, config: &RenderConfig, analyze_output: bool, analyze_json: bool) {
+fn render_to_wav(
+    path: &str,
+    output_path: &str,
+    config: &RenderConfig,
+    analyze_output: bool,
+    analyze_json: bool,
+    analyze_json_out: Option<&str>,
+) {
     let config = RenderConfig {
         sample_rate: config.sample_rate,
         duration_seconds: config.duration_seconds,
@@ -772,7 +817,7 @@ fn render_to_wav(path: &str, output_path: &str, config: &RenderConfig, analyze_o
         }
     };
     if analyze_output {
-        print_audio_analysis(&samples, config.channels, analyze_json);
+        print_audio_analysis(&samples, config.channels, analyze_json, analyze_json_out);
     }
     match write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16) {
         Ok(()) => println!("Rendered to {}", output_path),
@@ -951,6 +996,7 @@ mod tests {
         assert_eq!(opts.mode, Mode::Render);
         assert!(opts.analyze_output);
         assert!(!opts.analyze_json);
+        assert!(opts.analyze_json_out.is_none());
     }
 
     #[test]
@@ -965,6 +1011,23 @@ mod tests {
         assert_eq!(opts.mode, Mode::Render);
         assert!(opts.analyze_output, "analyze-json should imply analyze");
         assert!(opts.analyze_json);
+        assert!(opts.analyze_json_out.is_none());
+    }
+
+    #[test]
+    fn test_parse_args_supports_analyze_json_out_flag() {
+        let args = vec![
+            "lovelace".to_string(),
+            "examples/electronic/arcology_pulse.lace".to_string(),
+            "--render".to_string(),
+            "--analyze-json-out".to_string(),
+            "/tmp/lovelace_stats.json".to_string(),
+        ];
+        let opts = parse_args(&args).expect("parse_args should accept analyze-json-out");
+        assert_eq!(opts.mode, Mode::Render);
+        assert!(opts.analyze_output);
+        assert!(opts.analyze_json);
+        assert_eq!(opts.analyze_json_out.as_deref(), Some("/tmp/lovelace_stats.json"));
     }
 
     #[test]
