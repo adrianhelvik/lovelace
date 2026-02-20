@@ -1,0 +1,285 @@
+// =============================================================================
+// Praxis Feedback Grid
+// Large-form electro arrangement with dual bass rails, rhythmic stabs, and
+// bus/master shaping tuned for dense transitions and stable playback.
+// =============================================================================
+
+const BPM = 166
+
+pattern kick_anchor {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_rush {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_grid {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern snare_fills {
+  C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2
+}
+
+pattern hats_clock {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_lift {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern sub_rail {
+  F1:1/4 >> F1:1/8 >> C2:1/8 >> D#2:1/4 >> C2:1/8 >> F1:1/8 >> G1:1/4
+}
+
+pattern bass_lane_one {
+  F2:1/8 >> F2:1/8 >> G#2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> G#2:1/8 >> F2:1/8
+}
+
+pattern bass_lane_two {
+  F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> G#2:1/4
+}
+
+pattern lead_line_a {
+  C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> C6:1/4 >> G#5:1/8 >> F5:1/8
+}
+
+pattern lead_line_b {
+  G#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
+}
+
+pattern chord_field {
+  [F3 G#3 C4]:2 >> [D#3 G3 A#3]:2
+}
+
+pattern arp_dust {
+  F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
+  >> F6:1/16 >> D#6:1/16 >> C6:1/16 >> G#5:1/16
+  >> F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
+  >> F6:1/16 >> C6:1/16 >> G#5:1/16 >> F5:1/16
+}
+
+pattern stab_cells {
+  [F4 G#4 C5]:1/2 >> r:1/2 >> [D#4 G4 A#4]:1/2 >> r:1/2
+  >> [F4 G#4 C5]:1/2 >> r:1/2 >> [G#4 C5 D#5]:1/2 >> r:1/2
+}
+
+pattern rim_pulse {
+  C4:1/8 >> r:1/8 >> C4:1/8 >> r:1/8 >> C4:1/8 >> r:1/8 >> C4:1/8 >> r:1/8
+}
+
+synth SubBeam = sine(43hz)
+  -> lpf(170hz, 0.10)
+  -> drive(1.5)
+
+synth BassForge = supersaw(49hz, 7, 24, 0.85)
+  -> ladder(600hz, 0.90, 0.35, 0.26)
+  -> formant(0.61, 0.28)
+  -> drive(3.0)
+
+synth BassShard = supersaw(49hz, 7, 33, 0.90)
+  -> ladder(555hz, 0.95, 0.44, 0.30)
+  -> formant(0.72, 0.36)
+  -> drive(3.6)
+  -> wavefold(3.3)
+
+synth LeadEdge = square(440hz)
+  -> hpf(340hz, 0.20)
+  -> eq_peak(3880, 4.4, 2.1)
+  -> delay(0.1875, 0.37, 0.24)
+
+synth LeadBloom = saw(440hz)
+  -> hpf(260hz, 0.17)
+  -> chorus(0.36, 7.2, 0.43)
+  -> delay(0.25, 0.30, 0.22)
+
+synth PadRadiant = saw(220hz)
+  -> lpf(1940hz, 0.20)
+  -> chorus(0.39, 6.3, 0.46)
+  -> reverb(0.93, 0.34, 0.37, 0.92)
+
+synth ArpGlass = saw(880hz)
+  -> hpf(540hz, 0.12)
+  -> delay(0.125, 0.33, 0.30)
+  -> reverb(0.74, 0.22, 0.18, 0.84)
+
+synth StabChrome = square(660hz)
+  -> hpf(440hz, 0.20)
+  -> drive(1.9)
+  -> delay(0.25, 0.24, 0.16)
+
+synth RimSpark = square(1800hz)
+  -> hpf(1200hz, 0.12)
+  -> drive(1.1)
+
+track kick_track {
+  kick(0.47) plays kick_anchor
+}
+
+track kick_rush_track {
+  kick(1.0) plays kick_rush
+}
+
+track snare_track {
+  snare(0.84) plays snare_grid
+}
+
+track snare_fill_track {
+  snare(0.66) plays snare_fills
+}
+
+track hats_track {
+  hat(0.03) plays hats_clock
+}
+
+track hats_open_track {
+  hat(0.10) plays hats_lift
+}
+
+track rim_track {
+  RimSpark plays rim_pulse
+  -> delay(0.125, 0.22, 0.16)
+}
+
+track sub_track {
+  SubBeam plays sub_rail
+  -> compressor(-18, 3.2, 0.01, 0.09)
+}
+
+track bass_a_track {
+  BassForge plays bass_lane_one
+  -> compressor(-16, 5.0, 0.01, 0.07)
+  -> limit(-0.7, 0.04)
+}
+
+track bass_b_track {
+  BassShard plays bass_lane_two
+  -> compressor(-15, 5.4, 0.01, 0.07)
+  -> limit(-0.6, 0.04)
+}
+
+track lead_a_track {
+  LeadEdge plays lead_line_a
+}
+
+track lead_b_track {
+  LeadBloom plays lead_line_b
+}
+
+track pad_track {
+  PadRadiant plays chord_field
+}
+
+track arp_track {
+  ArpGlass plays arp_dust
+}
+
+track stab_track {
+  StabChrome plays stab_cells
+}
+
+section ingress {
+  pad_track
+  kick_track
+}
+
+section charge {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section fracture {
+  sub_track
+  bass_b_track
+  kick_rush_track
+  snare_track
+  snare_fill_track
+  hats_track
+  rim_track
+  lead_a_track
+}
+
+section overload {
+  sub_track
+  bass_b_track
+  kick_rush_track
+  snare_track
+  snare_fill_track
+  hats_open_track
+  rim_track
+  lead_a_track
+  lead_b_track
+  pad_track
+  arp_track
+  stab_track
+}
+
+section residue {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  lead_b_track
+  arp_track
+}
+
+section glideout {
+  pad_track
+  stab_track
+  bass_a_track
+}
+
+song praxis_feedback_grid {
+  ctx tempo = BPM
+  ctx time = 4/4
+  ingress
+  charge
+  fracture
+  overload
+  overload
+  residue
+  glideout
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_rush_track, snare_track, snare_fill_track, hats_track, hats_open_track, rim_track]
+  -> compress(ratio: 2.9, threshold: -10db)
+}
+
+bus low_bus {
+  inputs: [sub_track, bass_a_track, bass_b_track]
+  -> compress(ratio: 2.5, threshold: -11db)
+}
+
+bus lead_bus {
+  inputs: [lead_a_track, lead_b_track, arp_track, stab_track]
+  -> compress(ratio: 2.2, threshold: -12db)
+}
+
+bus pad_bus {
+  inputs: [pad_track]
+  -> compress(ratio: 1.9, threshold: -13db)
+}
+
+master {
+  mix [
+    drums_bus: -1db,
+    low_bus: -2db,
+    lead_bus: -2db,
+    pad_bus: -3db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(praxis_feedback_grid)
