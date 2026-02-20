@@ -337,7 +337,7 @@ synth VocalAir = noise("pink")
 
 synth ShoutLayer = supersaw(550hz, 3, 12, 0.40)
   -> formant(vowel: "ah", mod_depth: 0.30)
-  -> exciter(0.42, 4200, 0.70)
+  -> exciter(0.42, 4200, 0.70, 0.62)
   -> doubler(time: 0.018, depth: 0.0028, rate: 0.44, mix: 0.36)
   -> delay(0.125, 0.20, 0.18)
 
@@ -362,7 +362,7 @@ synth VocalFalsetto = glottal(660hz, 0.24, 0.60)
   -> hpf(760hz, 0.14)
   -> formant(vowel: "ah", mod_depth: 0.30)
   -> tilt(amount: 4.0, pivot: 2600, mix: 0.62)
-  -> exciter(0.34, 5600, 0.72)
+  -> exciter(0.34, 5600, 0.72, 0.78)
   -> vibrato(rate: 6.8, depth: 0.0018, mix: 0.28)
   -> doubler(time: 0.018, depth: 0.0024, rate: 0.46, mix: 0.36)
   -> delay(0.1875, 0.30, 0.22)
@@ -695,8 +695,10 @@ section chorus_a {
   guitar_chorus_track |> pan(-0.18)
   lead_track
   lead_response_track |> pan(-0.22)
+  lead_throw_track |> pan(0.16)
   harmony_hi_track |> pan(0.30)
   harmony_low_track |> pan(-0.28)
+  vocal_air_track |> pan(0.36)
   sparkle_track |> pan(0.34)
   impact_track
 }
@@ -708,6 +710,8 @@ section post_chorus_a {
   sub_break_track
   chords_post_track |> pan(-0.08)
   counter_track |> pan(-0.32)
+  tail_chop_track |> pan(0.10)
+  vocal_air_track |> pan(0.34)
   downlifter_track |> pan(-0.32)
 }
 
@@ -756,6 +760,7 @@ section chorus_b {
   harmony_low_track |> pan(-0.28)
   shout_layer_track |> pan(0.26)
   crowd_track |> pan(-0.06)
+  vocal_air_track |> pan(0.36)
   sparkle_track |> pan(0.34)
   impact_track
   adlib_track |> pan(-0.18)
@@ -768,6 +773,8 @@ section post_chorus_b {
   sub_break_track
   chords_post_track |> pan(-0.08)
   counter_track |> pan(-0.32)
+  tail_chop_track |> pan(0.10)
+  vocal_air_track |> pan(0.34)
   downlifter_track |> pan(-0.32)
 }
 
@@ -792,6 +799,7 @@ section bridge {
   lead_response_track |> pan(-0.22)
   bridge_spoken_track |> pan(-0.12)
   whisper_track |> pan(0.20)
+  crowd_track |> pan(-0.04)
   arp_lift_track |> pan(0.22)
   reverse_track |> pan(-0.24)
 }
@@ -806,6 +814,8 @@ section final_build {
   chords_pre_track |> pan(-0.08)
   guitar_pre_track |> pan(-0.18)
   lead_throw_track |> pan(0.16)
+  shout_layer_track |> pan(0.24)
+  crowd_track |> pan(-0.08)
   falsetto_track |> pan(0.10)
   vocal_pulse_track |> pan(-0.10)
   riser_long_track |> pan(0.30)
@@ -848,6 +858,7 @@ section outro {
   kick_intro_track
   chords_intro_track |> pan(-0.08)
   pluck_track |> pan(0.12)
+  adlib_final_track |> pan(-0.16)
   downlifter_track |> pan(-0.32)
 }
 
@@ -908,13 +919,13 @@ bus vocal_bus {
   inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, whisper_track, adlib_track, adlib_final_track, falsetto_track, tail_chop_track, bridge_spoken_track, shout_layer_track, crowd_track, vocal_pulse_track]
   -> compress(ratio: 2.4, threshold: -13db)
   -> transient(attack: 0.28, sustain: -0.10, mix: 0.35)
-  -> exciter(0.20, 4800, 0.60)
+  -> exciter(0.20, 4800, 0.60, 0.58)
   -> deess(cutoff: 6400, threshold: -29, ratio: 5.5, attack: 0.0015, release: 0.09, mix: 1.0)
   -> gate(threshold: -47, attack: 0.005, release: 0.16, range: 0.24, mix: 0.28)
 }
 
 bus vocal_space_bus {
-  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, falsetto_track, bridge_spoken_track, shout_layer_track, crowd_track, vocal_pulse_track]
+  inputs: [lead_track, lead_response_track, lead_throw_track, octave_lead_track, harmony_hi_track, harmony_low_track, adlib_track, adlib_final_track, falsetto_track, tail_chop_track, bridge_spoken_track, shout_layer_track, crowd_track, vocal_pulse_track]
   -> delay(0.18, 0.22, 0.28)
   -> reverb(0.96, 0.20, 0.56, 0.86, 0.028)
 }
@@ -944,7 +955,7 @@ bus music_parallel_bus {
 bus air_bus {
   inputs: [sparkle_track, vocal_air_track]
   -> gate(threshold: -48, attack: 0.002, release: 0.12, range: 0.10, mix: 0.40)
-  -> exciter(0.26, 7000, 0.80)
+  -> exciter(0.26, 7000, 0.80, 0.82)
   -> deess(7800, -32, 3.0, 0.001, 0.12, 0.45)
   -> hpf(5000hz, 0.06)
   -> reverb(0.98, 0.16, 0.40, 0.90, 0.036)
@@ -1024,6 +1035,8 @@ master {
   -> tilt(amount: 0.9, pivot: 1700, mix: 0.28)
   -> compress(ratio: 1.9, threshold: -8db)
   -> saturate(0.10, "tube", 0.34)
+  -> exciter(0.06, 7200, 0.35, 0.55)
+  -> deess(cutoff: 7600, threshold: -34, ratio: 2.2, attack: 0.001, release: 0.12, mix: 0.28)
   -> limit(ceiling: -0.25db)
 }
 
