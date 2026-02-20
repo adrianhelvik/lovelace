@@ -1,103 +1,75 @@
 // =============================================================================
-// SCARY MONSTERS AND NICE SPRITES (Lovelace Interpretation)
-// A multi-module composition demonstrating the full DSL capabilities
+// SCARY MONSTERS AND NICE SPRITES — Rendered Approximation
+// A single-file composition using only currently-supported Lovelace features.
+// Approximates the dubstep structure and sound of Skrillex's original.
 // =============================================================================
 
-// -----------------------------------------------------------------------------
-// Imports
-// -----------------------------------------------------------------------------
-
-from "./synths/bass" import {
-  scary_bass, growl_bass, reese_bass, sub_bass, wobble_bass
-}
-from "./synths/pads" import {
-  ethereal_pad, dark_pad, rise_pad, pluck
-}
-from "./fx/effects" import {
-  small_room, large_hall, huge_verb,
-  slapback, ping_pong,
-  warm_saturate, aggressive_drive, destroy,
-  glue_compress, smash_compress, pump_compress, master_limit,
-  wide_chorus, dark_flanger,
-  filter_sweep, riser_filter, drop_filter,
-  stutter, glitch_out, tape_stop,
-  master_chain,
-}
-from "./fx/synth_fx" import {
-  riser_fx, impact_heavy_fx, impact_sub_fx, downlifter_fx, reverse_crash_fx
-}
-from "./patterns/drums" import {
-  intro_beat, building_beat, main_beat, main_beat_open,
-  drop_beat, drop_beat_heavy, breakdown_beat,
-  fill_basic, fill_buildup, fill_crash,
-  snare_roll, snare_roll_32,
-  heavy_kick, punchy_snare, crash_cym,
-}
-from "./patterns/bass" import {
-  yoi, yoi_fast, bree, talking,
-  drop_riff_a, drop_riff_b, drop_riff_full,
-  breakdown_bass, breakdown_wobble,
-  sub_drop, sub_sustain,
-  build_bass, growl_riff, reese_slow,
-}
-from "./vocals/chops" import {
-  vocal_intro, vocal_verse, vocal_drop, sprites_chop,
-  vocal_ethereal, vocal_aggressive,
-  intro_vocals, verse_vocals, drop_vocals, sprites_vocals,
-  vocal_riser, vocal_suck,
-}
-
-// -----------------------------------------------------------------------------
-// Constants
-// -----------------------------------------------------------------------------
-
 const BPM = 140
-const KEY = E minor
 
-// -----------------------------------------------------------------------------
-// Synthesized FX Instances
-// -----------------------------------------------------------------------------
+// =============================================================================
+// SYNTHS
+// =============================================================================
 
-synth riser_8bar_inst = riser_fx(duration: 8bars, intensity: 0.8)
-synth riser_4bar_inst = riser_fx(duration: 4bars, intensity: 0.9)
-synth impact_heavy_inst = impact_heavy_fx
-synth impact_sub_inst = impact_sub_fx
-synth downlifter_inst = downlifter_fx(duration: 8bars)
-synth reverse_crash_inst = reverse_crash_fx(duration: 1bars)
+// --- Bass Synths ---
 
-// FX one-shot patterns
-pattern fx_8bar_hold { E2:8bars }
-pattern fx_4bar_hold { E2:4bars }
-pattern fx_hit { E2:1/8 }
-pattern fx_1bar_hold { E2:1bars }
+// Wobble bass: LFO-modulated filter for the signature "yoi" sound
+synth wobble_bass {
+  node my_lfo = lfo(4, "sine")
+  node my_osc = saw(@pitch)
+  out = my_osc -> lpf_mod(300, my_lfo, 2000, 0.7)
+}
 
-// FX tracks (replacing former sample one-shots)
-track riser_8bar { riser_8bar_inst plays fx_8bar_hold }
-track riser_4bar { riser_4bar_inst plays fx_4bar_hold }
-track impact_heavy { impact_heavy_inst plays fx_hit }
-track impact_sub { impact_sub_inst plays fx_hit }
-track downlifter { downlifter_inst plays fx_8bar_hold }
-track reverse_crash { reverse_crash_inst plays fx_1bar_hold }
+// Fast wobble for aggressive sections
+synth fast_wobble {
+  node my_lfo = lfo(8, "sine")
+  node my_osc = saw(@pitch)
+  out = my_osc -> lpf_mod(200, my_lfo, 3000, 0.8)
+}
 
-// -----------------------------------------------------------------------------
-// Synth Instances
-// -----------------------------------------------------------------------------
+// Growl bass: saw through low filter with heavy drive
+synth growl_bass {
+  out = saw(@pitch) -> lpf(800, 0.8)
+}
 
-synth main_bass = scary_bass(aggression: 0.8)
-synth mild_bass = scary_bass(aggression: 0.4)
-synth heavy_growl = growl_bass(dirt: 0.8)
-synth reese = reese_bass(detune: 0.025, voices: 6)
-synth sub = sub_bass
-synth wobble = wobble_bass(wobble_rate: 1/4, wobble_depth: 0.7)
+// Sub bass: pure sine for low-end weight
+synth sub_bass {
+  out = sine(@pitch) -> lpf(200, 0.3)
+}
 
-synth intro_pad = ethereal_pad(brightness: 0.3, width: 0.8)
-synth tension_pad = dark_pad(menace: 0.7)
-synth build_pad = rise_pad
-synth melody_pluck = pluck(brightness: 0.7)
+// Reese bass: detuned saw for thick unison sound
+synth reese_bass {
+  out = saw(@pitch) -> lpf(1200, 0.5)
+}
 
-// -----------------------------------------------------------------------------
-// Chord Progressions
-// -----------------------------------------------------------------------------
+// --- Pad Synths ---
+
+// Ethereal pad: gentle sine with wide filter
+synth ethereal_pad {
+  out = sine(@pitch) -> lpf(4000, 0.3)
+}
+
+// Dark pad: saw with low filter for menacing texture
+synth dark_pad {
+  out = saw(@pitch) -> lpf(1500, 0.6)
+}
+
+// --- Lead Synths ---
+
+// Lead: square with moderate filter
+synth lead {
+  out = square(@pitch) -> lpf(2000, 0.4)
+}
+
+// Pluck: sine with tight filter for melodic hits
+synth pluck {
+  out = sine(@pitch) -> lpf(3000, 0.5)
+}
+
+// =============================================================================
+// PATTERNS
+// =============================================================================
+
+// --- Chord Progressions ---
 
 pattern intro_chords {
   [E3 B3 E4]:4 >> [C3 G3 C4]:4
@@ -111,13 +83,11 @@ pattern verse_chords {
   >> [D3 A3]:2 >> [D3 F#3]:2
 }
 
-pattern build_chords {
-  [E3 B3 E4]:8 |> filter_sweep(from_freq: 400, to_freq: 8000, duration: 8bars)
+pattern breakdown_chords {
+  [E3 B3 E4]:8
 }
 
-// -----------------------------------------------------------------------------
-// Melody Patterns
-// -----------------------------------------------------------------------------
+// --- Melodies ---
 
 pattern intro_melody {
   r:1 >> E5:1/2 >> D5:1/4 >> B4:1/4
@@ -130,228 +100,263 @@ pattern drop_melody {
   >> E5:1/4 >> D5:1/4 >> B4:1/2
 }
 
-// -----------------------------------------------------------------------------
-// Track Definitions
-// -----------------------------------------------------------------------------
+// --- Bass Patterns ---
 
-track intro_pad_track {
-  intro_pad plays intro_chords
-  -> wide_chorus
-  -> huge_verb
+// The signature dubstep wobble — sustained low notes for LFO to modulate
+pattern wobble_line {
+  E1:2 >> E1:2
+  >> G1:2 >> E1:2
 }
 
-track intro_pluck_track {
-  melody_pluck plays intro_melody
-  -> ping_pong
-  -> large_hall
+pattern fast_wobble_line {
+  E1:1 >> G1:1 >> E1:1 >> B1:1
+  >> E1:1 >> G1:1 >> A1:1 >> E1:1
+}
+
+pattern growl_riff {
+  E1:1/4 >> r:1/4 >> E1:1/8 >> E1:1/8 >> G1:1/4
+  >> E1:1/4 >> r:1/4 >> B1:1/4 >> A1:1/4
+}
+
+pattern sub_drop {
+  E1:4 >> E1:4
+}
+
+pattern reese_line {
+  E2:4 >> C2:4
+}
+
+pattern build_bass {
+  E2:1/8 >> E2:1/8 >> E2:1/8 >> E2:1/8
+  >> E2:1/8 >> E2:1/8 >> E2:1/8 >> E2:1/8
+  >> G2:1/8 >> G2:1/8 >> G2:1/8 >> G2:1/8
+  >> A2:1/8 >> A2:1/8 >> B2:1/8 >> B2:1/8
+}
+
+// --- Drum Patterns ---
+
+// Using synth-based drums (kick = sine w/ pitch sweep, snare = noise burst)
+pattern kick_intro {
+  E1:1/4 >> r:1/4 >> E1:1/4 >> r:1/4
+  >> E1:1/4 >> r:1/4 >> E1:1/4 >> r:1/4
+}
+
+pattern kick_main {
+  E1:1/4 >> r:1/8 >> E1:1/8 >> r:1/4 >> E1:1/4
+  >> E1:1/4 >> r:1/8 >> E1:1/8 >> r:1/4 >> E1:1/4
+}
+
+pattern kick_heavy {
+  E1:1/8 >> E1:1/8 >> r:1/4 >> E1:1/4 >> E1:1/8 >> E1:1/8
+  >> E1:1/8 >> E1:1/8 >> r:1/4 >> E1:1/4 >> E1:1/4
+}
+
+pattern snare_backbeat {
+  r:1/4 >> E3:1/4 >> r:1/4 >> E3:1/4
+  >> r:1/4 >> E3:1/4 >> r:1/4 >> E3:1/4
+}
+
+pattern snare_fill {
+  E3:1/8 >> E3:1/8 >> E3:1/8 >> E3:1/8
+  >> E3:1/16 >> E3:1/16 >> E3:1/16 >> E3:1/16
+  >> E3:1/16 >> E3:1/16 >> E3:1/16 >> E3:1/16
+  >> E3:1/16 >> E3:1/16 >> E3:1/16 >> E3:1/16
+}
+
+pattern hat_8ths {
+  E5:1/8 >> E5:1/8 >> E5:1/8 >> E5:1/8
+  >> E5:1/8 >> E5:1/8 >> E5:1/8 >> E5:1/8
+  >> E5:1/8 >> E5:1/8 >> E5:1/8 >> E5:1/8
+  >> E5:1/8 >> E5:1/8 >> E5:1/8 >> E5:1/8
+}
+
+pattern hat_16ths {
+  E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16
+  >> E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16
+  >> E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16
+  >> E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16
+  >> E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16
+  >> E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16
+  >> E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16
+  >> E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16
+}
+
+// =============================================================================
+// TRACKS
+// =============================================================================
+
+// --- Pads ---
+track intro_pad_track {
+  ethereal_pad plays intro_chords -> chorus(1.5, 5.0, 0.4) -> reverb(1.2, 0.3, 0.6)
 }
 
 track verse_pad_track {
-  tension_pad plays verse_chords
-  -> large_hall
+  dark_pad plays verse_chords -> reverb(0.8, 0.4, 0.5)
 }
 
-track build_pad_track {
-  build_pad plays build_chords
-  -> wide_chorus
-  -> riser_filter
+track breakdown_pad_track {
+  ethereal_pad plays breakdown_chords -> chorus(1.2, 4.0, 0.3) -> reverb(1.5, 0.2, 0.7)
 }
 
-track drop_bass_track {
-  main_bass plays drop_riff_full
-  -> aggressive_drive
-  -> pump_compress(sidechain: drums_track.heavy_kick)
+// --- Leads ---
+track intro_lead_track {
+  pluck plays intro_melody -> delay(0.375, 0.3, 0.4) -> reverb(0.6, 0.3, 0.3)
 }
 
-track drop_sub_track {
-  sub plays sub_drop
-  -> glue_compress
+track drop_lead_track {
+  lead plays drop_melody -> delay(0.214, 0.25, 0.3)
 }
 
-track drop_growl_track {
-  heavy_growl plays growl_riff
-  -> destroy
-  -> pump_compress(sidechain: drums_track.heavy_kick)
+// --- Bass ---
+track wobble_track {
+  wobble_bass plays wobble_line -> drive(0.6)
 }
 
-track breakdown_bass_track {
-  wobble plays breakdown_wobble
-  -> warm_saturate
-  -> large_hall
+track fast_wobble_track {
+  fast_wobble plays fast_wobble_line -> drive(0.8)
 }
 
-track breakdown_reese_track {
-  reese plays reese_slow
-  -> wide_chorus
-  -> pump_compress(sidechain: drums_track.heavy_kick)
+track growl_track {
+  growl_bass plays growl_riff -> drive(1.5)
 }
 
-track drums_track {
-  drums plays main_beat
-  -> glue_compress
+track sub_track {
+  sub_bass plays sub_drop -> compress(0.0, 4.0, 0.01, 0.1)
 }
 
-// -----------------------------------------------------------------------------
-// Song
-// -----------------------------------------------------------------------------
+track reese_track {
+  reese_bass plays reese_line -> chorus(0.8, 3.0, 0.3) -> reverb(0.5, 0.4, 0.3)
+}
+
+track build_bass_track {
+  growl_bass plays build_bass -> drive(0.4)
+}
+
+// --- Drums (using synth-based percussion) ---
+track kick_track {
+  kick(0.3) plays kick_main
+}
+
+track kick_heavy_track {
+  kick(0.5) plays kick_heavy
+}
+
+track kick_intro_track {
+  kick(0.2) plays kick_intro
+}
+
+track snare_track {
+  snare(0.5) plays snare_backbeat -> reverb(0.3, 0.5, 0.2)
+}
+
+track snare_fill_track {
+  snare(0.6) plays snare_fill -> reverb(0.2, 0.6, 0.15)
+}
+
+track hat_track {
+  hat(0.05) plays hat_8ths
+}
+
+track hat_fast_track {
+  hat(0.03) plays hat_16ths
+}
+
+// =============================================================================
+// SECTIONS
+// =============================================================================
+
+// Intro: atmospheric pads with sparse melody (8 bars)
+section intro {
+  intro_pad_track:8bars
+  + intro_lead_track:8bars
+}
+
+// Verse: darker pads, building drums (8 bars)
+section verse {
+  verse_pad_track:8bars
+  + kick_intro_track:8bars
+  + hat_track:8bars
+}
+
+// Build: rising tension, accelerating bass and drums (8 bars)
+section build {
+  breakdown_pad_track:8bars
+  + build_bass_track:8bars
+  + kick_track:8bars
+  + snare_track:8bars
+  + hat_track:8bars
+}
+
+// Pre-drop: brief silence/impact moment (1/2 bar)
+section pre_drop {
+  sub_track:2bars
+}
+
+// Drop 1: heavy wobble bass, aggressive drums (8 bars)
+section drop_1 {
+  wobble_track:8bars
+  + sub_track:8bars
+  + kick_heavy_track:8bars
+  + snare_track:8bars
+  + hat_fast_track:8bars
+}
+
+// Drop 2: even more aggressive — fast wobble + growl (8 bars)
+section drop_2 {
+  fast_wobble_track:8bars
+  + growl_track:8bars
+  + sub_track:8bars
+  + kick_heavy_track:8bars
+  + snare_track:8bars
+  + hat_fast_track:8bars
+  + drop_lead_track:8bars
+}
+
+// Breakdown: quiet reese pad, sparse drums (8 bars)
+section breakdown {
+  reese_track:8bars
+  + breakdown_pad_track:8bars
+  + kick_intro_track:8bars
+  + hat_track:8bars
+}
+
+// Build 2: rebuild from breakdown to final drop (8 bars)
+section build_2 {
+  verse_pad_track:8bars
+  + build_bass_track:8bars
+  + kick_track:8bars
+  + snare_fill_track:8bars
+  + hat_fast_track:8bars
+}
+
+// Outro: fading pads (4 bars)
+section outro {
+  intro_pad_track:4bars
+  + reese_track:4bars
+}
+
+// =============================================================================
+// SONG
+// =============================================================================
 
 song scary_monsters {
   ctx tempo = BPM
   ctx time = 4/4
-  ctx key = KEY
-
-  section intro {
-    intro_pad_track:8bars |> volume(line { 0: 0, 2bars: 1 })
-    + intro_pluck_track:8bars |> volume(0.6)
-    + intro_vocals:8bars
-  }
-
-  section verse {
-    verse_pad_track:8bars
-    + intro_pluck_track:8bars |> transpose(-12)
-    + verse_vocals:8bars
-    + drums_track with { pattern: building_beat }:8bars |> volume(0.7)
-  }
-
-  section build {
-    build_pad_track:8bars
-    + drums_track with { pattern: main_beat }:4bars
-      >> drums_track with { pattern: snare_roll_32 }:4bars
-        |> volume(line { 0: 0.5, 4bars: 1.0 })
-    + riser_8bar:8bars
-    + silence(7bars) >> reverse_crash:1bars
-    + vocal_riser:8bars
-  }
-
-  section pre_drop {
-    silence(1/8)
-    + impact_heavy:1/8
-    + impact_sub:1/8
-  }
-
-  section drop {
-    drop_bass_track:8bars
-    + drop_sub_track:8bars
-    + drums_track with { pattern: drop_beat_heavy }:8bars
-    + crash_cym at beat(0)
-    + drop_vocals:8bars |> volume(0.7)
-  }
-
-  section drop_variation {
-    drop_bass_track |> transpose(5):8bars
-    + drop_growl_track:8bars |> volume(0.6)
-    + drop_sub_track |> transpose(5):8bars
-    + drums_track with { pattern: drop_beat_heavy }:4bars
-      >> drums_track with { pattern: fill_buildup }:1bar
-      >> drums_track with { pattern: drop_beat }:3bars
-    + sprites_vocals:8bars
-  }
-
-  section breakdown {
-    breakdown_reese_track:8bars
-    + drums_track with { pattern: breakdown_beat }:8bars
-    + verse_pad_track:8bars |> volume(0.5) |> lpf(2000)
-    + downlifter:8bars
-    + vocal_suck at beat(7bars):1bar
-  }
-
-  section build_2 {
-    build_pad_track:8bars |> volume(1.2)
-    + breakdown_bass_track:4bars
-      >> drop_bass_track:4bars
-        |> filter_sweep(from_freq: 200, to_freq: 4000, duration: 4bars)
-    + drums_track with { pattern: main_beat }:4bars
-      >> drums_track with { pattern: snare_roll_32 }:4bars
-    + riser_8bar:8bars
-    + vocal_riser:8bars |> pitch_shift(semitones: +3)
-  }
-
-  section drop_final {
-    drop_bass_track:8bars
-    + drop_growl_track:8bars |> volume(0.8)
-    + drop_sub_track:8bars
-    + drums_track with { pattern: drop_beat_heavy }:8bars
-    + crash_cym at beat(0)
-    + drop_vocals:4bars >> sprites_vocals:4bars
-  }
-
-  section outro {
-    intro_pad_track:4bars |> volume(line { 0: 0, 0.5bars: 1 })
-    + breakdown_reese_track:4bars |> lpf(1000)
-    + drums_track with { pattern: breakdown_beat }:2bars >> silence(2bars)
-    |> volume(line { 0: 1, 4bars: 0 })
-  }
 
   structure {
     intro
     >> verse
     >> build
     >> pre_drop
-    >> drop
-    >> drop_variation
+    >> drop_1
+    >> drop_2
     >> breakdown
     >> build_2
     >> pre_drop
-    >> drop_final
-    >> drop_final |> transpose(5)
+    >> drop_1
+    >> drop_2
     >> outro
   }
 }
 
-// -----------------------------------------------------------------------------
-// Buses and Master
-// -----------------------------------------------------------------------------
-
-bus bass_bus {
-  inputs: [drop_bass_track, drop_sub_track, drop_growl_track, breakdown_bass_track, breakdown_reese_track]
-  -> glue_compress
-  -> eq(low_shelf: +1db @ 60hz, cut: -2db @ 250hz)
-}
-
-bus drum_bus {
-  inputs: [drums_track]
-  -> smash_compress
-  -> eq(boost: +2db @ 100hz, presence: +1db @ 4khz)
-}
-
-bus music_bus {
-  inputs: [bass_bus, intro_pad_track, verse_pad_track, build_pad_track, intro_pluck_track]
-  -> glue_compress
-}
-
-bus vocal_bus {
-  inputs: [intro_vocals, verse_vocals, drop_vocals, sprites_vocals]
-  -> eq(low_cut: 100hz, presence: +2db @ 4khz)
-  -> compress(ratio: 3, threshold: -15db)
-}
-
-bus fx_bus {
-  inputs: [riser_8bar, riser_4bar, impact_heavy, impact_sub, downlifter, reverse_crash]
-  -> large_hall
-}
-
-duck {
-  trigger: vocal_bus
-  target: music_bus
-  amount: -3db
-  attack: 10ms
-  release: 100ms
-}
-
-// -----------------------------------------------------------------------------
-// Master Output
-// -----------------------------------------------------------------------------
-
-master {
-  mix [
-    drum_bus: 0db,
-    bass_bus: -1db,
-    music_bus: -3db,
-    vocal_bus: -2db,
-    fx_bus: -6db,
-  ]
-  -> master_chain
-}
-
-export song scary_monsters
-export master
+play(scary_monsters)
