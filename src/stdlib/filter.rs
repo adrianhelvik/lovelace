@@ -765,6 +765,199 @@ impl Processor for LadderFilter {
     }
 }
 
+/// Vowel formant data: 3 formant frequencies and gains per vowel.
+struct VowelFormant {
+    freqs: [f64; 3],
+    gains: [f64; 3],
+}
+
+const VOWEL_TABLE: [VowelFormant; 5] = [
+    VowelFormant { freqs: [800.0, 1150.0, 2900.0], gains: [1.0, 0.5, 0.25] },   // A
+    VowelFormant { freqs: [350.0, 2000.0, 2800.0], gains: [1.0, 0.4, 0.2] },     // E
+    VowelFormant { freqs: [270.0, 2300.0, 3000.0], gains: [1.0, 0.3, 0.15] },    // I
+    VowelFormant { freqs: [450.0, 800.0, 2830.0], gains: [1.0, 0.4, 0.2] },      // O
+    VowelFormant { freqs: [325.0, 700.0, 2530.0], gains: [1.0, 0.3, 0.15] },     // U
+];
+
+/// Formant filter for vowel-shaped filtering.
+///
+/// Uses 3 parallel bandpass filters at vowel-specific frequencies.
+/// The `morph` parameter (0.0–1.0) interpolates across vowels A→E→I→O→U.
+pub struct FormantFilter {
+    /// Biquad coefficients per formant band [b0, b1, b2, a1, a2].
+    bands: [[f64; 5]; 3],
+    /// Biquad state per band (transposed direct form II).
+    states: [[f64; 2]; 3],
+    /// Per-band interpolated gain.
+    gains: [f64; 3],
+    /// Current morph position 0.0–1.0.
+    morph: f64,
+    /// Modulation depth (how much mod source affects morph).
+    mod_depth: f64,
+    /// Last morph value used for coefficient computation.
+    last_morph: f64,
+    sample_rate: f64,
+    /// Embedded modulation source (e.g., LFO).
+    mod_source: Option<Box<dyn Processor>>,
+    /// Scratch buffer for mod source output.
+    mod_buffer: Vec<f32>,
+}
+
+impl FormantFilter {
+    /// Create a new formant filter.
+    ///
+    /// # Arguments
+    /// * `morph` - Vowel morph position (0.0 = A, 0.25 = E, 0.5 = I, 0.75 = O, 1.0 = U)
+    /// * `mod_depth` - How much modulation affects the morph parameter
+    pub fn new(morph: f64, mod_depth: f64) -> Self {
+        let mut filter = Self {
+            bands: [[0.0; 5]; 3],
+            states: [[0.0; 2]; 3],
+            gains: [1.0, 0.5, 0.25],
+            morph: morph.clamp(0.0, 1.0),
+            mod_depth,
+            last_morph: -1.0, // Force initial computation
+            sample_rate: 44100.0,
+            mod_source: None,
+            mod_buffer: Vec::new(),
+        };
+        filter.update_coefficients(filter.morph);
+        filter
+    }
+
+    /// Interpolate between two vowels and compute bandpass coefficients.
+    fn update_coefficients(&mut self, morph: f64) {
+        let morph = morph.clamp(0.0, 1.0);
+        if (morph - self.last_morph).abs() < 0.001 {
+            return;
+        }
+        self.last_morph = morph;
+
+        // Map morph 0–1 to vowel pair
+        let pos = morph * 4.0; // 5 vowels, 4 intervals
+        let idx_a = (pos.floor() as usize).min(3);
+        let idx_b = idx_a + 1;
+        let frac = pos - pos.floor();
+
+        let va = &VOWEL_TABLE[idx_a];
+        let vb = &VOWEL_TABLE[idx_b];
+
+        let q = 8.0; // Narrow resonant peaks characteristic of vocal tracts
+
+        for band in 0..3 {
+            let freq = va.freqs[band] * (1.0 - frac) + vb.freqs[band] * frac;
+            self.gains[band] = va.gains[band] * (1.0 - frac) + vb.gains[band] * frac;
+
+            // Bandpass biquad coefficients (same formula as Bpf)
+            let omega = 2.0 * PI * freq / self.sample_rate;
+            let sin_omega = omega.sin();
+            let cos_omega = omega.cos();
+            let alpha = sin_omega / (2.0 * q);
+
+            let a0 = 1.0 + alpha;
+            self.bands[band] = [
+                alpha / a0,           // b0
+                0.0,                  // b1
+                -alpha / a0,          // b2
+                -2.0 * cos_omega / a0, // a1
+                (1.0 - alpha) / a0,   // a2
+            ];
+        }
+    }
+
+    fn process_biquad(x: f64, state: &mut [f64; 2], coeffs: &[f64; 5]) -> f64 {
+        let y = coeffs[0] * x + state[0];
+        state[0] = coeffs[1] * x - coeffs[3] * y + state[1];
+        state[1] = coeffs[2] * x - coeffs[4] * y;
+        y
+    }
+}
+
+impl Processor for FormantFilter {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.last_morph = -1.0; // Force recalculation
+        }
+
+        // Process embedded modulation source
+        if self.mod_source.is_some() && self.mod_depth != 0.0 {
+            self.mod_buffer.resize(ctx.block_size, 0.0);
+            self.mod_source.as_mut().unwrap().process(ctx, &[], &mut self.mod_buffer);
+        }
+
+        let (input, graph_mod) = if inputs.len() >= 2 && self.mod_depth != 0.0 {
+            (inputs.last().copied().unwrap_or(&[]), Some(inputs[0]))
+        } else {
+            (inputs.first().copied().unwrap_or(&[]), None)
+        };
+
+        let has_embedded_mod = self.mod_source.is_some() && self.mod_depth != 0.0;
+        let has_modulation = graph_mod.is_some() || has_embedded_mod;
+
+        if !has_modulation {
+            self.update_coefficients(self.morph);
+        }
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            if has_modulation {
+                let mod_val = if let Some(gm) = graph_mod {
+                    gm.get(i).copied().unwrap_or(0.0) as f64
+                } else {
+                    self.mod_buffer.get(i).copied().unwrap_or(0.0) as f64
+                };
+                let effective_morph = (self.morph + mod_val * self.mod_depth).clamp(0.0, 1.0);
+                self.update_coefficients(effective_morph);
+            }
+
+            let x = input.get(i).copied().unwrap_or(0.0) as f64;
+
+            // Process through 3 parallel bandpass filters, sum weighted outputs
+            let mut sum = 0.0;
+            for band in 0..3 {
+                let coeffs = &self.bands[band];
+                let y = Self::process_biquad(x, &mut self.states[band], coeffs);
+                sum += y * self.gains[band];
+            }
+
+            *sample = sum as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "morph" | "vowel" => {
+                self.morph = (value as f64).clamp(0.0, 1.0);
+                self.last_morph = -1.0;
+            }
+            "mod_depth" | "depth" => {
+                self.mod_depth = value as f64;
+            }
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.states = [[0.0; 2]; 3];
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "FormantFilter"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let mut filter = FormantFilter::new(self.morph, self.mod_depth);
+        if let Some(ref source) = self.mod_source {
+            filter.mod_source = source.clone_processor();
+        }
+        Some(Box::new(filter))
+    }
+
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        self.mod_source = Some(source);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -920,5 +1113,95 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .sum();
         assert!(diff > 0.1, "cloned filter should preserve mod_source, diff={}", diff);
+    }
+
+    #[test]
+    fn test_formant_vowel_a_peaks() {
+        // morph=0 (vowel A): output spectrum should peak near 800Hz and 1150Hz
+        let sample_rate = 44100.0;
+        let block_size = 4096;
+        let ctx = make_ctx(sample_rate, block_size);
+
+        let mut formant = FormantFilter::new(0.0, 0.0);
+
+        // Generate 800Hz sine (near formant A's F1) — should pass well
+        let input_800: Vec<f32> = (0..block_size)
+            .map(|i| (2.0 * PI * 800.0 * i as f64 / sample_rate).sin() as f32)
+            .collect();
+        let mut output_800 = vec![0.0f32; block_size];
+        formant.process(&ctx, &[&input_800], &mut output_800);
+
+        // Generate 100Hz sine (far from any A formant) — should be attenuated
+        formant.reset();
+        let input_100: Vec<f32> = (0..block_size)
+            .map(|i| (2.0 * PI * 100.0 * i as f64 / sample_rate).sin() as f32)
+            .collect();
+        let mut output_100 = vec![0.0f32; block_size];
+        formant.process(&ctx, &[&input_100], &mut output_100);
+
+        let rms_800: f64 = (output_800.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / block_size as f64).sqrt();
+        let rms_100: f64 = (output_100.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / block_size as f64).sqrt();
+        assert!(rms_800 > rms_100 * 2.0,
+            "800Hz should be much louder than 100Hz at vowel A, got rms_800={}, rms_100={}", rms_800, rms_100);
+    }
+
+    #[test]
+    fn test_formant_vowel_u_peaks() {
+        // morph=1 (vowel U): spectrum should peak near 325Hz and 700Hz
+        let sample_rate = 44100.0;
+        let block_size = 4096;
+        let ctx = make_ctx(sample_rate, block_size);
+
+        let mut formant = FormantFilter::new(1.0, 0.0);
+
+        // Generate 325Hz sine (near formant U's F1)
+        let input_325: Vec<f32> = (0..block_size)
+            .map(|i| (2.0 * PI * 325.0 * i as f64 / sample_rate).sin() as f32)
+            .collect();
+        let mut output_325 = vec![0.0f32; block_size];
+        formant.process(&ctx, &[&input_325], &mut output_325);
+
+        // Generate 5000Hz sine (far from U formants)
+        formant.reset();
+        let input_5k: Vec<f32> = (0..block_size)
+            .map(|i| (2.0 * PI * 5000.0 * i as f64 / sample_rate).sin() as f32)
+            .collect();
+        let mut output_5k = vec![0.0f32; block_size];
+        formant.process(&ctx, &[&input_5k], &mut output_5k);
+
+        let rms_325: f64 = (output_325.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / block_size as f64).sqrt();
+        let rms_5k: f64 = (output_5k.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / block_size as f64).sqrt();
+        assert!(rms_325 > rms_5k * 2.0,
+            "325Hz should be much louder than 5kHz at vowel U, got rms_325={}, rms_5k={}", rms_325, rms_5k);
+    }
+
+    #[test]
+    fn test_formant_clone_preserves_mod_source() {
+        use crate::audio::modulation::{Lfo, LfoShape};
+
+        let lfo = Box::new(Lfo::new(4.0, LfoShape::Sine));
+        let mut filter = FormantFilter::new(0.5, 1.0);
+        filter.set_mod_source(lfo);
+
+        let cloned = filter.clone_processor().expect("FormantFilter should be cloneable");
+
+        // Process clone — should produce modulated output
+        let block_size = 4410;
+        let ctx = make_ctx(44100.0, block_size);
+        let input = vec![0.5f32; block_size];
+
+        let mut static_output = vec![0.0f32; block_size];
+        let mut cloned_output = vec![0.0f32; block_size];
+
+        let mut static_filter = FormantFilter::new(0.5, 0.0);
+        static_filter.process(&ctx, &[&input], &mut static_output);
+
+        let ctx2 = make_ctx(44100.0, block_size);
+        cloned.clone_processor().unwrap().process(&ctx2, &[&input], &mut cloned_output);
+
+        let diff: f32 = static_output.iter().zip(cloned_output.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(diff > 0.01, "cloned formant filter should preserve mod_source, diff={}", diff);
     }
 }

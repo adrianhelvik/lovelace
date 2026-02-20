@@ -11,6 +11,7 @@ pub struct Delay {
     buffer: Vec<f32>,
     write_pos: usize,
     delay_samples: usize,
+    delay_time: f64,
     feedback: f64,
     mix: f64,
     sample_rate: f64,
@@ -19,23 +20,25 @@ pub struct Delay {
 impl Delay {
     /// Create a new delay with time in seconds.
     pub fn new(time: f64, feedback: f64, mix: f64) -> Self {
-        // Allocate for up to 2 seconds
-        let max_samples = 88200;
-        let delay_samples = (time * 44100.0) as usize;
+        let sample_rate = 44100.0;
+        // Allocate for up to 2 seconds at the initial sample rate
+        let max_samples = (2.0 * sample_rate) as usize;
+        let delay_samples = (time * sample_rate) as usize;
 
         Self {
             buffer: vec![0.0; max_samples],
             write_pos: 0,
             delay_samples: delay_samples.min(max_samples - 1),
+            delay_time: time,
             feedback: feedback.clamp(0.0, 0.99),
             mix: mix.clamp(0.0, 1.0),
-            sample_rate: 44100.0,
+            sample_rate,
         }
     }
 
-    fn set_delay_time(&mut self, time: f64) {
-        let max_samples = self.buffer.len() - 1;
-        self.delay_samples = ((time * self.sample_rate) as usize).min(max_samples);
+    fn recalculate_delay(&mut self) {
+        let max_samples = self.buffer.len().saturating_sub(1);
+        self.delay_samples = ((self.delay_time * self.sample_rate) as usize).min(max_samples);
     }
 }
 
@@ -43,7 +46,7 @@ impl Processor for Delay {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
-            // Recalculate delay time at new sample rate
+            self.recalculate_delay();
         }
 
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
@@ -73,7 +76,10 @@ impl Processor for Delay {
 
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
-            "time" | "delay" => self.set_delay_time(value as f64),
+            "time" | "delay" => {
+                self.delay_time = value as f64;
+                self.recalculate_delay();
+            }
             "feedback" | "fb" => self.feedback = (value as f64).clamp(0.0, 0.99),
             "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
             _ => {}
@@ -90,8 +96,7 @@ impl Processor for Delay {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        let time = self.delay_samples as f64 / self.sample_rate;
-        Some(Box::new(Delay::new(time, self.feedback, self.mix)))
+        Some(Box::new(Delay::new(self.delay_time, self.feedback, self.mix)))
     }
 }
 
@@ -114,32 +119,37 @@ pub struct Reverb {
 
 impl Reverb {
     pub fn new(size: f64, damping: f64, mix: f64) -> Self {
+        Self::with_sample_rate(size, damping, mix, 44100.0)
+    }
+
+    fn with_sample_rate(size: f64, damping: f64, mix: f64, sample_rate: f64) -> Self {
         // Comb filter delay times (in samples at 44100 Hz)
-        let comb_times = [1557, 1617, 1491, 1422];
-        let ap_times = [225, 556];
+        let comb_times = [1557.0, 1617.0, 1491.0, 1422.0];
+        let ap_times = [225.0, 556.0];
 
         let scale = size.clamp(0.1, 2.0);
+        let sr_ratio = sample_rate / 44100.0;
 
         Self {
             comb_buffers: [
-                vec![0.0; (comb_times[0] as f64 * scale) as usize],
-                vec![0.0; (comb_times[1] as f64 * scale) as usize],
-                vec![0.0; (comb_times[2] as f64 * scale) as usize],
-                vec![0.0; (comb_times[3] as f64 * scale) as usize],
+                vec![0.0; (comb_times[0] * scale * sr_ratio) as usize],
+                vec![0.0; (comb_times[1] * scale * sr_ratio) as usize],
+                vec![0.0; (comb_times[2] * scale * sr_ratio) as usize],
+                vec![0.0; (comb_times[3] * scale * sr_ratio) as usize],
             ],
             comb_write: [0; 4],
             comb_feedback: 0.84,
 
             ap_buffers: [
-                vec![0.0; (ap_times[0] as f64 * scale) as usize],
-                vec![0.0; (ap_times[1] as f64 * scale) as usize],
+                vec![0.0; (ap_times[0] * scale * sr_ratio) as usize],
+                vec![0.0; (ap_times[1] * scale * sr_ratio) as usize],
             ],
             ap_write: [0; 2],
 
             size,
             damping: damping.clamp(0.0, 1.0),
             mix: mix.clamp(0.0, 1.0),
-            sample_rate: 44100.0,
+            sample_rate,
         }
     }
 
@@ -218,7 +228,7 @@ impl Processor for Reverb {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Reverb::new(self.size, self.damping, self.mix)))
+        Some(Box::new(Reverb::with_sample_rate(self.size, self.damping, self.mix, self.sample_rate)))
     }
 }
 
@@ -739,6 +749,22 @@ impl Processor for Eq {
         let a1_high = a1_high / a0_high;
         let a2_high = a2_high / a0_high;
 
+        // Pre-compute peak band coefficients (Audio EQ Cookbook peaking EQ)
+        let band_coeffs: Vec<_> = self.bands.iter().map(|band| {
+            let w0 = 2.0 * PI * band.freq / self.sample_rate;
+            let a = Self::db_to_linear(band.gain / 2.0);
+            let alpha = w0.sin() / (2.0 * band.q);
+            let cos_w0 = w0.cos();
+            let norm = 1.0 + alpha / a;
+            (
+                (1.0 + alpha * a) / norm,   // b0
+                (-2.0 * cos_w0) / norm,      // b1
+                (1.0 - alpha * a) / norm,    // b2
+                (-2.0 * cos_w0) / norm,      // a1
+                (1.0 - alpha / a) / norm,    // a2
+            )
+        }).collect();
+
         for (i, sample) in output.iter_mut().enumerate() {
             let mut x = input.get(i).copied().unwrap_or(0.0) as f64;
 
@@ -752,8 +778,12 @@ impl Processor for Eq {
                 x = Self::process_biquad(x, &mut self.high_shelf_state, b0_high, b1_high, b2_high, a1_high, a2_high);
             }
 
-            // Apply peak bands (simplified - would need per-band coefficients)
-            // For now, just pass through
+            // Apply peak bands
+            for (j, &(b0, b1, b2, a1, a2)) in band_coeffs.iter().enumerate() {
+                if self.bands[j].gain.abs() > 0.001 {
+                    x = Self::process_biquad(x, &mut self.band_states[j], b0, b1, b2, a1, a2);
+                }
+            }
 
             *sample = x as f32;
         }
@@ -1566,6 +1596,232 @@ impl Processor for PitchShift {
     }
 }
 
+/// Linkwitz-Riley 4th-order lowpass filter.
+///
+/// Two cascaded Butterworth biquads at Q=0.707 for flat frequency summation
+/// in crossover applications.
+pub struct LrLpf {
+    freq: f64,
+    states: [[f64; 2]; 2],
+    coeffs: [f64; 5], // b0, b1, b2, a1, a2 (same for both stages)
+    sample_rate: f64,
+}
+
+impl LrLpf {
+    pub fn new(freq: f64) -> Self {
+        let mut filter = Self {
+            freq: freq.clamp(20.0, 20000.0),
+            states: [[0.0; 2]; 2],
+            coeffs: [0.0; 5],
+            sample_rate: 44100.0,
+        };
+        filter.update_coefficients();
+        filter
+    }
+
+    fn update_coefficients(&mut self) {
+        let omega = 2.0 * PI * self.freq / self.sample_rate;
+        let sin_omega = omega.sin();
+        let cos_omega = omega.cos();
+        let alpha = sin_omega / (2.0 * 0.707); // Butterworth Q
+
+        let a0 = 1.0 + alpha;
+        self.coeffs = [
+            (1.0 - cos_omega) / 2.0 / a0,  // b0
+            (1.0 - cos_omega) / a0,          // b1
+            (1.0 - cos_omega) / 2.0 / a0,  // b2
+            -2.0 * cos_omega / a0,           // a1
+            (1.0 - alpha) / a0,              // a2
+        ];
+    }
+
+    fn process_biquad(x: f64, state: &mut [f64; 2], c: &[f64; 5]) -> f64 {
+        let y = c[0] * x + state[0];
+        state[0] = c[1] * x - c[3] * y + state[1];
+        state[1] = c[2] * x - c[4] * y;
+        y
+    }
+}
+
+impl Processor for LrLpf {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.update_coefficients();
+        }
+
+        let input = inputs.first().copied().unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let mut x = input.get(i).copied().unwrap_or(0.0) as f64;
+            // Two cascaded stages for 4th-order (24dB/oct)
+            x = Self::process_biquad(x, &mut self.states[0], &self.coeffs);
+            x = Self::process_biquad(x, &mut self.states[1], &self.coeffs);
+            *sample = x as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        if matches!(name, "freq" | "frequency" | "cutoff") {
+            self.freq = (value as f64).clamp(20.0, 20000.0);
+            self.update_coefficients();
+        }
+    }
+
+    fn reset(&mut self) {
+        self.states = [[0.0; 2]; 2];
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "LrLpf"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(LrLpf::new(self.freq)))
+    }
+}
+
+/// Linkwitz-Riley 4th-order highpass filter.
+pub struct LrHpf {
+    freq: f64,
+    states: [[f64; 2]; 2],
+    coeffs: [f64; 5],
+    sample_rate: f64,
+}
+
+impl LrHpf {
+    pub fn new(freq: f64) -> Self {
+        let mut filter = Self {
+            freq: freq.clamp(20.0, 20000.0),
+            states: [[0.0; 2]; 2],
+            coeffs: [0.0; 5],
+            sample_rate: 44100.0,
+        };
+        filter.update_coefficients();
+        filter
+    }
+
+    fn update_coefficients(&mut self) {
+        let omega = 2.0 * PI * self.freq / self.sample_rate;
+        let sin_omega = omega.sin();
+        let cos_omega = omega.cos();
+        let alpha = sin_omega / (2.0 * 0.707);
+
+        let a0 = 1.0 + alpha;
+        self.coeffs = [
+            (1.0 + cos_omega) / 2.0 / a0,  // b0
+            -(1.0 + cos_omega) / a0,         // b1
+            (1.0 + cos_omega) / 2.0 / a0,  // b2
+            -2.0 * cos_omega / a0,           // a1
+            (1.0 - alpha) / a0,              // a2
+        ];
+    }
+
+    fn process_biquad(x: f64, state: &mut [f64; 2], c: &[f64; 5]) -> f64 {
+        let y = c[0] * x + state[0];
+        state[0] = c[1] * x - c[3] * y + state[1];
+        state[1] = c[2] * x - c[4] * y;
+        y
+    }
+}
+
+impl Processor for LrHpf {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.update_coefficients();
+        }
+
+        let input = inputs.first().copied().unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let mut x = input.get(i).copied().unwrap_or(0.0) as f64;
+            x = Self::process_biquad(x, &mut self.states[0], &self.coeffs);
+            x = Self::process_biquad(x, &mut self.states[1], &self.coeffs);
+            *sample = x as f32;
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        if matches!(name, "freq" | "frequency" | "cutoff") {
+            self.freq = (value as f64).clamp(20.0, 20000.0);
+            self.update_coefficients();
+        }
+    }
+
+    fn reset(&mut self) {
+        self.states = [[0.0; 2]; 2];
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "LrHpf"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(LrHpf::new(self.freq)))
+    }
+}
+
+/// Mid-band extractor for multiband split.
+///
+/// Computes `mid = original - low - high` for perfect reconstruction.
+/// Expects inputs: [original, low, high].
+pub struct BandSplitMid;
+
+impl Processor for BandSplitMid {
+    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        let original = inputs.first().copied().unwrap_or(&[]);
+        let low = inputs.get(1).copied().unwrap_or(&[]);
+        let high = inputs.get(2).copied().unwrap_or(&[]);
+
+        for (i, sample) in output.iter_mut().enumerate() {
+            let o = original.get(i).copied().unwrap_or(0.0);
+            let l = low.get(i).copied().unwrap_or(0.0);
+            let h = high.get(i).copied().unwrap_or(0.0);
+            *sample = o - l - h;
+        }
+    }
+
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+    fn reset(&mut self) {}
+
+    fn debug_name(&self) -> &'static str {
+        "BandSplitMid"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(BandSplitMid))
+    }
+}
+
+/// Summing node for multiband merge.
+///
+/// Sums all input signals sample-by-sample.
+pub struct BandMerge;
+
+impl Processor for BandMerge {
+    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        for (i, sample) in output.iter_mut().enumerate() {
+            let mut sum = 0.0f32;
+            for input in inputs {
+                sum += input.get(i).copied().unwrap_or(0.0);
+            }
+            *sample = sum;
+        }
+    }
+
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+    fn reset(&mut self) {}
+
+    fn debug_name(&self) -> &'static str {
+        "BandMerge"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(BandMerge))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1677,5 +1933,159 @@ mod tests {
             .sum();
 
         assert!(diff > 1.0, "Stutter should modify the signal");
+    }
+
+    #[test]
+    fn test_eq_peak_boost() {
+        let sample_rate = 44100.0;
+        let block_size = 4096;
+        let ctx = make_ctx(sample_rate, block_size);
+
+        let mut eq = Eq::new().add_band(1000.0, 12.0, 2.0);
+
+        // Generate 1kHz sine (should be boosted)
+        let input_1k: Vec<f32> = (0..block_size)
+            .map(|i| (2.0 * PI * 1000.0 * i as f64 / sample_rate).sin() as f32)
+            .collect();
+        let mut output_1k = vec![0.0f32; block_size];
+        eq.process(&ctx, &[&input_1k], &mut output_1k);
+
+        // Generate 500Hz sine (should not be boosted much)
+        eq.reset();
+        let input_500: Vec<f32> = (0..block_size)
+            .map(|i| (2.0 * PI * 500.0 * i as f64 / sample_rate).sin() as f32)
+            .collect();
+        let mut output_500 = vec![0.0f32; block_size];
+        eq.process(&ctx, &[&input_500], &mut output_500);
+
+        // RMS of boosted 1kHz should exceed RMS of 500Hz
+        let rms_1k: f64 = (output_1k.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / block_size as f64).sqrt();
+        let rms_500: f64 = (output_500.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / block_size as f64).sqrt();
+        assert!(rms_1k > rms_500, "1kHz boosted RMS ({}) should exceed 500Hz RMS ({})", rms_1k, rms_500);
+    }
+
+    #[test]
+    fn test_eq_peak_zero_gain_passthrough() {
+        let sample_rate = 44100.0;
+        let block_size = 256;
+        let ctx = make_ctx(sample_rate, block_size);
+
+        let mut eq = Eq::new().add_band(1000.0, 0.0, 1.0);
+
+        let input: Vec<f32> = (0..block_size)
+            .map(|i| (2.0 * PI * 440.0 * i as f64 / sample_rate).sin() as f32)
+            .collect();
+        let mut output = vec![0.0f32; block_size];
+        eq.process(&ctx, &[&input], &mut output);
+
+        // 0dB gain should be pass-through
+        for (inp, out) in input.iter().zip(output.iter()) {
+            assert!((inp - out).abs() < 0.001, "0dB peak band should pass through, got diff {}", (inp - out).abs());
+        }
+    }
+
+    #[test]
+    fn test_lr_lpf_attenuates_high_freq() {
+        let sample_rate = 44100.0;
+        let block_size = 4096;
+        let ctx = make_ctx(sample_rate, block_size);
+
+        let mut lpf = LrLpf::new(200.0);
+
+        // 5kHz sine should be heavily attenuated by a 200Hz LR4 lowpass
+        let input: Vec<f32> = (0..block_size)
+            .map(|i| (2.0 * PI * 5000.0 * i as f64 / sample_rate).sin() as f32)
+            .collect();
+        let mut output = vec![0.0f32; block_size];
+
+        // Let filter settle
+        for _ in 0..5 {
+            lpf.process(&ctx, &[&input], &mut output);
+        }
+
+        let rms_out: f64 = (output.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / block_size as f64).sqrt();
+        let rms_in: f64 = (input.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / block_size as f64).sqrt();
+        let attenuation_db = 20.0 * (rms_out / rms_in).log10();
+        assert!(attenuation_db < -40.0,
+            "LR4 LPF at 200Hz should attenuate 5kHz by >40dB, got {}dB", attenuation_db);
+    }
+
+    #[test]
+    fn test_lr_hpf_attenuates_low_freq() {
+        let sample_rate = 44100.0;
+        let block_size = 4096;
+        let ctx = make_ctx(sample_rate, block_size);
+
+        let mut hpf = LrHpf::new(4000.0);
+
+        // 100Hz sine should be heavily attenuated by a 4kHz LR4 highpass
+        let input: Vec<f32> = (0..block_size)
+            .map(|i| (2.0 * PI * 100.0 * i as f64 / sample_rate).sin() as f32)
+            .collect();
+        let mut output = vec![0.0f32; block_size];
+
+        for _ in 0..5 {
+            hpf.process(&ctx, &[&input], &mut output);
+        }
+
+        let rms_out: f64 = (output.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / block_size as f64).sqrt();
+        let rms_in: f64 = (input.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / block_size as f64).sqrt();
+        let attenuation_db = 20.0 * (rms_out / rms_in).log10();
+        assert!(attenuation_db < -35.0,
+            "LR4 HPF at 4kHz should attenuate 100Hz by >35dB, got {}dB", attenuation_db);
+    }
+
+    #[test]
+    fn test_band_split_perfect_reconstruction() {
+        // low + mid + high should approximately equal the original signal
+        let sample_rate = 44100.0;
+        let block_size = 4096;
+        let ctx = make_ctx(sample_rate, block_size);
+
+        let low_freq = 200.0;
+        let high_freq = 4000.0;
+
+        let mut lpf = LrLpf::new(low_freq);
+        let mut hpf = LrHpf::new(high_freq);
+
+        // Use a broadband signal (white noise-like from a deterministic source)
+        let input: Vec<f32> = (0..block_size)
+            .map(|i| {
+                // Mix of several frequencies for broadband content
+                let t = i as f64 / sample_rate;
+                (  (2.0 * PI * 100.0 * t).sin()
+                 + (2.0 * PI * 800.0 * t).sin()
+                 + (2.0 * PI * 3000.0 * t).sin()
+                 + (2.0 * PI * 8000.0 * t).sin()
+                ) as f32 * 0.25
+            })
+            .collect();
+
+        let mut low_out = vec![0.0f32; block_size];
+        let mut high_out = vec![0.0f32; block_size];
+
+        // Settle filters
+        for _ in 0..10 {
+            lpf.process(&ctx, &[&input], &mut low_out);
+            hpf.process(&ctx, &[&input], &mut high_out);
+        }
+
+        // mid = original - low - high
+        let mut mid_out = vec![0.0f32; block_size];
+        let mut mid = BandSplitMid;
+        mid.process(&ctx, &[&input, &low_out, &high_out], &mut mid_out);
+
+        // Reconstruct: low + mid + high
+        let mut merge = BandMerge;
+        let mut merged = vec![0.0f32; block_size];
+        merge.process(&ctx, &[&low_out, &mid_out, &high_out], &mut merged);
+
+        // Should closely match original (after filter settling)
+        let start = block_size / 2; // Skip transient
+        let max_diff: f32 = input[start..].iter().zip(merged[start..].iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, |a, b| a.max(b));
+        assert!(max_diff < 0.01,
+            "Perfect reconstruction failed: max sample diff = {}", max_diff);
     }
 }
