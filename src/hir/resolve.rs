@@ -197,7 +197,7 @@ impl ResolveCtx {
             // Pattern
             "transpose", "humanize", "swing", "quantize", "volume",
             // Mixing
-            "mix",
+            "mix", "send", "create_bus",
             // Silence
             "silence",
             // Pitch
@@ -324,6 +324,7 @@ mod tests {
         let ctx = ResolveCtx::new();
         assert!(ctx.is_builtin("saw"));
         assert!(ctx.is_builtin("lpf"));
+        assert!(ctx.is_builtin("send"));
         assert!(ctx.lookup("saw").is_some());
     }
 

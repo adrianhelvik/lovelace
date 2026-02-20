@@ -205,6 +205,52 @@ fn test_bus_master_level_attenuates_routed_track() {
     );
 }
 
+#[test]
+fn test_send_track_to_bus_routes_into_master_mix() {
+    let dry_source = r#"
+        pattern p { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
+        synth S = saw(440hz) -> lpf(1200hz, res: 0.4)
+        track t { S plays p }
+        section a { t }
+        song s { a a }
+        play(s)
+    "#;
+
+    let send_source = r#"
+        pattern p { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
+        synth S = saw(440hz) -> lpf(1200hz, res: 0.4)
+        track t { S plays p }
+        section a { t }
+        song s { a a }
+
+        bus low_bus {
+            inputs: []
+        }
+        send(t, low_bus)
+
+        master {
+            mix [low_bus: -18db]
+        }
+
+        play(s)
+    "#;
+
+    let dry = render_to_samples(dry_source, 2.0);
+    let sent = render_to_samples(send_source, 2.0);
+
+    let dry_rms = compute_rms(&dry);
+    let sent_rms = compute_rms(&sent);
+
+    assert!(dry_rms > 0.001, "dry render should be audible: {:.6}", dry_rms);
+    assert!(sent_rms > 0.0001, "send render should still be audible: {:.6}", sent_rms);
+    assert!(
+        sent_rms < dry_rms * 0.6,
+        "master bus level should attenuate track routed via send(): dry={:.6}, sent={:.6}",
+        dry_rms,
+        sent_rms
+    );
+}
+
 // ============================================================================
 // Parallel Tracks Tests
 // ============================================================================
