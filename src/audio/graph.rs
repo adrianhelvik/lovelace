@@ -3,12 +3,13 @@
 //! Manages nodes and their connections, handles topological sorting
 //! and hot-swapping for live coding.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use super::BufferPool;
 
 /// Unique identifier for signal graph nodes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u32);
 
 static NODE_ID_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -212,11 +213,9 @@ impl SignalGraph {
             }
         }
 
-        // Clone topology to avoid borrow issues
-        let topology = self.topology.clone();
-
         // Process nodes in topological order
-        for &id in &topology {
+        for idx in 0..self.topology.len() {
+            let id = self.topology[idx];
             // Collect input buffer pointers before mutating
             let input_ids: Vec<NodeId> = self.nodes.get(&id)
                 .map(|n| n.inputs.clone())
@@ -247,7 +246,7 @@ impl SignalGraph {
 
     /// Rebuild topological sort after graph changes.
     fn rebuild_topology(&mut self) {
-        // Simple topological sort using Kahn's algorithm
+        // Deterministic topological sort (Kahn's algorithm + min-heap).
         let mut in_degree: HashMap<NodeId, usize> = HashMap::new();
         let mut edges: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
 
@@ -260,27 +259,44 @@ impl SignalGraph {
             }
         }
 
-        // Find nodes with no inputs
-        let mut queue: Vec<NodeId> = in_degree
+        // Keep successor visitation order deterministic.
+        for successors in edges.values_mut() {
+            successors.sort_unstable();
+        }
+
+        // Find nodes with no inputs.
+        let mut queue: BinaryHeap<Reverse<NodeId>> = in_degree
             .iter()
             .filter(|(_, &degree)| degree == 0)
-            .map(|(&id, _)| id)
+            .map(|(&id, _)| Reverse(id))
             .collect();
 
-        let mut sorted = Vec::new();
+        let mut sorted = Vec::with_capacity(self.nodes.len());
 
-        while let Some(id) = queue.pop() {
+        while let Some(Reverse(id)) = queue.pop() {
             sorted.push(id);
             if let Some(successors) = edges.get(&id) {
                 for &succ in successors {
                     if let Some(degree) = in_degree.get_mut(&succ) {
                         *degree -= 1;
                         if *degree == 0 {
-                            queue.push(succ);
+                            queue.push(Reverse(succ));
                         }
                     }
                 }
             }
+        }
+
+        // Cycles are not valid, but keep output deterministic if one slips in.
+        if sorted.len() < self.nodes.len() {
+            let sorted_set: HashSet<NodeId> = sorted.iter().copied().collect();
+            let mut remaining: Vec<NodeId> = self.nodes
+                .keys()
+                .copied()
+                .filter(|id| !sorted_set.contains(id))
+                .collect();
+            remaining.sort_unstable();
+            sorted.extend(remaining);
         }
 
         self.topology = sorted;
@@ -661,5 +677,44 @@ mod tests {
         let processors = graph.clone_chain_processors(&chain);
         assert!(processors.is_some(), "chain should be cloneable");
         assert_eq!(processors.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_topology_is_deterministic_for_independent_subgraphs() {
+        let mut graph = SignalGraph::new(44100.0, 256);
+
+        // Two independent chains: a -> b and c -> d.
+        let a = graph.add_node(Box::new(Constant::new(1.0)));
+        let b = graph.add_node(Box::new(PassThrough));
+        let c = graph.add_node(Box::new(Constant::new(2.0)));
+        let d = graph.add_node(Box::new(PassThrough));
+
+        graph.connect(a, b);
+        graph.connect(c, d);
+
+        // With deterministic sorting, node order should be stable.
+        assert_eq!(graph.topology(), &[a, b, c, d]);
+    }
+
+    #[test]
+    fn test_topology_remains_stable_across_rebuilds() {
+        let mut graph = SignalGraph::new(44100.0, 256);
+        let a = graph.add_node(Box::new(Constant::new(1.0)));
+        let b = graph.add_node(Box::new(PassThrough));
+        let c = graph.add_node(Box::new(Constant::new(2.0)));
+        let d = graph.add_node(Box::new(PassThrough));
+        graph.connect(a, b);
+        graph.connect(c, d);
+
+        let expected = graph.topology().to_vec();
+
+        // Trigger multiple topology rebuilds.
+        for _ in 0..8 {
+            graph.disconnect(a, b);
+            graph.connect(a, b);
+            graph.disconnect(c, d);
+            graph.connect(c, d);
+            assert_eq!(graph.topology(), expected.as_slice());
+        }
     }
 }

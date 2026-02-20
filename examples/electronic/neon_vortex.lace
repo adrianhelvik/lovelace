@@ -1,0 +1,111 @@
+// =============================================================================
+// Neon Vortex
+// Dense, formant-shaped bass music sketch using expanded FX primitives.
+// =============================================================================
+
+const BPM = 142
+
+pattern bass_phrase {
+  F2:1/4 >> F2:1/8 >> G2:1/8 >> A#2:1/4
+  >> C3:1/8 >> A#2:1/8 >> G2:1/4 >> F2:1/4
+}
+
+pattern sub_phrase {
+  F1:2 >> C2:2
+}
+
+pattern stab_hook {
+  C5:1/8 >> D5:1/8 >> F5:1/4 >> D5:1/4
+  >> C5:1/8 >> A#4:1/8 >> C5:1/4 >> D5:1/4
+}
+
+pattern air_pad {
+  [F3 A3 C4]:2 >> [D3 F3 A3]:2
+}
+
+pattern arp_line {
+  C5:1/8 >> F5:1/8 >> A5:1/8 >> C6:1/8
+  >> A5:1/8 >> F5:1/8 >> D5:1/8 >> C5:1/8
+}
+
+synth BassMorph = supersaw(55hz, 7, 22, 0.85)
+  -> ladder(680hz, 0.78, 0.25, 0.18)
+  -> formant(0.42, 0.35)
+  -> eq_peak(900, 4.5, 1.1)
+  -> wavefold(1.6)
+
+synth Sub = sine(55hz)
+  -> lpf(135hz, 0.1)
+
+synth Stab = square(440hz)
+  -> formant(0.62, 0.2)
+  -> eq_peak(2400, 3.0, 1.5)
+  -> delay(0.25, 0.35, 0.2)
+
+synth AirPad = saw(220hz)
+  -> hpf(240hz, 0.2)
+  -> chorus(0.26, 9.0, 0.42)
+  -> reverb(0.75, 0.35, 0.3)
+
+synth Arp = triangle(440hz)
+  -> lpf(3000hz, 0.25)
+  -> eq_peak(1800, 2.5, 2.0)
+  -> delay(0.375, 0.28, 0.24)
+
+track bass_track {
+  BassMorph plays bass_phrase
+  -> compressor(-18, 3.5, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track sub_track {
+  Sub plays sub_phrase
+}
+
+track stab_track {
+  Stab plays stab_hook
+  -> compressor(-16, 2.6, 0.02, 0.12)
+}
+
+track pad_track {
+  AirPad plays air_pad
+}
+
+track arp_track {
+  Arp plays arp_line
+}
+
+section intro {
+  pad_track
+  sub_track
+}
+
+section lift {
+  bass_track
+  sub_track
+  arp_track
+}
+
+section drop {
+  bass_track
+  sub_track
+  stab_track
+  arp_track
+}
+
+section outro {
+  pad_track
+  sub_track
+}
+
+song neon_vortex {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intro
+  lift
+  drop
+  drop
+  outro
+}
+
+play(neon_vortex)
