@@ -1722,6 +1722,18 @@ mod tests {
     }
 
     #[test]
+    fn test_resolve_example_path_for_complex_production() {
+        let path = resolve_example_path("complex_production")
+            .expect("complex production example stem should resolve");
+        let as_str = path.to_string_lossy();
+        assert!(
+            as_str.ends_with("examples/pop_song/complex_production.lace"),
+            "unexpected path: {}",
+            as_str
+        );
+    }
+
+    #[test]
     fn test_resolve_example_path_detects_ambiguity() {
         let err = resolve_example_path("song").expect_err("song stem should be ambiguous");
         assert!(
