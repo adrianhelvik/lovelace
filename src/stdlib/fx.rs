@@ -128,6 +128,7 @@ pub struct Reverb {
     ap_buffers: [Vec<f32>; 2],
     ap_write: [usize; 2],
     allpass_gain: f32,
+    diffusion: f64,
 
     size: f64,
     damping: f64,
@@ -143,10 +144,23 @@ impl Reverb {
         Self::with_sample_rate(size, damping, mix, 44100.0)
     }
 
-    /// Set allpass diffusion (0.0..0.95).
+    /// Set allpass diffusion (0.0..1.0).
     pub fn with_diffusion(mut self, diffusion: f64) -> Self {
-        self.allpass_gain = diffusion.clamp(0.0, 0.95) as f32;
+        self.diffusion = diffusion.clamp(0.0, 1.0);
+        self.update_allpass_gain();
         self
+    }
+
+    fn allpass_gain_from_params(diffusion: f64, size: f64) -> f32 {
+        let d = diffusion.clamp(0.0, 1.0);
+        let room_norm = ((size.clamp(0.1, 2.0) - 0.1) / 1.9).clamp(0.0, 1.0);
+        // Larger rooms can sustain denser diffusion without metallic ringing.
+        let max_gain = 0.55 + 0.30 * room_norm; // [0.55, 0.85]
+        (d * max_gain).clamp(0.0, 0.90) as f32
+    }
+
+    fn update_allpass_gain(&mut self) {
+        self.allpass_gain = Self::allpass_gain_from_params(self.diffusion, self.size);
     }
 
     fn delay_len(base_samples: f64, size: f64, sample_rate: f64) -> usize {
@@ -182,13 +196,15 @@ impl Reverb {
 
             ap_buffers: [vec![0.0; 1], vec![0.0; 1]],
             ap_write: [0; 2],
-            allpass_gain: 0.5,
+            allpass_gain: 0.0,
+            diffusion: 0.75,
 
             size: size.clamp(0.1, 2.0),
             damping: damping.clamp(0.0, 1.0),
             mix: mix.clamp(0.0, 1.0),
             sample_rate,
         };
+        reverb.update_allpass_gain();
         reverb.rebuild_delay_lines();
         reverb
     }
@@ -256,12 +272,16 @@ impl Processor for Reverb {
                 let new_size = (value as f64).clamp(0.1, 2.0);
                 if self.size != new_size {
                     self.size = new_size;
+                    self.update_allpass_gain();
                     self.rebuild_delay_lines();
                 }
             }
             "damping" | "damp" => self.damping = (value as f64).clamp(0.0, 1.0),
             "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
-            "diffusion" | "diff" => self.allpass_gain = value.clamp(0.0, 0.95),
+            "diffusion" | "diff" => {
+                self.diffusion = (value as f64).clamp(0.0, 1.0);
+                self.update_allpass_gain();
+            }
             _ => {}
         }
     }
@@ -283,7 +303,8 @@ impl Processor for Reverb {
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let mut cloned = Reverb::with_sample_rate(self.size, self.damping, self.mix, self.sample_rate);
-        cloned.allpass_gain = self.allpass_gain;
+        cloned.diffusion = self.diffusion;
+        cloned.update_allpass_gain();
         Some(Box::new(cloned))
     }
 }
@@ -2001,6 +2022,27 @@ mod tests {
 
         let new_len = reverb.comb_buffers[0].len();
         assert_ne!(new_len, old_len, "delay length should update with sample rate");
+    }
+
+    #[test]
+    fn test_reverb_diffusion_zero_sets_zero_allpass_gain() {
+        let mut reverb = Reverb::new(0.8, 0.3, 0.4);
+        reverb.set_param("diffusion", 0.0);
+        assert_eq!(reverb.allpass_gain, 0.0);
+    }
+
+    #[test]
+    fn test_reverb_allpass_gain_increases_with_room_size() {
+        let mut reverb = Reverb::new(0.3, 0.3, 0.4).with_diffusion(1.0);
+        let small_gain = reverb.allpass_gain;
+        reverb.set_param("size", 2.0);
+        let large_gain = reverb.allpass_gain;
+        assert!(
+            large_gain > small_gain,
+            "larger rooms should allow stronger allpass diffusion: small={} large={}",
+            small_gain,
+            large_gain
+        );
     }
 
     #[test]
