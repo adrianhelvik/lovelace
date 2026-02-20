@@ -241,10 +241,21 @@ impl AudioEngine {
                     mod_sources: if has_mod { Some(mod_sources) } else { None },
                 };
 
+                let mut src_is_track = true;
                 for proc in &mut self.tracks[track_idx].effects {
-                    self.effect_buffer.copy_from_slice(&self.track_buffer);
-                    let inputs: &[&[f32]] = &[&self.effect_buffer];
-                    proc.process(&ctx, inputs, &mut self.track_buffer);
+                    if src_is_track {
+                        let inputs: &[&[f32]] = &[&self.track_buffer];
+                        proc.process(&ctx, inputs, &mut self.effect_buffer);
+                    } else {
+                        let inputs: &[&[f32]] = &[&self.effect_buffer];
+                        proc.process(&ctx, inputs, &mut self.track_buffer);
+                    }
+                    src_is_track = !src_is_track;
+                }
+
+                // If the final output ended up in effect_buffer, copy once back.
+                if !src_is_track {
+                    self.track_buffer.copy_from_slice(&self.effect_buffer);
                 }
             }
 
@@ -513,15 +524,23 @@ impl AudioEngine {
         };
 
         // Apply each effect in order
+        let mut src_is_main = true;
         for &node_id in effects {
             if let Some(node) = self.graph.get_node_mut(node_id) {
-                // Copy buffer to effect input
-                self.effect_buffer.copy_from_slice(buffer);
-
-                // Process through effect
-                let inputs: &[&[f32]] = &[&self.effect_buffer];
-                node.processor.process(&ctx, inputs, buffer);
+                if src_is_main {
+                    let inputs: &[&[f32]] = &[buffer];
+                    node.processor.process(&ctx, inputs, &mut self.effect_buffer);
+                } else {
+                    let inputs: &[&[f32]] = &[&self.effect_buffer];
+                    node.processor.process(&ctx, inputs, buffer);
+                }
+                src_is_main = !src_is_main;
             }
+        }
+
+        // If the final output ended up in effect_buffer, copy once back.
+        if !src_is_main {
+            buffer.copy_from_slice(&self.effect_buffer);
         }
     }
 
