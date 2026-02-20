@@ -221,34 +221,15 @@ pub fn find_harmonics(
 
 /// Render source code to samples.
 pub fn render_to_samples(source: &str, duration_secs: f64) -> Result<Vec<f32>, crate::RenderError> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
     let config = crate::RenderConfig {
         sample_rate: 44100.0,
         channels: 1, // Mono for easier analysis
         duration_seconds: duration_secs,
     };
 
-    // Use unique filename for each call to avoid parallel conflicts
-    let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let temp_file = std::env::temp_dir().join(format!("lovelace_debug_{}.wav", id));
-    crate::render(source, &temp_file, config)?;
-
-    // Read back the WAV file
-    let data = std::fs::read(&temp_file).map_err(crate::RenderError::Io)?;
-    std::fs::remove_file(&temp_file).ok();
-
-    // Skip WAV header (44 bytes) and convert i16 samples to f32
-    let samples: Vec<f32> = data[44..]
-        .chunks_exact(2)
-        .map(|chunk| {
-            let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
-            sample as f32 / 32768.0
-        })
-        .collect();
-
-    Ok(samples)
+    // Keep analysis-path behavior consistent with WAV output: clamp to [-1, 1].
+    let samples = crate::render_to_samples(source, &config)?;
+    Ok(samples.into_iter().map(|s| s.clamp(-1.0, 1.0)).collect())
 }
 
 /// Wrap a simple synth expression in full song boilerplate.
