@@ -493,7 +493,7 @@ impl VM {
 
         // LFO - Low Frequency Oscillator for modulation
         // Usage: lfo(rate: 2, shape: "sine") or lfo(2) or lfo(rate: 2)
-        self.define_native("lfo", 2, |vm, args| {
+        self.define_native_variadic("lfo", 1, 2, |vm, args| {
             let rate = args[0].as_float().unwrap_or(1.0);
             let shape = match &args[1] {
                 Value::String(s) => LfoShape::from_str(s),
@@ -720,7 +720,7 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("eq_peak", 3, |vm, args| {
+        self.define_native_variadic("eq_peak", 2, 3, |vm, args| {
             use crate::stdlib::Eq;
             let freq = args[0].as_float().unwrap_or(1000.0);
             let gain_db = args[1].as_float().unwrap_or(0.0);
@@ -857,9 +857,9 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        // Formant filter - vowel-shaped filtering for dubstep growl bass
-        // Usage: formant(morph, mod_depth)
-        self.define_native("formant", 2, |vm, args| {
+        // Formant filter - vowel-shaped filtering for dubstep growl bass.
+        // Usage: formant(morph) or formant(morph, mod_depth)
+        self.define_native_variadic("formant", 1, 2, |vm, args| {
             use crate::stdlib::FormantFilter;
             let morph = args[0].as_float().unwrap_or(0.0);
             let mod_depth = args[1].as_float().unwrap_or(0.0);
@@ -872,9 +872,9 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        // Formant filter with LFO modulation
-        // Usage: formant_mod(lfo_signal, mod_depth)
-        self.define_native("formant_mod", 2, |vm, args| {
+        // Formant filter with modulation signal input.
+        // Usage: formant_mod(mod_signal) or formant_mod(mod_signal, mod_depth)
+        self.define_native_variadic("formant_mod", 1, 2, |vm, args| {
             use crate::stdlib::FormantFilter;
             let mod_signal = &args[0];
             let mod_depth = args[1].as_float().unwrap_or(1.0);
@@ -929,9 +929,9 @@ impl VM {
             Ok(Value::Array(vm.heap.alloc(signals)))
         });
 
-        // Multiband merge: sums multiple signals
-        // Usage: band_merge(low, mid, high) -> merged signal
-        self.define_native("band_merge", 3, |vm, args| {
+        // Multiband merge: sums multiple signals.
+        // Usage: band_merge(a, b, ...) -> merged signal
+        self.define_native_variadic("band_merge", 2, 8, |vm, args| {
             use crate::stdlib::BandMerge;
 
             let audio = vm.audio.as_mut()
@@ -3054,5 +3054,35 @@ mod tests {
 
         let result = vm.run(&chunk).unwrap();
         assert!(matches!(result, Value::Bool(true)));
+    }
+
+    #[test]
+    fn test_audio_native_optional_arities() {
+        let vm = VM::new().with_audio(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 256,
+            channels: 2,
+            max_voices: 64,
+        });
+
+        let native = vm.natives.get("lfo").expect("lfo should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 2);
+
+        let native = vm.natives.get("eq_peak").expect("eq_peak should exist");
+        assert_eq!(native.min_arity, 2);
+        assert_eq!(native.arity, 3);
+
+        let native = vm.natives.get("formant").expect("formant should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 2);
+
+        let native = vm.natives.get("formant_mod").expect("formant_mod should exist");
+        assert_eq!(native.min_arity, 1);
+        assert_eq!(native.arity, 2);
+
+        let native = vm.natives.get("band_merge").expect("band_merge should exist");
+        assert_eq!(native.min_arity, 2);
+        assert_eq!(native.arity, 8);
     }
 }

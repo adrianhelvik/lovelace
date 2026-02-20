@@ -7,35 +7,39 @@ use lovelace::parser::Parser;
 use lovelace::playback;
 use lovelace::{render_file_to_samples, RenderConfig};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Play,
+    Lex,
+    Parse,
+    Render,
+}
+
+struct CliOptions {
+    path: String,
+    mode: Mode,
+    output_path: String,
+    config: RenderConfig,
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    let opts = match parse_args(&args) {
+        Ok(opts) => opts,
+        Err(exit_code) => process::exit(exit_code),
+    };
 
-    if args.len() < 2 {
-        eprintln!("Usage: {} <file.lace> [--lex | --parse | --render <output.wav>]", args[0]);
-        process::exit(1);
-    }
-
-    let path = &args[1];
-    let mode = args.get(2).map(|s| s.as_str());
-
-    match mode {
-        Some("--lex") => {
-            let source = read_source(path);
+    match opts.mode {
+        Mode::Lex => {
+            let source = read_source(&opts.path);
             lex_file(&source);
         }
-        Some("--parse") => {
-            let source = read_source(path);
+        Mode::Parse => {
+            let source = read_source(&opts.path);
             parse_file(&source);
         }
-        Some("--render") => {
-            let output = args.get(3).map(|s| s.as_str()).unwrap_or("output.wav");
-            render_to_wav(path, output);
-        }
-        None => play_file(path),
-        Some(flag) => {
-            eprintln!("Unknown flag: {}. Use --lex, --parse, or --render", flag);
-            process::exit(1);
-        }
+        Mode::Render => render_to_wav(&opts.path, &opts.output_path, &opts.config),
+        Mode::Play => play_file(&opts.path, &opts.config),
     }
 }
 
@@ -57,8 +61,136 @@ fn default_config() -> RenderConfig {
     }
 }
 
-fn play_file(path: &str) {
-    let config = default_config();
+fn print_usage(binary: &str) {
+    eprintln!(
+        "Usage: {binary} <file.lace> [--lex | --parse | --render] [options]\n\
+         Options:\n\
+         --output <path.wav>     Output path for --render (default: output.wav)\n\
+         --duration <seconds>    Render/play duration in seconds (default: 3.0)\n\
+         --sample-rate <hz>      Sample rate (default: 44100)\n\
+         --channels <n>          Channel count (default: 2)\n\
+         --help                  Show this help"
+    );
+}
+
+fn parse_f64_flag(flag: &str, value: &str) -> Result<f64, String> {
+    let parsed = value.parse::<f64>().map_err(|_| format!("{flag} expects a number, got '{value}'"))?;
+    if parsed <= 0.0 {
+        return Err(format!("{flag} must be > 0, got {parsed}"));
+    }
+    Ok(parsed)
+}
+
+fn parse_usize_flag(flag: &str, value: &str) -> Result<usize, String> {
+    let parsed = value.parse::<usize>().map_err(|_| format!("{flag} expects an integer, got '{value}'"))?;
+    if parsed == 0 {
+        return Err(format!("{flag} must be >= 1"));
+    }
+    Ok(parsed)
+}
+
+fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
+    let binary = args.first().map(String::as_str).unwrap_or("lovelace");
+    if args.len() < 2 || args[1] == "--help" || args[1] == "-h" {
+        print_usage(binary);
+        return Err(0);
+    }
+
+    if args[1].starts_with('-') {
+        eprintln!("Expected <file.lace> as first argument.");
+        print_usage(binary);
+        return Err(1);
+    }
+
+    let path = args[1].clone();
+    let mut mode = Mode::Play;
+    let mut output_path = "output.wav".to_string();
+    let mut config = default_config();
+
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--lex" => mode = Mode::Lex,
+            "--parse" => mode = Mode::Parse,
+            "--render" => {
+                mode = Mode::Render;
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    output_path = args[i + 1].clone();
+                    i += 1;
+                }
+            }
+            "--output" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("--output expects a file path");
+                    return Err(1);
+                }
+                output_path = args[i].clone();
+            }
+            "--duration" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("--duration expects a numeric value");
+                    return Err(1);
+                }
+                match parse_f64_flag("--duration", &args[i]) {
+                    Ok(v) => config.duration_seconds = v,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return Err(1);
+                    }
+                }
+            }
+            "--sample-rate" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("--sample-rate expects a numeric value");
+                    return Err(1);
+                }
+                match parse_f64_flag("--sample-rate", &args[i]) {
+                    Ok(v) => config.sample_rate = v,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return Err(1);
+                    }
+                }
+            }
+            "--channels" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("--channels expects an integer value");
+                    return Err(1);
+                }
+                match parse_usize_flag("--channels", &args[i]) {
+                    Ok(v) => config.channels = v,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return Err(1);
+                    }
+                }
+            }
+            "--help" | "-h" => {
+                print_usage(binary);
+                return Err(0);
+            }
+            other => {
+                eprintln!("Unknown argument: {other}");
+                print_usage(binary);
+                return Err(1);
+            }
+        }
+        i += 1;
+    }
+
+    Ok(CliOptions {
+        path,
+        mode,
+        output_path,
+        config,
+    })
+}
+
+fn play_file(path: &str, config: &RenderConfig) {
     let sample_rate = config.sample_rate as u32;
     let channels = config.channels as u16;
 
@@ -76,8 +208,12 @@ fn play_file(path: &str) {
     }
 }
 
-fn render_to_wav(path: &str, output_path: &str) {
-    let config = default_config();
+fn render_to_wav(path: &str, output_path: &str, config: &RenderConfig) {
+    let config = RenderConfig {
+        sample_rate: config.sample_rate,
+        duration_seconds: config.duration_seconds,
+        channels: config.channels,
+    };
     match lovelace::render_file(path, output_path, config) {
         Ok(()) => println!("Rendered to {}", output_path),
         Err(e) => {
