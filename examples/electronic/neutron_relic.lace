@@ -1,0 +1,110 @@
+// =============================================================================
+// Neutron Relic
+// Cinematic bass-step arrangement highlighting reverb diffusion control.
+// =============================================================================
+
+const BPM = 140
+
+pattern kick_pat {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern snare_pat {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_pat {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern bass_pat {
+  F2:1/4 >> F2:1/8 >> G2:1/8 >> A#2:1/4
+  >> C3:1/8 >> A#2:1/8 >> G2:1/4 >> F2:1/4
+}
+
+pattern lead_pat {
+  C5:1/8 >> D5:1/8 >> F5:1/4 >> A5:1/8 >> F5:1/8 >> D5:1/4
+}
+
+pattern pad_pat {
+  [F3 A3 C4]:2 >> [D3 F3 A3]:2
+}
+
+synth Bass = supersaw(54hz, 6, 19, 0.78)
+  -> ladder(700hz, 0.76, 0.22, 0.16)
+  -> formant(0.47, 0.24)
+  -> eq_peak(980, 3.4, 1.2)
+  -> drive(1.8)
+
+synth Lead = square(440hz)
+  -> hpf(320hz, 0.2)
+  -> eq_peak(2700, 4.0, 1.7)
+  -> delay(0.25, 0.32, 0.20)
+
+synth Pad = saw(220hz)
+  -> lpf(2400hz, 0.2)
+  -> chorus(0.26, 8.2, 0.38)
+  -> reverb(0.78, 0.35, 0.30, 0.86)
+
+track kick_track {
+  kick(0.45) plays kick_pat
+}
+
+track snare_track {
+  snare(0.7) plays snare_pat
+}
+
+track hats_track {
+  hat(0.04) plays hats_pat
+}
+
+track bass_track {
+  Bass plays bass_pat
+  -> compressor(-17, 3.4, 0.01, 0.08)
+  -> limit(-0.8, 0.04)
+}
+
+track lead_track {
+  Lead plays lead_pat
+}
+
+track pad_track {
+  Pad plays pad_pat
+}
+
+section intro {
+  pad_track
+  kick_track
+}
+
+section ascent {
+  bass_track
+  kick_track
+  hats_track
+}
+
+section relic {
+  bass_track
+  kick_track
+  snare_track
+  hats_track
+  lead_track
+}
+
+section fade {
+  pad_track
+  snare_track
+}
+
+song neutron_relic {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intro
+  ascent
+  relic
+  relic
+  fade
+}
+
+play(neutron_relic)
