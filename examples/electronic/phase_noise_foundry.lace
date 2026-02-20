@@ -1,0 +1,238 @@
+// =============================================================================
+// Phase Noise Foundry
+// Seed-reactive electro arrangement.
+// Use `--seed <n>` to reproduce or vary the generated constants.
+// =============================================================================
+
+const BPM = randomChoice([148, 152, 156])
+const SUB_DRIVE = random(0.7, 1.5)
+const BASS_DRIVE = random(2.0, 3.6)
+const LEAD_COLOR = random(0.9, 2.4)
+const GLASS_BITS = randomInt(7, 11)
+const GLASS_RATE = random(0.45, 0.80)
+
+pattern kick_main {
+  C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
+}
+
+pattern kick_lift {
+  C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
+}
+
+pattern snare_main {
+  C3:1 >> C3:1 >> C3:1 >> C3:1
+}
+
+pattern hats_grid {
+  C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+  >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
+}
+
+pattern hats_open {
+  C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+}
+
+pattern subline {
+  F1:1/4 >> C2:1/8 >> D#2:1/8 >> F1:1/4 >> G1:1/4
+}
+
+pattern bass_a {
+  F2:1/8 >> F2:1/8 >> G#2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> G#2:1/8 >> F2:1/8
+}
+
+pattern bass_b {
+  F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> G#2:1/4
+}
+
+pattern lead_phrase {
+  C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> C6:1/4 >> G#5:1/8 >> F5:1/8
+}
+
+pattern lead_reply {
+  G#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
+}
+
+pattern pad_vox {
+  [F3 G#3 C4]:2 >> [D#3 G3 A#3]:2
+}
+
+pattern glass_arp {
+  F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
+  >> F6:1/16 >> D#6:1/16 >> C6:1/16 >> G#5:1/16
+  >> F5:1/16 >> C6:1/16 >> D#6:1/16 >> F6:1/16
+  >> D#6:1/16 >> C6:1/16 >> G#5:1/16 >> F5:1/16
+}
+
+synth SubRail = sine(43hz)
+  -> lpf(170hz, 0.10)
+  -> drive(SUB_DRIVE)
+
+synth BassCore = supersaw(49hz, 7, 24, 0.84)
+  -> ladder(610hz, 0.89, 0.34, 0.24)
+  -> formant(0.60, 0.28)
+  -> drive(BASS_DRIVE)
+
+synth BassEdge = supersaw(49hz, 7, 31, 0.89)
+  -> ladder(570hz, 0.95, 0.44, 0.30)
+  -> formant(0.72, 0.36)
+  -> drive(BASS_DRIVE)
+  -> wavefold(2.5)
+
+synth LeadCore = square(440hz)
+  -> hpf(330hz, 0.18)
+  -> eq_peak(3900, 4.1, 2.0)
+  -> drive(LEAD_COLOR)
+  -> delay(0.1875, 0.34, 0.22)
+
+synth LeadAir = saw(440hz)
+  -> hpf(250hz, 0.15)
+  -> chorus(0.34, 6.8, 0.41)
+  -> drive(LEAD_COLOR)
+  -> delay(0.25, 0.29, 0.20)
+
+synth PadField = saw(220hz)
+  -> lpf(1880hz, 0.18)
+  -> chorus(0.36, 5.8, 0.44)
+  -> reverb(0.88, 0.31, 0.34, 0.88)
+
+synth GlassArp = saw(880hz)
+  -> hpf(560hz, 0.12)
+  -> bitcrush(bits: GLASS_BITS, rate: GLASS_RATE, mix: 0.25)
+  -> delay(0.125, 0.31, 0.28)
+  -> reverb(0.70, 0.21, 0.17, 0.80)
+
+track kick_track {
+  kick(0.46) plays kick_main
+}
+
+track kick_lift_track {
+  kick(0.92) plays kick_lift
+}
+
+track snare_track {
+  snare(0.82) plays snare_main
+}
+
+track hats_track {
+  hat(0.03) plays hats_grid
+}
+
+track hats_open_track {
+  hat(0.10) plays hats_open
+}
+
+track sub_track {
+  SubRail plays subline
+  -> compressor(-18, 2.9, 0.01, 0.10)
+}
+
+track bass_a_track {
+  BassCore plays bass_a
+  -> compressor(-16, 4.5, 0.01, 0.07)
+}
+
+track bass_b_track {
+  BassEdge plays bass_b
+  -> compressor(-15, 5.0, 0.01, 0.07)
+}
+
+track lead_a_track {
+  LeadCore plays lead_phrase
+}
+
+track lead_b_track {
+  LeadAir plays lead_reply
+}
+
+track pad_track {
+  PadField plays pad_vox
+}
+
+track arp_track {
+  GlassArp plays glass_arp
+}
+
+section ingress {
+  pad_track
+  kick_track
+}
+
+section forge {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  hats_track
+}
+
+section apex {
+  sub_track
+  bass_b_track
+  kick_lift_track
+  snare_track
+  hats_open_track
+  lead_a_track
+  lead_b_track
+  pad_track
+  arp_track
+}
+
+section residue {
+  sub_track
+  bass_a_track
+  kick_track
+  snare_track
+  lead_b_track
+  arp_track
+}
+
+song phase_noise_foundry {
+  ctx tempo = BPM
+  ctx time = 4/4
+  ingress
+  forge
+  apex
+  apex
+  residue
+}
+
+bus drums_bus {
+  inputs: [kick_track, kick_lift_track, snare_track, hats_track, hats_open_track]
+  -> compress(ratio: 2.7, threshold: -10db)
+}
+
+bus low_bus {
+  inputs: []
+  -> compress(ratio: 2.3, threshold: -11db)
+}
+
+bus lead_bus {
+  inputs: [lead_a_track, lead_b_track, arp_track]
+  -> compress(ratio: 2.1, threshold: -12db)
+}
+
+bus pad_bus {
+  inputs: [pad_track]
+  -> compress(ratio: 1.9, threshold: -13db)
+}
+
+send(sub_track, low_bus)
+send(bass_a_track, low_bus)
+send(bass_b_track, low_bus)
+
+master {
+  mix [
+    drums_bus: -1db,
+    low_bus: -2db,
+    lead_bus: -3db,
+    pad_bus: -4db,
+  ]
+  -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
+  -> compress(ratio: 2.0, threshold: -7db)
+  -> limit(ceiling: -0.35db)
+}
+
+play(phase_noise_foundry)
