@@ -197,8 +197,6 @@ impl AudioEngine {
         let has_global_effects = !self.active_effects.is_empty();
 
         for track_idx in 0..self.tracks.len() {
-            self.track_buffer.fill(0.0);
-
             let track_id = self.tracks[track_idx].track_id;
             let has_synth_voices = self.tracks[track_idx].synth_voices.is_some();
             let synth_output = self.tracks[track_idx].synth_output_node;
@@ -230,15 +228,17 @@ impl AudioEngine {
                     }
                 } else if !has_track_effects {
                     continue;
+                } else {
+                    // No active voices, but keep processing effects for tails.
+                    self.track_buffer.fill(0.0);
                 }
             } else if let Some(output_node) = synth_output {
                 // Monophonic synth path: read this track's output directly
                 // from the signal graph (already processed above).
+                self.track_buffer.fill(0.0);
                 if let Some(node_output) = self.graph.get_node_output(output_node) {
                     let len = self.track_buffer.len().min(node_output.len());
                     self.track_buffer[..len].copy_from_slice(&node_output[..len]);
-                } else {
-                    self.track_buffer.fill(0.0);
                 }
             } else {
                 // Voice-based path: process voices tagged with this track_id
@@ -246,6 +246,9 @@ impl AudioEngine {
                     self.voices.process_track(track_id, block_size, sample_rate, &mut self.track_buffer);
                 } else if !has_track_effects {
                     continue;
+                } else {
+                    // No active voices, but keep processing effects for tails.
+                    self.track_buffer.fill(0.0);
                 }
             }
 
