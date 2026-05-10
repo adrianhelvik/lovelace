@@ -37,6 +37,15 @@ export default function EffectRack(props: Props): JSX.Element {
     props.onChangeChain(props.effects.filter((_, i) => i !== idx));
   }
 
+  const isEnabled = (fx: EffectSpec) => fx.enabled !== false;
+
+  function toggleEnabled(idx: number) {
+    const next = props.effects.map((fx, i) =>
+      i === idx ? { ...fx, enabled: !isEnabled(fx) } : fx,
+    );
+    props.onChangeChain(next);
+  }
+
   function moveEffect(idx: number, delta: number) {
     const next = [...props.effects];
     const j = idx + delta;
@@ -90,12 +99,36 @@ export default function EffectRack(props: Props): JSX.Element {
               {(fx, idx) => {
                 const def = effectDef(fx.kind);
                 return (
-                  <div class="bg-(--color-bg) border border-(--color-border) rounded p-3">
+                  <div
+                    class="bg-(--color-bg) border rounded p-3 transition-opacity"
+                    classList={{
+                      "border-(--color-border)": isEnabled(fx),
+                      "border-(--color-border)/50 opacity-60": !isEnabled(fx),
+                    }}
+                  >
                     <div class="flex items-center gap-2 mb-2">
-                      <span class="text-[10px] text-(--color-text-muted) font-mono w-5 text-right">
+                      <button
+                        class="text-[9px] font-semibold leading-none rounded px-1 h-4 border transition-colors shrink-0"
+                        classList={{
+                          "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)":
+                            isEnabled(fx),
+                          "bg-(--color-panel) text-(--color-text-muted) border-(--color-border) hover:text-(--color-text)":
+                            !isEnabled(fx),
+                        }}
+                        onClick={() => toggleEnabled(idx())}
+                        title={isEnabled(fx) ? "bypass this effect" : "enable this effect"}
+                      >
+                        {isEnabled(fx) ? "ON" : "BYP"}
+                      </button>
+                      <span class="text-[10px] text-(--color-text-muted) font-mono w-4 text-right">
                         {idx() + 1}
                       </span>
-                      <span class="text-sm font-semibold">{def?.label ?? fx.kind}</span>
+                      <span
+                        class="text-sm font-semibold"
+                        classList={{ "line-through": !isEnabled(fx) }}
+                      >
+                        {def?.label ?? fx.kind}
+                      </span>
                       <code class="text-[10px] text-(--color-text-muted) font-mono">{fx.kind}</code>
                       <span class="ml-auto flex items-center gap-0.5">
                         <button
@@ -124,9 +157,9 @@ export default function EffectRack(props: Props): JSX.Element {
                       </span>
                     </div>
                     <Show when={def?.description}>
-                      <div class="text-[11px] text-(--color-text-dim) mb-2 ml-7">{def!.description}</div>
+                      <div class="text-[11px] text-(--color-text-dim) mb-2 ml-12">{def!.description}</div>
                     </Show>
-                    <div class="flex flex-col gap-1.5 ml-7">
+                    <div class="flex flex-col gap-1.5 ml-12">
                       <For each={fx.params}>
                         {(value, pIdx) => {
                           const pdef = def?.params[pIdx()];

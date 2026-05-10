@@ -112,5 +112,5 @@ export function effectLabel(kind: string): string {
 
 export function createDefaultEffect(kind: string): EffectSpec {
   const def = effectDef(kind);
-  return { kind, params: def ? def.params.map((p) => p.default) : [] };
+  return { kind, params: def ? def.params.map((p) => p.default) : [], enabled: true };
 }

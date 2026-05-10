@@ -21,6 +21,9 @@ export interface EffectSpec {
   kind: string;
   /** Positional arguments for the effect call. */
   params: number[];
+  /** When false, the effect is bypassed — kept in the rack, skipped in the
+   *  emitted chain. Absent is treated as true. */
+  enabled?: boolean;
 }
 
 export interface Track {

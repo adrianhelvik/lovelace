@@ -47,6 +47,11 @@ pub struct EffectSpec {
     pub kind: String,
     #[serde(default)]
     pub params: Vec<f64>,
+    /// When false, the effect is bypassed (skipped in the emitted chain) but
+    /// kept in the rack so it can be toggled back on. Defaults to true, which
+    /// also fills in for older project files that predate this field.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 impl EffectSpec {
@@ -63,6 +68,10 @@ impl EffectSpec {
 
 fn default_volume() -> f64 {
     1.0
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn format_float(v: f64) -> String {
@@ -159,7 +168,7 @@ impl Session {
 
         for t in &self.tracks {
             let mut body = t.instrument.clone();
-            for fx in &t.effects {
+            for fx in t.effects.iter().filter(|fx| fx.enabled) {
                 body.push_str(" -> ");
                 body.push_str(&fx.to_call());
             }
@@ -1043,10 +1052,12 @@ mod tests {
             EffectSpec {
                 kind: "lpf".into(),
                 params: vec![1200.0, 0.4],
+                enabled: true,
             },
             EffectSpec {
                 kind: "drive".into(),
                 params: vec![0.5],
+                enabled: true,
             },
         ];
         let lace = session.to_lace().expect("emit must succeed");
@@ -1070,21 +1081,53 @@ mod tests {
         assert!(max_abs > 0.01, "effect chain produced silence: peak {max_abs}");
     }
 
+    #[test]
+    fn disabled_effects_are_skipped_in_the_chain() {
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "saw(@pitch)".into();
+        session.tracks[0].effects = vec![
+            EffectSpec { kind: "lpf".into(), params: vec![1200.0, 0.4], enabled: true },
+            EffectSpec { kind: "drive".into(), params: vec![0.5], enabled: false }, // bypassed
+            EffectSpec { kind: "reverb".into(), params: vec![0.6, 0.5, 0.3], enabled: true },
+        ];
+        let lace = session.to_lace().expect("emit must succeed");
+        assert!(
+            lace.contains("out = saw(@pitch) -> lpf(1200.0, 0.4) -> reverb(0.6, 0.5, 0.3)"),
+            "bypassed effect must not appear in the chain:\n{lace}"
+        );
+        assert!(!lace.contains("drive("), "drive was bypassed but still emitted:\n{lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}", parsed.errors);
+    }
+
+    #[test]
+    fn effect_spec_enabled_defaults_true_for_old_projects() {
+        // A project file written before the `enabled` field existed.
+        let fx: EffectSpec = serde_json::from_str(r#"{"kind":"lpf","params":[800.0,0.4]}"#)
+            .expect("deserialize");
+        assert!(fx.enabled, "missing `enabled` should default to true");
+    }
+
     /// Every effect kind the frontend catalog offers must actually render when
     /// appended to a synth body. If this fails, drop the offending kind from
     /// `daw/src/effects.ts`.
     #[test]
     fn catalog_effect_kinds_render_in_a_chain() {
+        let fx = |kind: &str, params: Vec<f64>| EffectSpec {
+            kind: kind.into(),
+            params,
+            enabled: true,
+        };
         let chain = vec![
-            EffectSpec { kind: "lpf".into(), params: vec![3000.0, 0.4] },
-            EffectSpec { kind: "hpf".into(), params: vec![120.0, 0.3] },
-            EffectSpec { kind: "drive".into(), params: vec![0.3] },
-            EffectSpec { kind: "saturate".into(), params: vec![0.4] },
-            EffectSpec { kind: "chorus".into(), params: vec![1.5, 0.5, 0.4] },
-            EffectSpec { kind: "tremolo".into(), params: vec![4.0, 0.5, 1.0] },
-            EffectSpec { kind: "bitcrush".into(), params: vec![8.0, 4.0] },
-            EffectSpec { kind: "delay".into(), params: vec![0.25, 0.4, 0.3] },
-            EffectSpec { kind: "reverb".into(), params: vec![0.6, 0.5, 0.3] },
+            fx("lpf", vec![3000.0, 0.4]),
+            fx("hpf", vec![120.0, 0.3]),
+            fx("drive", vec![0.3]),
+            fx("saturate", vec![0.4]),
+            fx("chorus", vec![1.5, 0.5, 0.4]),
+            fx("tremolo", vec![4.0, 0.5, 1.0]),
+            fx("bitcrush", vec![8.0, 4.0]),
+            fx("delay", vec![0.25, 0.4, 0.3]),
+            fx("reverb", vec![0.6, 0.5, 0.3]),
         ];
         for fx in &chain {
             let mut session = three_note_session();
