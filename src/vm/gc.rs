@@ -180,6 +180,14 @@ impl GcHeap {
         self.allocations.get() >= self.threshold.get()
     }
 
+    /// Override the allocation threshold that triggers a collection.
+    ///
+    /// Set to `1` to collect after (almost) every allocation — useful in tests
+    /// to surface GC soundness bugs deterministically.
+    pub fn set_threshold(&self, threshold: usize) {
+        self.threshold.set(threshold.max(1));
+    }
+
     /// Run garbage collection with the given root set.
     pub fn collect(&self, roots: &[*const ()]) {
         // Mark phase

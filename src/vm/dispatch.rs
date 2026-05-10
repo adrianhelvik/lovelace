@@ -272,6 +272,14 @@ impl VM {
         self.random_state = seed;
     }
 
+    /// Override the GC's allocation threshold. Mainly a testing aid — setting it
+    /// to `1` forces a collection on (nearly) every allocation, which makes GC
+    /// soundness bugs reproduce deterministically rather than only on very large
+    /// programs.
+    pub fn set_gc_threshold(&mut self, threshold: usize) {
+        self.heap.set_threshold(threshold);
+    }
+
     fn next_random_f64(&mut self) -> f64 {
         self.random_state = self
             .random_state
@@ -4770,36 +4778,144 @@ impl VM {
     }
 
     fn collect_garbage(&mut self) {
-        // Mark roots
-        let roots = Vec::new();
-
-        // Stack values
+        // Mark phase: trace every GC root the VM holds, transitively. The
+        // `heap.collect` call below only sweeps unmarked objects — it does not
+        // trace — so anything reachable that we fail to mark here is freed while
+        // still live (a use-after-free that has segfaulted on large programs).
         for i in 0..self.stack.len() {
             self.mark_value(self.stack.get(i));
         }
-
-        // Globals
         for value in self.globals.values.values() {
             self.mark_value(value);
         }
+        // Closures referenced by live call frames live in `self.closures`, not
+        // necessarily on the value stack — the executing frame's chunk is owned
+        // by `self.closures[frame.closure_idx].function`.
+        for closure in &self.closures {
+            self.mark_closure(closure);
+        }
+        // Open upvalues point at live stack slots (covered above); closed ones
+        // own a Value of their own.
+        for upvalue in &self.open_upvalues {
+            self.mark_upvalue(upvalue);
+        }
+        for ctx in &self.context_stack {
+            for value in ctx.values() {
+                self.mark_value(value);
+            }
+        }
+        for native in self.natives.values() {
+            native.mark();
+        }
 
-        // Collect
-        self.heap.collect(&roots);
+        self.heap.collect(&[]);
     }
 
     fn mark_value(&self, value: &Value) {
         match value {
-            Value::Array(gc) => gc.mark(),
-            Value::Object(gc) => gc.mark(),
-            Value::Closure(gc) => gc.mark(),
+            Value::Array(gc) => {
+                if !gc.is_marked() {
+                    gc.mark();
+                    for element in gc.iter() {
+                        self.mark_value(element);
+                    }
+                }
+            }
+            Value::Object(gc) => {
+                if !gc.is_marked() {
+                    gc.mark();
+                    for field in gc.values() {
+                        self.mark_value(field);
+                    }
+                }
+            }
+            Value::Closure(closure) => self.mark_closure(closure),
+            Value::Synth { closure, .. } => self.mark_closure(closure),
             Value::NativeFunction(gc) => gc.mark(),
-            Value::Pattern(gc) => gc.mark(),
-            Value::Track(gc) => gc.mark(),
-            Value::Section(gc) => gc.mark(),
-            Value::Song(gc) => gc.mark(),
+            Value::Pattern(gc) => {
+                if !gc.is_marked() {
+                    gc.mark();
+                    for event in &gc.elements {
+                        match event {
+                            PatternEvent::Note { pitch, duration, .. } => {
+                                self.mark_value(pitch);
+                                self.mark_value(duration);
+                            }
+                            PatternEvent::Rest { duration, .. } => self.mark_value(duration),
+                            PatternEvent::Chord { pitches, duration, .. } => {
+                                for pitch in pitches {
+                                    self.mark_value(pitch);
+                                }
+                                self.mark_value(duration);
+                            }
+                        }
+                    }
+                }
+            }
+            Value::Track(gc) => {
+                if !gc.is_marked() {
+                    gc.mark();
+                    self.mark_value(&gc.instrument);
+                    self.mark_value(&gc.pattern);
+                    if let Some(effects) = &gc.effects {
+                        self.mark_value(effects);
+                    }
+                    if let Some(duration) = &gc.duration {
+                        self.mark_value(duration);
+                    }
+                }
+            }
+            Value::Section(gc) => {
+                if !gc.is_marked() {
+                    gc.mark();
+                    if let Some(duration) = &gc.duration {
+                        self.mark_value(duration);
+                    }
+                    if let Some(tempo) = &gc.tempo {
+                        self.mark_value(tempo);
+                    }
+                    for track in &gc.tracks {
+                        self.mark_value(track);
+                    }
+                }
+            }
+            Value::Song(gc) => {
+                if !gc.is_marked() {
+                    gc.mark();
+                    if let Some(key) = &gc.key {
+                        self.mark_value(key);
+                    }
+                    for section in &gc.sections {
+                        self.mark_value(section);
+                    }
+                }
+            }
             Value::Sample(gc) => gc.mark(),
             Value::Bus(gc) => gc.mark(),
             _ => {}
+        }
+    }
+
+    /// Mark a closure and everything it keeps alive: its function (which owns
+    /// the bytecode chunk) and its captured upvalues.
+    fn mark_closure(&self, closure: &Gc<Closure>) {
+        if closure.is_marked() {
+            return;
+        }
+        closure.mark();
+        closure.function.mark();
+        for upvalue in &closure.upvalues {
+            self.mark_upvalue(upvalue);
+        }
+    }
+
+    fn mark_upvalue(&self, upvalue: &Gc<RefCell<Upvalue>>) {
+        if upvalue.is_marked() {
+            return;
+        }
+        upvalue.mark();
+        if let Upvalue::Closed(value) = &*upvalue.borrow() {
+            self.mark_value(value);
         }
     }
 
@@ -4860,6 +4976,42 @@ mod tests {
 
         let result = vm.run(&chunk).unwrap();
         assert!(matches!(result, Value::Int(42)));
+    }
+
+    /// Regression for a GC soundness bug: the mark phase marked the *value
+    /// stack* shallowly, so although the executing closure's box stayed live,
+    /// the `Gc<Function>` it points at (which owns the bytecode chunk) was not
+    /// marked and got swept — the dispatch loop then kept reading opcodes out of
+    /// freed memory. With the GC threshold pinned to 1, the very first
+    /// allocation in any program used to free the running function.
+    #[test]
+    fn gc_under_pressure_keeps_the_running_function_alive() {
+        let mut chunk = Chunk::new("gc_stress");
+        let one = chunk.add_constant(Value::Int(1));
+        let two = chunk.add_constant(Value::Int(2));
+
+        // Build a couple of throwaway arrays — each is a heap allocation, and
+        // with the threshold at 1 each one triggers a full collection while this
+        // very chunk is the running function.
+        for _ in 0..3 {
+            chunk.write(OpCode::Const as u8, 1);
+            chunk.write(one as u8, 1);
+            chunk.write(OpCode::Const as u8, 1);
+            chunk.write(two as u8, 1);
+            chunk.write(OpCode::MakeArray as u8, 1);
+            chunk.write_u16(2, 1);
+            chunk.write(OpCode::Pop as u8, 1);
+        }
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(one as u8, 1);
+        chunk.write(OpCode::Return as u8, 1);
+
+        let mut vm = VM::new();
+        vm.set_gc_threshold(1); // collect on (almost) every allocation
+        let result = vm
+            .run(&chunk)
+            .expect("GC must not free the function that is currently executing");
+        assert_eq!(result, Value::Int(1));
     }
 
     #[test]
