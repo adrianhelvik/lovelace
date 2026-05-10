@@ -33,6 +33,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     items: [
       [`${MOD}-Shift-T`, "Add track"],
       [`${MOD}-D`, "Duplicate selected clip"],
+      [`${MOD}-E`, "Split selected clip at the playhead"],
       ["Backspace / Delete", "Remove selected clip"],
       [`${MOD}-= / ${MOD}-- / ${MOD}-0`, "Zoom in / out / reset"],
       ["click ruler", "Seek · drag the ruler to set a loop region"],

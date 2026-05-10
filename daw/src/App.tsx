@@ -154,6 +154,11 @@ export default function App() {
         if (editingClipId() == null && selectedClipId() != null) {
           handleDuplicateClip(selectedClipId()!);
         }
+      } else if (mod && (e.key === "e" || e.key === "E")) {
+        e.preventDefault();
+        if (editingClipId() == null && selectedClipId() != null) {
+          handleSplitClip(selectedClipId()!);
+        }
       } else if (mod && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
         e.preventDefault();
         history.undo();
@@ -662,6 +667,52 @@ export default function App() {
         : cur,
     );
     setSelectedClipId(newId);
+  }
+
+  /** Split the selected clip in two at the playhead (snapped to a quarter-bar). */
+  function handleSplitClip(clipId: number) {
+    const s = session();
+    if (!s) return;
+    const track = s.tracks.find((t) => t.clips.some((c) => c.id === clipId));
+    if (!track) return;
+    const clip = track.clips.find((c) => c.id === clipId)!;
+    const bpb = s.time_signature[0];
+    const snapBeats = 0.25 * bpb; // a quarter-bar in beats
+    const clipStartBeats = clip.start_bars * bpb;
+    const clipLenBeats = clip.length_bars * bpb;
+    const rel = transport.positionBeats(s.bpm) - clipStartBeats;
+    const splitBeats = Math.round(rel / snapBeats) * snapBeats;
+    if (splitBeats <= 1e-6 || splitBeats >= clipLenBeats - 1e-6) return; // playhead must be strictly inside
+    const splitBars = splitBeats / bpb;
+    const newId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const left: Clip = {
+      ...clip,
+      length_bars: splitBars,
+      notes: clip.notes.filter((n) => n.start_beats < splitBeats - 1e-6).map((n) => ({ ...n })),
+    };
+    const right: Clip = {
+      ...clip,
+      id: newId,
+      start_bars: clip.start_bars + splitBars,
+      length_bars: clip.length_bars - splitBars,
+      notes: clip.notes
+        .filter((n) => n.start_beats >= splitBeats - 1e-6)
+        .map((n) => ({ ...n, start_beats: n.start_beats - splitBeats })),
+    };
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              t.id === track.id
+                ? { ...t, clips: t.clips.flatMap((c) => (c.id === clipId ? [left, right] : [c])) }
+                : t,
+            ),
+          }
+        : cur,
+    );
+    setSelectedClipId(right.id);
   }
 
   function handlePianoRollClose() {
