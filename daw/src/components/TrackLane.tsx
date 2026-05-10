@@ -18,6 +18,7 @@ interface Props {
   selectedClipId: number | null;
   onSelectClip: (clipId: number) => void;
   onOpenClip: (clipId: number) => void;
+  onToggleClipMute: (clipId: number) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
   onMoveClip: (clipId: number, newStartBars: number) => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
@@ -78,6 +79,7 @@ export default function TrackLane(props: Props): JSX.Element {
               selected={props.selectedClipId === clip.id}
               onSelect={() => props.onSelectClip(clip.id)}
               onOpen={() => props.onOpenClip(clip.id)}
+              onToggleMute={() => props.onToggleClipMute(clip.id)}
               onMove={props.onMoveClip}
               onResize={props.onResizeClip}
             />

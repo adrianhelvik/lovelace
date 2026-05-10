@@ -10,6 +10,7 @@ import {
 
 import type { Clip, Note } from "../types";
 import PianoKeys, { isBlackKey, midiToName } from "./PianoKeys";
+import InlineEdit from "./InlineEdit";
 
 const KEY_WIDTH = 64;
 const ROW_HEIGHT = 18;
@@ -245,7 +246,19 @@ export default function PianoRoll(props: Props): JSX.Element {
             class="inline-block w-2 h-2 rounded-full"
             style={{ "background-color": props.trackColor }}
           />
-          <h2 class="text-sm font-semibold">Piano Roll · clip {props.clip.id}</h2>
+          <h2 class="text-sm font-semibold flex items-center gap-1">
+            <span class="text-(--color-text-dim) font-normal">Piano Roll ·</span>
+            <InlineEdit
+              value={props.clip.name ?? ""}
+              placeholder={`clip ${props.clip.id}`}
+              onCommit={(v) =>
+                props.onChange({
+                  ...props.clip,
+                  name: v.trim() === "" ? undefined : v.trim(),
+                })
+              }
+            />
+          </h2>
           <span class="text-xs text-(--color-text-muted) font-mono">
             {props.clip.notes.length} note{props.clip.notes.length === 1 ? "" : "s"}
           </span>

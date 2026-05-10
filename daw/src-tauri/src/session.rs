@@ -76,6 +76,12 @@ pub struct Clip {
     pub start_bars: f64,
     pub length_bars: f64,
     pub notes: Vec<Note>,
+    /// Optional display name (shown on the clip in the arrangement).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// When true, the clip's notes are skipped (its span becomes a rest).
+    #[serde(default)]
+    pub muted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +280,9 @@ fn track_pattern_body(
     // Flatten clip notes into a single sequence with absolute beat positions
     let mut events: Vec<(f64, f64, u8)> = Vec::new(); // (abs_start, length, pitch)
     for clip in &clips {
+        if clip.muted {
+            continue; // its span falls through to a rest, via the gap logic below
+        }
         let clip_start_beats = clip.start_bars * beats_per_bar;
         let clip_end_beats = (clip.start_bars + clip.length_bars) * beats_per_bar;
 
@@ -392,6 +401,8 @@ mod tests {
                     id: 1,
                     start_bars: 0.0,
                     length_bars: 1.0,
+                    name: None,
+                    muted: false,
                     notes: vec![
                         Note {
                             pitch: 60,
@@ -492,6 +503,8 @@ mod tests {
                         id: 1,
                         start_bars: 0.0,
                         length_bars: 1.0,
+                        name: None,
+                        muted: false,
                         notes: vec![Note {
                             pitch: 60,
                             start_beats: 0.0,
@@ -513,6 +526,8 @@ mod tests {
                         id: 2,
                         start_bars: 0.0,
                         length_bars: 1.0,
+                        name: None,
+                        muted: false,
                         notes: vec![
                             Note {
                                 pitch: 36,
@@ -629,6 +644,8 @@ mod tests {
                         id: 1,
                         start_bars: 0.0,
                         length_bars: 1.0,
+                        name: None,
+                        muted: false,
                         notes: vec![Note {
                             pitch: 60,
                             start_beats: 0.0,
@@ -640,6 +657,8 @@ mod tests {
                         id: 2,
                         start_bars: 1.0,
                         length_bars: 1.0,
+                        name: None,
+                        muted: false,
                         notes: vec![Note {
                             pitch: 64,
                             start_beats: 0.0,
@@ -697,12 +716,16 @@ mod tests {
                         id: 1,
                         start_bars: 0.0,
                         length_bars: 2.0,
+                        name: None,
+                        muted: false,
                         notes: vec![],
                     },
                     Clip {
                         id: 2,
                         start_bars: 1.0, // overlaps clip 1 (which ends at bar 2)
                         length_bars: 1.0,
+                        name: None,
+                        muted: false,
                         notes: vec![],
                     },
                 ],
@@ -730,6 +753,8 @@ mod tests {
                     id: 1,
                     start_bars: 0.0,
                     length_bars: 1.0,
+                    name: None,
+                    muted: false,
                     notes: vec![Note {
                         pitch: 60,
                         start_beats: 0.0,
@@ -941,6 +966,57 @@ mod tests {
             let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
             assert!(peak > 0.001, "effect `{}` produced silence", fx.kind);
         }
+    }
+
+    #[test]
+    fn muted_clip_emits_a_rest_for_its_span() {
+        // Two clips: bar 0 has a C4 quarter, bar 1 has an E4 quarter.
+        let mut session = three_note_session();
+        session.tracks[0].clips = vec![
+            Clip {
+                id: 1,
+                start_bars: 0.0,
+                length_bars: 1.0,
+                notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8 }],
+                name: None,
+                muted: false,
+            },
+            Clip {
+                id: 2,
+                start_bars: 1.0,
+                length_bars: 1.0,
+                notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8 }],
+                name: None,
+                muted: true,
+            },
+        ];
+        let lace = session.to_lace().expect("emit");
+        assert!(lace.contains("C4"), "expected the unmuted clip's note: {lace}");
+        assert!(!lace.contains("E4"), "muted clip's note must be skipped: {lace}");
+        assert!(lace.contains("r:"), "muted span should be a rest: {lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}", parsed.errors);
+        // It must still render (the unmuted clip is audible).
+        let samples = render_to_samples(
+            &lace,
+            &RenderConfig { sample_rate: 44100.0, duration_seconds: 4.5, channels: 2, rng_seed: None },
+        )
+        .expect("render");
+        assert!(samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max) > 0.01);
+    }
+
+    #[test]
+    fn clip_name_round_trips_and_does_not_affect_emit() {
+        let mut a = three_note_session();
+        a.tracks[0].clips[0].name = Some("verse".into());
+        let mut b = three_note_session(); // name = None
+        assert_eq!(a.to_lace().unwrap(), b.to_lace().unwrap(), "name is metadata only");
+        // serde round-trip via the project file path
+        let json = serde_json::to_string(&a).unwrap();
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.tracks[0].clips[0].name.as_deref(), Some("verse"));
+        b.tracks[0].clips[0].name = None;
+        let _ = &b;
     }
 
     #[test]

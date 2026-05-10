@@ -30,6 +30,7 @@ interface Props {
   loopEnabled: boolean;
   onSelectClip: (clipId: number) => void;
   onOpenClip: (clipId: number) => void;
+  onToggleClipMute: (clipId: number) => void;
   onSeekBeat: (beat: number) => void;
   onSetLoop: (startBeat: number, endBeat: number) => void;
   onAddTrack: () => void;
@@ -109,6 +110,7 @@ export default function Arrangement(props: Props): JSX.Element {
                 selectedClipId={props.selectedClipId}
                 onSelectClip={props.onSelectClip}
                 onOpenClip={props.onOpenClip}
+                onToggleClipMute={props.onToggleClipMute}
                 onCreateClipAt={props.onCreateClipAt}
                 onMoveClip={props.onMoveClip}
                 onResizeClip={props.onResizeClip}

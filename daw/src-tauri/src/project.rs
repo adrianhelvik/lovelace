@@ -89,6 +89,8 @@ pub fn default_session() -> Session {
                 id: 1,
                 start_bars: 0.0,
                 length_bars: 1.0,
+                name: None,
+                muted: false,
                 notes: vec![
                     Note {
                         pitch: 60,

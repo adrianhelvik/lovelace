@@ -17,6 +17,7 @@ interface Props {
   selected?: boolean;
   onSelect?: () => void;
   onOpen?: () => void;
+  onToggleMute?: () => void;
   onMove?: (clipId: number, newStartBars: number) => void;
   onResize?: (clipId: number, newLengthBars: number) => void;
 }
@@ -42,6 +43,10 @@ export default function Clip(props: Props): JSX.Element {
   });
 
   const totalBeats = () => props.clip.length_bars * props.beatsPerBar;
+  const label = () =>
+    props.clip.name && props.clip.name.length > 0
+      ? props.clip.name
+      : `${props.clip.notes.length} note${props.clip.notes.length === 1 ? "" : "s"}`;
 
   function onBodyPointerDown(e: PointerEvent) {
     e.stopPropagation();
@@ -97,6 +102,7 @@ export default function Clip(props: Props): JSX.Element {
       classList={{
         "ring-2 ring-(--color-accent-bright) ring-offset-1 ring-offset-(--color-panel)":
           !!props.selected,
+        "opacity-45": !!props.clip.muted,
       }}
       style={{
         left: `${left()}px`,
@@ -115,9 +121,25 @@ export default function Clip(props: Props): JSX.Element {
       title="drag to move · drag right edge to resize · double-click to edit notes"
     >
       <div class="absolute inset-0 bg-gradient-to-b from-white/10 to-black/20 pointer-events-none" />
-      <div class="absolute top-1 left-2 right-3 text-[11px] font-medium text-white/90 truncate pointer-events-none">
-        {props.clip.notes.length} note{props.clip.notes.length === 1 ? "" : "s"}
+      <div class="absolute top-1 left-2 right-7 text-[11px] font-medium text-white/90 truncate pointer-events-none">
+        {label()}
       </div>
+      <button
+        class="absolute top-0.5 right-0.5 w-4 h-4 rounded text-[9px] font-bold leading-none transition-colors"
+        classList={{
+          "bg-red-700 text-red-50": !!props.clip.muted,
+          "bg-black/20 text-white/50 opacity-0 group-hover:opacity-100": !props.clip.muted,
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onDblClick={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          props.onToggleMute?.();
+        }}
+        title={props.clip.muted ? "unmute clip" : "mute clip"}
+      >
+        M
+      </button>
       <div class="absolute inset-x-1 bottom-1 top-5 pointer-events-none">
         <svg
           class="w-full h-full block"

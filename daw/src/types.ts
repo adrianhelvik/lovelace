@@ -10,6 +10,10 @@ export interface Clip {
   start_bars: number;
   length_bars: number;
   notes: Note[];
+  /** Optional display name shown on the clip. */
+  name?: string;
+  /** When true, the clip's notes are skipped on playback (its span is a rest). */
+  muted?: boolean;
 }
 
 export interface EffectSpec {

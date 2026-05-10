@@ -433,6 +433,23 @@ export default function App() {
     setSession((s) => (s ? updateClipInSession(s, next.id, next) : s));
   }
 
+  function handleToggleClipMute(clipId: number) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.map((c) =>
+                c.id === clipId ? { ...c, muted: !c.muted } : c,
+              ),
+            })),
+          }
+        : s,
+    );
+  }
+
   function handleCreateClipAt(trackId: number, startBars: number) {
     history.beginTransaction();
     setSession((s) => {
@@ -591,6 +608,7 @@ export default function App() {
                 loopEnabled={transport.loopEnabled()}
                 onSelectClip={handleSelectClip}
                 onOpenClip={handleOpenClip}
+                onToggleClipMute={handleToggleClipMute}
                 onSeekBeat={handleSeek}
                 onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}
                 onAddTrack={handleAddTrack}
