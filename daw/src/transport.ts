@@ -104,9 +104,25 @@ export function createTransport(): TransportApi {
 
   onCleanup(() => unlisten.forEach((fn) => fn()));
 
+  // The session + metronome flag we last rendered into the playback buffer.
+  // If they're unchanged when the user hits Play from a paused state we can
+  // just resume; otherwise we re-render so edits take effect immediately.
+  let lastRenderedSession: Session | null = null;
+  let lastRenderedMetro = false;
+
   async function doPlay(session: Session) {
     setError(null);
     try {
+      if (
+        state() === "paused" &&
+        session === lastRenderedSession &&
+        metronomeEnabled() === lastRenderedMetro
+      ) {
+        await invoke("transport_resume");
+        return;
+      }
+      lastRenderedSession = session;
+      lastRenderedMetro = metronomeEnabled();
       await invoke("transport_play", { session, metronome: metronomeEnabled() });
       await pushLoop(session.bpm);
     } catch (e) {

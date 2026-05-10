@@ -2,7 +2,7 @@ mod audio;
 mod project;
 mod session;
 
-use audio::{AudioEngine, PlayState, CHANNELS, SAMPLE_RATE};
+use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
 use project::{default_session, ProjectFile, PROJECT_EXTENSION};
 use session::Session;
 use tauri::{Manager, State};
@@ -51,16 +51,17 @@ fn project_extension() -> &'static str {
     PROJECT_EXTENSION
 }
 
+/// (Re-)render the session and start playback. Always renders fresh so edits
+/// take effect immediately; the engine resumes from the current playhead
+/// position (clamped to the new buffer), so pause→edit→play continues in
+/// place. The frontend uses `transport_resume` for the cheap path when
+/// nothing has changed since the last render.
 #[tauri::command]
 fn transport_play(
     session: Session,
     metronome: bool,
     engine: State<'_, AudioEngine>,
 ) -> Result<(), String> {
-    if matches!(engine.current_state(), PlayState::Paused) {
-        return engine.resume();
-    }
-
     let lace = if metronome {
         session.to_lace_with_metronome()
     } else {
@@ -81,6 +82,13 @@ fn transport_play(
     engine.load_and_play(samples, SAMPLE_RATE, CHANNELS)
 }
 
+/// Resume paused playback without re-rendering. The frontend calls this only
+/// when the session and metronome setting are unchanged since the last render.
+#[tauri::command]
+fn transport_resume(engine: State<'_, AudioEngine>) -> Result<(), String> {
+    engine.resume()
+}
+
 #[tauri::command]
 fn transport_pause(engine: State<'_, AudioEngine>) -> Result<(), String> {
     engine.pause()
@@ -91,10 +99,18 @@ fn transport_stop(engine: State<'_, AudioEngine>) -> Result<(), String> {
     engine.stop()
 }
 
+/// Move the playhead to `beat`. Works whether stopped, paused, or playing
+/// (when stopped before the first render the position is just remembered, and
+/// `transport_play` resumes from it). Rounds to a whole sample frame so the
+/// L/R channels stay aligned.
 #[tauri::command]
 fn transport_seek(beat: f64, bpm: f64, engine: State<'_, AudioEngine>) -> Result<(), String> {
-    let samples_per_beat = SAMPLE_RATE as f64 * 60.0 / bpm;
-    let pos = (beat * samples_per_beat * CHANNELS as f64).max(0.0) as usize;
+    let frames_per_beat = if bpm > 0.0 {
+        SAMPLE_RATE as f64 * 60.0 / bpm
+    } else {
+        0.0
+    };
+    let pos = ((beat.max(0.0) * frames_per_beat).round() as usize) * CHANNELS as usize;
     engine.seek(pos)
 }
 
@@ -171,6 +187,7 @@ pub fn run() {
             open_project,
             project_extension,
             transport_play,
+            transport_resume,
             transport_pause,
             transport_stop,
             transport_seek,

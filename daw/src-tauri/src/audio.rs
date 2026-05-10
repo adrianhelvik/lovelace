@@ -91,7 +91,6 @@ enum Cmd {
 
 pub struct AudioEngine {
     cmd: Mutex<Sender<Cmd>>,
-    shared: Arc<Shared>,
 }
 
 impl AudioEngine {
@@ -107,15 +106,13 @@ impl AudioEngine {
             }
         });
 
-        let pos_shared = shared.clone();
         let pos_app = app.clone();
         std::thread::spawn(move || {
-            position_loop(pos_shared, pos_app);
+            position_loop(shared, pos_app);
         });
 
         Ok(Self {
             cmd: Mutex::new(tx),
-            shared,
         })
     }
 
@@ -165,10 +162,6 @@ impl AudioEngine {
             end,
         })
     }
-
-    pub fn current_state(&self) -> PlayState {
-        self.shared.state.load(Ordering::Relaxed).into()
-    }
 }
 
 fn audio_control_loop(
@@ -212,8 +205,14 @@ fn audio_control_loop(
                 sample_rate,
                 channels,
             } => {
+                let new_len = buffer.len();
                 *shared.buffer.lock().unwrap() = Some(buffer);
-                shared.cursor.store(0, Ordering::Release);
+                // Keep playing from wherever the cursor was, clamped to the new
+                // buffer — so re-rendering after an edit, or after a
+                // seek-while-stopped, resumes at the same musical position
+                // rather than jumping back to the top.
+                let cur = shared.cursor.load(Ordering::Acquire).min(new_len);
+                shared.cursor.store(cur, Ordering::Release);
                 shared.sample_rate.store(sample_rate, Ordering::Release);
                 shared.channels.store(channels as u32, Ordering::Release);
                 shared.state.store(STATE_PLAYING, Ordering::Release);
@@ -238,13 +237,18 @@ fn audio_control_loop(
                 emit_state(&app, &shared);
             }
             Cmd::Seek(pos) => {
-                let total = shared
+                // If a buffer is loaded, clamp into it; if not (seeking before
+                // the first play), remember the raw position — LoadAndPlay will
+                // clamp it once a buffer exists.
+                let clamped = match shared
                     .buffer
                     .lock()
                     .ok()
                     .and_then(|g| g.as_ref().map(|b| b.len()))
-                    .unwrap_or(0);
-                let clamped = pos.min(total);
+                {
+                    Some(len) => pos.min(len),
+                    None => pos,
+                };
                 shared.cursor.store(clamped, Ordering::Release);
                 emit_state(&app, &shared);
             }
