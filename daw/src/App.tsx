@@ -1,6 +1,6 @@
 import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { Clip, Session, Track } from "./types";
+import type { Clip, EffectSpec, Session, Track } from "./types";
 import { sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createSessionHistory } from "./history";
@@ -18,6 +18,7 @@ import Arrangement from "./components/Arrangement";
 import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import InstrumentLibrary from "./components/InstrumentLibrary";
+import EffectRack from "./components/EffectRack";
 
 const DEFAULT_PIXELS_PER_BEAT = 64;
 const MIN_PIXELS_PER_BEAT = 16;
@@ -79,6 +80,7 @@ export default function App() {
   const [editingClipId, setEditingClipId] = createSignal<number | null>(null);
   const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
+  const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
   const transport = createTransport();
 
@@ -177,6 +179,8 @@ export default function App() {
     setProjectPath(null);
     setEmitted("");
     setSelectedClipId(null);
+    setLibraryTrackId(null);
+    setEffectRackTrackId(null);
     await transport.stop();
     await transport.clearLoop(bpm());
   }
@@ -188,6 +192,8 @@ export default function App() {
     setProjectPath(result.path);
     setEmitted("");
     setSelectedClipId(null);
+    setLibraryTrackId(null);
+    setEffectRackTrackId(null);
     await transport.stop();
     await transport.clearLoop(bpm());
   }
@@ -319,6 +325,26 @@ export default function App() {
     );
   }
 
+  function setTrackEffects(trackId: number, effects: EffectSpec[]) {
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, effects } : t)),
+          }
+        : s,
+    );
+  }
+  /** Param tweaks coalesce in undo history. */
+  function handleEffectsParamChange(trackId: number, effects: EffectSpec[]) {
+    setTrackEffects(trackId, effects);
+  }
+  /** Add / remove / reorder is its own undo step. */
+  function handleEffectsChainChange(trackId: number, effects: EffectSpec[]) {
+    history.beginTransaction();
+    setTrackEffects(trackId, effects);
+  }
+
   function handleToggleMute(trackId: number) {
     history.beginTransaction();
     setSession((s) =>
@@ -392,6 +418,8 @@ export default function App() {
       if (selectedClipId() != null && removedClipIds.has(selectedClipId()!)) {
         setSelectedClipId(null);
       }
+      if (libraryTrackId() === trackId) setLibraryTrackId(null);
+      if (effectRackTrackId() === trackId) setEffectRackTrackId(null);
       return next;
     });
   }
@@ -566,6 +594,7 @@ export default function App() {
                 onToggleMute={handleToggleMute}
                 onToggleSolo={handleToggleSolo}
                 onOpenLibrary={(trackId) => setLibraryTrackId(trackId)}
+                onOpenEffectRack={(trackId) => setEffectRackTrackId(trackId)}
                 onChangeVolume={handleChangeVolume}
                 onChangePan={handleChangePan}
                 onRemoveTrack={handleRemoveTrack}
@@ -600,6 +629,27 @@ export default function App() {
                       handleChangeInstrument(info().track.id, expr)
                     }
                     onClose={() => setLibraryTrackId(null)}
+                  />
+                )}
+              </Show>
+              <Show when={(() => {
+                const id = effectRackTrackId();
+                if (id == null) return null;
+                const t = s().tracks.find((t) => t.id === id);
+                return t ? { track: t, idx: s().tracks.indexOf(t) } : null;
+              })()}>
+                {(info) => (
+                  <EffectRack
+                    trackName={info().track.name}
+                    trackColor={TRACK_COLORS[info().idx % TRACK_COLORS.length]}
+                    effects={info().track.effects ?? []}
+                    onChangeParams={(fx) =>
+                      handleEffectsParamChange(info().track.id, fx)
+                    }
+                    onChangeChain={(fx) =>
+                      handleEffectsChainChange(info().track.id, fx)
+                    }
+                    onClose={() => setEffectRackTrackId(null)}
                   />
                 )}
               </Show>

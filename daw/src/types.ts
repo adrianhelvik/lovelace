@@ -12,6 +12,13 @@ export interface Clip {
   notes: Note[];
 }
 
+export interface EffectSpec {
+  /** A Lovelace effect name, e.g. "lpf", "reverb". */
+  kind: string;
+  /** Positional arguments for the effect call. */
+  params: number[];
+}
+
 export interface Track {
   id: number;
   name: string;
@@ -23,6 +30,8 @@ export interface Track {
   volume?: number;
   /** Stereo pan. -1 = full left, 0 = centre, +1 = full right. */
   pan?: number;
+  /** Post-instrument effect chain, applied in order. */
+  effects?: EffectSpec[];
 }
 
 export interface Session {

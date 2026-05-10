@@ -1,0 +1,185 @@
+import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import type { EffectSpec } from "../types";
+import { EFFECT_CATALOG, createDefaultEffect, effectDef } from "../effects";
+
+interface Props {
+  trackName: string;
+  trackColor: string;
+  effects: EffectSpec[];
+  /** Param tweak — coalesces in undo history. */
+  onChangeParams: (effects: EffectSpec[]) => void;
+  /** Add / remove / reorder — its own undo step. */
+  onChangeChain: (effects: EffectSpec[]) => void;
+  onClose: () => void;
+}
+
+export default function EffectRack(props: Props): JSX.Element {
+  const [picking, setPicking] = createSignal(false);
+
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      if (picking()) setPicking(false);
+      else props.onClose();
+    }
+  }
+  onMount(() => {
+    window.addEventListener("keydown", onKeyDown);
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  });
+
+  function addEffect(kind: string) {
+    props.onChangeChain([...props.effects, createDefaultEffect(kind)]);
+    setPicking(false);
+  }
+
+  function removeEffect(idx: number) {
+    props.onChangeChain(props.effects.filter((_, i) => i !== idx));
+  }
+
+  function moveEffect(idx: number, delta: number) {
+    const next = [...props.effects];
+    const j = idx + delta;
+    if (j < 0 || j >= next.length) return;
+    [next[idx], next[j]] = [next[j], next[idx]];
+    props.onChangeChain(next);
+  }
+
+  function setParam(effectIdx: number, paramIdx: number, value: number) {
+    const next = props.effects.map((fx, i) =>
+      i === effectIdx
+        ? { ...fx, params: fx.params.map((p, j) => (j === paramIdx ? value : p)) }
+        : fx,
+    );
+    props.onChangeParams(next);
+  }
+
+  return (
+    <div
+      class="absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      onClick={props.onClose}
+    >
+      <div
+        class="w-[560px] max-h-[80vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border)">
+          <span
+            class="inline-block w-2 h-2 rounded-full"
+            style={{ "background-color": props.trackColor }}
+          />
+          <h2 class="text-sm font-semibold">
+            Effect Rack
+            <span class="text-(--color-text-dim) font-normal"> · {props.trackName}</span>
+          </h2>
+          <button class="ml-auto chip-button hover:chip-button-hover" onClick={props.onClose}>
+            Close
+          </button>
+        </header>
+
+        <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
+          <Show
+            when={props.effects.length > 0}
+            fallback={
+              <div class="text-center text-(--color-text-muted) py-6 text-sm">
+                No effects. The instrument runs dry — add one below.
+              </div>
+            }
+          >
+            <For each={props.effects}>
+              {(fx, idx) => {
+                const def = effectDef(fx.kind);
+                return (
+                  <div class="bg-(--color-bg) border border-(--color-border) rounded p-3">
+                    <div class="flex items-center gap-2 mb-2">
+                      <span class="text-[10px] text-(--color-text-muted) font-mono w-5 text-right">
+                        {idx() + 1}
+                      </span>
+                      <span class="text-sm font-semibold">{def?.label ?? fx.kind}</span>
+                      <code class="text-[10px] text-(--color-text-muted) font-mono">{fx.kind}</code>
+                      <span class="ml-auto flex items-center gap-0.5">
+                        <button
+                          class="chip-button text-[10px] px-1.5 disabled:opacity-30"
+                          disabled={idx() === 0}
+                          onClick={() => moveEffect(idx(), -1)}
+                          title="move up"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          class="chip-button text-[10px] px-1.5 disabled:opacity-30"
+                          disabled={idx() === props.effects.length - 1}
+                          onClick={() => moveEffect(idx(), 1)}
+                          title="move down"
+                        >
+                          ↓
+                        </button>
+                        <button
+                          class="chip-button text-[10px] px-1.5 hover:bg-red-900/50 hover:text-red-200"
+                          onClick={() => removeEffect(idx())}
+                          title="remove effect"
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    </div>
+                    <Show when={def?.description}>
+                      <div class="text-[11px] text-(--color-text-dim) mb-2 ml-7">{def!.description}</div>
+                    </Show>
+                    <div class="flex flex-col gap-1.5 ml-7">
+                      <For each={fx.params}>
+                        {(value, pIdx) => {
+                          const pdef = def?.params[pIdx()];
+                          return (
+                            <div class="flex items-center gap-2 text-[10px] font-mono text-(--color-text-muted) tabular">
+                              <span class="w-20 shrink-0 truncate">{pdef?.name ?? `arg ${pIdx() + 1}`}</span>
+                              <input
+                                type="range"
+                                min={pdef?.min ?? 0}
+                                max={pdef?.max ?? 1}
+                                step={pdef?.step ?? 0.01}
+                                value={value}
+                                onInput={(e) => setParam(idx(), pIdx(), Number(e.currentTarget.value))}
+                                onDblClick={() => pdef && setParam(idx(), pIdx(), pdef.default)}
+                                class="flex-1 h-1 accent-(--color-accent)"
+                              />
+                              <span class="w-14 text-right shrink-0">
+                                {(pdef?.step ?? 0.01) >= 1 ? value.toFixed(0) : value.toFixed(2)}
+                                {pdef?.unit ? ` ${pdef.unit}` : ""}
+                              </span>
+                            </div>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </div>
+                );
+              }}
+            </For>
+          </Show>
+        </div>
+
+        <footer class="px-3 py-3 border-t border-(--color-border) relative">
+          <button class="chip-button hover:chip-button-hover w-full" onClick={() => setPicking((p) => !p)}>
+            + Add effect
+          </button>
+          <Show when={picking()}>
+            <div class="absolute left-3 right-3 bottom-full mb-1 z-10 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-xl max-h-64 overflow-y-auto">
+              <For each={EFFECT_CATALOG}>
+                {(def) => (
+                  <button
+                    class="w-full text-left px-3 py-2 hover:bg-(--color-panel-hi) border-b border-(--color-border) last:border-b-0"
+                    onClick={() => addEffect(def.kind)}
+                  >
+                    <div class="text-sm font-semibold">{def.label}</div>
+                    <div class="text-[11px] text-(--color-text-dim)">{def.description}</div>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+        </footer>
+      </div>
+    </div>
+  );
+}

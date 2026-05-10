@@ -84,6 +84,7 @@ pub fn default_session() -> Session {
             solo: false,
             volume: 1.0,
             pan: 0.0,
+            effects: vec![],
             clips: vec![Clip {
                 id: 1,
                 start_bars: 0.0,

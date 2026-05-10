@@ -13,6 +13,7 @@ interface Props {
   onToggleMute: () => void;
   onToggleSolo: () => void;
   onOpenLibrary: () => void;
+  onOpenEffectRack: () => void;
   onChangeVolume: (next: number) => void;
   onChangePan: (next: number) => void;
   onRemove: () => void;
@@ -21,6 +22,7 @@ interface Props {
 export default function TrackHeader(props: Props): JSX.Element {
   const volume = () => props.track.volume ?? 1.0;
   const pan = () => props.track.pan ?? 0.0;
+  const fxCount = () => props.track.effects?.length ?? 0;
 
   return (
     <div
@@ -59,6 +61,20 @@ export default function TrackHeader(props: Props): JSX.Element {
             title="browse instrument library"
           >
             ♪
+          </button>
+          <button
+            class="shrink-0 h-4 px-1 rounded text-[9px] font-semibold leading-none hover:bg-(--color-panel-hi)"
+            classList={{
+              "text-(--color-accent)": fxCount() > 0,
+              "text-(--color-text-muted) hover:text-(--color-accent)": fxCount() === 0,
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onOpenEffectRack();
+            }}
+            title={fxCount() > 0 ? `effect rack (${fxCount()})` : "effect rack"}
+          >
+            fx{fxCount() > 0 ? `·${fxCount()}` : ""}
           </button>
         </div>
         <div class="flex items-center gap-1.5 text-[9px] font-mono text-(--color-text-muted) tabular">

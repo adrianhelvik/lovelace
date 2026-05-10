@@ -29,6 +29,33 @@ pub struct Track {
     /// Stereo pan. -1.0 = full left, 0 = centre, 1.0 = full right. Default 0.0.
     #[serde(default)]
     pub pan: f64,
+    /// Post-instrument effect chain, appended to the synth body as
+    /// `… -> kind(p1, p2, …)` in declaration order.
+    #[serde(default)]
+    pub effects: Vec<EffectSpec>,
+}
+
+/// One effect in a track's post-instrument chain. `kind` is a Lovelace effect
+/// name (`lpf`, `reverb`, `delay`, …) and `params` are its positional
+/// arguments. The DAW's effect catalog (frontend) is the source of valid
+/// shapes; the emitter just renders `kind(params…)`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EffectSpec {
+    pub kind: String,
+    #[serde(default)]
+    pub params: Vec<f64>,
+}
+
+impl EffectSpec {
+    fn to_call(&self) -> String {
+        let args = self
+            .params
+            .iter()
+            .map(|p| format_float(*p))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{}({})", self.kind, args)
+    }
 }
 
 fn default_volume() -> f64 {
@@ -113,10 +140,12 @@ impl Session {
         buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
 
         for t in &self.tracks {
-            buf.push_str(&format!(
-                "synth s_{} {{\n  out = {}\n}}\n\n",
-                t.id, t.instrument
-            ));
+            let mut body = t.instrument.clone();
+            for fx in &t.effects {
+                body.push_str(" -> ");
+                body.push_str(&fx.to_call());
+            }
+            buf.push_str(&format!("synth s_{} {{\n  out = {}\n}}\n\n", t.id, body));
         }
 
         for t in &self.tracks {
@@ -324,6 +353,7 @@ mod tests {
                 solo: false,
                 volume: 1.0,
                 pan: 0.0,
+                effects: vec![],
                 clips: vec![Clip {
                     id: 1,
                     start_bars: 0.0,
@@ -423,6 +453,7 @@ mod tests {
                     solo: false,
                     volume: 1.0,
                     pan: 0.0,
+                    effects: vec![],
                     clips: vec![Clip {
                         id: 1,
                         start_bars: 0.0,
@@ -443,6 +474,7 @@ mod tests {
                     solo: false,
                     volume: 1.0,
                     pan: 0.0,
+                    effects: vec![],
                     clips: vec![Clip {
                         id: 2,
                         start_bars: 0.0,
@@ -557,6 +589,7 @@ mod tests {
                 solo: false,
                 volume: 1.0,
                 pan: 0.0,
+                effects: vec![],
                 clips: vec![
                     Clip {
                         id: 1,
@@ -624,6 +657,7 @@ mod tests {
                 solo: false,
                 volume: 1.0,
                 pan: 0.0,
+                effects: vec![],
                 clips: vec![
                     Clip {
                         id: 1,
@@ -657,6 +691,7 @@ mod tests {
                 solo: false,
                 volume: 1.0,
                 pan: 0.0,
+                effects: vec![],
                 clips: vec![Clip {
                     id: 1,
                     start_bars: 0.0,
@@ -795,6 +830,94 @@ mod tests {
     }
 
     #[test]
+    fn track_effects_appended_to_synth_body() {
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "saw(@pitch)".into();
+        session.tracks[0].effects = vec![
+            EffectSpec {
+                kind: "lpf".into(),
+                params: vec![1200.0, 0.4],
+            },
+            EffectSpec {
+                kind: "drive".into(),
+                params: vec![0.5],
+            },
+        ];
+        let lace = session.to_lace().expect("emit must succeed");
+        assert!(
+            lace.contains("out = saw(@pitch) -> lpf(1200.0, 0.4) -> drive(0.5)"),
+            "lace:\n{lace}"
+        );
+        let result = Parser::parse(&lace);
+        assert!(result.errors.is_empty(), "parse errors: {:#?}", result.errors);
+        let samples = render_to_samples(
+            &lace,
+            &RenderConfig {
+                sample_rate: 44100.0,
+                duration_seconds: 2.0,
+                channels: 2,
+                rng_seed: None,
+            },
+        )
+        .expect("render must succeed");
+        let max_abs = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(max_abs > 0.01, "effect chain produced silence: peak {max_abs}");
+    }
+
+    /// Every effect kind the frontend catalog offers must actually render when
+    /// appended to a synth body. If this fails, drop the offending kind from
+    /// `daw/src/effects.ts`.
+    #[test]
+    fn catalog_effect_kinds_render_in_a_chain() {
+        let chain = vec![
+            EffectSpec { kind: "lpf".into(), params: vec![3000.0, 0.4] },
+            EffectSpec { kind: "hpf".into(), params: vec![120.0, 0.3] },
+            EffectSpec { kind: "drive".into(), params: vec![0.3] },
+            EffectSpec { kind: "saturate".into(), params: vec![0.4] },
+            EffectSpec { kind: "chorus".into(), params: vec![1.5, 0.5, 0.4] },
+            EffectSpec { kind: "tremolo".into(), params: vec![4.0, 0.5, 1.0] },
+            EffectSpec { kind: "bitcrush".into(), params: vec![8.0, 4.0] },
+            EffectSpec { kind: "delay".into(), params: vec![0.25, 0.4, 0.3] },
+            EffectSpec { kind: "reverb".into(), params: vec![0.6, 0.5, 0.3] },
+        ];
+        for fx in &chain {
+            let mut session = three_note_session();
+            session.tracks[0].instrument = "saw(@pitch)".into();
+            session.tracks[0].effects = vec![fx.clone()];
+            let lace = session
+                .to_lace()
+                .unwrap_or_else(|e| panic!("emit failed for `{}`: {e}", fx.kind));
+            let parsed = Parser::parse(&lace);
+            assert!(
+                parsed.errors.is_empty(),
+                "parse failed for `{}`:\n{:#?}\n{lace}",
+                fx.kind,
+                parsed.errors
+            );
+            let samples = render_to_samples(
+                &lace,
+                &RenderConfig {
+                    sample_rate: 44100.0,
+                    duration_seconds: 1.5,
+                    channels: 2,
+                    rng_seed: None,
+                },
+            )
+            .unwrap_or_else(|e| panic!("render failed for `{}`: {e}", fx.kind));
+            let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+            assert!(peak > 0.001, "effect `{}` produced silence", fx.kind);
+        }
+    }
+
+    #[test]
+    fn no_effects_emits_bare_instrument() {
+        let session = three_note_session(); // effects defaults to empty
+        let lace = session.to_lace().expect("emit must succeed");
+        assert!(lace.contains("out = saw(@pitch) -> lpf(1000, 0.5)"), "lace:\n{lace}");
+        assert!(!lace.contains("-> lpf(1000, 0.5) ->"), "no trailing chain expected: {lace}");
+    }
+
+    #[test]
     fn master_volume_scales_active_track_volume() {
         let mut session = multi_track_session();
         session.master_volume = 0.5; // both tracks default to volume 1.0
@@ -847,6 +970,7 @@ mod tests {
                 solo: false,
                 volume: 1.0,
                 pan: 0.0,
+                effects: vec![],
                 clips: vec![],
             }],
         };
