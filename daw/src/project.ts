@@ -48,14 +48,27 @@ export async function newProject(): Promise<Session> {
   }
 }
 
-export async function openProject(): Promise<{ session: Session; path: string } | null> {
+/** Open a project file, or import a MIDI file. For a `.mid`/`.midi` pick the
+ *  returned `path` is `null` — the imported session is "untitled" until saved
+ *  as a project. */
+export async function openProject(): Promise<
+  { session: Session; path: string | null } | null
+> {
   const ext = await projectExtension();
   const result = await openDialog({
     multiple: false,
     directory: false,
-    filters: [{ name: "Lovelace DAW project", extensions: [ext] }],
+    filters: [
+      { name: "Lovelace DAW project", extensions: [ext] },
+      { name: "MIDI file", extensions: ["mid", "midi"] },
+    ],
   });
   if (!result || typeof result !== "string") return null;
+  const lower = result.toLowerCase();
+  if (lower.endsWith(".mid") || lower.endsWith(".midi")) {
+    const session = await invoke<Session>("import_midi", { path: result });
+    return { session, path: null };
+  }
   const session = await invoke<Session>("open_project", { path: result });
   return { session, path: result };
 }

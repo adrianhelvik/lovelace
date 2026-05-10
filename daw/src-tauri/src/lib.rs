@@ -129,6 +129,16 @@ fn export_midi(session: Session, path: String) -> Result<(), String> {
     std::fs::write(&path, bytes).map_err(|e| format!("write midi: {e}"))
 }
 
+/// Build a fresh session from a Standard MIDI File. Each MIDI track with notes
+/// becomes one track holding one clip; tempo + time signature come from the
+/// first such meta events. The result has no project path — it's "untitled"
+/// until the user saves it.
+#[tauri::command]
+fn import_midi(path: String) -> Result<Session, String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("read midi: {e}"))?;
+    midi::smf_to_session(&bytes)
+}
+
 #[tauri::command]
 fn bounce_session(session: Session, path: String) -> Result<(), String> {
     let lace = session.to_lace().map_err(|e| e.to_string())?;
@@ -186,6 +196,7 @@ pub fn run() {
             transport_set_loop,
             bounce_session,
             export_midi,
+            import_midi,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

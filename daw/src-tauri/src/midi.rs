@@ -150,6 +150,268 @@ fn push_vlq(out: &mut Vec<u8>, mut value: u32) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Import: parse a Standard MIDI File into a Session.
+// ---------------------------------------------------------------------------
+
+/// A byte cursor with bounds-checked reads — keeps the parser tidy and never
+/// panics on a malformed file.
+struct Cursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+    fn remaining(&self) -> usize {
+        self.data.len() - self.pos
+    }
+    fn u8(&mut self) -> Result<u8, String> {
+        let b = *self.data.get(self.pos).ok_or("unexpected end of MIDI file")?;
+        self.pos += 1;
+        Ok(b)
+    }
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8], String> {
+        if self.remaining() < n {
+            return Err("unexpected end of MIDI file".into());
+        }
+        let s = &self.data[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(s)
+    }
+    fn u16(&mut self) -> Result<u16, String> {
+        let b = self.bytes(2)?;
+        Ok(u16::from_be_bytes([b[0], b[1]]))
+    }
+    fn u32(&mut self) -> Result<u32, String> {
+        let b = self.bytes(4)?;
+        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    fn vlq(&mut self) -> Result<u32, String> {
+        let mut v: u32 = 0;
+        for _ in 0..4 {
+            let b = self.u8()?;
+            v = (v << 7) | (b & 0x7F) as u32;
+            if b & 0x80 == 0 {
+                return Ok(v);
+            }
+        }
+        Err("malformed variable-length quantity".into())
+    }
+}
+
+struct ImportTrack {
+    name: Option<String>,
+    /// (start_tick, length_ticks, key, velocity 0..127)
+    notes: Vec<(u32, u32, u8, u8)>,
+}
+
+const DEFAULT_INSTRUMENTS: [&str; 5] = [
+    "sine(@pitch) -> adsr(0.01, 0.1, 0.7, 0.2)",
+    "saw(@pitch) -> lpf(800, 0.5) -> adsr(0.01, 0.2, 0.6, 0.3)",
+    "square(@pitch) -> lpf(1500, 0.4) -> adsr(0.005, 0.15, 0.5, 0.25)",
+    "triangle(@pitch) -> adsr(0.05, 0.3, 0.4, 0.4)",
+    "saw(@pitch) -> lpf(2000, 0.7) -> drive(0.3) -> adsr(0.01, 0.2, 0.5, 0.3)",
+];
+
+pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
+    use crate::session::{Clip, Note, Session, Track};
+
+    let mut c = Cursor::new(data);
+    if c.bytes(4)? != b"MThd" {
+        return Err("not a MIDI file (missing MThd header)".into());
+    }
+    let header_len = c.u32()?;
+    if header_len < 6 {
+        return Err("invalid MIDI header".into());
+    }
+    let _format = c.u16()?;
+    let ntrks = c.u16()? as usize;
+    let division_raw = c.u16()?;
+    if division_raw & 0x8000 != 0 {
+        return Err("SMPTE-timed MIDI files are not supported".into());
+    }
+    let division = (division_raw & 0x7FFF).max(1) as f64; // ticks per quarter note
+    // Skip any extra header bytes.
+    if header_len > 6 {
+        c.bytes(header_len as usize - 6)?;
+    }
+
+    // First tempo / time signature wins (the session is single-tempo).
+    let mut us_per_quarter: u32 = 500_000; // 120 bpm
+    let mut tempo_seen = false;
+    let mut ts_num: u8 = 4;
+    let mut ts_den: u8 = 4;
+    let mut ts_seen = false;
+    let mut tracks: Vec<ImportTrack> = Vec::new();
+
+    for _ in 0..ntrks {
+        if c.remaining() < 8 {
+            break; // truncated file — keep what we parsed
+        }
+        let id = c.bytes(4)?;
+        let chunk_len = c.u32()? as usize;
+        if id != b"MTrk" {
+            // Unknown chunk — skip it.
+            c.bytes(chunk_len.min(c.remaining()))?;
+            continue;
+        }
+        let body = c.bytes(chunk_len.min(c.remaining()))?;
+        let mut tc = Cursor::new(body);
+        let mut tick: u32 = 0;
+        let mut running: u8 = 0;
+        let mut name: Option<String> = None;
+        // active note-ons: (channel, key) -> (start_tick, velocity)
+        let mut active: std::collections::HashMap<(u8, u8), (u32, u8)> =
+            std::collections::HashMap::new();
+        let mut notes: Vec<(u32, u32, u8, u8)> = Vec::new();
+        let mut ended = false;
+        while tc.remaining() > 0 && !ended {
+            tick = tick.wrapping_add(tc.vlq()?);
+            let mut status = tc.u8()?;
+            if status < 0x80 {
+                // running status: this byte is actually data
+                tc.pos -= 1;
+                if running < 0x80 {
+                    return Err("MIDI event with no status byte".into());
+                }
+                status = running;
+            } else if status < 0xF0 {
+                running = status;
+            }
+            match status & 0xF0 {
+                0x90 => {
+                    let key = tc.u8()? & 0x7F;
+                    let vel = tc.u8()? & 0x7F;
+                    let ch = status & 0x0F;
+                    if vel > 0 {
+                        active.insert((ch, key), (tick, vel));
+                    } else if let Some((start, v)) = active.remove(&(ch, key)) {
+                        notes.push((start, tick.saturating_sub(start), key, v));
+                    }
+                }
+                0x80 => {
+                    let key = tc.u8()? & 0x7F;
+                    let _vel = tc.u8()?;
+                    let ch = status & 0x0F;
+                    if let Some((start, v)) = active.remove(&(ch, key)) {
+                        notes.push((start, tick.saturating_sub(start), key, v));
+                    }
+                }
+                0xA0 | 0xB0 | 0xE0 => {
+                    tc.bytes(2)?;
+                }
+                0xC0 | 0xD0 => {
+                    tc.bytes(1)?;
+                }
+                0xF0 => match status {
+                    0xFF => {
+                        let meta = tc.u8()?;
+                        let len = tc.vlq()? as usize;
+                        let payload = tc.bytes(len)?;
+                        match meta {
+                            0x2F => ended = true,
+                            0x51 if payload.len() == 3 => {
+                                if !tempo_seen {
+                                    us_per_quarter = ((payload[0] as u32) << 16)
+                                        | ((payload[1] as u32) << 8)
+                                        | payload[2] as u32;
+                                    tempo_seen = true;
+                                }
+                            }
+                            0x58 if payload.len() >= 2 => {
+                                if !ts_seen {
+                                    ts_num = payload[0].max(1);
+                                    ts_den = 1u8.checked_shl(payload[1] as u32).unwrap_or(4).max(1);
+                                    ts_seen = true;
+                                }
+                            }
+                            0x03 if name.is_none() && !payload.is_empty() => {
+                                name = Some(String::from_utf8_lossy(payload).trim().to_string());
+                            }
+                            _ => {}
+                        }
+                    }
+                    0xF0 | 0xF7 => {
+                        let len = tc.vlq()? as usize;
+                        tc.bytes(len)?;
+                    }
+                    _ => return Err(format!("unsupported MIDI status byte {status:#04x}")),
+                },
+                _ => return Err(format!("unsupported MIDI status byte {status:#04x}")),
+            }
+        }
+        tracks.push(ImportTrack { name, notes });
+    }
+
+    let bpm = (60_000_000.0 / us_per_quarter.max(1) as f64).max(1.0);
+    let beats_per_bar = ts_num as f64;
+
+    // Build session tracks from MIDI tracks that actually have notes.
+    let mut session_tracks: Vec<Track> = Vec::new();
+    let mut next_clip_id: u32 = 1;
+    for it in &tracks {
+        if it.notes.is_empty() {
+            continue;
+        }
+        let track_id = session_tracks.len() as u32 + 1;
+        let max_end_ticks = it.notes.iter().map(|n| n.0 + n.1).max().unwrap_or(0);
+        let max_end_beats = max_end_ticks as f64 / division;
+        let length_bars = (max_end_beats / beats_per_bar).ceil().max(1.0);
+        let notes: Vec<Note> = it
+            .notes
+            .iter()
+            .map(|&(start, len, key, vel)| Note {
+                pitch: key,
+                start_beats: start as f64 / division,
+                length_beats: (len.max(1) as f64 / division).max(1.0 / 64.0),
+                velocity: (vel as f32 / 127.0).clamp(0.0, 1.0),
+            })
+            .collect();
+        session_tracks.push(Track {
+            id: track_id,
+            name: it
+                .name
+                .clone()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| format!("track {track_id}")),
+            instrument: DEFAULT_INSTRUMENTS[(track_id as usize - 1) % DEFAULT_INSTRUMENTS.len()]
+                .to_string(),
+            clips: vec![Clip {
+                id: {
+                    let id = next_clip_id;
+                    next_clip_id += 1;
+                    id
+                },
+                start_bars: 0.0,
+                length_bars,
+                name: None,
+                muted: false,
+                notes,
+            }],
+            muted: false,
+            solo: false,
+            volume: 1.0,
+            pan: 0.0,
+            transpose: 0,
+            effects: vec![],
+        });
+    }
+
+    if session_tracks.is_empty() {
+        return Err("the MIDI file contains no notes".into());
+    }
+
+    Ok(Session {
+        bpm,
+        time_signature: (ts_num, ts_den),
+        master_volume: 1.0,
+        tracks: session_tracks,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,5 +673,74 @@ mod tests {
         assert_eq!(denominator_power_of_two(4), 2);
         assert_eq!(denominator_power_of_two(8), 3);
         assert_eq!(denominator_power_of_two(16), 4);
+    }
+
+    #[test]
+    fn export_then_import_round_trips() {
+        let original = sample_session();
+        let smf = session_to_smf(&original);
+        let back = smf_to_session(&smf).expect("import");
+        assert!((back.bpm - 128.0).abs() < 1e-6, "bpm {}", back.bpm);
+        assert_eq!(back.time_signature, (4, 4));
+        // Conductor track has no notes → dropped; the two real tracks survive.
+        assert_eq!(back.tracks.len(), 2);
+        assert_eq!(back.tracks[0].name, "lead");
+        assert_eq!(back.tracks[1].name, "bass");
+
+        let mut lead = back.tracks[0].clips[0].notes.clone();
+        lead.sort_by(|a, b| a.start_beats.partial_cmp(&b.start_beats).unwrap());
+        assert_eq!(lead.len(), 3);
+        assert_eq!(lead[0].pitch, 60);
+        assert!((lead[0].start_beats - 0.0).abs() < 1e-6);
+        assert!((lead[0].length_beats - 1.0).abs() < 1e-6);
+        assert!((lead[0].velocity - 0.8).abs() < 0.01);
+        assert_eq!(lead[1].pitch, 64);
+        assert!((lead[1].start_beats - 1.0).abs() < 1e-6);
+        assert!((lead[1].length_beats - 0.5).abs() < 1e-6);
+        assert!((lead[1].velocity - 1.0).abs() < 0.01);
+        assert_eq!(lead[2].pitch, 67);
+        assert!((lead[2].start_beats - 2.0).abs() < 1e-6);
+        assert!((lead[2].length_beats - 2.0).abs() < 1e-6);
+        assert!((lead[2].velocity - 0.25).abs() < 0.01);
+
+        let bass = &back.tracks[1].clips[0].notes;
+        assert_eq!(bass.len(), 1); // the muted clip's note was never exported
+        assert_eq!(bass[0].pitch, 36);
+        assert!((bass[0].length_beats - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn imports_a_minimal_handwritten_format0_file() {
+        let mut f: Vec<u8> = Vec::new();
+        f.extend_from_slice(b"MThd");
+        f.extend_from_slice(&6u32.to_be_bytes());
+        f.extend_from_slice(&0u16.to_be_bytes()); // format 0
+        f.extend_from_slice(&1u16.to_be_bytes()); // one track
+        f.extend_from_slice(&96u16.to_be_bytes()); // 96 ticks per quarter
+        let mut body: Vec<u8> = Vec::new();
+        body.extend_from_slice(&[0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20]); // tempo = 500000 → 120 bpm
+        body.extend_from_slice(&[0x00, 0x90, 60, 100]); // C4 on, vel 100
+        body.extend_from_slice(&[0x60, 0x80, 60, 0]); // 96 ticks later: C4 off
+        body.extend_from_slice(&[0x00, 0xFF, 0x2F, 0x00]); // end of track
+        f.extend_from_slice(b"MTrk");
+        f.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        f.extend_from_slice(&body);
+
+        let s = smf_to_session(&f).expect("import");
+        assert!((s.bpm - 120.0).abs() < 1e-6);
+        assert_eq!(s.tracks.len(), 1);
+        let n = &s.tracks[0].clips[0].notes;
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].pitch, 60);
+        assert!((n[0].start_beats - 0.0).abs() < 1e-6);
+        assert!((n[0].length_beats - 1.0).abs() < 1e-6); // 96 / 96 = 1 beat
+        assert!((n[0].velocity - 100.0 / 127.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn import_rejects_garbage() {
+        assert!(smf_to_session(b"not a midi file at all").is_err());
+        assert!(smf_to_session(b"MThd\x00\x00\x00\x06").is_err()); // truncated header
+        assert!(smf_to_session(&[]).is_err());
     }
 }

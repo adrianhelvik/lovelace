@@ -19,7 +19,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     title: "Project",
     items: [
       [`${MOD}-N`, "New project"],
-      [`${MOD}-O`, "Open project"],
+      [`${MOD}-O`, "Open project (or import a .mid file)"],
       [`${MOD}-S`, "Save"],
       [`${MOD}-Shift-S`, "Save as…"],
       [`${MOD}-B`, "Bounce to .wav"],
