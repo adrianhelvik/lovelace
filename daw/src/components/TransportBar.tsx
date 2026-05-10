@@ -22,10 +22,12 @@ interface Props {
   timeSignature: [number, number];
   loopEnabled: boolean;
   loopRegion: [number, number] | null;
+  masterVolume: number;
   onPlayPause: () => void;
   onStop: () => void;
   onToggleLoop: () => void;
   onClearLoop: () => void;
+  onChangeMasterVolume: (next: number) => void;
   onChangeBpm: (next: number) => void;
   onChangeTimeSignature: (next: [number, number]) => void;
 }
@@ -183,7 +185,25 @@ export default function TransportBar(props: Props): JSX.Element {
         </div>
       </div>
 
-      <div class="ml-auto flex items-center gap-2 text-xs">
+      <div class="ml-auto flex items-center gap-3 text-xs">
+        <div
+          class="flex items-center gap-1.5 font-mono text-(--color-text-muted) tabular"
+          title={`master volume ${props.masterVolume.toFixed(2)} (double-click to reset)`}
+        >
+          <span class="text-[10px] uppercase tracking-wider">Master</span>
+          <input
+            type="range"
+            min="0"
+            max="1.5"
+            step="0.01"
+            value={props.masterVolume}
+            onInput={(e) => props.onChangeMasterVolume(Number(e.currentTarget.value))}
+            onDblClick={() => props.onChangeMasterVolume(1.0)}
+            class="w-24 h-1 accent-(--color-accent)"
+          />
+          <span class="w-8 text-right">{props.masterVolume.toFixed(2)}</span>
+        </div>
+        <span class="w-px h-4 bg-(--color-border)" />
         <Show when={isPlaying()}>
           <span class="inline-block w-1.5 h-1.5 rounded-full bg-(--color-play) animate-pulse" />
         </Show>

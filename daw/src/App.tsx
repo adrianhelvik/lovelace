@@ -166,6 +166,7 @@ export default function App() {
 
   const beatsPerBar = createMemo(() => session()?.time_signature[0] ?? 4);
   const bpm = createMemo(() => session()?.bpm ?? 120);
+  const masterVolume = createMemo(() => session()?.master_volume ?? 1.0);
   const totalBeats = createMemo(() => {
     const s = session();
     return s ? sessionLengthBeats(s) : 0;
@@ -345,6 +346,10 @@ export default function App() {
     );
   }
 
+  function handleChangeMasterVolume(volume: number) {
+    setSession((s) => (s ? { ...s, master_volume: volume } : s));
+  }
+
   function handleChangePan(trackId: number, pan: number) {
     setSession((s) =>
       s
@@ -516,10 +521,12 @@ export default function App() {
         timeSignature={session()?.time_signature ?? [4, 4]}
         loopEnabled={transport.loopEnabled()}
         loopRegion={transport.loopRegion()}
+        masterVolume={masterVolume()}
         onPlayPause={handlePlayPause}
         onStop={handleStop}
         onToggleLoop={() => transport.toggleLoop(bpm())}
         onClearLoop={() => transport.clearLoop(bpm())}
+        onChangeMasterVolume={handleChangeMasterVolume}
         onChangeBpm={handleChangeBpm}
         onChangeTimeSignature={handleChangeTimeSignature}
       />

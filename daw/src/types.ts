@@ -29,6 +29,8 @@ export interface Session {
   bpm: number;
   time_signature: [number, number];
   tracks: Track[];
+  /** Master output gain applied on top of each track's volume. 1.0 = unity. */
+  master_volume?: number;
 }
 
 export type PlayState = "stopped" | "paused" | "playing";

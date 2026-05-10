@@ -5,6 +5,10 @@ pub struct Session {
     pub bpm: f64,
     pub time_signature: (u8, u8),
     pub tracks: Vec<Track>,
+    /// Master output gain applied on top of each track's own volume.
+    /// 1.0 = unity. Default 1.0 (also fills in for older project files).
+    #[serde(default = "default_volume")]
+    pub master_volume: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,8 +143,11 @@ impl Session {
             .filter(|t| track_active(t))
             .map(|t| {
                 let mut line = format!("t_{}:{}bars", t.id, max_bars);
-                if (t.volume - 1.0).abs() > 1e-6 {
-                    line.push_str(&format!(" |> volume({})", format_float(t.volume)));
+                // Master volume folds into each track's gain — scaling the sum
+                // of the tracks is the same as scaling each one.
+                let eff_volume = t.volume * self.master_volume;
+                if (eff_volume - 1.0).abs() > 1e-6 {
+                    line.push_str(&format!(" |> volume({})", format_float(eff_volume)));
                 }
                 if t.pan.abs() > 1e-6 {
                     line.push_str(&format!(" |> pan({})", format_float(t.pan)));
@@ -308,6 +315,7 @@ mod tests {
         Session {
             bpm: 120.0,
             time_signature: (4, 4),
+            master_volume: 1.0,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -405,6 +413,7 @@ mod tests {
         Session {
             bpm: 120.0,
             time_signature: (4, 4),
+            master_volume: 1.0,
             tracks: vec![
                 Track {
                     id: 1,
@@ -539,6 +548,7 @@ mod tests {
         let session = Session {
             bpm: 120.0,
             time_signature: (4, 4),
+            master_volume: 1.0,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -605,6 +615,7 @@ mod tests {
         let session = Session {
             bpm: 120.0,
             time_signature: (4, 4),
+            master_volume: 1.0,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -637,6 +648,7 @@ mod tests {
         let session = Session {
             bpm: 120.0,
             time_signature: (4, 4),
+            master_volume: 1.0,
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
@@ -783,10 +795,50 @@ mod tests {
     }
 
     #[test]
+    fn master_volume_scales_active_track_volume() {
+        let mut session = multi_track_session();
+        session.master_volume = 0.5; // both tracks default to volume 1.0
+        let lace = session.to_lace().expect("emit must succeed");
+        // Each active track line carries its effective gain (1.0 * 0.5).
+        assert!(lace.contains("t_1:1bars |> volume(0.5)"), "lace:\n{lace}");
+        assert!(lace.contains("t_2:1bars |> volume(0.5)"), "lace:\n{lace}");
+        let result = Parser::parse(&lace);
+        assert!(result.errors.is_empty(), "parse errors: {:#?}", result.errors);
+
+        // Render half vs unity and compare peaks.
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 0.5,
+            channels: 2,
+            rng_seed: None,
+        };
+        let mut unity = multi_track_session();
+        unity.master_volume = 1.0;
+        let full = render_to_samples(&unity.to_lace().unwrap(), &cfg).expect("render unity");
+        let half = render_to_samples(&lace, &cfg).expect("render half");
+        let peak_full = full.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        let peak_half = half.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak_full > 0.05, "unity render too quiet: {peak_full}");
+        let ratio = peak_half / peak_full;
+        assert!(
+            (ratio - 0.5).abs() < 0.05,
+            "master 0.5 expected ~half peak, got ratio {ratio}"
+        );
+    }
+
+    #[test]
+    fn master_volume_unity_emits_no_extra_transform() {
+        let session = multi_track_session(); // master_volume defaults to 1.0
+        let lace = session.to_lace().expect("emit must succeed");
+        assert!(!lace.contains("volume("), "unity master should not emit volume(): {lace}");
+    }
+
+    #[test]
     fn track_with_no_clips_emits_silent_rest() {
         let session = Session {
             bpm: 120.0,
             time_signature: (4, 4),
+            master_volume: 1.0,
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),

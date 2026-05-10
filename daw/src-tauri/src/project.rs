@@ -75,6 +75,7 @@ pub fn default_session() -> Session {
     Session {
         bpm: 120.0,
         time_signature: (4, 4),
+        master_volume: 1.0,
         tracks: vec![Track {
             id: 1,
             name: "lead".into(),
@@ -153,6 +154,35 @@ mod tests {
             assert!((a.start_beats - b.start_beats).abs() < 1e-9);
             assert!((a.length_beats - b.length_beats).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn master_volume_round_trips() {
+        let mut session = default_session();
+        session.master_volume = 0.6;
+        let path = unique_path();
+        ProjectFile::new(session).save(&path).unwrap();
+        let loaded = ProjectFile::load(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert!((loaded.session.master_volume - 0.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn old_project_without_master_volume_defaults_to_unity() {
+        let path = unique_path();
+        // A v1 project that predates the master_volume field.
+        let raw = serde_json::json!({
+            "version": 1,
+            "session": {
+                "bpm": 128.0,
+                "time_signature": [4, 4],
+                "tracks": [],
+            },
+        });
+        std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
+        let loaded = ProjectFile::load(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(loaded.session.master_volume, 1.0);
     }
 
     #[test]
