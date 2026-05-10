@@ -601,7 +601,8 @@ export default function App() {
     const track = s.tracks[trackIdx];
     const src = track.clips.find((c) => c.id === clipId)!;
     // Place the copy right after the source; if that lands on another clip,
-    // skip past it (the emitter rejects overlapping clips).
+    // skip past it so duplicates land in free space (overlap is allowed now,
+    // but stacking the copy exactly on top of a neighbour is rarely wanted).
     let start = src.start_bars + src.length_bars;
     const sorted = [...track.clips].sort((a, b) => a.start_bars - b.start_bars);
     let moved = true;

@@ -100,7 +100,6 @@ pub struct Note {
 pub enum EmitError {
     NoTracks,
     UnsupportedDuration(f64),
-    Sprint1Limitation(&'static str),
 }
 
 impl std::fmt::Display for EmitError {
@@ -110,7 +109,6 @@ impl std::fmt::Display for EmitError {
             EmitError::UnsupportedDuration(b) => {
                 write!(f, "cannot represent {} beats as a clean musical fraction", b)
             }
-            EmitError::Sprint1Limitation(msg) => write!(f, "Sprint 1 limitation: {}", msg),
         }
     }
 }
@@ -168,30 +166,59 @@ impl Session {
             buf.push_str(&format!("synth s_{} {{\n  out = {}\n}}\n\n", t.id, body));
         }
 
-        for t in &self.tracks {
-            buf.push_str(&format!(
-                "pattern p_{} {{\n  {}\n}}\n\n",
-                t.id,
-                track_pattern_body(t, beats_per_bar, total_song_beats)?
-            ));
-        }
-
-        for t in &self.tracks {
-            buf.push_str(&format!(
-                "track t_{} {{\n  s_{} plays p_{}\n}}\n\n",
-                t.id, t.id, t.id
-            ));
-        }
-
-        let mut section_lines: Vec<String> = self
+        // Each track is decomposed into one or more monophonic "voice lanes"
+        // (greedy interval colouring) so overlapping / simultaneous notes
+        // render as real polyphony — one `track` per lane, summed in the
+        // section with `+`. A note-free track still gets one silent lane.
+        let track_lanes: Vec<(&Track, Vec<Vec<NoteEvent>>)> = self
             .tracks
             .iter()
-            .filter(|t| track_active(t))
             .map(|t| {
-                let mut line = format!("t_{}:{}bars", t.id, max_bars);
-                // Master volume folds into each track's gain — scaling the sum
-                // of the tracks is the same as scaling each one.
-                let eff_volume = t.volume * self.master_volume;
+                let events = track_note_events(t, beats_per_bar);
+                let lanes = if events.is_empty() {
+                    vec![Vec::new()]
+                } else {
+                    allocate_voice_lanes(events)
+                };
+                (t, lanes)
+            })
+            .collect();
+
+        for (t, lanes) in &track_lanes {
+            let lane_count = lanes.len();
+            for (li, lane) in lanes.iter().enumerate() {
+                buf.push_str(&format!(
+                    "pattern {} {{\n  {}\n}}\n\n",
+                    lane_ident("p", t.id, li, lane_count),
+                    lane_pattern_body(lane, total_song_beats)?
+                ));
+            }
+        }
+
+        for (t, lanes) in &track_lanes {
+            let lane_count = lanes.len();
+            for li in 0..lane_count {
+                buf.push_str(&format!(
+                    "track {} {{\n  s_{} plays {}\n}}\n\n",
+                    lane_ident("t", t.id, li, lane_count),
+                    t.id,
+                    lane_ident("p", t.id, li, lane_count),
+                ));
+            }
+        }
+
+        let mut section_lines: Vec<String> = Vec::new();
+        for (t, lanes) in &track_lanes {
+            if !track_active(t) {
+                continue;
+            }
+            // Master volume folds into each lane's gain — scaling the sum of
+            // the lanes is the same as scaling each one.
+            let eff_volume = t.volume * self.master_volume;
+            let lane_count = lanes.len();
+            for li in 0..lane_count {
+                let mut line =
+                    format!("{}:{}bars", lane_ident("t", t.id, li, lane_count), max_bars);
                 if (eff_volume - 1.0).abs() > 1e-6 {
                     line.push_str(&format!(" |> volume({})", format_float(eff_volume)));
                 }
@@ -201,9 +228,9 @@ impl Session {
                 if t.transpose != 0 {
                     line.push_str(&format!(" |> transpose({})", t.transpose));
                 }
-                line
-            })
-            .collect();
+                section_lines.push(line);
+            }
+        }
 
         if metronome {
             buf.push_str(&format!(
@@ -261,87 +288,101 @@ fn metronome_pattern_body(total_beats: u32, beats_per_bar: u32) -> String {
         .join(" >> ")
 }
 
-fn track_pattern_body(
-    track: &Track,
-    beats_per_bar: f64,
-    total_song_beats: f64,
-) -> Result<String, EmitError> {
-    if track.clips.is_empty() {
-        return Ok(format!("r:{}", beats_to_dur(total_song_beats)?));
-    }
+/// `(absolute start in beats, length in beats, MIDI pitch)`.
+type NoteEvent = (f64, f64, u8);
 
-    // Sort clips by start_bars and validate non-overlapping
+/// Flatten all of a track's non-muted clips into one timeline of note events
+/// with absolute beat positions, sorted by start (then by length). Notes are
+/// clamped to their clip's span; zero-length notes are dropped.
+fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
+    const EPS: f64 = 1e-9;
     let mut clips: Vec<&Clip> = track.clips.iter().collect();
-    clips.sort_by(|a, b| a.start_bars.partial_cmp(&b.start_bars).unwrap_or(std::cmp::Ordering::Equal));
-    let eps = 1e-6;
-    for w in clips.windows(2) {
-        let prev_end = w[0].start_bars + w[0].length_bars;
-        if w[1].start_bars + eps < prev_end {
-            return Err(EmitError::Sprint1Limitation(
-                "overlapping clips on the same track are not supported",
-            ));
-        }
-    }
-
-    // Flatten clip notes into a single sequence with absolute beat positions
-    let mut events: Vec<(f64, f64, u8)> = Vec::new(); // (abs_start, length, pitch)
+    clips.sort_by(|a, b| {
+        a.start_bars
+            .partial_cmp(&b.start_bars)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut events: Vec<NoteEvent> = Vec::new();
     for clip in &clips {
         if clip.muted {
-            continue; // its span falls through to a rest, via the gap logic below
+            continue;
         }
         let clip_start_beats = clip.start_bars * beats_per_bar;
         let clip_end_beats = (clip.start_bars + clip.length_bars) * beats_per_bar;
-
-        // Validate notes within clip don't overlap
-        let mut clip_notes: Vec<&Note> = clip.notes.iter().collect();
-        clip_notes.sort_by(|a, b| a.start_beats.partial_cmp(&b.start_beats).unwrap_or(std::cmp::Ordering::Equal));
-        let mut clip_cursor = 0.0_f64;
-        for n in &clip_notes {
-            if n.start_beats + eps < clip_cursor {
-                return Err(EmitError::Sprint1Limitation(
-                    "overlapping notes within a clip are not supported (monophonic only)",
-                ));
-            }
-            let abs_start = clip_start_beats + n.start_beats;
+        for n in &clip.notes {
+            let abs_start = clip_start_beats + n.start_beats.max(0.0);
             let abs_end = (abs_start + n.length_beats).min(clip_end_beats);
             let length = (abs_end - abs_start).max(0.0);
-            if length > eps {
+            if length > EPS {
                 events.push((abs_start, length, n.pitch));
             }
-            clip_cursor = n.start_beats + n.length_beats;
         }
     }
+    events.sort_by(|a, b| {
+        a.0.partial_cmp(&b.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    events
+}
 
-    if events.is_empty() {
+/// Greedy interval colouring: assign each event (in start order) to the first
+/// lane whose last event has already ended. Overlapping events land on
+/// separate lanes — that's the polyphony. Returns `[]` for empty input;
+/// callers substitute a single silent lane.
+fn allocate_voice_lanes(events: Vec<NoteEvent>) -> Vec<Vec<NoteEvent>> {
+    const EPS: f64 = 1e-6;
+    let mut lanes: Vec<Vec<NoteEvent>> = Vec::new();
+    for ev in events {
+        let start = ev.0;
+        let mut placed = false;
+        for lane in lanes.iter_mut() {
+            let lane_end = lane.last().map(|e| e.0 + e.1).unwrap_or(0.0);
+            if lane_end <= start + EPS {
+                lane.push(ev);
+                placed = true;
+                break;
+            }
+        }
+        if !placed {
+            lanes.push(vec![ev]);
+        }
+    }
+    lanes
+}
+
+/// Render one monophonic lane as a Lovelace pattern body: rests filling the
+/// gaps, the notes, and a trailing rest out to `total_song_beats`.
+fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String, EmitError> {
+    if lane.is_empty() {
         return Ok(format!("r:{}", beats_to_dur(total_song_beats)?));
     }
-
-    // Sort by abs_start (already sorted per clip but multi-clip merge may need it)
-    events.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-    let mut parts = Vec::with_capacity(events.len() * 2 + 1);
+    const EPS: f64 = 1e-6;
+    let mut parts = Vec::with_capacity(lane.len() * 2 + 1);
     let mut cursor = 0.0_f64;
-    for (abs_start, length, pitch) in &events {
-        if *abs_start + eps < cursor {
-            return Err(EmitError::Sprint1Limitation(
-                "events overlap across clip boundaries (this shouldn't happen — bug)",
-            ));
+    for &(abs_start, length, pitch) in lane {
+        // Lanes are non-overlapping by construction; clamp defensively so a
+        // stray overlap nudges the note later rather than panicking.
+        let start = abs_start.max(cursor);
+        if start > cursor + EPS {
+            parts.push(format!("r:{}", beats_to_dur(start - cursor)?));
         }
-        if *abs_start > cursor + eps {
-            parts.push(format!("r:{}", beats_to_dur(*abs_start - cursor)?));
-        }
-        parts.push(format!("{}:{}", midi_to_pitch(*pitch), beats_to_dur(*length)?));
-        cursor = abs_start + length;
+        parts.push(format!("{}:{}", midi_to_pitch(pitch), beats_to_dur(length)?));
+        cursor = start + length;
     }
-
-    if cursor + eps < total_song_beats {
-        parts.push(format!(
-            "r:{}",
-            beats_to_dur(total_song_beats - cursor)?
-        ));
+    if cursor + EPS < total_song_beats {
+        parts.push(format!("r:{}", beats_to_dur(total_song_beats - cursor)?));
     }
-
     Ok(parts.join(" >> "))
+}
+
+/// `p_3` for a single-lane track, `p_3_0` / `p_3_1` / … for a polyphonic one.
+fn lane_ident(prefix: &str, track_id: u32, lane_idx: usize, lane_count: usize) -> String {
+    if lane_count <= 1 {
+        format!("{prefix}_{track_id}")
+    } else {
+        format!("{prefix}_{track_id}_{lane_idx}")
+    }
 }
 
 const PITCH_CLASSES: [&str; 12] = [
@@ -707,7 +748,10 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_clips_rejected() {
+    fn overlapping_clips_layer_into_voices() {
+        // Two clips that overlap in time, each with a held note — together they
+        // form a 2-note chord during the overlap, so the emitter splits the
+        // track into two voice lanes (t_1_0 / t_1_1) summed in the section.
         let session = Session {
             bpm: 120.0,
             time_signature: (4, 4),
@@ -715,7 +759,7 @@ mod tests {
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
-                instrument: "sine(@pitch)".into(),
+                instrument: "saw(@pitch) -> lpf(1500, 0.4) -> adsr(0.01, 0.1, 0.6, 0.2)".into(),
                 muted: false,
                 solo: false,
                 volume: 1.0,
@@ -729,7 +773,12 @@ mod tests {
                         length_bars: 2.0,
                         name: None,
                         muted: false,
-                        notes: vec![],
+                        notes: vec![Note {
+                            pitch: 60,
+                            start_beats: 0.0,
+                            length_beats: 8.0, // C4 held for both bars
+                            velocity: 0.8,
+                        }],
                     },
                     Clip {
                         id: 2,
@@ -737,13 +786,99 @@ mod tests {
                         length_bars: 1.0,
                         name: None,
                         muted: false,
-                        notes: vec![],
+                        notes: vec![Note {
+                            pitch: 64,
+                            start_beats: 0.0,
+                            length_beats: 4.0, // E4 over the second bar
+                            velocity: 0.8,
+                        }],
                     },
                 ],
             }],
         };
-        let result = session.to_lace();
-        assert!(result.is_err(), "expected emit to reject overlapping clips");
+        let lace = session.to_lace().expect("overlapping clips must layer, not error");
+        assert!(lace.contains("t_1_0:2bars"), "expected first voice lane: {lace}");
+        assert!(lace.contains("t_1_1:2bars"), "expected second voice lane: {lace}");
+        assert!(lace.contains("pattern p_1_0"), "expected first lane pattern: {lace}");
+        assert!(lace.contains("pattern p_1_1"), "expected second lane pattern: {lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{lace}", parsed.errors);
+        let samples = render_to_samples(
+            &lace,
+            &RenderConfig {
+                sample_rate: 44100.0,
+                duration_seconds: 4.5,
+                channels: 2,
+                rng_seed: None,
+            },
+        )
+        .expect("render must succeed");
+        let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 0.01, "layered clips produced silence: peak {peak}");
+    }
+
+    #[test]
+    fn overlapping_notes_in_a_clip_render_polyphonically() {
+        // A 3-note chord (all start at beat 0, all 4 beats long) plus a melody
+        // note that overlaps it — the emitter must produce >= 3 voice lanes and
+        // the result must render.
+        let mut session = three_note_session();
+        session.tracks[0].clips = vec![Clip {
+            id: 1,
+            start_bars: 0.0,
+            length_bars: 1.0,
+            name: None,
+            muted: false,
+            notes: vec![
+                Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8 },
+                Note { pitch: 64, start_beats: 0.0, length_beats: 4.0, velocity: 0.8 },
+                Note { pitch: 67, start_beats: 0.0, length_beats: 4.0, velocity: 0.8 },
+                Note { pitch: 72, start_beats: 1.0, length_beats: 1.0, velocity: 0.8 },
+            ],
+        }];
+        let lace = session.to_lace().expect("polyphonic clip must emit");
+        // At least 4 lanes: the 3-note chord forces 3, and the C5 melody note
+        // overlaps all of them so it can't reuse any → a 4th lane.
+        assert!(lace.contains("t_1_3:1bars"), "expected a 4th voice lane: {lace}");
+        assert!(lace.contains("pattern p_1_0"), "lace:\n{lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{lace}", parsed.errors);
+        let samples = render_to_samples(
+            &lace,
+            &RenderConfig {
+                sample_rate: 44100.0,
+                duration_seconds: 2.5,
+                channels: 2,
+                rng_seed: None,
+            },
+        )
+        .expect("render must succeed");
+        let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 0.01, "polyphonic clip produced silence: peak {peak}");
+    }
+
+    #[test]
+    fn monophonic_clip_keeps_unsuffixed_names() {
+        // A track whose notes never overlap stays a single lane → `t_1` / `p_1`,
+        // no `_0` suffix (keeps the emitted .lace clean for the common case).
+        let session = three_note_session();
+        let lace = session.to_lace().expect("emit");
+        assert!(lace.contains("track t_1 {"), "lace:\n{lace}");
+        assert!(lace.contains("pattern p_1 {"), "lace:\n{lace}");
+        assert!(!lace.contains("t_1_0"), "single-lane track must not be suffixed: {lace}");
+    }
+
+    #[test]
+    fn allocate_voice_lanes_minimal_colouring() {
+        // [0,2) overlaps [1,3); [3,4) fits back in lane 0.
+        let lanes = allocate_voice_lanes(vec![
+            (0.0, 2.0, 60),
+            (1.0, 2.0, 64),
+            (3.0, 1.0, 67),
+        ]);
+        assert_eq!(lanes.len(), 2);
+        assert_eq!(lanes[0], vec![(0.0, 2.0, 60), (3.0, 1.0, 67)]);
+        assert_eq!(lanes[1], vec![(1.0, 2.0, 64)]);
     }
 
     fn assert_preset_renders(expr: &str) {
