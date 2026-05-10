@@ -8,21 +8,6 @@ use session::Session;
 use tauri::{Manager, State};
 
 #[tauri::command]
-fn lovelace_describe(source: String) -> Result<String, String> {
-    let result = lovelace::Parser::parse(&source);
-    if !result.errors.is_empty() {
-        return Err(result
-            .errors
-            .iter()
-            .map(|e| format!("{:?}", e))
-            .collect::<Vec<_>>()
-            .join("; "));
-    }
-    let ast = result.ast.ok_or_else(|| "no AST produced".to_string())?;
-    Ok(format!("parsed {} top-level item(s)", ast.items.len()))
-}
-
-#[tauri::command]
 fn emit_lace(session: Session) -> Result<String, String> {
     session.to_lace().map_err(|e| e.to_string())
 }
@@ -180,7 +165,6 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            lovelace_describe,
             emit_lace,
             new_project_session,
             save_project,

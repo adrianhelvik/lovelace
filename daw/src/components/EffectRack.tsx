@@ -69,7 +69,8 @@ export default function EffectRack(props: Props): JSX.Element {
       onClick={props.onClose}
     >
       <div
-        class="w-[560px] max-h-[80vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        class="relative w-[560px] max-h-[80vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        classList={{ "min-h-[24rem]": picking() }}
         onClick={(e) => e.stopPropagation()}
       >
         <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border)">
@@ -192,12 +193,20 @@ export default function EffectRack(props: Props): JSX.Element {
           </Show>
         </div>
 
-        <footer class="px-3 py-3 border-t border-(--color-border) relative">
+        <footer class="px-3 py-3 border-t border-(--color-border) shrink-0">
           <button class="chip-button hover:chip-button-hover w-full" onClick={() => setPicking((p) => !p)}>
-            + Add effect
+            {picking() ? "Cancel" : "+ Add effect"}
           </button>
-          <Show when={picking()}>
-            <div class="absolute left-3 right-3 bottom-full mb-1 z-10 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-xl max-h-64 overflow-y-auto">
+        </footer>
+
+        {/* Effect picker — an overlay panel bounded by the modal (so it never
+            gets clipped by the modal's rounded/overflow-hidden frame). */}
+        <Show when={picking()}>
+          <div class="absolute inset-x-3 top-14 bottom-[3.75rem] z-20 flex flex-col bg-(--color-surface) border border-(--color-border-strong) rounded shadow-2xl overflow-hidden">
+            <div class="px-3 py-2 border-b border-(--color-border) text-[11px] uppercase tracking-wider text-(--color-text-muted) shrink-0">
+              Add an effect
+            </div>
+            <div class="flex-1 overflow-y-auto">
               <For each={EFFECT_CATALOG}>
                 {(def) => (
                   <button
@@ -210,8 +219,8 @@ export default function EffectRack(props: Props): JSX.Element {
                 )}
               </For>
             </div>
-          </Show>
-        </footer>
+          </div>
+        </Show>
       </div>
     </div>
   );
