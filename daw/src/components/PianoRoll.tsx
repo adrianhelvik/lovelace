@@ -217,15 +217,57 @@ export default function PianoRoll(props: Props): JSX.Element {
     setDrag(null);
   }
 
+  function nudgeSelected(dBeats: number, dPitch: number) {
+    const idx = selectedIdx();
+    if (idx == null) return;
+    const notes = props.clip.notes.map((n, i) =>
+      i === idx
+        ? {
+            ...n,
+            start_beats: Math.max(0, n.start_beats + dBeats),
+            pitch: Math.max(MIN_PITCH, Math.min(MAX_PITCH, n.pitch + dPitch)),
+          }
+        : n,
+    );
+    commitNotes(notes);
+  }
+
+  function quantizeNotes() {
+    const notes = props.clip.notes.map((n) => ({
+      ...n,
+      start_beats: snap(n.start_beats),
+      length_beats: Math.max(minLength(), snap(n.length_beats)),
+    }));
+    commitNotes(notes);
+  }
+
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
       props.onClose();
-    } else if (e.key === "Backspace" || e.key === "Delete") {
+      return;
+    }
+    if (e.key === "Backspace" || e.key === "Delete") {
       const idx = selectedIdx();
       if (idx == null) return;
       const notes = props.clip.notes.filter((_, i) => i !== idx);
       commitNotes(notes);
       setSelectedIdx(null);
+      e.preventDefault();
+      return;
+    }
+    if (selectedIdx() == null) return;
+    const step = 1 / gridDenom();
+    if (e.key === "ArrowLeft") {
+      nudgeSelected(-step, 0);
+      e.preventDefault();
+    } else if (e.key === "ArrowRight") {
+      nudgeSelected(step, 0);
+      e.preventDefault();
+    } else if (e.key === "ArrowUp") {
+      nudgeSelected(0, e.shiftKey ? 12 : 1);
+      e.preventDefault();
+    } else if (e.key === "ArrowDown") {
+      nudgeSelected(0, e.shiftKey ? -12 : -1);
       e.preventDefault();
     }
   }
@@ -289,6 +331,13 @@ export default function PianoRoll(props: Props): JSX.Element {
             </select>
           </label>
         </div>
+        <button
+          class="chip-button hover:chip-button-hover"
+          onClick={quantizeNotes}
+          title="snap every note's start and length to the grid"
+        >
+          Quantize
+        </button>
         <button
           class="chip-button hover:chip-button-hover"
           onClick={props.onClose}
