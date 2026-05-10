@@ -37,10 +37,14 @@ export interface TransportApi {
   loopEnabled: () => boolean;
   /** `[startBeat, endBeat]` of the loop region, or `null` if none is set. */
   loopRegion: () => [number, number] | null;
+  /** Whether a metronome click is mixed into playback. */
+  metronomeEnabled: () => boolean;
   play: (session: Session) => Promise<void>;
   pause: () => Promise<void>;
   stop: () => Promise<void>;
   seek: (beat: number, bpm: number) => Promise<void>;
+  /** Toggle the metronome; if currently playing, re-render and restart. */
+  toggleMetronome: (session: Session) => Promise<void>;
   /** Set the loop region (beats) and enable looping. */
   setLoopRegion: (startBeat: number, endBeat: number, bpm: number) => Promise<void>;
   /** Toggle looping on/off (no-op if no region is set). */
@@ -57,6 +61,7 @@ export function createTransport(): TransportApi {
   const [channels, setChannels] = createSignal(2);
   const [error, setError] = createSignal<string | null>(null);
 
+  const [metronomeEnabled, setMetronomeEnabled] = createSignal(false);
   const [loopEnabled, setLoopEnabled] = createSignal(false);
   const [loopStart, setLoopStart] = createSignal(0);
   const [loopEnd, setLoopEnd] = createSignal(0);
@@ -99,6 +104,16 @@ export function createTransport(): TransportApi {
 
   onCleanup(() => unlisten.forEach((fn) => fn()));
 
+  async function doPlay(session: Session) {
+    setError(null);
+    try {
+      await invoke("transport_play", { session, metronome: metronomeEnabled() });
+      await pushLoop(session.bpm);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   return {
     state,
     positionSamples,
@@ -112,15 +127,8 @@ export function createTransport(): TransportApi {
     error,
     loopEnabled,
     loopRegion,
-    play: async (session) => {
-      setError(null);
-      try {
-        await invoke("transport_play", { session });
-        await pushLoop(session.bpm);
-      } catch (e) {
-        setError(String(e));
-      }
-    },
+    metronomeEnabled,
+    play: doPlay,
     pause: async () => {
       try {
         await invoke("transport_pause");
@@ -160,6 +168,10 @@ export function createTransport(): TransportApi {
       setLoopEnd(0);
       setLoopEnabled(false);
       await pushLoop(bpm);
+    },
+    toggleMetronome: async (session) => {
+      setMetronomeEnabled((v) => !v);
+      if (state() === "playing") await doPlay(session);
     },
   };
 }

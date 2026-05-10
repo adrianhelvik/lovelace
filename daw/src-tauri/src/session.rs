@@ -110,6 +110,17 @@ impl std::error::Error for EmitError {}
 
 impl Session {
     pub fn to_lace(&self) -> Result<String, EmitError> {
+        self.emit(false)
+    }
+
+    /// Same as [`to_lace`], but prepends a metronome track (accent click on the
+    /// first beat of each bar, a quieter click on the rest). Used for playback
+    /// only — `bounce` and the preview use [`to_lace`].
+    pub fn to_lace_with_metronome(&self) -> Result<String, EmitError> {
+        self.emit(true)
+    }
+
+    fn emit(&self, metronome: bool) -> Result<String, EmitError> {
         if self.tracks.is_empty() {
             return Err(EmitError::NoTracks);
         }
@@ -163,10 +174,7 @@ impl Session {
             ));
         }
 
-        // Build a placeholder synth+pattern+track for an all-silent section
-        // so the parser still has something to render when everything is
-        // muted (and no track is soloed).
-        let active_lines: Vec<String> = self
+        let mut section_lines: Vec<String> = self
             .tracks
             .iter()
             .filter(|t| track_active(t))
@@ -185,7 +193,20 @@ impl Session {
             })
             .collect();
 
-        let section_body = if active_lines.is_empty() {
+        if metronome {
+            buf.push_str(&format!(
+                "synth s_metro {{\n  out = sine(@pitch) -> adsr(0.001, 0.03, 0.0, 0.02)\n}}\n\n\
+                 pattern p_metro {{\n  {}\n}}\n\n\
+                 track t_metro {{\n  s_metro plays p_metro\n}}\n\n",
+                metronome_pattern_body(total_song_beats as u32, beats_per_bar as u32)
+            ));
+            section_lines.push(format!("t_metro:{}bars |> volume(0.5)", max_bars));
+        }
+
+        // Build a placeholder synth+pattern+track for an all-silent section
+        // so the parser still has something to render when everything is
+        // muted (and no track is soloed) and the metronome is off.
+        let section_body = if section_lines.is_empty() {
             buf.push_str(&format!(
                 "synth s_silent {{\n  out = sine(@pitch)\n}}\n\n\
                  pattern p_silent {{\n  r:{}bars\n}}\n\n\
@@ -194,7 +215,7 @@ impl Session {
             ));
             format!("t_silent:{}bars", max_bars)
         } else {
-            active_lines.join("\n  + ")
+            section_lines.join("\n  + ")
         };
 
         buf.push_str(&format!(
@@ -213,6 +234,19 @@ impl Session {
 
         Ok(buf)
     }
+}
+
+/// A click on every beat — `C6` on the first beat of each bar, `C5` otherwise —
+/// each a 1/16 note followed by a 3/16 rest (one DAW "beat" = a 1/4 note).
+fn metronome_pattern_body(total_beats: u32, beats_per_bar: u32) -> String {
+    let bpb = beats_per_bar.max(1);
+    (0..total_beats.max(1))
+        .map(|i| {
+            let click = if i % bpb == 0 { "C6" } else { "C5" };
+            format!("{}:1/16 >> r:3/16", click)
+        })
+        .collect::<Vec<_>>()
+        .join(" >> ")
 }
 
 fn track_pattern_body(
@@ -907,6 +941,48 @@ mod tests {
             let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
             assert!(peak > 0.001, "effect `{}` produced silence", fx.kind);
         }
+    }
+
+    #[test]
+    fn metronome_emits_a_parseable_click_track() {
+        let session = three_note_session(); // 1 bar, 4/4
+        let plain = session.to_lace().expect("emit");
+        let with_metro = session.to_lace_with_metronome().expect("emit metro");
+        assert!(!plain.contains("t_metro"), "plain emit must not have a metronome");
+        assert!(with_metro.contains("synth s_metro"), "metro synth missing");
+        assert!(with_metro.contains("pattern p_metro"), "metro pattern missing");
+        assert!(with_metro.contains("t_metro:1bars"), "metro not in section");
+        // Accent on the downbeat, plain click on the others.
+        assert!(with_metro.contains("C6:1/16"), "no accent click: {with_metro}");
+        assert!(with_metro.contains("C5:1/16"), "no regular click: {with_metro}");
+        let parsed = Parser::parse(&with_metro);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{with_metro}", parsed.errors);
+    }
+
+    #[test]
+    fn metronome_renders_audible() {
+        let session = three_note_session();
+        let lace = session.to_lace_with_metronome().expect("emit metro");
+        let samples = render_to_samples(
+            &lace,
+            &RenderConfig {
+                sample_rate: 44100.0,
+                duration_seconds: 2.0,
+                channels: 2,
+                rng_seed: None,
+            },
+        )
+        .expect("render must succeed");
+        let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 0.01, "metronome render silent: peak {peak}");
+    }
+
+    #[test]
+    fn metronome_pattern_body_accents_each_downbeat() {
+        // 2 bars of 3/4 → 6 beats, accent at beats 0 and 3.
+        let body = metronome_pattern_body(6, 3);
+        let clicks: Vec<&str> = body.split(" >> ").filter(|s| s.starts_with('C')).collect();
+        assert_eq!(clicks, vec!["C6:1/16", "C5:1/16", "C5:1/16", "C6:1/16", "C5:1/16", "C5:1/16"]);
     }
 
     #[test]

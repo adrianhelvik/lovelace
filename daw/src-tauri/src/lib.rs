@@ -52,12 +52,21 @@ fn project_extension() -> &'static str {
 }
 
 #[tauri::command]
-fn transport_play(session: Session, engine: State<'_, AudioEngine>) -> Result<(), String> {
+fn transport_play(
+    session: Session,
+    metronome: bool,
+    engine: State<'_, AudioEngine>,
+) -> Result<(), String> {
     if matches!(engine.current_state(), PlayState::Paused) {
         return engine.resume();
     }
 
-    let lace = session.to_lace().map_err(|e| e.to_string())?;
+    let lace = if metronome {
+        session.to_lace_with_metronome()
+    } else {
+        session.to_lace()
+    }
+    .map_err(|e| e.to_string())?;
     let duration_secs = estimate_duration_seconds(&session);
     let samples = lovelace::render_to_samples(
         &lace,

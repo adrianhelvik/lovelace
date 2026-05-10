@@ -22,11 +22,13 @@ interface Props {
   timeSignature: [number, number];
   loopEnabled: boolean;
   loopRegion: [number, number] | null;
+  metronomeEnabled: boolean;
   masterVolume: number;
   onPlayPause: () => void;
   onStop: () => void;
   onToggleLoop: () => void;
   onClearLoop: () => void;
+  onToggleMetronome: () => void;
   onChangeMasterVolume: (next: number) => void;
   onChangeBpm: (next: number) => void;
   onChangeTimeSignature: (next: [number, number]) => void;
@@ -106,6 +108,18 @@ export default function TransportBar(props: Props): JSX.Element {
             </button>
           </Show>
         </div>
+        <button
+          class="transport-button"
+          classList={{ "transport-button-active": props.metronomeEnabled }}
+          onClick={props.onToggleMetronome}
+          title={
+            props.metronomeEnabled
+              ? "Metronome on — click to disable"
+              : "Metronome off — click to enable"
+          }
+        >
+          Metro
+        </button>
       </div>
 
       <div class="flex items-center gap-2 ml-2">

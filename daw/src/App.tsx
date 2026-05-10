@@ -549,11 +549,16 @@ export default function App() {
         timeSignature={session()?.time_signature ?? [4, 4]}
         loopEnabled={transport.loopEnabled()}
         loopRegion={transport.loopRegion()}
+        metronomeEnabled={transport.metronomeEnabled()}
         masterVolume={masterVolume()}
         onPlayPause={handlePlayPause}
         onStop={handleStop}
         onToggleLoop={() => transport.toggleLoop(bpm())}
         onClearLoop={() => transport.clearLoop(bpm())}
+        onToggleMetronome={() => {
+          const s = session();
+          if (s) transport.toggleMetronome(s);
+        }}
         onChangeMasterVolume={handleChangeMasterVolume}
         onChangeBpm={handleChangeBpm}
         onChangeTimeSignature={handleChangeTimeSignature}
