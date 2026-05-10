@@ -17,6 +17,7 @@ interface Props {
   onOpenEffectRack: () => void;
   onChangeVolume: (next: number) => void;
   onChangePan: (next: number) => void;
+  onChangeTranspose: (semitones: number) => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDuplicate: () => void;
@@ -26,6 +27,7 @@ interface Props {
 export default function TrackHeader(props: Props): JSX.Element {
   const volume = () => props.track.volume ?? 1.0;
   const pan = () => props.track.pan ?? 0.0;
+  const transpose = () => props.track.transpose ?? 0;
   const fxCount = () => props.track.effects?.length ?? 0;
 
   return (
@@ -113,6 +115,36 @@ export default function TrackHeader(props: Props): JSX.Element {
           <span class="w-7 text-right shrink-0">
             {pan() === 0 ? "C" : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
           </span>
+        </div>
+        <div class="flex items-center gap-1.5 text-[9px] font-mono text-(--color-text-muted) tabular">
+          <span class="w-3 shrink-0">T</span>
+          <button
+            class="w-4 h-3 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onChangeTranspose(transpose() - 1);
+            }}
+            title="transpose down a semitone"
+          >
+            −
+          </button>
+          <span
+            class="flex-1 text-center cursor-pointer hover:text-(--color-text)"
+            onDblClick={() => props.onChangeTranspose(0)}
+            title="semitones (double-click to reset)"
+          >
+            {transpose() > 0 ? `+${transpose()}` : transpose()} st
+          </span>
+          <button
+            class="w-4 h-3 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onChangeTranspose(transpose() + 1);
+            }}
+            title="transpose up a semitone"
+          >
+            +
+          </button>
         </div>
       </div>
       <div class="flex flex-col gap-0.5 py-2 pr-2 shrink-0">

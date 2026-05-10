@@ -34,6 +34,8 @@ export interface Track {
   volume?: number;
   /** Stereo pan. -1 = full left, 0 = centre, +1 = full right. */
   pan?: number;
+  /** Transpose all the track's notes by this many semitones. */
+  transpose?: number;
   /** Post-instrument effect chain, applied in order. */
   effects?: EffectSpec[];
 }

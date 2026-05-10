@@ -42,6 +42,7 @@ interface Props {
   onOpenEffectRack: (trackId: number) => void;
   onChangeVolume: (trackId: number, volume: number) => void;
   onChangePan: (trackId: number, pan: number) => void;
+  onChangeTranspose: (trackId: number, semitones: number) => void;
   onMoveTrack: (trackId: number, delta: -1 | 1) => void;
   onDuplicateTrack: (trackId: number) => void;
   onRemoveTrack: (trackId: number) => void;
@@ -101,6 +102,7 @@ export default function Arrangement(props: Props): JSX.Element {
                 onOpenEffectRack={() => props.onOpenEffectRack(track.id)}
                 onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
                 onChangePan={(p) => props.onChangePan(track.id, p)}
+                onChangeTranspose={(st) => props.onChangeTranspose(track.id, st)}
                 onMoveUp={() => props.onMoveTrack(track.id, -1)}
                 onMoveDown={() => props.onMoveTrack(track.id, 1)}
                 onDuplicate={() => props.onDuplicateTrack(track.id)}

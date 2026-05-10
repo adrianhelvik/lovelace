@@ -29,6 +29,9 @@ pub struct Track {
     /// Stereo pan. -1.0 = full left, 0 = centre, 1.0 = full right. Default 0.0.
     #[serde(default)]
     pub pan: f64,
+    /// Transpose all the track's notes by this many semitones. Default 0.
+    #[serde(default)]
+    pub transpose: i32,
     /// Post-instrument effect chain, appended to the synth body as
     /// `… -> kind(p1, p2, …)` in declaration order.
     #[serde(default)]
@@ -194,6 +197,9 @@ impl Session {
                 }
                 if t.pan.abs() > 1e-6 {
                     line.push_str(&format!(" |> pan({})", format_float(t.pan)));
+                }
+                if t.transpose != 0 {
+                    line.push_str(&format!(" |> transpose({})", t.transpose));
                 }
                 line
             })
@@ -396,6 +402,7 @@ mod tests {
                 solo: false,
                 volume: 1.0,
                 pan: 0.0,
+                transpose: 0,
                 effects: vec![],
                 clips: vec![Clip {
                     id: 1,
@@ -498,6 +505,7 @@ mod tests {
                     solo: false,
                     volume: 1.0,
                     pan: 0.0,
+                    transpose: 0,
                     effects: vec![],
                     clips: vec![Clip {
                         id: 1,
@@ -521,6 +529,7 @@ mod tests {
                     solo: false,
                     volume: 1.0,
                     pan: 0.0,
+                    transpose: 0,
                     effects: vec![],
                     clips: vec![Clip {
                         id: 2,
@@ -638,6 +647,7 @@ mod tests {
                 solo: false,
                 volume: 1.0,
                 pan: 0.0,
+                transpose: 0,
                 effects: vec![],
                 clips: vec![
                     Clip {
@@ -710,6 +720,7 @@ mod tests {
                 solo: false,
                 volume: 1.0,
                 pan: 0.0,
+                transpose: 0,
                 effects: vec![],
                 clips: vec![
                     Clip {
@@ -748,6 +759,7 @@ mod tests {
                 solo: false,
                 volume: 1.0,
                 pan: 0.0,
+                transpose: 0,
                 effects: vec![],
                 clips: vec![Clip {
                     id: 1,
@@ -1102,6 +1114,43 @@ mod tests {
     }
 
     #[test]
+    fn track_transpose_emits_transform_and_shifts_pitch() {
+        let mut session = three_note_session();
+        session.tracks[0].transpose = 12; // up an octave
+        let lace = session.to_lace().expect("emit");
+        assert!(lace.contains("t_1:1bars |> transpose(12)"), "lace:\n{lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}", parsed.errors);
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: None,
+        };
+        let plain = render_to_samples(&three_note_session().to_lace().unwrap(), &cfg).unwrap();
+        let up = render_to_samples(&lace, &cfg).unwrap();
+        // Both audible, and the transposed render has more high-frequency energy
+        // (cheap proxy: average |sample[i] - sample[i-1]| rises when content is higher).
+        let edge = |s: &[f32]| {
+            s.windows(2).map(|w| (w[1] - w[0]).abs() as f64).sum::<f64>() / s.len() as f64
+        };
+        assert!(up.iter().any(|s| s.abs() > 0.01), "transposed render silent");
+        assert!(
+            edge(&up) > edge(&plain),
+            "transpose(+12) should add high-frequency content: {} vs {}",
+            edge(&up),
+            edge(&plain)
+        );
+    }
+
+    #[test]
+    fn track_transpose_zero_emits_no_transform() {
+        let session = three_note_session(); // transpose defaults to 0
+        let lace = session.to_lace().expect("emit");
+        assert!(!lace.contains("transpose("), "transpose(0) should emit nothing: {lace}");
+    }
+
+    #[test]
     fn master_volume_unity_emits_no_extra_transform() {
         let session = multi_track_session(); // master_volume defaults to 1.0
         let lace = session.to_lace().expect("emit must succeed");
@@ -1122,6 +1171,7 @@ mod tests {
                 solo: false,
                 volume: 1.0,
                 pan: 0.0,
+                transpose: 0,
                 effects: vec![],
                 clips: vec![],
             }],
