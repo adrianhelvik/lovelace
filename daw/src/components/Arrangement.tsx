@@ -1,4 +1,4 @@
-import { For, type JSX } from "solid-js";
+import { For, Show, type JSX } from "solid-js";
 import type { Session } from "../types";
 import { sessionLengthBeats } from "../types";
 import Ruler from "./Ruler";
@@ -26,9 +26,12 @@ interface Props {
   positionBeats: number;
   isPlaying: boolean;
   selectedClipId: number | null;
+  loopRegion: [number, number] | null;
+  loopEnabled: boolean;
   onSelectClip: (clipId: number) => void;
   onOpenClip: (clipId: number) => void;
   onSeekBeat: (beat: number) => void;
+  onSetLoop: (startBeat: number, endBeat: number) => void;
   onAddTrack: () => void;
   onRenameTrack: (trackId: number, name: string) => void;
   onChangeInstrument: (trackId: number, instrument: string) => void;
@@ -67,7 +70,10 @@ export default function Arrangement(props: Props): JSX.Element {
             totalBars={totalBars()}
             beatsPerBar={beatsPerBar()}
             pixelsPerBeat={props.pixelsPerBeat}
+            loopRegion={props.loopRegion}
+            loopEnabled={props.loopEnabled}
             onSeekBeat={props.onSeekBeat}
+            onSetLoop={props.onSetLoop}
           />
         </div>
 
@@ -127,6 +133,25 @@ export default function Arrangement(props: Props): JSX.Element {
             }}
           />
         </div>
+
+        {/* Loop region band over the lanes (below the ruler, which draws its own bracket) */}
+        <Show when={props.loopRegion}>
+          {(r) => (
+            <div
+              class="absolute pointer-events-none border-x"
+              classList={{
+                "bg-(--color-accent)/12 border-(--color-accent)/50": props.loopEnabled,
+                "bg-(--color-text-dim)/[0.06] border-(--color-text-dim)/30": !props.loopEnabled,
+              }}
+              style={{
+                left: `${TRACK_HEADER_WIDTH + r()[0] * props.pixelsPerBeat}px`,
+                width: `${(r()[1] - r()[0]) * props.pixelsPerBeat}px`,
+                top: `${RULER_HEIGHT}px`,
+                bottom: 0,
+              }}
+            />
+          )}
+        </Show>
 
         {/* Playhead overlays from the ruler downward, shifted by header width */}
         <div

@@ -89,6 +89,28 @@ fn transport_seek(beat: f64, bpm: f64, engine: State<'_, AudioEngine>) -> Result
     engine.seek(pos)
 }
 
+/// Set (or clear) the playback loop region, in beats. Mirrors `transport_seek`'s
+/// beats→samples conversion but rounds to whole sample frames so the L/R
+/// channels stay aligned when playback wraps.
+#[tauri::command]
+fn transport_set_loop(
+    enabled: bool,
+    start_beat: f64,
+    end_beat: f64,
+    bpm: f64,
+    engine: State<'_, AudioEngine>,
+) -> Result<(), String> {
+    let frames_per_beat = if bpm > 0.0 {
+        SAMPLE_RATE as f64 * 60.0 / bpm
+    } else {
+        0.0
+    };
+    let to_offset = |beat: f64| -> usize {
+        ((beat.max(0.0) * frames_per_beat).round() as usize) * CHANNELS as usize
+    };
+    engine.set_loop(enabled, to_offset(start_beat), to_offset(end_beat))
+}
+
 #[tauri::command]
 fn bounce_session(session: Session, path: String) -> Result<(), String> {
     let lace = session.to_lace().map_err(|e| e.to_string())?;
@@ -143,6 +165,7 @@ pub fn run() {
             transport_pause,
             transport_stop,
             transport_seek,
+            transport_set_loop,
             bounce_session,
         ])
         .run(tauri::generate_context!())

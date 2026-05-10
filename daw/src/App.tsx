@@ -155,6 +155,9 @@ export default function App() {
       } else if (mod && e.key === "0") {
         e.preventDefault();
         zoomReset();
+      } else if (!mod && (e.key === "l" || e.key === "L")) {
+        e.preventDefault();
+        transport.toggleLoop(bpm());
       }
     };
     window.addEventListener("keydown", handler);
@@ -174,6 +177,7 @@ export default function App() {
     setEmitted("");
     setSelectedClipId(null);
     await transport.stop();
+    await transport.clearLoop(bpm());
   }
 
   async function handleOpen() {
@@ -184,6 +188,7 @@ export default function App() {
     setEmitted("");
     setSelectedClipId(null);
     await transport.stop();
+    await transport.clearLoop(bpm());
   }
 
   async function handleSave() {
@@ -509,8 +514,12 @@ export default function App() {
         beatsPerBar={beatsPerBar()}
         bpm={bpm()}
         timeSignature={session()?.time_signature ?? [4, 4]}
+        loopEnabled={transport.loopEnabled()}
+        loopRegion={transport.loopRegion()}
         onPlayPause={handlePlayPause}
         onStop={handleStop}
+        onToggleLoop={() => transport.toggleLoop(bpm())}
+        onClearLoop={() => transport.clearLoop(bpm())}
         onChangeBpm={handleChangeBpm}
         onChangeTimeSignature={handleChangeTimeSignature}
       />
@@ -538,9 +547,12 @@ export default function App() {
                 positionBeats={transport.positionBeats(bpm())}
                 isPlaying={transport.state() === "playing"}
                 selectedClipId={selectedClipId()}
+                loopRegion={transport.loopRegion()}
+                loopEnabled={transport.loopEnabled()}
                 onSelectClip={handleSelectClip}
                 onOpenClip={handleOpenClip}
                 onSeekBeat={handleSeek}
+                onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}
                 onAddTrack={handleAddTrack}
                 onRenameTrack={handleRenameTrack}
                 onChangeInstrument={handleChangeInstrument}

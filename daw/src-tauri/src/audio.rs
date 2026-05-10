@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,6 +50,11 @@ struct Shared {
     state: AtomicU8,
     sample_rate: AtomicU32,
     channels: AtomicU32,
+    /// When set, playback wraps from `loop_end` back to `loop_start` instead of
+    /// stopping. Offsets are interleaved-sample indices into `buffer`.
+    loop_enabled: AtomicBool,
+    loop_start: AtomicUsize,
+    loop_end: AtomicUsize,
 }
 
 impl Default for Shared {
@@ -60,6 +65,9 @@ impl Default for Shared {
             state: AtomicU8::new(STATE_STOPPED),
             sample_rate: AtomicU32::new(SAMPLE_RATE),
             channels: AtomicU32::new(CHANNELS as u32),
+            loop_enabled: AtomicBool::new(false),
+            loop_start: AtomicUsize::new(0),
+            loop_end: AtomicUsize::new(0),
         }
     }
 }
@@ -74,6 +82,11 @@ enum Cmd {
     Pause,
     Stop,
     Seek(usize),
+    SetLoop {
+        enabled: bool,
+        start: usize,
+        end: usize,
+    },
 }
 
 pub struct AudioEngine {
@@ -141,6 +154,16 @@ impl AudioEngine {
 
     pub fn seek(&self, samples: usize) -> Result<(), String> {
         self.send(Cmd::Seek(samples))
+    }
+
+    /// Set (or clear) the playback loop region. `start`/`end` are interleaved
+    /// sample offsets; an empty or inverted region is treated as disabled.
+    pub fn set_loop(&self, enabled: bool, start: usize, end: usize) -> Result<(), String> {
+        self.send(Cmd::SetLoop {
+            enabled,
+            start,
+            end,
+        })
     }
 
     pub fn current_state(&self) -> PlayState {
@@ -225,6 +248,15 @@ fn audio_control_loop(
                 shared.cursor.store(clamped, Ordering::Release);
                 emit_state(&app, &shared);
             }
+            Cmd::SetLoop {
+                enabled,
+                start,
+                end,
+            } => {
+                shared.loop_start.store(start, Ordering::Release);
+                shared.loop_end.store(end, Ordering::Release);
+                shared.loop_enabled.store(enabled, Ordering::Release);
+            }
         }
     }
     drop(stream);
@@ -257,8 +289,18 @@ fn audio_callback(shared: &Shared, data: &mut [f32]) {
 
     let mut cur = shared.cursor.load(Ordering::Acquire);
     let total = buffer.len();
+
+    // Loop region (interleaved-sample offsets), clamped to the rendered buffer.
+    // An empty or inverted region disables looping.
+    let loop_start = shared.loop_start.load(Ordering::Acquire).min(total);
+    let loop_end = shared.loop_end.load(Ordering::Acquire).min(total);
+    let looping = shared.loop_enabled.load(Ordering::Acquire) && loop_end > loop_start;
+
     let mut idx = 0;
     while idx < data.len() {
+        if looping && cur >= loop_end {
+            cur = loop_start;
+        }
         if cur < total {
             data[idx] = buffer[cur];
             cur += 1;
@@ -306,4 +348,80 @@ fn emit_state(app: &AppHandle, shared: &Shared) {
         channels: shared.channels.load(Ordering::Relaxed),
     };
     let _ = app.emit("transport://state", payload);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playing_shared(buffer: Vec<f32>) -> Shared {
+        let s = Shared::default();
+        *s.buffer.lock().unwrap() = Some(Arc::new(buffer));
+        s.state.store(STATE_PLAYING, Ordering::Release);
+        s
+    }
+
+    #[test]
+    fn callback_without_loop_plays_through_then_stops() {
+        let s = playing_shared(vec![1.0, 2.0, 3.0, 4.0]);
+        let mut out = [9.0f32; 6];
+        audio_callback(&s, &mut out);
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0]);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+        assert_eq!(s.cursor.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn callback_loops_within_region() {
+        // Loop region covers samples 2..6; ask for 10 samples starting at 0.
+        let s = playing_shared(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        s.loop_start.store(2, Ordering::Release);
+        s.loop_end.store(6, Ordering::Release);
+        s.loop_enabled.store(true, Ordering::Release);
+        let mut out = [0.0f32; 10];
+        audio_callback(&s, &mut out);
+        assert_eq!(out, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
+        assert_eq!(s.cursor.load(Ordering::Acquire), 6);
+        // Next block keeps looping.
+        let mut out2 = [0.0f32; 4];
+        audio_callback(&s, &mut out2);
+        assert_eq!(out2, [2.0, 3.0, 4.0, 5.0]);
+    }
+
+    #[test]
+    fn callback_ignores_empty_loop_region() {
+        let s = playing_shared(vec![0.0, 1.0, 2.0, 3.0]);
+        s.loop_start.store(2, Ordering::Release);
+        s.loop_end.store(2, Ordering::Release); // empty
+        s.loop_enabled.store(true, Ordering::Release);
+        let mut out = [0.0f32; 6];
+        audio_callback(&s, &mut out);
+        assert_eq!(out, [0.0, 1.0, 2.0, 3.0, 0.0, 0.0]);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+    }
+
+    #[test]
+    fn callback_clamps_loop_end_to_buffer() {
+        let s = playing_shared(vec![0.0, 1.0, 2.0, 3.0]);
+        s.loop_start.store(1, Ordering::Release);
+        s.loop_end.store(999, Ordering::Release); // past the buffer
+        s.loop_enabled.store(true, Ordering::Release);
+        let mut out = [0.0f32; 8];
+        audio_callback(&s, &mut out);
+        assert_eq!(out, [0.0, 1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 1.0]);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
+    }
+
+    #[test]
+    fn callback_loop_disabled_falls_through() {
+        let s = playing_shared(vec![0.0, 1.0, 2.0, 3.0]);
+        s.loop_start.store(1, Ordering::Release);
+        s.loop_end.store(3, Ordering::Release);
+        s.loop_enabled.store(false, Ordering::Release); // region set but off
+        let mut out = [0.0f32; 6];
+        audio_callback(&s, &mut out);
+        assert_eq!(out, [0.0, 1.0, 2.0, 3.0, 0.0, 0.0]);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+    }
 }

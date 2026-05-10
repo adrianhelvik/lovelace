@@ -20,8 +20,12 @@ interface Props {
   beatsPerBar: number;
   bpm: number;
   timeSignature: [number, number];
+  loopEnabled: boolean;
+  loopRegion: [number, number] | null;
   onPlayPause: () => void;
   onStop: () => void;
+  onToggleLoop: () => void;
+  onClearLoop: () => void;
   onChangeBpm: (next: number) => void;
   onChangeTimeSignature: (next: [number, number]) => void;
 }
@@ -45,6 +49,14 @@ export default function TransportBar(props: Props): JSX.Element {
     setBpmEditing(false);
   }
 
+  const loopLabel = () => {
+    const r = props.loopRegion;
+    if (!r) return "Loop";
+    const startBar = r[0] / props.beatsPerBar + 1;
+    const endBar = r[1] / props.beatsPerBar;
+    return startBar === endBar ? `Loop ${startBar}` : `Loop ${startBar}–${endBar}`;
+  };
+
   return (
     <section class="flex items-center gap-3 px-5 py-2 bg-(--color-surface) border-b border-(--color-border) shrink-0">
       <div class="flex items-center gap-1.5">
@@ -63,6 +75,35 @@ export default function TransportBar(props: Props): JSX.Element {
         >
           Stop
         </button>
+        <div class="flex items-center">
+          <button
+            class="transport-button"
+            classList={{
+              "transport-button-active": props.loopEnabled,
+              "opacity-50 cursor-default": props.loopRegion == null,
+            }}
+            onClick={props.onToggleLoop}
+            disabled={props.loopRegion == null}
+            title={
+              props.loopRegion == null
+                ? "drag on the ruler to set a loop region"
+                : props.loopEnabled
+                  ? "Looping on — click to disable (L)"
+                  : "Looping off — click to enable (L)"
+            }
+          >
+            {loopLabel()}
+          </button>
+          <Show when={props.loopRegion != null}>
+            <button
+              class="px-1.5 py-1 ml-0.5 rounded text-xs text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) leading-none"
+              onClick={props.onClearLoop}
+              title="clear loop region"
+            >
+              ✕
+            </button>
+          </Show>
+        </div>
       </div>
 
       <div class="flex items-center gap-2 ml-2">

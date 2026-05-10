@@ -33,10 +33,20 @@ export interface TransportApi {
   positionBeats: (bpm: number) => number;
   totalBeats: (bpm: number) => number;
   error: () => string | null;
+  /** Whether the loop region is currently active. */
+  loopEnabled: () => boolean;
+  /** `[startBeat, endBeat]` of the loop region, or `null` if none is set. */
+  loopRegion: () => [number, number] | null;
   play: (session: Session) => Promise<void>;
   pause: () => Promise<void>;
   stop: () => Promise<void>;
   seek: (beat: number, bpm: number) => Promise<void>;
+  /** Set the loop region (beats) and enable looping. */
+  setLoopRegion: (startBeat: number, endBeat: number, bpm: number) => Promise<void>;
+  /** Toggle looping on/off (no-op if no region is set). */
+  toggleLoop: (bpm: number) => Promise<void>;
+  /** Remove the loop region entirely. */
+  clearLoop: (bpm: number) => Promise<void>;
 }
 
 export function createTransport(): TransportApi {
@@ -46,6 +56,26 @@ export function createTransport(): TransportApi {
   const [sampleRate, setSampleRate] = createSignal(44100);
   const [channels, setChannels] = createSignal(2);
   const [error, setError] = createSignal<string | null>(null);
+
+  const [loopEnabled, setLoopEnabled] = createSignal(false);
+  const [loopStart, setLoopStart] = createSignal(0);
+  const [loopEnd, setLoopEnd] = createSignal(0);
+  const hasRegion = () => loopEnd() > loopStart();
+  const loopRegion = (): [number, number] | null =>
+    hasRegion() ? [loopStart(), loopEnd()] : null;
+
+  async function pushLoop(bpm: number) {
+    try {
+      await invoke("transport_set_loop", {
+        enabled: loopEnabled() && hasRegion(),
+        startBeat: loopStart(),
+        endBeat: loopEnd(),
+        bpm,
+      });
+    } catch (e) {
+      setError(String(e));
+    }
+  }
 
   let unlisten: Array<() => void> = [];
 
@@ -80,10 +110,13 @@ export function createTransport(): TransportApi {
     totalBeats: (bpm) =>
       samplesToBeats(totalSamples(), channels(), sampleRate(), bpm),
     error,
+    loopEnabled,
+    loopRegion,
     play: async (session) => {
       setError(null);
       try {
         await invoke("transport_play", { session });
+        await pushLoop(session.bpm);
       } catch (e) {
         setError(String(e));
       }
@@ -108,6 +141,25 @@ export function createTransport(): TransportApi {
       } catch (e) {
         setError(String(e));
       }
+    },
+    setLoopRegion: async (startBeat, endBeat, bpm) => {
+      const a = Math.max(0, Math.min(startBeat, endBeat));
+      const b = Math.max(startBeat, endBeat);
+      setLoopStart(a);
+      setLoopEnd(b);
+      setLoopEnabled(b > a);
+      await pushLoop(bpm);
+    },
+    toggleLoop: async (bpm) => {
+      if (!hasRegion()) return;
+      setLoopEnabled((v) => !v);
+      await pushLoop(bpm);
+    },
+    clearLoop: async (bpm) => {
+      setLoopStart(0);
+      setLoopEnd(0);
+      setLoopEnabled(false);
+      await pushLoop(bpm);
     },
   };
 }
