@@ -7,6 +7,7 @@ import { createSessionHistory } from "./history";
 import { copyClips, pasteClips } from "./clipboard";
 import {
   bounceToWav,
+  exportMidi,
   newProject,
   openProject,
   saveProjectAs,
@@ -314,6 +315,23 @@ export default function App() {
         setTimeout(() => setBounceStatus(null), 4000);
       } else {
         setBounceStatus(null);
+      }
+    } catch (e) {
+      setBounceStatus(`error: ${e}`);
+      setTimeout(() => setBounceStatus(null), 6000);
+    }
+  }
+
+  async function handleExportMidi() {
+    const s = session();
+    if (!s) return;
+    try {
+      const result = await exportMidi(s);
+      if (result) {
+        const slash = result.path.lastIndexOf("/");
+        const name = slash >= 0 ? result.path.slice(slash + 1) : result.path;
+        setBounceStatus(`exported ${name}`);
+        setTimeout(() => setBounceStatus(null), 4000);
       }
     } catch (e) {
       setBounceStatus(`error: ${e}`);
@@ -921,6 +939,7 @@ export default function App() {
         onSave={handleSave}
         onSaveAs={handleSaveAs}
         onBounce={handleBounce}
+        onExportMidi={handleExportMidi}
         onShowShortcuts={() => setShowShortcuts(true)}
       />
       <TransportBar

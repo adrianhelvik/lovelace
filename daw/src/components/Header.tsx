@@ -9,6 +9,7 @@ interface Props {
   onSave: () => void;
   onSaveAs: () => void;
   onBounce: () => void;
+  onExportMidi: () => void;
   onShowShortcuts: () => void;
 }
 
@@ -51,6 +52,13 @@ export default function Header(props: Props): JSX.Element {
           title="render to .wav file"
         >
           Bounce…
+        </button>
+        <button
+          class="chip-button hover:chip-button-hover"
+          onClick={props.onExportMidi}
+          title="export to a Standard MIDI File (.mid)"
+        >
+          MIDI…
         </button>
         <span class="w-px h-4 bg-(--color-border) mx-1" />
         <button

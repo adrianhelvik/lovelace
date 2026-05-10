@@ -88,3 +88,15 @@ export async function bounceToWav(
   await invoke("bounce_session", { session, path });
   return { path };
 }
+
+export async function exportMidi(
+  session: Session,
+): Promise<{ path: string } | null> {
+  const path = await saveDialog({
+    defaultPath: "export.mid",
+    filters: [{ name: "Standard MIDI File", extensions: ["mid"] }],
+  });
+  if (!path) return null;
+  await invoke("export_midi", { session, path });
+  return { path };
+}

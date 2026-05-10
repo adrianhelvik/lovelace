@@ -23,6 +23,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-S`, "Save"],
       [`${MOD}-Shift-S`, "Save as…"],
       [`${MOD}-B`, "Bounce to .wav"],
+      ["MIDI… button", "Export to a Standard MIDI File"],
       [`${MOD}-Z`, "Undo"],
       [`${MOD}-Shift-Z / ${MOD}-Y`, "Redo"],
       ["?", "This help"],

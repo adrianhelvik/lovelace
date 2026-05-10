@@ -1,4 +1,5 @@
 mod audio;
+mod midi;
 mod project;
 mod session;
 
@@ -121,6 +122,13 @@ fn transport_set_loop(
     engine.set_loop(enabled, to_offset(start_beat), to_offset(end_beat))
 }
 
+/// Write the session out as a Standard MIDI File (format 1).
+#[tauri::command]
+fn export_midi(session: Session, path: String) -> Result<(), String> {
+    let bytes = midi::session_to_smf(&session);
+    std::fs::write(&path, bytes).map_err(|e| format!("write midi: {e}"))
+}
+
 #[tauri::command]
 fn bounce_session(session: Session, path: String) -> Result<(), String> {
     let lace = session.to_lace().map_err(|e| e.to_string())?;
@@ -177,6 +185,7 @@ pub fn run() {
             transport_seek,
             transport_set_loop,
             bounce_session,
+            export_midi,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
