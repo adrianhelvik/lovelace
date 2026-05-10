@@ -25,10 +25,10 @@ interface Props {
   pixelsPerBeat: number;
   positionBeats: number;
   isPlaying: boolean;
-  selectedClipId: number | null;
+  selectedClipIds: ReadonlySet<number>;
   loopRegion: [number, number] | null;
   loopEnabled: boolean;
-  onSelectClip: (clipId: number) => void;
+  onSelectClip: (clipId: number, additive: boolean) => void;
   onOpenClip: (clipId: number) => void;
   onToggleClipMute: (clipId: number) => void;
   onSeekBeat: (beat: number) => void;
@@ -47,7 +47,11 @@ interface Props {
   onDuplicateTrack: (trackId: number) => void;
   onRemoveTrack: (trackId: number) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
-  onMoveClip: (clipId: number, newStartBars: number) => void;
+  /** Live arrangement move-drag offset (bars), or null when idle. */
+  clipDragDeltaBars: number | null;
+  onClipMoveStart: (anchorClipId: number) => void;
+  onClipMoveMove: (anchorClipId: number, dxBars: number) => void;
+  onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
 }
 
@@ -115,12 +119,15 @@ export default function Arrangement(props: Props): JSX.Element {
                 totalBars={totalBars()}
                 beatsPerBar={beatsPerBar()}
                 pixelsPerBeat={props.pixelsPerBeat}
-                selectedClipId={props.selectedClipId}
+                selectedClipIds={props.selectedClipIds}
+                clipDragDeltaBars={props.clipDragDeltaBars}
                 onSelectClip={props.onSelectClip}
                 onOpenClip={props.onOpenClip}
                 onToggleClipMute={props.onToggleClipMute}
                 onCreateClipAt={props.onCreateClipAt}
-                onMoveClip={props.onMoveClip}
+                onClipMoveStart={props.onClipMoveStart}
+                onClipMoveMove={props.onClipMoveMove}
+                onClipMoveEnd={props.onClipMoveEnd}
                 onResizeClip={props.onResizeClip}
               />
             </div>

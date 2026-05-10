@@ -6,7 +6,7 @@
 import type { Clip, Note } from "./types";
 
 let notesBuf: Note[] | null = null;
-let clipBuf: { clip: Clip; trackIndex: number } | null = null;
+let clipsBuf: Array<{ clip: Clip; trackIndex: number }> | null = null;
 
 const cloneNote = (n: Note): Note => ({ ...n });
 const cloneClip = (c: Clip): Clip => ({
@@ -32,16 +32,20 @@ export function hasNotes(): boolean {
   return notesBuf !== null;
 }
 
-/** Copy a clip together with the index of the track it lived on, so paste can
- *  land it back on the same track. */
-export function copyClip(clip: Clip, trackIndex: number): void {
-  clipBuf = { clip: cloneClip(clip), trackIndex };
+/** Copy one or more clips, each with the index of the track it lived on, so
+ *  paste can land them back on the same tracks (preserving relative track and
+ *  bar offsets). */
+export function copyClips(items: Array<{ clip: Clip; trackIndex: number }>): void {
+  if (items.length === 0) return;
+  clipsBuf = items.map((it) => ({ clip: cloneClip(it.clip), trackIndex: it.trackIndex }));
 }
 
-export function pasteClip(): { clip: Clip; trackIndex: number } | null {
-  return clipBuf ? { clip: cloneClip(clipBuf.clip), trackIndex: clipBuf.trackIndex } : null;
+export function pasteClips(): Array<{ clip: Clip; trackIndex: number }> | null {
+  return clipsBuf
+    ? clipsBuf.map((it) => ({ clip: cloneClip(it.clip), trackIndex: it.trackIndex }))
+    : null;
 }
 
-export function hasClip(): boolean {
-  return clipBuf !== null;
+export function hasClips(): boolean {
+  return clipsBuf !== null;
 }

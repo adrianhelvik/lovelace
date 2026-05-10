@@ -15,23 +15,48 @@ interface Props {
   trackHeight: number;
   trackColor: string;
   selected?: boolean;
-  onSelect?: () => void;
+  /** Live move offset (in bars) of the in-progress arrangement drag, or `null`
+   *  when no drag is active. Selected clips render shifted by this amount; the
+   *  commit happens once on pointer-up so the session isn't churned mid-drag
+   *  (which would tear down this element via `<For>` reconciliation). */
+  dragDeltaBars?: number | null;
+  /** Click. `additive` (shift-click) toggles this clip in/out of the
+   *  selection without starting a drag. */
+  onSelect?: (additive: boolean) => void;
   onOpen?: () => void;
   onToggleMute?: () => void;
-  onMove?: (clipId: number, newStartBars: number) => void;
+  /** A move drag began on this clip. */
+  onMoveStart?: (anchorClipId: number) => void;
+  /** Move-drag progress: `dxBars` is the *unsnapped* delta from drag start. */
+  onMoveMove?: (anchorClipId: number, dxBars: number) => void;
+  /** The move drag ended — commit whatever `dragDeltaBars` settled on. */
+  onMoveEnd?: () => void;
+  /** Commit a new clip length (resize ends — single setSession). */
   onResize?: (clipId: number, newLengthBars: number) => void;
 }
 
-type LocalDrag =
-  | null
-  | { kind: "move"; pointerStartX: number; originStartBars: number }
-  | { kind: "resize"; pointerStartX: number; originLengthBars: number };
+type DragState = null | { kind: "move" } | { kind: "resize"; originLen: number };
 
 export default function Clip(props: Props): JSX.Element {
-  const left = () => props.clip.start_bars * props.beatsPerBar * props.pixelsPerBeat;
-  const width = () => props.clip.length_bars * props.beatsPerBar * props.pixelsPerBeat;
+  const baseLeftPx = () => props.clip.start_bars * props.beatsPerBar * props.pixelsPerBeat;
 
-  const [drag, setDrag] = createSignal<LocalDrag>(null);
+  // Live resize delta (bars) while this clip is being resized; null otherwise.
+  const [resizeDeltaBars, setResizeDeltaBars] = createSignal<number | null>(null);
+  const displayLengthBars = () => {
+    const rd = resizeDeltaBars();
+    return rd === null
+      ? props.clip.length_bars
+      : Math.max(SNAP_BARS, snapBars(props.clip.length_bars + rd));
+  };
+  const widthPx = () => displayLengthBars() * props.beatsPerBar * props.pixelsPerBeat;
+  // Selected clips follow the arrangement's live drag delta.
+  const moveOffsetPx = () =>
+    props.selected && props.dragDeltaBars != null
+      ? props.dragDeltaBars * props.beatsPerBar * props.pixelsPerBeat
+      : 0;
+
+  const [dragState, setDragState] = createSignal<DragState>(null);
+  let pointerStartX = 0;
 
   const noteRange = createMemo(() => {
     if (props.clip.notes.length === 0) return { min: 60, max: 72 };
@@ -42,7 +67,7 @@ export default function Clip(props: Props): JSX.Element {
     return { min: min - padding, max: max + padding };
   });
 
-  const totalBeats = () => props.clip.length_bars * props.beatsPerBar;
+  const totalBeats = () => displayLengthBars() * props.beatsPerBar;
   const label = () =>
     props.clip.name && props.clip.name.length > 0
       ? props.clip.name
@@ -52,12 +77,14 @@ export default function Clip(props: Props): JSX.Element {
     e.stopPropagation();
     if (e.button !== 0) return;
     e.preventDefault();
-    props.onSelect?.();
-    setDrag({
-      kind: "move",
-      pointerStartX: e.clientX,
-      originStartBars: props.clip.start_bars,
-    });
+    if (e.shiftKey) {
+      props.onSelect?.(true); // shift-click toggles selection; no drag
+      return;
+    }
+    props.onSelect?.(false);
+    pointerStartX = e.clientX;
+    setDragState({ kind: "move" });
+    props.onMoveStart?.(props.clip.id);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
@@ -65,35 +92,37 @@ export default function Clip(props: Props): JSX.Element {
     e.stopPropagation();
     if (e.button !== 0) return;
     e.preventDefault();
-    props.onSelect?.();
-    setDrag({
-      kind: "resize",
-      pointerStartX: e.clientX,
-      originLengthBars: props.clip.length_bars,
-    });
+    props.onSelect?.(false);
+    pointerStartX = e.clientX;
+    setDragState({ kind: "resize", originLen: props.clip.length_bars });
+    setResizeDeltaBars(0);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
   function onPointerMove(e: PointerEvent) {
-    const d = drag();
+    const d = dragState();
     if (!d) return;
-    const dxPx = e.clientX - d.pointerStartX;
-    const dxBars = dxPx / (props.beatsPerBar * props.pixelsPerBeat);
+    const dxBars = (e.clientX - pointerStartX) / (props.beatsPerBar * props.pixelsPerBeat);
     if (d.kind === "move") {
-      props.onMove?.(
-        props.clip.id,
-        snapBars(d.originStartBars + dxBars),
-      );
-    } else if (d.kind === "resize") {
-      props.onResize?.(
-        props.clip.id,
-        Math.max(SNAP_BARS, snapBars(d.originLengthBars + dxBars)),
-      );
+      props.onMoveMove?.(props.clip.id, dxBars);
+    } else {
+      setResizeDeltaBars(dxBars);
     }
   }
 
   function onPointerUp() {
-    setDrag(null);
+    const d = dragState();
+    if (!d) return;
+    setDragState(null);
+    if (d.kind === "move") {
+      props.onMoveEnd?.();
+    } else {
+      const finalLen = Math.max(SNAP_BARS, snapBars(d.originLen + (resizeDeltaBars() ?? 0)));
+      setResizeDeltaBars(null);
+      if (Math.abs(finalLen - props.clip.length_bars) > 1e-9) {
+        props.onResize?.(props.clip.id, finalLen);
+      }
+    }
   }
 
   return (
@@ -105,8 +134,9 @@ export default function Clip(props: Props): JSX.Element {
         "opacity-45": !!props.clip.muted,
       }}
       style={{
-        left: `${left()}px`,
-        width: `${width()}px`,
+        left: `${baseLeftPx()}px`,
+        width: `${widthPx()}px`,
+        transform: moveOffsetPx() !== 0 ? `translateX(${moveOffsetPx()}px)` : undefined,
         "background-color": props.trackColor,
         "box-shadow": "inset 0 1px 0 rgba(255,255,255,0.08), 0 1px 2px rgba(0,0,0,0.3)",
       }}
@@ -118,7 +148,7 @@ export default function Clip(props: Props): JSX.Element {
         e.stopPropagation();
         props.onOpen?.();
       }}
-      title="drag to move · drag right edge to resize · double-click to edit notes"
+      title="drag to move · shift-click to multi-select · drag right edge to resize · double-click to edit notes"
     >
       <div class="absolute inset-0 bg-gradient-to-b from-white/10 to-black/20 pointer-events-none" />
       <div class="absolute top-1 left-2 right-7 text-[11px] font-medium text-white/90 truncate pointer-events-none">

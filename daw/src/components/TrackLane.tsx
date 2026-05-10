@@ -15,12 +15,16 @@ interface Props {
   totalBars: number;
   beatsPerBar: number;
   pixelsPerBeat: number;
-  selectedClipId: number | null;
-  onSelectClip: (clipId: number) => void;
+  selectedClipIds: ReadonlySet<number>;
+  /** Live arrangement move-drag offset (bars), or null when idle. */
+  clipDragDeltaBars: number | null;
+  onSelectClip: (clipId: number, additive: boolean) => void;
   onOpenClip: (clipId: number) => void;
   onToggleClipMute: (clipId: number) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
-  onMoveClip: (clipId: number, newStartBars: number) => void;
+  onClipMoveStart: (anchorClipId: number) => void;
+  onClipMoveMove: (anchorClipId: number, dxBars: number) => void;
+  onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
 }
 
@@ -76,11 +80,14 @@ export default function TrackLane(props: Props): JSX.Element {
               pixelsPerBeat={props.pixelsPerBeat}
               trackHeight={props.height}
               trackColor={props.trackColor}
-              selected={props.selectedClipId === clip.id}
-              onSelect={() => props.onSelectClip(clip.id)}
+              selected={props.selectedClipIds.has(clip.id)}
+              dragDeltaBars={props.clipDragDeltaBars}
+              onSelect={(additive) => props.onSelectClip(clip.id, additive)}
               onOpen={() => props.onOpenClip(clip.id)}
               onToggleMute={() => props.onToggleClipMute(clip.id)}
-              onMove={props.onMoveClip}
+              onMoveStart={props.onClipMoveStart}
+              onMoveMove={props.onClipMoveMove}
+              onMoveEnd={props.onClipMoveEnd}
               onResize={props.onResizeClip}
             />
           </div>

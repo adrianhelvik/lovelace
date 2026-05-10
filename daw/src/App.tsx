@@ -4,7 +4,7 @@ import type { Clip, EffectSpec, Session, Track } from "./types";
 import { sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createSessionHistory } from "./history";
-import { copyClip, pasteClip } from "./clipboard";
+import { copyClips, pasteClips } from "./clipboard";
 import {
   bounceToWav,
   newProject,
@@ -80,8 +80,26 @@ export default function App() {
   const setSession = history.setSession;
   const [projectPath, setProjectPath] = createSignal<string | null>(null);
   const [emitted, setEmitted] = createSignal("");
-  const [selectedClipId, setSelectedClipId] = createSignal<number | null>(null);
+  const [selectedClipIds, setSelectedClipIds] = createSignal<ReadonlySet<number>>(new Set<number>());
   const [editingClipId, setEditingClipId] = createSignal<number | null>(null);
+  // Arrangement clip move-drag. `clipDragOrigins` holds each dragged clip's
+  // start_bars at drag start; `clipDragDelta` is the live (bars) offset the
+  // selected clips render with — both null when no drag is active.
+  let clipDragOrigins: Map<number, number> | null = null;
+  const [clipDragDelta, setClipDragDelta] = createSignal<number | null>(null);
+
+  const selectClips = (ids: Iterable<number>) => setSelectedClipIds(new Set<number>(ids));
+  const clearClipSelection = () => setSelectedClipIds(new Set<number>());
+  /** The one selected clip — or `null` when zero / many are selected. Used by
+   *  ops that need an unambiguous target (split, the piano roll, …). */
+  const soleSelectedClipId = (): number | null => {
+    const s = selectedClipIds();
+    return s.size === 1 ? [...s][0]! : null;
+  };
+  const allClipIds = (): number[] => {
+    const s = session();
+    return s ? s.tracks.flatMap((t) => t.clips.map((c) => c.id)) : [];
+  };
   const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
@@ -129,10 +147,10 @@ export default function App() {
         return;
       }
       if ((e.key === "Backspace" || e.key === "Delete") && !mod) {
-        // Delete selected clip from arrangement (piano roll handles its own delete)
-        if (editingClipId() == null && selectedClipId() != null) {
+        // Delete selected clip(s) — the piano roll handles its own delete.
+        if (editingClipId() == null && selectedClipIds().size > 0) {
           e.preventDefault();
-          handleRemoveClip(selectedClipId()!);
+          handleRemoveSelectedClips();
           return;
         }
       }
@@ -152,31 +170,37 @@ export default function App() {
       } else if (mod && (e.key === "b" || e.key === "B")) {
         e.preventDefault();
         handleBounce();
+      } else if (mod && (e.key === "a" || e.key === "A")) {
+        // Piano roll owns ⌘A while it's open (select all notes).
+        if (editingClipId() == null) {
+          e.preventDefault();
+          selectClips(allClipIds());
+        }
       } else if (mod && (e.key === "d" || e.key === "D")) {
         e.preventDefault();
-        if (editingClipId() == null && selectedClipId() != null) {
-          handleDuplicateClip(selectedClipId()!);
+        if (editingClipId() == null && selectedClipIds().size > 0) {
+          handleDuplicateSelectedClips();
         }
       } else if (mod && (e.key === "e" || e.key === "E")) {
         e.preventDefault();
-        if (editingClipId() == null && selectedClipId() != null) {
-          handleSplitClip(selectedClipId()!);
+        if (editingClipId() == null && soleSelectedClipId() != null) {
+          handleSplitClip(soleSelectedClipId()!);
         }
       } else if (mod && (e.key === "c" || e.key === "C")) {
         // Piano roll owns C/X/V while it's open (note clipboard).
-        if (editingClipId() == null && selectedClipId() != null) {
+        if (editingClipId() == null && selectedClipIds().size > 0) {
           e.preventDefault();
-          handleCopyClip(selectedClipId()!);
+          handleCopySelectedClips();
         }
       } else if (mod && (e.key === "x" || e.key === "X")) {
-        if (editingClipId() == null && selectedClipId() != null) {
+        if (editingClipId() == null && selectedClipIds().size > 0) {
           e.preventDefault();
-          handleCutClip(selectedClipId()!);
+          handleCutSelectedClips();
         }
       } else if (mod && (e.key === "v" || e.key === "V")) {
         if (editingClipId() == null) {
           e.preventDefault();
-          handlePasteClip();
+          handlePasteClips();
         }
       } else if (mod && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
         e.preventDefault();
@@ -230,7 +254,7 @@ export default function App() {
     history.resetSession(await newProject());
     setProjectPath(null);
     setEmitted("");
-    setSelectedClipId(null);
+    clearClipSelection();
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
     await transport.stop();
@@ -244,7 +268,7 @@ export default function App() {
     history.resetSession(result.session);
     setProjectPath(result.path);
     setEmitted("");
-    setSelectedClipId(null);
+    clearClipSelection();
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
     await transport.stop();
@@ -315,8 +339,21 @@ export default function App() {
     await transport.seek(beat, bpm());
   }
 
-  function handleSelectClip(clipId: number) {
-    setSelectedClipId(clipId);
+  /** Clip click. `additive` (shift-click) toggles the clip in/out of the
+   *  selection; a plain click selects only that clip — unless it's already
+   *  part of the selection, in which case the selection is kept so the whole
+   *  group can be dragged. Also clears the drag-origin cache. */
+  function handleSelectClip(clipId: number, additive: boolean) {
+    clipDragOrigins = null;
+    if (additive) {
+      setSelectedClipIds((s) => {
+        const n = new Set<number>(s);
+        n.has(clipId) ? n.delete(clipId) : n.add(clipId);
+        return n;
+      });
+    } else if (!selectedClipIds().has(clipId)) {
+      selectClips([clipId]);
+    }
   }
 
   async function handleChangeBpm(next: number) {
@@ -529,9 +566,7 @@ export default function App() {
       if (editingClipId() != null && removedClipIds.has(editingClipId()!)) {
         setEditingClipId(null);
       }
-      if (selectedClipId() != null && removedClipIds.has(selectedClipId()!)) {
-        setSelectedClipId(null);
-      }
+      setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => !removedClipIds.has(id))));
       if (libraryTrackId() === trackId) setLibraryTrackId(null);
       if (effectRackTrackId() === trackId) setEffectRackTrackId(null);
       return next;
@@ -539,7 +574,7 @@ export default function App() {
   }
 
   function handleOpenClip(clipId: number) {
-    setSelectedClipId(clipId);
+    selectClips([clipId]);
     setEditingClipId(clipId);
   }
 
@@ -565,47 +600,90 @@ export default function App() {
   }
 
   function handleCreateClipAt(trackId: number, startBars: number) {
+    const cur = session();
+    if (!cur) return;
+    const newId = nextId(cur.tracks.flatMap((t) => t.clips.map((c) => c.id)));
     history.beginTransaction();
-    setSession((s) => {
-      if (!s) return s;
-      const allClipIds = s.tracks.flatMap((t) => t.clips.map((c) => c.id));
-      const newId = nextId(allClipIds);
-      return {
-        ...s,
-        tracks: s.tracks.map((t) =>
-          t.id === trackId
-            ? {
-                ...t,
-                clips: [
-                  ...t.clips,
-                  {
-                    id: newId,
-                    start_bars: startBars,
-                    length_bars: 1,
-                    notes: [],
-                  },
-                ],
-              }
-            : t,
-        ),
-      };
-    });
-    setSelectedClipId(null);
-  }
-
-  function handleMoveClip(clipId: number, newStartBars: number) {
     setSession((s) =>
       s
         ? {
             ...s,
-            tracks: s.tracks.map((t) => ({
-              ...t,
-              clips: t.clips.map((c) =>
-                c.id === clipId ? { ...c, start_bars: newStartBars } : c,
-              ),
-            })),
+            tracks: s.tracks.map((t) =>
+              t.id === trackId
+                ? {
+                    ...t,
+                    clips: [
+                      ...t.clips,
+                      { id: newId, start_bars: startBars, length_bars: 1, notes: [] },
+                    ],
+                  }
+                : t,
+            ),
           }
         : s,
+    );
+    selectClips([newId]);
+  }
+
+  // --- Arrangement clip move-drag (deferred commit) -------------------------
+  // While a clip is dragged we don't touch the session — that would replace
+  // the track array and tear down the clip elements via `<For>` reconciliation
+  // mid-drag. Instead `clipDragDelta` carries a live offset (bars) that the
+  // selected clips render with; on pointer-up we commit it in one setSession.
+
+  function handleClipMoveStart(anchorClipId: number) {
+    const s = session();
+    if (!s) {
+      clipDragOrigins = null;
+      return;
+    }
+    const sel = selectedClipIds();
+    const ids = sel.has(anchorClipId) && sel.size > 1 ? sel : new Set<number>([anchorClipId]);
+    clipDragOrigins = new Map();
+    for (const t of s.tracks) {
+      for (const c of t.clips) {
+        if (ids.has(c.id)) clipDragOrigins.set(c.id, c.start_bars);
+      }
+    }
+    setClipDragDelta(0);
+  }
+
+  function handleClipMoveMove(anchorClipId: number, dxBars: number) {
+    const origins = clipDragOrigins;
+    if (!origins) return;
+    const anchorOrigin = origins.get(anchorClipId);
+    if (anchorOrigin === undefined) return;
+    const snapped =
+      Math.max(0, Math.round((anchorOrigin + dxBars) / CLIP_SNAP_BARS) * CLIP_SNAP_BARS);
+    // Don't let any clip in the group slide past bar 0.
+    const minOrigin = Math.min(...origins.values());
+    setClipDragDelta(Math.max(snapped - anchorOrigin, -minOrigin));
+  }
+
+  function handleClipMoveEnd() {
+    const origins = clipDragOrigins;
+    const delta = clipDragDelta();
+    clipDragOrigins = null;
+    setClipDragDelta(null);
+    if (!origins || delta === null || Math.abs(delta) < 1e-9) return;
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              t.clips.some((c) => origins.has(c.id))
+                ? {
+                    ...t,
+                    clips: t.clips.map((c) => {
+                      const o = origins.get(c.id);
+                      return o === undefined ? c : { ...c, start_bars: Math.max(0, o + delta) };
+                    }),
+                  }
+                : t,
+            ),
+          }
+        : cur,
     );
   }
 
@@ -625,7 +703,10 @@ export default function App() {
     );
   }
 
-  function handleRemoveClip(clipId: number) {
+  /** Remove every clip in `ids`, closing the piano roll if its clip went and
+   *  dropping the gone clips from the selection. */
+  function handleRemoveClips(ids: ReadonlySet<number>) {
+    if (ids.size === 0) return;
     history.beginTransaction();
     setSession((s) =>
       s
@@ -633,31 +714,32 @@ export default function App() {
             ...s,
             tracks: s.tracks.map((t) => ({
               ...t,
-              clips: t.clips.filter((c) => c.id !== clipId),
+              clips: t.clips.filter((c) => !ids.has(c.id)),
             })),
           }
         : s,
     );
-    if (editingClipId() === clipId) setEditingClipId(null);
-    if (selectedClipId() === clipId) setSelectedClipId(null);
+    const eid = editingClipId();
+    if (eid != null && ids.has(eid)) setEditingClipId(null);
+    setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => !ids.has(id))));
   }
 
-  function handleDuplicateClip(clipId: number) {
-    const s = session();
-    if (!s) return;
-    const trackIdx = s.tracks.findIndex((t) => t.clips.some((c) => c.id === clipId));
-    if (trackIdx < 0) return;
-    const track = s.tracks[trackIdx];
-    const src = track.clips.find((c) => c.id === clipId)!;
-    // Place the copy right after the source; if that lands on another clip,
-    // skip past it so duplicates land in free space (overlap is allowed now,
-    // but stacking the copy exactly on top of a neighbour is rarely wanted).
+  function handleRemoveSelectedClips() {
+    handleRemoveClips(selectedClipIds());
+  }
+
+  /** Position for a duplicate of `src` on `track`: right after it, sliding past
+   *  any existing clip it would land on (overlap is allowed in general, but a
+   *  copy stacked exactly on a neighbour is rarely wanted). `extra` are clips
+   *  already queued for the same track this pass, so a multi-duplicate of
+   *  back-to-back clips fans them out instead of stacking. */
+  function clipCopyStart(track: Track, src: Clip, extra: Clip[]): number {
     let start = src.start_bars + src.length_bars;
-    const sorted = [...track.clips].sort((a, b) => a.start_bars - b.start_bars);
+    const others = [...track.clips, ...extra];
     let moved = true;
     while (moved) {
       moved = false;
-      for (const c of sorted) {
+      for (const c of others) {
         const cEnd = c.start_bars + c.length_bars;
         if (start < cEnd - 1e-9 && start + src.length_bars > c.start_bars + 1e-9) {
           start = cEnd;
@@ -665,27 +747,44 @@ export default function App() {
         }
       }
     }
-    const newId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
-    const copy: Clip = {
-      id: newId,
-      start_bars: start,
-      length_bars: src.length_bars,
-      notes: src.notes.map((n) => ({ ...n })),
-      name: src.name,
-      muted: src.muted,
-    };
+    return start;
+  }
+
+  function handleDuplicateSelectedClips() {
+    const s = session();
+    if (!s) return;
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const additions = new Map<number, Clip[]>(); // track index -> new clips
+    const newIds: number[] = [];
+    s.tracks.forEach((track, ti) => {
+      for (const src of track.clips) {
+        if (!ids.has(src.id)) continue;
+        const queued = additions.get(ti) ?? [];
+        const copy: Clip = {
+          ...src,
+          id: nextClipId++,
+          start_bars: clipCopyStart(track, src, queued),
+          notes: src.notes.map((n) => ({ ...n })),
+        };
+        newIds.push(copy.id);
+        additions.set(ti, [...queued, copy]);
+      }
+    });
+    if (newIds.length === 0) return;
     history.beginTransaction();
     setSession((cur) =>
       cur
         ? {
             ...cur,
-            tracks: cur.tracks.map((t) =>
-              t.id === track.id ? { ...t, clips: [...t.clips, copy] } : t,
+            tracks: cur.tracks.map((t, i) =>
+              additions.has(i) ? { ...t, clips: [...t.clips, ...additions.get(i)!] } : t,
             ),
           }
         : cur,
     );
-    setSelectedClipId(newId);
+    selectClips(newIds);
   }
 
   /** Split the selected clip in two at the playhead (snapped to a quarter-bar). */
@@ -731,47 +830,66 @@ export default function App() {
           }
         : cur,
     );
-    setSelectedClipId(right.id);
+    selectClips([right.id]);
   }
 
-  function handleCopyClip(clipId: number) {
+  /** Collect the selected clips with the index of the track each lives on. */
+  function selectedClipItems(): Array<{ clip: Clip; trackIndex: number }> {
     const s = session();
-    if (!s) return;
-    const trackIdx = s.tracks.findIndex((t) => t.clips.some((c) => c.id === clipId));
-    if (trackIdx < 0) return;
-    const clip = s.tracks[trackIdx].clips.find((c) => c.id === clipId)!;
-    copyClip(clip, trackIdx);
+    if (!s) return [];
+    const ids = selectedClipIds();
+    const items: Array<{ clip: Clip; trackIndex: number }> = [];
+    s.tracks.forEach((t, ti) => {
+      for (const c of t.clips) if (ids.has(c.id)) items.push({ clip: c, trackIndex: ti });
+    });
+    return items;
   }
 
-  function handleCutClip(clipId: number) {
-    handleCopyClip(clipId);
-    handleRemoveClip(clipId);
+  function handleCopySelectedClips() {
+    copyClips(selectedClipItems());
   }
 
-  /** Paste the buffered clip onto its original track (clamped to the track
-   *  count) at the playhead, snapped to a quarter-bar. */
-  function handlePasteClip() {
-    const buf = pasteClip();
+  function handleCutSelectedClips() {
+    handleCopySelectedClips();
+    handleRemoveSelectedClips();
+  }
+
+  /** Paste the buffered clips back onto their original tracks (clamped to the
+   *  track count), with the group anchored at the playhead (snapped to a
+   *  quarter-bar) and relative bar offsets preserved; select the new clips. */
+  function handlePasteClips() {
+    const buf = pasteClips();
     const s = session();
-    if (!buf || !s || s.tracks.length === 0) return;
-    const trackIdx = Math.min(buf.trackIndex, s.tracks.length - 1);
+    if (!buf || buf.length === 0 || !s || s.tracks.length === 0) return;
+    const minBar = Math.min(...buf.map((it) => it.clip.start_bars));
     const bpb = s.time_signature[0];
     const playheadBars = transport.positionBeats(s.bpm) / bpb;
-    const startBars = Math.max(0, Math.round(playheadBars / CLIP_SNAP_BARS) * CLIP_SNAP_BARS);
-    const newId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
-    const copy: Clip = { ...buf.clip, id: newId, start_bars: startBars };
+    const anchor = Math.max(0, Math.round(playheadBars / CLIP_SNAP_BARS) * CLIP_SNAP_BARS);
+    let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const additions = new Map<number, Clip[]>();
+    const newIds: number[] = [];
+    for (const it of buf) {
+      const ti = Math.min(it.trackIndex, s.tracks.length - 1);
+      const copy: Clip = {
+        ...it.clip,
+        id: nextClipId++,
+        start_bars: Math.max(0, anchor + (it.clip.start_bars - minBar)),
+      };
+      newIds.push(copy.id);
+      additions.set(ti, [...(additions.get(ti) ?? []), copy]);
+    }
     history.beginTransaction();
     setSession((cur) =>
       cur
         ? {
             ...cur,
             tracks: cur.tracks.map((t, i) =>
-              i === trackIdx ? { ...t, clips: [...t.clips, copy] } : t,
+              additions.has(i) ? { ...t, clips: [...t.clips, ...additions.get(i)!] } : t,
             ),
           }
         : cur,
     );
-    setSelectedClipId(newId);
+    selectClips(newIds);
   }
 
   function handlePianoRollClose() {
@@ -852,7 +970,7 @@ export default function App() {
                 pixelsPerBeat={pixelsPerBeat()}
                 positionBeats={transport.positionBeats(bpm())}
                 isPlaying={transport.state() === "playing"}
-                selectedClipId={selectedClipId()}
+                selectedClipIds={selectedClipIds()}
                 loopRegion={transport.loopRegion()}
                 loopEnabled={transport.loopEnabled()}
                 onSelectClip={handleSelectClip}
@@ -874,7 +992,10 @@ export default function App() {
                 onDuplicateTrack={handleDuplicateTrack}
                 onRemoveTrack={handleRemoveTrack}
                 onCreateClipAt={handleCreateClipAt}
-                onMoveClip={handleMoveClip}
+                clipDragDeltaBars={clipDragDelta()}
+                onClipMoveStart={handleClipMoveStart}
+                onClipMoveMove={handleClipMoveMove}
+                onClipMoveEnd={handleClipMoveEnd}
                 onResizeClip={handleResizeClip}
               />
               <Show when={editingClipInfo()}>
