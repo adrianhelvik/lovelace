@@ -5,6 +5,7 @@ import InlineEdit from "./InlineEdit";
 interface Props {
   track: Track;
   index: number;
+  isLast: boolean;
   trackColor: string;
   height: number;
   width: number;
@@ -16,6 +17,9 @@ interface Props {
   onOpenEffectRack: () => void;
   onChangeVolume: (next: number) => void;
   onChangePan: (next: number) => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  onDuplicate: () => void;
   onRemove: () => void;
 }
 
@@ -145,16 +149,50 @@ export default function TrackHeader(props: Props): JSX.Element {
           S
         </button>
       </div>
-      <button
-        class="absolute top-0.5 right-7 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:bg-red-900/50 hover:text-red-200 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity"
-        title="remove track"
-        onClick={(e) => {
-          e.stopPropagation();
-          if (confirm(`Remove track "${props.track.name}"?`)) props.onRemove();
-        }}
-      >
-        ×
-      </button>
+      <div class="absolute top-0.5 right-0.5 flex gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity bg-(--color-surface)/80 rounded">
+        <button
+          class="w-4 h-4 rounded text-[10px] leading-none text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text) disabled:opacity-25"
+          disabled={props.index === 0}
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onMoveUp();
+          }}
+          title="move track up"
+        >
+          ↑
+        </button>
+        <button
+          class="w-4 h-4 rounded text-[10px] leading-none text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text) disabled:opacity-25"
+          disabled={props.isLast}
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onMoveDown();
+          }}
+          title="move track down"
+        >
+          ↓
+        </button>
+        <button
+          class="w-4 h-4 rounded text-[10px] leading-none text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onDuplicate();
+          }}
+          title="duplicate track"
+        >
+          ⧉
+        </button>
+        <button
+          class="w-4 h-4 rounded text-[10px] leading-none text-(--color-text-muted) hover:bg-red-900/50 hover:text-red-200"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (confirm(`Remove track "${props.track.name}"?`)) props.onRemove();
+          }}
+          title="remove track"
+        >
+          ×
+        </button>
+      </div>
     </div>
   );
 }

@@ -304,6 +304,45 @@ export default function App() {
     });
   }
 
+  function handleMoveTrack(trackId: number, delta: -1 | 1) {
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const i = s.tracks.findIndex((t) => t.id === trackId);
+      const j = i + delta;
+      if (i < 0 || j < 0 || j >= s.tracks.length) return s;
+      const tracks = [...s.tracks];
+      [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
+      return { ...s, tracks };
+    });
+  }
+
+  function handleDuplicateTrack(trackId: number) {
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const i = s.tracks.findIndex((t) => t.id === trackId);
+      if (i < 0) return s;
+      const src = s.tracks[i];
+      const newTrackId = nextId(s.tracks.map((t) => t.id));
+      let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+      const copy: Track = {
+        ...src,
+        id: newTrackId,
+        name: `${src.name} copy`,
+        effects: src.effects?.map((fx) => ({ ...fx, params: [...fx.params] })),
+        clips: src.clips.map((c) => ({
+          ...c,
+          id: nextClipId++,
+          notes: c.notes.map((n) => ({ ...n })),
+        })),
+      };
+      const tracks = [...s.tracks];
+      tracks.splice(i + 1, 0, copy);
+      return { ...s, tracks };
+    });
+  }
+
   function handleRenameTrack(trackId: number, name: string) {
     history.beginTransaction();
     setSession((s) =>
@@ -670,6 +709,8 @@ export default function App() {
                 onOpenEffectRack={(trackId) => setEffectRackTrackId(trackId)}
                 onChangeVolume={handleChangeVolume}
                 onChangePan={handleChangePan}
+                onMoveTrack={handleMoveTrack}
+                onDuplicateTrack={handleDuplicateTrack}
                 onRemoveTrack={handleRemoveTrack}
                 onCreateClipAt={handleCreateClipAt}
                 onMoveClip={handleMoveClip}
