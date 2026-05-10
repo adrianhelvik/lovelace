@@ -137,6 +137,11 @@ export default function App() {
       } else if (mod && (e.key === "b" || e.key === "B")) {
         e.preventDefault();
         handleBounce();
+      } else if (mod && (e.key === "d" || e.key === "D")) {
+        e.preventDefault();
+        if (editingClipId() == null && selectedClipId() != null) {
+          handleDuplicateClip(selectedClipId()!);
+        }
       } else if (mod && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
         e.preventDefault();
         history.undo();
@@ -526,6 +531,51 @@ export default function App() {
     );
     if (editingClipId() === clipId) setEditingClipId(null);
     if (selectedClipId() === clipId) setSelectedClipId(null);
+  }
+
+  function handleDuplicateClip(clipId: number) {
+    const s = session();
+    if (!s) return;
+    const trackIdx = s.tracks.findIndex((t) => t.clips.some((c) => c.id === clipId));
+    if (trackIdx < 0) return;
+    const track = s.tracks[trackIdx];
+    const src = track.clips.find((c) => c.id === clipId)!;
+    // Place the copy right after the source; if that lands on another clip,
+    // skip past it (the emitter rejects overlapping clips).
+    let start = src.start_bars + src.length_bars;
+    const sorted = [...track.clips].sort((a, b) => a.start_bars - b.start_bars);
+    let moved = true;
+    while (moved) {
+      moved = false;
+      for (const c of sorted) {
+        const cEnd = c.start_bars + c.length_bars;
+        if (start < cEnd - 1e-9 && start + src.length_bars > c.start_bars + 1e-9) {
+          start = cEnd;
+          moved = true;
+        }
+      }
+    }
+    const newId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const copy: Clip = {
+      id: newId,
+      start_bars: start,
+      length_bars: src.length_bars,
+      notes: src.notes.map((n) => ({ ...n })),
+      name: src.name,
+      muted: src.muted,
+    };
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              t.id === track.id ? { ...t, clips: [...t.clips, copy] } : t,
+            ),
+          }
+        : cur,
+    );
+    setSelectedClipId(newId);
   }
 
   function handlePianoRollClose() {
