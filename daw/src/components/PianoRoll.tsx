@@ -44,10 +44,16 @@ interface Props {
 }
 
 type Drag =
-  | { kind: "create"; tempNote: Note }
-  | { kind: "move"; noteIndex: number; originBeats: number; originPitch: number; pointerStartX: number; pointerStartY: number }
+  | {
+      kind: "move";
+      // Where each *selected* note started, by index, so they all move together.
+      origins: Array<{ index: number; startBeats: number; pitch: number }>;
+      pointerStartX: number;
+      pointerStartY: number;
+    }
   | { kind: "resize"; noteIndex: number; originLength: number; pointerStartX: number }
-  | { kind: "velocity"; noteIndex: number; stripTop: number };
+  | { kind: "velocity"; noteIndex: number; stripTop: number; alsoSelected: number[] }
+  | { kind: "marquee"; x0: number; y0: number; baseSelection: ReadonlySet<number> };
 
 export default function PianoRoll(props: Props): JSX.Element {
   const totalBeats = () => props.clip.length_bars * props.beatsPerBar;
@@ -58,8 +64,28 @@ export default function PianoRoll(props: Props): JSX.Element {
     Math.max(0, Math.round(beats * gridDenom()) / gridDenom());
   const minLength = () => 1 / gridDenom();
 
-  const [selectedIdx, setSelectedIdx] = createSignal<number | null>(null);
+  // Selection is a set of note *indices* into props.clip.notes. `onChange`
+  // replaces the whole notes array preserving order (map/filter), so indices
+  // are stable across moves/resizes/velocity edits; after a structural change
+  // (delete) we clear the selection rather than try to re-map indices.
+  const [selection, setSelection] = createSignal<ReadonlySet<number>>(new Set<number>());
+  const isSelected = (i: number) => selection().has(i);
+  const selectOnly = (i: number) => setSelection(new Set<number>([i]));
+  const clearSelection = () => setSelection(new Set<number>());
+  const toggleInSelection = (i: number) =>
+    setSelection((s) => {
+      const n = new Set<number>(s);
+      n.has(i) ? n.delete(i) : n.add(i);
+      return n;
+    });
+  const selectAll = () =>
+    setSelection(new Set<number>(props.clip.notes.map((_, i) => i)));
+  const soleSelectedIdx = () => (selection().size === 1 ? [...selection()][0]! : null);
+
   const [drag, setDrag] = createSignal<Drag | null>(null);
+  const [marqueeRect, setMarqueeRect] = createSignal<
+    { x: number; y: number; w: number; h: number } | null
+  >(null);
   const [hoverPitch, setHoverPitch] = createSignal<number | null>(null);
 
   let gridRef: HTMLDivElement | undefined;
@@ -94,11 +120,18 @@ export default function PianoRoll(props: Props): JSX.Element {
     return (MAX_PITCH - pitch) * ROW_HEIGHT;
   }
 
-  function eventToCell(e: MouseEvent | PointerEvent): { beat: number; pitch: number } {
-    if (!gridRef) return { beat: 0, pitch: 60 };
+  /** Pointer position in grid *content* pixels (accounting for scroll). */
+  function eventToGridXY(e: MouseEvent | PointerEvent): { x: number; y: number } {
+    if (!gridRef) return { x: 0, y: 0 };
     const rect = gridRef.getBoundingClientRect();
-    const x = e.clientX - rect.left + gridRef.scrollLeft;
-    const y = e.clientY - rect.top + gridRef.scrollTop;
+    return {
+      x: e.clientX - rect.left + gridRef.scrollLeft,
+      y: e.clientY - rect.top + gridRef.scrollTop,
+    };
+  }
+
+  function eventToCell(e: MouseEvent | PointerEvent): { beat: number; pitch: number } {
+    const { x, y } = eventToGridXY(e);
     const beat = Math.max(0, x / props.pixelsPerBeat);
     const row = Math.max(0, Math.min(MAX_PITCH - MIN_PITCH, Math.floor(y / ROW_HEIGHT)));
     return { beat, pitch: rowToPitch(row) };
@@ -111,6 +144,15 @@ export default function PianoRoll(props: Props): JSX.Element {
   function onGridPointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
     e.preventDefault();
+    if (e.shiftKey) {
+      // Rubber-band select — adds intersecting notes to the current selection.
+      const { x, y } = eventToGridXY(e);
+      setDrag({ kind: "marquee", x0: x, y0: y, baseSelection: selection() });
+      setMarqueeRect({ x, y, w: 0, h: 0 });
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      return;
+    }
+    // Draw a note and immediately enter a resize drag so it can be sized.
     const { beat, pitch } = eventToCell(e);
     const startBeats = snap(beat);
     const length = DEFAULT_NOTE_LENGTH;
@@ -122,7 +164,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     };
     const notes = [...props.clip.notes, newNote];
     commitNotes(notes);
-    setSelectedIdx(notes.length - 1);
+    selectOnly(notes.length - 1);
     setDrag({
       kind: "resize",
       noteIndex: notes.length - 1,
@@ -135,7 +177,10 @@ export default function PianoRoll(props: Props): JSX.Element {
   function onVelocityBarPointerDown(e: PointerEvent, idx: number) {
     e.stopPropagation();
     e.preventDefault();
-    setSelectedIdx(idx);
+    // If you grab a velocity bar that's part of a multi-selection, every
+    // selected note gets the same velocity (handy for "flatten to X").
+    const grp = isSelected(idx) && selection().size > 1 ? [...selection()] : [idx];
+    if (!isSelected(idx)) selectOnly(idx);
     const stripEl = (e.currentTarget as HTMLElement).closest(
       "[data-velocity-strip]",
     ) as HTMLElement | null;
@@ -144,17 +189,18 @@ export default function PianoRoll(props: Props): JSX.Element {
       kind: "velocity",
       noteIndex: idx,
       stripTop: stripRect?.top ?? 0,
+      alsoSelected: grp,
     });
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    // First click already updates velocity to where they clicked
-    applyVelocity(e.clientY, idx, stripRect?.top ?? 0);
+    applyVelocity(e.clientY, grp, stripRect?.top ?? 0);
   }
 
-  function applyVelocity(clientY: number, idx: number, stripTop: number) {
+  function applyVelocity(clientY: number, indices: number[], stripTop: number) {
     const y = clientY - stripTop;
     const v = Math.max(0, Math.min(1, 1 - y / VELOCITY_STRIP_HEIGHT));
+    const want = new Set<number>(indices);
     const notes = props.clip.notes.map((n, i) =>
-      i === idx ? { ...n, velocity: v } : n,
+      want.has(i) ? { ...n, velocity: v } : n,
     );
     commitNotes(notes);
   }
@@ -162,18 +208,31 @@ export default function PianoRoll(props: Props): JSX.Element {
   function onNotePointerDown(e: PointerEvent, idx: number, mode: "move" | "resize") {
     e.stopPropagation();
     e.preventDefault();
-    setSelectedIdx(idx);
-    const note = props.clip.notes[idx];
+    if (e.shiftKey && mode === "move") {
+      // Shift+click toggles a note in/out of the selection (no drag).
+      toggleInSelection(idx);
+      return;
+    }
+    // Plain click on an unselected note selects only it; clicking a note that's
+    // already part of the selection keeps the selection so the whole group can
+    // be dragged together.
+    if (!isSelected(idx)) selectOnly(idx);
+
     if (mode === "move") {
+      const sel = selection();
+      const origins = [...sel].map((i) => ({
+        index: i,
+        startBeats: props.clip.notes[i]!.start_beats,
+        pitch: props.clip.notes[i]!.pitch,
+      }));
       setDrag({
         kind: "move",
-        noteIndex: idx,
-        originBeats: note.start_beats,
-        originPitch: note.pitch,
+        origins,
         pointerStartX: e.clientX,
         pointerStartY: e.clientY,
       });
     } else {
+      const note = props.clip.notes[idx]!;
       setDrag({
         kind: "resize",
         noteIndex: idx,
@@ -193,13 +252,21 @@ export default function PianoRoll(props: Props): JSX.Element {
     const beatsPerPx = 1 / props.pixelsPerBeat;
 
     if (d.kind === "move") {
-      const dx = (e.clientX - d.pointerStartX) * beatsPerPx;
-      const dy = (e.clientY - d.pointerStartY) / ROW_HEIGHT;
-      const newStart = snap(Math.max(0, d.originBeats + dx));
-      const newPitch = Math.max(MIN_PITCH, Math.min(MAX_PITCH, Math.round(d.originPitch - dy)));
-      const notes = props.clip.notes.map((n, i) =>
-        i === d.noteIndex ? { ...n, start_beats: newStart, pitch: newPitch } : n,
-      );
+      const dxRaw = (e.clientX - d.pointerStartX) * beatsPerPx;
+      const dyRows = Math.round((e.clientY - d.pointerStartY) / ROW_HEIGHT);
+      // Snap the *delta* (anchored on the first note) so the group keeps shape.
+      const anchor = d.origins[0]!;
+      const dx = snap(Math.max(0, anchor.startBeats + dxRaw)) - anchor.startBeats;
+      const byIndex = new Map(d.origins.map((o) => [o.index, o]));
+      const notes = props.clip.notes.map((n, i) => {
+        const o = byIndex.get(i);
+        if (!o) return n;
+        return {
+          ...n,
+          start_beats: Math.max(0, o.startBeats + dx),
+          pitch: Math.max(MIN_PITCH, Math.min(MAX_PITCH, o.pitch - dyRows)),
+        };
+      });
       commitNotes(notes);
     } else if (d.kind === "resize") {
       const dx = (e.clientX - d.pointerStartX) * beatsPerPx;
@@ -209,19 +276,37 @@ export default function PianoRoll(props: Props): JSX.Element {
       );
       commitNotes(notes);
     } else if (d.kind === "velocity") {
-      applyVelocity(e.clientY, d.noteIndex, d.stripTop);
+      applyVelocity(e.clientY, d.alsoSelected, d.stripTop);
+    } else if (d.kind === "marquee") {
+      const { x, y } = eventToGridXY(e);
+      const rx = Math.min(d.x0, x);
+      const ry = Math.min(d.y0, y);
+      const rw = Math.abs(x - d.x0);
+      const rh = Math.abs(y - d.y0);
+      setMarqueeRect({ x: rx, y: ry, w: rw, h: rh });
+      const next = new Set<number>(d.baseSelection);
+      props.clip.notes.forEach((n, i) => {
+        const nx0 = n.start_beats * props.pixelsPerBeat;
+        const nx1 = nx0 + Math.max(4, n.length_beats * props.pixelsPerBeat);
+        const ny0 = pitchToY(n.pitch);
+        const ny1 = ny0 + ROW_HEIGHT;
+        const intersects = nx0 < rx + rw && nx1 > rx && ny0 < ry + rh && ny1 > ry;
+        if (intersects) next.add(i);
+      });
+      setSelection(next);
     }
   }
 
   function onPointerUp() {
     setDrag(null);
+    setMarqueeRect(null);
   }
 
   function nudgeSelected(dBeats: number, dPitch: number) {
-    const idx = selectedIdx();
-    if (idx == null) return;
+    const sel = selection();
+    if (sel.size === 0) return;
     const notes = props.clip.notes.map((n, i) =>
-      i === idx
+      sel.has(i)
         ? {
             ...n,
             start_beats: Math.max(0, n.start_beats + dBeats),
@@ -232,30 +317,49 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes(notes);
   }
 
+  function deleteSelected() {
+    const sel = selection();
+    if (sel.size === 0) return;
+    commitNotes(props.clip.notes.filter((_, i) => !sel.has(i)));
+    clearSelection();
+  }
+
+  /** Snap starts (and lengths) to the grid — selected notes only if any are
+   *  selected, otherwise the whole clip. */
   function quantizeNotes() {
-    const notes = props.clip.notes.map((n) => ({
+    const sel = selection();
+    const apply = (n: Note) => ({
       ...n,
       start_beats: snap(n.start_beats),
       length_beats: Math.max(minLength(), snap(n.length_beats)),
-    }));
+    });
+    const notes = props.clip.notes.map((n, i) =>
+      sel.size === 0 || sel.has(i) ? apply(n) : n,
+    );
     commitNotes(notes);
   }
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
-      props.onClose();
+      if (selection().size > 0) {
+        clearSelection();
+      } else {
+        props.onClose();
+      }
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && (e.key === "a" || e.key === "A")) {
+      e.preventDefault();
+      selectAll();
       return;
     }
     if (e.key === "Backspace" || e.key === "Delete") {
-      const idx = selectedIdx();
-      if (idx == null) return;
-      const notes = props.clip.notes.filter((_, i) => i !== idx);
-      commitNotes(notes);
-      setSelectedIdx(null);
+      if (selection().size === 0) return;
+      deleteSelected();
       e.preventDefault();
       return;
     }
-    if (selectedIdx() == null) return;
+    if (selection().size === 0) return;
     const step = 1 / gridDenom();
     if (e.key === "ArrowLeft") {
       nudgeSelected(-step, 0);
@@ -314,10 +418,14 @@ export default function PianoRoll(props: Props): JSX.Element {
           </h2>
           <span class="text-xs text-(--color-text-muted) font-mono">
             {props.clip.notes.length} note{props.clip.notes.length === 1 ? "" : "s"}
+            <Show when={selection().size > 0}>
+              {" "}
+              · <span class="text-(--color-accent-bright)">{selection().size} sel</span>
+            </Show>
           </span>
         </div>
         <div class="ml-auto flex items-center gap-3 text-xs text-(--color-text-muted)">
-          <span class="hidden lg:inline">click empty grid to add · drag note to move · drag right edge to resize · backspace to delete · esc to close</span>
+          <span class="hidden xl:inline">click adds · drag moves · shift-click / shift-drag selects · ⌘A all · backspace deletes · esc closes</span>
           <label class="flex items-center gap-1 font-mono">
             <span class="text-[10px] uppercase tracking-wider">Grid</span>
             <select
@@ -334,9 +442,13 @@ export default function PianoRoll(props: Props): JSX.Element {
         <button
           class="chip-button hover:chip-button-hover"
           onClick={quantizeNotes}
-          title="snap every note's start and length to the grid"
+          title={
+            selection().size > 0
+              ? "snap selected notes' start and length to the grid"
+              : "snap every note's start and length to the grid"
+          }
         >
-          Quantize
+          Quantize{selection().size > 0 ? " sel" : ""}
         </button>
         <button
           class="chip-button hover:chip-button-hover"
@@ -468,11 +580,26 @@ export default function PianoRoll(props: Props): JSX.Element {
                   rowHeight={ROW_HEIGHT}
                   pitchToY={pitchToY}
                   trackColor={props.trackColor}
-                  selected={selectedIdx() === idx()}
+                  selected={isSelected(idx())}
                   onPointerDown={(e, mode) => onNotePointerDown(e, idx(), mode)}
                 />
               )}
             </For>
+
+            {/* Marquee rectangle */}
+            <Show when={marqueeRect()}>
+              {(r) => (
+                <div
+                  class="absolute pointer-events-none border border-(--color-accent-bright) bg-(--color-accent)/15"
+                  style={{
+                    left: `${r().x}px`,
+                    top: `${r().y}px`,
+                    width: `${r().w}px`,
+                    height: `${r().h}px`,
+                  }}
+                />
+              )}
+            </Show>
           </div>
 
           {/* Velocity strip — sticky to bottom of the scroll viewport */}
@@ -496,8 +623,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   <div
                     class="absolute bottom-0 cursor-ns-resize hover:brightness-125 transition-[filter]"
                     classList={{
-                      "ring-1 ring-(--color-accent-bright)":
-                        selectedIdx() === idx(),
+                      "ring-1 ring-(--color-accent-bright)": isSelected(idx()),
                     }}
                     style={{
                       left: `${x}px`,
@@ -516,20 +642,25 @@ export default function PianoRoll(props: Props): JSX.Element {
         </div>
       </div>
 
-      <Show when={selectedIdx() !== null && props.clip.notes[selectedIdx()!]}>
+      <Show when={soleSelectedIdx() !== null && props.clip.notes[soleSelectedIdx()!]}>
         <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0 flex gap-4">
           <span>
-            pitch <span class="text-(--color-text)">{midiToName(props.clip.notes[selectedIdx()!].pitch)}</span>
+            pitch <span class="text-(--color-text)">{midiToName(props.clip.notes[soleSelectedIdx()!].pitch)}</span>
           </span>
           <span>
-            start <span class="text-(--color-text)">{props.clip.notes[selectedIdx()!].start_beats.toFixed(2)}b</span>
+            start <span class="text-(--color-text)">{props.clip.notes[soleSelectedIdx()!].start_beats.toFixed(2)}b</span>
           </span>
           <span>
-            len <span class="text-(--color-text)">{props.clip.notes[selectedIdx()!].length_beats.toFixed(2)}b</span>
+            len <span class="text-(--color-text)">{props.clip.notes[soleSelectedIdx()!].length_beats.toFixed(2)}b</span>
           </span>
           <span>
-            vel <span class="text-(--color-text)">{props.clip.notes[selectedIdx()!].velocity.toFixed(2)}</span>
+            vel <span class="text-(--color-text)">{props.clip.notes[soleSelectedIdx()!].velocity.toFixed(2)}</span>
           </span>
+        </footer>
+      </Show>
+      <Show when={selection().size > 1}>
+        <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0">
+          {selection().size} notes selected — arrows nudge · shift-arrows ±octave · backspace deletes
         </footer>
       </Show>
     </div>
