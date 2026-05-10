@@ -1,0 +1,116 @@
+import { For, onCleanup, onMount, type JSX } from "solid-js";
+
+interface Props {
+  onClose: () => void;
+}
+
+const MOD = "⌘/Ctrl";
+
+const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
+  {
+    title: "Transport",
+    items: [
+      ["Space", "Play / pause"],
+      ["Esc", "Stop (or close the piano roll)"],
+      ["L", "Toggle loop"],
+    ],
+  },
+  {
+    title: "Project",
+    items: [
+      [`${MOD}-N`, "New project"],
+      [`${MOD}-O`, "Open project"],
+      [`${MOD}-S`, "Save"],
+      [`${MOD}-Shift-S`, "Save as…"],
+      [`${MOD}-B`, "Bounce to .wav"],
+      [`${MOD}-Z`, "Undo"],
+      [`${MOD}-Shift-Z / ${MOD}-Y`, "Redo"],
+      ["?", "This help"],
+    ],
+  },
+  {
+    title: "Arrangement",
+    items: [
+      [`${MOD}-Shift-T`, "Add track"],
+      [`${MOD}-D`, "Duplicate selected clip"],
+      ["Backspace / Delete", "Remove selected clip"],
+      [`${MOD}-= / ${MOD}-- / ${MOD}-0`, "Zoom in / out / reset"],
+      ["click ruler", "Seek · drag the ruler to set a loop region"],
+      ["double-click clip", "Open the piano roll"],
+      ["drag empty lane", "Create a clip"],
+    ],
+  },
+  {
+    title: "Piano roll",
+    items: [
+      ["click empty grid", "Add a note"],
+      ["drag note / right edge", "Move / resize"],
+      ["←/→", "Nudge selected note by one grid cell"],
+      ["↑/↓ (Shift = octave)", "Transpose selected note"],
+      ["Backspace / Delete", "Delete selected note"],
+      ["Quantize", "Snap all notes to the grid"],
+    ],
+  },
+  {
+    title: "Tracks",
+    items: [
+      ["hover header → ↑ ↓", "Move track up / down"],
+      ["hover header → ⧉", "Duplicate track"],
+      ["hover header → ×", "Remove track"],
+      ["♪ / fx buttons", "Instrument library / effect rack"],
+    ],
+  },
+];
+
+export default function ShortcutsOverlay(props: Props): JSX.Element {
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.key === "Escape" || e.key === "?") {
+      e.stopPropagation();
+      props.onClose();
+    }
+  }
+  onMount(() => {
+    window.addEventListener("keydown", onKeyDown);
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  });
+
+  return (
+    <div
+      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      onClick={props.onClose}
+    >
+      <div
+        class="w-[680px] max-h-[80vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header class="flex items-center px-5 py-3 border-b border-(--color-border)">
+          <h2 class="text-sm font-semibold">Keyboard shortcuts</h2>
+          <button class="ml-auto chip-button hover:chip-button-hover" onClick={props.onClose}>
+            Close
+          </button>
+        </header>
+        <div class="flex-1 overflow-y-auto p-5 grid grid-cols-2 gap-x-8 gap-y-5">
+          <For each={SECTIONS}>
+            {(section) => (
+              <div>
+                <h3 class="text-[11px] uppercase tracking-wider text-(--color-text-muted) mb-2">
+                  {section.title}
+                </h3>
+                <dl class="space-y-1">
+                  <For each={section.items}>
+                    {([keys, desc]) => (
+                      <div class="flex items-baseline gap-3 text-xs">
+                        <dt class="shrink-0 w-44 font-mono text-(--color-text)">{keys}</dt>
+                        <dd class="text-(--color-text-dim)">{desc}</dd>
+                      </div>
+                    )}
+                  </For>
+                </dl>
+              </div>
+            )}
+          </For>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -19,6 +19,7 @@ import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import InstrumentLibrary from "./components/InstrumentLibrary";
 import EffectRack from "./components/EffectRack";
+import ShortcutsOverlay from "./components/ShortcutsOverlay";
 
 const DEFAULT_PIXELS_PER_BEAT = 64;
 const MIN_PIXELS_PER_BEAT = 16;
@@ -81,6 +82,7 @@ export default function App() {
   const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
+  const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
   const [gridSubdivisions, setGridSubdivisions] = createSignal(4); // 1/16 note
   const transport = createTransport();
@@ -166,6 +168,9 @@ export default function App() {
       } else if (!mod && (e.key === "l" || e.key === "L")) {
         e.preventDefault();
         transport.toggleLoop(bpm());
+      } else if (!mod && e.key === "?") {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
       }
     };
     window.addEventListener("keydown", handler);
@@ -661,6 +666,7 @@ export default function App() {
         onSave={handleSave}
         onSaveAs={handleSaveAs}
         onBounce={handleBounce}
+        onShowShortcuts={() => setShowShortcuts(true)}
       />
       <TransportBar
         state={transport.state()}
@@ -794,6 +800,9 @@ export default function App() {
             />
           </>
         )}
+      </Show>
+      <Show when={showShortcuts()}>
+        <ShortcutsOverlay onClose={() => setShowShortcuts(false)} />
       </Show>
     </main>
   );
