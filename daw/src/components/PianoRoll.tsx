@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 
 import type { Clip, Note } from "../types";
+import { copyNotes, pasteNotes } from "../clipboard";
 import PianoKeys, { isBlackKey, midiToName } from "./PianoKeys";
 import InlineEdit from "./InlineEdit";
 
@@ -324,6 +325,22 @@ export default function PianoRoll(props: Props): JSX.Element {
     clearSelection();
   }
 
+  function copySelected() {
+    const sel = selection();
+    if (sel.size === 0) return;
+    copyNotes([...sel].sort((a, b) => a - b).map((i) => props.clip.notes[i]!));
+  }
+
+  /** Append the buffered notes (anchored at clip start) and select them so the
+   *  user can immediately drag the fresh copy into place. */
+  function pasteAtStart() {
+    const incoming = pasteNotes();
+    if (!incoming || incoming.length === 0) return;
+    const base = props.clip.notes.length;
+    commitNotes([...props.clip.notes, ...incoming]);
+    setSelection(new Set<number>(incoming.map((_, k) => base + k)));
+  }
+
   /** Snap starts (and lengths) to the grid — selected notes only if any are
    *  selected, otherwise the whole clip. */
   function quantizeNotes() {
@@ -340,6 +357,11 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onKeyDown(e: KeyboardEvent) {
+    // Don't hijack typing in the clip-name field (or any other input).
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+      return;
+    }
     if (e.key === "Escape") {
       if (selection().size > 0) {
         clearSelection();
@@ -348,9 +370,26 @@ export default function PianoRoll(props: Props): JSX.Element {
       }
       return;
     }
-    if ((e.metaKey || e.ctrlKey) && (e.key === "a" || e.key === "A")) {
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && (e.key === "a" || e.key === "A")) {
       e.preventDefault();
       selectAll();
+      return;
+    }
+    if (mod && (e.key === "c" || e.key === "C")) {
+      e.preventDefault();
+      copySelected();
+      return;
+    }
+    if (mod && (e.key === "x" || e.key === "X")) {
+      e.preventDefault();
+      copySelected();
+      deleteSelected();
+      return;
+    }
+    if (mod && (e.key === "v" || e.key === "V")) {
+      e.preventDefault();
+      pasteAtStart();
       return;
     }
     if (e.key === "Backspace" || e.key === "Delete") {

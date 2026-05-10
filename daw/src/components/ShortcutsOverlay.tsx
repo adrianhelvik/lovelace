@@ -33,6 +33,8 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     items: [
       [`${MOD}-Shift-T`, "Add track"],
       [`${MOD}-D`, "Duplicate selected clip"],
+      [`${MOD}-C / ${MOD}-X`, "Copy / cut selected clip"],
+      [`${MOD}-V`, "Paste clip onto its track at the playhead"],
       [`${MOD}-E`, "Split selected clip at the playhead"],
       ["Backspace / Delete", "Remove selected clip"],
       [`${MOD}-= / ${MOD}-- / ${MOD}-0`, "Zoom in / out / reset"],
@@ -45,11 +47,14 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     title: "Piano roll",
     items: [
       ["click empty grid", "Add a note"],
-      ["drag note / right edge", "Move / resize"],
-      ["←/→", "Nudge selected note by one grid cell"],
-      ["↑/↓ (Shift = octave)", "Transpose selected note"],
-      ["Backspace / Delete", "Delete selected note"],
-      ["Quantize", "Snap all notes to the grid"],
+      ["drag note / right edge", "Move / resize (a selection moves together)"],
+      ["Shift-click / Shift-drag", "Add to selection / rubber-band select"],
+      [`${MOD}-A`, "Select all notes"],
+      [`${MOD}-C / ${MOD}-X / ${MOD}-V`, "Copy / cut / paste notes"],
+      ["←/→", "Nudge selection by one grid cell"],
+      ["↑/↓ (Shift = octave)", "Transpose selection"],
+      ["Backspace / Delete", "Delete selection"],
+      ["Quantize", "Snap selection (or all notes) to the grid"],
     ],
   },
   {

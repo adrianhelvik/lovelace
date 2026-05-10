@@ -4,6 +4,7 @@ import type { Clip, EffectSpec, Session, Track } from "./types";
 import { sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createSessionHistory } from "./history";
+import { copyClip, pasteClip } from "./clipboard";
 import {
   bounceToWav,
   newProject,
@@ -11,6 +12,8 @@ import {
   saveProjectAs,
   saveProjectTo,
 } from "./project";
+
+const CLIP_SNAP_BARS = 0.25; // matches Clip.tsx / TrackLane.tsx
 
 import Header from "./components/Header";
 import TransportBar from "./components/TransportBar";
@@ -158,6 +161,22 @@ export default function App() {
         e.preventDefault();
         if (editingClipId() == null && selectedClipId() != null) {
           handleSplitClip(selectedClipId()!);
+        }
+      } else if (mod && (e.key === "c" || e.key === "C")) {
+        // Piano roll owns C/X/V while it's open (note clipboard).
+        if (editingClipId() == null && selectedClipId() != null) {
+          e.preventDefault();
+          handleCopyClip(selectedClipId()!);
+        }
+      } else if (mod && (e.key === "x" || e.key === "X")) {
+        if (editingClipId() == null && selectedClipId() != null) {
+          e.preventDefault();
+          handleCutClip(selectedClipId()!);
+        }
+      } else if (mod && (e.key === "v" || e.key === "V")) {
+        if (editingClipId() == null) {
+          e.preventDefault();
+          handlePasteClip();
         }
       } else if (mod && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
         e.preventDefault();
@@ -713,6 +732,46 @@ export default function App() {
         : cur,
     );
     setSelectedClipId(right.id);
+  }
+
+  function handleCopyClip(clipId: number) {
+    const s = session();
+    if (!s) return;
+    const trackIdx = s.tracks.findIndex((t) => t.clips.some((c) => c.id === clipId));
+    if (trackIdx < 0) return;
+    const clip = s.tracks[trackIdx].clips.find((c) => c.id === clipId)!;
+    copyClip(clip, trackIdx);
+  }
+
+  function handleCutClip(clipId: number) {
+    handleCopyClip(clipId);
+    handleRemoveClip(clipId);
+  }
+
+  /** Paste the buffered clip onto its original track (clamped to the track
+   *  count) at the playhead, snapped to a quarter-bar. */
+  function handlePasteClip() {
+    const buf = pasteClip();
+    const s = session();
+    if (!buf || !s || s.tracks.length === 0) return;
+    const trackIdx = Math.min(buf.trackIndex, s.tracks.length - 1);
+    const bpb = s.time_signature[0];
+    const playheadBars = transport.positionBeats(s.bpm) / bpb;
+    const startBars = Math.max(0, Math.round(playheadBars / CLIP_SNAP_BARS) * CLIP_SNAP_BARS);
+    const newId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const copy: Clip = { ...buf.clip, id: newId, start_bars: startBars };
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t, i) =>
+              i === trackIdx ? { ...t, clips: [...t.clips, copy] } : t,
+            ),
+          }
+        : cur,
+    );
+    setSelectedClipId(newId);
   }
 
   function handlePianoRollClose() {
