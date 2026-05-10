@@ -746,7 +746,7 @@ impl<'a> Parser<'a> {
             self.advance();
             if self.check(&TokenKind::Colon) {
                 self.advance();
-                let duration = self.parse_expr_with_precedence(expr::Precedence::Factor)?;
+                let duration = self.parse_pattern_duration()?;
                 return Ok(Spanned::new(
                     PatternElement::Rest(duration),
                     self.span_from(start_span, self.previous().span),
@@ -776,7 +776,7 @@ impl<'a> Parser<'a> {
             if self.check(&TokenKind::Colon) {
                 // Could be note with identifier pitch
                 self.advance();
-                let duration = self.parse_expr_with_precedence(expr::Precedence::Factor)?;
+                let duration = self.parse_pattern_duration()?;
                 let attributes = if self.check(&TokenKind::LParen) {
                     self.parse_note_attributes()?
                 } else {
@@ -830,7 +830,7 @@ impl<'a> Parser<'a> {
         // Expect duration after colon
         let duration = if self.check(&TokenKind::Colon) {
             self.advance();
-            self.parse_expr_with_precedence(expr::Precedence::Factor)?
+            self.parse_pattern_duration()?
         } else {
             // Default duration
             Spanned::new(Expr::Ratio { num: 1, denom: 4 }, start_span)
@@ -867,7 +867,7 @@ impl<'a> Parser<'a> {
         // Duration after colon
         let duration = if self.check(&TokenKind::Colon) {
             self.advance();
-            self.parse_expr_with_precedence(expr::Precedence::Factor)?
+            self.parse_pattern_duration()?
         } else {
             Spanned::new(Expr::Ratio { num: 1, denom: 4 }, start_span)
         };

@@ -111,6 +111,26 @@ impl<'a> Parser<'a> {
         self.parse_expr_with_precedence(Precedence::None)
     }
 
+    /// Parse a note/rest *duration* expression.
+    ///
+    /// Equivalent to `parse_expr_with_precedence(Precedence::Factor)` for the
+    /// arithmetic it accepts (`1/4`, `1.5 * 2`, `(1/8)`, …), but a trailing
+    /// `(` is **not** consumed as a call. In `C4:1/4(velocity: 0.8)` the
+    /// `(...)` is a note-attribute list; the generic expression parser would
+    /// otherwise read it as `(1/4)(velocity: 0.8)` — silently dropping the
+    /// attribute, or erroring `cannot call int` for `[C4]:1(velocity: 0.8)`.
+    /// See PL-000018.
+    pub(crate) fn parse_pattern_duration(&mut self) -> Result<Spanned<Expr>, ParseError> {
+        let mut left = self.parse_prefix()?;
+        while let Some(prec) = infix_precedence(&self.peek().kind) {
+            if prec < Precedence::Factor {
+                break;
+            }
+            left = self.parse_infix(left, prec)?;
+        }
+        Ok(left)
+    }
+
     /// Parse an expression with a minimum precedence.
     pub(crate) fn parse_expr_with_precedence(
         &mut self,

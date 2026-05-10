@@ -82,6 +82,19 @@ fn format_float(v: f64) -> String {
     }
 }
 
+/// Format a note velocity for the `(velocity: …)` attribute. Velocities are
+/// stored as `f32`; widening to `f64` before formatting would print noise
+/// (`0.8` → `0.800000011920929`), so format the `f32` directly — Rust's
+/// `Display` already picks the shortest round-tripping decimal.
+fn format_velocity(v: f32) -> String {
+    let v = v.clamp(0.0, 1.0);
+    if v.fract() == 0.0 {
+        format!("{v:.1}") // keep it a float literal: `1` would be an int
+    } else {
+        format!("{v}")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u32,
@@ -297,8 +310,8 @@ fn metronome_pattern_body(total_beats: u32, beats_per_bar: u32) -> String {
         .join(" >> ")
 }
 
-/// `(absolute start in beats, length in beats, MIDI pitch)`.
-type NoteEvent = (f64, f64, u8);
+/// `(absolute start in beats, length in beats, MIDI pitch, velocity 0..1)`.
+type NoteEvent = (f64, f64, u8, f32);
 
 /// Flatten all of a track's non-muted clips into one timeline of note events
 /// with absolute beat positions, sorted by start (then by length). Notes are
@@ -323,7 +336,7 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
             let abs_end = (abs_start + n.length_beats).min(clip_end_beats);
             let length = (abs_end - abs_start).max(0.0);
             if length > EPS {
-                events.push((abs_start, length, n.pitch));
+                events.push((abs_start, length, n.pitch, n.velocity));
             }
         }
     }
@@ -367,16 +380,29 @@ fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String
         return Ok(format!("r:{}", beats_to_dur(total_song_beats)?));
     }
     const EPS: f64 = 1e-6;
+    // Lovelace's default note velocity (codegen `emit_note_event`) — notes at
+    // this velocity emit no `(velocity: …)` attribute, keeping the .lace tidy.
+    const DEFAULT_VELOCITY: f32 = 0.8;
     let mut parts = Vec::with_capacity(lane.len() * 2 + 1);
     let mut cursor = 0.0_f64;
-    for &(abs_start, length, pitch) in lane {
+    for &(abs_start, length, pitch, velocity) in lane {
         // Lanes are non-overlapping by construction; clamp defensively so a
         // stray overlap nudges the note later rather than panicking.
         let start = abs_start.max(cursor);
         if start > cursor + EPS {
             parts.push(format!("r:{}", beats_to_dur(start - cursor)?));
         }
-        parts.push(format!("{}:{}", midi_to_pitch(pitch), beats_to_dur(length)?));
+        let dur = beats_to_dur(length)?;
+        if (velocity - DEFAULT_VELOCITY).abs() > 1e-3 {
+            parts.push(format!(
+                "{}:{}(velocity: {})",
+                midi_to_pitch(pitch),
+                dur,
+                format_velocity(velocity)
+            ));
+        } else {
+            parts.push(format!("{}:{}", midi_to_pitch(pitch), dur));
+        }
         cursor = start + length;
     }
     if cursor + EPS < total_song_beats {
@@ -881,13 +907,78 @@ mod tests {
     fn allocate_voice_lanes_minimal_colouring() {
         // [0,2) overlaps [1,3); [3,4) fits back in lane 0.
         let lanes = allocate_voice_lanes(vec![
-            (0.0, 2.0, 60),
-            (1.0, 2.0, 64),
-            (3.0, 1.0, 67),
+            (0.0, 2.0, 60, 0.8),
+            (1.0, 2.0, 64, 0.8),
+            (3.0, 1.0, 67, 0.8),
         ]);
         assert_eq!(lanes.len(), 2);
-        assert_eq!(lanes[0], vec![(0.0, 2.0, 60), (3.0, 1.0, 67)]);
-        assert_eq!(lanes[1], vec![(1.0, 2.0, 64)]);
+        assert_eq!(lanes[0], vec![(0.0, 2.0, 60, 0.8), (3.0, 1.0, 67, 0.8)]);
+        assert_eq!(lanes[1], vec![(1.0, 2.0, 64, 0.8)]);
+    }
+
+    #[test]
+    fn non_default_velocity_emits_attribute_and_parses() {
+        let mut session = three_note_session();
+        // Three notes: leave the first at the default 0.8 (→ no attribute),
+        // make the second loud (1.0) and the third quiet (0.25).
+        session.tracks[0].clips[0].notes[0].velocity = 0.8;
+        session.tracks[0].clips[0].notes[1].velocity = 1.0;
+        session.tracks[0].clips[0].notes[2].velocity = 0.25;
+        let lace = session.to_lace().expect("emit");
+        // C4 (default) has no attribute; E4 and G4 do.
+        assert!(lace.contains("C4:1/4 "), "default-velocity note must be bare: {lace}");
+        assert!(lace.contains("E4:1/4(velocity: 1.0)"), "loud note attr missing: {lace}");
+        assert!(lace.contains("G4:1/2(velocity: 0.25)"), "quiet note attr missing: {lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{lace}", parsed.errors);
+        let samples = render_to_samples(
+            &lace,
+            &RenderConfig { sample_rate: 44100.0, duration_seconds: 2.5, channels: 2, rng_seed: None },
+        )
+        .expect("render");
+        assert!(samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max) > 0.01);
+    }
+
+    /// Lowering note velocity must actually lower that note's rendered peak —
+    /// the whole point of PL-000018 being fixed.
+    #[test]
+    fn note_velocity_scales_rendered_amplitude() {
+        let one_note = |vel: f32| Session {
+            bpm: 120.0,
+            time_signature: (4, 4),
+            master_volume: 1.0,
+            tracks: vec![Track {
+                id: 1,
+                name: "t".into(),
+                instrument: "sine(@pitch)".into(),
+                muted: false,
+                solo: false,
+                volume: 1.0,
+                pan: 0.0,
+                transpose: 0,
+                effects: vec![],
+                clips: vec![Clip {
+                    id: 1,
+                    start_bars: 0.0,
+                    length_bars: 1.0,
+                    name: None,
+                    muted: false,
+                    notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel }],
+                }],
+            }],
+        };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 0.4, channels: 2, rng_seed: None };
+        let loud = render_to_samples(&one_note(1.0).to_lace().unwrap(), &cfg).expect("render loud");
+        let quiet = render_to_samples(&one_note(0.25).to_lace().unwrap(), &cfg).expect("render quiet");
+        let peak = |s: &[f32]| s.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+        let (pl, pq) = (peak(&loud), peak(&quiet));
+        eprintln!("velocity peaks: loud(1.0)={pl}  quiet(0.25)={pq}");
+        assert!(pl > 0.05, "loud render too quiet: {pl}");
+        let ratio = pq / pl;
+        assert!(
+            (ratio - 0.25).abs() < 0.05,
+            "velocity 0.25 vs 1.0 expected ~0.25 peak ratio, got {ratio}"
+        );
     }
 
     fn assert_preset_renders(expr: &str) {
