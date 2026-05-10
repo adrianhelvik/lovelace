@@ -1,0 +1,89 @@
+import { For, type JSX } from "solid-js";
+import type { Track } from "../types";
+import Clip from "./Clip";
+
+const SNAP_BARS = 0.25; // align with Clip.tsx snap
+
+function snapBars(bars: number): number {
+  return Math.max(0, Math.round(bars / SNAP_BARS) * SNAP_BARS);
+}
+
+interface Props {
+  track: Track;
+  trackColor: string;
+  height: number;
+  totalBars: number;
+  beatsPerBar: number;
+  pixelsPerBeat: number;
+  selectedClipId: number | null;
+  onSelectClip: (clipId: number) => void;
+  onOpenClip: (clipId: number) => void;
+  onCreateClipAt: (trackId: number, startBars: number) => void;
+  onMoveClip: (clipId: number, newStartBars: number) => void;
+  onResizeClip: (clipId: number, newLengthBars: number) => void;
+}
+
+export default function TrackLane(props: Props): JSX.Element {
+  const totalBeats = () => props.totalBars * props.beatsPerBar;
+  const width = () => totalBeats() * props.pixelsPerBeat;
+
+  function onLanePointerDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("[data-clip]")) return;
+    e.preventDefault();
+    const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const bars = x / (props.beatsPerBar * props.pixelsPerBeat);
+    props.onCreateClipAt(props.track.id, snapBars(bars));
+  }
+
+  return (
+    <div
+      class="relative border-b border-(--color-border) bg-(--color-panel) shrink-0"
+      style={{ width: `${width()}px`, height: `${props.height}px` }}
+      onPointerDown={onLanePointerDown}
+    >
+      {/* Bar grid */}
+      <For each={Array.from({ length: props.totalBars }, (_, i) => i + 1)}>
+        {(bar) => (
+          <div
+            class="absolute top-0 bottom-0 w-px bg-(--color-border) pointer-events-none"
+            style={{ left: `${bar * props.beatsPerBar * props.pixelsPerBeat}px` }}
+          />
+        )}
+      </For>
+      {/* Beat sub-grid */}
+      <For
+        each={Array.from(
+          { length: totalBeats() },
+          (_, i) => i,
+        ).filter((b) => b % props.beatsPerBar !== 0)}
+      >
+        {(beat) => (
+          <div
+            class="absolute top-0 bottom-0 w-px bg-white/[0.025] pointer-events-none"
+            style={{ left: `${beat * props.pixelsPerBeat}px` }}
+          />
+        )}
+      </For>
+      <For each={props.track.clips}>
+        {(clip) => (
+          <div data-clip>
+            <Clip
+              clip={clip}
+              beatsPerBar={props.beatsPerBar}
+              pixelsPerBeat={props.pixelsPerBeat}
+              trackHeight={props.height}
+              trackColor={props.trackColor}
+              selected={props.selectedClipId === clip.id}
+              onSelect={() => props.onSelectClip(clip.id)}
+              onOpen={() => props.onOpenClip(clip.id)}
+              onMove={props.onMoveClip}
+              onResize={props.onResizeClip}
+            />
+          </div>
+        )}
+      </For>
+    </div>
+  );
+}

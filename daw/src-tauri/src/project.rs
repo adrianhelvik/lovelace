@@ -1,0 +1,183 @@
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::session::{Clip, Note, Session, Track};
+
+pub const PROJECT_VERSION: u32 = 1;
+pub const PROJECT_EXTENSION: &str = "lvld";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectFile {
+    pub version: u32,
+    pub session: Session,
+}
+
+#[derive(Debug)]
+pub enum ProjectError {
+    Io(std::io::Error),
+    Json(serde_json::Error),
+    UnsupportedVersion(u32),
+}
+
+impl std::fmt::Display for ProjectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProjectError::Io(e) => write!(f, "io: {e}"),
+            ProjectError::Json(e) => write!(f, "json: {e}"),
+            ProjectError::UnsupportedVersion(v) => {
+                write!(f, "unsupported project version {v} (this build supports {PROJECT_VERSION})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProjectError {}
+
+impl From<std::io::Error> for ProjectError {
+    fn from(e: std::io::Error) -> Self {
+        ProjectError::Io(e)
+    }
+}
+
+impl From<serde_json::Error> for ProjectError {
+    fn from(e: serde_json::Error) -> Self {
+        ProjectError::Json(e)
+    }
+}
+
+impl ProjectFile {
+    pub fn new(session: Session) -> Self {
+        Self {
+            version: PROJECT_VERSION,
+            session,
+        }
+    }
+
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), ProjectError> {
+        let json = serde_json::to_string_pretty(self)?;
+        std::fs::write(path, json)?;
+        Ok(())
+    }
+
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, ProjectError> {
+        let raw = std::fs::read_to_string(path)?;
+        let project: ProjectFile = serde_json::from_str(&raw)?;
+        if project.version > PROJECT_VERSION {
+            return Err(ProjectError::UnsupportedVersion(project.version));
+        }
+        Ok(project)
+    }
+}
+
+/// Default starter session for `New Project` — one track, one empty bar of bell.
+pub fn default_session() -> Session {
+    Session {
+        bpm: 120.0,
+        time_signature: (4, 4),
+        tracks: vec![Track {
+            id: 1,
+            name: "lead".into(),
+            instrument: "saw(@pitch) -> lpf(1000, 0.5)".into(),
+            muted: false,
+            solo: false,
+            volume: 1.0,
+            pan: 0.0,
+            clips: vec![Clip {
+                id: 1,
+                start_bars: 0.0,
+                length_bars: 1.0,
+                notes: vec![
+                    Note {
+                        pitch: 60,
+                        start_beats: 0.0,
+                        length_beats: 1.0,
+                        velocity: 0.8,
+                    },
+                    Note {
+                        pitch: 64,
+                        start_beats: 1.0,
+                        length_beats: 1.0,
+                        velocity: 0.8,
+                    },
+                    Note {
+                        pitch: 67,
+                        start_beats: 2.0,
+                        length_beats: 2.0,
+                        velocity: 0.8,
+                    },
+                ],
+            }],
+        }],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn unique_path() -> std::path::PathBuf {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "lovelace_daw_test_{}_{}.{}",
+            std::process::id(),
+            id,
+            PROJECT_EXTENSION
+        ))
+    }
+
+    #[test]
+    fn round_trip_default_session() {
+        let session = default_session();
+        let original = ProjectFile::new(session);
+        let path = unique_path();
+
+        original.save(&path).unwrap();
+        let loaded = ProjectFile::load(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(loaded.version, PROJECT_VERSION);
+        assert_eq!(loaded.session.bpm, original.session.bpm);
+        assert_eq!(
+            loaded.session.tracks.len(),
+            original.session.tracks.len()
+        );
+        let lo = &loaded.session.tracks[0].clips[0].notes;
+        let or = &original.session.tracks[0].clips[0].notes;
+        assert_eq!(lo.len(), or.len());
+        for (a, b) in lo.iter().zip(or.iter()) {
+            assert_eq!(a.pitch, b.pitch);
+            assert!((a.start_beats - b.start_beats).abs() < 1e-9);
+            assert!((a.length_beats - b.length_beats).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn rejects_future_version() {
+        let path = unique_path();
+        let raw = serde_json::json!({
+            "version": 999,
+            "session": default_session(),
+        });
+        std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
+        let err = ProjectFile::load(&path).err();
+        std::fs::remove_file(&path).ok();
+        match err {
+            Some(ProjectError::UnsupportedVersion(999)) => {}
+            other => panic!("expected UnsupportedVersion(999), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn json_is_human_readable() {
+        let project = ProjectFile::new(default_session());
+        let json = serde_json::to_string_pretty(&project).unwrap();
+        assert!(json.contains("\"version\": 1"));
+        assert!(json.contains("\"bpm\": 120"));
+        assert!(json.contains("\"tracks\""));
+        assert!(json.contains("\"pitch\": 60"));
+    }
+}

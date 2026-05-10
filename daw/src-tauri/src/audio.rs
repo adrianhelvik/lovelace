@@ -1,0 +1,309 @@
+use std::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+
+const STATE_STOPPED: u8 = 0;
+const STATE_PAUSED: u8 = 1;
+const STATE_PLAYING: u8 = 2;
+
+const POSITION_HZ: u64 = 30;
+const POSITION_INTERVAL_MS: u64 = 1000 / POSITION_HZ;
+
+pub const SAMPLE_RATE: u32 = 44_100;
+pub const CHANNELS: u16 = 2;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayState {
+    Stopped,
+    Paused,
+    Playing,
+}
+
+impl From<u8> for PlayState {
+    fn from(v: u8) -> Self {
+        match v {
+            STATE_PAUSED => PlayState::Paused,
+            STATE_PLAYING => PlayState::Playing,
+            _ => PlayState::Stopped,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StateEvent {
+    pub state: PlayState,
+    pub position_samples: usize,
+    pub total_samples: usize,
+    pub sample_rate: u32,
+    pub channels: u32,
+}
+
+struct Shared {
+    buffer: Mutex<Option<Arc<Vec<f32>>>>,
+    cursor: AtomicUsize,
+    state: AtomicU8,
+    sample_rate: AtomicU32,
+    channels: AtomicU32,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            buffer: Mutex::new(None),
+            cursor: AtomicUsize::new(0),
+            state: AtomicU8::new(STATE_STOPPED),
+            sample_rate: AtomicU32::new(SAMPLE_RATE),
+            channels: AtomicU32::new(CHANNELS as u32),
+        }
+    }
+}
+
+enum Cmd {
+    LoadAndPlay {
+        buffer: Arc<Vec<f32>>,
+        sample_rate: u32,
+        channels: u16,
+    },
+    Resume,
+    Pause,
+    Stop,
+    Seek(usize),
+}
+
+pub struct AudioEngine {
+    cmd: Mutex<Sender<Cmd>>,
+    shared: Arc<Shared>,
+}
+
+impl AudioEngine {
+    pub fn new(app: AppHandle) -> Result<Self, String> {
+        let shared = Arc::new(Shared::default());
+        let (tx, rx) = mpsc::channel::<Cmd>();
+
+        let ctrl_shared = shared.clone();
+        let ctrl_app = app.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = audio_control_loop(rx, ctrl_shared, ctrl_app.clone()) {
+                let _ = ctrl_app.emit("transport://error", e);
+            }
+        });
+
+        let pos_shared = shared.clone();
+        let pos_app = app.clone();
+        std::thread::spawn(move || {
+            position_loop(pos_shared, pos_app);
+        });
+
+        Ok(Self {
+            cmd: Mutex::new(tx),
+            shared,
+        })
+    }
+
+    fn send(&self, cmd: Cmd) -> Result<(), String> {
+        self.cmd
+            .lock()
+            .map_err(|e| format!("cmd lock: {e}"))?
+            .send(cmd)
+            .map_err(|e| format!("cmd send: {e}"))
+    }
+
+    pub fn load_and_play(
+        &self,
+        samples: Vec<f32>,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Result<(), String> {
+        self.send(Cmd::LoadAndPlay {
+            buffer: Arc::new(samples),
+            sample_rate,
+            channels,
+        })
+    }
+
+    pub fn resume(&self) -> Result<(), String> {
+        self.send(Cmd::Resume)
+    }
+
+    pub fn pause(&self) -> Result<(), String> {
+        self.send(Cmd::Pause)
+    }
+
+    pub fn stop(&self) -> Result<(), String> {
+        self.send(Cmd::Stop)
+    }
+
+    pub fn seek(&self, samples: usize) -> Result<(), String> {
+        self.send(Cmd::Seek(samples))
+    }
+
+    pub fn current_state(&self) -> PlayState {
+        self.shared.state.load(Ordering::Relaxed).into()
+    }
+}
+
+fn audio_control_loop(
+    rx: mpsc::Receiver<Cmd>,
+    shared: Arc<Shared>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let host = cpal::default_host();
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| "no audio output device".to_string())?;
+
+    let config = cpal::StreamConfig {
+        channels: CHANNELS,
+        sample_rate: cpal::SampleRate(SAMPLE_RATE),
+        buffer_size: cpal::BufferSize::Default,
+    };
+
+    let cb_shared = shared.clone();
+    let stream = device
+        .build_output_stream(
+            &config,
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                audio_callback(&cb_shared, data);
+            },
+            |err| eprintln!("cpal stream error: {err}"),
+            None,
+        )
+        .map_err(|e| format!("cpal stream build: {e}"))?;
+
+    stream
+        .play()
+        .map_err(|e| format!("cpal stream play: {e}"))?;
+
+    emit_state(&app, &shared);
+
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            Cmd::LoadAndPlay {
+                buffer,
+                sample_rate,
+                channels,
+            } => {
+                *shared.buffer.lock().unwrap() = Some(buffer);
+                shared.cursor.store(0, Ordering::Release);
+                shared.sample_rate.store(sample_rate, Ordering::Release);
+                shared.channels.store(channels as u32, Ordering::Release);
+                shared.state.store(STATE_PLAYING, Ordering::Release);
+                emit_state(&app, &shared);
+            }
+            Cmd::Resume => {
+                let has_buf = shared.buffer.lock().unwrap().is_some();
+                if has_buf && shared.state.load(Ordering::Acquire) != STATE_PLAYING {
+                    shared.state.store(STATE_PLAYING, Ordering::Release);
+                    emit_state(&app, &shared);
+                }
+            }
+            Cmd::Pause => {
+                if shared.state.load(Ordering::Acquire) == STATE_PLAYING {
+                    shared.state.store(STATE_PAUSED, Ordering::Release);
+                    emit_state(&app, &shared);
+                }
+            }
+            Cmd::Stop => {
+                shared.state.store(STATE_STOPPED, Ordering::Release);
+                shared.cursor.store(0, Ordering::Release);
+                emit_state(&app, &shared);
+            }
+            Cmd::Seek(pos) => {
+                let total = shared
+                    .buffer
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|b| b.len()))
+                    .unwrap_or(0);
+                let clamped = pos.min(total);
+                shared.cursor.store(clamped, Ordering::Release);
+                emit_state(&app, &shared);
+            }
+        }
+    }
+    drop(stream);
+    Ok(())
+}
+
+fn audio_callback(shared: &Shared, data: &mut [f32]) {
+    if shared.state.load(Ordering::Acquire) != STATE_PLAYING {
+        data.fill(0.0);
+        return;
+    }
+
+    let buffer = {
+        let guard = match shared.buffer.try_lock() {
+            Ok(g) => g,
+            Err(_) => {
+                data.fill(0.0);
+                return;
+            }
+        };
+        match &*guard {
+            Some(b) => b.clone(),
+            None => {
+                drop(guard);
+                data.fill(0.0);
+                return;
+            }
+        }
+    };
+
+    let mut cur = shared.cursor.load(Ordering::Acquire);
+    let total = buffer.len();
+    let mut idx = 0;
+    while idx < data.len() {
+        if cur < total {
+            data[idx] = buffer[cur];
+            cur += 1;
+            idx += 1;
+        } else {
+            data[idx..].fill(0.0);
+            shared.state.store(STATE_STOPPED, Ordering::Release);
+            shared.cursor.store(0, Ordering::Release);
+            return;
+        }
+    }
+    shared.cursor.store(cur, Ordering::Release);
+}
+
+fn position_loop(shared: Arc<Shared>, app: AppHandle) {
+    let interval = Duration::from_millis(POSITION_INTERVAL_MS);
+    let mut last_state = shared.state.load(Ordering::Relaxed);
+    loop {
+        std::thread::sleep(interval);
+        let state = shared.state.load(Ordering::Relaxed);
+        if state != last_state {
+            emit_state(&app, &shared);
+            last_state = state;
+        }
+        if state == STATE_PLAYING {
+            let pos = shared.cursor.load(Ordering::Relaxed);
+            let _ = app.emit("transport://position", pos);
+        }
+    }
+}
+
+fn emit_state(app: &AppHandle, shared: &Shared) {
+    let pos = shared.cursor.load(Ordering::Relaxed);
+    let total = shared
+        .buffer
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|b| b.len()))
+        .unwrap_or(0);
+    let payload = StateEvent {
+        state: shared.state.load(Ordering::Relaxed).into(),
+        position_samples: pos,
+        total_samples: total,
+        sample_rate: shared.sample_rate.load(Ordering::Relaxed),
+        channels: shared.channels.load(Ordering::Relaxed),
+    };
+    let _ = app.emit("transport://state", payload);
+}

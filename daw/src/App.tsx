@@ -1,0 +1,598 @@
+import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
+
+import type { Clip, Session, Track } from "./types";
+import { sessionLengthBeats } from "./types";
+import { createTransport } from "./transport";
+import { createSessionHistory } from "./history";
+import {
+  bounceToWav,
+  newProject,
+  openProject,
+  saveProjectAs,
+  saveProjectTo,
+} from "./project";
+
+import Header from "./components/Header";
+import TransportBar from "./components/TransportBar";
+import Arrangement from "./components/Arrangement";
+import SessionDetails from "./components/SessionDetails";
+import PianoRoll from "./components/PianoRoll";
+import InstrumentLibrary from "./components/InstrumentLibrary";
+
+const DEFAULT_PIXELS_PER_BEAT = 64;
+const MIN_PIXELS_PER_BEAT = 16;
+const MAX_PIXELS_PER_BEAT = 256;
+const ZOOM_FACTOR = 1.4;
+const TRACK_COLORS = [
+  "var(--color-track-1)",
+  "var(--color-track-2)",
+  "var(--color-track-3)",
+  "var(--color-track-4)",
+  "var(--color-track-5)",
+  "var(--color-track-6)",
+];
+
+function updateClipInSession(
+  session: Session,
+  clipId: number,
+  next: Clip,
+): Session {
+  return {
+    ...session,
+    tracks: session.tracks.map((t) => ({
+      ...t,
+      clips: t.clips.map((c) => (c.id === clipId ? next : c)),
+    })),
+  };
+}
+
+function findClipAndTrackIndex(
+  session: Session,
+  clipId: number,
+): { trackIdx: number; clip: Clip } | null {
+  for (let ti = 0; ti < session.tracks.length; ti++) {
+    const c = session.tracks[ti].clips.find((c) => c.id === clipId);
+    if (c) return { trackIdx: ti, clip: c };
+  }
+  return null;
+}
+
+function nextId(existing: number[]): number {
+  return existing.length === 0 ? 1 : Math.max(...existing) + 1;
+}
+
+const DEFAULT_INSTRUMENTS = [
+  "sine(@pitch) -> adsr(0.01, 0.1, 0.7, 0.2)",
+  "saw(@pitch) -> lpf(800, 0.5) -> adsr(0.01, 0.2, 0.6, 0.3)",
+  "square(@pitch) -> lpf(1500, 0.4) -> adsr(0.005, 0.15, 0.5, 0.25)",
+  "triangle(@pitch) -> adsr(0.05, 0.3, 0.4, 0.4)",
+  "saw(@pitch) -> lpf(2000, 0.7) -> drive(0.3) -> adsr(0.01, 0.2, 0.5, 0.3)",
+];
+
+export default function App() {
+  const history = createSessionHistory(null);
+  const session = history.session;
+  const setSession = history.setSession;
+  const [projectPath, setProjectPath] = createSignal<string | null>(null);
+  const [emitted, setEmitted] = createSignal("");
+  const [selectedClipId, setSelectedClipId] = createSignal<number | null>(null);
+  const [editingClipId, setEditingClipId] = createSignal<number | null>(null);
+  const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
+  const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
+  const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
+  const transport = createTransport();
+
+  function zoomIn() {
+    setPixelsPerBeat((p) => Math.min(MAX_PIXELS_PER_BEAT, p * ZOOM_FACTOR));
+  }
+  function zoomOut() {
+    setPixelsPerBeat((p) => Math.max(MIN_PIXELS_PER_BEAT, p / ZOOM_FACTOR));
+  }
+  function zoomReset() {
+    setPixelsPerBeat(DEFAULT_PIXELS_PER_BEAT);
+  }
+
+  onMount(async () => {
+    history.resetSession(await newProject());
+
+    const handler = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"))
+        return;
+      const mod = e.metaKey || e.ctrlKey;
+
+      if (e.code === "Space" && !mod) {
+        e.preventDefault();
+        handlePlayPause();
+        return;
+      }
+      if (e.key === "Escape") {
+        // Esc is owned by the piano roll when it's open; otherwise stop transport
+        if (editingClipId() == null) handleStop();
+        return;
+      }
+      if ((e.key === "Backspace" || e.key === "Delete") && !mod) {
+        // Delete selected clip from arrangement (piano roll handles its own delete)
+        if (editingClipId() == null && selectedClipId() != null) {
+          e.preventDefault();
+          handleRemoveClip(selectedClipId()!);
+          return;
+        }
+      }
+      if (mod && (e.key === "s" || e.key === "S")) {
+        e.preventDefault();
+        if (e.shiftKey) handleSaveAs();
+        else handleSave();
+      } else if (mod && (e.key === "o" || e.key === "O")) {
+        e.preventDefault();
+        handleOpen();
+      } else if (mod && (e.key === "n" || e.key === "N")) {
+        e.preventDefault();
+        handleNew();
+      } else if (mod && e.shiftKey && (e.key === "T" || e.key === "t")) {
+        e.preventDefault();
+        handleAddTrack();
+      } else if (mod && (e.key === "b" || e.key === "B")) {
+        e.preventDefault();
+        handleBounce();
+      } else if (mod && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
+        e.preventDefault();
+        history.undo();
+      } else if (
+        mod &&
+        ((e.shiftKey && (e.key === "z" || e.key === "Z")) ||
+          e.key === "y" ||
+          e.key === "Y")
+      ) {
+        e.preventDefault();
+        history.redo();
+      } else if (mod && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        zoomIn();
+      } else if (mod && e.key === "-") {
+        e.preventDefault();
+        zoomOut();
+      } else if (mod && e.key === "0") {
+        e.preventDefault();
+        zoomReset();
+      }
+    };
+    window.addEventListener("keydown", handler);
+    onCleanup(() => window.removeEventListener("keydown", handler));
+  });
+
+  const beatsPerBar = createMemo(() => session()?.time_signature[0] ?? 4);
+  const bpm = createMemo(() => session()?.bpm ?? 120);
+  const totalBeats = createMemo(() => {
+    const s = session();
+    return s ? sessionLengthBeats(s) : 0;
+  });
+
+  async function handleNew() {
+    history.resetSession(await newProject());
+    setProjectPath(null);
+    setEmitted("");
+    setSelectedClipId(null);
+    await transport.stop();
+  }
+
+  async function handleOpen() {
+    const result = await openProject();
+    if (!result) return;
+    history.resetSession(result.session);
+    setProjectPath(result.path);
+    setEmitted("");
+    setSelectedClipId(null);
+    await transport.stop();
+  }
+
+  async function handleSave() {
+    const s = session();
+    if (!s) return;
+    const path = projectPath();
+    if (path) {
+      await saveProjectTo(s, path);
+    } else {
+      const result = await saveProjectAs(s);
+      if (result) setProjectPath(result.path);
+    }
+  }
+
+  async function handleSaveAs() {
+    const s = session();
+    if (!s) return;
+    const result = await saveProjectAs(s);
+    if (result) setProjectPath(result.path);
+  }
+
+  async function handleBounce() {
+    const s = session();
+    if (!s) return;
+    setBounceStatus("rendering…");
+    try {
+      const result = await bounceToWav(s);
+      if (result) {
+        const slash = result.path.lastIndexOf("/");
+        const name = slash >= 0 ? result.path.slice(slash + 1) : result.path;
+        setBounceStatus(`bounced ${name}`);
+        setTimeout(() => setBounceStatus(null), 4000);
+      } else {
+        setBounceStatus(null);
+      }
+    } catch (e) {
+      setBounceStatus(`error: ${e}`);
+      setTimeout(() => setBounceStatus(null), 6000);
+    }
+  }
+
+  async function handlePlayPause() {
+    const s = session();
+    if (!s) return;
+    if (transport.state() === "playing") {
+      await transport.pause();
+    } else {
+      await transport.play(s);
+    }
+  }
+
+  async function handleStop() {
+    await transport.stop();
+  }
+
+  async function handleSeek(beat: number) {
+    await transport.seek(beat, bpm());
+  }
+
+  function handleSelectClip(clipId: number) {
+    setSelectedClipId(clipId);
+  }
+
+  async function handleChangeBpm(next: number) {
+    const wasPlaying = transport.state() === "playing";
+    history.beginTransaction();
+    setSession((s) => (s ? { ...s, bpm: next } : s));
+    if (wasPlaying) await transport.stop();
+  }
+
+  async function handleChangeTimeSignature(ts: [number, number]) {
+    const wasPlaying = transport.state() === "playing";
+    history.beginTransaction();
+    setSession((s) => (s ? { ...s, time_signature: ts } : s));
+    if (wasPlaying) await transport.stop();
+  }
+
+  function handleAddTrack() {
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const trackIds = s.tracks.map((t) => t.id);
+      const trackId = nextId(trackIds);
+      const clipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+      const instrument =
+        DEFAULT_INSTRUMENTS[s.tracks.length % DEFAULT_INSTRUMENTS.length];
+      const track: Track = {
+        id: trackId,
+        name: `track ${trackId}`,
+        instrument,
+        clips: [
+          {
+            id: clipId,
+            start_bars: 0,
+            length_bars: 1,
+            notes: [],
+          },
+        ],
+      };
+      return { ...s, tracks: [...s.tracks, track] };
+    });
+  }
+
+  function handleRenameTrack(trackId: number, name: string) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, name } : t)),
+          }
+        : s,
+    );
+  }
+
+  function handleChangeInstrument(trackId: number, instrument: string) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId ? { ...t, instrument } : t,
+            ),
+          }
+        : s,
+    );
+  }
+
+  function handleToggleMute(trackId: number) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId ? { ...t, muted: !t.muted } : t,
+            ),
+          }
+        : s,
+    );
+  }
+
+  function handleChangeVolume(trackId: number, volume: number) {
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId ? { ...t, volume } : t,
+            ),
+          }
+        : s,
+    );
+  }
+
+  function handleChangePan(trackId: number, pan: number) {
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId ? { ...t, pan } : t,
+            ),
+          }
+        : s,
+    );
+  }
+
+  function handleToggleSolo(trackId: number) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId ? { ...t, solo: !t.solo } : t,
+            ),
+          }
+        : s,
+    );
+  }
+
+  function handleRemoveTrack(trackId: number) {
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const removedClipIds = new Set(
+        s.tracks.find((t) => t.id === trackId)?.clips.map((c) => c.id) ?? [],
+      );
+      const next = { ...s, tracks: s.tracks.filter((t) => t.id !== trackId) };
+      // close piano roll if its clip was removed
+      if (editingClipId() != null && removedClipIds.has(editingClipId()!)) {
+        setEditingClipId(null);
+      }
+      if (selectedClipId() != null && removedClipIds.has(selectedClipId()!)) {
+        setSelectedClipId(null);
+      }
+      return next;
+    });
+  }
+
+  function handleOpenClip(clipId: number) {
+    setSelectedClipId(clipId);
+    setEditingClipId(clipId);
+  }
+
+  function handleClipChange(next: Clip) {
+    setSession((s) => (s ? updateClipInSession(s, next.id, next) : s));
+  }
+
+  function handleCreateClipAt(trackId: number, startBars: number) {
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const allClipIds = s.tracks.flatMap((t) => t.clips.map((c) => c.id));
+      const newId = nextId(allClipIds);
+      return {
+        ...s,
+        tracks: s.tracks.map((t) =>
+          t.id === trackId
+            ? {
+                ...t,
+                clips: [
+                  ...t.clips,
+                  {
+                    id: newId,
+                    start_bars: startBars,
+                    length_bars: 1,
+                    notes: [],
+                  },
+                ],
+              }
+            : t,
+        ),
+      };
+    });
+    setSelectedClipId(null);
+  }
+
+  function handleMoveClip(clipId: number, newStartBars: number) {
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.map((c) =>
+                c.id === clipId ? { ...c, start_bars: newStartBars } : c,
+              ),
+            })),
+          }
+        : s,
+    );
+  }
+
+  function handleResizeClip(clipId: number, newLengthBars: number) {
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.map((c) =>
+                c.id === clipId ? { ...c, length_bars: newLengthBars } : c,
+              ),
+            })),
+          }
+        : s,
+    );
+  }
+
+  function handleRemoveClip(clipId: number) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.filter((c) => c.id !== clipId),
+            })),
+          }
+        : s,
+    );
+    if (editingClipId() === clipId) setEditingClipId(null);
+    if (selectedClipId() === clipId) setSelectedClipId(null);
+  }
+
+  function handlePianoRollClose() {
+    setEditingClipId(null);
+  }
+
+  const editingClipInfo = createMemo(() => {
+    const id = editingClipId();
+    const s = session();
+    if (id == null || !s) return null;
+    return findClipAndTrackIndex(s, id);
+  });
+
+  const projectName = () => {
+    const path = projectPath();
+    if (!path) return "untitled";
+    const slash = path.lastIndexOf("/");
+    return slash >= 0 ? path.slice(slash + 1) : path;
+  };
+
+  return (
+    <main class="h-screen w-screen flex flex-col bg-(--color-bg) text-(--color-text) overflow-hidden">
+      <Header
+        projectName={projectName()}
+        bounceStatus={bounceStatus()}
+        onNew={handleNew}
+        onOpen={handleOpen}
+        onSave={handleSave}
+        onSaveAs={handleSaveAs}
+        onBounce={handleBounce}
+      />
+      <TransportBar
+        state={transport.state()}
+        positionBeats={transport.positionBeats(bpm())}
+        totalBeats={totalBeats()}
+        beatsPerBar={beatsPerBar()}
+        bpm={bpm()}
+        timeSignature={session()?.time_signature ?? [4, 4]}
+        onPlayPause={handlePlayPause}
+        onStop={handleStop}
+        onChangeBpm={handleChangeBpm}
+        onChangeTimeSignature={handleChangeTimeSignature}
+      />
+
+      <Show when={transport.error()}>
+        <div class="px-5 py-2 bg-red-900/40 border-b border-red-800 text-red-200 text-xs shrink-0">
+          {transport.error()}
+        </div>
+      </Show>
+
+      <Show
+        when={session()}
+        fallback={
+          <div class="flex-1 flex items-center justify-center text-(--color-text-muted)">
+            Loading…
+          </div>
+        }
+      >
+        {(s) => (
+          <>
+            <div class="flex-1 min-h-0 relative flex flex-col">
+              <Arrangement
+                session={s()}
+                pixelsPerBeat={pixelsPerBeat()}
+                positionBeats={transport.positionBeats(bpm())}
+                isPlaying={transport.state() === "playing"}
+                selectedClipId={selectedClipId()}
+                onSelectClip={handleSelectClip}
+                onOpenClip={handleOpenClip}
+                onSeekBeat={handleSeek}
+                onAddTrack={handleAddTrack}
+                onRenameTrack={handleRenameTrack}
+                onChangeInstrument={handleChangeInstrument}
+                onToggleMute={handleToggleMute}
+                onToggleSolo={handleToggleSolo}
+                onOpenLibrary={(trackId) => setLibraryTrackId(trackId)}
+                onChangeVolume={handleChangeVolume}
+                onChangePan={handleChangePan}
+                onRemoveTrack={handleRemoveTrack}
+                onCreateClipAt={handleCreateClipAt}
+                onMoveClip={handleMoveClip}
+                onResizeClip={handleResizeClip}
+              />
+              <Show when={editingClipInfo()}>
+                {(info) => (
+                  <PianoRoll
+                    clip={info().clip}
+                    beatsPerBar={beatsPerBar()}
+                    pixelsPerBeat={pixelsPerBeat()}
+                    trackColor={TRACK_COLORS[info().trackIdx % TRACK_COLORS.length]}
+                    onChange={handleClipChange}
+                    onClose={handlePianoRollClose}
+                  />
+                )}
+              </Show>
+              <Show when={(() => {
+                const id = libraryTrackId();
+                if (id == null) return null;
+                const t = s().tracks.find((t) => t.id === id);
+                return t ? { track: t, idx: s().tracks.indexOf(t) } : null;
+              })()}>
+                {(info) => (
+                  <InstrumentLibrary
+                    currentExpression={info().track.instrument}
+                    trackName={info().track.name}
+                    trackColor={TRACK_COLORS[info().idx % TRACK_COLORS.length]}
+                    onSelect={(expr) =>
+                      handleChangeInstrument(info().track.id, expr)
+                    }
+                    onClose={() => setLibraryTrackId(null)}
+                  />
+                )}
+              </Show>
+            </div>
+            <SessionDetails
+              session={s()}
+              emitted={emitted()}
+              onEmit={setEmitted}
+            />
+          </>
+        )}
+      </Show>
+    </main>
+  );
+}

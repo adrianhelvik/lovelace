@@ -1,0 +1,50 @@
+export interface Note {
+  pitch: number;
+  start_beats: number;
+  length_beats: number;
+  velocity: number;
+}
+
+export interface Clip {
+  id: number;
+  start_bars: number;
+  length_bars: number;
+  notes: Note[];
+}
+
+export interface Track {
+  id: number;
+  name: string;
+  instrument: string;
+  clips: Clip[];
+  muted?: boolean;
+  solo?: boolean;
+  /** Linear gain factor. 1.0 = unity. */
+  volume?: number;
+  /** Stereo pan. -1 = full left, 0 = centre, +1 = full right. */
+  pan?: number;
+}
+
+export interface Session {
+  bpm: number;
+  time_signature: [number, number];
+  tracks: Track[];
+}
+
+export type PlayState = "stopped" | "paused" | "playing";
+
+export interface TransportStateEvent {
+  state: PlayState;
+  position_samples: number;
+  total_samples: number;
+  sample_rate: number;
+  channels: number;
+}
+
+export function sessionLengthBeats(session: Session): number {
+  const beatsPerBar = session.time_signature[0];
+  const bars = session.tracks
+    .flatMap((t) => t.clips)
+    .reduce((m, c) => Math.max(m, Math.ceil(c.start_bars + c.length_bars)), 0);
+  return Math.max(bars, 1) * beatsPerBar;
+}

@@ -1,0 +1,144 @@
+import type { JSX } from "solid-js";
+import type { Track } from "../types";
+import InlineEdit from "./InlineEdit";
+
+interface Props {
+  track: Track;
+  index: number;
+  trackColor: string;
+  height: number;
+  width: number;
+  onRename: (next: string) => void;
+  onChangeInstrument: (next: string) => void;
+  onToggleMute: () => void;
+  onToggleSolo: () => void;
+  onOpenLibrary: () => void;
+  onChangeVolume: (next: number) => void;
+  onChangePan: (next: number) => void;
+  onRemove: () => void;
+}
+
+export default function TrackHeader(props: Props): JSX.Element {
+  const volume = () => props.track.volume ?? 1.0;
+  const pan = () => props.track.pan ?? 0.0;
+
+  return (
+    <div
+      class="flex items-stretch gap-2 border-b border-(--color-border) bg-(--color-surface) shrink-0 sticky left-0 z-10 group"
+      style={{ width: `${props.width}px`, height: `${props.height}px` }}
+    >
+      <span
+        class="inline-block w-1 my-2 rounded-sm shrink-0"
+        style={{ "background-color": props.trackColor }}
+      />
+      <div class="flex-1 min-w-0 flex flex-col justify-center pr-2 py-2 gap-1">
+        <div class="text-xs font-semibold leading-tight">
+          <InlineEdit
+            value={props.track.name}
+            onCommit={props.onRename}
+            placeholder="track name"
+            fullWidth
+          />
+        </div>
+        <div class="text-[10px] text-(--color-text-muted) leading-tight flex items-center gap-1">
+          <span class="flex-1 min-w-0">
+            <InlineEdit
+              value={props.track.instrument}
+              onCommit={props.onChangeInstrument}
+              placeholder="instrument expr"
+              monospace
+              fullWidth
+            />
+          </span>
+          <button
+            class="shrink-0 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-(--color-accent) hover:bg-(--color-panel-hi)"
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onOpenLibrary();
+            }}
+            title="browse instrument library"
+          >
+            ♪
+          </button>
+        </div>
+        <div class="flex items-center gap-1.5 text-[9px] font-mono text-(--color-text-muted) tabular">
+          <span class="w-3 shrink-0">V</span>
+          <input
+            type="range"
+            min="0"
+            max="1.5"
+            step="0.01"
+            value={volume()}
+            onInput={(e) =>
+              props.onChangeVolume(Number(e.currentTarget.value))
+            }
+            class="flex-1 h-1 accent-(--color-accent)"
+            title={`volume ${volume().toFixed(2)}`}
+          />
+          <span class="w-7 text-right shrink-0">{volume().toFixed(2)}</span>
+        </div>
+        <div class="flex items-center gap-1.5 text-[9px] font-mono text-(--color-text-muted) tabular">
+          <span class="w-3 shrink-0">P</span>
+          <input
+            type="range"
+            min="-1"
+            max="1"
+            step="0.01"
+            value={pan()}
+            onInput={(e) => props.onChangePan(Number(e.currentTarget.value))}
+            onDblClick={() => props.onChangePan(0)}
+            class="flex-1 h-1 accent-(--color-accent)"
+            title={`pan ${pan().toFixed(2)} (double-click to centre)`}
+          />
+          <span class="w-7 text-right shrink-0">
+            {pan() === 0 ? "C" : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
+          </span>
+        </div>
+      </div>
+      <div class="flex flex-col gap-0.5 py-2 pr-2 shrink-0">
+        <button
+          class="text-[10px] w-5 h-5 rounded font-semibold border transition-colors"
+          classList={{
+            "bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-dim) border-(--color-border)":
+              !props.track.muted,
+            "bg-red-700 hover:bg-red-600 text-red-50 border-red-500":
+              !!props.track.muted,
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onToggleMute();
+          }}
+          title={props.track.muted ? "unmute" : "mute"}
+        >
+          M
+        </button>
+        <button
+          class="text-[10px] w-5 h-5 rounded font-semibold border transition-colors"
+          classList={{
+            "bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-dim) border-(--color-border)":
+              !props.track.solo,
+            "bg-(--color-accent) hover:bg-(--color-accent-bright) text-[#18130a] border-(--color-accent-bright)":
+              !!props.track.solo,
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onToggleSolo();
+          }}
+          title={props.track.solo ? "unsolo" : "solo"}
+        >
+          S
+        </button>
+      </div>
+      <button
+        class="absolute top-0.5 right-7 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:bg-red-900/50 hover:text-red-200 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity"
+        title="remove track"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (confirm(`Remove track "${props.track.name}"?`)) props.onRemove();
+        }}
+      >
+        ×
+      </button>
+    </div>
+  );
+}

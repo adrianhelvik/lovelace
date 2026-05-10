@@ -1,0 +1,150 @@
+mod audio;
+mod project;
+mod session;
+
+use audio::{AudioEngine, PlayState, CHANNELS, SAMPLE_RATE};
+use project::{default_session, ProjectFile, PROJECT_EXTENSION};
+use session::Session;
+use tauri::{Manager, State};
+
+#[tauri::command]
+fn lovelace_describe(source: String) -> Result<String, String> {
+    let result = lovelace::Parser::parse(&source);
+    if !result.errors.is_empty() {
+        return Err(result
+            .errors
+            .iter()
+            .map(|e| format!("{:?}", e))
+            .collect::<Vec<_>>()
+            .join("; "));
+    }
+    let ast = result.ast.ok_or_else(|| "no AST produced".to_string())?;
+    Ok(format!("parsed {} top-level item(s)", ast.items.len()))
+}
+
+#[tauri::command]
+fn emit_lace(session: Session) -> Result<String, String> {
+    session.to_lace().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn new_project_session() -> Session {
+    default_session()
+}
+
+#[tauri::command]
+fn save_project(session: Session, path: String) -> Result<(), String> {
+    ProjectFile::new(session)
+        .save(&path)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_project(path: String) -> Result<Session, String> {
+    ProjectFile::load(&path)
+        .map(|p| p.session)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn project_extension() -> &'static str {
+    PROJECT_EXTENSION
+}
+
+#[tauri::command]
+fn transport_play(session: Session, engine: State<'_, AudioEngine>) -> Result<(), String> {
+    if matches!(engine.current_state(), PlayState::Paused) {
+        return engine.resume();
+    }
+
+    let lace = session.to_lace().map_err(|e| e.to_string())?;
+    let duration_secs = estimate_duration_seconds(&session);
+    let samples = lovelace::render_to_samples(
+        &lace,
+        &lovelace::RenderConfig {
+            sample_rate: SAMPLE_RATE as f64,
+            duration_seconds: duration_secs,
+            channels: CHANNELS as usize,
+            rng_seed: None,
+        },
+    )
+    .map_err(|e| format!("render: {e}"))?;
+    engine.load_and_play(samples, SAMPLE_RATE, CHANNELS)
+}
+
+#[tauri::command]
+fn transport_pause(engine: State<'_, AudioEngine>) -> Result<(), String> {
+    engine.pause()
+}
+
+#[tauri::command]
+fn transport_stop(engine: State<'_, AudioEngine>) -> Result<(), String> {
+    engine.stop()
+}
+
+#[tauri::command]
+fn transport_seek(beat: f64, bpm: f64, engine: State<'_, AudioEngine>) -> Result<(), String> {
+    let samples_per_beat = SAMPLE_RATE as f64 * 60.0 / bpm;
+    let pos = (beat * samples_per_beat * CHANNELS as f64).max(0.0) as usize;
+    engine.seek(pos)
+}
+
+#[tauri::command]
+fn bounce_session(session: Session, path: String) -> Result<(), String> {
+    let lace = session.to_lace().map_err(|e| e.to_string())?;
+    let duration = estimate_duration_seconds(&session);
+    lovelace::render(
+        &lace,
+        &path,
+        lovelace::RenderConfig {
+            sample_rate: SAMPLE_RATE as f64,
+            duration_seconds: duration,
+            channels: CHANNELS as usize,
+            rng_seed: None,
+        },
+    )
+    .map_err(|e| format!("bounce: {e}"))?;
+    Ok(())
+}
+
+fn estimate_duration_seconds(session: &Session) -> f64 {
+    let beats_per_bar = session.time_signature.0 as f64;
+    let max_bars = session
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .map(|c| (c.start_bars + c.length_bars).ceil() as u32)
+        .max()
+        .unwrap_or(1)
+        .max(1) as f64;
+    let total_beats = max_bars * beats_per_bar;
+    let secs = total_beats * 60.0 / session.bpm;
+    secs + 0.5 // small tail for envelope releases
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let engine = AudioEngine::new(handle).map_err(|e| e.to_string())?;
+            app.manage(engine);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            lovelace_describe,
+            emit_lace,
+            new_project_session,
+            save_project,
+            open_project,
+            project_extension,
+            transport_play,
+            transport_pause,
+            transport_stop,
+            transport_seek,
+            bounce_session,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

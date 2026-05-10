@@ -1,0 +1,57 @@
+import type { JSX } from "solid-js";
+
+interface Props {
+  projectName: string;
+  isDirty?: boolean;
+  bounceStatus?: string | null;
+  onNew: () => void;
+  onOpen: () => void;
+  onSave: () => void;
+  onSaveAs: () => void;
+  onBounce: () => void;
+}
+
+export default function Header(props: Props): JSX.Element {
+  return (
+    <header class="flex items-center gap-3 px-5 py-2.5 bg-(--color-surface) border-b border-(--color-border) shrink-0">
+      <div class="flex items-center gap-2">
+        <span class="inline-block w-2 h-2 rounded-full bg-(--color-accent)" />
+        <h1 class="text-sm font-semibold tracking-tight">Lovelace DAW</h1>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <span class="text-xs text-(--color-text-muted)">·</span>
+        <span class="text-xs text-(--color-text-dim)">
+          {props.projectName}
+          {props.isDirty ? "*" : ""}
+        </span>
+      </div>
+      <div class="ml-auto flex items-center gap-1.5">
+        {props.bounceStatus && (
+          <span class="text-xs text-(--color-text-muted) mr-2">
+            {props.bounceStatus}
+          </span>
+        )}
+        <button class="chip-button hover:chip-button-hover" onClick={props.onNew}>
+          New
+        </button>
+        <button class="chip-button hover:chip-button-hover" onClick={props.onOpen}>
+          Open…
+        </button>
+        <button class="chip-button hover:chip-button-hover" onClick={props.onSave}>
+          Save
+        </button>
+        <button class="chip-button hover:chip-button-hover" onClick={props.onSaveAs}>
+          Save As…
+        </button>
+        <span class="w-px h-4 bg-(--color-border) mx-1" />
+        <button
+          class="chip-button hover:chip-button-hover"
+          onClick={props.onBounce}
+          title="render to .wav file"
+        >
+          Bounce…
+        </button>
+      </div>
+    </header>
+  );
+}

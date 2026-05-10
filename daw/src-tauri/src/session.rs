@@ -1,0 +1,817 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub bpm: f64,
+    pub time_signature: (u8, u8),
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Track {
+    pub id: u32,
+    pub name: String,
+    /// Lovelace synth body inserted into `synth s_<id> { out = <body> }`.
+    /// Example: `saw(@pitch) -> lpf(1000, 0.5)`.
+    pub instrument: String,
+    pub clips: Vec<Clip>,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub solo: bool,
+    /// Linear gain factor. 1.0 = unity. Default 1.0.
+    #[serde(default = "default_volume")]
+    pub volume: f64,
+    /// Stereo pan. -1.0 = full left, 0 = centre, 1.0 = full right. Default 0.0.
+    #[serde(default)]
+    pub pan: f64,
+}
+
+fn default_volume() -> f64 {
+    1.0
+}
+
+fn format_float(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-6 {
+        format!("{:.1}", v)
+    } else {
+        format!("{}", v)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: u32,
+    pub start_bars: f64,
+    pub length_bars: f64,
+    pub notes: Vec<Note>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Note {
+    /// MIDI pitch (60 = C4, 69 = A4 = 440 Hz).
+    pub pitch: u8,
+    pub start_beats: f64,
+    pub length_beats: f64,
+    pub velocity: f32,
+}
+
+#[derive(Debug)]
+pub enum EmitError {
+    NoTracks,
+    UnsupportedDuration(f64),
+    Sprint1Limitation(&'static str),
+}
+
+impl std::fmt::Display for EmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EmitError::NoTracks => write!(f, "session has no tracks"),
+            EmitError::UnsupportedDuration(b) => {
+                write!(f, "cannot represent {} beats as a clean musical fraction", b)
+            }
+            EmitError::Sprint1Limitation(msg) => write!(f, "Sprint 1 limitation: {}", msg),
+        }
+    }
+}
+
+impl std::error::Error for EmitError {}
+
+impl Session {
+    pub fn to_lace(&self) -> Result<String, EmitError> {
+        if self.tracks.is_empty() {
+            return Err(EmitError::NoTracks);
+        }
+
+        let beats_per_bar = self.time_signature.0 as f64;
+        let max_bars = self
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .map(|c| (c.start_bars + c.length_bars).ceil() as u32)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+
+        // Solo overrides mute logic: if any track is soloed, only soloed tracks play.
+        let any_solo = self.tracks.iter().any(|t| t.solo);
+        let track_active = |t: &Track| -> bool {
+            if any_solo {
+                t.solo
+            } else {
+                !t.muted
+            }
+        };
+
+        let total_song_beats = max_bars as f64 * beats_per_bar;
+
+        let mut buf = String::new();
+        buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
+
+        for t in &self.tracks {
+            buf.push_str(&format!(
+                "synth s_{} {{\n  out = {}\n}}\n\n",
+                t.id, t.instrument
+            ));
+        }
+
+        for t in &self.tracks {
+            buf.push_str(&format!(
+                "pattern p_{} {{\n  {}\n}}\n\n",
+                t.id,
+                track_pattern_body(t, beats_per_bar, total_song_beats)?
+            ));
+        }
+
+        for t in &self.tracks {
+            buf.push_str(&format!(
+                "track t_{} {{\n  s_{} plays p_{}\n}}\n\n",
+                t.id, t.id, t.id
+            ));
+        }
+
+        // Build a placeholder synth+pattern+track for an all-silent section
+        // so the parser still has something to render when everything is
+        // muted (and no track is soloed).
+        let active_lines: Vec<String> = self
+            .tracks
+            .iter()
+            .filter(|t| track_active(t))
+            .map(|t| {
+                let mut line = format!("t_{}:{}bars", t.id, max_bars);
+                if (t.volume - 1.0).abs() > 1e-6 {
+                    line.push_str(&format!(" |> volume({})", format_float(t.volume)));
+                }
+                if t.pan.abs() > 1e-6 {
+                    line.push_str(&format!(" |> pan({})", format_float(t.pan)));
+                }
+                line
+            })
+            .collect();
+
+        let section_body = if active_lines.is_empty() {
+            buf.push_str(&format!(
+                "synth s_silent {{\n  out = sine(@pitch)\n}}\n\n\
+                 pattern p_silent {{\n  r:{}bars\n}}\n\n\
+                 track t_silent {{\n  s_silent plays p_silent\n}}\n\n",
+                max_bars
+            ));
+            format!("t_silent:{}bars", max_bars)
+        } else {
+            active_lines.join("\n  + ")
+        };
+
+        buf.push_str(&format!(
+            "section main {{\n  {}\n}}\n\n",
+            section_body
+        ));
+
+        buf.push_str("song daw_session {\n");
+        buf.push_str("  ctx tempo = BPM\n");
+        buf.push_str(&format!(
+            "  ctx time = {}/{}\n\n",
+            self.time_signature.0, self.time_signature.1
+        ));
+        buf.push_str("  structure { main }\n}\n\n");
+        buf.push_str("play(daw_session)\n");
+
+        Ok(buf)
+    }
+}
+
+fn track_pattern_body(
+    track: &Track,
+    beats_per_bar: f64,
+    total_song_beats: f64,
+) -> Result<String, EmitError> {
+    if track.clips.is_empty() {
+        return Ok(format!("r:{}", beats_to_dur(total_song_beats)?));
+    }
+
+    // Sort clips by start_bars and validate non-overlapping
+    let mut clips: Vec<&Clip> = track.clips.iter().collect();
+    clips.sort_by(|a, b| a.start_bars.partial_cmp(&b.start_bars).unwrap_or(std::cmp::Ordering::Equal));
+    let eps = 1e-6;
+    for w in clips.windows(2) {
+        let prev_end = w[0].start_bars + w[0].length_bars;
+        if w[1].start_bars + eps < prev_end {
+            return Err(EmitError::Sprint1Limitation(
+                "overlapping clips on the same track are not supported",
+            ));
+        }
+    }
+
+    // Flatten clip notes into a single sequence with absolute beat positions
+    let mut events: Vec<(f64, f64, u8)> = Vec::new(); // (abs_start, length, pitch)
+    for clip in &clips {
+        let clip_start_beats = clip.start_bars * beats_per_bar;
+        let clip_end_beats = (clip.start_bars + clip.length_bars) * beats_per_bar;
+
+        // Validate notes within clip don't overlap
+        let mut clip_notes: Vec<&Note> = clip.notes.iter().collect();
+        clip_notes.sort_by(|a, b| a.start_beats.partial_cmp(&b.start_beats).unwrap_or(std::cmp::Ordering::Equal));
+        let mut clip_cursor = 0.0_f64;
+        for n in &clip_notes {
+            if n.start_beats + eps < clip_cursor {
+                return Err(EmitError::Sprint1Limitation(
+                    "overlapping notes within a clip are not supported (monophonic only)",
+                ));
+            }
+            let abs_start = clip_start_beats + n.start_beats;
+            let abs_end = (abs_start + n.length_beats).min(clip_end_beats);
+            let length = (abs_end - abs_start).max(0.0);
+            if length > eps {
+                events.push((abs_start, length, n.pitch));
+            }
+            clip_cursor = n.start_beats + n.length_beats;
+        }
+    }
+
+    if events.is_empty() {
+        return Ok(format!("r:{}", beats_to_dur(total_song_beats)?));
+    }
+
+    // Sort by abs_start (already sorted per clip but multi-clip merge may need it)
+    events.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut parts = Vec::with_capacity(events.len() * 2 + 1);
+    let mut cursor = 0.0_f64;
+    for (abs_start, length, pitch) in &events {
+        if *abs_start + eps < cursor {
+            return Err(EmitError::Sprint1Limitation(
+                "events overlap across clip boundaries (this shouldn't happen — bug)",
+            ));
+        }
+        if *abs_start > cursor + eps {
+            parts.push(format!("r:{}", beats_to_dur(*abs_start - cursor)?));
+        }
+        parts.push(format!("{}:{}", midi_to_pitch(*pitch), beats_to_dur(*length)?));
+        cursor = abs_start + length;
+    }
+
+    if cursor + eps < total_song_beats {
+        parts.push(format!(
+            "r:{}",
+            beats_to_dur(total_song_beats - cursor)?
+        ));
+    }
+
+    Ok(parts.join(" >> "))
+}
+
+const PITCH_CLASSES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+
+fn midi_to_pitch(midi: u8) -> String {
+    let octave = (midi as i32 / 12) - 1;
+    let pc = (midi as usize) % 12;
+    format!("{}{}", PITCH_CLASSES[pc], octave)
+}
+
+fn beats_to_dur(beats: f64) -> Result<String, EmitError> {
+    if beats <= 0.0 {
+        return Err(EmitError::UnsupportedDuration(beats));
+    }
+    let whole_fraction = beats / 4.0;
+    for &den in &[1u32, 2, 4, 8, 16, 32, 64] {
+        let num_f = whole_fraction * den as f64;
+        if (num_f - num_f.round()).abs() < 1e-6 && num_f >= 1.0 {
+            let num = num_f.round() as u32;
+            let g = gcd(num, den);
+            let n = num / g;
+            let d = den / g;
+            return Ok(if d == 1 {
+                n.to_string()
+            } else {
+                format!("{}/{}", n, d)
+            });
+        }
+    }
+    Err(EmitError::UnsupportedDuration(beats))
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lovelace::{render_to_samples, Parser, RenderConfig};
+
+    fn three_note_session() -> Session {
+        Session {
+            bpm: 120.0,
+            time_signature: (4, 4),
+            tracks: vec![Track {
+                id: 1,
+                name: "lead".into(),
+                instrument: "saw(@pitch) -> lpf(1000, 0.5)".into(),
+                muted: false,
+                solo: false,
+                volume: 1.0,
+                pan: 0.0,
+                clips: vec![Clip {
+                    id: 1,
+                    start_bars: 0.0,
+                    length_bars: 1.0,
+                    notes: vec![
+                        Note {
+                            pitch: 60,
+                            start_beats: 0.0,
+                            length_beats: 1.0,
+                            velocity: 0.8,
+                        },
+                        Note {
+                            pitch: 64,
+                            start_beats: 1.0,
+                            length_beats: 1.0,
+                            velocity: 0.8,
+                        },
+                        Note {
+                            pitch: 67,
+                            start_beats: 2.0,
+                            length_beats: 2.0,
+                            velocity: 0.8,
+                        },
+                    ],
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn midi_to_pitch_round_numbers() {
+        assert_eq!(midi_to_pitch(60), "C4");
+        assert_eq!(midi_to_pitch(69), "A4");
+        assert_eq!(midi_to_pitch(61), "C#4");
+        assert_eq!(midi_to_pitch(72), "C5");
+    }
+
+    #[test]
+    fn beats_to_dur_clean_fractions() {
+        assert_eq!(beats_to_dur(1.0).unwrap(), "1/4");
+        assert_eq!(beats_to_dur(2.0).unwrap(), "1/2");
+        assert_eq!(beats_to_dur(4.0).unwrap(), "1");
+        assert_eq!(beats_to_dur(0.5).unwrap(), "1/8");
+        assert_eq!(beats_to_dur(0.25).unwrap(), "1/16");
+        assert_eq!(beats_to_dur(1.5).unwrap(), "3/8");
+    }
+
+    #[test]
+    fn emits_parseable_lace() {
+        let session = three_note_session();
+        let lace = session.to_lace().expect("emit must succeed");
+        eprintln!("---emitted---\n{}", lace);
+        let result = Parser::parse(&lace);
+        assert!(
+            result.errors.is_empty(),
+            "parse errors: {:#?}\nsource:\n{}",
+            result.errors,
+            lace
+        );
+        assert!(result.ast.is_some());
+    }
+
+    #[test]
+    fn renders_audible_output() {
+        let session = three_note_session();
+        let lace = session.to_lace().expect("emit must succeed");
+        let samples = render_to_samples(
+            &lace,
+            &RenderConfig {
+                sample_rate: 44100.0,
+                duration_seconds: 2.5,
+                channels: 2,
+                rng_seed: None,
+            },
+        )
+        .expect("render must succeed");
+        assert!(!samples.is_empty(), "samples buffer is empty");
+        let max_abs = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(
+            max_abs > 0.01,
+            "expected audible output, got peak amplitude {}",
+            max_abs
+        );
+    }
+
+    fn multi_track_session() -> Session {
+        Session {
+            bpm: 120.0,
+            time_signature: (4, 4),
+            tracks: vec![
+                Track {
+                    id: 1,
+                    name: "lead".into(),
+                    instrument: "saw(@pitch) -> lpf(1000, 0.5)".into(),
+                    muted: false,
+                    solo: false,
+                    volume: 1.0,
+                    pan: 0.0,
+                    clips: vec![Clip {
+                        id: 1,
+                        start_bars: 0.0,
+                        length_bars: 1.0,
+                        notes: vec![Note {
+                            pitch: 60,
+                            start_beats: 0.0,
+                            length_beats: 4.0,
+                            velocity: 0.7,
+                        }],
+                    }],
+                },
+                Track {
+                    id: 2,
+                    name: "bass".into(),
+                    instrument: "sine(@pitch)".into(),
+                    muted: false,
+                    solo: false,
+                    volume: 1.0,
+                    pan: 0.0,
+                    clips: vec![Clip {
+                        id: 2,
+                        start_bars: 0.0,
+                        length_bars: 1.0,
+                        notes: vec![
+                            Note {
+                                pitch: 36,
+                                start_beats: 0.0,
+                                length_beats: 2.0,
+                                velocity: 0.9,
+                            },
+                            Note {
+                                pitch: 38,
+                                start_beats: 2.0,
+                                length_beats: 2.0,
+                                velocity: 0.9,
+                            },
+                        ],
+                    }],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn multi_track_emits_parseable_lace() {
+        let session = multi_track_session();
+        let lace = session.to_lace().expect("emit must succeed");
+        let result = Parser::parse(&lace);
+        assert!(
+            result.errors.is_empty(),
+            "parse errors: {:#?}\nsource:\n{}",
+            result.errors,
+            lace
+        );
+        // section main { t_1:1bars + t_2:1bars }
+        assert!(lace.contains("t_1:1bars"));
+        assert!(lace.contains("t_2:1bars"));
+        assert!(lace.contains("synth s_1"));
+        assert!(lace.contains("synth s_2"));
+        assert!(lace.contains("pattern p_1"));
+        assert!(lace.contains("pattern p_2"));
+    }
+
+    #[test]
+    fn multi_track_renders_audible_output() {
+        let session = multi_track_session();
+        let lace = session.to_lace().expect("emit must succeed");
+        let samples = render_to_samples(
+            &lace,
+            &RenderConfig {
+                sample_rate: 44100.0,
+                duration_seconds: 2.5,
+                channels: 2,
+                rng_seed: None,
+            },
+        )
+        .expect("render must succeed");
+        let max_abs = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(max_abs > 0.01, "multi-track silent: peak {}", max_abs);
+    }
+
+    #[test]
+    fn muted_track_excluded_from_section() {
+        let mut session = multi_track_session();
+        session.tracks[0].muted = true;
+        let lace = session.to_lace().expect("emit must succeed");
+        // section main should reference t_2 but not t_1
+        let section_start = lace.find("section main").expect("section");
+        let section_end = lace[section_start..].find("\n}").unwrap() + section_start;
+        let section = &lace[section_start..section_end];
+        assert!(section.contains("t_2:"));
+        assert!(!section.contains("t_1:"));
+    }
+
+    #[test]
+    fn solo_track_only_track_in_section() {
+        let mut session = multi_track_session();
+        session.tracks[1].solo = true; // only solo bass track
+        let lace = session.to_lace().expect("emit must succeed");
+        let section_start = lace.find("section main").expect("section");
+        let section_end = lace[section_start..].find("\n}").unwrap() + section_start;
+        let section = &lace[section_start..section_end];
+        assert!(section.contains("t_2:"));
+        assert!(!section.contains("t_1:"));
+    }
+
+    #[test]
+    fn all_muted_emits_silent_placeholder() {
+        let mut session = multi_track_session();
+        for t in &mut session.tracks {
+            t.muted = true;
+        }
+        let lace = session.to_lace().expect("emit must succeed");
+        assert!(lace.contains("t_silent"));
+        let result = Parser::parse(&lace);
+        assert!(result.errors.is_empty(), "errors: {:#?}", result.errors);
+    }
+
+    #[test]
+    fn multi_clip_per_track_renders() {
+        // One track with two clips: first at bar 0 (with C4 quarter), second at bar 1 (with E4 quarter).
+        let session = Session {
+            bpm: 120.0,
+            time_signature: (4, 4),
+            tracks: vec![Track {
+                id: 1,
+                name: "lead".into(),
+                instrument: "saw(@pitch) -> lpf(1500, 0.4)".into(),
+                muted: false,
+                solo: false,
+                volume: 1.0,
+                pan: 0.0,
+                clips: vec![
+                    Clip {
+                        id: 1,
+                        start_bars: 0.0,
+                        length_bars: 1.0,
+                        notes: vec![Note {
+                            pitch: 60,
+                            start_beats: 0.0,
+                            length_beats: 1.0,
+                            velocity: 0.8,
+                        }],
+                    },
+                    Clip {
+                        id: 2,
+                        start_bars: 1.0,
+                        length_bars: 1.0,
+                        notes: vec![Note {
+                            pitch: 64,
+                            start_beats: 0.0,
+                            length_beats: 1.0,
+                            velocity: 0.8,
+                        }],
+                    },
+                ],
+            }],
+        };
+        let lace = session.to_lace().expect("emit must succeed");
+        let result = Parser::parse(&lace);
+        assert!(
+            result.errors.is_empty(),
+            "parse errors: {:#?}\nsource:\n{}",
+            result.errors,
+            lace
+        );
+        // Expect: rest from 0 (none), C4 1/4, rest 3/4 (gap to bar 2), E4 1/4, rest to end
+        assert!(lace.contains("C4"));
+        assert!(lace.contains("E4"));
+        assert!(lace.contains("r:"));
+
+        let samples = render_to_samples(
+            &lace,
+            &RenderConfig {
+                sample_rate: 44100.0,
+                duration_seconds: 4.5,
+                channels: 2,
+                rng_seed: None,
+            },
+        )
+        .expect("render must succeed");
+        let max_abs = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(max_abs > 0.01, "expected audible output, got {}", max_abs);
+    }
+
+    #[test]
+    fn overlapping_clips_rejected() {
+        let session = Session {
+            bpm: 120.0,
+            time_signature: (4, 4),
+            tracks: vec![Track {
+                id: 1,
+                name: "lead".into(),
+                instrument: "sine(@pitch)".into(),
+                muted: false,
+                solo: false,
+                volume: 1.0,
+                pan: 0.0,
+                clips: vec![
+                    Clip {
+                        id: 1,
+                        start_bars: 0.0,
+                        length_bars: 2.0,
+                        notes: vec![],
+                    },
+                    Clip {
+                        id: 2,
+                        start_bars: 1.0, // overlaps clip 1 (which ends at bar 2)
+                        length_bars: 1.0,
+                        notes: vec![],
+                    },
+                ],
+            }],
+        };
+        let result = session.to_lace();
+        assert!(result.is_err(), "expected emit to reject overlapping clips");
+    }
+
+    fn assert_preset_renders(expr: &str) {
+        let session = Session {
+            bpm: 120.0,
+            time_signature: (4, 4),
+            tracks: vec![Track {
+                id: 1,
+                name: "test".into(),
+                instrument: expr.to_string(),
+                muted: false,
+                solo: false,
+                volume: 1.0,
+                pan: 0.0,
+                clips: vec![Clip {
+                    id: 1,
+                    start_bars: 0.0,
+                    length_bars: 1.0,
+                    notes: vec![Note {
+                        pitch: 60,
+                        start_beats: 0.0,
+                        length_beats: 1.0,
+                        velocity: 0.7,
+                    }],
+                }],
+            }],
+        };
+        let lace = session
+            .to_lace()
+            .unwrap_or_else(|e| panic!("emit failed for `{expr}`: {e}"));
+        let parse_result = Parser::parse(&lace);
+        if !parse_result.errors.is_empty() {
+            panic!(
+                "parse failed for `{expr}`:\nerrors: {:#?}\nlace:\n{}",
+                parse_result.errors, lace
+            );
+        }
+        let samples = render_to_samples(
+            &lace,
+            &RenderConfig {
+                sample_rate: 44100.0,
+                duration_seconds: 1.5,
+                channels: 2,
+                rng_seed: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("render failed for `{expr}`: {e}"));
+        let max_abs = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(max_abs > 0.001, "preset `{expr}` produced silence");
+    }
+
+    #[test]
+    fn preset_bright_saw() {
+        assert_preset_renders("saw(@pitch) -> lpf(2500, 0.3) -> adsr(0.005, 0.1, 0.6, 0.2)");
+    }
+
+    #[test]
+    fn preset_sub_sine() {
+        assert_preset_renders("sine(@pitch) -> adsr(0.01, 0.05, 1.0, 0.15)");
+    }
+
+    #[test]
+    fn preset_soft_pad() {
+        assert_preset_renders("sine(@pitch) -> adsr(0.5, 0.5, 0.7, 1.0) -> reverb(0.7, 0.5, 0.3)");
+    }
+
+    #[test]
+    fn preset_square_pluck() {
+        assert_preset_renders("square(@pitch) -> lpf(1500, 0.6) -> adsr(0.001, 0.15, 0.0, 0.1)");
+    }
+
+    #[test]
+    fn preset_triangle_ep() {
+        assert_preset_renders("triangle(@pitch) -> lpf(2000, 0.4) -> adsr(0.005, 0.5, 0.0, 0.4)");
+    }
+
+    /// Verify `|> volume(N)` track-level transform actually scales amplitude.
+    #[test]
+    fn track_volume_transform_scales_amplitude() {
+        let make_lace = |gain_factor: f64| -> String {
+            format!(
+                "synth s {{ out = sine(@pitch) }}\n\
+                 pattern p {{ A4:1/4 }}\n\
+                 track t {{ s plays p }}\n\
+                 section main {{ t:1bars |> volume({}) }}\n\
+                 song x {{ ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\
+                 play(x)\n",
+                gain_factor
+            )
+        };
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 0.5,
+            channels: 2,
+            rng_seed: None,
+        };
+        let full = render_to_samples(&make_lace(1.0), &cfg).expect("render full");
+        let half = render_to_samples(&make_lace(0.5), &cfg).expect("render half");
+        let peak_full = full.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        let peak_half = half.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        eprintln!("track volume: full peak {} vs half peak {}", peak_full, peak_half);
+        assert!(peak_full > 0.05);
+        let ratio = peak_half / peak_full;
+        assert!(
+            (ratio - 0.5).abs() < 0.05,
+            "track volume expected ~0.5 ratio, got {}",
+            ratio
+        );
+    }
+
+    /// Verify `|> pan(p)` puts the signal in the L/R channels.
+    /// p = -1.0 → fully left, p = +1.0 → fully right, 0 = center.
+    #[test]
+    fn track_pan_transform_distributes_channels() {
+        let make_lace = |pan: f64| -> String {
+            format!(
+                "synth s {{ out = sine(@pitch) }}\n\
+                 pattern p {{ A4:1/4 }}\n\
+                 track t {{ s plays p }}\n\
+                 section main {{ t:1bars |> pan({}) }}\n\
+                 song x {{ ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\
+                 play(x)\n",
+                pan
+            )
+        };
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 0.5,
+            channels: 2,
+            rng_seed: None,
+        };
+        let centre = render_to_samples(&make_lace(0.0), &cfg).expect("render center");
+        let left = render_to_samples(&make_lace(-1.0), &cfg).expect("render left");
+
+        // Stereo interleaved: even index = L, odd = R
+        let (peak_l_left, peak_r_left) = left
+            .chunks_exact(2)
+            .fold((0.0_f32, 0.0_f32), |(l, r), c| {
+                (l.max(c[0].abs()), r.max(c[1].abs()))
+            });
+        eprintln!("pan -1: L peak {}, R peak {}", peak_l_left, peak_r_left);
+        assert!(centre.iter().any(|s| s.abs() > 0.01), "centre is silent");
+        // When fully panned left, R should be substantially quieter than L
+        assert!(
+            peak_l_left > peak_r_left * 4.0 && peak_l_left > 0.05,
+            "expected pan(-1) to favour L: L={} R={}",
+            peak_l_left,
+            peak_r_left
+        );
+    }
+
+    #[test]
+    fn track_with_no_clips_emits_silent_rest() {
+        let session = Session {
+            bpm: 120.0,
+            time_signature: (4, 4),
+            tracks: vec![Track {
+                id: 1,
+                name: "empty".into(),
+                instrument: "sine(@pitch)".into(),
+                muted: false,
+                solo: false,
+                volume: 1.0,
+                pan: 0.0,
+                clips: vec![],
+            }],
+        };
+        let lace = session.to_lace().expect("emit must succeed");
+        let result = Parser::parse(&lace);
+        assert!(result.errors.is_empty(), "parse errors: {:#?}", result.errors);
+        assert!(lace.contains("pattern p_1"));
+        assert!(lace.contains("r:1")); // rest spanning the (1-bar default) song
+    }
+
+    #[test]
+    fn empty_clip_emits_rest() {
+        let mut session = three_note_session();
+        session.tracks[0].clips[0].notes.clear();
+        let lace = session.to_lace().expect("emit must succeed");
+        assert!(lace.contains("r:1"), "expected rest, got: {}", lace);
+        let result = Parser::parse(&lace);
+        assert!(result.errors.is_empty(), "errors: {:#?}", result.errors);
+    }
+}

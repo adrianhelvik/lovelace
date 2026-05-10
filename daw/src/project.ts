@@ -1,0 +1,90 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+
+import type { Session } from "./types";
+
+let cachedExtension: string | null = null;
+
+const FALLBACK_DEFAULT: Session = {
+  bpm: 120,
+  time_signature: [4, 4],
+  tracks: [
+    {
+      id: 1,
+      name: "lead",
+      instrument: "saw(@pitch) -> lpf(1000, 0.5)",
+      clips: [
+        {
+          id: 1,
+          start_bars: 0,
+          length_bars: 1,
+          notes: [
+            { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
+            { pitch: 64, start_beats: 1, length_beats: 1, velocity: 0.8 },
+            { pitch: 67, start_beats: 2, length_beats: 2, velocity: 0.8 },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+async function projectExtension(): Promise<string> {
+  if (cachedExtension !== null) return cachedExtension;
+  try {
+    cachedExtension = await invoke<string>("project_extension");
+  } catch {
+    cachedExtension = "lvld";
+  }
+  return cachedExtension;
+}
+
+export async function newProject(): Promise<Session> {
+  try {
+    return await invoke<Session>("new_project_session");
+  } catch {
+    // Outside Tauri (e.g. plain dev-browser visit) — fall back to a default
+    return JSON.parse(JSON.stringify(FALLBACK_DEFAULT));
+  }
+}
+
+export async function openProject(): Promise<{ session: Session; path: string } | null> {
+  const ext = await projectExtension();
+  const result = await openDialog({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "Lovelace DAW project", extensions: [ext] }],
+  });
+  if (!result || typeof result !== "string") return null;
+  const session = await invoke<Session>("open_project", { path: result });
+  return { session, path: result };
+}
+
+export async function saveProjectAs(
+  session: Session,
+): Promise<{ path: string } | null> {
+  const ext = await projectExtension();
+  const path = await saveDialog({
+    defaultPath: `untitled.${ext}`,
+    filters: [{ name: "Lovelace DAW project", extensions: [ext] }],
+  });
+  if (!path) return null;
+  await invoke("save_project", { session, path });
+  return { path };
+}
+
+export async function saveProjectTo(session: Session, path: string): Promise<void> {
+  await invoke("save_project", { session, path });
+}
+
+export async function bounceToWav(
+  session: Session,
+): Promise<{ path: string } | null> {
+  const path = await saveDialog({
+    defaultPath: "bounce.wav",
+    filters: [{ name: "WAV Audio", extensions: ["wav"] }],
+  });
+  if (!path) return null;
+  await invoke("bounce_session", { session, path });
+  return { path };
+}

@@ -1,0 +1,149 @@
+import { For, type JSX } from "solid-js";
+import type { Session } from "../types";
+import { sessionLengthBeats } from "../types";
+import Ruler from "./Ruler";
+import TrackHeader from "./TrackHeader";
+import TrackLane from "./TrackLane";
+import Playhead from "./Playhead";
+
+const TRACK_COLORS = [
+  "var(--color-track-1)",
+  "var(--color-track-2)",
+  "var(--color-track-3)",
+  "var(--color-track-4)",
+  "var(--color-track-5)",
+  "var(--color-track-6)",
+];
+
+const TRACK_HEIGHT = 100;
+const TRACK_HEADER_WIDTH = 200;
+const RULER_HEIGHT = 32;
+const MIN_BARS = 8;
+
+interface Props {
+  session: Session;
+  pixelsPerBeat: number;
+  positionBeats: number;
+  isPlaying: boolean;
+  selectedClipId: number | null;
+  onSelectClip: (clipId: number) => void;
+  onOpenClip: (clipId: number) => void;
+  onSeekBeat: (beat: number) => void;
+  onAddTrack: () => void;
+  onRenameTrack: (trackId: number, name: string) => void;
+  onChangeInstrument: (trackId: number, instrument: string) => void;
+  onToggleMute: (trackId: number) => void;
+  onToggleSolo: (trackId: number) => void;
+  onOpenLibrary: (trackId: number) => void;
+  onChangeVolume: (trackId: number, volume: number) => void;
+  onChangePan: (trackId: number, pan: number) => void;
+  onRemoveTrack: (trackId: number) => void;
+  onCreateClipAt: (trackId: number, startBars: number) => void;
+  onMoveClip: (clipId: number, newStartBars: number) => void;
+  onResizeClip: (clipId: number, newLengthBars: number) => void;
+}
+
+export default function Arrangement(props: Props): JSX.Element {
+  const beatsPerBar = () => props.session.time_signature[0];
+  const contentBars = () =>
+    Math.max(1, Math.ceil(sessionLengthBeats(props.session) / beatsPerBar()));
+  const totalBars = () => Math.max(contentBars(), MIN_BARS);
+
+  function trackColor(trackIndex: number) {
+    return TRACK_COLORS[trackIndex % TRACK_COLORS.length];
+  }
+
+  return (
+    <section class="flex-1 min-h-0 flex flex-col overflow-hidden bg-(--color-bg)">
+      {/* Outer scroll container — horizontal + vertical scroll for the whole arrangement */}
+      <div class="flex-1 overflow-auto relative">
+        <div class="flex sticky top-0 z-30 bg-(--color-surface) border-b border-(--color-border)">
+          {/* Top-left corner above track headers */}
+          <div
+            class="shrink-0 sticky left-0 z-10 bg-(--color-surface) border-r border-(--color-border)"
+            style={{ width: `${TRACK_HEADER_WIDTH}px`, height: `${RULER_HEIGHT}px` }}
+          />
+          <Ruler
+            totalBars={totalBars()}
+            beatsPerBar={beatsPerBar()}
+            pixelsPerBeat={props.pixelsPerBeat}
+            onSeekBeat={props.onSeekBeat}
+          />
+        </div>
+
+        <For each={props.session.tracks}>
+          {(track, idx) => (
+            <div class="flex">
+              <TrackHeader
+                track={track}
+                index={idx()}
+                trackColor={trackColor(idx())}
+                width={TRACK_HEADER_WIDTH}
+                height={TRACK_HEIGHT}
+                onRename={(name) => props.onRenameTrack(track.id, name)}
+                onChangeInstrument={(inst) =>
+                  props.onChangeInstrument(track.id, inst)
+                }
+                onToggleMute={() => props.onToggleMute(track.id)}
+                onToggleSolo={() => props.onToggleSolo(track.id)}
+                onOpenLibrary={() => props.onOpenLibrary(track.id)}
+                onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
+                onChangePan={(p) => props.onChangePan(track.id, p)}
+                onRemove={() => props.onRemoveTrack(track.id)}
+              />
+              <TrackLane
+                track={track}
+                trackColor={trackColor(idx())}
+                height={TRACK_HEIGHT}
+                totalBars={totalBars()}
+                beatsPerBar={beatsPerBar()}
+                pixelsPerBeat={props.pixelsPerBeat}
+                selectedClipId={props.selectedClipId}
+                onSelectClip={props.onSelectClip}
+                onOpenClip={props.onOpenClip}
+                onCreateClipAt={props.onCreateClipAt}
+                onMoveClip={props.onMoveClip}
+                onResizeClip={props.onResizeClip}
+              />
+            </div>
+          )}
+        </For>
+
+        {/* Add track row + below-content empty workspace */}
+        <div class="flex flex-1 min-h-0">
+          <button
+            class="shrink-0 sticky left-0 z-10 bg-(--color-surface) border-r border-(--color-border) flex items-center justify-center text-xs text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi) cursor-pointer transition-colors"
+            style={{ width: `${TRACK_HEADER_WIDTH}px`, height: `${TRACK_HEIGHT}px` }}
+            onClick={props.onAddTrack}
+            title="add track"
+          >
+            + Add track
+          </button>
+          <div
+            class="bg-(--color-bg) shrink-0"
+            style={{
+              width: `${totalBars() * beatsPerBar() * props.pixelsPerBeat}px`,
+              height: `${TRACK_HEIGHT}px`,
+            }}
+          />
+        </div>
+
+        {/* Playhead overlays from the ruler downward, shifted by header width */}
+        <div
+          class="absolute pointer-events-none"
+          style={{
+            left: `${TRACK_HEADER_WIDTH}px`,
+            top: 0,
+            bottom: 0,
+          }}
+        >
+          <Playhead
+            positionBeats={props.positionBeats}
+            pixelsPerBeat={props.pixelsPerBeat}
+            smooth={props.isPlaying}
+          />
+        </div>
+      </div>
+    </section>
+  );
+}
