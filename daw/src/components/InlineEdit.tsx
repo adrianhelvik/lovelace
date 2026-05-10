@@ -1,4 +1,4 @@
-import { createSignal, type JSX } from "solid-js";
+import { Show, createSignal, type JSX } from "solid-js";
 
 interface Props {
   value: string;
@@ -24,33 +24,38 @@ export default function InlineEdit(props: Props): JSX.Element {
     setEditing(true);
   }
 
-  return editing() ? (
-    <input
-      class={`${props.class ?? ""} ${props.monospace ? "font-mono" : ""} ${props.fullWidth ? "w-full" : ""} bg-(--color-bg) border border-(--color-accent) rounded px-1 py-0.5 outline-none`}
-      autofocus
-      value={draft()}
-      placeholder={props.placeholder}
-      onInput={(e) => setDraft(e.currentTarget.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") commit();
-        if (e.key === "Escape") setEditing(false);
-        e.stopPropagation();
-      }}
-      onClick={(e) => e.stopPropagation()}
-    />
-  ) : (
-    <span
-      class={`${props.class ?? ""} ${props.monospace ? "font-mono" : ""} cursor-text hover:bg-white/5 rounded px-1 py-0.5 -mx-1 truncate inline-block ${props.fullWidth ? "w-full" : ""}`}
-      onClick={(e) => {
-        e.stopPropagation();
-        start();
-      }}
-      title="click to edit"
+  return (
+    <Show
+      when={editing()}
+      fallback={
+        <span
+          class={`${props.class ?? ""} ${props.monospace ? "font-mono" : ""} cursor-text hover:bg-white/5 rounded px-1 py-0.5 -mx-1 truncate inline-block ${props.fullWidth ? "w-full" : ""}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            start();
+          }}
+          title="click to edit"
+        >
+          {props.value || (
+            <span class="text-(--color-text-muted)">{props.placeholder}</span>
+          )}
+        </span>
+      }
     >
-      {props.value || (
-        <span class="text-(--color-text-muted)">{props.placeholder}</span>
-      )}
-    </span>
+      <input
+        class={`${props.class ?? ""} ${props.monospace ? "font-mono" : ""} ${props.fullWidth ? "w-full" : ""} bg-(--color-bg) border border-(--color-accent) rounded px-1 py-0.5 outline-none`}
+        ref={(el) => queueMicrotask(() => el.focus())}
+        value={draft()}
+        placeholder={props.placeholder}
+        onInput={(e) => setDraft(e.currentTarget.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+          if (e.key === "Escape") setEditing(false);
+          e.stopPropagation();
+        }}
+        onClick={(e) => e.stopPropagation()}
+      />
+    </Show>
   );
 }
