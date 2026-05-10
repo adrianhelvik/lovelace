@@ -20,14 +20,25 @@ const VELOCITY_STRIP_HEIGHT = 96;
 const VELOCITY_BAR_WIDTH = 8;
 const MIN_PITCH = 36; // C2
 const MAX_PITCH = 96; // C7
-const SNAP_DENOMINATOR = 16; // snap to 1/16 of a beat unit (sixteenth note)
 const DEFAULT_NOTE_LENGTH = 1; // 1 beat = quarter note
+
+/** Grid options: subdivisions per beat → label (a 1/4 note = one beat). */
+export const GRID_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 1, label: "1/4" },
+  { value: 2, label: "1/8" },
+  { value: 4, label: "1/16" },
+  { value: 8, label: "1/32" },
+  { value: 16, label: "1/64" },
+];
 
 interface Props {
   clip: Clip;
   beatsPerBar: number;
   pixelsPerBeat: number;
   trackColor: string;
+  /** Snap granularity, in subdivisions per beat (1 = quarter note … 16 = 1/64). */
+  gridSubdivisions: number;
+  onChangeGrid: (subdivisions: number) => void;
   onChange: (next: Clip) => void;
   onClose: () => void;
 }
@@ -38,14 +49,14 @@ type Drag =
   | { kind: "resize"; noteIndex: number; originLength: number; pointerStartX: number }
   | { kind: "velocity"; noteIndex: number; stripTop: number };
 
-function snap(beats: number): number {
-  return Math.max(0, Math.round(beats * SNAP_DENOMINATOR) / SNAP_DENOMINATOR);
-}
-
 export default function PianoRoll(props: Props): JSX.Element {
   const totalBeats = () => props.clip.length_bars * props.beatsPerBar;
   const gridWidth = () => totalBeats() * props.pixelsPerBeat;
   const gridHeight = () => (MAX_PITCH - MIN_PITCH + 1) * ROW_HEIGHT;
+  const gridDenom = () => Math.max(1, props.gridSubdivisions);
+  const snap = (beats: number) =>
+    Math.max(0, Math.round(beats * gridDenom()) / gridDenom());
+  const minLength = () => 1 / gridDenom();
 
   const [selectedIdx, setSelectedIdx] = createSignal<number | null>(null);
   const [drag, setDrag] = createSignal<Drag | null>(null);
@@ -192,7 +203,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       commitNotes(notes);
     } else if (d.kind === "resize") {
       const dx = (e.clientX - d.pointerStartX) * beatsPerPx;
-      const newLength = Math.max(1 / SNAP_DENOMINATOR, snap(d.originLength + dx));
+      const newLength = Math.max(minLength(), snap(d.originLength + dx));
       const notes = props.clip.notes.map((n, i) =>
         i === d.noteIndex ? { ...n, length_beats: newLength } : n,
       );
@@ -224,9 +235,9 @@ export default function PianoRoll(props: Props): JSX.Element {
     onCleanup(() => window.removeEventListener("keydown", onKeyDown));
   });
 
-  const totalSubBeats = () => totalBeats() * SNAP_DENOMINATOR;
+  const totalSubBeats = () => totalBeats() * gridDenom();
   const minorSnaps = createMemo(() =>
-    Array.from({ length: totalSubBeats() }, (_, i) => i / SNAP_DENOMINATOR).filter(
+    Array.from({ length: totalSubBeats() }, (_, i) => i / gridDenom()).filter(
       (b) => b % 1 !== 0,
     ),
   );
@@ -264,7 +275,19 @@ export default function PianoRoll(props: Props): JSX.Element {
           </span>
         </div>
         <div class="ml-auto flex items-center gap-3 text-xs text-(--color-text-muted)">
-          <span>click empty grid to add · drag note to move · drag right edge to resize · backspace to delete · esc to close</span>
+          <span class="hidden lg:inline">click empty grid to add · drag note to move · drag right edge to resize · backspace to delete · esc to close</span>
+          <label class="flex items-center gap-1 font-mono">
+            <span class="text-[10px] uppercase tracking-wider">Grid</span>
+            <select
+              class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+              value={props.gridSubdivisions}
+              onChange={(e) => props.onChangeGrid(Number(e.currentTarget.value))}
+            >
+              {GRID_OPTIONS.map((o) => (
+                <option value={o.value}>{o.label}</option>
+              ))}
+            </select>
+          </label>
         </div>
         <button
           class="chip-button hover:chip-button-hover"

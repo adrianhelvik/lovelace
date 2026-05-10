@@ -82,6 +82,7 @@ export default function App() {
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
+  const [gridSubdivisions, setGridSubdivisions] = createSignal(4); // 1/16 note
   const transport = createTransport();
 
   function zoomIn() {
@@ -723,6 +724,8 @@ export default function App() {
                     beatsPerBar={beatsPerBar()}
                     pixelsPerBeat={pixelsPerBeat()}
                     trackColor={TRACK_COLORS[info().trackIdx % TRACK_COLORS.length]}
+                    gridSubdivisions={gridSubdivisions()}
+                    onChangeGrid={setGridSubdivisions}
                     onChange={handleClipChange}
                     onClose={handlePianoRollClose}
                   />
