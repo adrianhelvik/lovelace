@@ -39,6 +39,8 @@ export interface TransportApi {
   loopRegion: () => [number, number] | null;
   /** Whether a metronome click is mixed into playback. */
   metronomeEnabled: () => boolean;
+  /** Master output peak (linear 0..1+, with VU decay) — left / right. 0 when not playing. */
+  level: () => { l: number; r: number };
   play: (session: Session) => Promise<void>;
   pause: () => Promise<void>;
   stop: () => Promise<void>;
@@ -62,6 +64,7 @@ export function createTransport(): TransportApi {
   const [error, setError] = createSignal<string | null>(null);
 
   const [metronomeEnabled, setMetronomeEnabled] = createSignal(false);
+  const [level, setLevel] = createSignal<{ l: number; r: number }>({ l: 0, r: 0 });
   const [loopEnabled, setLoopEnabled] = createSignal(false);
   const [loopStart, setLoopStart] = createSignal(0);
   const [loopEnd, setLoopEnd] = createSignal(0);
@@ -92,6 +95,7 @@ export function createTransport(): TransportApi {
       setTotalSamples(p.total_samples);
       setSampleRate(p.sample_rate);
       setChannels(p.channels);
+      if (p.state !== "playing") setLevel({ l: 0, r: 0 });
     });
     const u2 = await listen<number>("transport://position", (e) => {
       setPositionSamples(e.payload);
@@ -99,7 +103,10 @@ export function createTransport(): TransportApi {
     const u3 = await listen<string>("transport://error", (e) => {
       setError(e.payload);
     });
-    unlisten = [u1, u2, u3];
+    const u4 = await listen<{ l: number; r: number }>("transport://level", (e) => {
+      setLevel(e.payload);
+    });
+    unlisten = [u1, u2, u3, u4];
   });
 
   onCleanup(() => unlisten.forEach((fn) => fn()));
@@ -144,6 +151,7 @@ export function createTransport(): TransportApi {
     loopEnabled,
     loopRegion,
     metronomeEnabled,
+    level,
     play: doPlay,
     pause: async () => {
       try {

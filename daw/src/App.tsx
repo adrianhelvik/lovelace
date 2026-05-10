@@ -757,6 +757,7 @@ export default function App() {
         loopRegion={transport.loopRegion()}
         metronomeEnabled={transport.metronomeEnabled()}
         masterVolume={masterVolume()}
+        level={transport.level()}
         onPlayPause={handlePlayPause}
         onStop={handleStop}
         onToggleLoop={() => transport.toggleLoop(bpm())}

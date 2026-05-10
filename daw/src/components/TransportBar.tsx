@@ -1,6 +1,7 @@
 import { Show, createSignal, type JSX } from "solid-js";
 import { formatBBT } from "../transport";
 import type { PlayState } from "../types";
+import Meter from "./Meter";
 
 const TIME_SIGS: Array<[number, number]> = [
   [2, 4],
@@ -24,6 +25,8 @@ interface Props {
   loopRegion: [number, number] | null;
   metronomeEnabled: boolean;
   masterVolume: number;
+  /** Master output peak (linear) for the L/R channels. */
+  level: { l: number; r: number };
   onPlayPause: () => void;
   onStop: () => void;
   onToggleLoop: () => void;
@@ -200,6 +203,7 @@ export default function TransportBar(props: Props): JSX.Element {
       </div>
 
       <div class="ml-auto flex items-center gap-3 text-xs">
+        <Meter l={props.level.l} r={props.level.r} />
         <div
           class="flex items-center gap-1.5 font-mono text-(--color-text-muted) tabular"
           title={`master volume ${props.masterVolume.toFixed(2)} (double-click to reset)`}

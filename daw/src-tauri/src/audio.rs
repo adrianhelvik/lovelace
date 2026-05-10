@@ -44,6 +44,16 @@ pub struct StateEvent {
     pub channels: u32,
 }
 
+/// Output level (peak, linear 0..1) for the L/R channels, with VU-style decay.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct LevelEvent {
+    pub l: f32,
+    pub r: f32,
+}
+
+/// Per-callback decay applied to the held peak so the meter falls back smoothly.
+const LEVEL_DECAY: f32 = 0.82;
+
 struct Shared {
     buffer: Mutex<Option<Arc<Vec<f32>>>>,
     cursor: AtomicUsize,
@@ -55,6 +65,9 @@ struct Shared {
     loop_enabled: AtomicBool,
     loop_start: AtomicUsize,
     loop_end: AtomicUsize,
+    /// Held output peak per channel (f32 bits), updated by the audio callback.
+    level_l: AtomicU32,
+    level_r: AtomicU32,
 }
 
 impl Default for Shared {
@@ -68,6 +81,8 @@ impl Default for Shared {
             loop_enabled: AtomicBool::new(false),
             loop_start: AtomicUsize::new(0),
             loop_end: AtomicUsize::new(0),
+            level_l: AtomicU32::new(0),
+            level_r: AtomicU32::new(0),
         }
     }
 }
@@ -267,9 +282,21 @@ fn audio_control_loop(
     Ok(())
 }
 
+/// Read the held peak, multiply by `LEVEL_DECAY`, raise it to `block_peak`, and
+/// store it back. Done once per callback per channel so the meter falls smoothly.
+#[inline]
+fn update_level(slot: &AtomicU32, block_peak: f32) {
+    let prev = f32::from_bits(slot.load(Ordering::Relaxed));
+    let next = (prev * LEVEL_DECAY).max(block_peak).min(2.0);
+    slot.store(next.to_bits(), Ordering::Relaxed);
+}
+
 fn audio_callback(shared: &Shared, data: &mut [f32]) {
     if shared.state.load(Ordering::Acquire) != STATE_PLAYING {
         data.fill(0.0);
+        // Keep the meter decaying toward zero while stopped/paused.
+        update_level(&shared.level_l, 0.0);
+        update_level(&shared.level_r, 0.0);
         return;
     }
 
@@ -301,6 +328,7 @@ fn audio_callback(shared: &Shared, data: &mut [f32]) {
     let looping = shared.loop_enabled.load(Ordering::Acquire) && loop_end > loop_start;
 
     let mut idx = 0;
+    let mut hit_end = false;
     while idx < data.len() {
         if looping && cur >= loop_end {
             cur = loop_start;
@@ -313,10 +341,23 @@ fn audio_callback(shared: &Shared, data: &mut [f32]) {
             data[idx..].fill(0.0);
             shared.state.store(STATE_STOPPED, Ordering::Release);
             shared.cursor.store(0, Ordering::Release);
-            return;
+            hit_end = true;
+            break;
         }
     }
-    shared.cursor.store(cur, Ordering::Release);
+    if !hit_end {
+        shared.cursor.store(cur, Ordering::Release);
+    }
+
+    // Meter: block peak per channel (data is interleaved, CHANNELS == 2).
+    let mut peak_l = 0.0_f32;
+    let mut peak_r = 0.0_f32;
+    for frame in data.chunks_exact(2) {
+        peak_l = peak_l.max(frame[0].abs());
+        peak_r = peak_r.max(frame[1].abs());
+    }
+    update_level(&shared.level_l, peak_l);
+    update_level(&shared.level_r, peak_r);
 }
 
 fn position_loop(shared: Arc<Shared>, app: AppHandle) {
@@ -332,6 +373,13 @@ fn position_loop(shared: Arc<Shared>, app: AppHandle) {
         if state == STATE_PLAYING {
             let pos = shared.cursor.load(Ordering::Relaxed);
             let _ = app.emit("transport://position", pos);
+            let _ = app.emit(
+                "transport://level",
+                LevelEvent {
+                    l: f32::from_bits(shared.level_l.load(Ordering::Relaxed)),
+                    r: f32::from_bits(shared.level_r.load(Ordering::Relaxed)),
+                },
+            );
         }
     }
 }
