@@ -100,6 +100,15 @@ export default function App() {
   onMount(async () => {
     history.resetSession(await newProject());
 
+    const beforeUnload = (e: BeforeUnloadEvent) => {
+      if (history.isDirty()) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    onCleanup(() => window.removeEventListener("beforeunload", beforeUnload));
+
     const handler = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"))
@@ -185,7 +194,15 @@ export default function App() {
     return s ? sessionLengthBeats(s) : 0;
   });
 
+  function confirmDiscard(action: string): boolean {
+    return (
+      !history.isDirty() ||
+      confirm(`You have unsaved changes. ${action} anyway?`)
+    );
+  }
+
   async function handleNew() {
+    if (!confirmDiscard("Start a new project")) return;
     history.resetSession(await newProject());
     setProjectPath(null);
     setEmitted("");
@@ -197,6 +214,7 @@ export default function App() {
   }
 
   async function handleOpen() {
+    if (!confirmDiscard("Open another project")) return;
     const result = await openProject();
     if (!result) return;
     history.resetSession(result.session);
@@ -215,9 +233,13 @@ export default function App() {
     const path = projectPath();
     if (path) {
       await saveProjectTo(s, path);
+      history.markSaved(s);
     } else {
       const result = await saveProjectAs(s);
-      if (result) setProjectPath(result.path);
+      if (result) {
+        setProjectPath(result.path);
+        history.markSaved(s);
+      }
     }
   }
 
@@ -225,7 +247,10 @@ export default function App() {
     const s = session();
     if (!s) return;
     const result = await saveProjectAs(s);
-    if (result) setProjectPath(result.path);
+    if (result) {
+      setProjectPath(result.path);
+      history.markSaved(s);
+    }
   }
 
   async function handleBounce() {
@@ -661,6 +686,7 @@ export default function App() {
     <main class="h-screen w-screen flex flex-col bg-(--color-bg) text-(--color-text) overflow-hidden">
       <Header
         projectName={projectName()}
+        isDirty={history.isDirty()}
         bounceStatus={bounceStatus()}
         onNew={handleNew}
         onOpen={handleOpen}

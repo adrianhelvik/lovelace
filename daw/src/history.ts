@@ -25,12 +25,21 @@ export interface SessionHistory {
   canRedo: () => boolean;
   /** Force the next setSession to push a fresh history entry, regardless of timing. */
   beginTransaction: () => void;
+  /**
+   * True when the current session differs from the last saved/loaded state.
+   * Because every edit produces a fresh session object, this is just a
+   * reference comparison — and undoing back to the saved state clears it.
+   */
+  isDirty: () => boolean;
+  /** Mark `session` as the current saved state (call after a successful save). */
+  markSaved: (session: Session | null) => void;
 }
 
 export function createSessionHistory(initial: Session | null = null): SessionHistory {
   const [past, setPast] = createSignal<Session[]>([]);
   const [present, setPresent] = createSignal<Session | null>(initial);
   const [future, setFuture] = createSignal<Session[]>([]);
+  const [saved, setSaved] = createSignal<Session | null>(initial);
 
   let lastPushAt = Number.NEGATIVE_INFINITY;
   let forceNextPush = false;
@@ -62,6 +71,7 @@ export function createSessionHistory(initial: Session | null = null): SessionHis
     setPast([]);
     setFuture([]);
     setPresent(next);
+    setSaved(next);
     lastPushAt = performance.now();
   }
 
@@ -101,5 +111,7 @@ export function createSessionHistory(initial: Session | null = null): SessionHis
     beginTransaction: () => {
       forceNextPush = true;
     },
+    isDirty: () => present() !== saved(),
+    markSaved: (session) => setSaved(session),
   };
 }
