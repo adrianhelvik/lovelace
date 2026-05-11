@@ -273,6 +273,13 @@ export default function App() {
           else if (e.key === "ArrowUp") handleNudgeClips(0, -1);
           else handleNudgeClips(0, 1);
         }
+      } else if (!mod && e.key === "F2") {
+        // Rename the sole selected clip (arrangement only — piano roll has its
+        // own InlineEdit for clip name).
+        if (editingClipId() == null && soleSelectedClipId() != null) {
+          e.preventDefault();
+          handleRenameClip(soleSelectedClipId()!);
+        }
       } else if (!mod && (e.key === "l" || e.key === "L")) {
         e.preventDefault();
         transport.toggleLoop(bpm());
@@ -442,6 +449,29 @@ export default function App() {
     }
   }
 
+  /** Prompt for a new name and apply it to the given clip (or clear the name
+   *  back to its "N notes" fallback when the input is empty). Used by both the
+   *  arrangement clip context menu and the F2 shortcut. */
+  function handleRenameClip(clipId: number) {
+    const s = session();
+    if (!s) return;
+    const info = findClipAndTrackIndex(s, clipId);
+    if (!info) return;
+    const current = info.clip.name ?? "";
+    const next = window.prompt("Clip name", current);
+    if (next == null) return; // cancelled
+    const trimmed = next.trim();
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? updateClipInSession(cur, clipId, {
+            ...info.clip,
+            name: trimmed === "" ? undefined : trimmed,
+          })
+        : cur,
+    );
+  }
+
   /** Apply `color` (or clear it back to the track colour) to every selected
    *  clip in one undo step. Called from the clip context menu's swatch row. */
   function handleColorSelectedClips(color: string | undefined) {
@@ -476,6 +506,7 @@ export default function App() {
     const multi = n > 1;
     openContextMenu(e, [
       menuItem("Edit notes", () => handleOpenClip(clipId)),
+      !multi && menuItem("Rename clip…", () => handleRenameClip(clipId), { hint: "F2" }),
       menuSeparator,
       menuItem(multi ? `Duplicate ${n} clips` : "Duplicate", () => handleDuplicateSelectedClips(), {
         hint: "⌘D",

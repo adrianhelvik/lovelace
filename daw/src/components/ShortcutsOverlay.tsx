@@ -43,6 +43,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-J`, "Consolidate selected clips on a track into one"],
       ["←/→  ·  ↑/↓", "Nudge selected clip(s) by the snap grid / to the adjacent track"],
       ["Backspace / Delete", "Remove selected clip(s)"],
+      ["F2", "Rename the selected clip"],
       [`${MOD}-I`, "Insert blank time the length of the loop region at its start (ripple)"],
       [`${MOD}-Shift-D`, "Duplicate the loop region's content (push later material right)"],
       [`${MOD}-Shift-Backspace`, "Delete the loop region's bars and close the gap"],
