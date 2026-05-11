@@ -1154,6 +1154,38 @@ export default function App() {
     return findClipAndTrackIndex(s, id);
   });
 
+  /** Notes from every *other* clip (any track), mapped into the editing clip's
+   *  beat-space and clipped to its span — drawn faintly behind the real notes
+   *  in the piano roll so you can write parts that fit the surrounding music. */
+  const ghostNotes = createMemo<Note[]>(() => {
+    const info = editingClipInfo();
+    const s = session();
+    if (!info || !s) return [];
+    const bpb = s.time_signature[0];
+    const editStartBeats = info.clip.start_bars * bpb;
+    const editLenBeats = info.clip.length_bars * bpb;
+    const out: Note[] = [];
+    for (const t of s.tracks) {
+      if (t.muted) continue;
+      for (const c of t.clips) {
+        if (c.id === info.clip.id || c.muted) continue;
+        const shift = c.start_bars * bpb - editStartBeats;
+        for (const n of effectiveClipNotes(c, bpb)) {
+          const start = n.start_beats + shift;
+          const end = start + n.length_beats;
+          if (end <= 1e-6 || start >= editLenBeats - 1e-6) continue;
+          const clampedStart = Math.max(0, start);
+          out.push({
+            ...n,
+            start_beats: clampedStart,
+            length_beats: Math.min(end, editLenBeats) - clampedStart,
+          });
+        }
+      }
+    }
+    return out;
+  });
+
   const projectName = () => {
     const path = projectPath();
     if (!path) return "untitled";
@@ -1270,6 +1302,7 @@ export default function App() {
                     beatsPerBar={beatsPerBar()}
                     pixelsPerBeat={pixelsPerBeat()}
                     trackColor={TRACK_COLORS[info().trackIdx % TRACK_COLORS.length]}
+                    ghostNotes={ghostNotes()}
                     gridSubdivisions={gridSubdivisions()}
                     scaleRootPc={scaleRootPc()}
                     scaleName={scaleName()}

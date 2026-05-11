@@ -60,6 +60,9 @@ interface Props {
   beatsPerBar: number;
   pixelsPerBeat: number;
   trackColor: string;
+  /** Notes from other clips, in this clip's beat-space, drawn faintly behind
+   *  the real notes for arrangement context (non-interactive). */
+  ghostNotes: Note[];
   /** Snap granularity, in subdivisions per beat (1 = quarter note … 16 = 1/64). */
   gridSubdivisions: number;
   /** Active scale root pitch class (0 = C … 11 = B). */
@@ -1255,6 +1258,23 @@ export default function PianoRoll(props: Props): JSX.Element {
                   class="absolute top-0 bottom-0 w-px bg-white/[0.02] pointer-events-none"
                   style={{ left: `${b * props.pixelsPerBeat}px` }}
                 />
+              )}
+            </For>
+
+            {/* Ghost notes — context from other clips, behind the real notes */}
+            <For each={props.ghostNotes}>
+              {(g) => (
+                <Show when={g.pitch >= MIN_PITCH && g.pitch <= MAX_PITCH && g.length_beats > 1e-6}>
+                  <div
+                    class="absolute rounded-sm bg-white/[0.07] pointer-events-none"
+                    style={{
+                      left: `${g.start_beats * props.pixelsPerBeat}px`,
+                      top: `${pitchToY(g.pitch) + 2}px`,
+                      width: `${Math.max(2, g.length_beats * props.pixelsPerBeat)}px`,
+                      height: `${ROW_HEIGHT - 4}px`,
+                    }}
+                  />
+                </Show>
               )}
             </For>
 
