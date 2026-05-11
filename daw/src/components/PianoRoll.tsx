@@ -556,6 +556,61 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes(notes);
   }
 
+  /** Indices of the notes a transform should act on: the selection, or every
+   *  note when nothing is selected. */
+  function transformTargetIndices(): ReadonlySet<number> {
+    const sel = selection();
+    return sel.size === 0 ? new Set<number>(props.clip.notes.map((_, i) => i)) : sel;
+  }
+
+  /** Legato: extend each target note's end to the start of the next event
+   *  (the next distinct start time among the targets) — chords sustain to the
+   *  next event, runs of notes connect seamlessly. Never shortens. */
+  function legatoNotes() {
+    const target = transformTargetIndices();
+    const starts = Array.from(
+      new Set(
+        props.clip.notes.filter((_, i) => target.has(i)).map((n) => n.start_beats),
+      ),
+    ).sort((a, b) => a - b);
+    const EPS = 1e-9;
+    const notes = props.clip.notes.map((n, i) => {
+      if (!target.has(i)) return n;
+      const next = starts.find((s) => s > n.start_beats + EPS);
+      if (next == null) return n;
+      const newEnd = Math.max(n.start_beats + n.length_beats, next);
+      return { ...n, length_beats: newEnd - n.start_beats };
+    });
+    commitNotes(notes);
+  }
+
+  /** Strum: stagger each chord's notes (notes that share a start) low-to-high
+   *  by a fixed step, keeping their lengths. */
+  function strumNotes() {
+    const target = transformTargetIndices();
+    const STEP = 1 / 32; // beats between successive chord notes
+    // Group target indices by start time.
+    const byStart = new Map<number, number[]>();
+    props.clip.notes.forEach((n, i) => {
+      if (!target.has(i)) return;
+      const key = n.start_beats;
+      (byStart.get(key) ?? byStart.set(key, []).get(key)!).push(i);
+    });
+    const offsetFor = new Map<number, number>();
+    for (const [, idxs] of byStart) {
+      if (idxs.length < 2) continue;
+      const ordered = [...idxs].sort(
+        (a, b) => props.clip.notes[a]!.pitch - props.clip.notes[b]!.pitch,
+      );
+      ordered.forEach((idx, k) => offsetFor.set(idx, k * STEP));
+    }
+    const notes = props.clip.notes.map((n, i) => {
+      const off = offsetFor.get(i);
+      return off ? { ...n, start_beats: n.start_beats + off } : n;
+    });
+    commitNotes(notes);
+  }
+
   function onKeyDown(e: KeyboardEvent) {
     // Don't hijack typing in the clip-name field (or any other input).
     const target = e.target as HTMLElement | null;
@@ -811,106 +866,85 @@ export default function PianoRoll(props: Props): JSX.Element {
             </select>
           </label>
         </div>
-        <Show when={scaleOn()}>
-          <button
-            class="chip-button hover:chip-button-hover"
-            onClick={snapNotesToScale}
-            title={
-              selection().size > 0
-                ? "move the selected notes to the nearest in-scale pitch"
-                : "move every note to the nearest in-scale pitch"
-            }
-          >
-            To scale{selection().size > 0 ? " sel" : ""}
-          </button>
-        </Show>
-        <button
-          class="chip-button hover:chip-button-hover"
-          onClick={quantizeNotes}
-          title={
-            selection().size > 0
-              ? "snap selected notes' start and length to the grid"
-              : "snap every note's start and length to the grid"
-          }
-        >
-          Quantize{selection().size > 0 ? " sel" : ""}
-        </button>
-        <button
-          class="chip-button hover:chip-button-hover"
-          onClick={humanizeNotes}
-          title={
-            selection().size > 0
-              ? "add a little random timing & velocity wobble to the selected notes"
-              : "add a little random timing & velocity wobble to every note"
-          }
-        >
-          Humanize{selection().size > 0 ? " sel" : ""}
-        </button>
         <div class="relative">
           <button
             class="chip-button hover:chip-button-hover"
             classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": arpOpen() }}
             onClick={() => setArpOpen((v) => !v)}
-            title="arpeggiate the selection (or all notes) into a stepped sequence"
+            title="note transforms — quantize, humanize, legato, strum, arpeggiate, …"
           >
-            Arp…
+            Notes ▾
           </button>
           <Show when={arpOpen()}>
-            <div class="absolute top-full right-0 mt-1 z-20 w-52 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-lg p-3 flex flex-col gap-2 text-xs">
-              <label class="flex items-center justify-between gap-2 font-mono">
-                <span class="text-(--color-text-muted) uppercase tracking-wider text-[10px]">Direction</span>
-                <select
-                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
-                  value={arpDir()}
-                  onChange={(e) => setArpDir(e.currentTarget.value as ArpDirection)}
-                >
-                  {ARP_DIRECTIONS.map((d) => (
-                    <option value={d.value}>{d.label}</option>
-                  ))}
-                </select>
-              </label>
-              <label class="flex items-center justify-between gap-2 font-mono">
-                <span class="text-(--color-text-muted) uppercase tracking-wider text-[10px]">Rate</span>
-                <select
-                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
-                  value={arpRateIdx()}
-                  onChange={(e) => setArpRateIdx(Number(e.currentTarget.value))}
-                >
-                  {ARP_RATES.map((r, i) => (
-                    <option value={i}>{r.label}</option>
-                  ))}
-                </select>
-              </label>
-              <label class="flex items-center justify-between gap-2 font-mono">
-                <span class="text-(--color-text-muted) uppercase tracking-wider text-[10px]">Octaves</span>
-                <select
-                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
-                  value={arpOctaves()}
-                  onChange={(e) => setArpOctaves(Number(e.currentTarget.value))}
-                >
-                  {[1, 2, 3].map((n) => (
-                    <option value={n}>{n}</option>
-                  ))}
-                </select>
-              </label>
-              <label class="flex items-center justify-between gap-2 font-mono">
-                <span class="text-(--color-text-muted) uppercase tracking-wider text-[10px]">Gate</span>
-                <select
-                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
-                  value={arpGate()}
-                  onChange={(e) => setArpGate(Number(e.currentTarget.value))}
-                >
-                  {ARP_GATES.map((g) => (
-                    <option value={g.value}>{g.label}</option>
-                  ))}
-                </select>
-              </label>
-              <button
-                class="chip-button hover:chip-button-hover mt-1"
-                onClick={applyArp}
-              >
-                Apply to {selection().size > 0 ? `${selection().size} selected` : "all notes"}
-              </button>
+            <div class="absolute top-full right-0 mt-1 z-20 w-56 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-lg p-3 flex flex-col gap-2 text-xs">
+              <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">
+                {selection().size > 0
+                  ? `${selection().size} selected note${selection().size === 1 ? "" : "s"}`
+                  : `all ${props.clip.notes.length} note${props.clip.notes.length === 1 ? "" : "s"}`}
+              </div>
+              <div class="grid grid-cols-2 gap-1">
+                <button class="chip-button hover:chip-button-hover px-2" onClick={quantizeNotes} title="snap start & length to the grid">Quantize</button>
+                <button class="chip-button hover:chip-button-hover px-2" onClick={humanizeNotes} title="random timing & velocity wobble">Humanize</button>
+                <button class="chip-button hover:chip-button-hover px-2" onClick={legatoNotes} title="extend each note (or chord) to the next event">Legato</button>
+                <button class="chip-button hover:chip-button-hover px-2" onClick={strumNotes} title="stagger each chord's notes low → high">Strum</button>
+                <Show when={scaleOn()}>
+                  <button class="chip-button hover:chip-button-hover px-2 col-span-2" onClick={snapNotesToScale} title="move notes to the nearest in-scale pitch">To scale</button>
+                </Show>
+              </div>
+              <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
+                <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Arpeggiate</div>
+                <label class="flex items-center justify-between gap-2 font-mono">
+                  <span class="text-(--color-text-muted)">Direction</span>
+                  <select
+                    class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+                    value={arpDir()}
+                    onChange={(e) => setArpDir(e.currentTarget.value as ArpDirection)}
+                  >
+                    {ARP_DIRECTIONS.map((d) => (
+                      <option value={d.value}>{d.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label class="flex items-center justify-between gap-2 font-mono">
+                  <span class="text-(--color-text-muted)">Rate</span>
+                  <select
+                    class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+                    value={arpRateIdx()}
+                    onChange={(e) => setArpRateIdx(Number(e.currentTarget.value))}
+                  >
+                    {ARP_RATES.map((r, i) => (
+                      <option value={i}>{r.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label class="flex items-center justify-between gap-2 font-mono">
+                  <span class="text-(--color-text-muted)">Octaves</span>
+                  <select
+                    class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+                    value={arpOctaves()}
+                    onChange={(e) => setArpOctaves(Number(e.currentTarget.value))}
+                  >
+                    {[1, 2, 3].map((n) => (
+                      <option value={n}>{n}</option>
+                    ))}
+                  </select>
+                </label>
+                <label class="flex items-center justify-between gap-2 font-mono">
+                  <span class="text-(--color-text-muted)">Gate</span>
+                  <select
+                    class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+                    value={arpGate()}
+                    onChange={(e) => setArpGate(Number(e.currentTarget.value))}
+                  >
+                    {ARP_GATES.map((g) => (
+                      <option value={g.value}>{g.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <button class="chip-button hover:chip-button-hover mt-0.5" onClick={applyArp}>
+                  Make arpeggio
+                </button>
+              </div>
             </div>
           </Show>
         </div>
