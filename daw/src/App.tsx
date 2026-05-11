@@ -26,6 +26,7 @@ import EffectRack from "./components/EffectRack";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import Mixer from "./components/Mixer";
 import ContextMenuHost from "./components/ContextMenuHost";
+import BrowserSidebar from "./components/BrowserSidebar";
 import { CLIP_COLORS } from "./components/PianoRoll";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
 
@@ -110,6 +111,10 @@ export default function App() {
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showMixer, setShowMixer] = createSignal(false);
+  const [showBrowser, setShowBrowser] = createSignal(false);
+  /** Browser-sidebar target track for instrument apply. `null` means "fall
+   *  back to the first track" — the sidebar resolves it lazily. */
+  const [browserTargetTrackId, setBrowserTargetTrackId] = createSignal<number | null>(null);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
   const [gridSubdivisions, setGridSubdivisions] = createSignal(4); // 1/16 note (piano roll)
   const [scaleRootPc, setScaleRootPc] = createSignal(0); // C
@@ -1427,6 +1432,8 @@ export default function App() {
         onShowShortcuts={() => setShowShortcuts(true)}
         mixerOpen={showMixer()}
         onToggleMixer={() => setShowMixer((v) => !v)}
+        browserOpen={showBrowser()}
+        onToggleBrowser={() => setShowBrowser((v) => !v)}
       />
       <TransportBar
         state={transport.state()}
@@ -1471,6 +1478,18 @@ export default function App() {
       >
         {(s) => (
           <>
+            <div class="flex-1 min-h-0 flex">
+            <Show when={showBrowser()}>
+              <BrowserSidebar
+                tracks={s().tracks}
+                targetTrackId={browserTargetTrackId()}
+                onChangeTarget={setBrowserTargetTrackId}
+                onApplyPreset={(trackId, expression) =>
+                  handleChangeInstrument(trackId, expression)
+                }
+                onClose={() => setShowBrowser(false)}
+              />
+            </Show>
             <div class="flex-1 min-h-0 relative flex flex-col">
               <Arrangement
                 session={s()}
@@ -1606,6 +1625,7 @@ export default function App() {
                   />
                 )}
               </Show>
+            </div>
             </div>
             <SessionDetails
               session={s()}
