@@ -1140,6 +1140,12 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
   const left = () => props.note.start_beats * props.pixelsPerBeat;
   const top = () => props.pitchToY(props.note.pitch);
   const width = () => Math.max(4, props.note.length_beats * props.pixelsPerBeat);
+  // Shade the note by velocity: full track colour at 1.0, fading toward black
+  // for quiet notes — dynamics are visible in the note lane, not just the strip.
+  const fill = () => {
+    const pct = Math.round(30 + 70 * Math.max(0, Math.min(1, props.note.velocity)));
+    return `color-mix(in srgb, ${props.trackColor} ${pct}%, #000)`;
+  };
 
   return (
     <div
@@ -1152,8 +1158,9 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
         top: `${top() + 1}px`,
         width: `${width()}px`,
         height: `${props.rowHeight - 2}px`,
-        "background-color": props.trackColor,
+        "background-color": fill(),
       }}
+      title={`vel ${props.note.velocity.toFixed(2)}`}
       onPointerDown={(e) => props.onPointerDown(e, "move")}
     >
       <div class="flex-1 bg-gradient-to-b from-white/15 to-black/20 pointer-events-none" />
