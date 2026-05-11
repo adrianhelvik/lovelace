@@ -22,6 +22,8 @@ export interface Clip {
   loop?: boolean;
   /** Per-clip gain (0..1) — multiplies note velocities at emit. Default 1.0. */
   gain?: number;
+  /** Optional clip colour (CSS hex) overriding the track colour. Cosmetic. */
+  color?: string;
 }
 
 export interface EffectSpec {

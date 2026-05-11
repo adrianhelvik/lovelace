@@ -66,6 +66,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Scale picker", "Highlight in-scale rows; new/dragged notes snap to it"],
       ["To scale", "Move selection (or all notes) to the nearest in-scale pitch"],
       ["Chord picker", "Each click drops the whole chord rooted on that row"],
+      ["Colour swatch", "Pick a clip colour (overrides the track colour)"],
       ["Transpose ±", "Non-destructive clip pitch offset (double-click resets)"],
       ["Gain ±", "Per-clip volume (0–100%, double-click resets)"],
       ["Loop", "Tile the clip's content to fill its length (also ⟳ on the clip)"],

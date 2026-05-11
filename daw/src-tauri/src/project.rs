@@ -95,6 +95,7 @@ pub fn default_session() -> Session {
                 transpose: 0,
                 loop_clip: false,
                 gain: 1.0,
+                color: None,
                 muted: false,
                 notes: vec![
                     Note {

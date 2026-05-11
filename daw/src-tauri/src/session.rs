@@ -125,6 +125,10 @@ pub struct Clip {
     /// it attenuates the clip relative to its track. Default 1.0.
     #[serde(default = "default_volume")]
     pub gain: f64,
+    /// Optional clip colour (a CSS hex like `#61afef`) overriding the track
+    /// colour in the UI. Purely cosmetic — not used by the emitter.
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -556,6 +560,7 @@ mod tests {
                     transpose: 0,
                     loop_clip: false,
                     gain: 1.0,
+                    color: None,
                     muted: false,
                     notes: vec![
                         Note {
@@ -691,6 +696,7 @@ mod tests {
                         transpose: 0,
                         loop_clip: false,
                         gain: 1.0,
+                        color: None,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -718,6 +724,7 @@ mod tests {
                         transpose: 0,
                         loop_clip: false,
                         gain: 1.0,
+                        color: None,
                         muted: false,
                         notes: vec![
                             Note {
@@ -841,6 +848,7 @@ mod tests {
                         transpose: 0,
                         loop_clip: false,
                         gain: 1.0,
+                        color: None,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -857,6 +865,7 @@ mod tests {
                         transpose: 0,
                         loop_clip: false,
                         gain: 1.0,
+                        color: None,
                         muted: false,
                         notes: vec![Note {
                             pitch: 64,
@@ -924,6 +933,7 @@ mod tests {
                         transpose: 0,
                         loop_clip: false,
                         gain: 1.0,
+                        color: None,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -940,6 +950,7 @@ mod tests {
                         transpose: 0,
                         loop_clip: false,
                         gain: 1.0,
+                        color: None,
                         muted: false,
                         notes: vec![Note {
                             pitch: 64,
@@ -986,6 +997,7 @@ mod tests {
             transpose: 0,
             loop_clip: false,
             gain: 1.0,
+            color: None,
             muted: false,
             notes: vec![
                 Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8 },
@@ -1089,6 +1101,7 @@ mod tests {
                     transpose: 0,
                     loop_clip: false,
                     gain: 1.0,
+                    color: None,
                     muted: false,
                     notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel }],
                 }],
@@ -1132,6 +1145,7 @@ mod tests {
                     transpose: 0,
                     loop_clip: false,
                     gain: 1.0,
+                    color: None,
                     muted: false,
                     notes: vec![Note {
                         pitch: 60,
@@ -1394,6 +1408,7 @@ mod tests {
                 transpose: 0,
                 loop_clip: false,
                 gain: 1.0,
+                color: None,
                 muted: false,
             },
             Clip {
@@ -1405,6 +1420,7 @@ mod tests {
                 transpose: 0,
                 loop_clip: false,
                 gain: 1.0,
+                color: None,
                 muted: true,
             },
         ];

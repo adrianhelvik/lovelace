@@ -34,6 +34,12 @@ const MIN_PITCH = 36; // C2
 const MAX_PITCH = 96; // C7
 const DEFAULT_NOTE_LENGTH = 1; // 1 beat = quarter note
 
+/** Preset clip colours (a clip can override its track colour). */
+export const CLIP_COLORS = [
+  "#e0686e", "#d99a5e", "#dcc06b", "#8fc06b",
+  "#5fb8b8", "#5f9fe0", "#a87fdc", "#8a8f99",
+] as const;
+
 /** Grid options: subdivisions per beat → label (a 1/4 note = one beat).
  *  Triplet grids (e.g. 1/8T = 3 per beat) snap to thirds. */
 export const GRID_OPTIONS: Array<{ value: number; label: string }> = [
@@ -448,6 +454,14 @@ export default function PianoRoll(props: Props): JSX.Element {
     props.onChange({ ...props.clip, gain: Math.abs(v - 1) < 1e-9 ? undefined : v });
   }
 
+  /** Effective colour: the clip's own colour, else the track colour. */
+  const clipColor = () => props.clip.color ?? props.trackColor;
+  const [colorOpen, setColorOpen] = createSignal(false);
+  function setClipColor(c: string | undefined) {
+    props.onChange({ ...props.clip, color: c });
+    setColorOpen(false);
+  }
+
   const looping = () => !!props.clip.loop;
   const toggleLoop = () =>
     props.onChange({ ...props.clip, loop: looping() ? undefined : true });
@@ -533,8 +547,9 @@ export default function PianoRoll(props: Props): JSX.Element {
       return;
     }
     if (e.key === "Escape") {
-      if (arpOpen()) {
+      if (arpOpen() || colorOpen()) {
         setArpOpen(false);
+        setColorOpen(false);
       } else if (selection().size > 0) {
         clearSelection();
       } else {
@@ -610,11 +625,36 @@ export default function PianoRoll(props: Props): JSX.Element {
         style={{ height: `${HEADER_HEIGHT}px` }}
       >
         <div class="flex items-center gap-2 shrink-0">
-          <span
-            class="inline-block w-2 h-2 rounded-full shrink-0"
-            style={{ "background-color": props.trackColor }}
-            title="Piano roll"
-          />
+          <div class="relative shrink-0">
+            <button
+              class="block w-3.5 h-3.5 rounded-sm border border-black/30 shadow-sm"
+              style={{ "background-color": clipColor() }}
+              onClick={() => setColorOpen((v) => !v)}
+              title="clip colour"
+            />
+            <Show when={colorOpen()}>
+              <div class="absolute top-full left-0 mt-1 z-20 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-lg p-2 flex flex-col gap-2">
+                <div class="grid grid-cols-4 gap-1">
+                  {CLIP_COLORS.map((c) => (
+                    <button
+                      class="w-5 h-5 rounded-sm border border-black/30"
+                      classList={{ "ring-2 ring-(--color-text)": props.clip.color === c }}
+                      style={{ "background-color": c }}
+                      onClick={() => setClipColor(c)}
+                      title={c}
+                    />
+                  ))}
+                </div>
+                <button
+                  class="text-[10px] font-mono px-1 py-0.5 rounded bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                  classList={{ "ring-1 ring-(--color-text)": props.clip.color == null }}
+                  onClick={() => setClipColor(undefined)}
+                >
+                  Track colour
+                </button>
+              </div>
+            </Show>
+          </div>
           <h2 class="text-sm font-semibold whitespace-nowrap">
             <InlineEdit
               value={props.clip.name ?? ""}
@@ -1024,7 +1064,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   pixelsPerBeat={props.pixelsPerBeat}
                   rowHeight={ROW_HEIGHT}
                   pitchToY={pitchToY}
-                  trackColor={props.trackColor}
+                  trackColor={clipColor()}
                   selected={isSelected(idx())}
                   onPointerDown={(e, mode) => onNotePointerDown(e, idx(), mode)}
                 />
@@ -1088,7 +1128,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                       left: `${x}px`,
                       width: `${VELOCITY_BAR_WIDTH}px`,
                       height: `${h}px`,
-                      "background-color": props.trackColor,
+                      "background-color": clipColor(),
                       "box-shadow": "inset 0 1px 0 rgba(255,255,255,0.15)",
                     }}
                     title={`vel ${note.velocity.toFixed(2)} — drag to adjust`}
