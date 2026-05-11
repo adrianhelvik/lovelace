@@ -1497,6 +1497,8 @@ export default function App() {
         onChangeSwing={handleChangeSwing}
         onChangeBpm={handleChangeBpm}
         onChangeTimeSignature={handleChangeTimeSignature}
+        markers={markers()}
+        onSelectMarkerBar={(bar) => void transport.seek(bar * beatsPerBar(), bpm())}
       />
 
       <Show when={transport.error()}>

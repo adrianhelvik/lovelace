@@ -1,7 +1,9 @@
-import { Show, createSignal, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import { formatBBT } from "../transport";
-import type { PlayState } from "../types";
+import type { Marker, PlayState } from "../types";
 import Meter from "./Meter";
+
+const DEFAULT_MARKER_COLOR = "#b886e8";
 
 const TIME_SIGS: Array<[number, number]> = [
   [2, 4],
@@ -38,6 +40,10 @@ interface Props {
   onChangeSwing: (next: number) => void;
   onChangeBpm: (next: number) => void;
   onChangeTimeSignature: (next: [number, number]) => void;
+  /** Markers shown in the in-transport quick-jump popover. */
+  markers: Marker[];
+  /** Click on a marker row: seek to that bar (0-based). */
+  onSelectMarkerBar: (bar: number) => void;
 }
 
 export default function TransportBar(props: Props): JSX.Element {
@@ -45,6 +51,28 @@ export default function TransportBar(props: Props): JSX.Element {
   const [bpmEditing, setBpmEditing] = createSignal(false);
   const [bpmDraft, setBpmDraft] = createSignal("");
   const [tsOpen, setTsOpen] = createSignal(false);
+  const [markersOpen, setMarkersOpen] = createSignal(false);
+
+  /** Markers sorted by bar so the popover's numbering matches the
+   *  number-key shortcut (1-9, 0=10). */
+  const sortedMarkers = createMemo(() => [...props.markers].sort((a, b) => a.bar - b.bar));
+
+  // Dismiss the marker popover on outside click / Escape.
+  let markersPopRef: HTMLDivElement | undefined;
+  function onDocPointerDown(e: PointerEvent) {
+    if (!markersOpen()) return;
+    if (markersPopRef && e.target instanceof Node && markersPopRef.contains(e.target)) return;
+    setMarkersOpen(false);
+  }
+  function onDocKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && markersOpen()) setMarkersOpen(false);
+  }
+  window.addEventListener("pointerdown", onDocPointerDown, true);
+  window.addEventListener("keydown", onDocKey, true);
+  onCleanup(() => {
+    window.removeEventListener("pointerdown", onDocPointerDown, true);
+    window.removeEventListener("keydown", onDocKey, true);
+  });
 
   function startBpmEdit() {
     setBpmDraft(String(props.bpm));
@@ -126,6 +154,52 @@ export default function TransportBar(props: Props): JSX.Element {
         >
           Metro
         </button>
+        <div class="relative" ref={markersPopRef}>
+          <button
+            class="transport-button"
+            classList={{ "transport-button-active": markersOpen() }}
+            onClick={() => setMarkersOpen((v) => !v)}
+            title="jump to a marker (1..9 / 0 = 10)"
+          >
+            Markers ▾
+          </button>
+          <Show when={markersOpen()}>
+            <div class="absolute top-full left-0 mt-1 z-30 min-w-[200px] max-w-[280px] max-h-[60vh] overflow-y-auto rounded-md border border-(--color-border-strong) bg-(--color-surface) shadow-2xl py-1">
+              <Show when={sortedMarkers().length > 0} fallback={
+                <div class="px-3 py-2 text-xs text-(--color-text-muted)">
+                  No markers yet — right-click the ruler to add one.
+                </div>
+              }>
+                <For each={sortedMarkers()}>
+                  {(m, i) => (
+                    <button
+                      class="w-full flex items-center gap-2 px-2.5 py-1 text-left text-xs text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) transition-colors"
+                      onClick={() => {
+                        props.onSelectMarkerBar(m.bar);
+                        setMarkersOpen(false);
+                      }}
+                    >
+                      <span class="inline-block w-2 h-2 rounded-sm shrink-0"
+                            style={{ "background-color": m.color ?? DEFAULT_MARKER_COLOR }} />
+                      <span class="flex-1 truncate">{m.name}</span>
+                      <span class="text-[10px] text-(--color-text-muted) font-mono tabular shrink-0">
+                        bar {Math.round(m.bar) + 1}
+                      </span>
+                      <Show when={i() < 10}>
+                        <span
+                          class="text-[10px] text-(--color-text-muted) font-mono shrink-0 w-3 text-center"
+                          title="number-key shortcut to jump here"
+                        >
+                          {i() === 9 ? "0" : i() + 1}
+                        </span>
+                      </Show>
+                    </button>
+                  )}
+                </For>
+              </Show>
+            </div>
+          </Show>
+        </div>
       </div>
 
       <div class="flex items-center gap-2 ml-2">
