@@ -1,0 +1,241 @@
+import { Index, type JSX } from "solid-js";
+import type { Track } from "../types";
+import Meter from "./Meter";
+
+const VOL_MAX = 1.5; // matches the track-header / master sliders
+
+interface Props {
+  tracks: Track[];
+  /** Per-track colour, indexed the same way the arrangement does. */
+  trackColor: (index: number) => string;
+  masterVolume: number;
+  /** Master output peak (linear) for the L/R channels. */
+  level: { l: number; r: number };
+  /** Whether any track is soloed (for the dimmed-when-not-soloed look). */
+  anySolo: boolean;
+  onChangeVolume: (trackId: number, volume: number) => void;
+  onChangePan: (trackId: number, pan: number) => void;
+  onToggleMute: (trackId: number) => void;
+  onToggleSolo: (trackId: number) => void;
+  onChangeMasterVolume: (volume: number) => void;
+  onOpenEffectRack: (trackId: number) => void;
+  onClose: () => void;
+}
+
+/** A vertical fader: a thin track with a draggable thumb and a unity tick.
+ *  Custom-drawn (rather than `<input type=range>`) so it renders identically
+ *  in WebView and the dev browser, and so the unity mark is easy. */
+function VFader(props: {
+  value: number;
+  max: number;
+  unity: number;
+  color: string;
+  onChange: (v: number) => void;
+}): JSX.Element {
+  let ref: HTMLDivElement | undefined;
+  let dragging = false;
+  const frac = () => Math.max(0, Math.min(1, props.value / props.max));
+  const setFromY = (clientY: number) => {
+    if (!ref) return;
+    const r = ref.getBoundingClientRect();
+    const f = Math.max(0, Math.min(1, 1 - (clientY - r.top) / r.height));
+    props.onChange(f * props.max);
+  };
+  return (
+    <div
+      ref={ref}
+      class="relative w-1.5 h-full rounded-full bg-(--color-bg) border border-(--color-border) cursor-pointer mx-auto"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        dragging = true;
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        setFromY(e.clientY);
+      }}
+      onPointerMove={(e) => {
+        if (dragging) setFromY(e.clientY);
+      }}
+      onPointerUp={() => {
+        dragging = false;
+      }}
+      onPointerCancel={() => {
+        dragging = false;
+      }}
+      onDblClick={() => props.onChange(props.unity)}
+      title={`${props.value.toFixed(2)} (double-click for unity)`}
+    >
+      <div
+        class="absolute left-0 right-0 bottom-0 rounded-full pointer-events-none"
+        style={{ height: `${frac() * 100}%`, "background-color": props.color }}
+      />
+      <div
+        class="absolute left-1/2 w-3.5 h-px bg-(--color-text-muted)/60 -translate-x-1/2 pointer-events-none"
+        style={{ bottom: `${(props.unity / props.max) * 100}%` }}
+      />
+      <div
+        class="absolute left-1/2 w-5 h-3 rounded-sm bg-(--color-text) shadow-[0_1px_2px_rgba(0,0,0,0.5)] -translate-x-1/2 pointer-events-none"
+        style={{ bottom: `calc(${frac() * 100}% - 6px)` }}
+      />
+    </div>
+  );
+}
+
+function StripButton(props: {
+  label: string;
+  active: boolean;
+  tone: "mute" | "solo";
+  title: string;
+  onClick: () => void;
+}): JSX.Element {
+  return (
+    <button
+      class="flex-1 h-5 rounded text-[10px] font-bold leading-none transition-colors"
+      classList={{
+        "bg-red-700 text-red-50": props.active && props.tone === "mute",
+        "bg-(--color-accent) text-[#18130a]": props.active && props.tone === "solo",
+        "bg-(--color-panel) text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text)":
+          !props.active,
+      }}
+      onClick={props.onClick}
+      title={props.title}
+    >
+      {props.label}
+    </button>
+  );
+}
+
+export default function Mixer(props: Props): JSX.Element {
+  return (
+    <div
+      class="absolute inset-0 z-40 flex flex-col bg-(--color-bg)"
+      role="dialog"
+      aria-label="Mixer"
+    >
+      <header class="flex items-center gap-3 px-5 h-9 bg-(--color-surface) border-b border-(--color-border-strong) shrink-0">
+        <h2 class="text-sm font-semibold">Mixer</h2>
+        <span class="text-xs text-(--color-text-muted) font-mono">
+          {props.tracks.length} track{props.tracks.length === 1 ? "" : "s"}
+        </span>
+        <button class="chip-button hover:chip-button-hover ml-auto" onClick={props.onClose}>
+          Close
+        </button>
+      </header>
+
+      <div class="flex-1 min-h-0 flex overflow-x-auto overflow-y-hidden">
+        <div class="flex gap-px p-3">
+          {/* `Index` (keyed by position, not reference) so a strip's DOM
+              survives a session update mid-drag — the custom fader's pointer
+              capture would break if the element were re-created. */}
+          <Index each={props.tracks}>
+            {(track, i) => {
+              const vol = () => track().volume ?? 1.0;
+              const pan = () => track().pan ?? 0;
+              const fxCount = () => (track().effects ?? []).filter((e) => e.enabled !== false).length;
+              const muted = () => (props.anySolo ? !track().solo : !!track().muted);
+              return (
+                <div
+                  class="w-[88px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 bg-(--color-surface) rounded"
+                  classList={{ "opacity-50": muted() }}
+                >
+                  <div class="flex items-center gap-1">
+                    <span
+                      class="inline-block w-2 h-2 rounded-full shrink-0"
+                      style={{ "background-color": props.trackColor(i) }}
+                    />
+                    <span class="text-[10px] font-medium truncate" title={track().name}>
+                      {track().name}
+                    </span>
+                  </div>
+
+                  <button
+                    class="text-[9px] font-mono text-center rounded px-1 py-0.5 transition-colors"
+                    classList={{
+                      "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)":
+                        fxCount() === 0,
+                      "bg-(--color-accent)/20 text-(--color-accent-bright) hover:bg-(--color-accent)/30":
+                        fxCount() > 0,
+                    }}
+                    onClick={() => props.onOpenEffectRack(track().id)}
+                    title="open the effect rack"
+                  >
+                    fx {fxCount()}
+                  </button>
+
+                  {/* pan */}
+                  <div class="flex flex-col items-center gap-0.5">
+                    <input
+                      type="range"
+                      min="-1"
+                      max="1"
+                      step="0.01"
+                      value={pan()}
+                      onInput={(e) => props.onChangePan(track().id, Number(e.currentTarget.value))}
+                      onDblClick={() => props.onChangePan(track().id, 0)}
+                      class="w-full h-1 accent-(--color-accent)"
+                      title={`pan ${pan().toFixed(2)} (double-click to centre)`}
+                    />
+                    <span class="text-[9px] font-mono text-(--color-text-muted) tabular">
+                      {pan() === 0 ? "C" : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
+                    </span>
+                  </div>
+
+                  {/* volume fader */}
+                  <div class="flex-1 min-h-0 py-1">
+                    <VFader
+                      value={vol()}
+                      max={VOL_MAX}
+                      unity={1.0}
+                      color={props.trackColor(i)}
+                      onChange={(v) => props.onChangeVolume(track().id, v)}
+                    />
+                  </div>
+                  <span class="text-[9px] font-mono text-center text-(--color-text-dim) tabular">
+                    {vol().toFixed(2)}
+                  </span>
+
+                  <div class="flex gap-1">
+                    <StripButton
+                      label="M"
+                      active={!!track().muted}
+                      tone="mute"
+                      title={track().muted ? "unmute" : "mute"}
+                      onClick={() => props.onToggleMute(track().id)}
+                    />
+                    <StripButton
+                      label="S"
+                      active={!!track().solo}
+                      tone="solo"
+                      title={track().solo ? "unsolo" : "solo"}
+                      onClick={() => props.onToggleSolo(track().id)}
+                    />
+                  </div>
+                </div>
+              );
+            }}
+          </Index>
+
+          {/* master strip */}
+          <div class="w-[96px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 bg-(--color-panel) rounded ml-2 border border-(--color-border)">
+            <span class="text-[10px] font-semibold uppercase tracking-wider text-(--color-text)">
+              Master
+            </span>
+            <div class="flex justify-center">
+              <Meter l={props.level.l} r={props.level.r} />
+            </div>
+            <div class="flex-1 min-h-0 py-1">
+              <VFader
+                value={props.masterVolume}
+                max={VOL_MAX}
+                unity={1.0}
+                color="var(--color-accent)"
+                onChange={props.onChangeMasterVolume}
+              />
+            </div>
+            <span class="text-[9px] font-mono text-center text-(--color-text-dim) tabular">
+              {props.masterVolume.toFixed(2)}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

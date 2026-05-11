@@ -11,8 +11,9 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     title: "Transport",
     items: [
       ["Space", "Play / pause"],
-      ["Esc", "Stop (or close the piano roll)"],
+      ["Esc", "Stop (or close the piano roll / mixer)"],
       ["L", "Toggle loop"],
+      ["M", "Show / hide the mixer"],
     ],
   },
   {

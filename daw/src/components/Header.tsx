@@ -11,6 +11,8 @@ interface Props {
   onBounce: () => void;
   onExportMidi: () => void;
   onShowShortcuts: () => void;
+  mixerOpen: boolean;
+  onToggleMixer: () => void;
 }
 
 export default function Header(props: Props): JSX.Element {
@@ -65,6 +67,14 @@ export default function Header(props: Props): JSX.Element {
           MIDI…
         </button>
         <span class="w-px h-4 bg-(--color-border) mx-1" />
+        <button
+          class="chip-button hover:chip-button-hover"
+          classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": props.mixerOpen }}
+          onClick={props.onToggleMixer}
+          title="show the mixer (M)"
+        >
+          Mixer
+        </button>
         <button
           class="chip-button hover:chip-button-hover w-7"
           onClick={props.onShowShortcuts}

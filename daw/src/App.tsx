@@ -23,6 +23,7 @@ import PianoRoll from "./components/PianoRoll";
 import InstrumentLibrary from "./components/InstrumentLibrary";
 import EffectRack from "./components/EffectRack";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
+import Mixer from "./components/Mixer";
 
 const DEFAULT_PIXELS_PER_BEAT = 64;
 const MIN_PIXELS_PER_BEAT = 16;
@@ -104,6 +105,7 @@ export default function App() {
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   const [showShortcuts, setShowShortcuts] = createSignal(false);
+  const [showMixer, setShowMixer] = createSignal(false);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
   const [gridSubdivisions, setGridSubdivisions] = createSignal(4); // 1/16 note (piano roll)
   const [scaleRootPc, setScaleRootPc] = createSignal(0); // C
@@ -146,8 +148,14 @@ export default function App() {
         return;
       }
       if (e.key === "Escape") {
-        // Esc is owned by the piano roll when it's open; otherwise stop transport
-        if (editingClipId() == null) handleStop();
+        // Esc is owned by the piano roll when it's open; closes the mixer if
+        // it's up; otherwise stops the transport.
+        if (editingClipId() != null) return;
+        if (showMixer()) {
+          setShowMixer(false);
+          return;
+        }
+        handleStop();
         return;
       }
       if ((e.key === "Backspace" || e.key === "Delete") && !mod) {
@@ -229,6 +237,13 @@ export default function App() {
       } else if (!mod && (e.key === "l" || e.key === "L")) {
         e.preventDefault();
         transport.toggleLoop(bpm());
+      } else if (!mod && (e.key === "m" || e.key === "M")) {
+        // Mixer is an overlay over the arrangement; the piano roll owns the
+        // screen when it's open.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          setShowMixer((v) => !v);
+        }
       } else if (!mod && e.key === "?") {
         e.preventDefault();
         setShowShortcuts((v) => !v);
@@ -969,6 +984,8 @@ export default function App() {
         onBounce={handleBounce}
         onExportMidi={handleExportMidi}
         onShowShortcuts={() => setShowShortcuts(true)}
+        mixerOpen={showMixer()}
+        onToggleMixer={() => setShowMixer((v) => !v)}
       />
       <TransportBar
         state={transport.state()}
@@ -1076,6 +1093,25 @@ export default function App() {
                     onClose={handlePianoRollClose}
                   />
                 )}
+              </Show>
+              <Show when={showMixer()}>
+                <Mixer
+                  tracks={s().tracks}
+                  trackColor={(i) => TRACK_COLORS[i % TRACK_COLORS.length]}
+                  masterVolume={masterVolume()}
+                  level={transport.level()}
+                  anySolo={s().tracks.some((t) => t.solo)}
+                  onChangeVolume={handleChangeVolume}
+                  onChangePan={handleChangePan}
+                  onToggleMute={handleToggleMute}
+                  onToggleSolo={handleToggleSolo}
+                  onChangeMasterVolume={handleChangeMasterVolume}
+                  onOpenEffectRack={(trackId) => {
+                    setShowMixer(false);
+                    setEffectRackTrackId(trackId);
+                  }}
+                  onClose={() => setShowMixer(false)}
+                />
               </Show>
               <Show when={(() => {
                 const id = libraryTrackId();
