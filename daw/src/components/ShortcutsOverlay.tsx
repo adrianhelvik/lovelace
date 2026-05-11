@@ -41,6 +41,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-V`, "Paste clip(s) at the playhead"],
       [`${MOD}-E`, "Split selected clip at the playhead"],
       [`${MOD}-J`, "Consolidate selected clips on a track into one"],
+      ["←/→  ·  ↑/↓", "Nudge selected clip(s) by the snap grid / to the adjacent track"],
       ["Backspace / Delete", "Remove selected clip(s)"],
       [`${MOD}-= / ${MOD}-- / ${MOD}-0`, "Zoom in / out / reset"],
       ["click ruler", "Seek · drag the ruler to set a loop region"],

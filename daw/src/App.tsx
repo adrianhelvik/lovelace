@@ -241,6 +241,23 @@ export default function App() {
       } else if (mod && e.key === "0") {
         e.preventDefault();
         zoomReset();
+      } else if (
+        !mod &&
+        (e.key === "ArrowLeft" ||
+          e.key === "ArrowRight" ||
+          e.key === "ArrowUp" ||
+          e.key === "ArrowDown")
+      ) {
+        // Arrows nudge the arrangement selection (the piano roll owns them
+        // while it's open).
+        if (editingClipId() == null && selectedClipIds().size > 0) {
+          e.preventDefault();
+          const step = clipSnapBars() > 0 ? clipSnapBars() : 1;
+          if (e.key === "ArrowLeft") handleNudgeClips(-step, 0);
+          else if (e.key === "ArrowRight") handleNudgeClips(step, 0);
+          else if (e.key === "ArrowUp") handleNudgeClips(0, -1);
+          else handleNudgeClips(0, 1);
+        }
       } else if (!mod && (e.key === "l" || e.key === "L")) {
         e.preventDefault();
         transport.toggleLoop(bpm());
@@ -820,6 +837,46 @@ export default function App() {
           }
         : cur,
     );
+  }
+
+  /** Nudge the selected clip(s) by `dBars` along the timeline and/or `dTrack`
+   *  rows (±1). The whole group moves together, clamped so no clip slides past
+   *  bar 0 or off either end of the track list. Consecutive nudges coalesce in
+   *  undo history (one `beginTransaction` per keypress, same dirty-batch). */
+  function handleNudgeClips(dBars: number, dTrack: number) {
+    const s = session();
+    if (!s) return;
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const items: Array<{ ti: number; clip: Clip }> = [];
+    s.tracks.forEach((t, ti) => {
+      for (const c of t.clips) if (ids.has(c.id)) items.push({ ti, clip: c });
+    });
+    if (items.length === 0) return;
+    const minStart = Math.min(...items.map((it) => it.clip.start_bars));
+    const appliedDBars = Math.max(dBars, -minStart);
+    const minTi = Math.min(...items.map((it) => it.ti));
+    const maxTi = Math.max(...items.map((it) => it.ti));
+    const appliedDTrack = Math.max(-minTi, Math.min(dTrack, s.tracks.length - 1 - maxTi));
+    if (Math.abs(appliedDBars) < 1e-9 && appliedDTrack === 0) return;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      const moved: Array<{ ti: number; clip: Clip }> = [];
+      const tracks = cur.tracks.map((t, ti) => ({
+        ...t,
+        clips: t.clips.filter((c) => {
+          if (!ids.has(c.id)) return true;
+          moved.push({
+            ti: ti + appliedDTrack,
+            clip: { ...c, start_bars: Math.max(0, c.start_bars + appliedDBars) },
+          });
+          return false;
+        }),
+      }));
+      for (const m of moved) tracks[m.ti] = { ...tracks[m.ti], clips: [...tracks[m.ti].clips, m.clip] };
+      return { ...cur, tracks };
+    });
   }
 
   function handleResizeClip(clipId: number, newLengthBars: number) {
