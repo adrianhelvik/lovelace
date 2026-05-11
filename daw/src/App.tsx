@@ -1,7 +1,7 @@
 import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { Clip, EffectSpec, Session, Track } from "./types";
-import { sessionLengthBeats } from "./types";
+import type { Clip, EffectSpec, Note, Session, Track } from "./types";
+import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createSessionHistory } from "./history";
 import { copyClips, pasteClips } from "./clipboard";
@@ -197,6 +197,11 @@ export default function App() {
         e.preventDefault();
         if (editingClipId() == null && soleSelectedClipId() != null) {
           handleSplitClip(soleSelectedClipId()!);
+        }
+      } else if (mod && (e.key === "j" || e.key === "J")) {
+        e.preventDefault();
+        if (editingClipId() == null && selectedClipIds().size > 1) {
+          handleConsolidateSelectedClips();
         }
       } else if (mod && (e.key === "c" || e.key === "C")) {
         // Piano roll owns C/X/V while it's open (note clipboard).
@@ -846,6 +851,65 @@ export default function App() {
         : cur,
     );
     selectClips(newIds);
+  }
+
+  /** Merge all selected clips on a single track into one clip spanning their
+   *  combined range, baking each clip's transpose / gain / loop / mute into
+   *  the merged notes. No-op if the selection spans multiple tracks. */
+  function handleConsolidateSelectedClips() {
+    const s = session();
+    if (!s) return;
+    const sel = selectedClipIds();
+    if (sel.size < 2) return;
+    let trackIdx = -1;
+    const picked: Clip[] = [];
+    for (let ti = 0; ti < s.tracks.length; ti++) {
+      for (const c of s.tracks[ti].clips) {
+        if (!sel.has(c.id)) continue;
+        if (trackIdx === -1) trackIdx = ti;
+        else if (trackIdx !== ti) return; // spans multiple tracks
+        picked.push(c);
+      }
+    }
+    if (picked.length < 2) return;
+    const bpb = s.time_signature[0];
+    const newStart = Math.min(...picked.map((c) => c.start_bars));
+    const newEnd = Math.max(...picked.map((c) => c.start_bars + c.length_bars));
+    const notes: Note[] = [];
+    for (const c of picked) {
+      if (c.muted) continue; // muted clips contribute silence
+      const shiftBeats = (c.start_bars - newStart) * bpb;
+      for (const n of effectiveClipNotes(c, bpb)) {
+        notes.push({ ...n, start_beats: n.start_beats + shiftBeats });
+      }
+    }
+    const earliest = [...picked].sort((a, b) => a.start_bars - b.start_bars)[0]!;
+    const merged: Clip = {
+      id: Math.min(...picked.map((c) => c.id)),
+      start_bars: newStart,
+      length_bars: newEnd - newStart,
+      notes,
+      ...(earliest.name ? { name: earliest.name } : {}),
+    };
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t, i) =>
+              i === trackIdx
+                ? {
+                    ...t,
+                    clips: [...t.clips.filter((c) => !sel.has(c.id)), merged].sort(
+                      (a, b) => a.start_bars - b.start_bars,
+                    ),
+                  }
+                : t,
+            ),
+          }
+        : cur,
+    );
+    selectClips([merged.id]);
   }
 
   /** Split the selected clip in two at the playhead (snapped to a quarter-bar). */

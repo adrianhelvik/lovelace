@@ -73,6 +73,47 @@ export interface TransportStateEvent {
   channels: number;
 }
 
+/** The notes a clip effectively contributes, positioned **relative to the
+ *  clip's start** (in beats), with per-clip `transpose` baked into pitch,
+ *  `gain` into velocity, looping expanded, and notes clamped to the clip's
+ *  span. Mirrors the Rust `clip_note_events` so the UI and the emitter agree.
+ *  (`muted` is the caller's concern — it's not applied here.) */
+export function effectiveClipNotes(clip: Clip, beatsPerBar: number): Note[] {
+  const EPS = 1e-9;
+  const spanBeats = clip.length_bars * beatsPerBar;
+  const xpose = clip.transpose ?? 0;
+  const gain = clip.gain ?? 1;
+  const bake = (n: Note, offset: number): Note | null => {
+    const start = offset + Math.max(0, n.start_beats);
+    if (start >= spanBeats - EPS) return null;
+    const end = Math.min(start + n.length_beats, spanBeats);
+    if (end <= start + EPS) return null;
+    return {
+      pitch: Math.max(0, Math.min(127, n.pitch + xpose)),
+      start_beats: start,
+      length_beats: end - start,
+      velocity: Math.max(0, Math.min(1, n.velocity * gain)),
+    };
+  };
+  if (!clip.loop) {
+    return clip.notes.map((n) => bake(n, 0)).filter((n): n is Note => n !== null);
+  }
+  const contentEnd = clip.notes.reduce(
+    (m, n) => Math.max(m, Math.max(0, n.start_beats) + Math.max(0, n.length_beats)),
+    0,
+  );
+  if (contentEnd <= EPS) return [];
+  const unit = Math.max(beatsPerBar, Math.ceil(contentEnd / beatsPerBar) * beatsPerBar);
+  const out: Note[] = [];
+  for (let off = 0; off < spanBeats - EPS; off += unit) {
+    for (const n of clip.notes) {
+      const b = bake(n, off);
+      if (b) out.push(b);
+    }
+  }
+  return out;
+}
+
 export function sessionLengthBeats(session: Session): number {
   const beatsPerBar = session.time_signature[0];
   const bars = session.tracks
