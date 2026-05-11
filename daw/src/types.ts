@@ -64,6 +64,10 @@ export interface Track {
    *  to set). When unset, falls back to the default; `collapsed` overrides
    *  this entirely. Cosmetic — playback is unaffected. */
   height?: number;
+  /** When true, the track's clips can't be moved / resized / created from the
+   *  arrangement lane; context-menu actions (mute, delete, unlock) still work,
+   *  so you can always recover. Playback is unaffected. */
+  locked?: boolean;
 }
 
 /** A named position on the arrangement timeline (a "locator"). Cosmetic /

@@ -72,6 +72,10 @@ pub struct Track {
     /// it. `collapsed` overrides this entirely.
     #[serde(default)]
     pub height: Option<f64>,
+    /// When true, the track's clips are pinned in place (no move / resize /
+    /// new-clip from the arrangement lane). Cosmetic — playback is unaffected.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 /// One effect in a track's post-instrument chain. `kind` is a Lovelace effect
@@ -595,6 +599,7 @@ mod tests {
                 effects: vec![],
                 collapsed: false,
                 height: None,
+                locked: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -738,6 +743,7 @@ mod tests {
                     effects: vec![],
                     collapsed: false,
                     height: None,
+                    locked: false,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -770,6 +776,7 @@ mod tests {
                     effects: vec![],
                     collapsed: false,
                     height: None,
+                    locked: false,
                     color: None,
                     clips: vec![Clip {
                         id: 2,
@@ -899,6 +906,7 @@ mod tests {
                 effects: vec![],
                 collapsed: false,
                 height: None,
+                locked: false,
                 color: None,
                 clips: vec![
                     Clip {
@@ -990,6 +998,7 @@ mod tests {
                 effects: vec![],
                 collapsed: false,
                 height: None,
+                locked: false,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1165,6 +1174,7 @@ mod tests {
                 effects: vec![],
                 collapsed: false,
                 height: None,
+                locked: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1213,6 +1223,7 @@ mod tests {
                 effects: vec![],
                 collapsed: false,
                 height: None,
+                locked: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1853,6 +1864,7 @@ mod tests {
                 effects: vec![],
                 collapsed: false,
                 height: None,
+                locked: false,
                 color: None,
                 clips: vec![],
             }],

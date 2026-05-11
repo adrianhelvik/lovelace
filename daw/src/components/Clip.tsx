@@ -11,6 +11,9 @@ interface Props {
   trackHeight: number;
   trackColor: string;
   selected?: boolean;
+  /** When the parent track is locked, the clip can still be selected and
+   *  context-menu'd, but no move / resize is allowed (no drag, no edge-grab). */
+  locked?: boolean;
   /** Snap granularity in bars (0 = off) for resizing. Move snapping is done by
    *  the app (so a multi-clip drag stays in lockstep). */
   snapBars: number;
@@ -124,6 +127,7 @@ export default function Clip(props: Props): JSX.Element {
       return;
     }
     props.onSelect?.(false);
+    if (props.locked) return; // locked tracks: select, but no drag
     pointerStartX = e.clientX;
     setDragState({ kind: "move" });
     props.onMoveStart?.(props.clip.id);
@@ -133,6 +137,7 @@ export default function Clip(props: Props): JSX.Element {
   function onResizePointerDown(e: PointerEvent) {
     e.stopPropagation();
     if (e.button !== 0) return;
+    if (props.locked) return; // no resize on locked tracks
     e.preventDefault();
     props.onSelect?.(false);
     pointerStartX = e.clientX;
@@ -172,8 +177,10 @@ export default function Clip(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute top-1.5 bottom-1.5 rounded-md overflow-hidden cursor-grab active:cursor-grabbing group transition-shadow"
+      class="absolute top-1.5 bottom-1.5 rounded-md overflow-hidden group transition-shadow"
       classList={{
+        "cursor-grab active:cursor-grabbing": !props.locked,
+        "cursor-default": !!props.locked,
         "ring-2 ring-(--color-accent-bright) ring-offset-1 ring-offset-(--color-panel)":
           !!props.selected,
         "opacity-45": !!props.clip.muted,
@@ -295,7 +302,8 @@ export default function Clip(props: Props): JSX.Element {
           </For>
         </svg>
       </div>
-      {/* Right-edge resize handle */}
+      {/* Right-edge resize handle (hidden on locked tracks). */}
+      <Show when={!props.locked}>
       <div
         class="absolute top-0 bottom-0 right-0 cursor-ew-resize hover:bg-white/20"
         style={{ width: `${RESIZE_HANDLE_PX}px` }}
@@ -304,6 +312,7 @@ export default function Clip(props: Props): JSX.Element {
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
       />
+      </Show>
     </div>
   );
 }

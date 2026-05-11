@@ -28,6 +28,8 @@ interface Props {
   onToggleCollapse: () => void;
   /** Drag the bottom edge to a new px height (live during drag). */
   onResize: (newHeight: number) => void;
+  /** Toggle the edit-lock (`track.locked`). */
+  onToggleLock: () => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDuplicate: () => void;
@@ -89,6 +91,10 @@ export default function TrackHeader(props: Props): JSX.Element {
       menuItem(props.track.muted ? "Unmute" : "Mute", () => props.onToggleMute()),
       menuItem(props.track.solo ? "Unsolo" : "Solo", () => props.onToggleSolo()),
       menuItem(collapsed() ? "Expand track" : "Collapse track", () => props.onToggleCollapse()),
+      menuItem(
+        props.track.locked ? "Unlock track" : "Lock track (no move / resize)",
+        () => props.onToggleLock(),
+      ),
       menuSeparator,
       menuSwatches("Colour", CLIP_COLORS, props.track.color, props.onChangeColor, {
         clearLabel: "Auto colour",
@@ -138,6 +144,14 @@ export default function TrackHeader(props: Props): JSX.Element {
               fullWidth
             />
           </span>
+          <Show when={props.track.locked}>
+            <span
+              class="shrink-0 text-[10px] text-(--color-text-muted)"
+              title="track is locked — clips can't be moved / resized"
+            >
+              🔒
+            </span>
+          </Show>
         </div>
         <Show when={!collapsed()}>
         <div class="text-[10px] text-(--color-text-muted) leading-tight flex items-center gap-1">

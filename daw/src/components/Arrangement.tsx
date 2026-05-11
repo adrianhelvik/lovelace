@@ -74,6 +74,7 @@ interface Props {
   onChangeTrackColor: (trackId: number, color: string | undefined) => void;
   onToggleTrackCollapse: (trackId: number) => void;
   onResizeTrack: (trackId: number, newHeight: number) => void;
+  onToggleTrackLock: (trackId: number) => void;
   onMoveTrack: (trackId: number, delta: -1 | 1) => void;
   onDuplicateTrack: (trackId: number) => void;
   onRemoveTrack: (trackId: number) => void;
@@ -186,6 +187,7 @@ export default function Arrangement(props: Props): JSX.Element {
                 onChangeColor={(c) => props.onChangeTrackColor(track.id, c)}
                 onToggleCollapse={() => props.onToggleTrackCollapse(track.id)}
                 onResize={(h) => props.onResizeTrack(track.id, h)}
+                onToggleLock={() => props.onToggleTrackLock(track.id)}
                 onMoveUp={() => props.onMoveTrack(track.id, -1)}
                 onMoveDown={() => props.onMoveTrack(track.id, 1)}
                 onDuplicate={() => props.onDuplicateTrack(track.id)}

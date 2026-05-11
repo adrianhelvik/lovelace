@@ -36,6 +36,7 @@ export default function TrackLane(props: Props): JSX.Element {
   function onLanePointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("[data-clip]")) return;
+    if (props.track.locked) return; // locked tracks: no new clips from the lane
     e.preventDefault();
     const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
     const x = e.clientX - rect.left;
@@ -90,6 +91,7 @@ export default function TrackLane(props: Props): JSX.Element {
               trackHeight={props.height}
               trackColor={props.trackColor}
               selected={props.selectedClipIds.has(clip.id)}
+              locked={!!props.track.locked}
               snapBars={props.clipSnapBars}
               dragDeltaBars={props.clipDragDeltaBars}
               onSelect={(additive) => props.onSelectClip(clip.id, additive)}

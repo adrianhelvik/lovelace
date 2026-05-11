@@ -811,6 +811,22 @@ export default function App() {
     );
   }
 
+  /** Toggle a track's edit lock — locked tracks pin clips against move /
+   *  resize / new-clip from the lane. Context-menu actions still work. */
+  function handleToggleTrackLock(trackId: number) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId ? { ...t, locked: !t.locked } : t,
+            ),
+          }
+        : s,
+    );
+  }
+
   /** Set a track's colour override (or clear it back to the positional
    *  auto-colour when `color === undefined`). */
   function handleChangeTrackColor(trackId: number, color: string | undefined) {
@@ -1573,6 +1589,7 @@ export default function App() {
                 onChangeTrackColor={handleChangeTrackColor}
                 onToggleTrackCollapse={handleToggleTrackCollapse}
                 onResizeTrack={handleResizeTrack}
+                onToggleTrackLock={handleToggleTrackLock}
                 onMoveTrack={handleMoveTrack}
                 onDuplicateTrack={handleDuplicateTrack}
                 onRemoveTrack={handleRemoveTrack}

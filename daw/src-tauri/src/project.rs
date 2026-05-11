@@ -90,6 +90,7 @@ pub fn default_session() -> Session {
             effects: vec![],
             collapsed: false,
             height: None,
+            locked: false,
             color: None,
             clips: vec![Clip {
                 id: 1,
