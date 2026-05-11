@@ -6,6 +6,7 @@ import { createTransport } from "./transport";
 import { createSessionHistory } from "./history";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
+import { deleteTime, duplicateTime, insertSilence } from "./timeEdit";
 import {
   bounceToWav,
   exportMidi,
@@ -1181,15 +1182,79 @@ export default function App() {
     selectClips(newIds);
   }
 
-  /** Right-click on empty lane space — create a clip, paste, or drop a marker
-   *  at the clicked position. */
+  // --- Time-range (ripple) edits -------------------------------------------
+  // The loop region doubles as the arrangement "time selection": it's
+  // bar-snapped, drawn across the lanes, and these ops work on whole bars.
+
+  /** The loop region as `{ from, to }` whole-bar bounds, or null when there's
+   *  no (positive-width) region. */
+  function loopRegionBars(): { from: number; to: number } | null {
+    const r = transport.loopRegion();
+    if (!r) return null;
+    const bpb = beatsPerBar();
+    const from = Math.max(0, Math.round(r[0] / bpb));
+    const to = Math.round(r[1] / bpb);
+    return to > from ? { from, to } : null;
+  }
+
+  /** Insert blank bars equal to the loop region's length at its start; later
+   *  material slides right (clips straddling the start are split there). */
+  function handleInsertTime() {
+    const lr = loopRegionBars();
+    const s = session();
+    if (!lr || !s) return;
+    history.beginTransaction();
+    setSession(insertSilence(s, lr.from, lr.to - lr.from));
+  }
+
+  /** Delete the loop region's bars and close the gap; clips losing all their
+   *  span vanish, ones overlapping an edge are trimmed/split. */
+  function handleDeleteTime() {
+    const lr = loopRegionBars();
+    const s = session();
+    if (!lr || !s) return;
+    history.beginTransaction();
+    const { session: next, survivingClipIds } = deleteTime(s, lr.from, lr.to);
+    setSession(next);
+    setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => survivingClipIds.has(id))));
+    const eid = editingClipId();
+    if (eid != null && !survivingClipIds.has(eid)) setEditingClipId(null);
+    void transport.clearLoop(bpm()); // the region's later edge no longer exists
+  }
+
+  /** Duplicate the loop region's content and slot the copy in right after it,
+   *  pushing later material right. Selects the new clips. */
+  function handleDuplicateTime() {
+    const lr = loopRegionBars();
+    const s = session();
+    if (!lr || !s) return;
+    history.beginTransaction();
+    const { session: next, newClipIds } = duplicateTime(s, lr.from, lr.to);
+    setSession(next);
+    if (newClipIds.length > 0) selectClips(newClipIds);
+  }
+
+  /** Right-click on empty lane space — create a clip, paste, drop a marker, or
+   *  (when a loop region is set) run a ripple edit over that span. */
   function handleLaneContextMenu(trackId: number, barsRaw: number, e: MouseEvent) {
     const snapped = snapToGrid(barsRaw, clipSnapBars());
     const bar = Math.max(0, Math.round(barsRaw));
+    const lr = loopRegionBars();
+    const span = lr ? lr.to - lr.from : 0;
+    const bars = (n: number) => `${n} bar${n === 1 ? "" : "s"}`;
     openContextMenu(e, [
       menuItem("Create clip here", () => handleCreateClipAt(trackId, snapped)),
       hasClips() &&
         menuItem("Paste clip(s) here", () => handlePasteClipsAt(trackId, snapped), { hint: "⌘V" }),
+      lr && menuSeparator,
+      lr &&
+        menuItem(`Insert ${bars(span)} of space at bar ${lr.from + 1}`, handleInsertTime),
+      lr &&
+        menuItem(`Duplicate bars ${lr.from + 1}–${lr.to}`, handleDuplicateTime),
+      lr &&
+        menuItem(`Delete bars ${lr.from + 1}–${lr.to} (close gap)`, handleDeleteTime, {
+          danger: true,
+        }),
       menuSeparator,
       menuItem(`Add marker at bar ${bar + 1}`, () => handleAddMarker(bar)),
     ]);
