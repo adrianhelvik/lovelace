@@ -11,6 +11,7 @@ import {
 import type { Clip, Note } from "../types";
 import { copyNotes, pasteNotes } from "../clipboard";
 import { CHORDS, chordByName, chordIsActive } from "../chords";
+import { ARP_DIRECTIONS, ARP_GATES, ARP_RATES, arpeggiate, type ArpDirection } from "../arp";
 import {
   PITCH_CLASS_NAMES,
   SCALES,
@@ -113,6 +114,13 @@ export default function PianoRoll(props: Props): JSX.Element {
     }
     return out;
   };
+
+  // Arpeggiator settings (UI-only, like the grid/scale pickers).
+  const [arpOpen, setArpOpen] = createSignal(false);
+  const [arpDir, setArpDir] = createSignal<ArpDirection>("up");
+  const [arpRateIdx, setArpRateIdx] = createSignal(2); // 1/16
+  const [arpOctaves, setArpOctaves] = createSignal(1);
+  const [arpGate, setArpGate] = createSignal(0.5);
 
   // Selection is a set of note *indices* into props.clip.notes. `onChange`
   // replaces the whole notes array preserving order (map/filter), so indices
@@ -466,6 +474,30 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes(notes);
   }
 
+  /** Replace the target notes (selection, or the whole clip if nothing is
+   *  selected) with an arpeggio of the current settings, then select the
+   *  fresh notes. Chords are detected by time overlap; each is stepped at the
+   *  chosen rate over its own span. */
+  function applyArp() {
+    const sel = selection();
+    const targetIdx = sel.size === 0 ? props.clip.notes.map((_, i) => i) : [...sel];
+    if (targetIdx.length === 0) return;
+    const targetSet = new Set<number>(targetIdx);
+    const targetNotes = targetIdx.map((i) => props.clip.notes[i]!);
+    const arpNotes = arpeggiate(targetNotes, {
+      rate: ARP_RATES[arpRateIdx()]!.beats,
+      direction: arpDir(),
+      octaves: arpOctaves(),
+      gate: arpGate(),
+    });
+    if (arpNotes.length === 0) return;
+    const kept = props.clip.notes.filter((_, i) => !targetSet.has(i));
+    const base = kept.length;
+    commitNotes([...kept, ...arpNotes]);
+    setSelection(new Set<number>(arpNotes.map((_, k) => base + k)));
+    setArpOpen(false);
+  }
+
   /** Nudge each note's start (± up to half a grid cell) and velocity (±0.1) by
    *  a small random amount — selected notes only if any are selected. */
   function humanizeNotes() {
@@ -490,7 +522,9 @@ export default function PianoRoll(props: Props): JSX.Element {
       return;
     }
     if (e.key === "Escape") {
-      if (selection().size > 0) {
+      if (arpOpen()) {
+        setArpOpen(false);
+      } else if (selection().size > 0) {
         clearSelection();
       } else {
         props.onClose();
@@ -720,6 +754,74 @@ export default function PianoRoll(props: Props): JSX.Element {
         >
           Humanize{selection().size > 0 ? " sel" : ""}
         </button>
+        <div class="relative">
+          <button
+            class="chip-button hover:chip-button-hover"
+            classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": arpOpen() }}
+            onClick={() => setArpOpen((v) => !v)}
+            title="arpeggiate the selection (or all notes) into a stepped sequence"
+          >
+            Arp…
+          </button>
+          <Show when={arpOpen()}>
+            <div class="absolute top-full right-0 mt-1 z-20 w-52 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-lg p-3 flex flex-col gap-2 text-xs">
+              <label class="flex items-center justify-between gap-2 font-mono">
+                <span class="text-(--color-text-muted) uppercase tracking-wider text-[10px]">Direction</span>
+                <select
+                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+                  value={arpDir()}
+                  onChange={(e) => setArpDir(e.currentTarget.value as ArpDirection)}
+                >
+                  {ARP_DIRECTIONS.map((d) => (
+                    <option value={d.value}>{d.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label class="flex items-center justify-between gap-2 font-mono">
+                <span class="text-(--color-text-muted) uppercase tracking-wider text-[10px]">Rate</span>
+                <select
+                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+                  value={arpRateIdx()}
+                  onChange={(e) => setArpRateIdx(Number(e.currentTarget.value))}
+                >
+                  {ARP_RATES.map((r, i) => (
+                    <option value={i}>{r.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label class="flex items-center justify-between gap-2 font-mono">
+                <span class="text-(--color-text-muted) uppercase tracking-wider text-[10px]">Octaves</span>
+                <select
+                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+                  value={arpOctaves()}
+                  onChange={(e) => setArpOctaves(Number(e.currentTarget.value))}
+                >
+                  {[1, 2, 3].map((n) => (
+                    <option value={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
+              <label class="flex items-center justify-between gap-2 font-mono">
+                <span class="text-(--color-text-muted) uppercase tracking-wider text-[10px]">Gate</span>
+                <select
+                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+                  value={arpGate()}
+                  onChange={(e) => setArpGate(Number(e.currentTarget.value))}
+                >
+                  {ARP_GATES.map((g) => (
+                    <option value={g.value}>{g.label}</option>
+                  ))}
+                </select>
+              </label>
+              <button
+                class="chip-button hover:chip-button-hover mt-1"
+                onClick={applyArp}
+              >
+                Apply to {selection().size > 0 ? `${selection().size} selected` : "all notes"}
+              </button>
+            </div>
+          </Show>
+        </div>
         <button
           class="chip-button hover:chip-button-hover"
           classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": looping() }}
