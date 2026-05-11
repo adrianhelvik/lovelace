@@ -92,6 +92,11 @@ export default function App() {
   // start_bars at drag start; `clipDragDelta` is the live (bars) offset the
   // selected clips render with — both null when no drag is active.
   let clipDragOrigins: Map<number, number> | null = null;
+  // Magnetic-snap targets (bars), captured at drag start: every non-dragged
+  // clip's start & end, bar 0, the playhead, and each marker. Plus the anchor
+  // clip's length so its trailing edge can snap too.
+  let clipDragMagnets: number[] = [];
+  let clipDragAnchorLen = 0;
   const [clipDragDelta, setClipDragDelta] = createSignal<number | null>(null);
 
   const selectClips = (ids: Iterable<number>) => setSelectedClipIds(new Set<number>(ids));
@@ -1023,16 +1028,27 @@ export default function App() {
     const s = session();
     if (!s) {
       clipDragOrigins = null;
+      clipDragMagnets = [];
       return;
     }
     const sel = selectedClipIds();
     const ids = sel.has(anchorClipId) && sel.size > 1 ? sel : new Set<number>([anchorClipId]);
     clipDragOrigins = new Map();
+    const magnets: number[] = [0];
+    const bpb = s.time_signature[0];
     for (const t of s.tracks) {
       for (const c of t.clips) {
-        if (ids.has(c.id)) clipDragOrigins.set(c.id, c.start_bars);
+        if (ids.has(c.id)) {
+          clipDragOrigins.set(c.id, c.start_bars);
+          if (c.id === anchorClipId) clipDragAnchorLen = c.length_bars;
+        } else {
+          magnets.push(c.start_bars, c.start_bars + c.length_bars);
+        }
       }
     }
+    magnets.push(transport.positionBeats(s.bpm) / bpb);
+    for (const m of s.markers ?? []) magnets.push(m.bar);
+    clipDragMagnets = magnets;
     setClipDragDelta(0);
   }
 
@@ -1041,16 +1057,29 @@ export default function App() {
     if (!origins) return;
     const anchorOrigin = origins.get(anchorClipId);
     if (anchorOrigin === undefined) return;
-    const snapped = snapToGrid(anchorOrigin + dxBars, clipSnapBars());
+    const rawStart = anchorOrigin + dxBars;
+    // Magnetic snap: if the dragged clip's leading or trailing edge lands
+    // within ~8px (or 0.25 bars, whichever is smaller) of a magnet target,
+    // pull it there; otherwise fall back to the grid.
+    const threshBars = Math.min(0.25, 8 / Math.max(1, pixelsPerBeat() * beatsPerBar()));
+    let best: { start: number; dist: number } | null = null;
+    for (const m of clipDragMagnets) {
+      const dStart = Math.abs(rawStart - m);
+      if (dStart <= threshBars && (!best || dStart < best.dist)) best = { start: m, dist: dStart };
+      const dEnd = Math.abs(rawStart + clipDragAnchorLen - m);
+      if (dEnd <= threshBars && (!best || dEnd < best.dist)) best = { start: m - clipDragAnchorLen, dist: dEnd };
+    }
+    const newStart = best ? best.start : snapToGrid(rawStart, clipSnapBars());
     // Don't let any clip in the group slide past bar 0.
     const minOrigin = Math.min(...origins.values());
-    setClipDragDelta(Math.max(snapped - anchorOrigin, -minOrigin));
+    setClipDragDelta(Math.max(newStart - anchorOrigin, -minOrigin));
   }
 
   function handleClipMoveEnd() {
     const origins = clipDragOrigins;
     const delta = clipDragDelta();
     clipDragOrigins = null;
+    clipDragMagnets = [];
     setClipDragDelta(null);
     if (!origins || delta === null || Math.abs(delta) < 1e-9) return;
     history.beginTransaction();
