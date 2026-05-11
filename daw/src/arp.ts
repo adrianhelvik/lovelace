@@ -18,7 +18,9 @@ export interface ArpOptions {
 export const ARP_RATES: Array<{ label: string; beats: number }> = [
   { label: "1/4", beats: 1.0 },
   { label: "1/8", beats: 0.5 },
+  { label: "1/8T", beats: 1 / 3 },
   { label: "1/16", beats: 0.25 },
+  { label: "1/16T", beats: 1 / 6 },
   { label: "1/32", beats: 0.125 },
 ];
 

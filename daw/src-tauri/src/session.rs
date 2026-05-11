@@ -494,7 +494,9 @@ fn beats_to_dur(beats: f64) -> Result<String, EmitError> {
         return Err(EmitError::UnsupportedDuration(beats));
     }
     let whole_fraction = beats / 4.0;
-    for &den in &[1u32, 2, 4, 8, 16, 32, 64] {
+    // Powers of two plus triplet (and finer) denominators, smallest first so a
+    // power-of-two duration still reduces to its usual `1/8`, `1/16`, … form.
+    for &den in &[1u32, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 256] {
         let num_f = whole_fraction * den as f64;
         if (num_f - num_f.round()).abs() < 1e-6 && num_f >= 1.0 {
             let num = num_f.round() as u32;
@@ -589,6 +591,34 @@ mod tests {
         assert_eq!(beats_to_dur(0.5).unwrap(), "1/8");
         assert_eq!(beats_to_dur(0.25).unwrap(), "1/16");
         assert_eq!(beats_to_dur(1.5).unwrap(), "3/8");
+        // Triplets and finer divisions are now representable.
+        assert_eq!(beats_to_dur(1.0 / 3.0).unwrap(), "1/12"); // an 1/8-note triplet
+        assert_eq!(beats_to_dur(2.0 / 3.0).unwrap(), "1/6"); // two of them
+        assert_eq!(beats_to_dur(1.0 / 6.0).unwrap(), "1/24"); // a 1/16-note triplet
+    }
+
+    #[test]
+    fn triplet_durations_emit_parse_and_render() {
+        // A clip whose notes land on (and span) eighth-note-triplet positions.
+        let mut session = three_note_session();
+        let third = 1.0 / 3.0;
+        session.tracks[0].clips[0].notes = vec![
+            Note { pitch: 60, start_beats: 0.0, length_beats: third, velocity: 0.8 },
+            Note { pitch: 64, start_beats: third, length_beats: third, velocity: 0.8 },
+            Note { pitch: 67, start_beats: 2.0 * third, length_beats: third, velocity: 0.8 },
+        ];
+        let lace = session.to_lace().expect("emit");
+        assert!(lace.contains("1/12"), "expected a triplet duration in the lace:\n{lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "triplet durations should parse: {:#?}", parsed.errors);
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: None,
+        };
+        let out = render_to_samples(&lace, &cfg).unwrap();
+        assert!(out.iter().any(|s| s.abs() > 0.01), "triplet render silent");
     }
 
     #[test]

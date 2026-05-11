@@ -34,11 +34,15 @@ const MIN_PITCH = 36; // C2
 const MAX_PITCH = 96; // C7
 const DEFAULT_NOTE_LENGTH = 1; // 1 beat = quarter note
 
-/** Grid options: subdivisions per beat → label (a 1/4 note = one beat). */
+/** Grid options: subdivisions per beat → label (a 1/4 note = one beat).
+ *  Triplet grids (e.g. 1/8T = 3 per beat) snap to thirds. */
 export const GRID_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 1, label: "1/4" },
+  { value: 1.5, label: "1/4T" },
   { value: 2, label: "1/8" },
+  { value: 3, label: "1/8T" },
   { value: 4, label: "1/16" },
+  { value: 6, label: "1/16T" },
   { value: 8, label: "1/32" },
   { value: 16, label: "1/64" },
 ];
@@ -118,7 +122,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   // Arpeggiator settings (UI-only, like the grid/scale pickers).
   const [arpOpen, setArpOpen] = createSignal(false);
   const [arpDir, setArpDir] = createSignal<ArpDirection>("up");
-  const [arpRateIdx, setArpRateIdx] = createSignal(2); // 1/16
+  const [arpRateIdx, setArpRateIdx] = createSignal(3); // 1/16
   const [arpOctaves, setArpOctaves] = createSignal(1);
   const [arpGate, setArpGate] = createSignal(0.5);
 
