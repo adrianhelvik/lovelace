@@ -9,6 +9,11 @@ pub struct Session {
     /// 1.0 = unity. Default 1.0 (also fills in for older project files).
     #[serde(default = "default_volume")]
     pub master_volume: f64,
+    /// Global swing/shuffle amount (0 = straight, 1 = max). Applied at emit
+    /// time as a `|> swing(amount)` transform on every (non-metronome) track,
+    /// which delays off-beat eighth-note starts. Default 0.
+    #[serde(default)]
+    pub swing: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,6 +263,9 @@ impl Session {
                 }
                 if t.transpose != 0 {
                     line.push_str(&format!(" |> transpose({})", t.transpose));
+                }
+                if self.swing > 1e-6 {
+                    line.push_str(&format!(" |> swing({})", format_float(self.swing.min(1.0))));
                 }
                 section_lines.push(line);
             }
@@ -521,6 +529,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            swing: 0.0,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -625,6 +634,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            swing: 0.0,
             tracks: vec![
                 Track {
                     id: 1,
@@ -772,6 +782,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            swing: 0.0,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -852,6 +863,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            swing: 0.0,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1014,6 +1026,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            swing: 0.0,
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -1055,6 +1068,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            swing: 0.0,
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
@@ -1578,6 +1592,31 @@ mod tests {
     }
 
     #[test]
+    fn swing_emits_transform_and_parses() {
+        let mut session = three_note_session();
+        session.swing = 0.5;
+        let lace = session.to_lace().expect("emit");
+        assert!(lace.contains("|> swing(0.5)"), "lace:\n{lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "swing transform should parse: {:#?}", parsed.errors);
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: None,
+        };
+        let out = render_to_samples(&lace, &cfg).unwrap();
+        assert!(out.iter().any(|s| s.abs() > 0.01), "swung render silent");
+    }
+
+    #[test]
+    fn no_swing_emits_no_transform() {
+        let session = three_note_session(); // swing defaults to 0
+        let lace = session.to_lace().expect("emit");
+        assert!(!lace.contains("swing("), "swing 0 should emit nothing: {lace}");
+    }
+
+    #[test]
     fn loop_clip_with_no_notes_is_harmless() {
         let mut session = three_note_session();
         session.tracks[0].clips[0].notes.clear();
@@ -1601,6 +1640,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            swing: 0.0,
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),

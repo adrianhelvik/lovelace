@@ -241,6 +241,7 @@ export default function App() {
   const beatsPerBar = createMemo(() => session()?.time_signature[0] ?? 4);
   const bpm = createMemo(() => session()?.bpm ?? 120);
   const masterVolume = createMemo(() => session()?.master_volume ?? 1.0);
+  const swing = createMemo(() => session()?.swing ?? 0);
   const totalBeats = createMemo(() => {
     const s = session();
     return s ? sessionLengthBeats(s) : 0;
@@ -531,6 +532,14 @@ export default function App() {
 
   function handleChangeMasterVolume(volume: number) {
     setSession((s) => (s ? { ...s, master_volume: volume } : s));
+  }
+
+  async function handleChangeSwing(next: number) {
+    const wasPlaying = transport.state() === "playing";
+    history.beginTransaction();
+    const v = Math.max(0, Math.min(1, next));
+    setSession((s) => (s ? { ...s, swing: v < 1e-6 ? undefined : v } : s));
+    if (wasPlaying) await transport.stop();
   }
 
   function handleChangePan(trackId: number, pan: number) {
@@ -972,6 +981,7 @@ export default function App() {
         loopRegion={transport.loopRegion()}
         metronomeEnabled={transport.metronomeEnabled()}
         masterVolume={masterVolume()}
+        swing={swing()}
         level={transport.level()}
         onPlayPause={handlePlayPause}
         onStop={handleStop}
@@ -982,6 +992,7 @@ export default function App() {
           if (s) transport.toggleMetronome(s);
         }}
         onChangeMasterVolume={handleChangeMasterVolume}
+        onChangeSwing={handleChangeSwing}
         onChangeBpm={handleChangeBpm}
         onChangeTimeSignature={handleChangeTimeSignature}
       />

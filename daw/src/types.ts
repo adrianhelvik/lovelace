@@ -55,6 +55,8 @@ export interface Session {
   tracks: Track[];
   /** Master output gain applied on top of each track's volume. 1.0 = unity. */
   master_volume?: number;
+  /** Global swing/shuffle (0 = straight … 1 = max) — delays off-beat 8ths. */
+  swing?: number;
 }
 
 export type PlayState = "stopped" | "paused" | "playing";

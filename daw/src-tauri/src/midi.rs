@@ -407,6 +407,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
         bpm,
         time_signature: (ts_num, ts_den),
         master_volume: 1.0,
+        swing: 0.0,
         tracks: session_tracks,
     })
 }
@@ -503,6 +504,7 @@ mod tests {
             bpm: 128.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            swing: 0.0,
             tracks: vec![
                 Track {
                     id: 1,
@@ -585,6 +587,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            swing: 0.0,
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -645,6 +648,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (3, 4),
             master_volume: 1.0,
+            swing: 0.0,
             tracks: vec![],
         };
         let smf = session_to_smf(&session);

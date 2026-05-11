@@ -25,6 +25,8 @@ interface Props {
   loopRegion: [number, number] | null;
   metronomeEnabled: boolean;
   masterVolume: number;
+  /** Global swing/shuffle amount, 0..1. */
+  swing: number;
   /** Master output peak (linear) for the L/R channels. */
   level: { l: number; r: number };
   onPlayPause: () => void;
@@ -33,6 +35,7 @@ interface Props {
   onClearLoop: () => void;
   onToggleMetronome: () => void;
   onChangeMasterVolume: (next: number) => void;
+  onChangeSwing: (next: number) => void;
   onChangeBpm: (next: number) => void;
   onChangeTimeSignature: (next: [number, number]) => void;
 }
@@ -198,6 +201,23 @@ export default function TransportBar(props: Props): JSX.Element {
                 ))}
               </div>
             </Show>
+          </div>
+          <div
+            class="flex items-center gap-1.5 ml-1 font-mono text-(--color-text-muted) tabular"
+            title={`swing ${Math.round(props.swing * 100)}% — delays off-beat 8ths (double-click to reset)`}
+          >
+            <span class="text-[10px] uppercase tracking-wider">Swing</span>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value={props.swing}
+              onInput={(e) => props.onChangeSwing(Number(e.currentTarget.value))}
+              onDblClick={() => props.onChangeSwing(0)}
+              class="w-16 h-1 accent-(--color-accent)"
+            />
+            <span class="w-7 text-right">{Math.round(props.swing * 100)}%</span>
           </div>
         </div>
       </div>
