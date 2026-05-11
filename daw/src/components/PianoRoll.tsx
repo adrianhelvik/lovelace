@@ -429,6 +429,32 @@ export default function PianoRoll(props: Props): JSX.Element {
     props.onChange({ ...props.clip, transpose: v === 0 ? undefined : v });
   }
 
+  const looping = () => !!props.clip.loop;
+  const toggleLoop = () =>
+    props.onChange({ ...props.clip, loop: looping() ? undefined : true });
+  /** Loop period in beats (or null when not looping / wouldn't repeat) — same
+   *  rule as the backend: smallest whole bar count containing all notes. */
+  const loopUnitBeats = createMemo(() => {
+    if (!looping() || props.clip.notes.length === 0) return null;
+    const contentEnd = props.clip.notes.reduce(
+      (m, n) => Math.max(m, n.start_beats + n.length_beats),
+      0,
+    );
+    if (contentEnd <= 1e-9) return null;
+    const unit = Math.max(
+      props.beatsPerBar,
+      Math.ceil(contentEnd / props.beatsPerBar) * props.beatsPerBar,
+    );
+    return unit < totalBeats() - 1e-9 ? unit : null;
+  });
+  const loopBoundaries = createMemo(() => {
+    const unit = loopUnitBeats();
+    if (unit == null) return [];
+    const out: number[] = [];
+    for (let b = unit; b < totalBeats() - 1e-9; b += unit) out.push(b);
+    return out;
+  });
+
   /** Move notes to the nearest pitch in the active scale — selected notes only
    *  if any are selected, otherwise the whole clip. No-op when chromatic. */
   function snapNotesToScale() {
@@ -538,13 +564,13 @@ export default function PianoRoll(props: Props): JSX.Element {
         class="flex items-center gap-3 px-5 bg-(--color-surface) border-b border-(--color-border-strong) shrink-0"
         style={{ height: `${HEADER_HEIGHT}px` }}
       >
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 shrink-0">
           <span
-            class="inline-block w-2 h-2 rounded-full"
+            class="inline-block w-2 h-2 rounded-full shrink-0"
             style={{ "background-color": props.trackColor }}
+            title="Piano roll"
           />
-          <h2 class="text-sm font-semibold flex items-center gap-1">
-            <span class="text-(--color-text-dim) font-normal">Piano Roll ·</span>
+          <h2 class="text-sm font-semibold whitespace-nowrap">
             <InlineEdit
               value={props.clip.name ?? ""}
               placeholder={`clip ${props.clip.id}`}
@@ -556,15 +582,15 @@ export default function PianoRoll(props: Props): JSX.Element {
               }
             />
           </h2>
-          <span class="text-xs text-(--color-text-muted) font-mono">
+          <span class="text-xs text-(--color-text-muted) font-mono whitespace-nowrap">
             {props.clip.notes.length} note{props.clip.notes.length === 1 ? "" : "s"}
             <Show when={selection().size > 0}>
               {" "}
               · <span class="text-(--color-accent-bright)">{selection().size} sel</span>
             </Show>
           </span>
-          <div class="flex items-center gap-1 text-[10px] font-mono text-(--color-text-muted) tabular pl-2">
-            <span class="uppercase tracking-wider">Transpose</span>
+          <div class="flex items-center gap-1 text-[10px] font-mono text-(--color-text-muted) tabular pl-2 shrink-0">
+            <span class="uppercase tracking-wider" title="clip transpose">T</span>
             <button
               class="w-5 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
               onClick={() => setClipTranspose(clipTranspose() - 12)}
@@ -696,6 +722,18 @@ export default function PianoRoll(props: Props): JSX.Element {
         </button>
         <button
           class="chip-button hover:chip-button-hover"
+          classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": looping() }}
+          onClick={toggleLoop}
+          title={
+            looping()
+              ? "stop tiling the clip's content across its length"
+              : "tile the clip's content (rounded to a whole bar) across its length"
+          }
+        >
+          Loop
+        </button>
+        <button
+          class="chip-button hover:chip-button-hover"
           onClick={props.onClose}
         >
           Close
@@ -814,6 +852,19 @@ export default function PianoRoll(props: Props): JSX.Element {
                 <div
                   class="absolute top-0 bottom-0 w-px bg-(--color-border) pointer-events-none"
                   style={{ left: `${beat * props.pixelsPerBeat}px` }}
+                />
+              )}
+            </For>
+            {/* Loop-repeat boundaries — content past the first one is a copy */}
+            <For each={loopBoundaries()}>
+              {(b) => (
+                <div
+                  class="absolute top-0 bottom-0 w-0.5 pointer-events-none opacity-70"
+                  style={{
+                    left: `${b * props.pixelsPerBeat}px`,
+                    "background-image":
+                      "repeating-linear-gradient(to bottom, var(--color-accent) 0 5px, transparent 5px 9px)",
+                  }}
                 />
               )}
             </For>

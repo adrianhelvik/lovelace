@@ -7,7 +7,7 @@
 //! 1..127. Muted clips are skipped; track mute/solo are mixer state, not data,
 //! so they don't affect the export.
 
-use crate::session::Session;
+use crate::session::{clip_note_events, Session};
 
 /// Ticks per quarter note. 480 divides cleanly by 2/3/4/5/6/8 — plenty of
 /// resolution for the 1/64-note grid the DAW edits at.
@@ -56,17 +56,14 @@ pub fn session_to_smf(session: &Session) -> Vec<u8> {
                 continue;
             }
             let clip_start = clip.start_bars * beats_per_bar;
-            let clip_end = (clip.start_bars + clip.length_bars) * beats_per_bar;
-            for n in &clip.notes {
-                let start = clip_start + n.start_beats.max(0.0);
-                let end = (start + n.length_beats).min(clip_end);
-                if end <= start + 1e-9 {
-                    continue;
-                }
+            // `clip_note_events` already applies the per-clip transpose, loop
+            // expansion, and clamping to the clip span.
+            for (rel_start, len, key, vel01) in clip_note_events(clip, beats_per_bar) {
+                let start = clip_start + rel_start;
+                let end = start + len;
                 let on = (start * TPQN as f64).round() as u32;
                 let off = ((end * TPQN as f64).round() as u32).max(on + 1);
-                let key = (n.pitch as i32 + clip.transpose).clamp(0, 127) as u8;
-                let vel = ((n.velocity.clamp(0.0, 1.0) * 127.0).round() as i32).clamp(1, 127) as u8;
+                let vel = ((vel01.clamp(0.0, 1.0) * 127.0).round() as i32).clamp(1, 127) as u8;
                 raw.push((on, true, key, vel));
                 raw.push((off, false, key, 0));
             }
@@ -389,6 +386,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
                 length_bars,
                 name: None,
                 transpose: 0,
+                loop_clip: false,
                 muted: false,
                 notes,
             }],
@@ -522,6 +520,7 @@ mod tests {
                         length_bars: 1.0,
                         name: None,
                         transpose: 0,
+                        loop_clip: false,
                         muted: false,
                         notes: vec![
                             Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8 },
@@ -547,6 +546,7 @@ mod tests {
                             length_bars: 1.0,
                             name: None,
                             transpose: 0,
+                            loop_clip: false,
                             muted: false,
                             notes: vec![Note { pitch: 36, start_beats: 0.0, length_beats: 4.0, velocity: 0.9 }],
                         },
@@ -556,6 +556,7 @@ mod tests {
                             length_bars: 1.0,
                             name: None,
                             transpose: 0,
+                            loop_clip: false,
                             muted: true, // muted clip → its note must be skipped
                             notes: vec![Note { pitch: 38, start_beats: 0.0, length_beats: 4.0, velocity: 0.9 }],
                         },
@@ -600,6 +601,7 @@ mod tests {
                     length_bars: 1.0,
                     name: None,
                     transpose: 0,
+                    loop_clip: false,
                     muted: false,
                     notes: vec![Note { pitch: 69, start_beats: 0.5, length_beats: 0.5, velocity: 0.5 }],
                 }],

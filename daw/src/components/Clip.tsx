@@ -24,6 +24,7 @@ interface Props {
   onSelect?: (additive: boolean) => void;
   onOpen?: () => void;
   onToggleMute?: () => void;
+  onToggleLoop?: () => void;
   /** A move drag began on this clip. */
   onMoveStart?: (anchorClipId: number) => void;
   /** Move-drag progress: `dxBars` is the *unsnapped* delta from drag start. */
@@ -71,6 +72,46 @@ export default function Clip(props: Props): JSX.Element {
     props.clip.name && props.clip.name.length > 0
       ? props.clip.name
       : `${props.clip.notes.length} note${props.clip.notes.length === 1 ? "" : "s"}`;
+
+  // Loop period (beats), or null when the clip isn't looping / wouldn't repeat.
+  // Mirrors the backend's `clip_note_events`: the smallest whole number of bars
+  // containing all notes.
+  const loopUnitBeats = createMemo(() => {
+    if (!props.clip.loop || props.clip.notes.length === 0) return null;
+    const contentEnd = props.clip.notes.reduce(
+      (m, n) => Math.max(m, n.start_beats + n.length_beats),
+      0,
+    );
+    if (contentEnd <= 1e-9) return null;
+    const unit = Math.max(
+      props.beatsPerBar,
+      Math.ceil(contentEnd / props.beatsPerBar) * props.beatsPerBar,
+    );
+    return unit < totalBeats() - 1e-9 ? unit : null;
+  });
+  const loopBoundaries = createMemo(() => {
+    const unit = loopUnitBeats();
+    if (unit == null) return [];
+    const out: number[] = [];
+    for (let b = unit; b < totalBeats() - 1e-9; b += unit) out.push(b);
+    return out;
+  });
+  // Notes drawn in the preview — tiled when the clip loops, clamped to the slot.
+  const previewNotes = createMemo(() => {
+    const unit = loopUnitBeats();
+    if (unit == null) return props.clip.notes;
+    const slot = totalBeats();
+    const out: typeof props.clip.notes = [];
+    for (let off = 0; off < slot - 1e-9; off += unit) {
+      for (const n of props.clip.notes) {
+        const start = off + n.start_beats;
+        if (start >= slot - 1e-9) continue;
+        const len = Math.min(start + n.length_beats, slot) - start;
+        if (len > 1e-9) out.push({ ...n, start_beats: start, length_beats: len });
+      }
+    }
+    return out;
+  });
 
   function onBodyPointerDown(e: PointerEvent) {
     e.stopPropagation();
@@ -153,7 +194,7 @@ export default function Clip(props: Props): JSX.Element {
       title="drag to move · shift-click to multi-select · drag right edge to resize · double-click to edit notes"
     >
       <div class="absolute inset-0 bg-gradient-to-b from-white/10 to-black/20 pointer-events-none" />
-      <div class="absolute top-1 left-2 right-7 flex items-center gap-1 text-[11px] font-medium text-white/90 pointer-events-none">
+      <div class="absolute top-1 left-2 right-11 flex items-center gap-1 text-[11px] font-medium text-white/90 pointer-events-none">
         <span class="truncate">{label()}</span>
         <Show when={(props.clip.transpose ?? 0) !== 0}>
           <span
@@ -165,6 +206,22 @@ export default function Clip(props: Props): JSX.Element {
           </span>
         </Show>
       </div>
+      <button
+        class="absolute top-0.5 right-5 w-4 h-4 rounded text-[10px] leading-none transition-colors"
+        classList={{
+          "bg-(--color-accent) text-[#18130a]": !!props.clip.loop,
+          "bg-black/20 text-white/50 opacity-0 group-hover:opacity-100": !props.clip.loop,
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onDblClick={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          props.onToggleLoop?.();
+        }}
+        title={props.clip.loop ? "stop looping the clip's content" : "loop the clip's content to fill its length"}
+      >
+        ⟳
+      </button>
       <button
         class="absolute top-0.5 right-0.5 w-4 h-4 rounded text-[9px] font-bold leading-none transition-colors"
         classList={{
@@ -187,7 +244,20 @@ export default function Clip(props: Props): JSX.Element {
           viewBox={`0 0 ${totalBeats()} ${noteRange().max - noteRange().min + 1}`}
           preserveAspectRatio="none"
         >
-          <For each={props.clip.notes}>
+          <For each={loopBoundaries()}>
+            {(b) => (
+              <line
+                x1={b}
+                y1={0}
+                x2={b}
+                y2={noteRange().max - noteRange().min + 1}
+                stroke="rgba(255,255,255,0.35)"
+                stroke-width="0.06"
+                stroke-dasharray="0.3 0.2"
+              />
+            )}
+          </For>
+          <For each={previewNotes()}>
             {(note) => {
               const y = noteRange().max - note.pitch;
               return (

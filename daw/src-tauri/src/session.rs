@@ -111,6 +111,11 @@ pub struct Clip {
     /// emit time. Composes with the track's own `transpose`. Default 0.
     #[serde(default)]
     pub transpose: i32,
+    /// When true, the clip's note content (taken as the smallest whole number
+    /// of bars containing it) tiles to fill `length_bars` instead of leaving a
+    /// silent tail. (`loop` is a Rust keyword, hence the field name.)
+    #[serde(rename = "loop", default)]
+    pub loop_clip: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,11 +322,59 @@ fn metronome_pattern_body(total_beats: u32, beats_per_bar: u32) -> String {
 /// `(absolute start in beats, length in beats, MIDI pitch, velocity 0..1)`.
 type NoteEvent = (f64, f64, u8, f32);
 
-/// Flatten all of a track's non-muted clips into one timeline of note events
-/// with absolute beat positions, sorted by start (then by length). Notes are
-/// clamped to their clip's span; zero-length notes are dropped.
-fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
+/// The notes a single clip contributes, positioned **relative to the clip's
+/// start** (in beats), with the per-clip `transpose` applied and looping
+/// expanded when `loop_clip` is set. Every note is clamped to the clip's
+/// `length_bars` span; zero-length results are dropped. Returns
+/// `(start_beats, length_beats, pitch, velocity)`. Shared by the `.lace`
+/// emitter and the MIDI exporter so both agree.
+pub(crate) fn clip_note_events(clip: &Clip, beats_per_bar: f64) -> Vec<(f64, f64, u8, f32)> {
     const EPS: f64 = 1e-9;
+    let clip_len_beats = clip.length_bars * beats_per_bar;
+    let pitch_of = |p: u8| (p as i32 + clip.transpose).clamp(0, 127) as u8;
+
+    // One placement of the clip's notes, shifted by `offset` beats and clamped
+    // to the slot.
+    let push_copy = |offset: f64, out: &mut Vec<(f64, f64, u8, f32)>| {
+        for n in &clip.notes {
+            let start = offset + n.start_beats.max(0.0);
+            if start >= clip_len_beats - EPS {
+                continue;
+            }
+            let end = (start + n.length_beats).min(clip_len_beats);
+            let len = (end - start).max(0.0);
+            if len > EPS {
+                out.push((start, len, pitch_of(n.pitch), n.velocity));
+            }
+        }
+    };
+
+    let mut out = Vec::new();
+    if !clip.loop_clip {
+        push_copy(0.0, &mut out);
+        return out;
+    }
+    // Loop period: the smallest whole number of bars that contains all notes.
+    let content_end = clip
+        .notes
+        .iter()
+        .map(|n| n.start_beats.max(0.0) + n.length_beats.max(0.0))
+        .fold(0.0_f64, f64::max);
+    if content_end <= EPS {
+        return out; // nothing to loop
+    }
+    let unit_beats = ((content_end / beats_per_bar).ceil() * beats_per_bar).max(beats_per_bar);
+    let mut k = 0usize;
+    while (k as f64) * unit_beats < clip_len_beats - EPS && k < 100_000 {
+        push_copy(k as f64 * unit_beats, &mut out);
+        k += 1;
+    }
+    out
+}
+
+/// Flatten all of a track's non-muted clips into one timeline of note events
+/// with absolute beat positions, sorted by start (then by length).
+fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
     let mut clips: Vec<&Clip> = track.clips.iter().collect();
     clips.sort_by(|a, b| {
         a.start_bars
@@ -334,15 +387,8 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
             continue;
         }
         let clip_start_beats = clip.start_bars * beats_per_bar;
-        let clip_end_beats = (clip.start_bars + clip.length_bars) * beats_per_bar;
-        for n in &clip.notes {
-            let abs_start = clip_start_beats + n.start_beats.max(0.0);
-            let abs_end = (abs_start + n.length_beats).min(clip_end_beats);
-            let length = (abs_end - abs_start).max(0.0);
-            if length > EPS {
-                let pitch = (n.pitch as i32 + clip.transpose).clamp(0, 127) as u8;
-                events.push((abs_start, length, pitch, n.velocity));
-            }
+        for (rel_start, len, pitch, vel) in clip_note_events(clip, beats_per_bar) {
+            events.push((clip_start_beats + rel_start, len, pitch, vel));
         }
     }
     events.sort_by(|a, b| {
@@ -491,6 +537,7 @@ mod tests {
                     length_bars: 1.0,
                     name: None,
                     transpose: 0,
+                    loop_clip: false,
                     muted: false,
                     notes: vec![
                         Note {
@@ -595,6 +642,7 @@ mod tests {
                         length_bars: 1.0,
                         name: None,
                         transpose: 0,
+                        loop_clip: false,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -620,6 +668,7 @@ mod tests {
                         length_bars: 1.0,
                         name: None,
                         transpose: 0,
+                        loop_clip: false,
                         muted: false,
                         notes: vec![
                             Note {
@@ -740,6 +789,7 @@ mod tests {
                         length_bars: 1.0,
                         name: None,
                         transpose: 0,
+                        loop_clip: false,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -754,6 +804,7 @@ mod tests {
                         length_bars: 1.0,
                         name: None,
                         transpose: 0,
+                        loop_clip: false,
                         muted: false,
                         notes: vec![Note {
                             pitch: 64,
@@ -818,6 +869,7 @@ mod tests {
                         length_bars: 2.0,
                         name: None,
                         transpose: 0,
+                        loop_clip: false,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -832,6 +884,7 @@ mod tests {
                         length_bars: 1.0,
                         name: None,
                         transpose: 0,
+                        loop_clip: false,
                         muted: false,
                         notes: vec![Note {
                             pitch: 64,
@@ -876,6 +929,7 @@ mod tests {
             length_bars: 1.0,
             name: None,
             transpose: 0,
+            loop_clip: false,
             muted: false,
             notes: vec![
                 Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8 },
@@ -976,6 +1030,7 @@ mod tests {
                     length_bars: 1.0,
                     name: None,
                     transpose: 0,
+                    loop_clip: false,
                     muted: false,
                     notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel }],
                 }],
@@ -1016,6 +1071,7 @@ mod tests {
                     length_bars: 1.0,
                     name: None,
                     transpose: 0,
+                    loop_clip: false,
                     muted: false,
                     notes: vec![Note {
                         pitch: 60,
@@ -1276,6 +1332,7 @@ mod tests {
                 notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8 }],
                 name: None,
                 transpose: 0,
+                loop_clip: false,
                 muted: false,
             },
             Clip {
@@ -1285,6 +1342,7 @@ mod tests {
                 notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8 }],
                 name: None,
                 transpose: 0,
+                loop_clip: false,
                 muted: true,
             },
         ];
@@ -1472,6 +1530,60 @@ mod tests {
         let lace = session.to_lace().expect("emit");
         // 120 + 24 = 144 -> clamped to 127 = G9.
         assert!(lace.contains("G9"), "expected clamped pitch G9: {lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}", parsed.errors);
+    }
+
+    #[test]
+    fn loop_clip_tiles_content_across_the_slot() {
+        // three_note_session's clip has C4/E4/G4 over exactly one 4/4 bar.
+        let mut session = three_note_session();
+        session.tracks[0].clips[0].length_bars = 4.0;
+        session.tracks[0].clips[0].loop_clip = true;
+        let lace = session.to_lace().expect("emit");
+        assert_eq!(
+            lace.matches("C4").count(),
+            4,
+            "1-bar content in a 4-bar looped clip should repeat 4×: {lace}"
+        );
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}", parsed.errors);
+
+        // Without the loop, the same 4-bar clip has the content once + a rest.
+        let mut plain = session.clone();
+        plain.tracks[0].clips[0].loop_clip = false;
+        let plain_lace = plain.to_lace().expect("emit");
+        assert_eq!(plain_lace.matches("C4").count(), 1, "no-loop should not repeat: {plain_lace}");
+
+        // The looped render has audio in the second half of the song; the
+        // plain one (1 bar of content, 3 of silence) does not.
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 8.0, // 4 bars at 120bpm
+            channels: 2,
+            rng_seed: None,
+        };
+        let energy_tail = |s: &[f32]| -> f64 {
+            let half = s.len() / 2;
+            s[half..].iter().map(|x| (*x as f64).abs()).sum()
+        };
+        let looped = render_to_samples(&lace, &cfg).unwrap();
+        let plainr = render_to_samples(&plain_lace, &cfg).unwrap();
+        assert!(
+            energy_tail(&looped) > 10.0 * energy_tail(&plainr).max(1e-6),
+            "looped clip should keep playing in the song's second half: {} vs {}",
+            energy_tail(&looped),
+            energy_tail(&plainr)
+        );
+    }
+
+    #[test]
+    fn loop_clip_with_no_notes_is_harmless() {
+        let mut session = three_note_session();
+        session.tracks[0].clips[0].notes.clear();
+        session.tracks[0].clips[0].length_bars = 4.0;
+        session.tracks[0].clips[0].loop_clip = true;
+        let lace = session.to_lace().expect("emit");
         let parsed = Parser::parse(&lace);
         assert!(parsed.errors.is_empty(), "parse errors: {:#?}", parsed.errors);
     }

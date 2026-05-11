@@ -18,6 +18,7 @@ interface Props {
   onSelectClip: (clipId: number, additive: boolean) => void;
   onOpenClip: (clipId: number) => void;
   onToggleClipMute: (clipId: number) => void;
+  onToggleClipLoop: (clipId: number) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
   onClipMoveStart: (anchorClipId: number) => void;
   onClipMoveMove: (anchorClipId: number, dxBars: number) => void;
@@ -83,6 +84,7 @@ export default function TrackLane(props: Props): JSX.Element {
               onSelect={(additive) => props.onSelectClip(clip.id, additive)}
               onOpen={() => props.onOpenClip(clip.id)}
               onToggleMute={() => props.onToggleClipMute(clip.id)}
+              onToggleLoop={() => props.onToggleClipLoop(clip.id)}
               onMoveStart={props.onClipMoveStart}
               onMoveMove={props.onClipMoveMove}
               onMoveEnd={props.onClipMoveEnd}

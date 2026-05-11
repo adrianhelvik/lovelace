@@ -17,6 +17,9 @@ export interface Clip {
   /** Non-destructive pitch offset (semitones) baked into the clip's notes at
    *  emit/export time. Composes with the track's `transpose`. Default 0. */
   transpose?: number;
+  /** When true, the clip's note content (rounded up to a whole bar) tiles to
+   *  fill `length_bars` instead of leaving a silent tail. Default false. */
+  loop?: boolean;
 }
 
 export interface EffectSpec {

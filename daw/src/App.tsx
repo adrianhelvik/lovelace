@@ -620,6 +620,23 @@ export default function App() {
     );
   }
 
+  function handleToggleClipLoop(clipId: number) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.map((c) =>
+                c.id === clipId ? { ...c, loop: c.loop ? undefined : true } : c,
+              ),
+            })),
+          }
+        : s,
+    );
+  }
+
   function handleCreateClipAt(trackId: number, startBars: number) {
     const cur = session();
     if (!cur) return;
@@ -997,6 +1014,7 @@ export default function App() {
                 onSelectClip={handleSelectClip}
                 onOpenClip={handleOpenClip}
                 onToggleClipMute={handleToggleClipMute}
+                onToggleClipLoop={handleToggleClipLoop}
                 onSeekBeat={handleSeek}
                 onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}
                 onAddTrack={handleAddTrack}
