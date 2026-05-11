@@ -53,7 +53,8 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
   {
     title: "Piano roll",
     items: [
-      ["click empty grid", "Add a note"],
+      ["click empty grid", "Add a note (in Step mode: a fixed one-cell note)"],
+      ["Step toggle", "Click cells to toggle fixed-length notes (drum-style)"],
       ["click ruler", "Move the playhead"],
       ["drag note / right edge", "Move / resize (a selection moves together)"],
       ["Shift-click / Shift-drag", "Add to selection / rubber-band select"],

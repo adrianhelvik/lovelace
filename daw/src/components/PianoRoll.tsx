@@ -136,6 +136,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [arpRateIdx, setArpRateIdx] = createSignal(3); // 1/16
   const [arpOctaves, setArpOctaves] = createSignal(1);
   const [arpGate, setArpGate] = createSignal(0.5);
+  const [stepMode, setStepMode] = createSignal(false);
 
   // Selection is a set of note *indices* into props.clip.notes. `onChange`
   // replaces the whole notes array preserving order (map/filter), so indices
@@ -240,11 +241,12 @@ export default function PianoRoll(props: Props): JSX.Element {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       return;
     }
-    // Draw a note (or, in chord mode, a whole chord) and immediately enter a
-    // resize drag — sizing the chord notes together — so it can be sized.
+    // Draw a note (or, in chord mode, a whole chord). In step mode it's a
+    // fixed one-cell note; otherwise it's the default length and immediately
+    // enters a resize drag so it can be sized.
     const { beat, pitch } = eventToCell(e);
     const startBeats = snap(beat);
-    const length = DEFAULT_NOTE_LENGTH;
+    const length = stepMode() ? 1 / gridDenom() : DEFAULT_NOTE_LENGTH;
     const pitches = stampPitches(pitch);
     if (pitches.length === 0) return;
     const base = props.clip.notes.length;
@@ -257,6 +259,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes([...props.clip.notes, ...added]);
     const newIndices = added.map((_, k) => base + k);
     setSelection(new Set<number>(newIndices));
+    if (stepMode()) return; // no resize drag — the cell is the note
     setDrag({
       kind: "resize",
       noteIndices: newIndices,
@@ -350,6 +353,13 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (e.shiftKey && mode === "move") {
       // Shift+click toggles a note in/out of the selection (no drag).
       toggleInSelection(idx);
+      return;
+    }
+    if (mode === "move" && stepMode()) {
+      // Step mode: clicking a note removes it (the toggle-off half of step
+      // editing). The resize handle still works for lengthening a step.
+      commitNotes(props.clip.notes.filter((_, i) => i !== idx));
+      clearSelection();
       return;
     }
     // Plain click on an unselected note selects only it; clicking a note that's
@@ -902,6 +912,18 @@ export default function PianoRoll(props: Props): JSX.Element {
               ))}
             </select>
           </label>
+          <button
+            class="chip-button hover:chip-button-hover px-2"
+            classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": stepMode() }}
+            onClick={() => setStepMode((v) => !v)}
+            title={
+              stepMode()
+                ? "step mode on — click a cell to add a 1-cell note, click a note to remove it"
+                : "step mode — click cells to toggle fixed-length notes (drum-style)"
+            }
+          >
+            Step
+          </button>
           <label class="flex items-center gap-1 font-mono">
             <span class="text-[10px] uppercase tracking-wider">Scale</span>
             <select
