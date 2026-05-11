@@ -74,6 +74,7 @@ interface Props {
   onChangeTranspose: (trackId: number, semitones: number) => void;
   onChangeTrackColor: (trackId: number, color: string | undefined) => void;
   onSelectTrack: (trackId: number, additive: boolean, toggle: boolean) => void;
+  onRemoveSelectedTracks: () => void;
   onToggleTrackCollapse: (trackId: number) => void;
   onResizeTrack: (trackId: number, newHeight: number) => void;
   onToggleTrackLock: (trackId: number) => void;
@@ -176,7 +177,9 @@ export default function Arrangement(props: Props): JSX.Element {
                 width={TRACK_HEADER_WIDTH}
                 height={trackRowHeight(track)}
                 selected={props.selectedTrackIds.has(track.id)}
+                selectedCount={props.selectedTrackIds.size}
                 onSelect={(additive, toggle) => props.onSelectTrack(track.id, additive, toggle)}
+                onBulkRemove={props.onRemoveSelectedTracks}
                 onRename={(name) => props.onRenameTrack(track.id, name)}
                 onChangeInstrument={(inst) =>
                   props.onChangeInstrument(track.id, inst)

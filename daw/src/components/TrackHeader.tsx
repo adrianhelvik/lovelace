@@ -11,9 +11,14 @@ interface Props {
   trackColor: string;
   /** Whether this track is part of the current track selection. */
   selected: boolean;
+  /** Size of the whole track selection (only meaningful when `selected`). */
+  selectedCount: number;
   /** Clicking dead space on the header selects the track. `additive` is
    *  shift-click (range/extend), `toggle` is ⌘/Ctrl-click. */
   onSelect: (additive: boolean, toggle: boolean) => void;
+  /** Remove the entire track selection (used when this track is part of a
+   *  multi-selection). */
+  onBulkRemove: () => void;
   /** Outer height in px — set by the arrangement (a "mini-view" track is
    *  rendered shorter; the inner layout simplifies to match). */
   height: number;
@@ -93,6 +98,11 @@ export default function TrackHeader(props: Props): JSX.Element {
   function onContextMenu(e: MouseEvent) {
     // Leave the text fields' native copy/paste menu alone.
     if ((e.target as HTMLElement).closest('input:not([type="range"]), textarea')) return;
+    // Right-clicking an unselected track makes it the (sole) selection — so
+    // the menu acts on a clean target, same as clip right-click.
+    if (!props.selected) props.onSelect(false, false);
+    const n = props.selected ? props.selectedCount : 1; // effective target count
+    const multi = n > 1;
     openContextMenu(e, [
       menuItem("Browse instruments…", () => props.onOpenLibrary()),
       menuItem(
@@ -112,17 +122,19 @@ export default function TrackHeader(props: Props): JSX.Element {
         clearLabel: "Auto colour",
       }),
       menuSeparator,
-      menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 }),
-      menuItem("Move down", () => props.onMoveDown(), { disabled: props.isLast }),
-      menuItem("Duplicate track", () => props.onDuplicate()),
+      menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 || multi }),
+      menuItem("Move down", () => props.onMoveDown(), { disabled: props.isLast || multi }),
+      menuItem("Duplicate track", () => props.onDuplicate(), { disabled: multi }),
       menuSeparator,
-      menuItem(
-        "Remove track",
-        () => {
-          if (confirm(`Remove track "${props.track.name}"?`)) props.onRemove();
-        },
-        { danger: true },
-      ),
+      multi
+        ? menuItem(`Remove ${n} tracks`, () => props.onBulkRemove(), { danger: true, hint: "⌫" })
+        : menuItem(
+            "Remove track",
+            () => {
+              if (confirm(`Remove track "${props.track.name}"?`)) props.onRemove();
+            },
+            { danger: true },
+          ),
     ]);
   }
 

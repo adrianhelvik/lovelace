@@ -183,10 +183,16 @@ export default function App() {
         }
       }
       if ((e.key === "Backspace" || e.key === "Delete") && !mod) {
-        // Delete selected clip(s) — the piano roll handles its own delete.
+        // Delete selected clip(s), else selected track(s). The piano roll
+        // handles its own delete.
         if (editingClipId() == null && selectedClipIds().size > 0) {
           e.preventDefault();
           handleRemoveSelectedClips();
+          return;
+        }
+        if (editingClipId() == null && selectedTrackIds().size > 0) {
+          e.preventDefault();
+          handleRemoveSelectedTracks();
           return;
         }
       }
@@ -902,25 +908,46 @@ export default function App() {
     );
   }
 
-  function handleRemoveTrack(trackId: number) {
+  /** Remove every track in `ids` in one undo step, cleaning up the clip /
+   *  track selections, the piano roll, and the library / effect-rack overlays
+   *  if any of their tracks went. */
+  function handleRemoveTracks(ids: Iterable<number>) {
+    const idSet = new Set<number>(ids);
+    if (idSet.size === 0) return;
     history.beginTransaction();
     setSession((s) => {
       if (!s) return s;
-      const removedClipIds = new Set(
-        s.tracks.find((t) => t.id === trackId)?.clips.map((c) => c.id) ?? [],
-      );
-      const next = { ...s, tracks: s.tracks.filter((t) => t.id !== trackId) };
-      // close piano roll if its clip was removed
-      if (editingClipId() != null && removedClipIds.has(editingClipId()!)) {
-        setEditingClipId(null);
+      const removedClipIds = new Set<number>();
+      for (const t of s.tracks) {
+        if (idSet.has(t.id)) for (const c of t.clips) removedClipIds.add(c.id);
       }
+      const next = { ...s, tracks: s.tracks.filter((t) => !idSet.has(t.id)) };
+      if (editingClipId() != null && removedClipIds.has(editingClipId()!)) setEditingClipId(null);
       setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => !removedClipIds.has(id))));
-      setSelectedTrackIds((sel) => new Set<number>([...sel].filter((id) => id !== trackId)));
-      if (trackSelectAnchor === trackId) trackSelectAnchor = null;
-      if (libraryTrackId() === trackId) setLibraryTrackId(null);
-      if (effectRackTrackId() === trackId) setEffectRackTrackId(null);
+      setSelectedTrackIds((sel) => new Set<number>([...sel].filter((id) => !idSet.has(id))));
+      if (trackSelectAnchor != null && idSet.has(trackSelectAnchor)) trackSelectAnchor = null;
+      if (libraryTrackId() != null && idSet.has(libraryTrackId()!)) setLibraryTrackId(null);
+      if (effectRackTrackId() != null && idSet.has(effectRackTrackId()!)) setEffectRackTrackId(null);
       return next;
     });
+  }
+
+  function handleRemoveTrack(trackId: number) {
+    handleRemoveTracks([trackId]);
+  }
+
+  /** Confirm-and-remove the current track selection (keyboard / context menu).
+   *  No-op if nothing's selected. */
+  function handleRemoveSelectedTracks() {
+    const ids = [...selectedTrackIds()];
+    if (ids.length === 0) return;
+    const s = session();
+    const names = ids
+      .map((id) => s?.tracks.find((t) => t.id === id)?.name)
+      .filter((n): n is string => !!n);
+    const label =
+      ids.length === 1 ? `track "${names[0] ?? ids[0]}"` : `${ids.length} tracks`;
+    if (confirm(`Remove ${label}?`)) handleRemoveTracks(ids);
   }
 
   function handleOpenClip(clipId: number) {
@@ -1637,6 +1664,7 @@ export default function App() {
                 onChangeTranspose={handleChangeTranspose}
                 onChangeTrackColor={handleChangeTrackColor}
                 onSelectTrack={handleSelectTrack}
+                onRemoveSelectedTracks={handleRemoveSelectedTracks}
                 onToggleTrackCollapse={handleToggleTrackCollapse}
                 onResizeTrack={handleResizeTrack}
                 onToggleTrackLock={handleToggleTrackLock}
