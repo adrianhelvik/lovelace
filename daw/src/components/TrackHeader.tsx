@@ -1,4 +1,4 @@
-import type { JSX } from "solid-js";
+import { Show, type JSX } from "solid-js";
 import type { Track } from "../types";
 import InlineEdit from "./InlineEdit";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
@@ -9,6 +9,8 @@ interface Props {
   index: number;
   isLast: boolean;
   trackColor: string;
+  /** Outer height in px — set by the arrangement (a "mini-view" track is
+   *  rendered shorter; the inner layout simplifies to match). */
   height: number;
   width: number;
   onRename: (next: string) => void;
@@ -22,6 +24,8 @@ interface Props {
   onChangeTranspose: (semitones: number) => void;
   /** Pick a colour override (or undefined to fall back to the auto-colour). */
   onChangeColor: (color: string | undefined) => void;
+  /** Toggle the mini-view (track.collapsed). */
+  onToggleCollapse: () => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDuplicate: () => void;
@@ -33,6 +37,8 @@ export default function TrackHeader(props: Props): JSX.Element {
   const pan = () => props.track.pan ?? 0.0;
   const transpose = () => props.track.transpose ?? 0;
   const fxCount = () => props.track.effects?.length ?? 0;
+
+  const collapsed = () => !!props.track.collapsed;
 
   function onContextMenu(e: MouseEvent) {
     // Leave the text fields' native copy/paste menu alone.
@@ -46,6 +52,7 @@ export default function TrackHeader(props: Props): JSX.Element {
       menuSeparator,
       menuItem(props.track.muted ? "Unmute" : "Mute", () => props.onToggleMute()),
       menuItem(props.track.solo ? "Unsolo" : "Solo", () => props.onToggleSolo()),
+      menuItem(collapsed() ? "Expand track" : "Collapse track", () => props.onToggleCollapse()),
       menuSeparator,
       menuSwatches("Colour", CLIP_COLORS, props.track.color, props.onChangeColor, {
         clearLabel: "Auto colour",
@@ -75,15 +82,28 @@ export default function TrackHeader(props: Props): JSX.Element {
         class="inline-block w-1 my-2 rounded-sm shrink-0"
         style={{ "background-color": props.trackColor }}
       />
-      <div class="flex-1 min-w-0 flex flex-col justify-center pr-2 py-2 gap-1">
-        <div class="text-xs font-semibold leading-tight">
-          <InlineEdit
-            value={props.track.name}
-            onCommit={props.onRename}
-            placeholder="track name"
-            fullWidth
-          />
+      <div class="flex-1 min-w-0 flex flex-col justify-center pr-2 py-1 gap-1">
+        <div class="text-xs font-semibold leading-tight flex items-center gap-1">
+          <button
+            class="shrink-0 w-3.5 h-3.5 rounded text-[8px] leading-none text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onToggleCollapse();
+            }}
+            title={collapsed() ? "expand track" : "collapse track (mini-view)"}
+          >
+            {collapsed() ? "▶" : "▼"}
+          </button>
+          <span class="flex-1 min-w-0">
+            <InlineEdit
+              value={props.track.name}
+              onCommit={props.onRename}
+              placeholder="track name"
+              fullWidth
+            />
+          </span>
         </div>
+        <Show when={!collapsed()}>
         <div class="text-[10px] text-(--color-text-muted) leading-tight flex items-center gap-1">
           <span class="flex-1 min-w-0">
             <InlineEdit
@@ -182,8 +202,15 @@ export default function TrackHeader(props: Props): JSX.Element {
             +
           </button>
         </div>
+        </Show>
       </div>
-      <div class="flex flex-col gap-0.5 py-2 pr-2 shrink-0">
+      <div
+        class="flex gap-0.5 shrink-0 px-2"
+        classList={{
+          "flex-col py-2": !collapsed(),
+          "items-center": collapsed(),
+        }}
+      >
         <button
           class="text-[10px] w-5 h-5 rounded font-semibold border transition-colors"
           classList={{

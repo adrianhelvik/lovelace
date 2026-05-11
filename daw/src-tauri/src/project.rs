@@ -88,6 +88,7 @@ pub fn default_session() -> Session {
             pan: 0.0,
             transpose: 0,
             effects: vec![],
+            collapsed: false,
             color: None,
             clips: vec![Clip {
                 id: 1,

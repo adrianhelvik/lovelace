@@ -723,6 +723,21 @@ export default function App() {
     );
   }
 
+  /** Toggle a track's mini-view (cosmetic — playback is unaffected). */
+  function handleToggleTrackCollapse(trackId: number) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId ? { ...t, collapsed: !t.collapsed } : t,
+            ),
+          }
+        : s,
+    );
+  }
+
   /** Set a track's colour override (or clear it back to the positional
    *  auto-colour when `color === undefined`). */
   function handleChangeTrackColor(trackId: number, color: string | undefined) {
@@ -1461,6 +1476,7 @@ export default function App() {
                 onChangePan={handleChangePan}
                 onChangeTranspose={handleChangeTranspose}
                 onChangeTrackColor={handleChangeTrackColor}
+                onToggleTrackCollapse={handleToggleTrackCollapse}
                 onMoveTrack={handleMoveTrack}
                 onDuplicateTrack={handleDuplicateTrack}
                 onRemoveTrack={handleRemoveTrack}

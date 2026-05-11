@@ -17,9 +17,14 @@ const TRACK_COLORS = [
 ];
 
 const TRACK_HEIGHT = 100;
+const COLLAPSED_TRACK_HEIGHT = 28; // mini-view: just name + M/S
 const TRACK_HEADER_WIDTH = 200;
 const RULER_HEIGHT = 32;
 const MIN_BARS = 8;
+
+function trackRowHeight(track: { collapsed?: boolean }): number {
+  return track.collapsed ? COLLAPSED_TRACK_HEIGHT : TRACK_HEIGHT;
+}
 
 interface Props {
   session: Session;
@@ -57,6 +62,7 @@ interface Props {
   onChangePan: (trackId: number, pan: number) => void;
   onChangeTranspose: (trackId: number, semitones: number) => void;
   onChangeTrackColor: (trackId: number, color: string | undefined) => void;
+  onToggleTrackCollapse: (trackId: number) => void;
   onMoveTrack: (trackId: number, delta: -1 | 1) => void;
   onDuplicateTrack: (trackId: number) => void;
   onRemoveTrack: (trackId: number) => void;
@@ -153,7 +159,7 @@ export default function Arrangement(props: Props): JSX.Element {
                 isLast={idx() === props.session.tracks.length - 1}
                 trackColor={trackColor(idx())}
                 width={TRACK_HEADER_WIDTH}
-                height={TRACK_HEIGHT}
+                height={trackRowHeight(track)}
                 onRename={(name) => props.onRenameTrack(track.id, name)}
                 onChangeInstrument={(inst) =>
                   props.onChangeInstrument(track.id, inst)
@@ -166,6 +172,7 @@ export default function Arrangement(props: Props): JSX.Element {
                 onChangePan={(p) => props.onChangePan(track.id, p)}
                 onChangeTranspose={(st) => props.onChangeTranspose(track.id, st)}
                 onChangeColor={(c) => props.onChangeTrackColor(track.id, c)}
+                onToggleCollapse={() => props.onToggleTrackCollapse(track.id)}
                 onMoveUp={() => props.onMoveTrack(track.id, -1)}
                 onMoveDown={() => props.onMoveTrack(track.id, 1)}
                 onDuplicate={() => props.onDuplicateTrack(track.id)}
@@ -174,7 +181,7 @@ export default function Arrangement(props: Props): JSX.Element {
               <TrackLane
                 track={track}
                 trackColor={trackColor(idx())}
-                height={TRACK_HEIGHT}
+                height={trackRowHeight(track)}
                 totalBars={totalBars()}
                 beatsPerBar={beatsPerBar()}
                 pixelsPerBeat={props.pixelsPerBeat}

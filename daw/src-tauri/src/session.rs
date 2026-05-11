@@ -59,6 +59,10 @@ pub struct Track {
     /// UI. Purely cosmetic — the emitter ignores it.
     #[serde(default)]
     pub color: Option<String>,
+    /// When true, the track renders as a slim "mini-view" in the arrangement.
+    /// Cosmetic — playback is unaffected.
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 /// One effect in a track's post-instrument chain. `kind` is a Lovelace effect
@@ -580,6 +584,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                collapsed: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -721,6 +726,7 @@ mod tests {
                     pan: 0.0,
                     transpose: 0,
                     effects: vec![],
+                    collapsed: false,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -751,6 +757,7 @@ mod tests {
                     pan: 0.0,
                     transpose: 0,
                     effects: vec![],
+                    collapsed: false,
                     color: None,
                     clips: vec![Clip {
                         id: 2,
@@ -878,6 +885,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                collapsed: false,
                 color: None,
                 clips: vec![
                     Clip {
@@ -967,6 +975,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                collapsed: false,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1140,6 +1149,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                collapsed: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1186,6 +1196,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                collapsed: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1824,6 +1835,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                collapsed: false,
                 color: None,
                 clips: vec![],
             }],

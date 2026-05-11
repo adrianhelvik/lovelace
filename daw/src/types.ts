@@ -57,6 +57,9 @@ export interface Track {
   /** Optional colour (CSS hex) overriding the positional auto-colour in the
    *  arrangement / mixer / piano roll. Cosmetic — not used by the emitter. */
   color?: string;
+  /** When true, the track renders as a slim "mini-view" in the arrangement
+   *  (just name + mute/solo). Cosmetic — playback is unaffected. */
+  collapsed?: boolean;
 }
 
 /** A named position on the arrangement timeline (a "locator"). Cosmetic /

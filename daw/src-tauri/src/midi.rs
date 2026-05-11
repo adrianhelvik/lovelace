@@ -399,6 +399,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
             pan: 0.0,
             transpose: 0,
             effects: vec![],
+            collapsed: false,
             color: None,
         });
     }
@@ -522,6 +523,7 @@ mod tests {
                     pan: 0.0,
                     transpose: 0,
                     effects: vec![],
+                    collapsed: false,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -550,6 +552,7 @@ mod tests {
                     pan: 0.0,
                     transpose: 0,
                     effects: vec![],
+                    collapsed: false,
                     color: None,
                     clips: vec![
                         Clip {
@@ -613,6 +616,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                collapsed: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
