@@ -9,6 +9,11 @@ interface Props {
   index: number;
   isLast: boolean;
   trackColor: string;
+  /** Whether this track is part of the current track selection. */
+  selected: boolean;
+  /** Clicking dead space on the header selects the track. `additive` is
+   *  shift-click (range/extend), `toggle` is ⌘/Ctrl-click. */
+  onSelect: (additive: boolean, toggle: boolean) => void;
   /** Outer height in px — set by the arrangement (a "mini-view" track is
    *  rendered shorter; the inner layout simplifies to match). */
   height: number;
@@ -43,6 +48,13 @@ export default function TrackHeader(props: Props): JSX.Element {
   const fxCount = () => props.track.effects?.length ?? 0;
 
   const collapsed = () => !!props.track.collapsed;
+
+  function onHeaderClick(e: MouseEvent) {
+    // Dead-space click selects; sliders / buttons / inputs / inline-edits
+    // handle (and stop) their own clicks.
+    if ((e.target as HTMLElement).closest("input, button, select, [contenteditable]")) return;
+    props.onSelect(e.shiftKey, e.metaKey || e.ctrlKey);
+  }
 
   // --- bottom-edge resize (vertical) -------------------------------------
   // The drag updates a local delta signal — *not* `props.track.height` — so
@@ -116,13 +128,20 @@ export default function TrackHeader(props: Props): JSX.Element {
 
   return (
     <div
-      class="relative flex items-stretch gap-2 border-b border-(--color-border) bg-(--color-surface) shrink-0 sticky left-0 z-10 group"
+      class="relative flex items-stretch gap-2 border-b border-(--color-border) shrink-0 sticky left-0 z-10 group"
+      classList={{
+        "bg-(--color-panel-hi)": props.selected,
+        "bg-(--color-surface)": !props.selected,
+      }}
       style={{ width: `${props.width}px`, height: `${liveHeight()}px` }}
       onContextMenu={onContextMenu}
+      onClick={onHeaderClick}
     >
       <span
-        class="inline-block w-1 my-2 rounded-sm shrink-0"
+        class="inline-block w-1.5 my-1.5 rounded-sm shrink-0 cursor-pointer hover:brightness-125 hover:w-2 transition-all"
+        classList={{ "ring-1 ring-(--color-text)": props.selected }}
         style={{ "background-color": props.trackColor }}
+        title="click to select this track"
       />
       <div class="flex-1 min-w-0 flex flex-col justify-center pr-2 py-1 gap-1">
         <div class="text-xs font-semibold leading-tight flex items-center gap-1">

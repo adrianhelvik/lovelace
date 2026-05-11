@@ -34,6 +34,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     title: "Arrangement",
     items: [
       [`${MOD}-Shift-T`, "Add track"],
+      ["click track header", "Select the track (shift = range · ⌘/Ctrl = toggle · Esc = clear)"],
       ["click / shift-click clip", "Select · add to selection"],
       [`${MOD}-A`, "Select all clips"],
       [`${MOD}-D`, "Duplicate selected clip(s)"],

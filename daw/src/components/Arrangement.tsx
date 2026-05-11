@@ -41,6 +41,7 @@ interface Props {
   positionBeats: number;
   isPlaying: boolean;
   selectedClipIds: ReadonlySet<number>;
+  selectedTrackIds: ReadonlySet<number>;
   loopRegion: [number, number] | null;
   loopEnabled: boolean;
   onSelectClip: (clipId: number, additive: boolean) => void;
@@ -72,6 +73,7 @@ interface Props {
   onChangePan: (trackId: number, pan: number) => void;
   onChangeTranspose: (trackId: number, semitones: number) => void;
   onChangeTrackColor: (trackId: number, color: string | undefined) => void;
+  onSelectTrack: (trackId: number, additive: boolean, toggle: boolean) => void;
   onToggleTrackCollapse: (trackId: number) => void;
   onResizeTrack: (trackId: number, newHeight: number) => void;
   onToggleTrackLock: (trackId: number) => void;
@@ -173,6 +175,8 @@ export default function Arrangement(props: Props): JSX.Element {
                 trackColor={trackColor(idx())}
                 width={TRACK_HEADER_WIDTH}
                 height={trackRowHeight(track)}
+                selected={props.selectedTrackIds.has(track.id)}
+                onSelect={(additive, toggle) => props.onSelectTrack(track.id, additive, toggle)}
                 onRename={(name) => props.onRenameTrack(track.id, name)}
                 onChangeInstrument={(inst) =>
                   props.onChangeInstrument(track.id, inst)

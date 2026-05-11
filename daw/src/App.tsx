@@ -112,6 +112,9 @@ export default function App() {
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showMixer, setShowMixer] = createSignal(false);
   const [showBrowser, setShowBrowser] = createSignal(false);
+  const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
+  /** Anchor for shift-range track selection (the last plain-clicked track). */
+  let trackSelectAnchor: number | null = null;
   /** Browser-sidebar target track for instrument apply. `null` means "fall
    *  back to the first track" — the sidebar resolves it lazily. */
   const [browserTargetTrackId, setBrowserTargetTrackId] = createSignal<number | null>(null);
@@ -158,10 +161,14 @@ export default function App() {
       }
       if (e.key === "Escape") {
         // Esc is owned by the piano roll when it's open; closes the mixer if
-        // it's up; otherwise stops the transport.
+        // it's up; clears a track selection; otherwise stops the transport.
         if (editingClipId() != null) return;
         if (showMixer()) {
           setShowMixer(false);
+          return;
+        }
+        if (selectedTrackIds().size > 0) {
+          clearTrackSelection();
           return;
         }
         handleStop();
@@ -343,6 +350,7 @@ export default function App() {
     setProjectPath(null);
     setEmitted("");
     clearClipSelection();
+    clearTrackSelection();
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
     await transport.stop();
@@ -357,6 +365,7 @@ export default function App() {
     setProjectPath(result.path);
     setEmitted("");
     clearClipSelection();
+    clearTrackSelection();
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
     await transport.stop();
@@ -796,6 +805,42 @@ export default function App() {
     );
   }
 
+  // --- Track selection -----------------------------------------------------
+  const clearTrackSelection = () => {
+    trackSelectAnchor = null;
+    setSelectedTrackIds(new Set<number>());
+  };
+
+  /** Click on a track header. Plain = replace selection (and set the range
+   *  anchor); ⌘/Ctrl = toggle; Shift = select the contiguous run from the
+   *  anchor to the clicked track. Also makes the clicked track the browser
+   *  sidebar's "apply to" target. */
+  function handleSelectTrack(trackId: number, additive: boolean, toggle: boolean) {
+    setBrowserTargetTrackId(trackId);
+    const s = session();
+    if (toggle) {
+      setSelectedTrackIds((sel) => {
+        const n = new Set<number>(sel);
+        n.has(trackId) ? n.delete(trackId) : n.add(trackId);
+        return n;
+      });
+      trackSelectAnchor = trackId;
+      return;
+    }
+    if (additive && s && trackSelectAnchor != null) {
+      const ids = s.tracks.map((t) => t.id);
+      const a = ids.indexOf(trackSelectAnchor);
+      const b = ids.indexOf(trackId);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a <= b ? [a, b] : [b, a];
+        setSelectedTrackIds(new Set<number>(ids.slice(lo, hi + 1)));
+        return;
+      }
+    }
+    setSelectedTrackIds(new Set<number>([trackId]));
+    trackSelectAnchor = trackId;
+  }
+
   /** Toggle a track's mini-view (cosmetic — playback is unaffected). */
   function handleToggleTrackCollapse(trackId: number) {
     history.beginTransaction();
@@ -870,6 +915,8 @@ export default function App() {
         setEditingClipId(null);
       }
       setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => !removedClipIds.has(id))));
+      setSelectedTrackIds((sel) => new Set<number>([...sel].filter((id) => id !== trackId)));
+      if (trackSelectAnchor === trackId) trackSelectAnchor = null;
       if (libraryTrackId() === trackId) setLibraryTrackId(null);
       if (effectRackTrackId() === trackId) setEffectRackTrackId(null);
       return next;
@@ -1558,6 +1605,7 @@ export default function App() {
                 positionBeats={transport.positionBeats(bpm())}
                 isPlaying={transport.state() === "playing"}
                 selectedClipIds={selectedClipIds()}
+                selectedTrackIds={selectedTrackIds()}
                 loopRegion={transport.loopRegion()}
                 loopEnabled={transport.loopEnabled()}
                 onSelectClip={handleSelectClip}
@@ -1588,6 +1636,7 @@ export default function App() {
                 onChangePan={handleChangePan}
                 onChangeTranspose={handleChangeTranspose}
                 onChangeTrackColor={handleChangeTrackColor}
+                onSelectTrack={handleSelectTrack}
                 onToggleTrackCollapse={handleToggleTrackCollapse}
                 onResizeTrack={handleResizeTrack}
                 onToggleTrackLock={handleToggleTrackLock}
