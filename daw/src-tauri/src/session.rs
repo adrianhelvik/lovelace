@@ -121,6 +121,10 @@ pub struct Clip {
     /// silent tail. (`loop` is a Rust keyword, hence the field name.)
     #[serde(rename = "loop", default)]
     pub loop_clip: bool,
+    /// Per-clip gain (0..1) — multiplies each note's velocity at emit time, so
+    /// it attenuates the clip relative to its track. Default 1.0.
+    #[serde(default = "default_volume")]
+    pub gain: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,6 +344,8 @@ pub(crate) fn clip_note_events(clip: &Clip, beats_per_bar: f64) -> Vec<(f64, f64
     const EPS: f64 = 1e-9;
     let clip_len_beats = clip.length_bars * beats_per_bar;
     let pitch_of = |p: u8| (p as i32 + clip.transpose).clamp(0, 127) as u8;
+    let gain = clip.gain.clamp(0.0, 1.0);
+    let vel_of = |v: f32| ((v as f64) * gain).clamp(0.0, 1.0) as f32;
 
     // One placement of the clip's notes, shifted by `offset` beats and clamped
     // to the slot.
@@ -352,7 +358,7 @@ pub(crate) fn clip_note_events(clip: &Clip, beats_per_bar: f64) -> Vec<(f64, f64
             let end = (start + n.length_beats).min(clip_len_beats);
             let len = (end - start).max(0.0);
             if len > EPS {
-                out.push((start, len, pitch_of(n.pitch), n.velocity));
+                out.push((start, len, pitch_of(n.pitch), vel_of(n.velocity)));
             }
         }
     };
@@ -549,6 +555,7 @@ mod tests {
                     name: None,
                     transpose: 0,
                     loop_clip: false,
+                    gain: 1.0,
                     muted: false,
                     notes: vec![
                         Note {
@@ -683,6 +690,7 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        gain: 1.0,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -709,6 +717,7 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        gain: 1.0,
                         muted: false,
                         notes: vec![
                             Note {
@@ -831,6 +840,7 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        gain: 1.0,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -846,6 +856,7 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        gain: 1.0,
                         muted: false,
                         notes: vec![Note {
                             pitch: 64,
@@ -912,6 +923,7 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        gain: 1.0,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -927,6 +939,7 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        gain: 1.0,
                         muted: false,
                         notes: vec![Note {
                             pitch: 64,
@@ -972,6 +985,7 @@ mod tests {
             name: None,
             transpose: 0,
             loop_clip: false,
+            gain: 1.0,
             muted: false,
             notes: vec![
                 Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8 },
@@ -1074,6 +1088,7 @@ mod tests {
                     name: None,
                     transpose: 0,
                     loop_clip: false,
+                    gain: 1.0,
                     muted: false,
                     notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel }],
                 }],
@@ -1116,6 +1131,7 @@ mod tests {
                     name: None,
                     transpose: 0,
                     loop_clip: false,
+                    gain: 1.0,
                     muted: false,
                     notes: vec![Note {
                         pitch: 60,
@@ -1377,6 +1393,7 @@ mod tests {
                 name: None,
                 transpose: 0,
                 loop_clip: false,
+                gain: 1.0,
                 muted: false,
             },
             Clip {
@@ -1387,6 +1404,7 @@ mod tests {
                 name: None,
                 transpose: 0,
                 loop_clip: false,
+                gain: 1.0,
                 muted: true,
             },
         ];
@@ -1644,6 +1662,34 @@ mod tests {
         let session = three_note_session(); // swing defaults to 0
         let lace = session.to_lace().expect("emit");
         assert!(!lace.contains("swing("), "swing 0 should emit nothing: {lace}");
+    }
+
+    #[test]
+    fn clip_gain_scales_note_velocity() {
+        let mut session = three_note_session();
+        session.tracks[0].clips[0].gain = 0.5;
+        let lace = session.to_lace().expect("emit");
+        assert!(lace.contains("velocity: 0.4"), "expected scaled velocity:\n{lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}", parsed.errors);
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: None,
+        };
+        let peak = |s: &[f32]| s.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+        let full = render_to_samples(&three_note_session().to_lace().unwrap(), &cfg).unwrap();
+        let half = render_to_samples(&lace, &cfg).unwrap();
+        let ratio = peak(&half) / peak(&full).max(1e-6);
+        assert!((ratio - 0.5).abs() < 0.08, "gain 0.5 should ~halve the peak, got {ratio}");
+    }
+
+    #[test]
+    fn clip_gain_unity_emits_default_velocity() {
+        let session = three_note_session(); // gain defaults to 1.0
+        let lace = session.to_lace().expect("emit");
+        assert!(!lace.contains("velocity:"), "unity gain should not emit velocity attrs: {lace}");
     }
 
     #[test]

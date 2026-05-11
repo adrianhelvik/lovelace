@@ -441,6 +441,13 @@ export default function PianoRoll(props: Props): JSX.Element {
     props.onChange({ ...props.clip, transpose: v === 0 ? undefined : v });
   }
 
+  const clipGain = () => props.clip.gain ?? 1.0;
+  /** Set the clip's gain (0..1, snapped to 5% steps); `undefined` at unity. */
+  function setClipGain(g: number) {
+    const v = Math.max(0, Math.min(1, Math.round(g * 20) / 20));
+    props.onChange({ ...props.clip, gain: Math.abs(v - 1) < 1e-9 ? undefined : v });
+  }
+
   const looping = () => !!props.clip.loop;
   const toggleLoop = () =>
     props.onChange({ ...props.clip, loop: looping() ? undefined : true });
@@ -664,6 +671,31 @@ export default function PianoRoll(props: Props): JSX.Element {
               title="up an octave"
             >
               +12
+            </button>
+          </div>
+          <div class="flex items-center gap-1 text-[10px] font-mono text-(--color-text-muted) tabular shrink-0">
+            <span class="uppercase tracking-wider" title="clip gain">G</span>
+            <button
+              class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              onClick={() => setClipGain(clipGain() - 0.05)}
+              title="quieter"
+            >
+              −
+            </button>
+            <span
+              class="w-9 text-center cursor-pointer hover:text-(--color-text)"
+              classList={{ "text-(--color-accent-bright)": clipGain() < 1 }}
+              onDblClick={() => setClipGain(1)}
+              title="clip gain (double-click to reset)"
+            >
+              {Math.round(clipGain() * 100)}%
+            </span>
+            <button
+              class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              onClick={() => setClipGain(clipGain() + 0.05)}
+              title="louder (max 100%)"
+            >
+              +
             </button>
           </div>
         </div>

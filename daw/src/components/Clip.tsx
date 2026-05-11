@@ -205,6 +205,14 @@ export default function Clip(props: Props): JSX.Element {
             {props.clip.transpose} st
           </span>
         </Show>
+        <Show when={(props.clip.gain ?? 1) < 1}>
+          <span
+            class="shrink-0 px-1 rounded bg-black/30 text-[9px] tabular leading-tight"
+            title={`clip gain ${Math.round((props.clip.gain ?? 1) * 100)}%`}
+          >
+            {Math.round((props.clip.gain ?? 1) * 100)}%
+          </span>
+        </Show>
       </div>
       <button
         class="absolute top-0.5 right-5 w-4 h-4 rounded text-[10px] leading-none transition-colors"

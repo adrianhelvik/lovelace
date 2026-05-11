@@ -20,6 +20,8 @@ export interface Clip {
   /** When true, the clip's note content (rounded up to a whole bar) tiles to
    *  fill `length_bars` instead of leaving a silent tail. Default false. */
   loop?: boolean;
+  /** Per-clip gain (0..1) — multiplies note velocities at emit. Default 1.0. */
+  gain?: number;
 }
 
 export interface EffectSpec {

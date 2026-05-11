@@ -67,6 +67,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["To scale", "Move selection (or all notes) to the nearest in-scale pitch"],
       ["Chord picker", "Each click drops the whole chord rooted on that row"],
       ["Transpose ±", "Non-destructive clip pitch offset (double-click resets)"],
+      ["Gain ±", "Per-clip volume (0–100%, double-click resets)"],
       ["Loop", "Tile the clip's content to fill its length (also ⟳ on the clip)"],
       ["Arp…", "Turn the selection (or all notes) into an arpeggio"],
     ],
