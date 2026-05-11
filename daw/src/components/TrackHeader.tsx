@@ -19,6 +19,8 @@ interface Props {
   /** Remove the entire track selection (used when this track is part of a
    *  multi-selection). */
   onBulkRemove: () => void;
+  /** Duplicate the entire track selection. */
+  onBulkDuplicate: () => void;
   /** Outer height in px — set by the arrangement (a "mini-view" track is
    *  rendered shorter; the inner layout simplifies to match). */
   height: number;
@@ -137,7 +139,9 @@ export default function TrackHeader(props: Props): JSX.Element {
       menuSeparator,
       menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 || multi }),
       menuItem("Move down", () => props.onMoveDown(), { disabled: props.isLast || multi }),
-      menuItem("Duplicate track", () => props.onDuplicate(), { disabled: multi }),
+      multi
+        ? menuItem(`Duplicate ${n} tracks`, () => props.onBulkDuplicate())
+        : menuItem("Duplicate track", () => props.onDuplicate()),
       menuSeparator,
       multi
         ? menuItem(`Remove ${n} tracks`, () => props.onBulkRemove(), { danger: true, hint: "⌫" })

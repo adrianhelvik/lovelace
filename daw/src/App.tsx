@@ -615,30 +615,46 @@ export default function App() {
     });
   }
 
-  function handleDuplicateTrack(trackId: number) {
+  /** Duplicate one or more tracks. The copies are inserted as a block right
+   *  after the last source track, in source order, and become the selection. */
+  function handleDuplicateTracks(ids: Iterable<number>) {
+    const idSet = new Set<number>(ids);
+    if (idSet.size === 0) return;
+    const s = session();
+    if (!s) return;
+    // Source rows in array order; the block goes after the last one.
+    const srcRows = s.tracks.map((t, i) => ({ t, i })).filter((r) => idSet.has(r.t.id));
+    if (srcRows.length === 0) return;
+    const insertAfter = srcRows[srcRows.length - 1]!.i;
+    let nextTrackId = nextId(s.tracks.map((t) => t.id));
+    let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const copies: Track[] = srcRows.map(({ t: src }) => ({
+      ...src,
+      id: nextTrackId++,
+      name: `${src.name} copy`,
+      effects: src.effects?.map((fx) => ({ ...fx, params: [...fx.params] })),
+      clips: src.clips.map((c) => ({ ...c, id: nextClipId++, notes: c.notes.map((n) => ({ ...n })) })),
+    }));
     history.beginTransaction();
-    setSession((s) => {
-      if (!s) return s;
-      const i = s.tracks.findIndex((t) => t.id === trackId);
-      if (i < 0) return s;
-      const src = s.tracks[i];
-      const newTrackId = nextId(s.tracks.map((t) => t.id));
-      let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
-      const copy: Track = {
-        ...src,
-        id: newTrackId,
-        name: `${src.name} copy`,
-        effects: src.effects?.map((fx) => ({ ...fx, params: [...fx.params] })),
-        clips: src.clips.map((c) => ({
-          ...c,
-          id: nextClipId++,
-          notes: c.notes.map((n) => ({ ...n })),
-        })),
-      };
-      const tracks = [...s.tracks];
-      tracks.splice(i + 1, 0, copy);
-      return { ...s, tracks };
+    setSession((cur) => {
+      if (!cur) return cur;
+      const tracks = [...cur.tracks];
+      tracks.splice(insertAfter + 1, 0, ...copies);
+      return { ...cur, tracks };
     });
+    setSelectedTrackIds(new Set<number>(copies.map((c) => c.id)));
+    trackSelectAnchor = copies[0]?.id ?? null;
+    setBrowserTargetTrackId(copies[0]?.id ?? null);
+  }
+
+  function handleDuplicateTrack(trackId: number) {
+    handleDuplicateTracks([trackId]);
+  }
+
+  /** Duplicate the current track selection (used by the bulk context-menu
+   *  item when this track is part of a multi-selection). */
+  function handleDuplicateSelectedTracks() {
+    handleDuplicateTracks(selectedTrackIds());
   }
 
   function handleRenameTrack(trackId: number, name: string) {
@@ -1643,6 +1659,7 @@ export default function App() {
                 onChangeTrackColor={handleChangeTrackColor}
                 onSelectTrack={handleSelectTrack}
                 onRemoveSelectedTracks={handleRemoveSelectedTracks}
+                onDuplicateSelectedTracks={handleDuplicateSelectedTracks}
                 onToggleTrackCollapse={handleToggleTrackCollapse}
                 onResizeTrack={handleResizeTrack}
                 onToggleTrackLock={handleToggleTrackLock}
