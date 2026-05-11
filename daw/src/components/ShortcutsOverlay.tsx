@@ -64,6 +64,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Humanize", "Random timing/velocity wobble on selection (or all)"],
       ["Scale picker", "Highlight in-scale rows; new/dragged notes snap to it"],
       ["To scale", "Move selection (or all notes) to the nearest in-scale pitch"],
+      ["Chord picker", "Each click drops the whole chord rooted on that row"],
     ],
   },
   {

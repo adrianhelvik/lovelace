@@ -10,6 +10,7 @@ import {
 
 import type { Clip, Note } from "../types";
 import { copyNotes, pasteNotes } from "../clipboard";
+import { CHORDS, chordByName, chordIsActive } from "../chords";
 import {
   PITCH_CLASS_NAMES,
   SCALES,
@@ -52,11 +53,14 @@ interface Props {
   scaleRootPc: number;
   /** Active scale name (a key into {@link SCALES}); "Chromatic" disables it. */
   scaleName: string;
+  /** Chord-stamp shape (a key into {@link CHORDS}); "—" disables it. */
+  chordName: string;
   /** Transport position, in beats relative to this clip's start. */
   playheadBeats: number;
   isPlaying: boolean;
   onChangeGrid: (subdivisions: number) => void;
   onChangeScale: (rootPc: number, scaleName: string) => void;
+  onChangeChord: (chordName: string) => void;
   onChange: (next: Clip) => void;
   /** Move the transport to an absolute beat (the ruler converts clip-relative). */
   onSeekBeat: (beat: number) => void;
@@ -71,7 +75,7 @@ type Drag =
       pointerStartX: number;
       pointerStartY: number;
     }
-  | { kind: "resize"; noteIndex: number; originLength: number; pointerStartX: number }
+  | { kind: "resize"; noteIndices: number[]; originLength: number; pointerStartX: number }
   | { kind: "velocity"; noteIndex: number; stripTop: number; alsoSelected: number[] }
   | { kind: "marquee"; x0: number; y0: number; baseSelection: ReadonlySet<number> };
 
@@ -91,6 +95,24 @@ export default function PianoRoll(props: Props): JSX.Element {
    *  notes dragged vertically pass through this so a chosen scale "sticks". */
   const snapPitch = (midi: number) =>
     scaleOn() ? snapPitchToScale(midi, props.scaleRootPc, scale()) : midi;
+
+  const chord = createMemo(() => chordByName(props.chordName));
+  const chordOn = () => chordIsActive(chord());
+  /** Pitches a fresh click should add: just `[snapPitch(p)]`, or the whole
+   *  chord rooted there when chord mode is on. Out-of-range / duplicate
+   *  pitches are dropped. */
+  const stampPitches = (clickedPitch: number): number[] => {
+    const root = snapPitch(clickedPitch);
+    const seen = new Set<number>();
+    const out: number[] = [];
+    for (const iv of chord().intervals) {
+      const p = root + iv;
+      if (p < MIN_PITCH || p > MAX_PITCH || seen.has(p)) continue;
+      seen.add(p);
+      out.push(p);
+    }
+    return out;
+  };
 
   // Selection is a set of note *indices* into props.clip.notes. `onChange`
   // replaces the whole notes array preserving order (map/filter), so indices
@@ -180,22 +202,26 @@ export default function PianoRoll(props: Props): JSX.Element {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       return;
     }
-    // Draw a note and immediately enter a resize drag so it can be sized.
+    // Draw a note (or, in chord mode, a whole chord) and immediately enter a
+    // resize drag — sizing the chord notes together — so it can be sized.
     const { beat, pitch } = eventToCell(e);
     const startBeats = snap(beat);
     const length = DEFAULT_NOTE_LENGTH;
-    const newNote: Note = {
-      pitch: snapPitch(pitch),
+    const pitches = stampPitches(pitch);
+    if (pitches.length === 0) return;
+    const base = props.clip.notes.length;
+    const added: Note[] = pitches.map((p) => ({
+      pitch: p,
       start_beats: startBeats,
       length_beats: length,
       velocity: 0.8,
-    };
-    const notes = [...props.clip.notes, newNote];
-    commitNotes(notes);
-    selectOnly(notes.length - 1);
+    }));
+    commitNotes([...props.clip.notes, ...added]);
+    const newIndices = added.map((_, k) => base + k);
+    setSelection(new Set<number>(newIndices));
     setDrag({
       kind: "resize",
-      noteIndex: notes.length - 1,
+      noteIndices: newIndices,
       originLength: length,
       pointerStartX: e.clientX,
     });
@@ -263,7 +289,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       const note = props.clip.notes[idx]!;
       setDrag({
         kind: "resize",
-        noteIndex: idx,
+        noteIndices: [idx],
         originLength: note.length_beats,
         pointerStartX: e.clientX,
       });
@@ -299,8 +325,9 @@ export default function PianoRoll(props: Props): JSX.Element {
     } else if (d.kind === "resize") {
       const dx = (e.clientX - d.pointerStartX) * beatsPerPx;
       const newLength = Math.max(minLength(), snap(d.originLength + dx));
+      const want = new Set(d.noteIndices);
       const notes = props.clip.notes.map((n, i) =>
-        i === d.noteIndex ? { ...n, length_beats: newLength } : n,
+        want.has(i) ? { ...n, length_beats: newLength } : n,
       );
       commitNotes(notes);
     } else if (d.kind === "velocity") {
@@ -567,6 +594,20 @@ export default function PianoRoll(props: Props): JSX.Element {
             >
               {SCALES.map((s) => (
                 <option value={s.name}>{s.name}</option>
+              ))}
+            </select>
+          </label>
+          <label class="flex items-center gap-1 font-mono">
+            <span class="text-[10px] uppercase tracking-wider">Chord</span>
+            <select
+              class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+              classList={{ "border-(--color-accent) text-(--color-accent-bright)": chordOn() }}
+              value={props.chordName}
+              onChange={(e) => props.onChangeChord(e.currentTarget.value)}
+              title="chord stamp — a click drops the whole chord rooted on that row"
+            >
+              {CHORDS.map((c) => (
+                <option value={c.name}>{c.name}</option>
               ))}
             </select>
           </label>

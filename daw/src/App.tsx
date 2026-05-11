@@ -108,6 +108,7 @@ export default function App() {
   const [gridSubdivisions, setGridSubdivisions] = createSignal(4); // 1/16 note (piano roll)
   const [scaleRootPc, setScaleRootPc] = createSignal(0); // C
   const [scaleName, setScaleName] = createSignal("Chromatic"); // piano-roll scale
+  const [chordName, setChordName] = createSignal("—"); // piano-roll chord stamp
   const [clipSnapBars, setClipSnapBars] = createSignal(DEFAULT_SNAP_BARS); // arrangement snap
   const transport = createTransport();
 
@@ -1030,6 +1031,7 @@ export default function App() {
                     gridSubdivisions={gridSubdivisions()}
                     scaleRootPc={scaleRootPc()}
                     scaleName={scaleName()}
+                    chordName={chordName()}
                     playheadBeats={
                       transport.positionBeats(bpm()) - info().clip.start_bars * beatsPerBar()
                     }
@@ -1039,6 +1041,7 @@ export default function App() {
                       setScaleRootPc(rootPc);
                       setScaleName(name);
                     }}
+                    onChangeChord={setChordName}
                     onChange={handleClipChange}
                     onSeekBeat={handleSeek}
                     onClose={handlePianoRollClose}
