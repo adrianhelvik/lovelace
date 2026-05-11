@@ -62,6 +62,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["↑/↓ (Shift = octave)", "Transpose selection"],
       ["Backspace / Delete", "Delete selection"],
       ["Notes ▾ menu", "Quantize · Humanize · Legato · Strum · To scale · Arpeggiate"],
+      ["drag velocity bar", "Set a note's velocity (Shift-drag = ramp across notes)"],
       ["Scale picker", "Highlight in-scale rows; new/dragged notes snap to it"],
       ["Chord picker", "Each click drops the whole chord rooted on that row"],
       ["Colour swatch", "Pick a clip colour (overrides the track colour)"],

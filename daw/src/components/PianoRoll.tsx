@@ -89,6 +89,9 @@ type Drag =
     }
   | { kind: "resize"; noteIndices: number[]; originLength: number; pointerStartX: number }
   | { kind: "velocity"; noteIndex: number; stripTop: number; alsoSelected: number[] }
+  // Shift-drag in the velocity strip: a linear velocity ramp from the press
+  // point to the cursor, applied to every note whose bar falls between them.
+  | { kind: "velRamp"; stripTop: number; stripLeft: number; anchorX: number; anchorVel: number }
   | { kind: "marquee"; x0: number; y0: number; baseSelection: ReadonlySet<number> };
 
 export default function PianoRoll(props: Props): JSX.Element {
@@ -263,7 +266,54 @@ export default function PianoRoll(props: Props): JSX.Element {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
+  /** Velocity at a vertical position inside the strip (0 at the bottom, 1 at
+   *  the top). */
+  function velAtY(clientY: number, stripTop: number): number {
+    return Math.max(0, Math.min(1, 1 - (clientY - stripTop) / VELOCITY_STRIP_HEIGHT));
+  }
+
+  /** Shift-drag in the velocity strip (whether you start on a bar or between
+   *  bars) draws a velocity ramp. Bars without Shift fall through to the
+   *  single/multi handler. */
+  function onVelStripPointerDown(e: PointerEvent) {
+    if (!e.shiftKey) return;
+    e.preventDefault();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setDrag({
+      kind: "velRamp",
+      stripTop: rect.top,
+      stripLeft: rect.left,
+      anchorX: e.clientX - rect.left,
+      anchorVel: velAtY(e.clientY, rect.top),
+    });
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    applyVelRamp(e.clientX, e.clientY, e.clientX - rect.left, velAtY(e.clientY, rect.top), rect.left, rect.top);
+  }
+
+  function applyVelRamp(
+    clientX: number,
+    clientY: number,
+    anchorX: number,
+    anchorVel: number,
+    stripLeft: number,
+    stripTop: number,
+  ) {
+    const curX = clientX - stripLeft;
+    const curVel = velAtY(clientY, stripTop);
+    const lo = Math.min(anchorX, curX);
+    const hi = Math.max(anchorX, curX);
+    const denom = curX - anchorX;
+    const notes = props.clip.notes.map((n) => {
+      const nx = n.start_beats * props.pixelsPerBeat;
+      if (nx < lo - 0.5 || nx > hi + 0.5) return n;
+      const t = Math.abs(denom) < 0.5 ? 1 : (nx - anchorX) / denom;
+      return { ...n, velocity: Math.max(0, Math.min(1, anchorVel + (curVel - anchorVel) * t)) };
+    });
+    commitNotes(notes);
+  }
+
   function onVelocityBarPointerDown(e: PointerEvent, idx: number) {
+    if (e.shiftKey) return; // Shift-drag is owned by the strip's ramp handler
     e.stopPropagation();
     e.preventDefault();
     // If you grab a velocity bar that's part of a multi-selection, every
@@ -367,6 +417,8 @@ export default function PianoRoll(props: Props): JSX.Element {
       commitNotes(notes);
     } else if (d.kind === "velocity") {
       applyVelocity(e.clientY, d.alsoSelected, d.stripTop);
+    } else if (d.kind === "velRamp") {
+      applyVelRamp(e.clientX, e.clientY, d.anchorX, d.anchorVel, d.stripLeft, d.stripTop);
     } else if (d.kind === "marquee") {
       const { x, y } = eventToGridXY(e);
       const rx = Math.min(d.x0, x);
@@ -1178,9 +1230,10 @@ export default function PianoRoll(props: Props): JSX.Element {
               height: `${VELOCITY_STRIP_HEIGHT}px`,
               "min-width": `${gridWidth()}px`,
             }}
+            onPointerDown={onVelStripPointerDown}
           >
             <span class="absolute top-1 left-2 text-[9px] uppercase tracking-wider text-(--color-text-muted) pointer-events-none font-mono">
-              velocity
+              velocity · <span class="normal-case">shift-drag = ramp</span>
             </span>
             <For each={props.clip.notes}>
               {(note, idx) => {
