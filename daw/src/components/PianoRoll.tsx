@@ -11,6 +11,7 @@ import {
 import type { Clip, Note } from "../types";
 import { copyNotes, pasteNotes } from "../clipboard";
 import PianoKeys, { isBlackKey, midiToName } from "./PianoKeys";
+import Playhead from "./Playhead";
 import InlineEdit from "./InlineEdit";
 
 const KEY_WIDTH = 64;
@@ -39,6 +40,9 @@ interface Props {
   trackColor: string;
   /** Snap granularity, in subdivisions per beat (1 = quarter note … 16 = 1/64). */
   gridSubdivisions: number;
+  /** Transport position, in beats relative to this clip's start. */
+  playheadBeats: number;
+  isPlaying: boolean;
   onChangeGrid: (subdivisions: number) => void;
   onChange: (next: Clip) => void;
   onClose: () => void;
@@ -638,6 +642,20 @@ export default function PianoRoll(props: Props): JSX.Element {
                   }}
                 />
               )}
+            </Show>
+
+            {/* Transport playhead, shown while it's within this clip's span */}
+            <Show
+              when={
+                props.playheadBeats >= -1e-6 &&
+                props.playheadBeats <= totalBeats() + 1e-6
+              }
+            >
+              <Playhead
+                positionBeats={Math.max(0, Math.min(totalBeats(), props.playheadBeats))}
+                pixelsPerBeat={props.pixelsPerBeat}
+                smooth={props.isPlaying}
+              />
             </Show>
           </div>
 

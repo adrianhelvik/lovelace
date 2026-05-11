@@ -1026,6 +1026,10 @@ export default function App() {
                     pixelsPerBeat={pixelsPerBeat()}
                     trackColor={TRACK_COLORS[info().trackIdx % TRACK_COLORS.length]}
                     gridSubdivisions={gridSubdivisions()}
+                    playheadBeats={
+                      transport.positionBeats(bpm()) - info().clip.start_bars * beatsPerBar()
+                    }
+                    isPlaying={transport.state() === "playing"}
                     onChangeGrid={setGridSubdivisions}
                     onChange={handleClipChange}
                     onClose={handlePianoRollClose}
