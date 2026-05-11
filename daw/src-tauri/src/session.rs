@@ -131,13 +131,18 @@ pub struct Clip {
     pub color: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Note {
     /// MIDI pitch (60 = C4, 69 = A4 = 440 Hz).
     pub pitch: u8,
     pub start_beats: f64,
     pub length_beats: f64,
     pub velocity: f32,
+    /// When true, this note is skipped at emit/export time (it's still kept in
+    /// the clip so it can be un-muted). Default false. (`#[serde(default)]` also
+    /// fills it in for older project files.)
+    #[serde(default)]
+    pub muted: bool,
 }
 
 #[derive(Debug)]
@@ -355,6 +360,9 @@ pub(crate) fn clip_note_events(clip: &Clip, beats_per_bar: f64) -> Vec<(f64, f64
     // to the slot.
     let push_copy = |offset: f64, out: &mut Vec<(f64, f64, u8, f32)>| {
         for n in &clip.notes {
+            if n.muted {
+                continue;
+            }
             let start = offset + n.start_beats.max(0.0);
             if start >= clip_len_beats - EPS {
                 continue;
@@ -376,6 +384,7 @@ pub(crate) fn clip_note_events(clip: &Clip, beats_per_bar: f64) -> Vec<(f64, f64
     let content_end = clip
         .notes
         .iter()
+        .filter(|n| !n.muted)
         .map(|n| n.start_beats.max(0.0) + n.length_beats.max(0.0))
         .fold(0.0_f64, f64::max);
     if content_end <= EPS {
@@ -568,18 +577,21 @@ mod tests {
                             start_beats: 0.0,
                             length_beats: 1.0,
                             velocity: 0.8,
+                            muted: false,
                         },
                         Note {
                             pitch: 64,
                             start_beats: 1.0,
                             length_beats: 1.0,
                             velocity: 0.8,
+                            muted: false,
                         },
                         Note {
                             pitch: 67,
                             start_beats: 2.0,
                             length_beats: 2.0,
                             velocity: 0.8,
+                            muted: false,
                         },
                     ],
                 }],
@@ -615,9 +627,9 @@ mod tests {
         let mut session = three_note_session();
         let third = 1.0 / 3.0;
         session.tracks[0].clips[0].notes = vec![
-            Note { pitch: 60, start_beats: 0.0, length_beats: third, velocity: 0.8 },
-            Note { pitch: 64, start_beats: third, length_beats: third, velocity: 0.8 },
-            Note { pitch: 67, start_beats: 2.0 * third, length_beats: third, velocity: 0.8 },
+            Note { pitch: 60, start_beats: 0.0, length_beats: third, velocity: 0.8, muted: false },
+            Note { pitch: 64, start_beats: third, length_beats: third, velocity: 0.8, muted: false },
+            Note { pitch: 67, start_beats: 2.0 * third, length_beats: third, velocity: 0.8, muted: false },
         ];
         let lace = session.to_lace().expect("emit");
         assert!(lace.contains("1/12"), "expected a triplet duration in the lace:\n{lace}");
@@ -703,6 +715,7 @@ mod tests {
                             start_beats: 0.0,
                             length_beats: 4.0,
                             velocity: 0.7,
+                            muted: false,
                         }],
                     }],
                 },
@@ -732,12 +745,14 @@ mod tests {
                                 start_beats: 0.0,
                                 length_beats: 2.0,
                                 velocity: 0.9,
+                                muted: false,
                             },
                             Note {
                                 pitch: 38,
                                 start_beats: 2.0,
                                 length_beats: 2.0,
                                 velocity: 0.9,
+                                muted: false,
                             },
                         ],
                     }],
@@ -855,6 +870,7 @@ mod tests {
                             start_beats: 0.0,
                             length_beats: 1.0,
                             velocity: 0.8,
+                            muted: false,
                         }],
                     },
                     Clip {
@@ -872,6 +888,7 @@ mod tests {
                             start_beats: 0.0,
                             length_beats: 1.0,
                             velocity: 0.8,
+                            muted: false,
                         }],
                     },
                 ],
@@ -940,6 +957,7 @@ mod tests {
                             start_beats: 0.0,
                             length_beats: 8.0, // C4 held for both bars
                             velocity: 0.8,
+                            muted: false,
                         }],
                     },
                     Clip {
@@ -957,6 +975,7 @@ mod tests {
                             start_beats: 0.0,
                             length_beats: 4.0, // E4 over the second bar
                             velocity: 0.8,
+                            muted: false,
                         }],
                     },
                 ],
@@ -1000,10 +1019,10 @@ mod tests {
             color: None,
             muted: false,
             notes: vec![
-                Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8 },
-                Note { pitch: 64, start_beats: 0.0, length_beats: 4.0, velocity: 0.8 },
-                Note { pitch: 67, start_beats: 0.0, length_beats: 4.0, velocity: 0.8 },
-                Note { pitch: 72, start_beats: 1.0, length_beats: 1.0, velocity: 0.8 },
+                Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false },
+                Note { pitch: 64, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false },
+                Note { pitch: 67, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false },
+                Note { pitch: 72, start_beats: 1.0, length_beats: 1.0, velocity: 0.8, muted: false },
             ],
         }];
         let lace = session.to_lace().expect("polyphonic clip must emit");
@@ -1103,7 +1122,7 @@ mod tests {
                     gain: 1.0,
                     color: None,
                     muted: false,
-                    notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel }],
+                    notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel, muted: false }],
                 }],
             }],
         };
@@ -1152,6 +1171,7 @@ mod tests {
                         start_beats: 0.0,
                         length_beats: 1.0,
                         velocity: 0.7,
+                        muted: false,
                     }],
                 }],
             }],
@@ -1403,7 +1423,7 @@ mod tests {
                 id: 1,
                 start_bars: 0.0,
                 length_bars: 1.0,
-                notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8 }],
+                notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false }],
                 name: None,
                 transpose: 0,
                 loop_clip: false,
@@ -1415,7 +1435,7 @@ mod tests {
                 id: 2,
                 start_bars: 1.0,
                 length_bars: 1.0,
-                notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8 }],
+                notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false }],
                 name: None,
                 transpose: 0,
                 loop_clip: false,
@@ -1603,6 +1623,7 @@ mod tests {
             start_beats: 0.0,
             length_beats: 1.0,
             velocity: 0.8,
+            muted: false,
         }];
         session.tracks[0].clips[0].transpose = 24;
         let lace = session.to_lace().expect("emit");
@@ -1706,6 +1727,34 @@ mod tests {
         let session = three_note_session(); // gain defaults to 1.0
         let lace = session.to_lace().expect("emit");
         assert!(!lace.contains("velocity:"), "unity gain should not emit velocity attrs: {lace}");
+    }
+
+    #[test]
+    fn muted_notes_are_skipped_at_emit() {
+        // three_note_session's clip is C4 / E4 / G4 (pitches 60 / 64 / 67).
+        let mut session = three_note_session();
+        session.tracks[0].clips[0].notes[1].muted = true; // mute the E4
+        let lace = session.to_lace().expect("emit");
+        assert!(lace.contains("C4") && lace.contains("G4"), "kept notes missing: {lace}");
+        assert!(!lace.contains("E4"), "muted note leaked into the emitted pattern: {lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}", parsed.errors);
+
+        // Muting the only note leaves a valid (silent) pattern, not an emit error.
+        let mut all_muted = three_note_session();
+        for n in &mut all_muted.tracks[0].clips[0].notes {
+            n.muted = true;
+        }
+        let lace = all_muted.to_lace().expect("a clip of muted notes should still emit");
+        assert!(Parser::parse(&lace).errors.is_empty(), "all-muted clip should parse: {lace}");
+
+        // `clip_note_events` (used by both the emitter and the MIDI exporter)
+        // drops muted notes.
+        let mut clip = three_note_session().tracks[0].clips[0].clone();
+        clip.notes[0].muted = true;
+        let events = clip_note_events(&clip, 4.0);
+        assert_eq!(events.len(), 2, "expected 2 events after muting one of three notes");
+        assert!(events.iter().all(|&(_, _, pitch, _)| pitch != 60), "muted C4 still present");
     }
 
     #[test]

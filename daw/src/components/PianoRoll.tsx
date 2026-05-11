@@ -24,6 +24,7 @@ import {
 import PianoKeys, { isBlackKey, midiToName } from "./PianoKeys";
 import Playhead from "./Playhead";
 import InlineEdit from "./InlineEdit";
+import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 
 const KEY_WIDTH = 64;
 const ROW_HEIGHT = 18;
@@ -474,6 +475,45 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (sel.size === 0) return;
     commitNotes(props.clip.notes.filter((_, i) => !sel.has(i)));
     clearSelection();
+  }
+
+  /** Set the `muted` flag on the given note indices (undefined when clearing,
+   *  so unity-state clips stay free of the field). */
+  function setNotesMuted(indices: Iterable<number>, muted: boolean) {
+    const want = new Set<number>(indices);
+    if (want.size === 0) return;
+    commitNotes(
+      props.clip.notes.map((n, i) =>
+        want.has(i) ? { ...n, muted: muted ? true : undefined } : n,
+      ),
+    );
+  }
+
+  /** Right-click on a note: select it (unless it's already in the selection,
+   *  then act on the whole group) and offer mute/unmute + delete. */
+  function onNoteContextMenu(e: MouseEvent, idx: number) {
+    if (!isSelected(idx)) selectOnly(idx);
+    const sel = selection();
+    const n = sel.size;
+    const multi = n > 1;
+    const allMuted = [...sel].every((i) => props.clip.notes[i]?.muted);
+    openContextMenu(e, [
+      menuItem(
+        allMuted
+          ? multi
+            ? `Unmute ${n} notes`
+            : "Unmute note"
+          : multi
+            ? `Mute ${n} notes`
+            : "Mute note",
+        () => setNotesMuted(sel, !allMuted),
+      ),
+      menuSeparator,
+      menuItem(multi ? `Delete ${n} notes` : "Delete note", () => deleteSelected(), {
+        danger: true,
+        hint: "⌫",
+      }),
+    ]);
   }
 
   function copySelected() {
@@ -1229,6 +1269,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   trackColor={clipColor()}
                   selected={isSelected(idx())}
                   onPointerDown={(e, mode) => onNotePointerDown(e, idx(), mode)}
+                  onContextMenu={(e) => onNoteContextMenu(e, idx())}
                 />
               )}
             </For>
@@ -1286,6 +1327,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                     class="absolute bottom-0 cursor-ns-resize hover:brightness-125 transition-[filter]"
                     classList={{
                       "ring-1 ring-(--color-accent-bright)": isSelected(idx()),
+                      "opacity-30": !!note.muted,
                     }}
                     style={{
                       left: `${x}px`,
@@ -1294,7 +1336,11 @@ export default function PianoRoll(props: Props): JSX.Element {
                       "background-color": clipColor(),
                       "box-shadow": "inset 0 1px 0 rgba(255,255,255,0.15)",
                     }}
-                    title={`vel ${note.velocity.toFixed(2)} — drag to adjust`}
+                    title={
+                      note.muted
+                        ? `muted · vel ${note.velocity.toFixed(2)}`
+                        : `vel ${note.velocity.toFixed(2)} — drag to adjust`
+                    }
                     onPointerDown={(e) => onVelocityBarPointerDown(e, idx())}
                   />
                 );
@@ -1318,6 +1364,9 @@ export default function PianoRoll(props: Props): JSX.Element {
           <span>
             vel <span class="text-(--color-text)">{props.clip.notes[soleSelectedIdx()!].velocity.toFixed(2)}</span>
           </span>
+          <Show when={props.clip.notes[soleSelectedIdx()!].muted}>
+            <span class="text-(--color-text-muted)">· muted</span>
+          </Show>
         </footer>
       </Show>
       <Show when={selection().size > 1}>
@@ -1337,6 +1386,7 @@ interface PianoNoteProps {
   trackColor: string;
   selected: boolean;
   onPointerDown: (e: PointerEvent, mode: "move" | "resize") => void;
+  onContextMenu: (e: MouseEvent) => void;
 }
 
 function PianoNote(props: PianoNoteProps): JSX.Element {
@@ -1355,6 +1405,7 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       class="absolute rounded-sm overflow-hidden flex shadow-[0_1px_2px_rgba(0,0,0,0.4)]"
       classList={{
         "ring-2 ring-(--color-accent-bright)": props.selected,
+        "opacity-35": !!props.note.muted,
       }}
       style={{
         left: `${left()}px`,
@@ -1362,9 +1413,17 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
         width: `${width()}px`,
         height: `${props.rowHeight - 2}px`,
         "background-color": fill(),
+        ...(props.note.muted
+          ? { outline: "1px dashed rgba(255,255,255,0.6)", "outline-offset": "-2px" }
+          : {}),
       }}
-      title={`vel ${props.note.velocity.toFixed(2)}`}
+      title={
+        props.note.muted
+          ? `muted — vel ${props.note.velocity.toFixed(2)} · right-click to un-mute`
+          : `vel ${props.note.velocity.toFixed(2)} · right-click for options`
+      }
       onPointerDown={(e) => props.onPointerDown(e, "move")}
+      onContextMenu={(e) => props.onContextMenu(e)}
     >
       <div class="flex-1 bg-gradient-to-b from-white/15 to-black/20 pointer-events-none" />
       <div

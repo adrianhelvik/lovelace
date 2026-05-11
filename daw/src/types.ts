@@ -3,6 +3,9 @@ export interface Note {
   start_beats: number;
   length_beats: number;
   velocity: number;
+  /** When true, the note is skipped at emit/export time (still kept in the
+   *  clip so it can be un-muted). Default false. */
+  muted?: boolean;
 }
 
 export interface Clip {
@@ -84,6 +87,7 @@ export function effectiveClipNotes(clip: Clip, beatsPerBar: number): Note[] {
   const xpose = clip.transpose ?? 0;
   const gain = clip.gain ?? 1;
   const bake = (n: Note, offset: number): Note | null => {
+    if (n.muted) return null;
     const start = offset + Math.max(0, n.start_beats);
     if (start >= spanBeats - EPS) return null;
     const end = Math.min(start + n.length_beats, spanBeats);
@@ -99,7 +103,7 @@ export function effectiveClipNotes(clip: Clip, beatsPerBar: number): Note[] {
     return clip.notes.map((n) => bake(n, 0)).filter((n): n is Note => n !== null);
   }
   const contentEnd = clip.notes.reduce(
-    (m, n) => Math.max(m, Math.max(0, n.start_beats) + Math.max(0, n.length_beats)),
+    (m, n) => (n.muted ? m : Math.max(m, Math.max(0, n.start_beats) + Math.max(0, n.length_beats))),
     0,
   );
   if (contentEnd <= EPS) return [];
