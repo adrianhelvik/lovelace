@@ -1,6 +1,7 @@
 import { For, Show, type JSX } from "solid-js";
 import type { Session } from "../types";
 import { sessionLengthBeats } from "../types";
+import { SNAP_OPTIONS } from "../snap";
 import Ruler from "./Ruler";
 import TrackHeader from "./TrackHeader";
 import TrackLane from "./TrackLane";
@@ -47,6 +48,9 @@ interface Props {
   onDuplicateTrack: (trackId: number) => void;
   onRemoveTrack: (trackId: number) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
+  /** Snap granularity in bars (0 = off) for clip create / move / resize. */
+  clipSnapBars: number;
+  onChangeSnap: (snapBars: number) => void;
   /** Live arrangement move-drag offset (bars), or null when idle. */
   clipDragDeltaBars: number | null;
   onClipMoveStart: (anchorClipId: number) => void;
@@ -70,11 +74,25 @@ export default function Arrangement(props: Props): JSX.Element {
       {/* Outer scroll container — horizontal + vertical scroll for the whole arrangement */}
       <div class="flex-1 overflow-auto relative">
         <div class="flex sticky top-0 z-30 bg-(--color-surface) border-b border-(--color-border)">
-          {/* Top-left corner above track headers */}
+          {/* Top-left corner above track headers — holds the snap selector */}
           <div
-            class="shrink-0 sticky left-0 z-10 bg-(--color-surface) border-r border-(--color-border)"
+            class="shrink-0 sticky left-0 z-10 bg-(--color-surface) border-r border-(--color-border) flex items-center gap-1.5 px-2.5"
             style={{ width: `${TRACK_HEADER_WIDTH}px`, height: `${RULER_HEIGHT}px` }}
-          />
+          >
+            <span class="text-[10px] uppercase tracking-wider text-(--color-text-muted) font-mono">
+              Snap
+            </span>
+            <select
+              class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-xs font-mono text-(--color-text) outline-none focus:border-(--color-accent)"
+              value={props.clipSnapBars}
+              onChange={(e) => props.onChangeSnap(Number(e.currentTarget.value))}
+              title="snap clips to this grid"
+            >
+              <For each={SNAP_OPTIONS}>
+                {(o) => <option value={o.value}>{o.label}</option>}
+              </For>
+            </select>
+          </div>
           <Ruler
             totalBars={totalBars()}
             beatsPerBar={beatsPerBar()}
@@ -120,6 +138,7 @@ export default function Arrangement(props: Props): JSX.Element {
                 beatsPerBar={beatsPerBar()}
                 pixelsPerBeat={props.pixelsPerBeat}
                 selectedClipIds={props.selectedClipIds}
+                clipSnapBars={props.clipSnapBars}
                 clipDragDeltaBars={props.clipDragDeltaBars}
                 onSelectClip={props.onSelectClip}
                 onOpenClip={props.onOpenClip}

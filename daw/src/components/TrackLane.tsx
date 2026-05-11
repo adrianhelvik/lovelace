@@ -1,12 +1,7 @@
 import { For, type JSX } from "solid-js";
 import type { Track } from "../types";
+import { snapToGrid } from "../snap";
 import Clip from "./Clip";
-
-const SNAP_BARS = 0.25; // align with Clip.tsx snap
-
-function snapBars(bars: number): number {
-  return Math.max(0, Math.round(bars / SNAP_BARS) * SNAP_BARS);
-}
 
 interface Props {
   track: Track;
@@ -16,6 +11,8 @@ interface Props {
   beatsPerBar: number;
   pixelsPerBeat: number;
   selectedClipIds: ReadonlySet<number>;
+  /** Snap granularity in bars (0 = off). */
+  clipSnapBars: number;
   /** Live arrangement move-drag offset (bars), or null when idle. */
   clipDragDeltaBars: number | null;
   onSelectClip: (clipId: number, additive: boolean) => void;
@@ -39,7 +36,7 @@ export default function TrackLane(props: Props): JSX.Element {
     const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
     const x = e.clientX - rect.left;
     const bars = x / (props.beatsPerBar * props.pixelsPerBeat);
-    props.onCreateClipAt(props.track.id, snapBars(bars));
+    props.onCreateClipAt(props.track.id, snapToGrid(bars, props.clipSnapBars));
   }
 
   return (
@@ -81,6 +78,7 @@ export default function TrackLane(props: Props): JSX.Element {
               trackHeight={props.height}
               trackColor={props.trackColor}
               selected={props.selectedClipIds.has(clip.id)}
+              snapBars={props.clipSnapBars}
               dragDeltaBars={props.clipDragDeltaBars}
               onSelect={(additive) => props.onSelectClip(clip.id, additive)}
               onOpen={() => props.onOpenClip(clip.id)}

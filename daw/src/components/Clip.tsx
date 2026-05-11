@@ -1,12 +1,8 @@
 import { For, createMemo, createSignal, type JSX } from "solid-js";
 import type { Clip as ClipModel } from "../types";
+import { MIN_CLIP_BARS, snapToGrid } from "../snap";
 
 const RESIZE_HANDLE_PX = 6;
-const SNAP_BARS = 0.25; // snap to 1/4 bar (one beat in 4/4)
-
-function snapBars(bars: number): number {
-  return Math.max(0, Math.round(bars / SNAP_BARS) * SNAP_BARS);
-}
 
 interface Props {
   clip: ClipModel;
@@ -15,6 +11,9 @@ interface Props {
   trackHeight: number;
   trackColor: string;
   selected?: boolean;
+  /** Snap granularity in bars (0 = off) for resizing. Move snapping is done by
+   *  the app (so a multi-clip drag stays in lockstep). */
+  snapBars: number;
   /** Live move offset (in bars) of the in-progress arrangement drag, or `null`
    *  when no drag is active. Selected clips render shifted by this amount; the
    *  commit happens once on pointer-up so the session isn't churned mid-drag
@@ -46,7 +45,7 @@ export default function Clip(props: Props): JSX.Element {
     const rd = resizeDeltaBars();
     return rd === null
       ? props.clip.length_bars
-      : Math.max(SNAP_BARS, snapBars(props.clip.length_bars + rd));
+      : Math.max(MIN_CLIP_BARS, snapToGrid(props.clip.length_bars + rd, props.snapBars));
   };
   const widthPx = () => displayLengthBars() * props.beatsPerBar * props.pixelsPerBeat;
   // Selected clips follow the arrangement's live drag delta.
@@ -117,7 +116,10 @@ export default function Clip(props: Props): JSX.Element {
     if (d.kind === "move") {
       props.onMoveEnd?.();
     } else {
-      const finalLen = Math.max(SNAP_BARS, snapBars(d.originLen + (resizeDeltaBars() ?? 0)));
+      const finalLen = Math.max(
+        MIN_CLIP_BARS,
+        snapToGrid(d.originLen + (resizeDeltaBars() ?? 0), props.snapBars),
+      );
       setResizeDeltaBars(null);
       if (Math.abs(finalLen - props.clip.length_bars) > 1e-9) {
         props.onResize?.(props.clip.id, finalLen);

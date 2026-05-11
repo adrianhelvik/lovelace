@@ -5,6 +5,7 @@ import { sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createSessionHistory } from "./history";
 import { copyClips, pasteClips } from "./clipboard";
+import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
 import {
   bounceToWav,
   exportMidi,
@@ -13,8 +14,6 @@ import {
   saveProjectAs,
   saveProjectTo,
 } from "./project";
-
-const CLIP_SNAP_BARS = 0.25; // matches Clip.tsx / TrackLane.tsx
 
 import Header from "./components/Header";
 import TransportBar from "./components/TransportBar";
@@ -106,7 +105,8 @@ export default function App() {
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
-  const [gridSubdivisions, setGridSubdivisions] = createSignal(4); // 1/16 note
+  const [gridSubdivisions, setGridSubdivisions] = createSignal(4); // 1/16 note (piano roll)
+  const [clipSnapBars, setClipSnapBars] = createSignal(DEFAULT_SNAP_BARS); // arrangement snap
   const transport = createTransport();
 
   function zoomIn() {
@@ -671,8 +671,7 @@ export default function App() {
     if (!origins) return;
     const anchorOrigin = origins.get(anchorClipId);
     if (anchorOrigin === undefined) return;
-    const snapped =
-      Math.max(0, Math.round((anchorOrigin + dxBars) / CLIP_SNAP_BARS) * CLIP_SNAP_BARS);
+    const snapped = snapToGrid(anchorOrigin + dxBars, clipSnapBars());
     // Don't let any clip in the group slide past bar 0.
     const minOrigin = Math.min(...origins.values());
     setClipDragDelta(Math.max(snapped - anchorOrigin, -minOrigin));
@@ -882,7 +881,7 @@ export default function App() {
     const minBar = Math.min(...buf.map((it) => it.clip.start_bars));
     const bpb = s.time_signature[0];
     const playheadBars = transport.positionBeats(s.bpm) / bpb;
-    const anchor = Math.max(0, Math.round(playheadBars / CLIP_SNAP_BARS) * CLIP_SNAP_BARS);
+    const anchor = snapToGrid(playheadBars, clipSnapBars() || DEFAULT_SNAP_BARS);
     let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
     const additions = new Map<number, Clip[]>();
     const newIds: number[] = [];
@@ -1011,6 +1010,8 @@ export default function App() {
                 onDuplicateTrack={handleDuplicateTrack}
                 onRemoveTrack={handleRemoveTrack}
                 onCreateClipAt={handleCreateClipAt}
+                clipSnapBars={clipSnapBars()}
+                onChangeSnap={setClipSnapBars}
                 clipDragDeltaBars={clipDragDelta()}
                 onClipMoveStart={handleClipMoveStart}
                 onClipMoveMove={handleClipMoveMove}

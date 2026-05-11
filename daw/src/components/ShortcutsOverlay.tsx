@@ -45,6 +45,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["double-click clip", "Open the piano roll"],
       ["drag clip / right edge", "Move (selection moves together) / resize"],
       ["drag empty lane", "Create a clip"],
+      ["Snap selector", "Clip grid: Off · 1 · 1/2 · 1/4 · 1/8 · 1/16 bar"],
     ],
   },
   {
