@@ -40,6 +40,8 @@ interface Props {
   onChangeSwing: (next: number) => void;
   onChangeBpm: (next: number) => void;
   onChangeTimeSignature: (next: [number, number]) => void;
+  /** Seek the playhead to an absolute beat (click-to-edit the position). */
+  onSeekBeat: (beat: number) => void;
   /** Markers shown in the in-transport quick-jump popover. */
   markers: Marker[];
   /** Click on a marker row: seek to that bar (0-based). */
@@ -52,6 +54,26 @@ export default function TransportBar(props: Props): JSX.Element {
   const [bpmDraft, setBpmDraft] = createSignal("");
   const [tsOpen, setTsOpen] = createSignal(false);
   const [markersOpen, setMarkersOpen] = createSignal(false);
+
+  // --- click-to-edit position (jump to bar / bar.beat) -------------------
+  const [posEditing, setPosEditing] = createSignal(false);
+  const [posDraft, setPosDraft] = createSignal("");
+  function startPosEdit() {
+    // Pre-fill the current bar (1-based) so a small tweak is one keystroke.
+    setPosDraft(formatBBT(props.positionBeats, props.beatsPerBar).split(".")[0]!);
+    setPosEditing(true);
+  }
+  function commitPos() {
+    const raw = posDraft().trim();
+    setPosEditing(false);
+    const m = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(raw);
+    if (!m) return;
+    const bar = Math.max(1, parseInt(m[1]!, 10));
+    const beat = m[2] ? Math.max(1, parseInt(m[2], 10)) : 1;
+    const tick = m[3] ? parseInt(m[3], 10) : 0;
+    const beats = (bar - 1) * props.beatsPerBar + (beat - 1) + tick / 24;
+    props.onSeekBeat(Math.max(0, beats));
+  }
 
   // --- tap tempo ---------------------------------------------------------
   // Most musicians settle a tempo over the last 4–5 taps. Taps older than
@@ -225,10 +247,32 @@ export default function TransportBar(props: Props): JSX.Element {
       </div>
 
       <div class="flex items-center gap-2 ml-2">
-        <div class="px-3 py-1.5 rounded bg-(--color-bg) border border-(--color-border) tabular text-sm font-mono leading-none">
-          <span class="text-(--color-text)">
-            {formatBBT(props.positionBeats, props.beatsPerBar)}
-          </span>
+        <div class="px-3 py-1.5 rounded bg-(--color-bg) border border-(--color-border) tabular text-sm font-mono leading-none flex items-center">
+          <Show
+            when={!posEditing()}
+            fallback={
+              <input
+                class="w-16 bg-transparent border-b border-(--color-accent) outline-none text-(--color-text) text-sm font-mono tabular"
+                value={posDraft()}
+                ref={(el) => queueMicrotask(() => { el.focus(); el.select(); })}
+                onInput={(e) => setPosDraft(e.currentTarget.value)}
+                onBlur={commitPos}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") commitPos();
+                  else if (e.key === "Escape") setPosEditing(false);
+                  e.stopPropagation();
+                }}
+              />
+            }
+          >
+            <button
+              class="text-(--color-text) hover:text-(--color-accent-bright) cursor-text"
+              onClick={startPosEdit}
+              title="click to jump to a bar (e.g. 5 or 5.1)"
+            >
+              {formatBBT(props.positionBeats, props.beatsPerBar)}
+            </button>
+          </Show>
           <span class="text-(--color-text-muted) mx-1.5">/</span>
           <span class="text-(--color-text-dim)">
             {formatBBT(props.totalBeats, props.beatsPerBar)}
