@@ -91,6 +91,7 @@ pub fn default_session() -> Session {
                 start_bars: 0.0,
                 length_bars: 1.0,
                 name: None,
+                transpose: 0,
                 muted: false,
                 notes: vec![
                     Note {

@@ -65,7 +65,7 @@ pub fn session_to_smf(session: &Session) -> Vec<u8> {
                 }
                 let on = (start * TPQN as f64).round() as u32;
                 let off = ((end * TPQN as f64).round() as u32).max(on + 1);
-                let key = n.pitch.min(127);
+                let key = (n.pitch as i32 + clip.transpose).clamp(0, 127) as u8;
                 let vel = ((n.velocity.clamp(0.0, 1.0) * 127.0).round() as i32).clamp(1, 127) as u8;
                 raw.push((on, true, key, vel));
                 raw.push((off, false, key, 0));
@@ -388,6 +388,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
                 start_bars: 0.0,
                 length_bars,
                 name: None,
+                transpose: 0,
                 muted: false,
                 notes,
             }],
@@ -520,6 +521,7 @@ mod tests {
                         start_bars: 0.0,
                         length_bars: 1.0,
                         name: None,
+                        transpose: 0,
                         muted: false,
                         notes: vec![
                             Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8 },
@@ -544,6 +546,7 @@ mod tests {
                             start_bars: 0.0,
                             length_bars: 1.0,
                             name: None,
+                            transpose: 0,
                             muted: false,
                             notes: vec![Note { pitch: 36, start_beats: 0.0, length_beats: 4.0, velocity: 0.9 }],
                         },
@@ -552,6 +555,7 @@ mod tests {
                             start_bars: 1.0,
                             length_bars: 1.0,
                             name: None,
+                            transpose: 0,
                             muted: true, // muted clip → its note must be skipped
                             notes: vec![Note { pitch: 38, start_beats: 0.0, length_beats: 4.0, velocity: 0.9 }],
                         },
@@ -595,6 +599,7 @@ mod tests {
                     start_bars: 2.0,
                     length_bars: 1.0,
                     name: None,
+                    transpose: 0,
                     muted: false,
                     notes: vec![Note { pitch: 69, start_beats: 0.5, length_beats: 0.5, velocity: 0.5 }],
                 }],

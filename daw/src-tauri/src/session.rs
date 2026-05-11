@@ -107,6 +107,10 @@ pub struct Clip {
     /// When true, the clip's notes are skipped (its span becomes a rest).
     #[serde(default)]
     pub muted: bool,
+    /// Non-destructive pitch offset (semitones) baked into the clip's notes at
+    /// emit time. Composes with the track's own `transpose`. Default 0.
+    #[serde(default)]
+    pub transpose: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,7 +340,8 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
             let abs_end = (abs_start + n.length_beats).min(clip_end_beats);
             let length = (abs_end - abs_start).max(0.0);
             if length > EPS {
-                events.push((abs_start, length, n.pitch, n.velocity));
+                let pitch = (n.pitch as i32 + clip.transpose).clamp(0, 127) as u8;
+                events.push((abs_start, length, pitch, n.velocity));
             }
         }
     }
@@ -485,6 +490,7 @@ mod tests {
                     start_bars: 0.0,
                     length_bars: 1.0,
                     name: None,
+                    transpose: 0,
                     muted: false,
                     notes: vec![
                         Note {
@@ -588,6 +594,7 @@ mod tests {
                         start_bars: 0.0,
                         length_bars: 1.0,
                         name: None,
+                        transpose: 0,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -612,6 +619,7 @@ mod tests {
                         start_bars: 0.0,
                         length_bars: 1.0,
                         name: None,
+                        transpose: 0,
                         muted: false,
                         notes: vec![
                             Note {
@@ -731,6 +739,7 @@ mod tests {
                         start_bars: 0.0,
                         length_bars: 1.0,
                         name: None,
+                        transpose: 0,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -744,6 +753,7 @@ mod tests {
                         start_bars: 1.0,
                         length_bars: 1.0,
                         name: None,
+                        transpose: 0,
                         muted: false,
                         notes: vec![Note {
                             pitch: 64,
@@ -807,6 +817,7 @@ mod tests {
                         start_bars: 0.0,
                         length_bars: 2.0,
                         name: None,
+                        transpose: 0,
                         muted: false,
                         notes: vec![Note {
                             pitch: 60,
@@ -820,6 +831,7 @@ mod tests {
                         start_bars: 1.0, // overlaps clip 1 (which ends at bar 2)
                         length_bars: 1.0,
                         name: None,
+                        transpose: 0,
                         muted: false,
                         notes: vec![Note {
                             pitch: 64,
@@ -863,6 +875,7 @@ mod tests {
             start_bars: 0.0,
             length_bars: 1.0,
             name: None,
+            transpose: 0,
             muted: false,
             notes: vec![
                 Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8 },
@@ -962,6 +975,7 @@ mod tests {
                     start_bars: 0.0,
                     length_bars: 1.0,
                     name: None,
+                    transpose: 0,
                     muted: false,
                     notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel }],
                 }],
@@ -1001,6 +1015,7 @@ mod tests {
                     start_bars: 0.0,
                     length_bars: 1.0,
                     name: None,
+                    transpose: 0,
                     muted: false,
                     notes: vec![Note {
                         pitch: 60,
@@ -1260,6 +1275,7 @@ mod tests {
                 length_bars: 1.0,
                 notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8 }],
                 name: None,
+                transpose: 0,
                 muted: false,
             },
             Clip {
@@ -1268,6 +1284,7 @@ mod tests {
                 length_bars: 1.0,
                 notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8 }],
                 name: None,
+                transpose: 0,
                 muted: true,
             },
         ];
@@ -1417,6 +1434,46 @@ mod tests {
         let session = three_note_session(); // transpose defaults to 0
         let lace = session.to_lace().expect("emit");
         assert!(!lace.contains("transpose("), "transpose(0) should emit nothing: {lace}");
+    }
+
+    #[test]
+    fn clip_transpose_bakes_into_note_pitches() {
+        // three_note_session's clip has C4/E4/G4 (60/64/67); +5 -> F4/A4/C5.
+        let mut session = three_note_session();
+        session.tracks[0].clips[0].transpose = 5;
+        let lace = session.to_lace().expect("emit");
+        assert!(lace.contains("F4") && lace.contains("A4") && lace.contains("C5"), "lace:\n{lace}");
+        assert!(!lace.contains("C4"), "original pitch leaked through: {lace}");
+        // Per-clip transpose is note data, not a runtime transform.
+        assert!(!lace.contains("transpose("), "clip transpose must not emit |> transpose: {lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}", parsed.errors);
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: None,
+        };
+        let out = render_to_samples(&lace, &cfg).unwrap();
+        assert!(out.iter().any(|s| s.abs() > 0.01), "transposed clip render silent");
+    }
+
+    #[test]
+    fn clip_transpose_clamps_to_midi_range() {
+        // A note near the top, transposed past 127, should clamp rather than wrap.
+        let mut session = three_note_session();
+        session.tracks[0].clips[0].notes = vec![Note {
+            pitch: 120,
+            start_beats: 0.0,
+            length_beats: 1.0,
+            velocity: 0.8,
+        }];
+        session.tracks[0].clips[0].transpose = 24;
+        let lace = session.to_lace().expect("emit");
+        // 120 + 24 = 144 -> clamped to 127 = G9.
+        assert!(lace.contains("G9"), "expected clamped pitch G9: {lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}", parsed.errors);
     }
 
     #[test]

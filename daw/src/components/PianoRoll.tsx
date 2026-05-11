@@ -421,6 +421,14 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes(notes);
   }
 
+  const clipTranspose = () => props.clip.transpose ?? 0;
+  /** Set the clip's non-destructive pitch offset (clamped to ±4 octaves);
+   *  `undefined` when it lands on 0 so the project file stays tidy. */
+  function setClipTranspose(semitones: number) {
+    const v = Math.max(-48, Math.min(48, Math.round(semitones)));
+    props.onChange({ ...props.clip, transpose: v === 0 ? undefined : v });
+  }
+
   /** Move notes to the nearest pitch in the active scale — selected notes only
    *  if any are selected, otherwise the whole clip. No-op when chromatic. */
   function snapNotesToScale() {
@@ -555,9 +563,48 @@ export default function PianoRoll(props: Props): JSX.Element {
               · <span class="text-(--color-accent-bright)">{selection().size} sel</span>
             </Show>
           </span>
+          <div class="flex items-center gap-1 text-[10px] font-mono text-(--color-text-muted) tabular pl-2">
+            <span class="uppercase tracking-wider">Transpose</span>
+            <button
+              class="w-5 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              onClick={() => setClipTranspose(clipTranspose() - 12)}
+              title="down an octave"
+            >
+              −12
+            </button>
+            <button
+              class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              onClick={() => setClipTranspose(clipTranspose() - 1)}
+              title="down a semitone"
+            >
+              −
+            </button>
+            <span
+              class="w-10 text-center cursor-pointer hover:text-(--color-text)"
+              classList={{ "text-(--color-accent-bright)": clipTranspose() !== 0 }}
+              onDblClick={() => setClipTranspose(0)}
+              title="clip pitch offset (double-click to reset)"
+            >
+              {clipTranspose() > 0 ? `+${clipTranspose()}` : clipTranspose()} st
+            </span>
+            <button
+              class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              onClick={() => setClipTranspose(clipTranspose() + 1)}
+              title="up a semitone"
+            >
+              +
+            </button>
+            <button
+              class="w-5 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              onClick={() => setClipTranspose(clipTranspose() + 12)}
+              title="up an octave"
+            >
+              +12
+            </button>
+          </div>
         </div>
         <div class="ml-auto flex items-center gap-3 text-xs text-(--color-text-muted)">
-          <span class="hidden xl:inline">click adds · drag moves · shift-click / shift-drag selects · ⌘A all · backspace deletes · esc closes</span>
+          <span class="hidden 2xl:inline">click adds · drag moves · shift-drag selects · ⌘A all · ⌫ deletes · esc closes</span>
           <label class="flex items-center gap-1 font-mono">
             <span class="text-[10px] uppercase tracking-wider">Grid</span>
             <select

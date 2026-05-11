@@ -1,4 +1,4 @@
-import { For, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import type { Clip as ClipModel } from "../types";
 import { MIN_CLIP_BARS, snapToGrid } from "../snap";
 
@@ -153,8 +153,17 @@ export default function Clip(props: Props): JSX.Element {
       title="drag to move · shift-click to multi-select · drag right edge to resize · double-click to edit notes"
     >
       <div class="absolute inset-0 bg-gradient-to-b from-white/10 to-black/20 pointer-events-none" />
-      <div class="absolute top-1 left-2 right-7 text-[11px] font-medium text-white/90 truncate pointer-events-none">
-        {label()}
+      <div class="absolute top-1 left-2 right-7 flex items-center gap-1 text-[11px] font-medium text-white/90 pointer-events-none">
+        <span class="truncate">{label()}</span>
+        <Show when={(props.clip.transpose ?? 0) !== 0}>
+          <span
+            class="shrink-0 px-1 rounded bg-black/30 text-[9px] tabular leading-tight"
+            title={`clip transposed ${props.clip.transpose} semitone${Math.abs(props.clip.transpose ?? 0) === 1 ? "" : "s"}`}
+          >
+            {(props.clip.transpose ?? 0) > 0 ? "+" : ""}
+            {props.clip.transpose} st
+          </span>
+        </Show>
       </div>
       <button
         class="absolute top-0.5 right-0.5 w-4 h-4 rounded text-[9px] font-bold leading-none transition-colors"

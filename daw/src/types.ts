@@ -14,6 +14,9 @@ export interface Clip {
   name?: string;
   /** When true, the clip's notes are skipped on playback (its span is a rest). */
   muted?: boolean;
+  /** Non-destructive pitch offset (semitones) baked into the clip's notes at
+   *  emit/export time. Composes with the track's `transpose`. Default 0. */
+  transpose?: number;
 }
 
 export interface EffectSpec {

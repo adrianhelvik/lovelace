@@ -65,6 +65,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Scale picker", "Highlight in-scale rows; new/dragged notes snap to it"],
       ["To scale", "Move selection (or all notes) to the nearest in-scale pitch"],
       ["Chord picker", "Each click drops the whole chord rooted on that row"],
+      ["Transpose ±", "Non-destructive clip pitch offset (double-click resets)"],
     ],
   },
   {
