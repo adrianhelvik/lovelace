@@ -10,6 +10,14 @@ import {
 
 import type { Clip, Note } from "../types";
 import { copyNotes, pasteNotes } from "../clipboard";
+import {
+  PITCH_CLASS_NAMES,
+  SCALES,
+  isInScale,
+  scaleByName,
+  scaleIsActive,
+  snapPitchToScale,
+} from "../scales";
 import PianoKeys, { isBlackKey, midiToName } from "./PianoKeys";
 import Playhead from "./Playhead";
 import InlineEdit from "./InlineEdit";
@@ -40,10 +48,15 @@ interface Props {
   trackColor: string;
   /** Snap granularity, in subdivisions per beat (1 = quarter note … 16 = 1/64). */
   gridSubdivisions: number;
+  /** Active scale root pitch class (0 = C … 11 = B). */
+  scaleRootPc: number;
+  /** Active scale name (a key into {@link SCALES}); "Chromatic" disables it. */
+  scaleName: string;
   /** Transport position, in beats relative to this clip's start. */
   playheadBeats: number;
   isPlaying: boolean;
   onChangeGrid: (subdivisions: number) => void;
+  onChangeScale: (rootPc: number, scaleName: string) => void;
   onChange: (next: Clip) => void;
   /** Move the transport to an absolute beat (the ruler converts clip-relative). */
   onSeekBeat: (beat: number) => void;
@@ -70,6 +83,14 @@ export default function PianoRoll(props: Props): JSX.Element {
   const snap = (beats: number) =>
     Math.max(0, Math.round(beats * gridDenom()) / gridDenom());
   const minLength = () => 1 / gridDenom();
+
+  const scale = createMemo(() => scaleByName(props.scaleName));
+  const scaleOn = () => scaleIsActive(scale());
+  const inScale = (midi: number) => isInScale(midi, props.scaleRootPc, scale());
+  /** Snap a pitch to the active scale (no-op when chromatic). New notes and
+   *  notes dragged vertically pass through this so a chosen scale "sticks". */
+  const snapPitch = (midi: number) =>
+    scaleOn() ? snapPitchToScale(midi, props.scaleRootPc, scale()) : midi;
 
   // Selection is a set of note *indices* into props.clip.notes. `onChange`
   // replaces the whole notes array preserving order (map/filter), so indices
@@ -164,7 +185,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     const startBeats = snap(beat);
     const length = DEFAULT_NOTE_LENGTH;
     const newNote: Note = {
-      pitch,
+      pitch: snapPitch(pitch),
       start_beats: startBeats,
       length_beats: length,
       velocity: 0.8,
@@ -271,7 +292,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         return {
           ...n,
           start_beats: Math.max(0, o.startBeats + dx),
-          pitch: Math.max(MIN_PITCH, Math.min(MAX_PITCH, o.pitch - dyRows)),
+          pitch: snapPitch(Math.max(MIN_PITCH, Math.min(MAX_PITCH, o.pitch - dyRows))),
         };
       });
       commitNotes(notes);
@@ -369,6 +390,17 @@ export default function PianoRoll(props: Props): JSX.Element {
     });
     const notes = props.clip.notes.map((n, i) =>
       sel.size === 0 || sel.has(i) ? apply(n) : n,
+    );
+    commitNotes(notes);
+  }
+
+  /** Move notes to the nearest pitch in the active scale — selected notes only
+   *  if any are selected, otherwise the whole clip. No-op when chromatic. */
+  function snapNotesToScale() {
+    if (!scaleOn()) return;
+    const sel = selection();
+    const notes = props.clip.notes.map((n, i) =>
+      sel.size === 0 || sel.has(i) ? { ...n, pitch: snapPitch(n.pitch) } : n,
     );
     commitNotes(notes);
   }
@@ -511,7 +543,47 @@ export default function PianoRoll(props: Props): JSX.Element {
               ))}
             </select>
           </label>
+          <label class="flex items-center gap-1 font-mono">
+            <span class="text-[10px] uppercase tracking-wider">Scale</span>
+            <select
+              class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+              value={props.scaleRootPc}
+              onChange={(e) =>
+                props.onChangeScale(Number(e.currentTarget.value), props.scaleName)
+              }
+              title="scale root note"
+            >
+              {PITCH_CLASS_NAMES.map((n, i) => (
+                <option value={i}>{n}</option>
+              ))}
+            </select>
+            <select
+              class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+              value={props.scaleName}
+              onChange={(e) =>
+                props.onChangeScale(props.scaleRootPc, e.currentTarget.value)
+              }
+              title="scale — highlights in-scale rows and snaps notes"
+            >
+              {SCALES.map((s) => (
+                <option value={s.name}>{s.name}</option>
+              ))}
+            </select>
+          </label>
         </div>
+        <Show when={scaleOn()}>
+          <button
+            class="chip-button hover:chip-button-hover"
+            onClick={snapNotesToScale}
+            title={
+              selection().size > 0
+                ? "move the selected notes to the nearest in-scale pitch"
+                : "move every note to the nearest in-scale pitch"
+            }
+          >
+            To scale{selection().size > 0 ? " sel" : ""}
+          </button>
+        </Show>
         <button
           class="chip-button hover:chip-button-hover"
           onClick={quantizeNotes}
@@ -555,6 +627,8 @@ export default function PianoRoll(props: Props): JSX.Element {
               rowHeight={ROW_HEIGHT}
               width={KEY_WIDTH}
               highlightedPitch={hoverPitch()}
+              scaleRootPc={scaleOn() ? props.scaleRootPc : null}
+              inScale={scaleOn() ? inScale : undefined}
             />
           </div>
         </div>
@@ -606,16 +680,25 @@ export default function PianoRoll(props: Props): JSX.Element {
             style={{ width: `${gridWidth()}px`, height: `${gridHeight()}px` }}
             onPointerDown={onGridPointerDown}
           >
-            {/* Pitch row striping (black-key tint) */}
+            {/* Pitch row striping. With a scale active: in-scale rows get a
+                faint lift, the root row an accent tint, out-of-scale rows
+                recede. Chromatic: just the usual black-key tint. The
+                classList entries below call signals so they stay reactive
+                when the scale picker changes. */}
             <For each={Array.from({ length: MAX_PITCH - MIN_PITCH + 1 }, (_, i) => i)}>
               {(row) => {
                 const pitch = rowToPitch(row);
                 const isC = pitch % 12 === 0;
+                const isPitchClass = (pc: number) => ((pitch % 12) + 12) % 12 === pc;
                 return (
                   <div
                     class="absolute left-0 right-0 pointer-events-none"
                     classList={{
-                      "bg-white/[0.018]": isBlackKey(pitch),
+                      "bg-(--color-accent)/[0.1]": scaleOn() && isPitchClass(props.scaleRootPc),
+                      "bg-white/[0.04]":
+                        scaleOn() && inScale(pitch) && !isPitchClass(props.scaleRootPc),
+                      "bg-black/40": scaleOn() && !inScale(pitch),
+                      "bg-white/[0.018]": !scaleOn() && isBlackKey(pitch),
                       "border-b border-(--color-border)/60": isC,
                       "border-b border-(--color-border)/15": !isC,
                     }}

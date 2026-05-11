@@ -21,6 +21,11 @@ interface Props {
   rowHeight: number;
   width: number;
   highlightedPitch?: number | null;
+  /** Root pitch class (0..11) of the active scale, or null for chromatic. */
+  scaleRootPc?: number | null;
+  /** Returns true if a MIDI pitch is in the active scale. When omitted every
+   *  pitch is treated as in-scale. */
+  inScale?: (midi: number) => boolean;
 }
 
 export default function PianoKeys(props: Props): JSX.Element {
@@ -29,6 +34,9 @@ export default function PianoKeys(props: Props): JSX.Element {
     for (let p = props.maxPitch; p >= props.minPitch; p--) arr.push(p);
     return arr;
   };
+  const inScale = (p: number) => (props.inScale ? props.inScale(p) : true);
+  const isRoot = (p: number) =>
+    props.scaleRootPc != null && ((p % 12) + 12) % 12 === props.scaleRootPc;
 
   return (
     <div
@@ -40,20 +48,25 @@ export default function PianoKeys(props: Props): JSX.Element {
           const black = isBlackKey(p);
           const isC = p % 12 === 0;
           const highlighted = props.highlightedPitch === p;
+          const out = !inScale(p);
+          const root = isRoot(p);
           return (
             <div
               class="flex items-center justify-end px-2 border-b border-(--color-border) text-[10px] font-mono select-none"
               classList={{
-                "bg-(--color-bg)": !black,
-                "bg-(--color-panel)": black,
-                "text-(--color-text-dim)": !black && !highlighted,
-                "text-(--color-text-muted)": black && !highlighted,
+                "bg-(--color-bg)": !black && !root,
+                "bg-(--color-panel)": black && !root,
+                "bg-(--color-accent)/25": root,
+                "text-(--color-text-dim)": !black && !highlighted && !root,
+                "text-(--color-text-muted)": black && !highlighted && !root,
                 "text-(--color-accent)": highlighted,
+                "text-(--color-accent-bright)": root && !highlighted,
                 "border-b-(--color-border-strong)": isC,
+                "opacity-40": out && !highlighted,
               }}
               style={{ height: `${props.rowHeight}px` }}
             >
-              <span classList={{ "font-semibold": isC }}>{midiToName(p)}</span>
+              <span classList={{ "font-semibold": isC || root }}>{midiToName(p)}</span>
             </div>
           );
         }}

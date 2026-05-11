@@ -106,6 +106,8 @@ export default function App() {
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
   const [gridSubdivisions, setGridSubdivisions] = createSignal(4); // 1/16 note (piano roll)
+  const [scaleRootPc, setScaleRootPc] = createSignal(0); // C
+  const [scaleName, setScaleName] = createSignal("Chromatic"); // piano-roll scale
   const [clipSnapBars, setClipSnapBars] = createSignal(DEFAULT_SNAP_BARS); // arrangement snap
   const transport = createTransport();
 
@@ -1026,11 +1028,17 @@ export default function App() {
                     pixelsPerBeat={pixelsPerBeat()}
                     trackColor={TRACK_COLORS[info().trackIdx % TRACK_COLORS.length]}
                     gridSubdivisions={gridSubdivisions()}
+                    scaleRootPc={scaleRootPc()}
+                    scaleName={scaleName()}
                     playheadBeats={
                       transport.positionBeats(bpm()) - info().clip.start_bars * beatsPerBar()
                     }
                     isPlaying={transport.state() === "playing"}
                     onChangeGrid={setGridSubdivisions}
+                    onChangeScale={(rootPc, name) => {
+                      setScaleRootPc(rootPc);
+                      setScaleName(name);
+                    }}
                     onChange={handleClipChange}
                     onSeekBeat={handleSeek}
                     onClose={handlePianoRollClose}

@@ -62,6 +62,8 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Backspace / Delete", "Delete selection"],
       ["Quantize", "Snap selection (or all notes) to the grid"],
       ["Humanize", "Random timing/velocity wobble on selection (or all)"],
+      ["Scale picker", "Highlight in-scale rows; new/dragged notes snap to it"],
+      ["To scale", "Move selection (or all notes) to the nearest in-scale pitch"],
     ],
   },
   {
