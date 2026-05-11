@@ -55,6 +55,10 @@ pub struct Track {
     /// `… -> kind(p1, p2, …)` in declaration order.
     #[serde(default)]
     pub effects: Vec<EffectSpec>,
+    /// Optional CSS-hex colour overriding the positional auto-colour in the
+    /// UI. Purely cosmetic — the emitter ignores it.
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 /// One effect in a track's post-instrument chain. `kind` is a Lovelace effect
@@ -576,6 +580,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                color: None,
                 clips: vec![Clip {
                     id: 1,
                     start_bars: 0.0,
@@ -716,6 +721,7 @@ mod tests {
                     pan: 0.0,
                     transpose: 0,
                     effects: vec![],
+                    color: None,
                     clips: vec![Clip {
                         id: 1,
                         start_bars: 0.0,
@@ -745,6 +751,7 @@ mod tests {
                     pan: 0.0,
                     transpose: 0,
                     effects: vec![],
+                    color: None,
                     clips: vec![Clip {
                         id: 2,
                         start_bars: 0.0,
@@ -871,6 +878,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                color: None,
                 clips: vec![
                     Clip {
                         id: 1,
@@ -959,6 +967,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                color: None,
                 clips: vec![
                     Clip {
                         id: 1,
@@ -1131,6 +1140,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                color: None,
                 clips: vec![Clip {
                     id: 1,
                     start_bars: 0.0,
@@ -1176,6 +1186,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                color: None,
                 clips: vec![Clip {
                     id: 1,
                     start_bars: 0.0,
@@ -1813,6 +1824,7 @@ mod tests {
                 pan: 0.0,
                 transpose: 0,
                 effects: vec![],
+                color: None,
                 clips: vec![],
             }],
         };

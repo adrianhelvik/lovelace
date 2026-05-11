@@ -1,7 +1,8 @@
 import type { JSX } from "solid-js";
 import type { Track } from "../types";
 import InlineEdit from "./InlineEdit";
-import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
+import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
+import { CLIP_COLORS } from "./PianoRoll";
 
 interface Props {
   track: Track;
@@ -19,6 +20,8 @@ interface Props {
   onChangeVolume: (next: number) => void;
   onChangePan: (next: number) => void;
   onChangeTranspose: (semitones: number) => void;
+  /** Pick a colour override (or undefined to fall back to the auto-colour). */
+  onChangeColor: (color: string | undefined) => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDuplicate: () => void;
@@ -43,6 +46,10 @@ export default function TrackHeader(props: Props): JSX.Element {
       menuSeparator,
       menuItem(props.track.muted ? "Unmute" : "Mute", () => props.onToggleMute()),
       menuItem(props.track.solo ? "Unsolo" : "Solo", () => props.onToggleSolo()),
+      menuSeparator,
+      menuSwatches("Colour", CLIP_COLORS, props.track.color, props.onChangeColor, {
+        clearLabel: "Auto colour",
+      }),
       menuSeparator,
       menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 }),
       menuItem("Move down", () => props.onMoveDown(), { disabled: props.isLast }),

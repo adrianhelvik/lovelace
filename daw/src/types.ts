@@ -54,6 +54,9 @@ export interface Track {
   transpose?: number;
   /** Post-instrument effect chain, applied in order. */
   effects?: EffectSpec[];
+  /** Optional colour (CSS hex) overriding the positional auto-colour in the
+   *  arrangement / mixer / piano roll. Cosmetic — not used by the emitter. */
+  color?: string;
 }
 
 /** A named position on the arrangement timeline (a "locator"). Cosmetic /

@@ -56,6 +56,7 @@ interface Props {
   onChangeVolume: (trackId: number, volume: number) => void;
   onChangePan: (trackId: number, pan: number) => void;
   onChangeTranspose: (trackId: number, semitones: number) => void;
+  onChangeTrackColor: (trackId: number, color: string | undefined) => void;
   onMoveTrack: (trackId: number, delta: -1 | 1) => void;
   onDuplicateTrack: (trackId: number) => void;
   onRemoveTrack: (trackId: number) => void;
@@ -78,7 +79,10 @@ export default function Arrangement(props: Props): JSX.Element {
   const totalBars = () => Math.max(contentBars(), MIN_BARS);
 
   function trackColor(trackIndex: number) {
-    return TRACK_COLORS[trackIndex % TRACK_COLORS.length];
+    return (
+      props.session.tracks[trackIndex]?.color ??
+      TRACK_COLORS[trackIndex % TRACK_COLORS.length]
+    );
   }
 
   // Auto-follow the playhead while playing: page-flip the horizontal scroll
@@ -161,6 +165,7 @@ export default function Arrangement(props: Props): JSX.Element {
                 onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
                 onChangePan={(p) => props.onChangePan(track.id, p)}
                 onChangeTranspose={(st) => props.onChangeTranspose(track.id, st)}
+                onChangeColor={(c) => props.onChangeTrackColor(track.id, c)}
                 onMoveUp={() => props.onMoveTrack(track.id, -1)}
                 onMoveDown={() => props.onMoveTrack(track.id, 1)}
                 onDuplicate={() => props.onDuplicateTrack(track.id)}

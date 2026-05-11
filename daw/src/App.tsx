@@ -302,6 +302,15 @@ export default function App() {
     return s ? sessionLengthBeats(s) : 0;
   });
 
+  /** Resolve a track's display colour: the track's own override, else the
+   *  positional auto-colour. Shared by the piano roll, mixer, library, and
+   *  effect-rack overlays. (Arrangement has its own local copy that reads
+   *  `props.session.tracks` for the same reason.) */
+  function resolveTrackColor(trackIdx: number): string {
+    const t = session()?.tracks[trackIdx];
+    return t?.color ?? TRACK_COLORS[trackIdx % TRACK_COLORS.length];
+  }
+
   function confirmDiscard(action: string): boolean {
     return (
       !history.isDirty() ||
@@ -708,6 +717,22 @@ export default function App() {
             ...s,
             tracks: s.tracks.map((t) =>
               t.id === trackId ? { ...t, transpose: clamped } : t,
+            ),
+          }
+        : s,
+    );
+  }
+
+  /** Set a track's colour override (or clear it back to the positional
+   *  auto-colour when `color === undefined`). */
+  function handleChangeTrackColor(trackId: number, color: string | undefined) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId ? { ...t, color } : t,
             ),
           }
         : s,
@@ -1435,6 +1460,7 @@ export default function App() {
                 onChangeVolume={handleChangeVolume}
                 onChangePan={handleChangePan}
                 onChangeTranspose={handleChangeTranspose}
+                onChangeTrackColor={handleChangeTrackColor}
                 onMoveTrack={handleMoveTrack}
                 onDuplicateTrack={handleDuplicateTrack}
                 onRemoveTrack={handleRemoveTrack}
@@ -1453,7 +1479,7 @@ export default function App() {
                     clip={info().clip}
                     beatsPerBar={beatsPerBar()}
                     pixelsPerBeat={pixelsPerBeat()}
-                    trackColor={TRACK_COLORS[info().trackIdx % TRACK_COLORS.length]}
+                    trackColor={resolveTrackColor(info().trackIdx)}
                     ghostNotes={ghostNotes()}
                     gridSubdivisions={gridSubdivisions()}
                     scaleRootPc={scaleRootPc()}
@@ -1478,7 +1504,7 @@ export default function App() {
               <Show when={showMixer()}>
                 <Mixer
                   tracks={s().tracks}
-                  trackColor={(i) => TRACK_COLORS[i % TRACK_COLORS.length]}
+                  trackColor={resolveTrackColor}
                   masterVolume={masterVolume()}
                   level={transport.level()}
                   anySolo={s().tracks.some((t) => t.solo)}
@@ -1504,7 +1530,7 @@ export default function App() {
                   <InstrumentLibrary
                     currentExpression={info().track.instrument}
                     trackName={info().track.name}
-                    trackColor={TRACK_COLORS[info().idx % TRACK_COLORS.length]}
+                    trackColor={resolveTrackColor(info().idx)}
                     onSelect={(expr) =>
                       handleChangeInstrument(info().track.id, expr)
                     }
@@ -1521,7 +1547,7 @@ export default function App() {
                 {(info) => (
                   <EffectRack
                     trackName={info().track.name}
-                    trackColor={TRACK_COLORS[info().idx % TRACK_COLORS.length]}
+                    trackColor={resolveTrackColor(info().idx)}
                     effects={info().track.effects ?? []}
                     onChangeParams={(fx) =>
                       handleEffectsParamChange(info().track.id, fx)
