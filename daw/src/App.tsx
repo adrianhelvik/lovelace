@@ -688,17 +688,8 @@ export default function App() {
   }
 
   function handleToggleMute(trackId: number) {
-    history.beginTransaction();
-    setSession((s) =>
-      s
-        ? {
-            ...s,
-            tracks: s.tracks.map((t) =>
-              t.id === trackId ? { ...t, muted: !t.muted } : t,
-            ),
-          }
-        : s,
-    );
+    const next = !session()?.tracks.find((t) => t.id === trackId)?.muted;
+    patchTracks(targetTrackIds(trackId), () => ({ muted: next }));
   }
 
   function handleChangeVolume(trackId: number, volume: number) {
@@ -847,65 +838,52 @@ export default function App() {
     trackSelectAnchor = trackId;
   }
 
-  /** Toggle a track's mini-view (cosmetic — playback is unaffected). */
-  function handleToggleTrackCollapse(trackId: number) {
+  /** The tracks a header op should affect: the whole selection when `trackId`
+   *  is part of a multi-selection, else just `trackId`. (Lets a single click
+   *  on one selected track's M / S / lock / colour etc. fan out to all.) */
+  function targetTrackIds(trackId: number): number[] {
+    const sel = selectedTrackIds();
+    return sel.has(trackId) && sel.size > 1 ? [...sel] : [trackId];
+  }
+
+  /** Merge `patch(t)` into every track in `targets` in one undo step. */
+  function patchTracks(targets: Iterable<number>, patch: (t: Track) => Partial<Track>) {
+    const set = new Set<number>(targets);
+    if (set.size === 0) return;
     history.beginTransaction();
     setSession((s) =>
       s
         ? {
             ...s,
-            tracks: s.tracks.map((t) =>
-              t.id === trackId ? { ...t, collapsed: !t.collapsed } : t,
-            ),
+            tracks: s.tracks.map((t) => (set.has(t.id) ? { ...t, ...patch(t) } : t)),
           }
         : s,
     );
+  }
+
+  /** Toggle a track's mini-view (cosmetic — playback is unaffected). When the
+   *  track is part of a multi-selection, all of them follow the clicked one. */
+  function handleToggleTrackCollapse(trackId: number) {
+    const next = !session()?.tracks.find((t) => t.id === trackId)?.collapsed;
+    patchTracks(targetTrackIds(trackId), () => ({ collapsed: next }));
   }
 
   /** Toggle a track's edit lock — locked tracks pin clips against move /
    *  resize / new-clip from the lane. Context-menu actions still work. */
   function handleToggleTrackLock(trackId: number) {
-    history.beginTransaction();
-    setSession((s) =>
-      s
-        ? {
-            ...s,
-            tracks: s.tracks.map((t) =>
-              t.id === trackId ? { ...t, locked: !t.locked } : t,
-            ),
-          }
-        : s,
-    );
+    const next = !session()?.tracks.find((t) => t.id === trackId)?.locked;
+    patchTracks(targetTrackIds(trackId), () => ({ locked: next }));
   }
 
   /** Set a track's colour override (or clear it back to the positional
    *  auto-colour when `color === undefined`). */
   function handleChangeTrackColor(trackId: number, color: string | undefined) {
-    history.beginTransaction();
-    setSession((s) =>
-      s
-        ? {
-            ...s,
-            tracks: s.tracks.map((t) =>
-              t.id === trackId ? { ...t, color } : t,
-            ),
-          }
-        : s,
-    );
+    patchTracks(targetTrackIds(trackId), () => ({ color }));
   }
 
   function handleToggleSolo(trackId: number) {
-    history.beginTransaction();
-    setSession((s) =>
-      s
-        ? {
-            ...s,
-            tracks: s.tracks.map((t) =>
-              t.id === trackId ? { ...t, solo: !t.solo } : t,
-            ),
-          }
-        : s,
-    );
+    const next = !session()?.tracks.find((t) => t.id === trackId)?.solo;
+    patchTracks(targetTrackIds(trackId), () => ({ solo: next }));
   }
 
   /** Remove every track in `ids` in one undo step, cleaning up the clip /

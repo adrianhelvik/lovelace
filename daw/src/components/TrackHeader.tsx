@@ -110,15 +110,28 @@ export default function TrackHeader(props: Props): JSX.Element {
         () => props.onOpenEffectRack(),
       ),
       menuSeparator,
-      menuItem(props.track.muted ? "Unmute" : "Mute", () => props.onToggleMute()),
-      menuItem(props.track.solo ? "Unsolo" : "Solo", () => props.onToggleSolo()),
-      menuItem(collapsed() ? "Expand track" : "Collapse track", () => props.onToggleCollapse()),
       menuItem(
-        props.track.locked ? "Unlock track" : "Lock track (no move / resize)",
+        multi ? (props.track.muted ? `Unmute ${n} tracks` : `Mute ${n} tracks`)
+              : (props.track.muted ? "Unmute" : "Mute"),
+        () => props.onToggleMute(),
+      ),
+      menuItem(
+        multi ? (props.track.solo ? `Unsolo ${n} tracks` : `Solo ${n} tracks`)
+              : (props.track.solo ? "Unsolo" : "Solo"),
+        () => props.onToggleSolo(),
+      ),
+      menuItem(
+        multi ? (collapsed() ? `Expand ${n} tracks` : `Collapse ${n} tracks`)
+              : (collapsed() ? "Expand track" : "Collapse track"),
+        () => props.onToggleCollapse(),
+      ),
+      menuItem(
+        multi ? (props.track.locked ? `Unlock ${n} tracks` : `Lock ${n} tracks`)
+              : (props.track.locked ? "Unlock track" : "Lock track (no move / resize)"),
         () => props.onToggleLock(),
       ),
       menuSeparator,
-      menuSwatches("Colour", CLIP_COLORS, props.track.color, props.onChangeColor, {
+      menuSwatches(multi ? `Colour (${n} tracks)` : "Colour", CLIP_COLORS, props.track.color, props.onChangeColor, {
         clearLabel: "Auto colour",
       }),
       menuSeparator,
