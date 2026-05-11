@@ -1,6 +1,8 @@
 import { createSignal } from "solid-js";
 
-/** One row of a context menu: either a clickable item or a divider. */
+/** One row of a context menu: a clickable item, a divider, or a colour-swatch
+ *  row (a small palette rendered inline so a setting like clip colour can be
+ *  picked in one click instead of opening a sub-popover). */
 export type MenuItem =
   | {
       type: "item";
@@ -14,7 +16,21 @@ export type MenuItem =
       /** Optional right-aligned hint (a keyboard shortcut, a value, …). */
       hint?: string;
     }
-  | { type: "separator" };
+  | { type: "separator" }
+  | {
+      type: "swatches";
+      /** Section heading shown above the colour grid. */
+      label: string;
+      /** Colours to render as buttons (any CSS colour string). */
+      colors: readonly string[];
+      /** Currently-selected colour (gets a ring) or `undefined` if the
+       *  fallback / clear option is in effect. */
+      selected?: string;
+      /** Optional "clear" button label (e.g. "Track colour"). When set, a
+       *  reset row is rendered that calls `onSelect(undefined)`. */
+      clearLabel?: string;
+      onSelect: (color: string | undefined) => void;
+    };
 
 /** Build a clickable menu item without spelling out `type: "item"` every time. */
 export function menuItem(
@@ -23,6 +39,17 @@ export function menuItem(
   opts?: { disabled?: boolean; danger?: boolean; hint?: string },
 ): MenuItem {
   return { type: "item", label, onSelect, ...opts };
+}
+
+/** Build a colour-swatch row. */
+export function menuSwatches(
+  label: string,
+  colors: readonly string[],
+  selected: string | undefined,
+  onSelect: (color: string | undefined) => void,
+  opts?: { clearLabel?: string },
+): MenuItem {
+  return { type: "swatches", label, colors, selected, onSelect, ...opts };
 }
 
 export const menuSeparator: MenuItem = { type: "separator" };

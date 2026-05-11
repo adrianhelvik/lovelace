@@ -26,7 +26,8 @@ import EffectRack from "./components/EffectRack";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import Mixer from "./components/Mixer";
 import ContextMenuHost from "./components/ContextMenuHost";
-import { menuItem, menuSeparator, openContextMenu } from "./contextMenu";
+import { CLIP_COLORS } from "./components/PianoRoll";
+import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
 
 const DEFAULT_PIXELS_PER_BEAT = 64;
 const MIN_PIXELS_PER_BEAT = 16;
@@ -432,6 +433,25 @@ export default function App() {
     }
   }
 
+  /** Apply `color` (or clear it back to the track colour) to every selected
+   *  clip in one undo step. Called from the clip context menu's swatch row. */
+  function handleColorSelectedClips(color: string | undefined) {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.map((c) => (ids.has(c.id) ? { ...c, color } : c)),
+            })),
+          }
+        : s,
+    );
+  }
+
   /** Right-click on a clip in the arrangement. Selects the clip first (unless
    *  it's already part of the selection — then the whole group is the target),
    *  then opens a context menu of clip operations. */
@@ -457,6 +477,10 @@ export default function App() {
       menuSeparator,
       menuItem(multi ? `Copy ${n} clips` : "Copy", () => handleCopySelectedClips(), { hint: "⌘C" }),
       menuItem(multi ? `Cut ${n} clips` : "Cut", () => handleCutSelectedClips(), { hint: "⌘X" }),
+      menuSeparator,
+      menuSwatches(multi ? `Colour (${n} clips)` : "Colour", CLIP_COLORS, clip.color, handleColorSelectedClips, {
+        clearLabel: "Track colour",
+      }),
       menuSeparator,
       !multi && menuItem(clip.muted ? "Unmute clip" : "Mute clip", () => handleToggleClipMute(clipId)),
       !multi &&

@@ -44,8 +44,13 @@ export default function ContextMenuHost(): JSX.Element {
     <Show when={contextMenu()}>
       {(m) => {
         // Flip up/left if the menu would overflow. Height isn't known until
-        // after layout, so estimate from the item count (28px rows + padding).
-        const estHeight = () => m().items.length * 28 + 8;
+        // after layout, so estimate per item type (swatches rows are taller).
+        const estHeight = () =>
+          m().items.reduce(
+            (h, it) =>
+              h + (it.type === "swatches" ? 80 : it.type === "separator" ? 8 : 28),
+            8,
+          );
         const top = () => Math.max(4, Math.min(m().y, window.innerHeight - estHeight() - 4));
         const left = () => Math.max(4, Math.min(m().x, window.innerWidth - MENU_WIDTH - 4));
         return (
@@ -57,10 +62,53 @@ export default function ContextMenuHost(): JSX.Element {
               onContextMenu={(e) => e.preventDefault()}
             >
               <For each={m().items}>
-                {(it) =>
-                  it.type === "separator" ? (
-                    <div class="my-1 border-t border-(--color-border)" />
-                  ) : (
+                {(it) => {
+                  if (it.type === "separator")
+                    return <div class="my-1 border-t border-(--color-border)" />;
+                  if (it.type === "swatches") {
+                    // Narrow once so the closures below don't keep re-narrowing.
+                    const sw = it;
+                    return (
+                      <div class="px-3 py-1.5">
+                        <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted) mb-1">
+                          {sw.label}
+                        </div>
+                        <div class="grid grid-cols-8 gap-1">
+                          <For each={sw.colors}>
+                            {(c) => (
+                              <button
+                                class="w-4 h-4 rounded-sm border border-black/30"
+                                classList={{
+                                  "ring-2 ring-(--color-text)": sw.selected === c,
+                                }}
+                                style={{ "background-color": c }}
+                                onClick={() => {
+                                  closeContextMenu();
+                                  sw.onSelect(c);
+                                }}
+                                title={c}
+                              />
+                            )}
+                          </For>
+                        </div>
+                        <Show when={sw.clearLabel}>
+                          <button
+                            class="mt-1.5 w-full text-[10px] font-mono px-1 py-0.5 rounded bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                            classList={{
+                              "ring-1 ring-(--color-text)": sw.selected == null,
+                            }}
+                            onClick={() => {
+                              closeContextMenu();
+                              sw.onSelect(undefined);
+                            }}
+                          >
+                            {sw.clearLabel}
+                          </button>
+                        </Show>
+                      </div>
+                    );
+                  }
+                  return (
                     <button
                       class="w-full flex items-center gap-4 px-3 py-1 text-left transition-colors"
                       classList={{
@@ -82,8 +130,8 @@ export default function ContextMenuHost(): JSX.Element {
                         </span>
                       </Show>
                     </button>
-                  )
-                }
+                  );
+                }}
               </For>
             </div>
           </Portal>
