@@ -20,6 +20,8 @@ interface Props {
   onToggleClipMute: (clipId: number) => void;
   onToggleClipLoop: (clipId: number) => void;
   onClipContextMenu: (clipId: number, e: MouseEvent) => void;
+  /** Right-click on empty lane space — `barsRaw` is the unsnapped click bar. */
+  onLaneContextMenu: (trackId: number, barsRaw: number, e: MouseEvent) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
   onClipMoveStart: (anchorClipId: number) => void;
   onClipMoveMove: (anchorClipId: number, dxBars: number) => void;
@@ -41,11 +43,19 @@ export default function TrackLane(props: Props): JSX.Element {
     props.onCreateClipAt(props.track.id, snapToGrid(bars, props.clipSnapBars));
   }
 
+  function onLaneContextMenu(e: MouseEvent) {
+    if ((e.target as HTMLElement).closest("[data-clip]")) return; // the Clip handles it
+    const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+    const bars = Math.max(0, (e.clientX - rect.left) / (props.beatsPerBar * props.pixelsPerBeat));
+    props.onLaneContextMenu(props.track.id, bars, e);
+  }
+
   return (
     <div
       class="relative border-b border-(--color-border) bg-(--color-panel) shrink-0"
       style={{ width: `${width()}px`, height: `${props.height}px` }}
       onPointerDown={onLanePointerDown}
+      onContextMenu={onLaneContextMenu}
     >
       {/* Bar grid */}
       <For each={Array.from({ length: props.totalBars }, (_, i) => i + 1)}>

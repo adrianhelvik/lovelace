@@ -50,6 +50,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["right-click clip", "Context menu — edit · dup · split · copy · mute · loop · delete"],
       ["drag clip / right edge", "Move (selection moves together) / resize"],
       ["drag empty lane", "Create a clip"],
+      ["right-click empty lane", "Create clip · paste · add marker — at the clicked spot"],
       ["Snap selector", "Clip grid: Off · 1 · 1/2 · 1/4 · 1/8 · 1/16 bar"],
     ],
   },

@@ -4,7 +4,7 @@ import type { Clip, EffectSpec, Marker, Note, Session, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createSessionHistory } from "./history";
-import { copyClips, pasteClips } from "./clipboard";
+import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
 import {
   bounceToWav,
@@ -1143,6 +1143,58 @@ export default function App() {
     selectClips(newIds);
   }
 
+  /** Paste the buffered clips anchored at `anchorBars` on `targetTrackId`
+   *  (relative bar/track offsets preserved, clamped to bar 0 and the track
+   *  count). Used by the empty-lane context menu's "Paste here". */
+  function handlePasteClipsAt(targetTrackId: number, anchorBars: number) {
+    const buf = pasteClips();
+    const s = session();
+    if (!buf || buf.length === 0 || !s || s.tracks.length === 0) return;
+    const baseTrackIdx = s.tracks.findIndex((t) => t.id === targetTrackId);
+    if (baseTrackIdx < 0) return;
+    const minBar = Math.min(...buf.map((it) => it.clip.start_bars));
+    const minTi = Math.min(...buf.map((it) => it.trackIndex));
+    let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const additions = new Map<number, Clip[]>();
+    const newIds: number[] = [];
+    for (const it of buf) {
+      const ti = Math.max(0, Math.min(s.tracks.length - 1, baseTrackIdx + (it.trackIndex - minTi)));
+      const copy: Clip = {
+        ...it.clip,
+        id: nextClipId++,
+        start_bars: Math.max(0, anchorBars + (it.clip.start_bars - minBar)),
+      };
+      newIds.push(copy.id);
+      additions.set(ti, [...(additions.get(ti) ?? []), copy]);
+    }
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t, i) =>
+              additions.has(i) ? { ...t, clips: [...t.clips, ...additions.get(i)!] } : t,
+            ),
+          }
+        : cur,
+    );
+    selectClips(newIds);
+  }
+
+  /** Right-click on empty lane space — create a clip, paste, or drop a marker
+   *  at the clicked position. */
+  function handleLaneContextMenu(trackId: number, barsRaw: number, e: MouseEvent) {
+    const snapped = snapToGrid(barsRaw, clipSnapBars());
+    const bar = Math.max(0, Math.round(barsRaw));
+    openContextMenu(e, [
+      menuItem("Create clip here", () => handleCreateClipAt(trackId, snapped)),
+      hasClips() &&
+        menuItem("Paste clip(s) here", () => handlePasteClipsAt(trackId, snapped), { hint: "⌘V" }),
+      menuSeparator,
+      menuItem(`Add marker at bar ${bar + 1}`, () => handleAddMarker(bar)),
+    ]);
+  }
+
   function handlePianoRollClose() {
     setEditingClipId(null);
   }
@@ -1266,6 +1318,7 @@ export default function App() {
                 onToggleClipMute={handleToggleClipMute}
                 onToggleClipLoop={handleToggleClipLoop}
                 onClipContextMenu={handleClipContextMenu}
+                onLaneContextMenu={handleLaneContextMenu}
                 onSeekBeat={handleSeek}
                 onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}
                 markers={markers()}
