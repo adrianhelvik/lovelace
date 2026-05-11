@@ -60,6 +60,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["↑/↓ (Shift = octave)", "Transpose selection"],
       ["Backspace / Delete", "Delete selection"],
       ["Quantize", "Snap selection (or all notes) to the grid"],
+      ["Humanize", "Random timing/velocity wobble on selection (or all)"],
     ],
   },
   {

@@ -360,6 +360,23 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes(notes);
   }
 
+  /** Nudge each note's start (± up to half a grid cell) and velocity (±0.1) by
+   *  a small random amount — selected notes only if any are selected. */
+  function humanizeNotes() {
+    const sel = selection();
+    const jitterBeats = (1 / gridDenom()) * 0.5;
+    const rand = () => (Math.random() - 0.5) * 2; // -1 … 1
+    const apply = (n: Note): Note => ({
+      ...n,
+      start_beats: Math.max(0, n.start_beats + rand() * jitterBeats),
+      velocity: Math.max(0, Math.min(1, n.velocity + rand() * 0.1)),
+    });
+    const notes = props.clip.notes.map((n, i) =>
+      sel.size === 0 || sel.has(i) ? apply(n) : n,
+    );
+    commitNotes(notes);
+  }
+
   function onKeyDown(e: KeyboardEvent) {
     // Don't hijack typing in the clip-name field (or any other input).
     const target = e.target as HTMLElement | null;
@@ -492,6 +509,17 @@ export default function PianoRoll(props: Props): JSX.Element {
           }
         >
           Quantize{selection().size > 0 ? " sel" : ""}
+        </button>
+        <button
+          class="chip-button hover:chip-button-hover"
+          onClick={humanizeNotes}
+          title={
+            selection().size > 0
+              ? "add a little random timing & velocity wobble to the selected notes"
+              : "add a little random timing & velocity wobble to every note"
+          }
+        >
+          Humanize{selection().size > 0 ? " sel" : ""}
         </button>
         <button
           class="chip-button hover:chip-button-hover"
