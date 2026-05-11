@@ -1487,6 +1487,11 @@ export default function App() {
                 onApplyPreset={(trackId, expression) =>
                   handleChangeInstrument(trackId, expression)
                 }
+                onAddEffect={(trackId, effect) => {
+                  const t = session()?.tracks.find((t) => t.id === trackId);
+                  if (!t) return;
+                  handleEffectsChainChange(trackId, [...(t.effects ?? []), effect]);
+                }}
                 onClose={() => setShowBrowser(false)}
               />
             </Show>
