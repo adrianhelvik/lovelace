@@ -126,8 +126,9 @@ export default function PianoRoll(props: Props): JSX.Element {
     return out;
   };
 
-  // Arpeggiator settings (UI-only, like the grid/scale pickers).
+  // Note-transform settings (UI-only, like the grid/scale pickers).
   const [arpOpen, setArpOpen] = createSignal(false);
+  const [quantizeStrength, setQuantizeStrength] = createSignal(1.0);
   const [arpDir, setArpDir] = createSignal<ArpDirection>("up");
   const [arpRateIdx, setArpRateIdx] = createSignal(3); // 1/16
   const [arpOctaves, setArpOctaves] = createSignal(1);
@@ -444,10 +445,15 @@ export default function PianoRoll(props: Props): JSX.Element {
    *  selected, otherwise the whole clip. */
   function quantizeNotes() {
     const sel = selection();
+    const strength = quantizeStrength();
+    // Move `strength` of the way toward the snapped value, then round to a fine
+    // 1/64-of-a-beat grid so partial results stay representable in `.lace`.
+    const q64 = (v: number) => Math.round(v * 64) / 64;
+    const toward = (v: number, target: number) => q64(v + (target - v) * strength);
     const apply = (n: Note) => ({
       ...n,
-      start_beats: snap(n.start_beats),
-      length_beats: Math.max(minLength(), snap(n.length_beats)),
+      start_beats: Math.max(0, toward(n.start_beats, snap(n.start_beats))),
+      length_beats: Math.max(1 / 64, toward(n.length_beats, Math.max(minLength(), snap(n.length_beats)))),
     });
     const notes = props.clip.notes.map((n, i) =>
       sel.size === 0 || sel.has(i) ? apply(n) : n,
@@ -882,13 +888,25 @@ export default function PianoRoll(props: Props): JSX.Element {
                   ? `${selection().size} selected note${selection().size === 1 ? "" : "s"}`
                   : `all ${props.clip.notes.length} note${props.clip.notes.length === 1 ? "" : "s"}`}
               </div>
+              <div class="flex items-center gap-1">
+                <button class="chip-button hover:chip-button-hover px-2 flex-1" onClick={quantizeNotes} title="snap start & length toward the grid">Quantize</button>
+                <select
+                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent) font-mono"
+                  value={quantizeStrength()}
+                  onChange={(e) => setQuantizeStrength(Number(e.currentTarget.value))}
+                  title="quantize strength — how far notes move toward the grid"
+                >
+                  {[1, 0.75, 0.5, 0.25].map((v) => (
+                    <option value={v}>{Math.round(v * 100)}%</option>
+                  ))}
+                </select>
+              </div>
               <div class="grid grid-cols-2 gap-1">
-                <button class="chip-button hover:chip-button-hover px-2" onClick={quantizeNotes} title="snap start & length to the grid">Quantize</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={humanizeNotes} title="random timing & velocity wobble">Humanize</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={legatoNotes} title="extend each note (or chord) to the next event">Legato</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={strumNotes} title="stagger each chord's notes low → high">Strum</button>
                 <Show when={scaleOn()}>
-                  <button class="chip-button hover:chip-button-hover px-2 col-span-2" onClick={snapNotesToScale} title="move notes to the nearest in-scale pitch">To scale</button>
+                  <button class="chip-button hover:chip-button-hover px-2" onClick={snapNotesToScale} title="move notes to the nearest in-scale pitch">To scale</button>
                 </Show>
               </div>
               <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
