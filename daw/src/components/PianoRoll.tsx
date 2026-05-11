@@ -45,6 +45,8 @@ interface Props {
   isPlaying: boolean;
   onChangeGrid: (subdivisions: number) => void;
   onChange: (next: Clip) => void;
+  /** Move the transport to an absolute beat (the ruler converts clip-relative). */
+  onSeekBeat: (beat: number) => void;
   onClose: () => void;
 }
 
@@ -335,14 +337,25 @@ export default function PianoRoll(props: Props): JSX.Element {
     copyNotes([...sel].sort((a, b) => a - b).map((i) => props.clip.notes[i]!));
   }
 
-  /** Append the buffered notes (anchored at clip start) and select them so the
-   *  user can immediately drag the fresh copy into place. */
-  function pasteAtStart() {
+  /** Append the buffered notes anchored at the playhead (snapped to the grid;
+   *  clamped to the clip start) and select them so the fresh copy can be
+   *  dragged into place. */
+  function pasteAtPlayhead() {
     const incoming = pasteNotes();
     if (!incoming || incoming.length === 0) return;
+    const anchor = snap(Math.max(0, props.playheadBeats));
+    const placed = incoming.map((n) => ({ ...n, start_beats: n.start_beats + anchor }));
     const base = props.clip.notes.length;
-    commitNotes([...props.clip.notes, ...incoming]);
-    setSelection(new Set<number>(incoming.map((_, k) => base + k)));
+    commitNotes([...props.clip.notes, ...placed]);
+    setSelection(new Set<number>(placed.map((_, k) => base + k)));
+  }
+
+  /** Seek the transport to the ruler position the user clicked (snapped). */
+  function onRulerPointerDown(e: PointerEvent) {
+    if (e.button !== 0 || !gridRef) return;
+    const { x } = eventToGridXY(e);
+    const relBeats = snap(Math.max(0, x / props.pixelsPerBeat));
+    props.onSeekBeat(props.clip.start_bars * props.beatsPerBar + relBeats);
   }
 
   /** Snap starts (and lengths) to the grid — selected notes only if any are
@@ -410,7 +423,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     }
     if (mod && (e.key === "v" || e.key === "V")) {
       e.preventDefault();
-      pasteAtStart();
+      pasteAtPlayhead();
       return;
     }
     if (e.key === "Backspace" || e.key === "Delete") {
@@ -554,10 +567,11 @@ export default function PianoRoll(props: Props): JSX.Element {
           onPointerCancel={onPointerUp}
           onScroll={syncKeysScroll}
         >
-          {/* Ruler */}
+          {/* Ruler — click to move the playhead */}
           <div
-            class="sticky top-0 z-10 bg-(--color-surface) border-b border-(--color-border)"
+            class="sticky top-0 z-10 bg-(--color-surface) border-b border-(--color-border) cursor-pointer"
             style={{ height: `${RULER_HEIGHT}px`, width: `${gridWidth()}px` }}
+            onPointerDown={onRulerPointerDown}
           >
             <For each={Array.from({ length: Math.ceil(totalBeats() / props.beatsPerBar) + 1 }, (_, i) => i)}>
               {(bar) => (

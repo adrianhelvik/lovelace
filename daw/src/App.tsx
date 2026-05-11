@@ -1032,6 +1032,7 @@ export default function App() {
                     isPlaying={transport.state() === "playing"}
                     onChangeGrid={setGridSubdivisions}
                     onChange={handleClipChange}
+                    onSeekBeat={handleSeek}
                     onClose={handlePianoRollClose}
                   />
                 )}
