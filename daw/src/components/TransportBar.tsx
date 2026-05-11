@@ -53,6 +53,28 @@ export default function TransportBar(props: Props): JSX.Element {
   const [tsOpen, setTsOpen] = createSignal(false);
   const [markersOpen, setMarkersOpen] = createSignal(false);
 
+  // --- tap tempo ---------------------------------------------------------
+  // Most musicians settle a tempo over the last 4–5 taps. Taps older than
+  // RESET_MS are dropped (a fresh count-off restarts the average).
+  const TAP_RESET_MS = 2000;
+  const TAP_MAX_HISTORY = 5;
+  let tapTimes: number[] = [];
+  function tapTempo() {
+    const now = performance.now();
+    if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1]! > TAP_RESET_MS) {
+      tapTimes = [];
+    }
+    tapTimes.push(now);
+    if (tapTimes.length > TAP_MAX_HISTORY) tapTimes.shift();
+    if (tapTimes.length < 2) return;
+    // Average inter-tap interval (ms) → BPM.
+    let sum = 0;
+    for (let i = 1; i < tapTimes.length; i++) sum += tapTimes[i]! - tapTimes[i - 1]!;
+    const avgMs = sum / (tapTimes.length - 1);
+    const bpm = Math.round(60000 / avgMs);
+    if (bpm >= 20 && bpm <= 300) props.onChangeBpm(bpm);
+  }
+
   /** Markers sorted by bar so the popover's numbering matches the
    *  number-key shortcut (1-9, 0=10). */
   const sortedMarkers = createMemo(() => [...props.markers].sort((a, b) => a.bar - b.bar));
@@ -244,6 +266,13 @@ export default function TransportBar(props: Props): JSX.Element {
               <span class="text-[10px]">BPM</span>
             </button>
           </Show>
+          <button
+            class="px-1.5 py-1 rounded text-[10px] font-mono uppercase tracking-wider text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text) active:bg-(--color-accent)/30 active:text-(--color-accent-bright)"
+            onClick={tapTempo}
+            title="tap repeatedly to set the tempo"
+          >
+            Tap
+          </button>
           <div class="relative">
             <button
               class="px-1.5 py-1 rounded text-xs font-mono tabular text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
