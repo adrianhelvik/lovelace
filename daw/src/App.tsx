@@ -1629,6 +1629,11 @@ export default function App() {
                     setShowMixer(false);
                     setEffectRackTrackId(trackId);
                   }}
+                  onOpenLibrary={(trackId) => {
+                    setShowMixer(false);
+                    setLibraryTrackId(trackId);
+                  }}
+                  onChangeColor={handleChangeTrackColor}
                   onClose={() => setShowMixer(false)}
                 />
               </Show>

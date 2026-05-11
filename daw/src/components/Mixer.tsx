@@ -1,6 +1,8 @@
 import { Index, type JSX } from "solid-js";
 import type { Track } from "../types";
 import Meter from "./Meter";
+import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
+import { CLIP_COLORS } from "./PianoRoll";
 
 const VOL_MAX = 1.5; // matches the track-header / master sliders
 
@@ -19,6 +21,10 @@ interface Props {
   onToggleSolo: (trackId: number) => void;
   onChangeMasterVolume: (volume: number) => void;
   onOpenEffectRack: (trackId: number) => void;
+  /** Open the per-track instrument library (modal). */
+  onOpenLibrary: (trackId: number) => void;
+  /** Pick a colour override (or undefined to fall back to the auto-colour). */
+  onChangeColor: (trackId: number, color: string | undefined) => void;
   onClose: () => void;
 }
 
@@ -135,6 +141,32 @@ export default function Mixer(props: Props): JSX.Element {
                 <div
                   class="w-[88px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 bg-(--color-surface) rounded"
                   classList={{ "opacity-50": muted() }}
+                  onContextMenu={(e) =>
+                    openContextMenu(e, [
+                      menuItem("Browse instruments…", () => props.onOpenLibrary(track().id)),
+                      menuItem(
+                        (track().effects?.length ?? 0) > 0
+                          ? `Effect rack (${track().effects!.length})…`
+                          : "Effect rack…",
+                        () => props.onOpenEffectRack(track().id),
+                      ),
+                      menuSeparator,
+                      menuItem(track().muted ? "Unmute" : "Mute", () =>
+                        props.onToggleMute(track().id),
+                      ),
+                      menuItem(track().solo ? "Unsolo" : "Solo", () =>
+                        props.onToggleSolo(track().id),
+                      ),
+                      menuSeparator,
+                      menuSwatches(
+                        "Colour",
+                        CLIP_COLORS,
+                        track().color,
+                        (c) => props.onChangeColor(track().id, c),
+                        { clearLabel: "Auto colour" },
+                      ),
+                    ])
+                  }
                 >
                   <div class="flex items-center gap-1">
                     <span
