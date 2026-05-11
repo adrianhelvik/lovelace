@@ -56,6 +56,14 @@ export interface Track {
   effects?: EffectSpec[];
 }
 
+/** A named position on the arrangement timeline (a "locator"). Cosmetic /
+ *  navigational — not used by the emitter. `bar` is 0-based. */
+export interface Marker {
+  id: number;
+  bar: number;
+  name: string;
+}
+
 export interface Session {
   bpm: number;
   time_signature: [number, number];
@@ -64,6 +72,8 @@ export interface Session {
   master_volume?: number;
   /** Global swing/shuffle (0 = straight … 1 = max) — delays off-beat 8ths. */
   swing?: number;
+  /** Named timeline positions (locators). */
+  markers?: Marker[];
 }
 
 export type PlayState = "stopped" | "paused" | "playing";

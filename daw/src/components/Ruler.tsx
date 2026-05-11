@@ -1,4 +1,6 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
+import type { Marker } from "../types";
+import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 
 interface Props {
   totalBars: number;
@@ -7,20 +9,32 @@ interface Props {
   /** `[startBeat, endBeat]` of the loop region, or `null` if none is set. */
   loopRegion: [number, number] | null;
   loopEnabled: boolean;
+  /** Named timeline positions to draw flags for. */
+  markers: Marker[];
   onSeekBeat: (beat: number) => void;
   /** Drag on the ruler set a new loop region (snapped to whole bars). */
   onSetLoop: (startBeat: number, endBeat: number) => void;
+  /** Add a marker at the given 0-based bar (already snapped to a whole bar). */
+  onAddMarker: (bar: number) => void;
+  onRenameMarker: (id: number, name: string) => void;
+  onDeleteMarker: (id: number) => void;
+  /** Marker dragged to a new 0-based bar (snapped to whole bars). */
+  onMoveMarker: (id: number, bar: number) => void;
 }
 
 const DRAG_THRESHOLD_PX = 3;
+const MARKER_COLOR = "#b886e8";
 
 export default function Ruler(props: Props): JSX.Element {
   const totalBeats = () => props.totalBars * props.beatsPerBar;
   const width = () => totalBeats() * props.pixelsPerBeat;
   const bars = () => Array.from({ length: props.totalBars + 1 }, (_, i) => i);
+  const pxPerBar = () => props.beatsPerBar * props.pixelsPerBeat;
 
   // [startBeat, endBeat] preview while dragging out a loop region.
   const [preview, setPreview] = createSignal<[number, number] | null>(null);
+  // Live bar a marker is being dragged to (its id + bar), or null when idle.
+  const [markerDrag, setMarkerDrag] = createSignal<{ id: number; bar: number } | null>(null);
 
   function onMouseDown(e: MouseEvent) {
     if (e.button !== 0) return;
@@ -63,6 +77,63 @@ export default function Ruler(props: Props): JSX.Element {
     window.addEventListener("mouseup", onUp);
   }
 
+  function onRulerContextMenu(e: MouseEvent) {
+    e.preventDefault();
+    const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+    const bar = Math.max(0, Math.round((e.clientX - rect.left) / pxPerBar()));
+    openContextMenu(e, [
+      menuItem(`Add marker at bar ${bar + 1}`, () => props.onAddMarker(bar)),
+    ]);
+  }
+
+  function startMarkerDrag(e: PointerEvent, m: Marker) {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    let moved = false;
+    const target = e.currentTarget as HTMLElement;
+    target.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      if (!moved && Math.abs(ev.clientX - startX) > DRAG_THRESHOLD_PX) moved = true;
+      if (!moved) return;
+      const dxBars = (ev.clientX - startX) / pxPerBar();
+      setMarkerDrag({ id: m.id, bar: Math.max(0, Math.round(m.bar + dxBars)) });
+    };
+    const up = () => {
+      target.releasePointerCapture(e.pointerId);
+      target.removeEventListener("pointermove", move);
+      target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", up);
+      const d = markerDrag();
+      setMarkerDrag(null);
+      if (moved && d && d.bar !== m.bar) props.onMoveMarker(m.id, d.bar);
+      else if (!moved) props.onSeekBeat(m.bar * props.beatsPerBar); // a click = seek there
+    };
+    target.addEventListener("pointermove", move);
+    target.addEventListener("pointerup", up);
+    target.addEventListener("pointercancel", up);
+  }
+
+  function onMarkerContextMenu(e: MouseEvent, m: Marker) {
+    e.preventDefault();
+    e.stopPropagation();
+    openContextMenu(e, [
+      menuItem(`Go to "${m.name}"`, () => props.onSeekBeat(m.bar * props.beatsPerBar)),
+      menuItem("Rename marker…", () => {
+        const next = window.prompt("Marker name", m.name);
+        if (next != null && next.trim() !== "") props.onRenameMarker(m.id, next.trim());
+      }),
+      menuSeparator,
+      menuItem("Delete marker", () => props.onDeleteMarker(m.id), { danger: true }),
+    ]);
+  }
+
+  const markerBar = (m: Marker) => {
+    const d = markerDrag();
+    return d && d.id === m.id ? d.bar : m.bar;
+  };
+
   const region = () => preview() ?? props.loopRegion;
   const regionActive = () => (preview() != null ? true : props.loopEnabled);
 
@@ -71,7 +142,8 @@ export default function Ruler(props: Props): JSX.Element {
       class="relative h-8 bg-(--color-bg) border-b border-(--color-border) shrink-0 select-none cursor-text"
       style={{ width: `${width()}px`, "min-width": "100%" }}
       onMouseDown={onMouseDown}
-      title="click to seek · drag to set loop region"
+      onContextMenu={onRulerContextMenu}
+      title="click to seek · drag to set loop region · right-click to add a marker"
     >
       <For each={bars()}>
         {(bar) => (
@@ -114,6 +186,36 @@ export default function Ruler(props: Props): JSX.Element {
           />
         )}
       </Show>
+
+      {/* Marker flags */}
+      <For each={props.markers}>
+        {(m) => (
+          <>
+            <div
+              class="absolute top-0 bottom-0 w-px pointer-events-none"
+              style={{ left: `${markerBar(m) * pxPerBar()}px`, "background-color": MARKER_COLOR }}
+            />
+            <div
+              class="absolute top-0 h-3.5 max-w-[120px] flex items-center pl-1 pr-1.5 text-[9px] leading-none font-medium text-white rounded-br cursor-grab active:cursor-grabbing truncate"
+              style={{
+                left: `${markerBar(m) * pxPerBar()}px`,
+                "background-color": MARKER_COLOR,
+              }}
+              title={`${m.name} — drag to move · right-click for options`}
+              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => startMarkerDrag(e, m)}
+              onContextMenu={(e) => onMarkerContextMenu(e, m)}
+              onDblClick={(e) => {
+                e.stopPropagation();
+                const next = window.prompt("Marker name", m.name);
+                if (next != null && next.trim() !== "") props.onRenameMarker(m.id, next.trim());
+              }}
+            >
+              <span class="truncate">{m.name}</span>
+            </div>
+          </>
+        )}
+      </For>
     </div>
   );
 }

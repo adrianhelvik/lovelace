@@ -1,5 +1,5 @@
 import { For, Show, createEffect, type JSX } from "solid-js";
-import type { Session } from "../types";
+import type { Marker, Session } from "../types";
 import { sessionLengthBeats } from "../types";
 import { SNAP_OPTIONS } from "../snap";
 import Ruler from "./Ruler";
@@ -36,6 +36,11 @@ interface Props {
   onClipContextMenu: (clipId: number, e: MouseEvent) => void;
   onSeekBeat: (beat: number) => void;
   onSetLoop: (startBeat: number, endBeat: number) => void;
+  markers: Marker[];
+  onAddMarker: (bar: number) => void;
+  onRenameMarker: (id: number, name: string) => void;
+  onDeleteMarker: (id: number) => void;
+  onMoveMarker: (id: number, bar: number) => void;
   onAddTrack: () => void;
   onRenameTrack: (trackId: number, name: string) => void;
   onChangeInstrument: (trackId: number, instrument: string) => void;
@@ -117,8 +122,13 @@ export default function Arrangement(props: Props): JSX.Element {
             pixelsPerBeat={props.pixelsPerBeat}
             loopRegion={props.loopRegion}
             loopEnabled={props.loopEnabled}
+            markers={props.markers}
             onSeekBeat={props.onSeekBeat}
             onSetLoop={props.onSetLoop}
+            onAddMarker={props.onAddMarker}
+            onRenameMarker={props.onRenameMarker}
+            onDeleteMarker={props.onDeleteMarker}
+            onMoveMarker={props.onMoveMarker}
           />
         </div>
 
@@ -210,6 +220,22 @@ export default function Arrangement(props: Props): JSX.Element {
             />
           )}
         </Show>
+
+        {/* Marker guide lines down through the lanes (the flags live in the ruler) */}
+        <For each={props.markers}>
+          {(m) => (
+            <div
+              class="absolute w-px pointer-events-none"
+              style={{
+                left: `${TRACK_HEADER_WIDTH + m.bar * beatsPerBar() * props.pixelsPerBeat}px`,
+                top: `${RULER_HEIGHT}px`,
+                bottom: 0,
+                "background-color": "#b886e8",
+                opacity: 0.3,
+              }}
+            />
+          )}
+        </For>
 
         {/* Playhead overlays from the ruler downward, shifted by header width */}
         <div

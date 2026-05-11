@@ -14,6 +14,20 @@ pub struct Session {
     /// which delays off-beat eighth-note starts. Default 0.
     #[serde(default)]
     pub swing: f64,
+    /// Named timeline positions ("locators"). Purely navigational — the
+    /// emitter ignores them. (`#[serde(default)]` fills in an empty list for
+    /// older project files.)
+    #[serde(default)]
+    pub markers: Vec<Marker>,
+}
+
+/// A named position on the arrangement timeline. `bar` is 0-based; the UI
+/// shows it 1-based.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: u32,
+    pub bar: f64,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -551,6 +565,7 @@ mod tests {
             time_signature: (4, 4),
             master_volume: 1.0,
             swing: 0.0,
+            markers: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -689,6 +704,7 @@ mod tests {
             time_signature: (4, 4),
             master_volume: 1.0,
             swing: 0.0,
+            markers: vec![],
             tracks: vec![
                 Track {
                     id: 1,
@@ -844,6 +860,7 @@ mod tests {
             time_signature: (4, 4),
             master_volume: 1.0,
             swing: 0.0,
+            markers: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -931,6 +948,7 @@ mod tests {
             time_signature: (4, 4),
             master_volume: 1.0,
             swing: 0.0,
+            markers: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1102,6 +1120,7 @@ mod tests {
             time_signature: (4, 4),
             master_volume: 1.0,
             swing: 0.0,
+            markers: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -1146,6 +1165,7 @@ mod tests {
             time_signature: (4, 4),
             master_volume: 1.0,
             swing: 0.0,
+            markers: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
@@ -1782,6 +1802,7 @@ mod tests {
             time_signature: (4, 4),
             master_volume: 1.0,
             swing: 0.0,
+            markers: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),

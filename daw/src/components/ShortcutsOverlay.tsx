@@ -44,6 +44,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Backspace / Delete", "Remove selected clip(s)"],
       [`${MOD}-= / ${MOD}-- / ${MOD}-0`, "Zoom in / out / reset"],
       ["click ruler", "Seek · drag the ruler to set a loop region"],
+      ["right-click ruler", "Add a marker (drag it to move · right-click / double-click it to rename · delete)"],
       ["double-click clip", "Open the piano roll"],
       ["right-click clip", "Context menu — edit · dup · split · copy · mute · loop · delete"],
       ["drag clip / right edge", "Move (selection moves together) / resize"],

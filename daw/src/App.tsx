@@ -1,6 +1,6 @@
 import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { Clip, EffectSpec, Note, Session, Track } from "./types";
+import type { Clip, EffectSpec, Marker, Note, Session, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createSessionHistory } from "./history";
@@ -264,6 +264,7 @@ export default function App() {
   const bpm = createMemo(() => session()?.bpm ?? 120);
   const masterVolume = createMemo(() => session()?.master_volume ?? 1.0);
   const swing = createMemo(() => session()?.swing ?? 0);
+  const markers = createMemo(() => session()?.markers ?? []);
   const totalBeats = createMemo(() => {
     const s = session();
     return s ? sessionLengthBeats(s) : 0;
@@ -593,6 +594,33 @@ export default function App() {
 
   function handleChangeMasterVolume(volume: number) {
     setSession((s) => (s ? { ...s, master_volume: volume } : s));
+  }
+
+  // --- Timeline markers (locators) -----------------------------------------
+  function setMarkers(next: Marker[]) {
+    setSession((s) => (s ? { ...s, markers: next.length > 0 ? next : undefined } : s));
+  }
+
+  function handleAddMarker(bar: number) {
+    const cur = markers();
+    const id = nextId(cur.map((m) => m.id));
+    history.beginTransaction();
+    setMarkers([...cur, { id, bar, name: `Marker ${id}` }]);
+  }
+
+  function handleRenameMarker(id: number, name: string) {
+    history.beginTransaction();
+    setMarkers(markers().map((m) => (m.id === id ? { ...m, name } : m)));
+  }
+
+  function handleDeleteMarker(id: number) {
+    history.beginTransaction();
+    setMarkers(markers().filter((m) => m.id !== id));
+  }
+
+  function handleMoveMarker(id: number, bar: number) {
+    history.beginTransaction();
+    setMarkers(markers().map((m) => (m.id === id ? { ...m, bar: Math.max(0, bar) } : m)));
   }
 
   async function handleChangeSwing(next: number) {
@@ -1151,6 +1179,11 @@ export default function App() {
                 onClipContextMenu={handleClipContextMenu}
                 onSeekBeat={handleSeek}
                 onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}
+                markers={markers()}
+                onAddMarker={handleAddMarker}
+                onRenameMarker={handleRenameMarker}
+                onDeleteMarker={handleDeleteMarker}
+                onMoveMarker={handleMoveMarker}
                 onAddTrack={handleAddTrack}
                 onRenameTrack={handleRenameTrack}
                 onChangeInstrument={handleChangeInstrument}
