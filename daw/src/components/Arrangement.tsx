@@ -1,4 +1,4 @@
-import { For, Show, type JSX } from "solid-js";
+import { For, Show, createEffect, type JSX } from "solid-js";
 import type { Session } from "../types";
 import { sessionLengthBeats } from "../types";
 import { SNAP_OPTIONS } from "../snap";
@@ -70,10 +70,26 @@ export default function Arrangement(props: Props): JSX.Element {
     return TRACK_COLORS[trackIndex % TRACK_COLORS.length];
   }
 
+  // Auto-follow the playhead while playing: page-flip the horizontal scroll
+  // when it nears the right edge (or has scrolled out behind the sticky
+  // header after a seek). The sticky track-header column covers the leftmost
+  // TRACK_HEADER_WIDTH px of the scrolled content.
+  let scrollEl: HTMLDivElement | undefined;
+  createEffect(() => {
+    const x = TRACK_HEADER_WIDTH + props.positionBeats * props.pixelsPerBeat;
+    if (!props.isPlaying || !scrollEl) return;
+    const left = scrollEl.scrollLeft;
+    const right = left + scrollEl.clientWidth;
+    const margin = 48;
+    if (x > right - margin || x < left + TRACK_HEADER_WIDTH) {
+      scrollEl.scrollLeft = Math.max(0, x - TRACK_HEADER_WIDTH - margin);
+    }
+  });
+
   return (
     <section class="flex-1 min-h-0 flex flex-col overflow-hidden bg-(--color-bg)">
       {/* Outer scroll container — horizontal + vertical scroll for the whole arrangement */}
-      <div class="flex-1 overflow-auto relative">
+      <div ref={scrollEl} class="flex-1 overflow-auto relative">
         <div class="flex sticky top-0 z-30 bg-(--color-surface) border-b border-(--color-border)">
           {/* Top-left corner above track headers — holds the snap selector */}
           <div

@@ -1,6 +1,7 @@
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   onCleanup,
@@ -172,6 +173,21 @@ export default function PianoRoll(props: Props): JSX.Element {
       gridRef.scrollTop = Math.max(0, targetY - viewportH / 2 + ROW_HEIGHT / 2);
       if (keysScrollRef) keysScrollRef.scrollTop = gridRef.scrollTop;
     });
+  });
+
+  // Auto-follow the playhead while playing: page-flip the horizontal scroll
+  // when it nears the right edge (only while it's within this clip's span).
+  createEffect(() => {
+    const beats = props.playheadBeats;
+    if (!props.isPlaying || !gridRef) return;
+    if (beats < -1e-6 || beats > totalBeats() + 1e-6) return;
+    const x = beats * props.pixelsPerBeat;
+    const left = gridRef.scrollLeft;
+    const right = left + gridRef.clientWidth;
+    const margin = 48;
+    if (x > right - margin || x < left + margin) {
+      gridRef.scrollLeft = Math.max(0, x - margin);
+    }
   });
 
   function syncKeysScroll() {
