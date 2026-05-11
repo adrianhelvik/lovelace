@@ -1,7 +1,8 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
 import type { Marker } from "../types";
-import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
+import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { timeRangeLabels } from "../timeEdit";
+import { CLIP_COLORS } from "./PianoRoll";
 
 interface Props {
   totalBars: number;
@@ -26,6 +27,8 @@ interface Props {
   onDeleteMarker: (id: number) => void;
   /** Marker dragged to a new 0-based bar (snapped to whole bars). */
   onMoveMarker: (id: number, bar: number) => void;
+  /** Pick a flag colour (or `undefined` to fall back to the default). */
+  onChangeMarkerColor: (id: number, color: string | undefined) => void;
 }
 
 const DRAG_THRESHOLD_PX = 3;
@@ -139,10 +142,16 @@ export default function Ruler(props: Props): JSX.Element {
         const next = window.prompt("Marker name", m.name);
         if (next != null && next.trim() !== "") props.onRenameMarker(m.id, next.trim());
       }),
+      menuSwatches("Colour", CLIP_COLORS, m.color, (c) => props.onChangeMarkerColor(m.id, c), {
+        clearLabel: "Default colour",
+      }),
       menuSeparator,
       menuItem("Delete marker", () => props.onDeleteMarker(m.id), { danger: true }),
     ]);
   }
+
+  /** Effective flag colour: the marker's override, else the shared default. */
+  const markerColor = (m: Marker) => m.color ?? MARKER_COLOR;
 
   const markerBar = (m: Marker) => {
     const d = markerDrag();
@@ -208,13 +217,13 @@ export default function Ruler(props: Props): JSX.Element {
           <>
             <div
               class="absolute top-0 bottom-0 w-px pointer-events-none"
-              style={{ left: `${markerBar(m) * pxPerBar()}px`, "background-color": MARKER_COLOR }}
+              style={{ left: `${markerBar(m) * pxPerBar()}px`, "background-color": markerColor(m) }}
             />
             <div
               class="absolute top-0 h-3.5 max-w-[120px] flex items-center pl-1 pr-1.5 text-[9px] leading-none font-medium text-white rounded-br cursor-grab active:cursor-grabbing truncate"
               style={{
                 left: `${markerBar(m) * pxPerBar()}px`,
-                "background-color": MARKER_COLOR,
+                "background-color": markerColor(m),
               }}
               title={`${m.name} — drag to move · right-click for options`}
               onMouseDown={(e) => e.stopPropagation()}

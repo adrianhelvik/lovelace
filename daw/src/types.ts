@@ -72,6 +72,8 @@ export interface Marker {
   id: number;
   bar: number;
   name: string;
+  /** Optional flag colour (CSS hex) overriding the shared default. Cosmetic. */
+  color?: string;
 }
 
 export interface Session {

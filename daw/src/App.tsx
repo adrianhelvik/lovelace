@@ -278,6 +278,13 @@ export default function App() {
           else if (e.key === "ArrowUp") handleNudgeClips(0, -1);
           else handleNudgeClips(0, 1);
         }
+      } else if (!mod && /^[0-9]$/.test(e.key)) {
+        // 1..9 jump to the Nth marker (in bar order); 0 jumps to the 10th.
+        // The piano roll owns the screen when it's open; skip there.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          handleJumpToMarker(e.key === "0" ? 10 : Number(e.key));
+        }
       } else if (!mod && e.key === "F2") {
         // Rename the sole selected clip (arrangement only — piano roll has its
         // own InlineEdit for clip name).
@@ -721,6 +728,20 @@ export default function App() {
   function handleMoveMarker(id: number, bar: number) {
     history.beginTransaction();
     setMarkers(markers().map((m) => (m.id === id ? { ...m, bar: Math.max(0, bar) } : m)));
+  }
+
+  function handleChangeMarkerColor(id: number, color: string | undefined) {
+    history.beginTransaction();
+    setMarkers(markers().map((m) => (m.id === id ? { ...m, color } : m)));
+  }
+
+  /** Seek to the Nth marker (1-based, sorted by bar). Bound to digit keys
+   *  1..9 and 0 (= 10) — common workflow gesture in linear DAWs. */
+  function handleJumpToMarker(index1Based: number) {
+    const sorted = [...markers()].sort((a, b) => a.bar - b.bar);
+    const m = sorted[index1Based - 1];
+    if (!m) return;
+    void transport.seek(m.bar * beatsPerBar(), bpm());
   }
 
   async function handleChangeSwing(next: number) {
@@ -1536,6 +1557,7 @@ export default function App() {
                 onRenameMarker={handleRenameMarker}
                 onDeleteMarker={handleDeleteMarker}
                 onMoveMarker={handleMoveMarker}
+                onChangeMarkerColor={handleChangeMarkerColor}
                 onAddTrack={handleAddTrack}
                 onRenameTrack={handleRenameTrack}
                 onChangeInstrument={handleChangeInstrument}

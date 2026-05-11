@@ -60,6 +60,7 @@ interface Props {
   onRenameMarker: (id: number, name: string) => void;
   onDeleteMarker: (id: number) => void;
   onMoveMarker: (id: number, bar: number) => void;
+  onChangeMarkerColor: (id: number, color: string | undefined) => void;
   onAddTrack: () => void;
   onRenameTrack: (trackId: number, name: string) => void;
   onChangeInstrument: (trackId: number, instrument: string) => void;
@@ -157,6 +158,7 @@ export default function Arrangement(props: Props): JSX.Element {
             onRenameMarker={props.onRenameMarker}
             onDeleteMarker={props.onDeleteMarker}
             onMoveMarker={props.onMoveMarker}
+            onChangeMarkerColor={props.onChangeMarkerColor}
           />
         </div>
 
@@ -262,7 +264,7 @@ export default function Arrangement(props: Props): JSX.Element {
                 left: `${TRACK_HEADER_WIDTH + m.bar * beatsPerBar() * props.pixelsPerBeat}px`,
                 top: `${RULER_HEIGHT}px`,
                 bottom: 0,
-                "background-color": "#b886e8",
+                "background-color": m.color ?? "#b886e8",
                 opacity: 0.3,
               }}
             />

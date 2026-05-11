@@ -50,6 +50,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-= / ${MOD}-- / ${MOD}-0`, "Zoom in / out / reset"],
       ["click ruler", "Seek · drag the ruler to set a loop region"],
       ["right-click ruler", "Add a marker · ripple-edit the loop region (insert / duplicate / delete time)"],
+      ["1 … 9  ·  0", "Jump to the Nth marker (0 = 10th)"],
       ["double-click clip", "Open the piano roll"],
       ["right-click clip", "Context menu — edit · dup · split · copy · mute · loop · delete"],
       ["drag clip / right edge", "Move (selection moves together) / resize"],

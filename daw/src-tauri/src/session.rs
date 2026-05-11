@@ -28,6 +28,10 @@ pub struct Marker {
     pub id: u32,
     pub bar: f64,
     pub name: String,
+    /// Optional CSS-hex colour override for the flag. `None` falls back to the
+    /// shared default. Cosmetic — the emitter ignores markers entirely.
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
