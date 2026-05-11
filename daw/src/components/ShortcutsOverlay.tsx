@@ -58,6 +58,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Shift-click / Shift-drag", "Add to selection / rubber-band select"],
       [`${MOD}-A`, "Select all notes"],
       [`${MOD}-C / ${MOD}-X / ${MOD}-V`, "Copy / cut / paste notes"],
+      [`${MOD}-D`, "Duplicate selected notes (offset by their span)"],
       ["←/→", "Nudge selection by one grid cell"],
       ["↑/↓ (Shift = octave)", "Transpose selection"],
       ["Backspace / Delete", "Delete selection"],

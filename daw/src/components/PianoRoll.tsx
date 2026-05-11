@@ -485,6 +485,21 @@ export default function PianoRoll(props: Props): JSX.Element {
     setSelection(new Set<number>(placed.map((_, k) => base + k)));
   }
 
+  /** Duplicate the selected notes immediately after themselves (offset by the
+   *  selection's combined span) and select the copies. */
+  function duplicateSelectedNotes() {
+    const sel = selection();
+    if (sel.size === 0) return;
+    const src = [...sel].sort((a, b) => a - b).map((i) => props.clip.notes[i]!);
+    const minStart = Math.min(...src.map((n) => n.start_beats));
+    const maxEnd = Math.max(...src.map((n) => n.start_beats + n.length_beats));
+    const span = Math.max(maxEnd - minStart, 1 / 64);
+    const base = props.clip.notes.length;
+    const copies = src.map((n) => ({ ...n, start_beats: n.start_beats + span }));
+    commitNotes([...props.clip.notes, ...copies]);
+    setSelection(new Set<number>(copies.map((_, k) => base + k)));
+  }
+
   /** Seek the transport to the ruler position the user clicked (snapped). */
   function onRulerPointerDown(e: PointerEvent) {
     if (e.button !== 0 || !gridRef) return;
@@ -706,6 +721,11 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (mod && (e.key === "v" || e.key === "V")) {
       e.preventDefault();
       pasteAtPlayhead();
+      return;
+    }
+    if (mod && (e.key === "d" || e.key === "D")) {
+      e.preventDefault();
+      duplicateSelectedNotes();
       return;
     }
     if (e.key === "Backspace" || e.key === "Delete") {
