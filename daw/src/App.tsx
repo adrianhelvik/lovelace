@@ -6,7 +6,7 @@ import { createTransport } from "./transport";
 import { createSessionHistory } from "./history";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
-import { deleteTime, duplicateTime, insertSilence } from "./timeEdit";
+import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
 import {
   bounceToWav,
   exportMidi,
@@ -161,6 +161,14 @@ export default function App() {
         handleStop();
         return;
       }
+      if ((e.key === "Backspace" || e.key === "Delete") && mod && e.shiftKey) {
+        // ⌘⇧⌫ — delete the loop region's bars from the timeline (close the gap).
+        if (editingClipId() == null && loopRegionBars()) {
+          e.preventDefault();
+          handleDeleteTime();
+          return;
+        }
+      }
       if ((e.key === "Backspace" || e.key === "Delete") && !mod) {
         // Delete selected clip(s) — the piano roll handles its own delete.
         if (editingClipId() == null && selectedClipIds().size > 0) {
@@ -193,9 +201,14 @@ export default function App() {
         }
       } else if (mod && (e.key === "d" || e.key === "D")) {
         e.preventDefault();
-        if (editingClipId() == null && selectedClipIds().size > 0) {
-          handleDuplicateSelectedClips();
+        if (editingClipId() == null) {
+          if (e.shiftKey) handleDuplicateTime(); // ⌘⇧D — duplicate the loop region
+          else if (selectedClipIds().size > 0) handleDuplicateSelectedClips();
         }
+      } else if (mod && (e.key === "i" || e.key === "I")) {
+        // ⌘I — insert the loop region's length as blank time at its start.
+        e.preventDefault();
+        if (editingClipId() == null) handleInsertTime();
       } else if (mod && (e.key === "e" || e.key === "E")) {
         e.preventDefault();
         if (editingClipId() == null && soleSelectedClipId() != null) {
@@ -1240,21 +1253,15 @@ export default function App() {
     const snapped = snapToGrid(barsRaw, clipSnapBars());
     const bar = Math.max(0, Math.round(barsRaw));
     const lr = loopRegionBars();
-    const span = lr ? lr.to - lr.from : 0;
-    const bars = (n: number) => `${n} bar${n === 1 ? "" : "s"}`;
+    const labels = lr ? timeRangeLabels(lr.from, lr.to) : null;
     openContextMenu(e, [
       menuItem("Create clip here", () => handleCreateClipAt(trackId, snapped)),
       hasClips() &&
         menuItem("Paste clip(s) here", () => handlePasteClipsAt(trackId, snapped), { hint: "⌘V" }),
-      lr && menuSeparator,
-      lr &&
-        menuItem(`Insert ${bars(span)} of space at bar ${lr.from + 1}`, handleInsertTime),
-      lr &&
-        menuItem(`Duplicate bars ${lr.from + 1}–${lr.to}`, handleDuplicateTime),
-      lr &&
-        menuItem(`Delete bars ${lr.from + 1}–${lr.to} (close gap)`, handleDeleteTime, {
-          danger: true,
-        }),
+      labels && menuSeparator,
+      labels && menuItem(labels.insert, handleInsertTime, { hint: "⌘I" }),
+      labels && menuItem(labels.duplicate, handleDuplicateTime, { hint: "⌘⇧D" }),
+      labels && menuItem(labels.delete, handleDeleteTime, { danger: true, hint: "⌘⇧⌫" }),
       menuSeparator,
       menuItem(`Add marker at bar ${bar + 1}`, () => handleAddMarker(bar)),
     ]);
@@ -1386,6 +1393,9 @@ export default function App() {
                 onLaneContextMenu={handleLaneContextMenu}
                 onSeekBeat={handleSeek}
                 onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}
+                onInsertTime={handleInsertTime}
+                onDuplicateTime={handleDuplicateTime}
+                onDeleteTime={handleDeleteTime}
                 markers={markers()}
                 onAddMarker={handleAddMarker}
                 onRenameMarker={handleRenameMarker}

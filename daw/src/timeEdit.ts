@@ -79,6 +79,22 @@ function withMarkers(session: Session, markers: Session["markers"]): Session {
   return { ...session, markers: markers && markers.length > 0 ? markers : undefined };
 }
 
+/** Menu labels for the ripple ops over bars `[from, to)` (`from`/`to` 0-based,
+ *  shown 1-based; plural-aware). Shared by the lane and ruler context menus so
+ *  the wording stays in one place. */
+export function timeRangeLabels(
+  from: number,
+  to: number,
+): { insert: string; duplicate: string; delete: string } {
+  const span = to - from;
+  const bars = `${span} bar${span === 1 ? "" : "s"}`;
+  return {
+    insert: `Insert ${bars} of space at bar ${from + 1}`,
+    duplicate: `Duplicate bars ${from + 1}–${to}`,
+    delete: `Delete bars ${from + 1}–${to} (close gap)`,
+  };
+}
+
 /** Insert `widthBars` of blank time at bar `atBar`: clips that start at/after
  *  `atBar` shift right; a clip straddling `atBar` is split there and only its
  *  right piece moves; markers at/after `atBar` shift right. No-op when

@@ -1,6 +1,7 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
 import type { Marker } from "../types";
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
+import { timeRangeLabels } from "../timeEdit";
 
 interface Props {
   totalBars: number;
@@ -14,6 +15,11 @@ interface Props {
   onSeekBeat: (beat: number) => void;
   /** Drag on the ruler set a new loop region (snapped to whole bars). */
   onSetLoop: (startBeat: number, endBeat: number) => void;
+  /** Ripple edits over the current loop region (offered in the ruler's
+   *  right-click menu when a region is set). */
+  onInsertTime: () => void;
+  onDuplicateTime: () => void;
+  onDeleteTime: () => void;
   /** Add a marker at the given 0-based bar (already snapped to a whole bar). */
   onAddMarker: (bar: number) => void;
   onRenameMarker: (id: number, name: string) => void;
@@ -81,8 +87,17 @@ export default function Ruler(props: Props): JSX.Element {
     e.preventDefault();
     const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
     const bar = Math.max(0, Math.round((e.clientX - rect.left) / pxPerBar()));
+    const r = props.loopRegion;
+    const bpb = props.beatsPerBar;
+    const from = r ? Math.max(0, Math.round(r[0] / bpb)) : 0;
+    const to = r ? Math.round(r[1] / bpb) : 0;
+    const labels = r && to > from ? timeRangeLabels(from, to) : null;
     openContextMenu(e, [
       menuItem(`Add marker at bar ${bar + 1}`, () => props.onAddMarker(bar)),
+      labels && menuSeparator,
+      labels && menuItem(labels.insert, () => props.onInsertTime(), { hint: "⌘I" }),
+      labels && menuItem(labels.duplicate, () => props.onDuplicateTime(), { hint: "⌘⇧D" }),
+      labels && menuItem(labels.delete, () => props.onDeleteTime(), { danger: true, hint: "⌘⇧⌫" }),
     ]);
   }
 
