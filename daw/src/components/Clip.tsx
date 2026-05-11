@@ -25,6 +25,8 @@ interface Props {
   onOpen?: () => void;
   onToggleMute?: () => void;
   onToggleLoop?: () => void;
+  /** Right-click on the clip body — opens a context menu. */
+  onContextMenu?: (e: MouseEvent) => void;
   /** A move drag began on this clip. */
   onMoveStart?: (anchorClipId: number) => void;
   /** Move-drag progress: `dxBars` is the *unsnapped* delta from drag start. */
@@ -187,6 +189,17 @@ export default function Clip(props: Props): JSX.Element {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
+      onContextMenu={(e) => {
+        // Bail out of any in-progress drag first so a right-click mid-drag
+        // doesn't leave the clip (or the arrangement's drag state) stuck.
+        const d = dragState();
+        if (d) {
+          setDragState(null);
+          if (d.kind === "move") props.onMoveEnd?.();
+          else setResizeDeltaBars(null);
+        }
+        props.onContextMenu?.(e);
+      }}
       onDblClick={(e) => {
         e.stopPropagation();
         props.onOpen?.();

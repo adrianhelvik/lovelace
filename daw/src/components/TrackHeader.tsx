@@ -1,6 +1,7 @@
 import type { JSX } from "solid-js";
 import type { Track } from "../types";
 import InlineEdit from "./InlineEdit";
+import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 
 interface Props {
   track: Track;
@@ -30,10 +31,38 @@ export default function TrackHeader(props: Props): JSX.Element {
   const transpose = () => props.track.transpose ?? 0;
   const fxCount = () => props.track.effects?.length ?? 0;
 
+  function onContextMenu(e: MouseEvent) {
+    // Leave the text fields' native copy/paste menu alone.
+    if ((e.target as HTMLElement).closest('input:not([type="range"]), textarea')) return;
+    openContextMenu(e, [
+      menuItem("Browse instruments…", () => props.onOpenLibrary()),
+      menuItem(
+        fxCount() > 0 ? `Effect rack (${fxCount()})…` : "Effect rack…",
+        () => props.onOpenEffectRack(),
+      ),
+      menuSeparator,
+      menuItem(props.track.muted ? "Unmute" : "Mute", () => props.onToggleMute()),
+      menuItem(props.track.solo ? "Unsolo" : "Solo", () => props.onToggleSolo()),
+      menuSeparator,
+      menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 }),
+      menuItem("Move down", () => props.onMoveDown(), { disabled: props.isLast }),
+      menuItem("Duplicate track", () => props.onDuplicate()),
+      menuSeparator,
+      menuItem(
+        "Remove track",
+        () => {
+          if (confirm(`Remove track "${props.track.name}"?`)) props.onRemove();
+        },
+        { danger: true },
+      ),
+    ]);
+  }
+
   return (
     <div
       class="flex items-stretch gap-2 border-b border-(--color-border) bg-(--color-surface) shrink-0 sticky left-0 z-10 group"
       style={{ width: `${props.width}px`, height: `${props.height}px` }}
+      onContextMenu={onContextMenu}
     >
       <span
         class="inline-block w-1 my-2 rounded-sm shrink-0"

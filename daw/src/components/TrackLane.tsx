@@ -19,6 +19,7 @@ interface Props {
   onOpenClip: (clipId: number) => void;
   onToggleClipMute: (clipId: number) => void;
   onToggleClipLoop: (clipId: number) => void;
+  onClipContextMenu: (clipId: number, e: MouseEvent) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
   onClipMoveStart: (anchorClipId: number) => void;
   onClipMoveMove: (anchorClipId: number, dxBars: number) => void;
@@ -85,6 +86,7 @@ export default function TrackLane(props: Props): JSX.Element {
               onOpen={() => props.onOpenClip(clip.id)}
               onToggleMute={() => props.onToggleClipMute(clip.id)}
               onToggleLoop={() => props.onToggleClipLoop(clip.id)}
+              onContextMenu={(e) => props.onClipContextMenu(clip.id, e)}
               onMoveStart={props.onClipMoveStart}
               onMoveMove={props.onClipMoveMove}
               onMoveEnd={props.onClipMoveEnd}

@@ -24,6 +24,8 @@ import InstrumentLibrary from "./components/InstrumentLibrary";
 import EffectRack from "./components/EffectRack";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import Mixer from "./components/Mixer";
+import ContextMenuHost from "./components/ContextMenuHost";
+import { menuItem, menuSeparator, openContextMenu } from "./contextMenu";
 
 const DEFAULT_PIXELS_PER_BEAT = 64;
 const MIN_PIXELS_PER_BEAT = 16;
@@ -396,6 +398,45 @@ export default function App() {
     } else if (!selectedClipIds().has(clipId)) {
       selectClips([clipId]);
     }
+  }
+
+  /** Right-click on a clip in the arrangement. Selects the clip first (unless
+   *  it's already part of the selection — then the whole group is the target),
+   *  then opens a context menu of clip operations. */
+  function handleClipContextMenu(clipId: number, e: MouseEvent) {
+    if (!selectedClipIds().has(clipId)) selectClips([clipId]);
+    const s = session();
+    if (!s) return;
+    const info = findClipAndTrackIndex(s, clipId);
+    if (!info) return;
+    const clip = info.clip;
+    const sel = selectedClipIds();
+    const n = sel.size;
+    const multi = n > 1;
+    openContextMenu(e, [
+      menuItem("Edit notes", () => handleOpenClip(clipId)),
+      menuSeparator,
+      menuItem(multi ? `Duplicate ${n} clips` : "Duplicate", () => handleDuplicateSelectedClips(), {
+        hint: "⌘D",
+      }),
+      menuItem("Split at playhead", () => handleSplitClip(clipId), { disabled: multi, hint: "⌘E" }),
+      multi &&
+        menuItem(`Consolidate ${n} clips`, () => handleConsolidateSelectedClips(), { hint: "⌘J" }),
+      menuSeparator,
+      menuItem(multi ? `Copy ${n} clips` : "Copy", () => handleCopySelectedClips(), { hint: "⌘C" }),
+      menuItem(multi ? `Cut ${n} clips` : "Cut", () => handleCutSelectedClips(), { hint: "⌘X" }),
+      menuSeparator,
+      !multi && menuItem(clip.muted ? "Unmute clip" : "Mute clip", () => handleToggleClipMute(clipId)),
+      !multi &&
+        menuItem(clip.loop ? "Stop looping content" : "Loop content to fill", () =>
+          handleToggleClipLoop(clipId),
+        ),
+      !multi && menuSeparator,
+      menuItem(multi ? `Delete ${n} clips` : "Delete clip", () => handleRemoveSelectedClips(), {
+        danger: true,
+        hint: "⌫",
+      }),
+    ]);
   }
 
   async function handleChangeBpm(next: number) {
@@ -1107,6 +1148,7 @@ export default function App() {
                 onOpenClip={handleOpenClip}
                 onToggleClipMute={handleToggleClipMute}
                 onToggleClipLoop={handleToggleClipLoop}
+                onClipContextMenu={handleClipContextMenu}
                 onSeekBeat={handleSeek}
                 onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}
                 onAddTrack={handleAddTrack}
@@ -1228,6 +1270,7 @@ export default function App() {
       <Show when={showShortcuts()}>
         <ShortcutsOverlay onClose={() => setShowShortcuts(false)} />
       </Show>
+      <ContextMenuHost />
     </main>
   );
 }

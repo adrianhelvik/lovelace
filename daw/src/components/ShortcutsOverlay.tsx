@@ -45,6 +45,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-= / ${MOD}-- / ${MOD}-0`, "Zoom in / out / reset"],
       ["click ruler", "Seek · drag the ruler to set a loop region"],
       ["double-click clip", "Open the piano roll"],
+      ["right-click clip", "Context menu — edit · dup · split · copy · mute · loop · delete"],
       ["drag clip / right edge", "Move (selection moves together) / resize"],
       ["drag empty lane", "Create a clip"],
       ["Snap selector", "Clip grid: Off · 1 · 1/2 · 1/4 · 1/8 · 1/16 bar"],
@@ -77,6 +78,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
   {
     title: "Tracks",
     items: [
+      ["right-click header", "Track context menu (mute · solo · move · dup · remove)"],
       ["hover header → ↑ ↓", "Move track up / down"],
       ["hover header → ⧉", "Duplicate track"],
       ["hover header → ×", "Remove track"],
