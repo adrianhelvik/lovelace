@@ -18,13 +18,22 @@ const TRACK_COLORS = [
 
 const TRACK_HEIGHT = 100;
 const COLLAPSED_TRACK_HEIGHT = 28; // mini-view: just name + M/S
+const MIN_TRACK_HEIGHT = 60; // drag-resize floor (above which the controls still fit)
+const MAX_TRACK_HEIGHT = 400;
 const TRACK_HEADER_WIDTH = 200;
 const RULER_HEIGHT = 32;
 const MIN_BARS = 8;
 
-function trackRowHeight(track: { collapsed?: boolean }): number {
-  return track.collapsed ? COLLAPSED_TRACK_HEIGHT : TRACK_HEIGHT;
+function trackRowHeight(track: { collapsed?: boolean; height?: number }): number {
+  if (track.collapsed) return COLLAPSED_TRACK_HEIGHT;
+  const h = track.height;
+  if (typeof h === "number") {
+    return Math.max(MIN_TRACK_HEIGHT, Math.min(MAX_TRACK_HEIGHT, h));
+  }
+  return TRACK_HEIGHT;
 }
+
+export { MIN_TRACK_HEIGHT, MAX_TRACK_HEIGHT };
 
 interface Props {
   session: Session;
@@ -63,6 +72,7 @@ interface Props {
   onChangeTranspose: (trackId: number, semitones: number) => void;
   onChangeTrackColor: (trackId: number, color: string | undefined) => void;
   onToggleTrackCollapse: (trackId: number) => void;
+  onResizeTrack: (trackId: number, newHeight: number) => void;
   onMoveTrack: (trackId: number, delta: -1 | 1) => void;
   onDuplicateTrack: (trackId: number) => void;
   onRemoveTrack: (trackId: number) => void;
@@ -173,6 +183,7 @@ export default function Arrangement(props: Props): JSX.Element {
                 onChangeTranspose={(st) => props.onChangeTranspose(track.id, st)}
                 onChangeColor={(c) => props.onChangeTrackColor(track.id, c)}
                 onToggleCollapse={() => props.onToggleTrackCollapse(track.id)}
+                onResize={(h) => props.onResizeTrack(track.id, h)}
                 onMoveUp={() => props.onMoveTrack(track.id, -1)}
                 onMoveDown={() => props.onMoveTrack(track.id, 1)}
                 onDuplicate={() => props.onDuplicateTrack(track.id)}

@@ -63,6 +63,11 @@ pub struct Track {
     /// Cosmetic — playback is unaffected.
     #[serde(default)]
     pub collapsed: bool,
+    /// Per-track expanded row height in px (drag the header's bottom edge to
+    /// set). `None` falls back to the default. Cosmetic — the emitter ignores
+    /// it. `collapsed` overrides this entirely.
+    #[serde(default)]
+    pub height: Option<f64>,
 }
 
 /// One effect in a track's post-instrument chain. `kind` is a Lovelace effect
@@ -585,6 +590,7 @@ mod tests {
                 transpose: 0,
                 effects: vec![],
                 collapsed: false,
+                height: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -727,6 +733,7 @@ mod tests {
                     transpose: 0,
                     effects: vec![],
                     collapsed: false,
+                    height: None,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -758,6 +765,7 @@ mod tests {
                     transpose: 0,
                     effects: vec![],
                     collapsed: false,
+                    height: None,
                     color: None,
                     clips: vec![Clip {
                         id: 2,
@@ -886,6 +894,7 @@ mod tests {
                 transpose: 0,
                 effects: vec![],
                 collapsed: false,
+                height: None,
                 color: None,
                 clips: vec![
                     Clip {
@@ -976,6 +985,7 @@ mod tests {
                 transpose: 0,
                 effects: vec![],
                 collapsed: false,
+                height: None,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1150,6 +1160,7 @@ mod tests {
                 transpose: 0,
                 effects: vec![],
                 collapsed: false,
+                height: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1197,6 +1208,7 @@ mod tests {
                 transpose: 0,
                 effects: vec![],
                 collapsed: false,
+                height: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1836,6 +1848,7 @@ mod tests {
                 transpose: 0,
                 effects: vec![],
                 collapsed: false,
+                height: None,
                 color: None,
                 clips: vec![],
             }],

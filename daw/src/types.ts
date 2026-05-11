@@ -60,6 +60,10 @@ export interface Track {
   /** When true, the track renders as a slim "mini-view" in the arrangement
    *  (just name + mute/solo). Cosmetic — playback is unaffected. */
   collapsed?: boolean;
+  /** Per-track row height in px when expanded (drag the header's bottom edge
+   *  to set). When unset, falls back to the default; `collapsed` overrides
+   *  this entirely. Cosmetic — playback is unaffected. */
+  height?: number;
 }
 
 /** A named position on the arrangement timeline (a "locator"). Cosmetic /

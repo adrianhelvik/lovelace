@@ -1,4 +1,4 @@
-import { Show, type JSX } from "solid-js";
+import { Show, createSignal, type JSX } from "solid-js";
 import type { Track } from "../types";
 import InlineEdit from "./InlineEdit";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
@@ -26,6 +26,8 @@ interface Props {
   onChangeColor: (color: string | undefined) => void;
   /** Toggle the mini-view (track.collapsed). */
   onToggleCollapse: () => void;
+  /** Drag the bottom edge to a new px height (live during drag). */
+  onResize: (newHeight: number) => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDuplicate: () => void;
@@ -39,6 +41,40 @@ export default function TrackHeader(props: Props): JSX.Element {
   const fxCount = () => props.track.effects?.length ?? 0;
 
   const collapsed = () => !!props.track.collapsed;
+
+  // --- bottom-edge resize (vertical) -------------------------------------
+  // The drag updates a local delta signal — *not* `props.track.height` — so
+  // that Solid's <For> doesn't re-mount the track row mid-drag (which would
+  // drop the pointer capture). Commit happens once on pointer-up.
+  const [resizeDelta, setResizeDelta] = createSignal<number | null>(null);
+  let resizeStartY = 0;
+  let resizeStartH = 0;
+  function onResizePointerDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    resizeStartY = e.clientY;
+    resizeStartH = props.height;
+    setResizeDelta(0);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+  function onResizePointerMove(e: PointerEvent) {
+    if (resizeDelta() === null) return;
+    setResizeDelta(e.clientY - resizeStartY);
+  }
+  function onResizePointerUp(e: PointerEvent) {
+    const el = e.currentTarget as HTMLElement;
+    if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+    const d = resizeDelta();
+    setResizeDelta(null);
+    if (d !== null && Math.abs(d) > 0.5) props.onResize(resizeStartH + d);
+  }
+
+  /** Live height: drag overrides `props.height` until commit. */
+  const liveHeight = () => {
+    const d = resizeDelta();
+    return d === null ? props.height : Math.max(60, Math.min(400, resizeStartH + d));
+  };
 
   function onContextMenu(e: MouseEvent) {
     // Leave the text fields' native copy/paste menu alone.
@@ -74,8 +110,8 @@ export default function TrackHeader(props: Props): JSX.Element {
 
   return (
     <div
-      class="flex items-stretch gap-2 border-b border-(--color-border) bg-(--color-surface) shrink-0 sticky left-0 z-10 group"
-      style={{ width: `${props.width}px`, height: `${props.height}px` }}
+      class="relative flex items-stretch gap-2 border-b border-(--color-border) bg-(--color-surface) shrink-0 sticky left-0 z-10 group"
+      style={{ width: `${props.width}px`, height: `${liveHeight()}px` }}
       onContextMenu={onContextMenu}
     >
       <span
@@ -288,6 +324,19 @@ export default function TrackHeader(props: Props): JSX.Element {
           ×
         </button>
       </div>
+      {/* Bottom-edge resize handle (hidden when collapsed — the caret is the
+       *  way to grow it back). Spans the header width; cursor flips to a
+       *  vertical resize while hovering. */}
+      <Show when={!collapsed()}>
+        <div
+          class="absolute left-0 right-0 bottom-0 h-1 cursor-row-resize hover:bg-(--color-accent)/40"
+          onPointerDown={onResizePointerDown}
+          onPointerMove={onResizePointerMove}
+          onPointerUp={onResizePointerUp}
+          onPointerCancel={onResizePointerUp}
+          title="drag to resize this track"
+        />
+      </Show>
     </div>
   );
 }

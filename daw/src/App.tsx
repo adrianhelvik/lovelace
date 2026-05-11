@@ -759,6 +759,22 @@ export default function App() {
     );
   }
 
+  /** Set a track's expanded row height (clamped). Called live during the
+   *  bottom-edge drag; history coalesces the run into one undo step. */
+  function handleResizeTrack(trackId: number, newHeight: number) {
+    const clamped = Math.max(60, Math.min(400, Math.round(newHeight)));
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId ? { ...t, height: clamped } : t,
+            ),
+          }
+        : s,
+    );
+  }
+
   /** Toggle a track's mini-view (cosmetic — playback is unaffected). */
   function handleToggleTrackCollapse(trackId: number) {
     history.beginTransaction();
@@ -1532,6 +1548,7 @@ export default function App() {
                 onChangeTranspose={handleChangeTranspose}
                 onChangeTrackColor={handleChangeTrackColor}
                 onToggleTrackCollapse={handleToggleTrackCollapse}
+                onResizeTrack={handleResizeTrack}
                 onMoveTrack={handleMoveTrack}
                 onDuplicateTrack={handleDuplicateTrack}
                 onRemoveTrack={handleRemoveTrack}
