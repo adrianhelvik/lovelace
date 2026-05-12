@@ -103,6 +103,8 @@ pub fn default_session() -> Session {
                 name: None,
                 transpose: 0,
                 loop_clip: false,
+                fade_in_beats: 0.0,
+                fade_out_beats: 0.0,
                 gain: 1.0,
                 color: None,
                 muted: false,

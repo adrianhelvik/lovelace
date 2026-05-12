@@ -25,6 +25,12 @@ export interface Clip {
   loop?: boolean;
   /** Per-clip gain (0..1) — multiplies note velocities at emit. Default 1.0. */
   gain?: number;
+  /** Fade-in length (beats) — note velocities ramp 0→1 over this span from the
+   *  clip's start, per onset. 0 / absent disables. */
+  fade_in_beats?: number;
+  /** Fade-out length (beats) — note velocities ramp 1→0 over this span up to
+   *  the clip's end, per onset. 0 / absent disables. */
+  fade_out_beats?: number;
   /** Optional clip colour (CSS hex) overriding the track colour. Cosmetic. */
   color?: string;
 }
@@ -135,6 +141,19 @@ export function effectiveClipNotes(clip: Clip, beatsPerBar: number): Note[] {
   const spanBeats = clip.length_bars * beatsPerBar;
   const xpose = clip.transpose ?? 0;
   const gain = clip.gain ?? 1;
+  const fadeIn = Math.max(0, clip.fade_in_beats ?? 0);
+  const fadeOut = Math.max(0, clip.fade_out_beats ?? 0);
+  // Velocity multiplier for a note onset at `start` beats (within the whole
+  // slot — fades span looped tiles). Mirrors the Rust `clip_note_events`.
+  const fadeAt = (start: number): number => {
+    let f = 1;
+    if (fadeIn > EPS && start < fadeIn) f *= Math.max(0, Math.min(1, start / fadeIn));
+    if (fadeOut > EPS) {
+      const toEnd = spanBeats - start;
+      if (toEnd < fadeOut) f *= Math.max(0, Math.min(1, toEnd / fadeOut));
+    }
+    return f;
+  };
   const bake = (n: Note, offset: number): Note | null => {
     if (n.muted) return null;
     const start = offset + Math.max(0, n.start_beats);
@@ -145,7 +164,7 @@ export function effectiveClipNotes(clip: Clip, beatsPerBar: number): Note[] {
       pitch: Math.max(0, Math.min(127, n.pitch + xpose)),
       start_beats: start,
       length_beats: end - start,
-      velocity: Math.max(0, Math.min(1, n.velocity * gain)),
+      velocity: Math.max(0, Math.min(1, n.velocity * gain * fadeAt(start))),
     };
   };
   if (!clip.loop) {

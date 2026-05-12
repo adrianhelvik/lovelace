@@ -597,6 +597,22 @@ export default function PianoRoll(props: Props): JSX.Element {
     props.onChange({ ...props.clip, gain: Math.abs(v - 1) < 1e-9 ? undefined : v });
   }
 
+  /** Clip fades, in beats. Clamped to [0, clip length]; `undefined` at 0. */
+  const clipLengthBeats = () => props.clip.length_bars * props.beatsPerBar;
+  const clipFadeIn = () => props.clip.fade_in_beats ?? 0;
+  const clipFadeOut = () => props.clip.fade_out_beats ?? 0;
+  const fadeStep = () => Math.max(0.25, props.beatsPerBar / 4); // a quarter-bar
+  function setClipFadeIn(beats: number) {
+    const v = Math.max(0, Math.min(clipLengthBeats(), Math.round(beats * 16) / 16));
+    props.onChange({ ...props.clip, fade_in_beats: v < 1e-6 ? undefined : v });
+  }
+  function setClipFadeOut(beats: number) {
+    const v = Math.max(0, Math.min(clipLengthBeats(), Math.round(beats * 16) / 16));
+    props.onChange({ ...props.clip, fade_out_beats: v < 1e-6 ? undefined : v });
+  }
+  /** Compact beat label: "0", "1", "1.5", "2.25"… (no trailing zeros). */
+  const fmtBeats = (b: number) => (Math.round(b * 100) / 100).toString();
+
   /** Effective colour: the clip's own colour, else the track colour. */
   const clipColor = () => props.clip.color ?? props.trackColor;
   const [colorOpen, setColorOpen] = createSignal(false);
@@ -1030,6 +1046,55 @@ export default function PianoRoll(props: Props): JSX.Element {
               class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
               onClick={() => setClipGain(clipGain() + 0.05)}
               title="louder (max 100%)"
+            >
+              +
+            </button>
+          </div>
+          <div class="flex items-center gap-1 text-[10px] font-mono text-(--color-text-muted) tabular shrink-0" title="clip fades (beats) — ramp note velocities at the clip edges">
+            <span class="uppercase tracking-wider">F</span>
+            <span title="fade in" class="text-(--color-text-dim)">⟩</span>
+            <button
+              class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              onClick={() => setClipFadeIn(clipFadeIn() - fadeStep())}
+              title="shorter fade-in"
+            >
+              −
+            </button>
+            <span
+              class="w-7 text-center cursor-pointer hover:text-(--color-text)"
+              classList={{ "text-(--color-accent-bright)": clipFadeIn() > 0 }}
+              onDblClick={() => setClipFadeIn(0)}
+              title="fade-in length in beats (double-click to clear)"
+            >
+              {fmtBeats(clipFadeIn())}b
+            </span>
+            <button
+              class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              onClick={() => setClipFadeIn(clipFadeIn() + fadeStep())}
+              title="longer fade-in"
+            >
+              +
+            </button>
+            <span title="fade out" class="text-(--color-text-dim) pl-0.5">⟨</span>
+            <button
+              class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              onClick={() => setClipFadeOut(clipFadeOut() - fadeStep())}
+              title="shorter fade-out"
+            >
+              −
+            </button>
+            <span
+              class="w-7 text-center cursor-pointer hover:text-(--color-text)"
+              classList={{ "text-(--color-accent-bright)": clipFadeOut() > 0 }}
+              onDblClick={() => setClipFadeOut(0)}
+              title="fade-out length in beats (double-click to clear)"
+            >
+              {fmtBeats(clipFadeOut())}b
+            </span>
+            <button
+              class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              onClick={() => setClipFadeOut(clipFadeOut() + fadeStep())}
+              title="longer fade-out"
             >
               +
             </button>

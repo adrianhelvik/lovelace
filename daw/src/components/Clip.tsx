@@ -73,6 +73,12 @@ export default function Clip(props: Props): JSX.Element {
   });
 
   const totalBeats = () => displayLengthBars() * props.beatsPerBar;
+  // Fade regions as a fraction of the clip width (clamped so they never
+  // overflow). Drawn as a darkening wedge from each edge.
+  const fadeInFrac = () =>
+    Math.max(0, Math.min(1, (props.clip.fade_in_beats ?? 0) / Math.max(1e-9, totalBeats())));
+  const fadeOutFrac = () =>
+    Math.max(0, Math.min(1, (props.clip.fade_out_beats ?? 0) / Math.max(1e-9, totalBeats())));
   const label = () =>
     props.clip.name && props.clip.name.length > 0
       ? props.clip.name
@@ -214,6 +220,24 @@ export default function Clip(props: Props): JSX.Element {
       title="drag to move · shift-click to multi-select · drag right edge to resize · double-click to edit notes"
     >
       <div class="absolute inset-0 bg-gradient-to-b from-white/10 to-black/20 pointer-events-none" />
+      <Show when={fadeInFrac() > 1e-4}>
+        <div
+          class="absolute inset-y-0 left-0 pointer-events-none"
+          style={{
+            width: `${fadeInFrac() * 100}%`,
+            background: "linear-gradient(to right, rgba(0,0,0,0.6), rgba(0,0,0,0))",
+          }}
+        />
+      </Show>
+      <Show when={fadeOutFrac() > 1e-4}>
+        <div
+          class="absolute inset-y-0 right-0 pointer-events-none"
+          style={{
+            width: `${fadeOutFrac() * 100}%`,
+            background: "linear-gradient(to left, rgba(0,0,0,0.6), rgba(0,0,0,0))",
+          }}
+        />
+      </Show>
       <div class="absolute top-1 left-2 right-11 flex items-center gap-1 text-[11px] font-medium text-white/90 pointer-events-none">
         <span class="truncate">{label()}</span>
         <Show when={(props.clip.transpose ?? 0) !== 0}>

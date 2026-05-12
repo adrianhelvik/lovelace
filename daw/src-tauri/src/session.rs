@@ -213,10 +213,37 @@ pub struct Clip {
     /// it attenuates the clip relative to its track. Default 1.0.
     #[serde(default = "default_volume")]
     pub gain: f64,
+    /// Fade-in length (in beats) — note velocities ramp 0→1 over this span from
+    /// the clip's start (per note onset). 0 disables. Default 0.
+    #[serde(default)]
+    pub fade_in_beats: f64,
+    /// Fade-out length (in beats) — note velocities ramp 1→0 over this span up
+    /// to the clip's end. 0 disables. Default 0.
+    #[serde(default)]
+    pub fade_out_beats: f64,
     /// Optional clip colour (a CSS hex like `#61afef`) overriding the track
     /// colour in the UI. Purely cosmetic — not used by the emitter.
     #[serde(default)]
     pub color: Option<String>,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            start_bars: 0.0,
+            length_bars: 1.0,
+            notes: Vec::new(),
+            name: None,
+            muted: false,
+            transpose: 0,
+            loop_clip: false,
+            gain: 1.0,
+            fade_in_beats: 0.0,
+            fade_out_beats: 0.0,
+            color: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -470,7 +497,25 @@ pub(crate) fn clip_note_events(clip: &Clip, beats_per_bar: f64) -> Vec<(f64, f64
     let clip_len_beats = clip.length_bars * beats_per_bar;
     let pitch_of = |p: u8| (p as i32 + clip.transpose).clamp(0, 127) as u8;
     let gain = clip.gain.clamp(0.0, 1.0);
-    let vel_of = |v: f32| ((v as f64) * gain).clamp(0.0, 1.0) as f32;
+    // Fade envelope (over the whole slot, so a looped clip fades across the tile
+    // sequence): velocities ramp 0→1 over the first `fade_in_beats` and 1→0 over
+    // the last `fade_out_beats`, evaluated at each note's onset.
+    let fade_in = clip.fade_in_beats.max(0.0);
+    let fade_out = clip.fade_out_beats.max(0.0);
+    let fade_at = |start: f64| -> f64 {
+        let mut f = 1.0_f64;
+        if fade_in > EPS && start < fade_in {
+            f *= (start / fade_in).clamp(0.0, 1.0);
+        }
+        if fade_out > EPS {
+            let to_end = clip_len_beats - start;
+            if to_end < fade_out {
+                f *= (to_end / fade_out).clamp(0.0, 1.0);
+            }
+        }
+        f
+    };
+    let vel_of = |v: f32, start: f64| ((v as f64) * gain * fade_at(start)).clamp(0.0, 1.0) as f32;
 
     // One placement of the clip's notes, shifted by `offset` beats and clamped
     // to the slot.
@@ -486,7 +531,7 @@ pub(crate) fn clip_note_events(clip: &Clip, beats_per_bar: f64) -> Vec<(f64, f64
             let end = (start + n.length_beats).min(clip_len_beats);
             let len = (end - start).max(0.0);
             if len > EPS {
-                out.push((start, len, pitch_of(n.pitch), vel_of(n.velocity)));
+                out.push((start, len, pitch_of(n.pitch), vel_of(n.velocity, start)));
             }
         }
     };
@@ -693,6 +738,8 @@ mod tests {
                     name: None,
                     transpose: 0,
                     loop_clip: false,
+                    fade_in_beats: 0.0,
+                    fade_out_beats: 0.0,
                     gain: 1.0,
                     color: None,
                     muted: false,
@@ -841,6 +888,8 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        fade_in_beats: 0.0,
+                        fade_out_beats: 0.0,
                         gain: 1.0,
                         color: None,
                         muted: false,
@@ -878,6 +927,8 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        fade_in_beats: 0.0,
+                        fade_out_beats: 0.0,
                         gain: 1.0,
                         color: None,
                         muted: false,
@@ -1013,6 +1064,8 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        fade_in_beats: 0.0,
+                        fade_out_beats: 0.0,
                         gain: 1.0,
                         color: None,
                         muted: false,
@@ -1031,6 +1084,8 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        fade_in_beats: 0.0,
+                        fade_out_beats: 0.0,
                         gain: 1.0,
                         color: None,
                         muted: false,
@@ -1109,6 +1164,8 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        fade_in_beats: 0.0,
+                        fade_out_beats: 0.0,
                         gain: 1.0,
                         color: None,
                         muted: false,
@@ -1127,6 +1184,8 @@ mod tests {
                         name: None,
                         transpose: 0,
                         loop_clip: false,
+                        fade_in_beats: 0.0,
+                        fade_out_beats: 0.0,
                         gain: 1.0,
                         color: None,
                         muted: false,
@@ -1175,6 +1234,8 @@ mod tests {
             name: None,
             transpose: 0,
             loop_clip: false,
+            fade_in_beats: 0.0,
+            fade_out_beats: 0.0,
             gain: 1.0,
             color: None,
             muted: false,
@@ -1288,6 +1349,8 @@ mod tests {
                     name: None,
                     transpose: 0,
                     loop_clip: false,
+                    fade_in_beats: 0.0,
+                    fade_out_beats: 0.0,
                     gain: 1.0,
                     color: None,
                     muted: false,
@@ -1341,6 +1404,8 @@ mod tests {
                     name: None,
                     transpose: 0,
                     loop_clip: false,
+                    fade_in_beats: 0.0,
+                    fade_out_beats: 0.0,
                     gain: 1.0,
                     color: None,
                     muted: false,
@@ -1605,6 +1670,8 @@ mod tests {
                 name: None,
                 transpose: 0,
                 loop_clip: false,
+                fade_in_beats: 0.0,
+                fade_out_beats: 0.0,
                 gain: 1.0,
                 color: None,
                 muted: false,
@@ -1617,6 +1684,8 @@ mod tests {
                 name: None,
                 transpose: 0,
                 loop_clip: false,
+                fade_in_beats: 0.0,
+                fade_out_beats: 0.0,
                 gain: 1.0,
                 color: None,
                 muted: true,
@@ -1905,6 +1974,36 @@ mod tests {
         let session = three_note_session(); // gain defaults to 1.0
         let lace = session.to_lace().expect("emit");
         assert!(!lace.contains("velocity:"), "unity gain should not emit velocity attrs: {lace}");
+    }
+
+    #[test]
+    fn clip_fades_scale_note_velocities_at_onset() {
+        // 8-beat clip (2 bars @ 4/4), a note every beat at velocity 0.8.
+        let mut clip = Clip {
+            id: 1,
+            start_bars: 0.0,
+            length_bars: 2.0,
+            fade_in_beats: 2.0,
+            fade_out_beats: 2.0,
+            notes: (0..8)
+                .map(|i| Note { pitch: 60, start_beats: i as f64, length_beats: 0.5, velocity: 0.8, muted: false })
+                .collect(),
+            ..Default::default()
+        };
+        let vel: Vec<f32> = clip_note_events(&clip, 4.0).iter().map(|e| e.3).collect();
+        assert_eq!(vel.len(), 8);
+        assert!((vel[0] - 0.0).abs() < 1e-4, "onset at 0 should be silenced by the fade-in: {vel:?}");
+        assert!((vel[1] - 0.4).abs() < 1e-4, "onset at 1 (half through a 2-beat fade-in): {vel:?}");
+        assert!((vel[2] - 0.8).abs() < 1e-4, "onset at 2 is past the fade-in: {vel:?}");
+        assert!((vel[6] - 0.8).abs() < 1e-4, "onset at 6 is just before the fade-out: {vel:?}");
+        assert!((vel[7] - 0.4).abs() < 1e-4, "onset at 7 (1 beat from the end, 2-beat fade-out): {vel:?}");
+        // Clearing the fades restores full velocity everywhere.
+        clip.fade_in_beats = 0.0;
+        clip.fade_out_beats = 0.0;
+        assert!(
+            clip_note_events(&clip, 4.0).iter().all(|e| (e.3 - 0.8).abs() < 1e-4),
+            "no fades → all notes at their stored velocity",
+        );
     }
 
     #[test]
