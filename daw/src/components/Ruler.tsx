@@ -133,11 +133,24 @@ export default function Ruler(props: Props): JSX.Element {
     target.addEventListener("pointercancel", up);
   }
 
+  /** The first bar **after** marker `m` that another marker (or the end of the
+   *  arrangement) sits on — the natural end of the "section" `m` starts. */
+  function sectionEndBar(m: Marker): number {
+    let end = props.totalBars;
+    for (const other of props.markers) {
+      if (other.bar > m.bar && other.bar < end) end = other.bar;
+    }
+    return Math.max(m.bar + 1, end);
+  }
+
   function onMarkerContextMenu(e: MouseEvent, m: Marker) {
     e.preventDefault();
     e.stopPropagation();
     openContextMenu(e, [
       menuItem(`Go to "${m.name}"`, () => props.onSeekBeat(m.bar * props.beatsPerBar)),
+      menuItem("Loop this section", () =>
+        props.onSetLoop(m.bar * props.beatsPerBar, sectionEndBar(m) * props.beatsPerBar),
+      ),
       menuItem("Rename marker…", () => {
         const next = window.prompt("Marker name", m.name);
         if (next != null && next.trim() !== "") props.onRenameMarker(m.id, next.trim());
