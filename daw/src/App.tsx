@@ -425,9 +425,19 @@ export default function App() {
   async function handleBounce() {
     const s = session();
     if (!s) return;
+    // If a loop region is set, offer to bounce just that span (Cancel = whole song).
+    const region = transport.loopRegion();
+    let range: [number, number] | null = null;
+    if (region && region[1] > region[0]) {
+      const bpb = s.time_signature[0];
+      const lbl = `bars ${(region[0] / bpb + 1).toFixed(2).replace(/\.00$/, "")}–${(region[1] / bpb + 1).toFixed(2).replace(/\.00$/, "")}`;
+      if (confirm(`A loop region is set (${lbl}). Bounce just that range?\n\nOK = export the region · Cancel = export the whole song`)) {
+        range = [region[0], region[1]];
+      }
+    }
     setBounceStatus("rendering…");
     try {
-      const result = await bounceToWav(s);
+      const result = await bounceToWav(s, range);
       if (result) {
         const slash = result.path.lastIndexOf("/");
         const name = slash >= 0 ? result.path.slice(slash + 1) : result.path;

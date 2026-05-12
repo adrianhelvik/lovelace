@@ -139,21 +139,40 @@ fn import_midi(path: String) -> Result<Session, String> {
     midi::smf_to_session(&bytes)
 }
 
+/// Render the session to a WAV file. When `start_beat`/`end_beat` describe a
+/// valid range (`end_beat > start_beat >= 0`, both finite) only those bars are
+/// written — the whole song is still rendered, then sliced, so the audio inside
+/// the region is bit-for-bit what playback produces. Pass `0.0`/`0.0` (or any
+/// empty/negative range) to bounce the whole song.
 #[tauri::command]
-fn bounce_session(session: Session, path: String) -> Result<(), String> {
+fn bounce_session(
+    session: Session,
+    path: String,
+    start_beat: f64,
+    end_beat: f64,
+) -> Result<(), String> {
     let lace = session.to_lace().map_err(|e| e.to_string())?;
     let duration = estimate_duration_seconds(&session);
-    lovelace::render(
-        &lace,
-        &path,
-        lovelace::RenderConfig {
-            sample_rate: SAMPLE_RATE as f64,
-            duration_seconds: duration,
-            channels: CHANNELS as usize,
-            rng_seed: None,
-        },
-    )
-    .map_err(|e| format!("bounce: {e}"))?;
+    let cfg = lovelace::RenderConfig {
+        sample_rate: SAMPLE_RATE as f64,
+        duration_seconds: duration,
+        channels: CHANNELS as usize,
+        rng_seed: None,
+    };
+    let region = end_beat.is_finite()
+        && start_beat.is_finite()
+        && start_beat >= 0.0
+        && end_beat > start_beat;
+    if !region {
+        return lovelace::render(&lace, &path, cfg).map_err(|e| format!("bounce: {e}"));
+    }
+    let samples = lovelace::render_to_samples(&lace, &cfg).map_err(|e| format!("bounce: {e}"))?;
+    let frames_per_beat = SAMPLE_RATE as f64 * 60.0 / session.bpm.max(1.0);
+    let ch = CHANNELS as usize;
+    let lo = ((start_beat * frames_per_beat).round() as usize * ch).min(samples.len());
+    let hi = ((end_beat * frames_per_beat).round() as usize * ch).min(samples.len());
+    lovelace::write_wav(&path, &samples[lo..hi.max(lo)], SAMPLE_RATE, CHANNELS)
+        .map_err(|e| format!("bounce: {e}"))?;
     Ok(())
 }
 

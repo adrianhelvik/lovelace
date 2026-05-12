@@ -90,15 +90,19 @@ export async function saveProjectTo(session: Session, path: string): Promise<voi
   await invoke("save_project", { session, path });
 }
 
+/** Bounce the session to a WAV file. When `range` is given (`[startBeat,
+ *  endBeat]` in beats) only those bars are written; otherwise the whole song. */
 export async function bounceToWav(
   session: Session,
+  range?: [number, number] | null,
 ): Promise<{ path: string } | null> {
   const path = await saveDialog({
-    defaultPath: "bounce.wav",
+    defaultPath: range ? "bounce-region.wav" : "bounce.wav",
     filters: [{ name: "WAV Audio", extensions: ["wav"] }],
   });
   if (!path) return null;
-  await invoke("bounce_session", { session, path });
+  const [startBeat, endBeat] = range ?? [0, 0];
+  await invoke("bounce_session", { session, path, startBeat, endBeat });
   return { path };
 }
 
