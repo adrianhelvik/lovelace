@@ -558,9 +558,9 @@ export default function App() {
     );
   }
 
-  /** Apply `color` (or clear it back to the track colour) to every selected
-   *  clip in one undo step. Called from the clip context menu's swatch row. */
-  function handleColorSelectedClips(color: string | undefined) {
+  /** Apply `patch(clip)` (a partial override) to every selected clip in one
+   *  undo step. Backs the clip context menu's bulk edits. */
+  function patchSelectedClips(patch: (c: Clip) => Partial<Clip>) {
     const ids = selectedClipIds();
     if (ids.size === 0) return;
     history.beginTransaction();
@@ -570,11 +570,17 @@ export default function App() {
             ...s,
             tracks: s.tracks.map((t) => ({
               ...t,
-              clips: t.clips.map((c) => (ids.has(c.id) ? { ...c, color } : c)),
+              clips: t.clips.map((c) => (ids.has(c.id) ? { ...c, ...patch(c) } : c)),
             })),
           }
         : s,
     );
+  }
+
+  /** Apply `color` (or clear it back to the track colour) to every selected
+   *  clip in one undo step. Called from the clip context menu's swatch row. */
+  function handleColorSelectedClips(color: string | undefined) {
+    patchSelectedClips(() => ({ color }));
   }
 
   /** Right-click on a clip in the arrangement. Selects the clip first (unless
@@ -590,6 +596,11 @@ export default function App() {
     const sel = selectedClipIds();
     const n = sel.size;
     const multi = n > 1;
+    const bpb = beatsPerBar();
+    const oneBarFade = (c: Clip) => Math.min(bpb, c.length_bars * bpb); // 1 bar, capped at the clip length
+    const anyFades = s.tracks
+      .flatMap((t) => t.clips)
+      .some((c) => sel.has(c.id) && ((c.fade_in_beats ?? 0) > 0 || (c.fade_out_beats ?? 0) > 0));
     openContextMenu(e, [
       menuItem("Edit notes", () => handleOpenClip(clipId)),
       !multi && menuItem("Rename clip…", () => handleRenameClip(clipId), { hint: "F2" }),
@@ -607,6 +618,10 @@ export default function App() {
       menuSwatches(multi ? `Colour (${n} clips)` : "Colour", CLIP_COLORS, clip.color, handleColorSelectedClips, {
         clearLabel: "Track colour",
       }),
+      menuSeparator,
+      menuItem(multi ? `Fade in 1 bar (${n})` : "Fade in 1 bar", () => patchSelectedClips((c) => ({ fade_in_beats: oneBarFade(c) }))),
+      menuItem(multi ? `Fade out 1 bar (${n})` : "Fade out 1 bar", () => patchSelectedClips((c) => ({ fade_out_beats: oneBarFade(c) }))),
+      anyFades && menuItem("Clear fades", () => patchSelectedClips(() => ({ fade_in_beats: undefined, fade_out_beats: undefined }))),
       menuSeparator,
       !multi && menuItem(clip.muted ? "Unmute clip" : "Mute clip", () => handleToggleClipMute(clipId)),
       !multi &&
