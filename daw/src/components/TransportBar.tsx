@@ -31,8 +31,8 @@ interface Props {
   swing: number;
   /** Master output peak (linear) for the L/R channels. */
   level: { l: number; r: number };
-  onPlayPause: () => void;
-  onStop: () => void;
+  /** Play↔stop toggle (Space). Stopping rewinds to the start. */
+  onPlayStop: () => void;
   onToggleLoop: () => void;
   onClearLoop: () => void;
   /** Set the loop region (beats) — used by the ÷2 / ×2 / nudge buttons. */
@@ -147,17 +147,10 @@ export default function TransportBar(props: Props): JSX.Element {
         <button
           class="transport-button"
           classList={{ "transport-button-active": isPlaying() }}
-          onClick={props.onPlayPause}
-          title={isPlaying() ? "Pause (Space)" : "Play (Space)"}
+          onClick={props.onPlayStop}
+          title={isPlaying() ? "Stop (Space) — rewinds to the start" : "Play (Space)"}
         >
-          {isPlaying() ? "Pause" : "Play"}
-        </button>
-        <button
-          class="transport-button"
-          onClick={props.onStop}
-          title="Stop"
-        >
-          Stop
+          {isPlaying() ? "Stop" : "Play"}
         </button>
         <div class="flex items-center">
           <button

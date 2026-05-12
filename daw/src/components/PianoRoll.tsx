@@ -89,7 +89,10 @@ type Drag =
       // Where each *selected* note started, by index, so they all move together.
       origins: Array<{ index: number; startBeats: number; pitch: number }>;
       pointerStartX: number;
-      pointerStartY: number;
+      // The pointer's Y in grid-content space at press time. Vertical moves snap
+      // to *which row the cursor is over* (floor-difference), not to a rounded
+      // pixel delta — so the grabbed note tracks the cursor row-for-row.
+      pointerStartGridY: number;
     }
   | { kind: "resize"; noteIndices: number[]; originLength: number; pointerStartX: number }
   | { kind: "velocity"; noteIndex: number; stripTop: number; alsoSelected: number[] }
@@ -168,6 +171,10 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [hoverPitch, setHoverPitch] = createSignal<number | null>(null);
 
   let gridRef: HTMLDivElement | undefined;
+  // The note/grid layer inside the scroll viewport. The ruler is a sticky
+  // sibling that occupies `RULER_HEIGHT` of flow above it, so pointer maths
+  // must be relative to *this* element, not the scroll container.
+  let gridContentRef: HTMLDivElement | undefined;
   let keysScrollRef: HTMLDivElement | undefined;
 
   // Center the view on the existing notes' pitch range on first mount
@@ -214,14 +221,13 @@ export default function PianoRoll(props: Props): JSX.Element {
     return (MAX_PITCH - pitch) * ROW_HEIGHT;
   }
 
-  /** Pointer position in grid *content* pixels (accounting for scroll). */
+  /** Pointer position in grid *content* pixels — i.e. relative to the
+   *  note/grid layer's top-left. The element scrolls with the content, so its
+   *  client rect already folds in the scroll offset *and* the ruler's height. */
   function eventToGridXY(e: MouseEvent | PointerEvent): { x: number; y: number } {
-    if (!gridRef) return { x: 0, y: 0 };
-    const rect = gridRef.getBoundingClientRect();
-    return {
-      x: e.clientX - rect.left + gridRef.scrollLeft,
-      y: e.clientY - rect.top + gridRef.scrollTop,
-    };
+    if (!gridContentRef) return { x: 0, y: 0 };
+    const rect = gridContentRef.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }
 
   function eventToCell(e: MouseEvent | PointerEvent): { beat: number; pitch: number } {
@@ -383,7 +389,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         kind: "move",
         origins,
         pointerStartX: e.clientX,
-        pointerStartY: e.clientY,
+        pointerStartGridY: eventToGridXY(e).y,
       });
     } else {
       const note = props.clip.notes[idx]!;
@@ -407,7 +413,12 @@ export default function PianoRoll(props: Props): JSX.Element {
 
     if (d.kind === "move") {
       const dxRaw = (e.clientX - d.pointerStartX) * beatsPerPx;
-      const dyRows = Math.round((e.clientY - d.pointerStartY) / ROW_HEIGHT);
+      // Rows crossed = (row under cursor now) − (row under cursor at press).
+      // Flooring both ends, rather than rounding the pixel delta, means the
+      // note shifts exactly when the cursor enters the next row.
+      const dyRows =
+        Math.floor(eventToGridXY(e).y / ROW_HEIGHT) -
+        Math.floor(d.pointerStartGridY / ROW_HEIGHT);
       // Snap the *delta* (anchored on the first note) so the group keeps shape.
       const anchor = d.origins[0]!;
       const dx = snap(Math.max(0, anchor.startBeats + dxRaw)) - anchor.startBeats;
@@ -1367,6 +1378,7 @@ export default function PianoRoll(props: Props): JSX.Element {
 
           {/* Grid + notes */}
           <div
+            ref={gridContentRef}
             data-grid
             class="relative cursor-cell select-none"
             style={{ width: `${gridWidth()}px`, height: `${gridHeight()}px` }}

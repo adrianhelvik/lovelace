@@ -174,7 +174,7 @@ export default function App() {
 
       if (e.code === "Space" && !mod) {
         e.preventDefault();
-        handlePlayPause();
+        handlePlayStop();
         return;
       }
       if (e.key === "Escape") {
@@ -500,11 +500,14 @@ export default function App() {
     }
   }
 
-  async function handlePlayPause() {
+  /** Space / the transport button: a play↔stop toggle. Stopping rewinds to the
+   *  start (the backend's stop resets the cursor to 0), so press-space ×3 is
+   *  play → stop → play-from-the-top — what you'd expect from any DAW. */
+  async function handlePlayStop() {
     const s = session();
     if (!s) return;
     if (transport.state() === "playing") {
-      await transport.pause();
+      await transport.stop();
     } else {
       await transport.play(s);
     }
@@ -1959,8 +1962,7 @@ export default function App() {
         masterVolume={masterVolume()}
         swing={swing()}
         level={transport.level()}
-        onPlayPause={handlePlayPause}
-        onStop={handleStop}
+        onPlayStop={handlePlayStop}
         onToggleLoop={() => transport.toggleLoop(bpm())}
         onClearLoop={() => transport.clearLoop(bpm())}
         onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}

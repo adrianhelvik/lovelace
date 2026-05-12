@@ -10,7 +10,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
   {
     title: "Transport",
     items: [
-      ["Space", "Play / pause"],
+      ["Space", "Play / stop (stop rewinds to the start)"],
       ["Esc", "Stop (or close the piano roll / mixer)"],
       ["L", "Toggle loop"],
       ["M", "Show / hide the mixer"],
