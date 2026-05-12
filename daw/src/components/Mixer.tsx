@@ -244,8 +244,8 @@ export default function Mixer(props: Props): JSX.Element {
                     </div>
                   </Show>
 
-                  {/* volume fader */}
-                  <div class="flex-1 min-h-0 py-1">
+                  {/* volume fader (dim when an automation curve overrides it) */}
+                  <div class="flex-1 min-h-0 py-1" classList={{ "opacity-40": (track().automation?.volume?.length ?? 0) >= 2 }}>
                     <VFader
                       value={vol()}
                       max={VOL_MAX}
@@ -255,7 +255,7 @@ export default function Mixer(props: Props): JSX.Element {
                     />
                   </div>
                   <span class="text-[9px] font-mono text-center text-(--color-text-dim) tabular">
-                    {vol().toFixed(2)}
+                    {(track().automation?.volume?.length ?? 0) >= 2 ? "auto" : vol().toFixed(2)}
                   </span>
 
                   <div class="flex gap-1">

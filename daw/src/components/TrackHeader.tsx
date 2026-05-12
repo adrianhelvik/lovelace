@@ -68,6 +68,10 @@ export default function TrackHeader(props: Props): JSX.Element {
   const fxCount = () => props.track.effects?.length ?? 0;
 
   const collapsed = () => !!props.track.collapsed;
+  // A param is "automated" once its curve has ≥2 points — the emitter then uses
+  // the curve instead of the static slider value, so the slider is shown dim.
+  const volAutomated = () => (props.track.automation?.volume?.length ?? 0) >= 2;
+  const panAutomated = () => (props.track.automation?.pan?.length ?? 0) >= 2;
 
   function onHeaderClick(e: MouseEvent) {
     // Dead-space click selects; sliders / buttons / inputs / inline-edits
@@ -276,7 +280,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           </button>
         </div>
         <div class="flex items-center gap-1.5 text-[9px] font-mono text-(--color-text-muted) tabular">
-          <span class="w-3 shrink-0">V</span>
+          <span class="w-3 shrink-0" classList={{ "text-(--color-accent)": volAutomated() }} title={volAutomated() ? "volume is automated (the curve overrides this slider)" : undefined}>{volAutomated() ? "Vᵃ" : "V"}</span>
           <input
             type="range"
             min="0"
@@ -287,12 +291,13 @@ export default function TrackHeader(props: Props): JSX.Element {
               props.onChangeVolume(Number(e.currentTarget.value))
             }
             class="flex-1 h-1 accent-(--color-accent)"
-            title={`volume ${volume().toFixed(2)}`}
+            classList={{ "opacity-40": volAutomated() }}
+            title={volAutomated() ? "automated — edit the curve on the lane" : `volume ${volume().toFixed(2)}`}
           />
           <span class="w-7 text-right shrink-0">{volume().toFixed(2)}</span>
         </div>
         <div class="flex items-center gap-1.5 text-[9px] font-mono text-(--color-text-muted) tabular">
-          <span class="w-3 shrink-0">P</span>
+          <span class="w-3 shrink-0" classList={{ "text-(--color-accent)": panAutomated() }} title={panAutomated() ? "pan is automated (the curve overrides this slider)" : undefined}>{panAutomated() ? "Pᵃ" : "P"}</span>
           <input
             type="range"
             min="-1"
@@ -302,7 +307,8 @@ export default function TrackHeader(props: Props): JSX.Element {
             onInput={(e) => props.onChangePan(Number(e.currentTarget.value))}
             onDblClick={() => props.onChangePan(0)}
             class="flex-1 h-1 accent-(--color-accent)"
-            title={`pan ${pan().toFixed(2)} (double-click to centre)`}
+            classList={{ "opacity-40": panAutomated() }}
+            title={panAutomated() ? "automated — edit the curve on the lane" : `pan ${pan().toFixed(2)} (double-click to centre)`}
           />
           <span class="w-7 text-right shrink-0">
             {pan() === 0 ? "C" : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
