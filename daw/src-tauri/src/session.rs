@@ -109,7 +109,8 @@ pub struct AutoPoint {
 /// One effect in a track's post-instrument chain. `kind` is a Lovelace effect
 /// name (`lpf`, `reverb`, `delay`, …) and `params` are its positional
 /// arguments. The DAW's effect catalog (frontend) is the source of valid
-/// shapes; the emitter just renders `kind(params…)`.
+/// shapes; the emitter renders `kind(params…)`, swapping in a `line { … }`
+/// envelope for any param that carries an automation curve.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EffectSpec {
     pub kind: String,
@@ -120,14 +121,35 @@ pub struct EffectSpec {
     /// also fills in for older project files that predate this field.
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Per-parameter automation curves, keyed by the param's positional index.
+    /// A curve with ≥2 points overrides the static `params[i]` at emit time —
+    /// emitted as `kind(…, line { … }, …)`. (`#[serde(default)]` fills in an
+    /// empty map for older project files.)
+    #[serde(default)]
+    pub param_automation: std::collections::HashMap<usize, Vec<AutoPoint>>,
+}
+
+impl Default for EffectSpec {
+    fn default() -> Self {
+        Self {
+            kind: String::new(),
+            params: Vec::new(),
+            enabled: true,
+            param_automation: std::collections::HashMap::new(),
+        }
+    }
 }
 
 impl EffectSpec {
-    fn to_call(&self) -> String {
+    fn to_call(&self, beats_per_bar: f64) -> String {
         let args = self
             .params
             .iter()
-            .map(|p| format_float(*p))
+            .enumerate()
+            .map(|(i, p)| {
+                automation_curve_lace(self.param_automation.get(&i), 1.0, beats_per_bar)
+                    .unwrap_or_else(|| format_float(*p))
+            })
             .collect::<Vec<_>>()
             .join(", ");
         format!("{}({})", self.kind, args)
@@ -342,7 +364,7 @@ impl Session {
             let mut body = t.instrument.clone();
             for fx in t.effects.iter().filter(|fx| fx.enabled) {
                 body.push_str(" -> ");
-                body.push_str(&fx.to_call());
+                body.push_str(&fx.to_call(beats_per_bar));
             }
             buf.push_str(&format!("synth s_{} {{\n  out = {}\n}}\n\n", t.id, body));
         }
@@ -1548,16 +1570,8 @@ mod tests {
         let mut session = three_note_session();
         session.tracks[0].instrument = "saw(@pitch)".into();
         session.tracks[0].effects = vec![
-            EffectSpec {
-                kind: "lpf".into(),
-                params: vec![1200.0, 0.4],
-                enabled: true,
-            },
-            EffectSpec {
-                kind: "drive".into(),
-                params: vec![0.5],
-                enabled: true,
-            },
+            EffectSpec { kind: "lpf".into(), params: vec![1200.0, 0.4], ..Default::default() },
+            EffectSpec { kind: "drive".into(), params: vec![0.5], ..Default::default() },
         ];
         let lace = session.to_lace().expect("emit must succeed");
         assert!(
@@ -1581,13 +1595,49 @@ mod tests {
     }
 
     #[test]
+    fn effect_param_automation_emits_a_line_envelope() {
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "saw(@pitch)".into();
+        // lpf(cutoff, resonance) with the cutoff (param 0) automated 8000→200
+        // over two bars (8 beats @ 4/4).
+        let mut pa = std::collections::HashMap::new();
+        pa.insert(
+            0usize,
+            vec![AutoPoint { beat: 0.0, value: 8000.0 }, AutoPoint { beat: 8.0, value: 200.0 }],
+        );
+        session.tracks[0].effects = vec![EffectSpec {
+            kind: "lpf".into(),
+            params: vec![8000.0, 0.4],
+            param_automation: pa,
+            ..Default::default()
+        }];
+        let lace = session.to_lace().expect("emit");
+        assert!(
+            lace.contains("-> lpf(line { ") && lace.contains("8000") && lace.contains("200") && lace.contains("}, 0.4)"),
+            "automated cutoff should emit a `line {{ … }}` envelope as the first arg:\n{lace}",
+        );
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{lace}", parsed.errors);
+        let samples = render_to_samples(
+            &lace,
+            &RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None },
+        )
+        .expect("render");
+        assert!(samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max) > 0.01, "produced silence");
+        // A curve with <2 points is ignored — the static value stays.
+        session.tracks[0].effects[0].param_automation.insert(0, vec![AutoPoint { beat: 0.0, value: 8000.0 }]);
+        let lace2 = session.to_lace().expect("emit");
+        assert!(lace2.contains("lpf(8000.0, 0.4)") && !lace2.contains("line {"), "single-point curve must not emit a line:\n{lace2}");
+    }
+
+    #[test]
     fn disabled_effects_are_skipped_in_the_chain() {
         let mut session = three_note_session();
         session.tracks[0].instrument = "saw(@pitch)".into();
         session.tracks[0].effects = vec![
-            EffectSpec { kind: "lpf".into(), params: vec![1200.0, 0.4], enabled: true },
-            EffectSpec { kind: "drive".into(), params: vec![0.5], enabled: false }, // bypassed
-            EffectSpec { kind: "reverb".into(), params: vec![0.6, 0.5, 0.3], enabled: true },
+            EffectSpec { kind: "lpf".into(), params: vec![1200.0, 0.4], ..Default::default() },
+            EffectSpec { kind: "drive".into(), params: vec![0.5], enabled: false, ..Default::default() }, // bypassed
+            EffectSpec { kind: "reverb".into(), params: vec![0.6, 0.5, 0.3], ..Default::default() },
         ];
         let lace = session.to_lace().expect("emit must succeed");
         assert!(
@@ -1615,7 +1665,7 @@ mod tests {
         let fx = |kind: &str, params: Vec<f64>| EffectSpec {
             kind: kind.into(),
             params,
-            enabled: true,
+            ..Default::default()
         };
         // One entry per `EFFECT_CATALOG` kind in `daw/src/effects.ts` (with its
         // default params) — keep these two lists in sync.

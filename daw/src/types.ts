@@ -43,6 +43,10 @@ export interface EffectSpec {
   /** When false, the effect is bypassed — kept in the rack, skipped in the
    *  emitted chain. Absent is treated as true. */
   enabled?: boolean;
+  /** Per-parameter automation curves, keyed by the param's positional index.
+   *  A curve with ≥2 points overrides the static `params[i]` at emit time
+   *  (emitted as `kind(…, line { … }, …)`). */
+  param_automation?: Record<number, AutoPoint[]>;
 }
 
 export interface Track {
