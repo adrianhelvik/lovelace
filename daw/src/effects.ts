@@ -18,9 +18,13 @@ export interface EffectDef {
 }
 
 /** Post-instrument effects the rack can add. Each renders as
- *  `… -> kind(p1, p2, …)` in the emitted `.lace`. Every kind here is covered
- *  by a render test in `daw/src-tauri/src/session.rs`. */
+ *  `… -> kind(p1, p2, …)` in the emitted `.lace`, in catalog order within a
+ *  track's chain. Every kind here is covered by a render test in
+ *  `daw/src-tauri/src/session.rs` (`catalog_effect_kinds_render_in_a_chain`).
+ *  Grouped filters → dynamics → EQ → distortion → modulation → time so the
+ *  "add effect" menu reads top-to-bottom like a console strip. */
 export const EFFECT_CATALOG: EffectDef[] = [
+  // ── Filters ────────────────────────────────────────────────────────────
   {
     kind: "lpf",
     label: "Low-pass filter",
@@ -40,6 +44,98 @@ export const EFFECT_CATALOG: EffectDef[] = [
     ],
   },
   {
+    kind: "bpf",
+    label: "Band-pass filter",
+    description: "Passes a band around the centre frequency, attenuating the rest.",
+    params: [
+      { name: "cutoff", unit: "Hz", min: 50, max: 16000, step: 10, default: 1000 },
+      { name: "resonance", min: 0, max: 1, step: 0.01, default: 0.5 },
+    ],
+  },
+  {
+    kind: "ladder",
+    label: "Ladder filter",
+    description: "4-pole Moog-style low-pass that self-oscillates at high resonance.",
+    params: [
+      { name: "cutoff", unit: "Hz", min: 50, max: 16000, step: 10, default: 1200 },
+      { name: "resonance", min: 0, max: 1, step: 0.01, default: 0.5 },
+    ],
+  },
+  // ── Dynamics ───────────────────────────────────────────────────────────
+  {
+    kind: "compress",
+    label: "Compressor",
+    description: "Levels out dynamics above the threshold by the chosen ratio.",
+    params: [
+      { name: "threshold", unit: "dB", min: -60, max: 0, step: 1, default: -20 },
+      { name: "ratio", min: 1, max: 20, step: 0.5, default: 4 },
+      { name: "attack", unit: "s", min: 0.001, max: 0.5, step: 0.001, default: 0.01 },
+      { name: "release", unit: "s", min: 0.01, max: 1, step: 0.01, default: 0.1 },
+    ],
+  },
+  {
+    kind: "limit",
+    label: "Limiter",
+    description: "Brick-wall ceiling — catches peaks without audible pumping.",
+    params: [
+      { name: "ceiling", unit: "dB", min: -12, max: 0, step: 0.1, default: -0.3 },
+      { name: "release", unit: "s", min: 0.01, max: 1, step: 0.01, default: 0.05 },
+    ],
+  },
+  {
+    kind: "gate",
+    label: "Noise gate",
+    description: "Mutes signal below the threshold — tightens up tails and bleed.",
+    params: [
+      { name: "threshold", unit: "dB", min: -80, max: 0, step: 1, default: -36 },
+      { name: "attack", unit: "s", min: 0.0001, max: 0.2, step: 0.001, default: 0.004 },
+      { name: "release", unit: "s", min: 0.001, max: 1, step: 0.01, default: 0.08 },
+    ],
+  },
+  {
+    kind: "transient",
+    label: "Transient shaper",
+    description: "Adds or softens the attack and sustain of percussive material.",
+    params: [
+      { name: "attack", min: -1, max: 2, step: 0.05, default: 0.5 },
+      { name: "sustain", min: -1, max: 2, step: 0.05, default: 0 },
+      { name: "mix", min: 0, max: 1, step: 0.01, default: 1 },
+    ],
+  },
+  // ── EQ ─────────────────────────────────────────────────────────────────
+  {
+    kind: "eq",
+    label: "Shelf EQ",
+    description: "Low- and high-shelf tone control.",
+    params: [
+      { name: "low freq", unit: "Hz", min: 30, max: 1000, step: 10, default: 120 },
+      { name: "low gain", unit: "dB", min: -24, max: 24, step: 0.5, default: 0 },
+      { name: "high freq", unit: "Hz", min: 1000, max: 16000, step: 50, default: 8000 },
+      { name: "high gain", unit: "dB", min: -24, max: 24, step: 0.5, default: 0 },
+    ],
+  },
+  {
+    kind: "eq_peak",
+    label: "Parametric band",
+    description: "A single bell — boost or cut a frequency with an adjustable Q.",
+    params: [
+      { name: "freq", unit: "Hz", min: 30, max: 16000, step: 10, default: 1000 },
+      { name: "gain", unit: "dB", min: -24, max: 24, step: 0.5, default: 0 },
+      { name: "Q", min: 0.3, max: 10, step: 0.1, default: 1 },
+    ],
+  },
+  {
+    kind: "tilt",
+    label: "Tilt EQ",
+    description: "Pivots the spectrum around a point — darker on one side, brighter on the other.",
+    params: [
+      { name: "amount", unit: "dB", min: -24, max: 24, step: 0.5, default: 0 },
+      { name: "pivot", unit: "Hz", min: 60, max: 12000, step: 10, default: 1200 },
+      { name: "mix", min: 0, max: 1, step: 0.01, default: 1 },
+    ],
+  },
+  // ── Distortion ─────────────────────────────────────────────────────────
+  {
     kind: "drive",
     label: "Overdrive",
     description: "Asymmetric soft-clipping warmth and grit.",
@@ -52,6 +148,26 @@ export const EFFECT_CATALOG: EffectDef[] = [
     params: [{ name: "amount", min: 0, max: 1, step: 0.01, default: 0.4 }],
   },
   {
+    kind: "exciter",
+    label: "Exciter",
+    description: "Adds bright synthetic harmonics above a cutoff for air and presence.",
+    params: [
+      { name: "amount", min: 0, max: 1, step: 0.01, default: 0.5 },
+      { name: "cutoff", unit: "Hz", min: 500, max: 12000, step: 100, default: 4500 },
+      { name: "mix", min: 0, max: 1, step: 0.01, default: 1 },
+    ],
+  },
+  {
+    kind: "wavefold",
+    label: "Wavefolder",
+    description: "Folds the waveform back on itself — rich, metallic harmonics.",
+    params: [
+      { name: "amount", min: 0, max: 10, step: 0.1, default: 2 },
+      { name: "symmetry", min: -1, max: 1, step: 0.05, default: 0 },
+      { name: "mix", min: 0, max: 1, step: 0.01, default: 1 },
+    ],
+  },
+  {
     kind: "bitcrush",
     label: "Bitcrush",
     description: "Reduces bit depth and sample rate for lo-fi crunch.",
@@ -60,6 +176,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
       { name: "downsample", min: 1, max: 32, step: 1, default: 4 },
     ],
   },
+  // ── Modulation ─────────────────────────────────────────────────────────
   {
     kind: "chorus",
     label: "Chorus",
@@ -68,6 +185,17 @@ export const EFFECT_CATALOG: EffectDef[] = [
       { name: "rate", unit: "Hz", min: 0.1, max: 8, step: 0.05, default: 1.5 },
       { name: "depth", min: 0, max: 1, step: 0.01, default: 0.5 },
       { name: "mix", min: 0, max: 1, step: 0.01, default: 0.4 },
+    ],
+  },
+  {
+    kind: "doubler",
+    label: "Doubler",
+    description: "A short detuned delay tap — thickens a single voice into two.",
+    params: [
+      { name: "time", unit: "s", min: 0.005, max: 0.08, step: 0.001, default: 0.022 },
+      { name: "depth", unit: "s", min: 0, max: 0.02, step: 0.0005, default: 0.0035 },
+      { name: "rate", unit: "Hz", min: 0.05, max: 3, step: 0.05, default: 0.35 },
+      { name: "mix", min: 0, max: 1, step: 0.01, default: 0.5 },
     ],
   },
   {
@@ -80,6 +208,37 @@ export const EFFECT_CATALOG: EffectDef[] = [
       { name: "mix", min: 0, max: 1, step: 0.01, default: 1 },
     ],
   },
+  {
+    kind: "vibrato",
+    label: "Vibrato",
+    description: "Periodic pitch modulation.",
+    params: [
+      { name: "rate", unit: "Hz", min: 0.05, max: 12, step: 0.05, default: 5 },
+      { name: "depth", unit: "s", min: 0, max: 0.01, step: 0.0005, default: 0.004 },
+      { name: "mix", min: 0, max: 1, step: 0.01, default: 1 },
+    ],
+  },
+  {
+    kind: "flanger",
+    label: "Flanger",
+    description: "Sweeping comb filter with feedback — jet-plane whoosh.",
+    params: [
+      { name: "rate", unit: "Hz", min: 0.05, max: 5, step: 0.05, default: 0.5 },
+      { name: "depth", min: 0, max: 1, step: 0.01, default: 0.7 },
+      { name: "feedback", min: 0, max: 0.95, step: 0.01, default: 0.5 },
+    ],
+  },
+  {
+    kind: "phaser",
+    label: "Phaser",
+    description: "Sweeping all-pass stages — swirly, vowel-like motion.",
+    params: [
+      { name: "rate", unit: "Hz", min: 0.05, max: 5, step: 0.05, default: 0.5 },
+      { name: "depth", min: 0, max: 1, step: 0.01, default: 0.7 },
+      { name: "stages", min: 2, max: 12, step: 1, default: 4 },
+    ],
+  },
+  // ── Time-based ─────────────────────────────────────────────────────────
   {
     kind: "delay",
     label: "Delay",

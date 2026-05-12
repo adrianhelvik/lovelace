@@ -1617,15 +1617,32 @@ mod tests {
             params,
             enabled: true,
         };
+        // One entry per `EFFECT_CATALOG` kind in `daw/src/effects.ts` (with its
+        // default params) — keep these two lists in sync.
         let chain = vec![
-            fx("lpf", vec![3000.0, 0.4]),
-            fx("hpf", vec![120.0, 0.3]),
+            fx("lpf", vec![2000.0, 0.4]),
+            fx("hpf", vec![150.0, 0.3]),
+            fx("bpf", vec![1000.0, 0.5]),
+            fx("ladder", vec![1200.0, 0.5]),
+            fx("compress", vec![-20.0, 4.0, 0.01, 0.1]),
+            fx("limit", vec![-0.3, 0.05]),
+            fx("gate", vec![-36.0, 0.004, 0.08]),
+            fx("transient", vec![0.5, 0.0, 1.0]),
+            fx("eq", vec![120.0, 0.0, 8000.0, 0.0]),
+            fx("eq_peak", vec![1000.0, 0.0, 1.0]),
+            fx("tilt", vec![0.0, 1200.0, 1.0]),
             fx("drive", vec![0.3]),
             fx("saturate", vec![0.4]),
-            fx("chorus", vec![1.5, 0.5, 0.4]),
-            fx("tremolo", vec![4.0, 0.5, 1.0]),
+            fx("exciter", vec![0.5, 4500.0, 1.0]),
+            fx("wavefold", vec![2.0, 0.0, 1.0]),
             fx("bitcrush", vec![8.0, 4.0]),
-            fx("delay", vec![0.25, 0.4, 0.3]),
+            fx("chorus", vec![1.5, 0.5, 0.4]),
+            fx("doubler", vec![0.022, 0.0035, 0.35, 0.5]),
+            fx("tremolo", vec![4.0, 0.5, 1.0]),
+            fx("vibrato", vec![5.0, 0.004, 1.0]),
+            fx("flanger", vec![0.5, 0.7, 0.5]),
+            fx("phaser", vec![0.5, 0.7, 4.0]),
+            fx("delay", vec![0.25, 0.35, 0.3]),
             fx("reverb", vec![0.6, 0.5, 0.3]),
         ];
         for fx in &chain {
