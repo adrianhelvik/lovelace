@@ -76,6 +76,15 @@ pub struct Track {
     /// new-clip from the arrangement lane). Cosmetic — playback is unaffected.
     #[serde(default)]
     pub locked: bool,
+    /// When true, this is a *group* (folder) track: it has no instrument or
+    /// clips of its own and produces no audio — it's a container. Its `muted` /
+    /// `solo` / `volume` fold into its member tracks at emit time.
+    #[serde(default)]
+    pub is_group: bool,
+    /// The id of the group (folder) track this track belongs to, if any. Group
+    /// tracks themselves are never nested (`group_id` is `None` for a group).
+    #[serde(default)]
+    pub group_id: Option<u32>,
 }
 
 /// One effect in a track's post-instrument chain. `kind` is a Lovelace effect
@@ -226,22 +235,39 @@ impl Session {
             .unwrap_or(1)
             .max(1);
 
-        // Solo overrides mute logic: if any track is soloed, only soloed tracks play.
+        // Group (folder) tracks: a lookup `id -> &Track` for the folders, plus a
+        // helper that resolves a track's parent folder (if any). Folder tracks
+        // produce no audio of their own — their mute / solo / volume fold into
+        // their members below.
+        let groups: std::collections::HashMap<u32, &Track> = self
+            .tracks
+            .iter()
+            .filter(|t| t.is_group)
+            .map(|t| (t.id, t))
+            .collect();
+        let group_of = |t: &Track| -> Option<&Track> { t.group_id.and_then(|gid| groups.get(&gid).copied()) };
+
+        // Solo overrides mute: if anything (a track *or* a folder) is soloed,
+        // only soloed things play. A member of a soloed folder counts as soloed;
+        // a member whose folder is muted counts as muted.
         let any_solo = self.tracks.iter().any(|t| t.solo);
         let track_active = |t: &Track| -> bool {
+            let g = group_of(t);
             if any_solo {
-                t.solo
+                t.solo || g.is_some_and(|g| g.solo)
             } else {
-                !t.muted
+                !t.muted && !g.is_some_and(|g| g.muted)
             }
         };
+        // Volume contributed by a track's parent folder (1.0 when none).
+        let group_volume = |t: &Track| -> f64 { group_of(t).map_or(1.0, |g| g.volume) };
 
         let total_song_beats = max_bars as f64 * beats_per_bar;
 
         let mut buf = String::new();
         buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
 
-        for t in &self.tracks {
+        for t in self.tracks.iter().filter(|t| !t.is_group) {
             let mut body = t.instrument.clone();
             for fx in t.effects.iter().filter(|fx| fx.enabled) {
                 body.push_str(" -> ");
@@ -250,13 +276,14 @@ impl Session {
             buf.push_str(&format!("synth s_{} {{\n  out = {}\n}}\n\n", t.id, body));
         }
 
-        // Each track is decomposed into one or more monophonic "voice lanes"
-        // (greedy interval colouring) so overlapping / simultaneous notes
-        // render as real polyphony — one `track` per lane, summed in the
+        // Each (non-folder) track is decomposed into one or more monophonic
+        // "voice lanes" (greedy interval colouring) so overlapping / simultaneous
+        // notes render as real polyphony — one `track` per lane, summed in the
         // section with `+`. A note-free track still gets one silent lane.
         let track_lanes: Vec<(&Track, Vec<Vec<NoteEvent>>)> = self
             .tracks
             .iter()
+            .filter(|t| !t.is_group)
             .map(|t| {
                 let events = track_note_events(t, beats_per_bar);
                 let lanes = if events.is_empty() {
@@ -296,9 +323,10 @@ impl Session {
             if !track_active(t) {
                 continue;
             }
-            // Master volume folds into each lane's gain — scaling the sum of
-            // the lanes is the same as scaling each one.
-            let eff_volume = t.volume * self.master_volume;
+            // Master volume (and the parent folder's volume) folds into each
+            // lane's gain — scaling the sum of the lanes is the same as scaling
+            // each one.
+            let eff_volume = t.volume * group_volume(t) * self.master_volume;
             let lane_count = lanes.len();
             for li in 0..lane_count {
                 let mut line =
@@ -600,6 +628,8 @@ mod tests {
                 collapsed: false,
                 height: None,
                 locked: false,
+                is_group: false,
+                group_id: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -744,6 +774,8 @@ mod tests {
                     collapsed: false,
                     height: None,
                     locked: false,
+                    is_group: false,
+                    group_id: None,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -777,6 +809,8 @@ mod tests {
                     collapsed: false,
                     height: None,
                     locked: false,
+                    is_group: false,
+                    group_id: None,
                     color: None,
                     clips: vec![Clip {
                         id: 2,
@@ -907,6 +941,8 @@ mod tests {
                 collapsed: false,
                 height: None,
                 locked: false,
+                is_group: false,
+                group_id: None,
                 color: None,
                 clips: vec![
                     Clip {
@@ -999,6 +1035,8 @@ mod tests {
                 collapsed: false,
                 height: None,
                 locked: false,
+                is_group: false,
+                group_id: None,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1175,6 +1213,8 @@ mod tests {
                 collapsed: false,
                 height: None,
                 locked: false,
+                is_group: false,
+                group_id: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1224,6 +1264,8 @@ mod tests {
                 collapsed: false,
                 height: None,
                 locked: false,
+                is_group: false,
+                group_id: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1865,6 +1907,8 @@ mod tests {
                 collapsed: false,
                 height: None,
                 locked: false,
+                is_group: false,
+                group_id: None,
                 color: None,
                 clips: vec![],
             }],
@@ -1884,5 +1928,62 @@ mod tests {
         assert!(lace.contains("r:1"), "expected rest, got: {}", lace);
         let result = Parser::parse(&lace);
         assert!(result.errors.is_empty(), "errors: {:#?}", result.errors);
+    }
+
+    /// `multi_track_session()` with track 1 wrapped in a new folder track
+    /// (id 10), inserted ahead of it. Track 2 stays top-level.
+    fn grouped_session() -> Session {
+        let mut s = multi_track_session();
+        s.tracks[0].group_id = Some(10);
+        let mut g = s.tracks[0].clone();
+        g.id = 10;
+        g.name = "Group".into();
+        g.instrument = String::new();
+        g.clips = vec![];
+        g.is_group = true;
+        g.group_id = None;
+        s.tracks.insert(0, g);
+        s
+    }
+
+    #[test]
+    fn folder_track_emits_no_audio_but_parses() {
+        let lace = grouped_session().to_lace().expect("emit must succeed");
+        assert!(!lace.contains("s_10"), "folder track must not emit a synth: {lace}");
+        assert!(!lace.contains("t_10"), "folder track must not emit a track: {lace}");
+        assert!(lace.contains("synth s_1"));
+        assert!(lace.contains("synth s_2"));
+        let result = Parser::parse(&lace);
+        assert!(result.errors.is_empty(), "parse errors: {:#?}\n{lace}", result.errors);
+    }
+
+    #[test]
+    fn muted_folder_silences_its_members_only() {
+        let mut s = grouped_session();
+        s.tracks[0].muted = true; // the folder
+        let lace = s.to_lace().expect("emit must succeed");
+        assert!(!lace.contains("t_1:"), "member of a muted folder should be silent: {lace}");
+        assert!(lace.contains("t_2:"), "an ungrouped track should still play: {lace}");
+        assert!(Parser::parse(&lace).errors.is_empty());
+    }
+
+    #[test]
+    fn soloed_folder_plays_only_its_members() {
+        let mut s = grouped_session();
+        s.tracks[0].solo = true; // the folder
+        let lace = s.to_lace().expect("emit must succeed");
+        assert!(lace.contains("t_1:"), "member of a soloed folder should play: {lace}");
+        assert!(!lace.contains("t_2:"), "ungrouped track should be muted by the folder solo: {lace}");
+        assert!(Parser::parse(&lace).errors.is_empty());
+    }
+
+    #[test]
+    fn folder_volume_multiplies_member_volume() {
+        let mut s = grouped_session();
+        s.tracks[0].volume = 0.5; // the folder
+        s.tracks[1].volume = 0.5; // track 1, the member
+        let lace = s.to_lace().expect("emit must succeed");
+        assert!(lace.contains("volume(0.25)"), "0.5 * 0.5 should fold to 0.25: {lace}");
+        assert!(Parser::parse(&lace).errors.is_empty());
     }
 }

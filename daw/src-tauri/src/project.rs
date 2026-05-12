@@ -91,6 +91,8 @@ pub fn default_session() -> Session {
             collapsed: false,
             height: None,
             locked: false,
+            is_group: false,
+            group_id: None,
             color: None,
             clips: vec![Clip {
                 id: 1,

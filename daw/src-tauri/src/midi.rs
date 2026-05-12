@@ -7,7 +7,7 @@
 //! 1..127. Muted clips are skipped; track mute/solo are mixer state, not data,
 //! so they don't affect the export.
 
-use crate::session::{clip_note_events, Session};
+use crate::session::{clip_note_events, Session, Track};
 
 /// Ticks per quarter note. 480 divides cleanly by 2/3/4/5/6/8 — plenty of
 /// resolution for the 1/64-note grid the DAW edits at.
@@ -17,11 +17,15 @@ pub fn session_to_smf(session: &Session) -> Vec<u8> {
     let beats_per_bar = session.time_signature.0 as f64;
     let mut out = Vec::new();
 
+    // Group (folder) tracks carry no notes — they're skipped so the SMF only
+    // contains real instrument tracks (plus the conductor track).
+    let tracks: Vec<&Track> = session.tracks.iter().filter(|t| !t.is_group).collect();
+
     // ---- header chunk ----
     out.extend_from_slice(b"MThd");
     out.extend_from_slice(&6u32.to_be_bytes());
     out.extend_from_slice(&1u16.to_be_bytes()); // format 1 (multi-track)
-    out.extend_from_slice(&((session.tracks.len() as u16) + 1).to_be_bytes());
+    out.extend_from_slice(&((tracks.len() as u16) + 1).to_be_bytes());
     out.extend_from_slice(&(TPQN as u16).to_be_bytes());
 
     // ---- conductor track: tempo, time signature, name ----
@@ -46,8 +50,8 @@ pub fn session_to_smf(session: &Session) -> Vec<u8> {
         push_chunk(&mut out, b"MTrk", &ev);
     }
 
-    // ---- one MIDI track per session track ----
-    for (i, track) in session.tracks.iter().enumerate() {
+    // ---- one MIDI track per (non-folder) session track ----
+    for (i, track) in tracks.iter().enumerate() {
         let channel = (i as u8) & 0x0F;
         // (tick, is_note_on, key, velocity)
         let mut raw: Vec<(u32, bool, u8, u8)> = Vec::new();
@@ -402,6 +406,8 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
             collapsed: false,
             height: None,
             locked: false,
+            is_group: false,
+            group_id: None,
             color: None,
         });
     }
@@ -528,6 +534,8 @@ mod tests {
                     collapsed: false,
                     height: None,
                     locked: false,
+                    is_group: false,
+                    group_id: None,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -559,6 +567,8 @@ mod tests {
                     collapsed: false,
                     height: None,
                     locked: false,
+                    is_group: false,
+                    group_id: None,
                     color: None,
                     clips: vec![
                         Clip {
@@ -625,6 +635,8 @@ mod tests {
                 collapsed: false,
                 height: None,
                 locked: false,
+                is_group: false,
+                group_id: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
