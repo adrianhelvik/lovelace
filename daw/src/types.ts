@@ -76,6 +76,21 @@ export interface Track {
   /** The id of the group (folder) track this track belongs to, if any. Group
    *  tracks themselves are never nested (`group_id` is unset for a group). */
   group_id?: number;
+  /** Parameter automation curves, keyed by parameter name (`"volume"`,
+   *  `"pan"`). When a curve has ≥2 points it overrides the static value at emit
+   *  time (emitted as `|> volume(line { … })`). */
+  automation?: Record<string, AutoPoint[]>;
+  /** Which automation curve (param name) is shown overlaid on this track's
+   *  lane in the arrangement, if any. Cosmetic UI state. */
+  automation_view?: string;
+}
+
+/** One breakpoint of a parameter-automation curve. `beat` is the absolute
+ *  timeline position (in beats, 0-based); `value` is the parameter value
+ *  there. Points are linearly interpolated. */
+export interface AutoPoint {
+  beat: number;
+  value: number;
 }
 
 /** A named position on the arrangement timeline (a "locator"). Cosmetic /

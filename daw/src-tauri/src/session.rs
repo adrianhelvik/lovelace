@@ -85,6 +85,25 @@ pub struct Track {
     /// tracks themselves are never nested (`group_id` is `None` for a group).
     #[serde(default)]
     pub group_id: Option<u32>,
+    /// Parameter automation curves, keyed by parameter name (`"volume"`,
+    /// `"pan"`). When a curve has at least two points it overrides the static
+    /// `volume` / `pan` at emit time — emitted as `|> volume(line { … })`.
+    #[serde(default)]
+    pub automation: std::collections::HashMap<String, Vec<AutoPoint>>,
+    /// Which automation curve (param name) is currently shown overlaid on this
+    /// track's lane in the arrangement, if any. Cosmetic — playback unaffected.
+    #[serde(default)]
+    pub automation_view: Option<String>,
+}
+
+/// One breakpoint of a parameter-automation curve. `beat` is the absolute
+/// position on the timeline (in beats, 0-based); `value` is the parameter's
+/// value there. Points are linearly interpolated; the curve holds the first
+/// value before the first point and the last value after the last.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AutoPoint {
+    pub beat: f64,
+    pub value: f64,
 }
 
 /// One effect in a track's post-instrument chain. `kind` is a Lovelace effect
@@ -129,6 +148,31 @@ fn format_float(v: f64) -> String {
     } else {
         format!("{}", v)
     }
+}
+
+/// Render a parameter-automation curve as a Lovelace `line { … }` envelope, with
+/// every breakpoint value multiplied by `scale` (used to fold a parent folder's
+/// + the master's volume into a volume curve). Times are written in bars
+/// (`0`, `2bars`, `1.5bars`, …) so the curve tracks the musical timeline.
+/// Returns `None` when there are fewer than two points (nothing to interpolate).
+fn automation_curve_lace(points: Option<&Vec<AutoPoint>>, scale: f64, beats_per_bar: f64) -> Option<String> {
+    let points = points?;
+    if points.len() < 2 {
+        return None;
+    }
+    let mut pts: Vec<&AutoPoint> = points.iter().collect();
+    pts.sort_by(|a, b| a.beat.partial_cmp(&b.beat).unwrap_or(std::cmp::Ordering::Equal));
+    let bpb = if beats_per_bar > 0.0 { beats_per_bar } else { 4.0 };
+    let body = pts
+        .iter()
+        .map(|p| {
+            let bars = (p.beat.max(0.0)) / bpb;
+            let time = if bars.abs() < 1e-9 { "0".to_string() } else { format!("{}bars", format_float(bars)) };
+            format!("{}: {}", time, format_float(p.value * scale))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("line {{ {body} }}"))
 }
 
 /// Format a note velocity for the `(velocity: …)` attribute. Velocities are
@@ -326,16 +370,25 @@ impl Session {
             // Master volume (and the parent folder's volume) folds into each
             // lane's gain — scaling the sum of the lanes is the same as scaling
             // each one.
-            let eff_volume = t.volume * group_volume(t) * self.master_volume;
+            let vol_scale = group_volume(t) * self.master_volume;
+            let eff_volume = t.volume * vol_scale;
+            // An automation curve (≥2 points) overrides the static value; the
+            // breakpoints are scaled by the same fold-in factor.
+            let volume_transform = automation_curve_lace(t.automation.get("volume"), vol_scale, beats_per_bar)
+                .map(|env| format!(" |> volume({env})"))
+                .or_else(|| ((eff_volume - 1.0).abs() > 1e-6).then(|| format!(" |> volume({})", format_float(eff_volume))));
+            let pan_transform = automation_curve_lace(t.automation.get("pan"), 1.0, beats_per_bar)
+                .map(|env| format!(" |> pan({env})"))
+                .or_else(|| (t.pan.abs() > 1e-6).then(|| format!(" |> pan({})", format_float(t.pan))));
             let lane_count = lanes.len();
             for li in 0..lane_count {
                 let mut line =
                     format!("{}:{}bars", lane_ident("t", t.id, li, lane_count), max_bars);
-                if (eff_volume - 1.0).abs() > 1e-6 {
-                    line.push_str(&format!(" |> volume({})", format_float(eff_volume)));
+                if let Some(v) = &volume_transform {
+                    line.push_str(v);
                 }
-                if t.pan.abs() > 1e-6 {
-                    line.push_str(&format!(" |> pan({})", format_float(t.pan)));
+                if let Some(p) = &pan_transform {
+                    line.push_str(p);
                 }
                 if t.transpose != 0 {
                     line.push_str(&format!(" |> transpose({})", t.transpose));
@@ -630,6 +683,8 @@ mod tests {
                 locked: false,
                 is_group: false,
                 group_id: None,
+                automation: Default::default(),
+                automation_view: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -776,6 +831,8 @@ mod tests {
                     locked: false,
                     is_group: false,
                     group_id: None,
+                    automation: Default::default(),
+                    automation_view: None,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -811,6 +868,8 @@ mod tests {
                     locked: false,
                     is_group: false,
                     group_id: None,
+                    automation: Default::default(),
+                    automation_view: None,
                     color: None,
                     clips: vec![Clip {
                         id: 2,
@@ -943,6 +1002,8 @@ mod tests {
                 locked: false,
                 is_group: false,
                 group_id: None,
+                automation: Default::default(),
+                automation_view: None,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1037,6 +1098,8 @@ mod tests {
                 locked: false,
                 is_group: false,
                 group_id: None,
+                automation: Default::default(),
+                automation_view: None,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1215,6 +1278,8 @@ mod tests {
                 locked: false,
                 is_group: false,
                 group_id: None,
+                automation: Default::default(),
+                automation_view: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1266,6 +1331,8 @@ mod tests {
                 locked: false,
                 is_group: false,
                 group_id: None,
+                automation: Default::default(),
+                automation_view: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1909,6 +1976,8 @@ mod tests {
                 locked: false,
                 is_group: false,
                 group_id: None,
+                automation: Default::default(),
+                automation_view: None,
                 color: None,
                 clips: vec![],
             }],
@@ -1985,5 +2054,47 @@ mod tests {
         let lace = s.to_lace().expect("emit must succeed");
         assert!(lace.contains("volume(0.25)"), "0.5 * 0.5 should fold to 0.25: {lace}");
         assert!(Parser::parse(&lace).errors.is_empty());
+    }
+
+    #[test]
+    fn volume_automation_emits_a_line_envelope() {
+        let mut s = three_note_session();
+        s.tracks[0].automation.insert(
+            "volume".into(),
+            vec![
+                AutoPoint { beat: 0.0, value: 0.0 },
+                AutoPoint { beat: 4.0, value: 1.0 },
+                AutoPoint { beat: 8.0, value: 0.5 },
+            ],
+        );
+        let lace = s.to_lace().expect("emit must succeed");
+        assert!(lace.contains("|> volume(line {"), "expected a line envelope: {lace}");
+        assert!(lace.contains("1bars"), "expected a 1-bar breakpoint (4 beats / 4): {lace}");
+        let result = Parser::parse(&lace);
+        assert!(result.errors.is_empty(), "parse errors: {:#?}\n{lace}", result.errors);
+    }
+
+    #[test]
+    fn pan_automation_overrides_static_pan() {
+        let mut s = three_note_session();
+        s.tracks[0].pan = -0.7; // should be ignored once a curve exists
+        s.tracks[0].automation.insert(
+            "pan".into(),
+            vec![AutoPoint { beat: 0.0, value: -1.0 }, AutoPoint { beat: 16.0, value: 1.0 }],
+        );
+        let lace = s.to_lace().expect("emit must succeed");
+        assert!(lace.contains("|> pan(line {"), "expected a pan line envelope: {lace}");
+        assert!(!lace.contains("pan(-0.7)"), "static pan should be overridden: {lace}");
+        assert!(Parser::parse(&lace).errors.is_empty());
+    }
+
+    #[test]
+    fn one_point_automation_falls_back_to_static() {
+        let mut s = three_note_session();
+        s.tracks[0].volume = 0.5;
+        s.tracks[0].automation.insert("volume".into(), vec![AutoPoint { beat: 2.0, value: 0.9 }]);
+        let lace = s.to_lace().expect("emit must succeed");
+        assert!(!lace.contains("line {"), "a single point can't be interpolated: {lace}");
+        assert!(lace.contains("volume(0.5)"), "should use the static value: {lace}");
     }
 }

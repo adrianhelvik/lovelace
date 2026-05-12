@@ -93,6 +93,8 @@ pub fn default_session() -> Session {
             locked: false,
             is_group: false,
             group_id: None,
+            automation: Default::default(),
+            automation_view: None,
             color: None,
             clips: vec![Clip {
                 id: 1,

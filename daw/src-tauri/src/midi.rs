@@ -408,6 +408,8 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
             locked: false,
             is_group: false,
             group_id: None,
+            automation: Default::default(),
+            automation_view: None,
             color: None,
         });
     }
@@ -536,6 +538,8 @@ mod tests {
                     locked: false,
                     is_group: false,
                     group_id: None,
+                    automation: Default::default(),
+                    automation_view: None,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -569,6 +573,8 @@ mod tests {
                     locked: false,
                     is_group: false,
                     group_id: None,
+                    automation: Default::default(),
+                    automation_view: None,
                     color: None,
                     clips: vec![
                         Clip {
@@ -637,6 +643,8 @@ mod tests {
                 locked: false,
                 is_group: false,
                 group_id: None,
+                automation: Default::default(),
+                automation_view: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
