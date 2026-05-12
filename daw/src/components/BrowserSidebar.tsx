@@ -19,16 +19,29 @@ interface Props {
   onClose: () => void;
 }
 
-/** Persistent left-side panel listing the instrument presets by category.
- *  Lightweight cousin of `<InstrumentLibrary>` — no search, no inline
- *  expression preview, just one click to apply to whichever track the user
- *  picked in the header dropdown. Foundational for hosting effects /
- *  samples columns alongside in later sprints. */
+/** Persistent left-side panel listing the instrument presets by category and
+ *  the effect catalog, with a text filter over both. Lightweight cousin of
+ *  `<InstrumentLibrary>` — no inline expression preview, just one click to
+ *  apply to whichever track the user picked in the header dropdown. */
 export default function BrowserSidebar(props: Props): JSX.Element {
   const [tab, setTab] = createSignal<Tab>("instruments");
   const [openCats, setOpenCats] = createSignal<ReadonlySet<string>>(
     new Set(PRESET_CATEGORIES.slice(0, 3)), // first three open by default
   );
+  const [query, setQuery] = createSignal("");
+  const q = () => query().trim().toLowerCase();
+  const searching = () => q() !== "";
+  const hit = (...fields: string[]) =>
+    !searching() || fields.some((f) => f.toLowerCase().includes(q()));
+
+  /** Instrument presets in `cat` matching the current filter. */
+  const presetsIn = (cat: string) =>
+    INSTRUMENT_PRESETS.filter((p) => p.category === cat && hit(p.name, p.description, p.category));
+  const filteredEffects = createMemo(() =>
+    EFFECT_CATALOG.filter((d) => hit(d.label, d.description, d.kind)),
+  );
+  /** Open while searching (so matches are visible) or when expanded manually. */
+  const catOpen = (cat: string) => searching() || openCats().has(cat);
 
   function toggleCat(cat: string) {
     setOpenCats((s) => {
@@ -62,6 +75,8 @@ export default function BrowserSidebar(props: Props): JSX.Element {
       params: def.params.map((p) => p.default),
     });
   }
+
+  const instrumentHasAnyMatch = () => PRESET_CATEGORIES.some((c) => presetsIn(c).length > 0);
 
   return (
     <aside class="shrink-0 w-[280px] flex flex-col bg-(--color-surface) border-r border-(--color-border) overflow-hidden">
@@ -105,6 +120,28 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         </button>
       </div>
 
+      {/* Search */}
+      <div class="shrink-0 px-3 py-2 border-b border-(--color-border)">
+        <div class="relative">
+          <input
+            type="text"
+            value={query()}
+            onInput={(e) => setQuery(e.currentTarget.value)}
+            placeholder={tab() === "instruments" ? "Filter instruments…" : "Filter effects…"}
+            class="w-full bg-(--color-bg) border border-(--color-border) rounded px-2 py-1 pr-6 text-xs text-(--color-text) outline-none focus:border-(--color-accent) placeholder:text-(--color-text-muted)"
+          />
+          <Show when={query() !== ""}>
+            <button
+              class="absolute right-1 top-1/2 -translate-y-1/2 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
+              onClick={() => setQuery("")}
+              title="clear"
+            >
+              ✕
+            </button>
+          </Show>
+        </div>
+      </div>
+
       <div class="shrink-0 px-3 py-2 border-b border-(--color-border) flex items-center gap-2">
         <span class="text-[10px] uppercase tracking-wider text-(--color-text-muted) shrink-0">
           Apply to
@@ -128,50 +165,54 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         <Show when={tab() === "instruments"}>
           <For each={PRESET_CATEGORIES}>
             {(cat) => {
-              const presets = INSTRUMENT_PRESETS.filter((p) => p.category === cat);
-              const open = () => openCats().has(cat);
+              const presets = () => presetsIn(cat);
               return (
-                <section>
-                  <button
-                    class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs font-semibold text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) border-b border-(--color-border)/50"
-                    onClick={() => toggleCat(cat)}
-                  >
-                    <span class="text-[8px]">{open() ? "▼" : "▶"}</span>
-                    <span class="flex-1">{cat}</span>
-                    <span class="text-[10px] text-(--color-text-muted) tabular">
-                      {presets.length}
-                    </span>
-                  </button>
-                  <Show when={open()}>
-                    <ul class="py-0.5">
-                      <For each={presets}>
-                        {(p) => (
-                          <li>
-                            <button
-                              class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors"
-                              onClick={() => applyInstrument(p.expression)}
-                              title={p.description}
-                              disabled={effectiveTargetId() == null}
-                            >
-                              <span class="text-xs leading-tight">{p.name}</span>
-                              <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
-                                {p.description}
-                              </span>
-                            </button>
-                          </li>
-                        )}
-                      </For>
-                    </ul>
-                  </Show>
-                </section>
+                <Show when={presets().length > 0}>
+                  <section>
+                    <button
+                      class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs font-semibold text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) border-b border-(--color-border)/50"
+                      onClick={() => toggleCat(cat)}
+                    >
+                      <span class="text-[8px]">{catOpen(cat) ? "▼" : "▶"}</span>
+                      <span class="flex-1">{cat}</span>
+                      <span class="text-[10px] text-(--color-text-muted) tabular">
+                        {presets().length}
+                      </span>
+                    </button>
+                    <Show when={catOpen(cat)}>
+                      <ul class="py-0.5">
+                        <For each={presets()}>
+                          {(p) => (
+                            <li>
+                              <button
+                                class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors"
+                                onClick={() => applyInstrument(p.expression)}
+                                title={p.description}
+                                disabled={effectiveTargetId() == null}
+                              >
+                                <span class="text-xs leading-tight">{p.name}</span>
+                                <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
+                                  {p.description}
+                                </span>
+                              </button>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </Show>
+                  </section>
+                </Show>
               );
             }}
           </For>
+          <Show when={!instrumentHasAnyMatch()}>
+            <p class="px-4 py-3 text-xs text-(--color-text-muted)">No instruments match “{query()}”.</p>
+          </Show>
         </Show>
 
         <Show when={tab() === "effects"}>
           <ul class="py-1">
-            <For each={EFFECT_CATALOG}>
+            <For each={filteredEffects()}>
               {(def) => (
                 <li>
                   <button
@@ -189,6 +230,9 @@ export default function BrowserSidebar(props: Props): JSX.Element {
               )}
             </For>
           </ul>
+          <Show when={filteredEffects().length === 0}>
+            <p class="px-4 py-3 text-xs text-(--color-text-muted)">No effects match “{query()}”.</p>
+          </Show>
         </Show>
       </div>
     </aside>
