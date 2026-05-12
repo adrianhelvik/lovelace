@@ -51,6 +51,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-Shift-Backspace`, "Delete the loop region's bars and close the gap"],
       [`${MOD}-= / ${MOD}-- / ${MOD}-0`, "Zoom in / out / reset"],
       ["click ruler", "Seek · drag the ruler to set a loop region"],
+      ["loop ⟨ ⟩ · ÷2 · ×2 · ✕", "Nudge / halve / double / clear the loop region (when one is set)"],
       ["right-click ruler", "Add a marker · ripple-edit the loop region (insert / duplicate / delete time)"],
       ["1 … 9  ·  0", "Jump to the Nth marker (0 = 10th)"],
       ["double-click clip", "Open the piano roll"],
@@ -90,11 +91,14 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
   {
     title: "Tracks",
     items: [
-      ["right-click header", "Track context menu (mute · solo · move · dup · remove)"],
+      ["right-click header", "Track context menu (mute · solo · move · dup · group · automation · remove)"],
       ["hover header → ↑ ↓", "Move track up / down"],
       ["hover header → ⧉", "Duplicate track"],
       ["hover header → ×", "Remove track"],
       ["♪ / fx buttons", "Instrument library / effect rack"],
+      [`${MOD}-G  ·  ${MOD}-Shift-G`, "Group selected tracks into a folder · ungroup the selected folder"],
+      ["folder caret ▾/▸", "Show / hide the folder's member tracks (folder M/S/volume fold into them)"],
+      ["right-click header → Show … automation", "Edit a volume / pan curve on the lane (click = add point, drag = move, right-click point = delete)"],
     ],
   },
 ];
