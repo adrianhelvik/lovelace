@@ -609,6 +609,8 @@ export default function App() {
         hint: "⌘D",
       }),
       menuItem("Split at playhead", () => handleSplitClip(clipId), { disabled: multi, hint: "⌘E" }),
+      !multi && clip.length_bars > 1.000001 &&
+        menuItem(`Slice into ${Math.ceil(clip.length_bars - 1e-9)} bar clips`, () => handleSliceClipToBars(clipId)),
       multi &&
         menuItem(`Consolidate ${n} clips`, () => handleConsolidateSelectedClips(), { hint: "⌘J" }),
       menuSeparator,
@@ -1619,6 +1621,50 @@ export default function App() {
         : cur,
     );
     selectClips([right.id]);
+  }
+
+  /** Replace a clip with one clip per bar of its span — each holds the notes
+   *  that fall in that bar (looping / transpose / gain / fades baked in first,
+   *  positioned relative to the new clip's start). Only sensible for clips
+   *  longer than a bar; the slices keep the clip colour. */
+  function handleSliceClipToBars(clipId: number) {
+    const s = session();
+    if (!s) return;
+    const track = s.tracks.find((t) => t.clips.some((c) => c.id === clipId));
+    if (!track) return;
+    const clip = track.clips.find((c) => c.id === clipId)!;
+    const bpb = s.time_signature[0];
+    const slices = Math.ceil(clip.length_bars - 1e-9);
+    if (slices <= 1) return;
+    const baked = effectiveClipNotes(clip, bpb); // notes rel. to clip start, everything baked
+    let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const newClips: Clip[] = [];
+    for (let k = 0; k < slices; k++) {
+      const lo = k * bpb;
+      const hi = (k + 1) * bpb;
+      const lenBars = Math.min(1, clip.length_bars - k);
+      const lenBeats = lenBars * bpb;
+      const notes = baked
+        .filter((n) => n.start_beats >= lo - 1e-9 && n.start_beats < hi - 1e-9)
+        .map((n) => {
+          const start = n.start_beats - lo;
+          return { ...n, start_beats: start, length_beats: Math.min(n.length_beats, lenBeats - start) };
+        })
+        .filter((n) => n.length_beats > 1e-9);
+      newClips.push({ id: nextClipId++, start_bars: clip.start_bars + k, length_bars: lenBars, notes, color: clip.color });
+    }
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              t.id === track.id ? { ...t, clips: t.clips.flatMap((c) => (c.id === clipId ? newClips : [c])) } : t,
+            ),
+          }
+        : cur,
+    );
+    selectClips(newClips.map((c) => c.id));
   }
 
   /** Collect the selected clips with the index of the track each lives on. */
