@@ -9,6 +9,7 @@ interface Props {
   onSave: () => void;
   onSaveAs: () => void;
   onBounce: () => void;
+  onExportStems: () => void;
   onExportMidi: () => void;
   onShowShortcuts: () => void;
   mixerOpen: boolean;
@@ -57,9 +58,16 @@ export default function Header(props: Props): JSX.Element {
         <button
           class="chip-button hover:chip-button-hover"
           onClick={props.onBounce}
-          title="render to .wav file"
+          title="render the song (or the loop region) to a .wav file"
         >
           Bounce…
+        </button>
+        <button
+          class="chip-button hover:chip-button-hover"
+          onClick={props.onExportStems}
+          title="render each track to its own .wav (stems) in a folder"
+        >
+          Stems…
         </button>
         <button
           class="chip-button hover:chip-button-hover"

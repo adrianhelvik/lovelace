@@ -106,6 +106,17 @@ export async function bounceToWav(
   return { path };
 }
 
+/** Render each (non-folder) track to its own WAV in a folder the user picks.
+ *  Returns the written paths, or `null` if the dialog was cancelled. */
+export async function exportStems(
+  session: Session,
+): Promise<{ dir: string; files: string[] } | null> {
+  const dir = await openDialog({ directory: true, title: "Choose a folder for the stems" });
+  if (!dir || Array.isArray(dir)) return null;
+  const files = await invoke<string[]>("export_stems", { session, dir });
+  return { dir, files };
+}
+
 export async function exportMidi(
   session: Session,
 ): Promise<{ path: string } | null> {

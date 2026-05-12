@@ -176,6 +176,61 @@ fn bounce_session(
     Ok(())
 }
 
+/// Render every (non-folder) track on its own to a separate WAV in `dir`,
+/// named after the track. Each stem has the track's own volume / pan / transpose
+/// / fx / swing and the master volume applied, but ignores mute / solo (so you
+/// always get audio) and the track's parent folder. Returns the written paths.
+#[tauri::command]
+fn export_stems(session: Session, dir: String) -> Result<Vec<String>, String> {
+    let dir = std::path::PathBuf::from(dir);
+    let mut written = Vec::new();
+    let mut used_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for track in session.tracks.iter().filter(|t| !t.is_group) {
+        // Isolate this track; clear mute/solo so the stem always renders.
+        let mut t = track.clone();
+        t.muted = false;
+        t.solo = false;
+        t.group_id = None;
+        let stem = Session {
+            tracks: vec![t],
+            ..session.clone()
+        };
+        let lace = stem.to_lace().map_err(|e| e.to_string())?;
+        // All stems share the full song's length so they line up on import.
+        let duration = estimate_duration_seconds(&session);
+        // De-dup / sanitise the file name.
+        let mut base: String = track
+            .name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        base = base.trim().to_string();
+        if base.is_empty() {
+            base = format!("track_{}", track.id);
+        }
+        let mut name = base.clone();
+        let mut n = 2;
+        while !used_names.insert(name.clone()) {
+            name = format!("{base} ({n})");
+            n += 1;
+        }
+        let path = dir.join(format!("{name}.wav"));
+        lovelace::render(
+            &lace,
+            &path,
+            lovelace::RenderConfig {
+                sample_rate: SAMPLE_RATE as f64,
+                duration_seconds: duration,
+                channels: CHANNELS as usize,
+                rng_seed: None,
+            },
+        )
+        .map_err(|e| format!("stem {name}: {e}"))?;
+        written.push(path.to_string_lossy().into_owned());
+    }
+    Ok(written)
+}
+
 fn estimate_duration_seconds(session: &Session) -> f64 {
     let beats_per_bar = session.time_signature.0 as f64;
     let max_bars = session
@@ -214,6 +269,7 @@ pub fn run() {
             transport_seek,
             transport_set_loop,
             bounce_session,
+            export_stems,
             export_midi,
             import_midi,
         ])

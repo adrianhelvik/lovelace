@@ -10,6 +10,7 @@ import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./tim
 import {
   bounceToWav,
   exportMidi,
+  exportStems,
   newProject,
   openProject,
   saveProjectAs,
@@ -462,6 +463,24 @@ export default function App() {
         const name = slash >= 0 ? result.path.slice(slash + 1) : result.path;
         setBounceStatus(`exported ${name}`);
         setTimeout(() => setBounceStatus(null), 4000);
+      }
+    } catch (e) {
+      setBounceStatus(`error: ${e}`);
+      setTimeout(() => setBounceStatus(null), 6000);
+    }
+  }
+
+  async function handleExportStems() {
+    const s = session();
+    if (!s) return;
+    setBounceStatus("rendering stems…");
+    try {
+      const result = await exportStems(s);
+      if (result) {
+        setBounceStatus(`exported ${result.files.length} stem${result.files.length === 1 ? "" : "s"}`);
+        setTimeout(() => setBounceStatus(null), 4000);
+      } else {
+        setBounceStatus(null);
       }
     } catch (e) {
       setBounceStatus(`error: ${e}`);
@@ -1677,6 +1696,7 @@ export default function App() {
         onSave={handleSave}
         onSaveAs={handleSaveAs}
         onBounce={handleBounce}
+        onExportStems={handleExportStems}
         onExportMidi={handleExportMidi}
         onShowShortcuts={() => setShowShortcuts(true)}
         mixerOpen={showMixer()}
