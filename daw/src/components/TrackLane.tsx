@@ -64,6 +64,8 @@ interface Props {
   onClipMoveMove: (anchorClipId: number, dxBars: number) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
+  /** Commit a new clip start (left-edge resize: trims/extends from the left). */
+  onResizeClipLeft: (clipId: number, newStartBars: number) => void;
   /** Replace a parameter's automation curve (empty array clears it). */
   onChangeAutomation: (param: string, points: AutoPoint[]) => void;
   /** Show / hide an automation curve overlay on this lane (`undefined` hides). */
@@ -167,6 +169,7 @@ export default function TrackLane(props: Props): JSX.Element {
               onMoveMove={props.onClipMoveMove}
               onMoveEnd={props.onClipMoveEnd}
               onResize={props.onResizeClip}
+              onResizeLeft={props.onResizeClipLeft}
             />
           </div>
         )}

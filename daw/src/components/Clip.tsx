@@ -36,23 +36,42 @@ interface Props {
   onMoveMove?: (anchorClipId: number, dxBars: number) => void;
   /** The move drag ended — commit whatever `dragDeltaBars` settled on. */
   onMoveEnd?: () => void;
-  /** Commit a new clip length (resize ends — single setSession). */
+  /** Commit a new clip length (right-edge resize ends — single setSession). */
   onResize?: (clipId: number, newLengthBars: number) => void;
+  /** Commit a new clip start (left-edge resize ends — trims/extends from the
+   *  left; the right edge stays put). */
+  onResizeLeft?: (clipId: number, newStartBars: number) => void;
 }
 
-type DragState = null | { kind: "move" } | { kind: "resize"; originLen: number };
+type DragState =
+  | null
+  | { kind: "move" }
+  | { kind: "resize"; originLen: number }
+  | { kind: "resizeLeft"; originStart: number };
 
 export default function Clip(props: Props): JSX.Element {
-  const baseLeftPx = () => props.clip.start_bars * props.beatsPerBar * props.pixelsPerBeat;
-
-  // Live resize delta (bars) while this clip is being resized; null otherwise.
+  // Live resize deltas (bars) while a resize drag is in progress; null when
+  // idle. Right-edge changes the length; left-edge changes the start (the right
+  // edge holds, so length follows). Only one is ever non-null.
   const [resizeDeltaBars, setResizeDeltaBars] = createSignal<number | null>(null);
+  const [leftDeltaBars, setLeftDeltaBars] = createSignal<number | null>(null);
+
+  const rightEdgeBars = () => props.clip.start_bars + props.clip.length_bars;
+  /** Where the clip currently *renders* its start — snapped/clamped while a
+   *  left-edge drag is live. */
+  const displayStartBars = () => {
+    const ld = leftDeltaBars();
+    if (ld === null) return props.clip.start_bars;
+    const wanted = snapToGrid(props.clip.start_bars + ld, props.snapBars);
+    return Math.max(0, Math.min(rightEdgeBars() - MIN_CLIP_BARS, wanted));
+  };
   const displayLengthBars = () => {
     const rd = resizeDeltaBars();
-    return rd === null
-      ? props.clip.length_bars
-      : Math.max(MIN_CLIP_BARS, snapToGrid(props.clip.length_bars + rd, props.snapBars));
+    if (rd !== null) return Math.max(MIN_CLIP_BARS, snapToGrid(props.clip.length_bars + rd, props.snapBars));
+    if (leftDeltaBars() !== null) return rightEdgeBars() - displayStartBars();
+    return props.clip.length_bars;
   };
+  const baseLeftPx = () => displayStartBars() * props.beatsPerBar * props.pixelsPerBeat;
   const widthPx = () => displayLengthBars() * props.beatsPerBar * props.pixelsPerBeat;
   // Selected clips follow the arrangement's live drag delta.
   const moveOffsetPx = () =>
@@ -152,15 +171,39 @@ export default function Clip(props: Props): JSX.Element {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
+  function onLeftResizePointerDown(e: PointerEvent) {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    if (props.locked) return;
+    e.preventDefault();
+    props.onSelect?.(false);
+    pointerStartX = e.clientX;
+    setDragState({ kind: "resizeLeft", originStart: props.clip.start_bars });
+    setLeftDeltaBars(0);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
   function onPointerMove(e: PointerEvent) {
     const d = dragState();
     if (!d) return;
     const dxBars = (e.clientX - pointerStartX) / (props.beatsPerBar * props.pixelsPerBeat);
     if (d.kind === "move") {
       props.onMoveMove?.(props.clip.id, dxBars);
+    } else if (d.kind === "resizeLeft") {
+      setLeftDeltaBars(dxBars);
     } else {
       setResizeDeltaBars(dxBars);
     }
+  }
+
+  /** Abort whatever resize / move drag is live (used on right-click mid-drag). */
+  function cancelDrag() {
+    const d = dragState();
+    if (!d) return;
+    setDragState(null);
+    if (d.kind === "move") props.onMoveEnd?.();
+    else if (d.kind === "resizeLeft") setLeftDeltaBars(null);
+    else setResizeDeltaBars(null);
   }
 
   function onPointerUp() {
@@ -169,6 +212,12 @@ export default function Clip(props: Props): JSX.Element {
     setDragState(null);
     if (d.kind === "move") {
       props.onMoveEnd?.();
+    } else if (d.kind === "resizeLeft") {
+      const finalStart = displayStartBars();
+      setLeftDeltaBars(null);
+      if (Math.abs(finalStart - props.clip.start_bars) > 1e-9) {
+        props.onResizeLeft?.(props.clip.id, finalStart);
+      }
     } else {
       const finalLen = Math.max(
         MIN_CLIP_BARS,
@@ -205,19 +254,14 @@ export default function Clip(props: Props): JSX.Element {
       onContextMenu={(e) => {
         // Bail out of any in-progress drag first so a right-click mid-drag
         // doesn't leave the clip (or the arrangement's drag state) stuck.
-        const d = dragState();
-        if (d) {
-          setDragState(null);
-          if (d.kind === "move") props.onMoveEnd?.();
-          else setResizeDeltaBars(null);
-        }
+        cancelDrag();
         props.onContextMenu?.(e);
       }}
       onDblClick={(e) => {
         e.stopPropagation();
         props.onOpen?.();
       }}
-      title="drag to move · shift-click to multi-select · drag right edge to resize · double-click to edit notes"
+      title="drag to move · shift-click to multi-select · drag either edge to resize · double-click to edit notes"
     >
       <div class="absolute inset-0 bg-gradient-to-b from-white/10 to-black/20 pointer-events-none" />
       <Show when={fadeInFrac() > 1e-4}>
@@ -326,16 +370,26 @@ export default function Clip(props: Props): JSX.Element {
           </For>
         </svg>
       </div>
-      {/* Right-edge resize handle (hidden on locked tracks). */}
+      {/* Edge resize handles (hidden on locked tracks). Left edge trims/extends
+          from the start; right edge changes the length. */}
       <Show when={!props.locked}>
-      <div
-        class="absolute top-0 bottom-0 right-0 cursor-ew-resize hover:bg-white/20"
-        style={{ width: `${RESIZE_HANDLE_PX}px` }}
-        onPointerDown={onResizePointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-      />
+        <div
+          class="absolute top-0 bottom-0 left-0 cursor-ew-resize hover:bg-white/20"
+          style={{ width: `${RESIZE_HANDLE_PX}px` }}
+          onPointerDown={onLeftResizePointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+          title="drag to trim / extend from the left"
+        />
+        <div
+          class="absolute top-0 bottom-0 right-0 cursor-ew-resize hover:bg-white/20"
+          style={{ width: `${RESIZE_HANDLE_PX}px` }}
+          onPointerDown={onResizePointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+        />
       </Show>
     </div>
   );

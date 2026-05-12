@@ -110,6 +110,7 @@ interface Props {
   onClipMoveMove: (anchorClipId: number, dxBars: number) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
+  onResizeClipLeft: (clipId: number, newStartBars: number) => void;
 }
 
 export default function Arrangement(props: Props): JSX.Element {
@@ -308,6 +309,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onClipMoveMove={props.onClipMoveMove}
                         onClipMoveEnd={props.onClipMoveEnd}
                         onResizeClip={props.onResizeClip}
+                        onResizeClipLeft={props.onResizeClipLeft}
                         onChangeAutomation={(param, pts) => props.onChangeAutomation(track.id, param, pts)}
                         onSetAutomationView={(param) => props.onSetAutomationView(track.id, param)}
                       />

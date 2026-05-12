@@ -1434,6 +1434,47 @@ export default function App() {
     );
   }
 
+  /** Left-edge resize: move the clip's start to `newStartBars` while holding its
+   *  right edge, shifting the notes so they keep their absolute timeline
+   *  position — notes that fall before the new start are clipped to it (or
+   *  dropped if they end before it). Extending leftward just reveals/space. */
+  function handleResizeClipLeft(clipId: number, newStartBars: number) {
+    const s = session();
+    if (!s) return;
+    const track = s.tracks.find((t) => t.clips.some((c) => c.id === clipId));
+    if (!track) return;
+    const clip = track.clips.find((c) => c.id === clipId)!;
+    const bpb = s.time_signature[0];
+    const right = clip.start_bars + clip.length_bars;
+    const start = Math.max(0, Math.min(right - 0.0625, newStartBars)); // keep ≥ a 1/16-bar sliver
+    const deltaBeats = (start - clip.start_bars) * bpb; // >0 = trimmed from the left
+    const notes = clip.notes
+      .map((n) => {
+        const ns = n.start_beats - deltaBeats;
+        if (ns + n.length_beats <= 1e-9) return null; // ends before the new start
+        return ns < 0 ? { ...n, start_beats: 0, length_beats: n.length_beats + ns } : { ...n, start_beats: ns };
+      })
+      .filter((n): n is NonNullable<typeof n> => n !== null);
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              t.id === track.id
+                ? {
+                    ...t,
+                    clips: t.clips.map((c) =>
+                      c.id === clipId ? { ...c, start_bars: start, length_bars: right - start, notes } : c,
+                    ),
+                  }
+                : t,
+            ),
+          }
+        : cur,
+    );
+  }
+
   /** Remove every clip in `ids`, closing the piano roll if its clip went and
    *  dropping the gone clips from the selection. */
   function handleRemoveClips(ids: ReadonlySet<number>) {
@@ -2032,6 +2073,7 @@ export default function App() {
                 onClipMoveMove={handleClipMoveMove}
                 onClipMoveEnd={handleClipMoveEnd}
                 onResizeClip={handleResizeClip}
+                onResizeClipLeft={handleResizeClipLeft}
               />
               <Show when={editingClipInfo()}>
                 {(info) => (
