@@ -3,6 +3,7 @@ import type { Track } from "../types";
 import InlineEdit from "./InlineEdit";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { CLIP_COLORS } from "./PianoRoll";
+import { MeterBarV } from "./Meter";
 
 interface Props {
   track: Track;
@@ -15,6 +16,10 @@ interface Props {
   /** When true, the folder won't be heard (muted, or something else is soloed
    *  and this isn't) — the header fades. */
   dimmed?: boolean;
+  /** Loudest member's playback peak (linear) — a thin meter at the right edge
+   *  while `playing`. */
+  meterLevel?: () => number;
+  playing?: boolean;
   selected: boolean;
   onSelect: (additive: boolean, toggle: boolean) => void;
   /** Toggle whether the member tracks are shown (stored on `track.collapsed`). */
@@ -141,6 +146,11 @@ export default function GroupHeader(props: Props): JSX.Element {
           S
         </button>
       </div>
+      <Show when={props.playing}>
+        <div class="absolute right-0 top-0.5 bottom-0.5 w-1 pointer-events-none">
+          <MeterBarV level={props.meterLevel?.() ?? 0} class="!w-1" />
+        </div>
+      </Show>
     </div>
   );
 }

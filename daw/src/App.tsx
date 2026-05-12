@@ -132,11 +132,13 @@ export default function App() {
   const [chordName, setChordName] = createSignal("—"); // piano-roll chord stamp
   const [clipSnapBars, setClipSnapBars] = createSignal(DEFAULT_SNAP_BARS); // arrangement snap
   const transport = createTransport();
-  // Per-track playback meters for the mixer — analysed (offline, per-track
-  // stems) only while the mixer is open.
+  // Per-track playback meters — offline per-track stem analysis, kept warm
+  // while the mixer is open *or* while the transport is running (so the
+  // arrangement track headers can show meters too). The N-stem render runs on
+  // a blocking thread on the first play of an unchanged session.
   const trackMeters = createTrackMeters({
     session,
-    active: showMixer,
+    active: () => showMixer() || transport.state() === "playing",
     positionSeconds: () =>
       transport.positionSamples() / Math.max(1, transport.channels()) / Math.max(1, transport.sampleRate()),
     playing: () => transport.state() === "playing",
@@ -1912,6 +1914,7 @@ export default function App() {
                 pixelsPerBeat={pixelsPerBeat()}
                 positionBeats={transport.positionBeats(bpm())}
                 isPlaying={transport.state() === "playing"}
+                trackLevel={trackMeters.level}
                 selectedClipIds={selectedClipIds()}
                 selectedTrackIds={selectedTrackIds()}
                 loopRegion={transport.loopRegion()}

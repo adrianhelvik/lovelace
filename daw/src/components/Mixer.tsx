@@ -1,6 +1,6 @@
 import { Index, Show, type JSX } from "solid-js";
 import type { Track } from "../types";
-import Meter from "./Meter";
+import Meter, { MeterBarV } from "./Meter";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { CLIP_COLORS } from "./PianoRoll";
 
@@ -85,31 +85,6 @@ function VFader(props: {
       <div
         class="absolute left-1/2 w-5 h-3 rounded-sm bg-(--color-text) shadow-[0_1px_2px_rgba(0,0,0,0.5)] -translate-x-1/2 pointer-events-none"
         style={{ bottom: `calc(${frac() * 100}% - 6px)` }}
-      />
-    </div>
-  );
-}
-
-/** A thin vertical playback meter that sits beside a strip's fader. The fill's
- *  height tracks the peak (sqrt-scaled for a touch more low-level resolution);
- *  near clipping it goes solid red. */
-function MeterBarV(props: { level: number }): JSX.Element {
-  const pos = () => Math.min(1, Math.sqrt(Math.max(0, props.level)));
-  const danger = () => props.level > 0.98;
-  return (
-    <div
-      class="relative w-1.5 h-full rounded-full overflow-hidden bg-black/45 shrink-0"
-      title={`peak ${props.level.toFixed(2)}`}
-    >
-      <div
-        class="absolute left-0 right-0 bottom-0 rounded-full pointer-events-none"
-        style={{
-          height: `${pos() * 100}%`,
-          background: danger()
-            ? "#ef4444"
-            : "linear-gradient(to top, #4ade80, #65d989 70%, #f0d061 92%, #ef4444)",
-          transition: "height 80ms linear",
-        }}
       />
     </div>
   );

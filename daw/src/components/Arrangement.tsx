@@ -41,6 +41,9 @@ interface Props {
   pixelsPerBeat: number;
   positionBeats: number;
   isPlaying: boolean;
+  /** Current playback peak (linear, 0..1+) for a track id — 0 when stopped or
+   *  before the per-track stem analysis runs. */
+  trackLevel: (trackId: number) => number;
   selectedClipIds: ReadonlySet<number>;
   selectedTrackIds: ReadonlySet<number>;
   loopRegion: [number, number] | null;
@@ -120,6 +123,15 @@ export default function Arrangement(props: Props): JSX.Element {
       props.session.tracks[trackIndex]?.color ??
       TRACK_COLORS[trackIndex % TRACK_COLORS.length]
     );
+  }
+
+  /** Playback peak shown in a track's header meter. A folder has no stem of its
+   *  own, so it reads the loudest of its members. */
+  function meterLevel(track: Track): number {
+    if (!track.is_group) return props.trackLevel(track.id);
+    let mx = 0;
+    for (const m of props.session.tracks) if (m.group_id === track.id) mx = Math.max(mx, props.trackLevel(m.id));
+    return mx;
   }
 
   /** The tracks in display order: each group/folder track followed immediately
@@ -243,6 +255,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         depth={depth()}
                         dimmed={trackDimmed(track)}
                         trackColor={trackColor(arrIdx())}
+                        meterLevel={() => meterLevel(track)}
+                        playing={props.isPlaying}
                         width={TRACK_HEADER_WIDTH}
                         height={trackRowHeight(track)}
                         selected={props.selectedTrackIds.has(track.id)}
@@ -307,6 +321,8 @@ export default function Arrangement(props: Props): JSX.Element {
                     height={COLLAPSED_TRACK_HEIGHT}
                     childCount={childCountOf(track.id)}
                     dimmed={trackDimmed(track)}
+                    meterLevel={() => meterLevel(track)}
+                    playing={props.isPlaying}
                     selected={props.selectedTrackIds.has(track.id)}
                     onSelect={(additive, toggle) => props.onSelectTrack(track.id, additive, toggle)}
                     onToggleCollapse={() => props.onToggleTrackCollapse(track.id)}

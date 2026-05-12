@@ -60,3 +60,28 @@ export default function Meter(props: Props): JSX.Element {
     </div>
   );
 }
+
+/** A thin vertical meter that sits beside a fader / inside a track header. The
+ *  fill height tracks the peak (sqrt-scaled for a touch more low-level
+ *  resolution); near clipping it goes solid red. */
+export function MeterBarV(props: { level: number; class?: string }): JSX.Element {
+  const pos = () => Math.min(1, Math.sqrt(Math.max(0, props.level)));
+  const danger = () => props.level > 0.98;
+  return (
+    <div
+      class={`relative w-1.5 h-full rounded-full overflow-hidden bg-black/45 shrink-0 ${props.class ?? ""}`}
+      title={`peak ${props.level.toFixed(2)}`}
+    >
+      <div
+        class="absolute left-0 right-0 bottom-0 rounded-full pointer-events-none"
+        style={{
+          height: `${pos() * 100}%`,
+          background: danger()
+            ? "#ef4444"
+            : "linear-gradient(to top, #4ade80, #65d989 70%, #f0d061 92%, #ef4444)",
+          transition: "height 80ms linear",
+        }}
+      />
+    </div>
+  );
+}

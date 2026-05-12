@@ -5,6 +5,7 @@ import InlineEdit from "./InlineEdit";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { CLIP_COLORS } from "./PianoRoll";
 import { effectDef } from "../effects";
+import { MeterBarV } from "./Meter";
 
 interface Props {
   track: Track;
@@ -57,6 +58,10 @@ interface Props {
   /** When true, the track won't be heard (muted / folder-muted / not-soloed) —
    *  the header content fades to match the lane. */
   dimmed?: boolean;
+  /** Current playback peak (linear, 0..1+) for this track — read only while
+   *  `playing`, when a thin meter shows at the header's right edge. */
+  meterLevel?: () => number;
+  playing?: boolean;
   /** Which automation curve (if any) is currently overlaid on this track's lane. */
   automationView?: string;
   /** Show / hide an automation overlay on this track's lane (`undefined` hides). */
@@ -461,6 +466,12 @@ export default function TrackHeader(props: Props): JSX.Element {
           onPointerCancel={onResizePointerUp}
           title="drag to resize this track"
         />
+      </Show>
+      {/* Playback meter — a thin sliver at the header's right edge while playing. */}
+      <Show when={props.playing}>
+        <div class="absolute right-0 top-1 bottom-2 w-1.5 pointer-events-none">
+          <MeterBarV level={props.meterLevel?.() ?? 0} />
+        </div>
       </Show>
     </div>
   );
