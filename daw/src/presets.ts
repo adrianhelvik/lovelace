@@ -230,6 +230,108 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
     description: "Tiny sine blip dissolving into echoes",
     expression: "sine(@pitch) -> adsr(0.001, 0.05, 0.0, 0.02) -> delay(0.2, 0.4)",
   },
+  {
+    category: "FX",
+    name: "Wavefolder Zap",
+    description: "Folded square — harsh, metallic laser zap",
+    expression: "square(@pitch) -> wavefold(3.0) -> lpf(4000, 0.4) -> adsr(0.001, 0.08, 0.0, 0.04)",
+  },
+  {
+    category: "FX",
+    name: "Riser",
+    description: "Bright saw with a long swell — build-up sweep",
+    expression: "saw(@pitch) -> hpf(200, 0.3) -> adsr(2.0, 0.1, 0.9, 0.4)",
+  },
+
+  // ─── Bells ─────────────────────────────────────────────────────────
+  {
+    category: "Bells",
+    name: "Glass Bell",
+    description: "Pure sine with a long shimmering tail",
+    expression: "sine(@pitch) -> adsr(0.002, 1.2, 0.0, 1.5)",
+  },
+  {
+    category: "Bells",
+    name: "Tubular",
+    description: "Triangle bell with a metallic edge",
+    expression: "triangle(@pitch) -> bpf(2500, 0.5) -> adsr(0.002, 1.5, 0.0, 1.2)",
+  },
+  {
+    category: "Bells",
+    name: "Music Box",
+    description: "Plucky triangle with a short bright decay",
+    expression: "triangle(@pitch) -> hpf(400, 0.2) -> adsr(0.001, 0.5, 0.0, 0.4)",
+  },
+  {
+    category: "Bells",
+    name: "Chime Pad",
+    description: "Sustained sine bell with chorus shimmer",
+    expression: "sine(@pitch) -> chorus(1.2, 0.6, 0.4) -> adsr(0.05, 0.8, 0.6, 1.0)",
+  },
+
+  // ─── Synth Drums ───────────────────────────────────────────────────
+  {
+    category: "Synth Drums",
+    name: "Synth Kick",
+    description: "Pitched sine with a fast pitch/amp drop",
+    expression: "sine(@pitch) -> adsr(0.001, 0.12, 0.0, 0.02)",
+  },
+  {
+    category: "Synth Drums",
+    name: "FM Snare",
+    description: "Square through a band-pass with a snappy tail",
+    expression: "square(@pitch) -> bpf(1800, 0.6) -> drive(0.4) -> adsr(0.001, 0.14, 0.0, 0.03)",
+  },
+  {
+    category: "Synth Drums",
+    name: "Zap Tom",
+    description: "Sine tom with a touch of fold for body",
+    expression: "sine(@pitch) -> wavefold(2.5) -> adsr(0.001, 0.18, 0.0, 0.05)",
+  },
+  {
+    category: "Synth Drums",
+    name: "Click Hat",
+    description: "Bitcrushed square through a high-pass — synthetic hat",
+    expression: "square(@pitch) -> bitcrush(4) -> hpf(6000, 0.3) -> adsr(0.0005, 0.03, 0.0, 0.01)",
+  },
+
+  // ─── More Bass / Lead / Pad ────────────────────────────────────────
+  {
+    category: "Bass",
+    name: "Wobble Bass",
+    description: "Saw through a ladder filter with vibrato — dubstep wub",
+    expression: "saw(@pitch) -> ladder(500, 0.7) -> drive(0.3) -> adsr(0.01, 0.2, 0.7, 0.2)",
+  },
+  {
+    category: "Bass",
+    name: "FM Bass",
+    description: "Triangle with a compressed punch — clean modern sub",
+    expression: "triangle(@pitch) -> lpf(900, 0.3) -> compress(-18, 4) -> adsr(0.005, 0.15, 0.7, 0.18)",
+  },
+  {
+    category: "Lead",
+    name: "Phaser Lead",
+    description: "Saw through a phaser — swirling, expressive lead",
+    expression: "saw(@pitch) -> lpf(3000, 0.4) -> phaser(0.4, 0.7) -> adsr(0.01, 0.15, 0.7, 0.25)",
+  },
+  {
+    category: "Lead",
+    name: "Flutter Lead",
+    description: "Square with vibrato and a touch of delay",
+    expression: "square(@pitch) -> lpf(2500, 0.4) -> vibrato(5.5, 0.004) -> delay(0.18, 0.25, 0.2) -> adsr(0.02, 0.2, 0.7, 0.2)",
+  },
+  {
+    category: "Pad",
+    name: "Tilt Pad",
+    description: "Soft saw with a tilt EQ and reverb — airy bed",
+    expression: "saw(@pitch) -> lpf(2000, 0.3) -> tilt(6.0, 1200) -> reverb(0.7, 0.5, 0.4) -> adsr(0.6, 0.4, 0.7, 1.2)",
+  },
+  {
+    category: "Pad",
+    name: "Flanged Choir",
+    description: "Triangle pad through a slow flanger — moving texture",
+    expression: "triangle(@pitch) -> flanger(0.15, 0.6, 0.4) -> reverb(0.6, 0.5, 0.35) -> adsr(0.5, 0.5, 0.7, 1.4)",
+  },
 ];
 
 export const PRESET_CATEGORIES = Array.from(
