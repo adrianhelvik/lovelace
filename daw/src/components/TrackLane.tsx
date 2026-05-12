@@ -2,7 +2,40 @@ import { For, Show, type JSX } from "solid-js";
 import type { AutoPoint, Track } from "../types";
 import { snapToGrid } from "../snap";
 import Clip from "./Clip";
-import AutomationOverlay from "./AutomationOverlay";
+import AutomationOverlay, { paramRange, type AutoRange } from "./AutomationOverlay";
+import { effectDef } from "../effects";
+
+/** Resolve the automation curve a track's `automation_view` key points at:
+ *  `"volume"` / `"pan"` (track transforms) or `"fx:<i>:<j>"` (effect `i`'s
+ *  param `j`). Returns `null` when the key no longer resolves (e.g. the effect
+ *  was removed) — the caller treats that as "no overlay". */
+function resolveAutomationLane(
+  track: Track,
+  key: string,
+): { points: AutoPoint[]; staticValue: number; range: AutoRange } | null {
+  if (key.startsWith("fx:")) {
+    const [, iStr, jStr] = key.split(":");
+    const i = Number(iStr);
+    const j = Number(jStr);
+    const fx = track.effects?.[i];
+    if (!fx) return null;
+    const def = effectDef(fx.kind);
+    const pdef = def?.params[j];
+    if (!pdef) return null;
+    const fmt = (v: number) =>
+      `${pdef.step >= 1 ? v.toFixed(0) : v.toFixed(2)}${pdef.unit ? ` ${pdef.unit}` : ""}`;
+    return {
+      points: fx.param_automation?.[j] ?? [],
+      staticValue: fx.params[j] ?? pdef.default,
+      range: { lo: pdef.min, hi: pdef.max, label: `${def?.label ?? fx.kind} · ${pdef.name}`, fmt },
+    };
+  }
+  return {
+    points: track.automation?.[key] ?? [],
+    staticValue: key === "pan" ? (track.pan ?? 0) : (track.volume ?? 1),
+    range: paramRange(key),
+  };
+}
 
 interface Props {
   track: Track;
@@ -91,19 +124,26 @@ export default function TrackLane(props: Props): JSX.Element {
         )}
       </For>
       <Show when={props.track.automation_view}>
-        {(param) => (
-          <AutomationOverlay
-            param={param()}
-            points={props.track.automation?.[param()] ?? []}
-            staticValue={param() === "pan" ? (props.track.pan ?? 0) : (props.track.volume ?? 1)}
-            songBeats={props.totalBars * props.beatsPerBar}
-            pixelsPerBeat={props.pixelsPerBeat}
-            height={props.height}
-            trackColor={props.trackColor}
-            onChange={(pts) => props.onChangeAutomation(param(), pts)}
-            onClose={() => props.onSetAutomationView(undefined)}
-          />
-        )}
+        {(viewKey) => {
+          const lane = () => resolveAutomationLane(props.track, viewKey());
+          return (
+            <Show when={lane()}>
+              {(l) => (
+                <AutomationOverlay
+                  range={l().range}
+                  points={l().points}
+                  staticValue={l().staticValue}
+                  songBeats={props.totalBars * props.beatsPerBar}
+                  pixelsPerBeat={props.pixelsPerBeat}
+                  height={props.height}
+                  trackColor={props.trackColor}
+                  onChange={(pts) => props.onChangeAutomation(viewKey(), pts)}
+                  onClose={() => props.onSetAutomationView(undefined)}
+                />
+              )}
+            </Show>
+          );
+        }}
       </Show>
       <For each={props.track.clips}>
         {(clip) => (

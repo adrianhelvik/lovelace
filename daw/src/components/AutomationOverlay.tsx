@@ -2,8 +2,16 @@ import { For, Show, createSignal, type JSX } from "solid-js";
 import type { AutoPoint } from "../types";
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 
-/** Editable value range for a known automation parameter. */
-export function paramRange(param: string): { lo: number; hi: number; label: string; fmt: (v: number) => string } {
+/** The value range / labelling of an automatable parameter. */
+export interface AutoRange {
+  lo: number;
+  hi: number;
+  label: string;
+  fmt: (v: number) => string;
+}
+
+/** Editable value range for the built-in track parameters (volume / pan). */
+export function paramRange(param: string): AutoRange {
   switch (param) {
     case "pan":
       return {
@@ -19,11 +27,12 @@ export function paramRange(param: string): { lo: number; hi: number; label: stri
 }
 
 interface Props {
-  param: string;
+  /** Value range + label + display formatter for the curve being edited. */
+  range: AutoRange;
   /** Current curve (any order; rendered sorted by beat). */
   points: AutoPoint[];
-  /** The track's static value for this param — shown as a flat baseline when
-   *  there are fewer than two points (the emitter still uses the static value). */
+  /** The parameter's static value — shown as a flat baseline when there are
+   *  fewer than two points (the emitter still uses the static value then). */
   staticValue: number;
   /** Total timeline length in beats (x clamp for dragged / added points). */
   songBeats: number;
@@ -40,7 +49,7 @@ interface Props {
 const PAD = 7; // px inset so points don't clip at the top / bottom edges
 
 export default function AutomationOverlay(props: Props): JSX.Element {
-  const range = () => paramRange(props.param);
+  const range = () => props.range;
 
   const xOf = (beat: number) => beat * props.pixelsPerBeat;
   const yOf = (value: number) => {

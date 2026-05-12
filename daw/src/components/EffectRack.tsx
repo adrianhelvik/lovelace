@@ -10,7 +10,15 @@ interface Props {
   onChangeParams: (effects: EffectSpec[]) => void;
   /** Add / remove / reorder — its own undo step. */
   onChangeChain: (effects: EffectSpec[]) => void;
+  /** Automate effect `effectIdx`'s param `paramIdx` — seeds a curve, opens the
+   *  automation overlay on the track lane, and closes this rack. */
+  onAutomateParam: (effectIdx: number, paramIdx: number) => void;
   onClose: () => void;
+}
+
+/** Whether param `j` of `fx` carries an automation curve (≥2 breakpoints). */
+function isParamAutomated(fx: EffectSpec, j: number): boolean {
+  return (fx.param_automation?.[j]?.length ?? 0) >= 2;
 }
 
 export default function EffectRack(props: Props): JSX.Element {
@@ -164,6 +172,7 @@ export default function EffectRack(props: Props): JSX.Element {
                       <For each={fx.params}>
                         {(value, pIdx) => {
                           const pdef = def?.params[pIdx()];
+                          const automated = () => isParamAutomated(fx, pIdx());
                           return (
                             <div class="flex items-center gap-2 text-[10px] font-mono text-(--color-text-muted) tabular">
                               <span class="w-20 shrink-0 truncate">{pdef?.name ?? `arg ${pIdx() + 1}`}</span>
@@ -176,11 +185,25 @@ export default function EffectRack(props: Props): JSX.Element {
                                 onInput={(e) => setParam(idx(), pIdx(), Number(e.currentTarget.value))}
                                 onDblClick={() => pdef && setParam(idx(), pIdx(), pdef.default)}
                                 class="flex-1 h-1 accent-(--color-accent)"
+                                classList={{ "opacity-40": automated() }}
+                                title={automated() ? "an automation curve overrides this param" : undefined}
                               />
-                              <span class="w-14 text-right shrink-0">
-                                {(pdef?.step ?? 0.01) >= 1 ? value.toFixed(0) : value.toFixed(2)}
-                                {pdef?.unit ? ` ${pdef.unit}` : ""}
+                              <span class="w-14 text-right shrink-0" classList={{ "text-(--color-accent-bright)": automated() }}>
+                                {automated()
+                                  ? "auto"
+                                  : `${(pdef?.step ?? 0.01) >= 1 ? value.toFixed(0) : value.toFixed(2)}${pdef?.unit ? ` ${pdef.unit}` : ""}`}
                               </span>
+                              <button
+                                class="shrink-0 w-4 h-3.5 leading-none rounded text-[9px] transition-colors"
+                                classList={{
+                                  "bg-(--color-accent) text-[#18130a]": automated(),
+                                  "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !automated(),
+                                }}
+                                onClick={() => props.onAutomateParam(idx(), pIdx())}
+                                title={automated() ? "show this param's automation lane" : "automate this param"}
+                              >
+                                ⌇
+                              </button>
                             </div>
                           );
                         }}

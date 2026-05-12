@@ -1,8 +1,10 @@
 import { Show, createSignal, type JSX } from "solid-js";
+import type { MenuItem } from "../contextMenu";
 import type { Track } from "../types";
 import InlineEdit from "./InlineEdit";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { CLIP_COLORS } from "./PianoRoll";
+import { effectDef } from "../effects";
 
 interface Props {
   track: Track;
@@ -164,6 +166,23 @@ export default function TrackHeader(props: Props): JSX.Element {
             menuItem(
               props.automationView === "pan" ? "Hide pan automation" : "Show pan automation",
               () => props.onSetAutomationView(props.automationView === "pan" ? undefined : "pan"),
+            ),
+            // Re-show / hide any effect-param automation curves already on this
+            // track (creating new ones is done from the effect rack).
+            ...(props.track.effects ?? []).flatMap<MenuItem>((fx, ei) =>
+              Object.keys(fx.param_automation ?? {})
+                .map(Number)
+                .filter((pj) => (fx.param_automation?.[pj]?.length ?? 0) >= 2)
+                .sort((a, b) => a - b)
+                .map((pj) => {
+                  const key = `fx:${ei}:${pj}`;
+                  const def = effectDef(fx.kind);
+                  const name = `${def?.label ?? fx.kind} · ${def?.params[pj]?.name ?? `arg ${pj + 1}`}`;
+                  return menuItem(
+                    props.automationView === key ? `Hide ${name} automation` : `Show ${name} automation`,
+                    () => props.onSetAutomationView(props.automationView === key ? undefined : key),
+                  );
+                }),
             ),
           ]),
       menuSeparator,

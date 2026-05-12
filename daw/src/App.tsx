@@ -782,10 +782,26 @@ export default function App() {
   function handleEffectsParamChange(trackId: number, effects: EffectSpec[]) {
     setTrackEffects(trackId, effects);
   }
-  /** Add / remove / reorder is its own undo step. */
+  /** Add / remove / reorder is its own undo step. Also drops an fx-param
+   *  automation view on that track (its `fx:<i>:<j>` index may now be stale). */
   function handleEffectsChainChange(trackId: number, effects: EffectSpec[]) {
     history.beginTransaction();
-    setTrackEffects(trackId, effects);
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId
+                ? {
+                    ...t,
+                    effects,
+                    automation_view: t.automation_view?.startsWith("fx:") ? undefined : t.automation_view,
+                  }
+                : t,
+            ),
+          }
+        : s,
+    );
   }
 
   function handleToggleMute(trackId: number) {
@@ -1096,24 +1112,72 @@ export default function App() {
     patchTracks(targetTrackIds(trackId), () => ({ group_id: undefined }));
   }
 
-  /** Replace a track's automation curve for `param` (an empty list clears it,
-   *  dropping the whole `automation` map when no curves remain). */
+  /** Replace an automation curve. `param` is either a track transform
+   *  (`"volume"` / `"pan"` → `track.automation`) or `"fx:<i>:<j>"` → effect
+   *  `i`'s param `j` (`effect.param_automation`). An empty list clears it,
+   *  dropping the enclosing map when no curves remain. */
   function handleChangeAutomation(trackId: number, param: string, points: AutoPoint[]) {
     history.beginTransaction();
+    const sorted = points.slice().sort((a, b) => a.beat - b.beat);
+    const fxMatch = /^fx:(\d+):(\d+)$/.exec(param);
     setSession((s) =>
       s
         ? {
             ...s,
             tracks: s.tracks.map((t) => {
               if (t.id !== trackId) return t;
+              if (fxMatch) {
+                const ei = Number(fxMatch[1]);
+                const pj = Number(fxMatch[2]);
+                const effects = (t.effects ?? []).map((fx, i) => {
+                  if (i !== ei) return fx;
+                  const pa: Record<number, AutoPoint[]> = { ...(fx.param_automation ?? {}) };
+                  if (points.length === 0) delete pa[pj];
+                  else pa[pj] = sorted;
+                  return { ...fx, param_automation: Object.keys(pa).length ? pa : undefined };
+                });
+                return { ...t, effects };
+              }
               const auto: Record<string, AutoPoint[]> = { ...(t.automation ?? {}) };
               if (points.length === 0) delete auto[param];
-              else auto[param] = points.slice().sort((a, b) => a.beat - b.beat);
+              else auto[param] = sorted;
               return { ...t, automation: Object.keys(auto).length ? auto : undefined };
             }),
           }
         : s,
     );
+  }
+
+  /** Start automating an effect's parameter: seed a flat 2-point curve at its
+   *  current value (so the overlay opens with something to drag), point the
+   *  track's automation view at it, and close the effect rack. */
+  function handleAutomateParam(trackId: number, effectIdx: number, paramIdx: number) {
+    history.beginTransaction();
+    const s = session();
+    const track = s?.tracks.find((t) => t.id === trackId);
+    const fx = track?.effects?.[effectIdx];
+    if (!s || !fx) return;
+    const seed = fx.params[paramIdx] ?? 0;
+    const end = Math.max(beatsPerBar(), sessionLengthBeats(s));
+    const already = (fx.param_automation?.[paramIdx]?.length ?? 0) >= 2;
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) => {
+              if (t.id !== trackId) return t;
+              const effects = (t.effects ?? []).map((e, i) => {
+                if (i !== effectIdx || already) return e;
+                const pa: Record<number, AutoPoint[]> = { ...(e.param_automation ?? {}) };
+                pa[paramIdx] = [{ beat: 0, value: seed }, { beat: end, value: seed }];
+                return { ...e, param_automation: pa };
+              });
+              return { ...t, effects, automation_view: `fx:${effectIdx}:${paramIdx}` };
+            }),
+          }
+        : cur,
+    );
+    setEffectRackTrackId(null);
   }
 
   /** Show / hide an automation overlay on a track's lane (cosmetic). */
@@ -1994,6 +2058,7 @@ export default function App() {
                     onChangeChain={(fx) =>
                       handleEffectsChainChange(info().track.id, fx)
                     }
+                    onAutomateParam={(ei, pj) => handleAutomateParam(info().track.id, ei, pj)}
                     onClose={() => setEffectRackTrackId(null)}
                   />
                 )}
