@@ -136,6 +136,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   // Note-transform settings (UI-only, like the grid/scale pickers).
   const [arpOpen, setArpOpen] = createSignal(false);
   const [quantizeStrength, setQuantizeStrength] = createSignal(1.0);
+  const [chopCount, setChopCount] = createSignal(2);
   const [arpDir, setArpDir] = createSignal<ArpDirection>("up");
   const [arpRateIdx, setArpRateIdx] = createSignal(3); // 1/16
   const [arpOctaves, setArpOctaves] = createSignal(1);
@@ -782,6 +783,34 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes(notes);
   }
 
+  /** Chop: split each target note into `chopCount` equal back-to-back pieces,
+   *  keeping pitch and velocity. Useful for stutters / ratchets. Selects the
+   *  fresh pieces afterwards. */
+  function chopNotes() {
+    const n = Math.max(2, Math.min(16, Math.round(chopCount())));
+    const target = transformTargetIndices();
+    if (target.size === 0) return;
+    const kept: Note[] = [];
+    const made: Note[] = [];
+    props.clip.notes.forEach((note, i) => {
+      if (!target.has(i)) {
+        kept.push(note);
+        return;
+      }
+      const piece = note.length_beats / n;
+      if (piece < 1 / 256) {
+        kept.push(note);
+        return;
+      }
+      for (let k = 0; k < n; k++) {
+        made.push({ ...note, start_beats: note.start_beats + k * piece, length_beats: piece });
+      }
+    });
+    const base = kept.length;
+    commitNotes([...kept, ...made]);
+    setSelection(new Set<number>(made.map((_, k) => base + k)));
+  }
+
   /** Retrograde: mirror the target notes' positions in time within their
    *  bounding span — the last note becomes the first, etc. Pitches and lengths
    *  are kept; only start times flip. (Needs ≥2 distinct positions to matter.) */
@@ -1111,6 +1140,19 @@ export default function PianoRoll(props: Props): JSX.Element {
                 <Show when={scaleOn()}>
                   <button class="chip-button hover:chip-button-hover px-2" onClick={snapNotesToScale} title="move notes to the nearest in-scale pitch">To scale</button>
                 </Show>
+              </div>
+              <div class="flex items-center gap-1">
+                <button class="chip-button hover:chip-button-hover px-2 flex-1" onClick={chopNotes} title="split each note into equal back-to-back pieces (stutter / ratchet)">Chop</button>
+                <select
+                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent) font-mono"
+                  value={chopCount()}
+                  onChange={(e) => setChopCount(Number(e.currentTarget.value))}
+                  title="how many pieces to chop each note into"
+                >
+                  {[2, 3, 4, 6, 8, 12, 16].map((v) => (
+                    <option value={v}>×{v}</option>
+                  ))}
+                </select>
               </div>
               <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
                 <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Velocity</div>
