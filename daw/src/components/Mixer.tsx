@@ -13,6 +13,9 @@ interface Props {
   masterVolume: number;
   /** Master output peak (linear) for the L/R channels. */
   level: { l: number; r: number };
+  /** Current playback peak (linear, 0..1+) for a track, by id. 0 when stopped
+   *  or before analysis runs. (Group strips show the max over their members.) */
+  trackLevel: (trackId: number) => number;
   /** Whether any track is soloed (for the dimmed-when-not-soloed look). */
   anySolo: boolean;
   onChangeVolume: (trackId: number, volume: number) => void;
@@ -87,6 +90,31 @@ function VFader(props: {
   );
 }
 
+/** A thin vertical playback meter that sits beside a strip's fader. The fill's
+ *  height tracks the peak (sqrt-scaled for a touch more low-level resolution);
+ *  near clipping it goes solid red. */
+function MeterBarV(props: { level: number }): JSX.Element {
+  const pos = () => Math.min(1, Math.sqrt(Math.max(0, props.level)));
+  const danger = () => props.level > 0.98;
+  return (
+    <div
+      class="relative w-1.5 h-full rounded-full overflow-hidden bg-black/45 shrink-0"
+      title={`peak ${props.level.toFixed(2)}`}
+    >
+      <div
+        class="absolute left-0 right-0 bottom-0 rounded-full pointer-events-none"
+        style={{
+          height: `${pos() * 100}%`,
+          background: danger()
+            ? "#ef4444"
+            : "linear-gradient(to top, #4ade80, #65d989 70%, #f0d061 92%, #ef4444)",
+          transition: "height 80ms linear",
+        }}
+      />
+    </div>
+  );
+}
+
 function StripButton(props: {
   label: string;
   active: boolean;
@@ -115,6 +143,15 @@ export default function Mixer(props: Props): JSX.Element {
   /** The folder track for a given member track's `group_id`, if it resolves. */
   const groupFor = (t: Track): Track | undefined =>
     t.group_id == null ? undefined : props.tracks.find((g) => g.is_group && g.id === t.group_id);
+
+  /** Playback peak for a strip. A group has no stem of its own, so it shows the
+   *  loudest of its members. */
+  const meterLevel = (t: Track): number => {
+    if (!t.is_group) return props.trackLevel(t.id);
+    let mx = 0;
+    for (const m of props.tracks) if (m.group_id === t.id) mx = Math.max(mx, props.trackLevel(m.id));
+    return mx;
+  };
 
   return (
     <div
@@ -244,15 +281,19 @@ export default function Mixer(props: Props): JSX.Element {
                     </div>
                   </Show>
 
-                  {/* volume fader (dim when an automation curve overrides it) */}
-                  <div class="flex-1 min-h-0 py-1" classList={{ "opacity-40": (track().automation?.volume?.length ?? 0) >= 2 }}>
-                    <VFader
-                      value={vol()}
-                      max={VOL_MAX}
-                      unity={1.0}
-                      color={stripColor()}
-                      onChange={(v) => props.onChangeVolume(track().id, v)}
-                    />
+                  {/* volume fader + playback meter (the fader dims when an
+                      automation curve overrides it; the meter stays lit) */}
+                  <div class="flex-1 min-h-0 py-1 flex items-stretch justify-center gap-2">
+                    <div class="h-full flex" classList={{ "opacity-40": (track().automation?.volume?.length ?? 0) >= 2 }}>
+                      <VFader
+                        value={vol()}
+                        max={VOL_MAX}
+                        unity={1.0}
+                        color={stripColor()}
+                        onChange={(v) => props.onChangeVolume(track().id, v)}
+                      />
+                    </div>
+                    <MeterBarV level={meterLevel(track())} />
                   </div>
                   <span class="text-[9px] font-mono text-center text-(--color-text-dim) tabular">
                     {(track().automation?.volume?.length ?? 0) >= 2 ? "auto" : vol().toFixed(2)}

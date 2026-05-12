@@ -5,7 +5,8 @@ mod session;
 
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
 use project::{default_session, ProjectFile, PROJECT_EXTENSION};
-use session::Session;
+use serde::Serialize;
+use session::{Session, Track};
 use tauri::{Manager, State};
 
 #[tauri::command]
@@ -231,6 +232,99 @@ fn export_stems(session: Session, dir: String) -> Result<Vec<String>, String> {
     Ok(written)
 }
 
+/// One track's playback level envelope: the peak amplitude (linear, mono =
+/// max of L/R) of that track's isolated stem, bucketed at [`METER_HZ`] over the
+/// whole song's length. The frontend reads `peaks[floor(positionSeconds *
+/// METER_HZ)]` to animate the mixer strip meter in sync with the playhead.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrackLevels {
+    pub track_id: u32,
+    pub peaks: Vec<f32>,
+}
+
+/// How many level buckets per second the envelope carries. Matches the
+/// `transport://position` event rate so each bucket lines up with one frame of
+/// playhead motion.
+const METER_HZ: usize = 30;
+
+/// Render each (non-folder) track in isolation and return a per-track peak
+/// envelope (see [`TrackLevels`]). Inaudible tracks (muted, in a muted folder,
+/// or not soloed while something else is) get an all-zero envelope without a
+/// render. The work runs on a blocking thread so the UI stays responsive.
+#[tauri::command]
+async fn analyze_levels(session: Session) -> Result<Vec<TrackLevels>, String> {
+    tauri::async_runtime::spawn_blocking(move || analyze_levels_impl(&session))
+        .await
+        .map_err(|e| format!("analyze: {e}"))?
+}
+
+fn analyze_levels_impl(session: &Session) -> Result<Vec<TrackLevels>, String> {
+    let duration = estimate_duration_seconds(session);
+    let total_frames = (duration * SAMPLE_RATE as f64).ceil() as usize;
+    let bucket = (SAMPLE_RATE as usize / METER_HZ).max(1);
+    let n_buckets = total_frames.div_ceil(bucket).max(1);
+    let ch = CHANNELS as usize;
+
+    // Audibility — mirrors `Session::emit`'s `track_active`: solo overrides
+    // mute; a member of a soloed folder counts as soloed, a member of a muted
+    // folder counts as muted.
+    let groups: std::collections::HashMap<u32, &Track> =
+        session.tracks.iter().filter(|t| t.is_group).map(|t| (t.id, t)).collect();
+    let group_of = |t: &Track| -> Option<&Track> { t.group_id.and_then(|gid| groups.get(&gid).copied()) };
+    let any_solo = session.tracks.iter().any(|t| t.solo);
+    let audible = |t: &Track| -> bool {
+        let g = group_of(t);
+        if any_solo {
+            t.solo || g.is_some_and(|g| g.solo)
+        } else {
+            !t.muted && !g.is_some_and(|g| g.muted)
+        }
+    };
+
+    let mut out = Vec::new();
+    for track in session.tracks.iter().filter(|t| !t.is_group) {
+        if !audible(track) {
+            out.push(TrackLevels { track_id: track.id, peaks: vec![0.0; n_buckets] });
+            continue;
+        }
+        // Isolated stem: this track plus its parent folder (if any), with
+        // mute/solo cleared so it always renders — keeping the folder in the
+        // session means its volume (static or automated) still folds in.
+        let mut t = track.clone();
+        t.muted = false;
+        t.solo = false;
+        let mut tracks = vec![t];
+        if let Some(g) = group_of(track) {
+            let mut g = g.clone();
+            g.muted = false;
+            g.solo = false;
+            tracks.push(g);
+        }
+        let stem = Session { tracks, ..session.clone() };
+        let lace = stem.to_lace().map_err(|e| e.to_string())?;
+        let samples = lovelace::render_to_samples(
+            &lace,
+            &lovelace::RenderConfig {
+                sample_rate: SAMPLE_RATE as f64,
+                duration_seconds: duration,
+                channels: ch,
+                rng_seed: None,
+            },
+        )
+        .map_err(|e| format!("analyze {}: {e}", track.name))?;
+        let mut peaks = vec![0.0f32; n_buckets];
+        for (i, frame) in samples.chunks_exact(ch).enumerate() {
+            let b = (i / bucket).min(n_buckets - 1);
+            let p = frame.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+            if p > peaks[b] {
+                peaks[b] = p;
+            }
+        }
+        out.push(TrackLevels { track_id: track.id, peaks });
+    }
+    Ok(out)
+}
+
 fn estimate_duration_seconds(session: &Session) -> f64 {
     let beats_per_bar = session.time_signature.0 as f64;
     let max_bars = session
@@ -270,9 +364,45 @@ pub fn run() {
             transport_set_loop,
             bounce_session,
             export_stems,
+            analyze_levels,
             export_midi,
             import_midi,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analyze_levels_one_envelope_per_non_group_track() {
+        let session = default_session();
+        let n_tracks = session.tracks.iter().filter(|t| !t.is_group).count();
+        let levels = analyze_levels_impl(&session).expect("analyze");
+        assert_eq!(levels.len(), n_tracks);
+        // Every envelope has the same length (covers the whole song).
+        let len = levels[0].peaks.len();
+        assert!(len > 0);
+        assert!(levels.iter().all(|l| l.peaks.len() == len));
+        // The default project has audible notes, so at least one bucket of at
+        // least one track is non-silent.
+        assert!(levels.iter().any(|l| l.peaks.iter().any(|&p| p > 1e-4)));
+    }
+
+    #[test]
+    fn analyze_levels_muted_track_is_all_zero() {
+        let mut session = default_session();
+        // Mute the first non-group track; its envelope should be flat zero
+        // while the others still carry signal.
+        let muted_id = {
+            let t = session.tracks.iter_mut().find(|t| !t.is_group).unwrap();
+            t.muted = true;
+            t.id
+        };
+        let levels = analyze_levels_impl(&session).expect("analyze");
+        let muted = levels.iter().find(|l| l.track_id == muted_id).unwrap();
+        assert!(muted.peaks.iter().all(|&p| p == 0.0));
+    }
 }

@@ -3,6 +3,7 @@ import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import type { AutoPoint, Clip, EffectSpec, Marker, Note, Session, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
+import { createTrackMeters } from "./trackMeters";
 import { createSessionHistory } from "./history";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
@@ -131,6 +132,15 @@ export default function App() {
   const [chordName, setChordName] = createSignal("—"); // piano-roll chord stamp
   const [clipSnapBars, setClipSnapBars] = createSignal(DEFAULT_SNAP_BARS); // arrangement snap
   const transport = createTransport();
+  // Per-track playback meters for the mixer — analysed (offline, per-track
+  // stems) only while the mixer is open.
+  const trackMeters = createTrackMeters({
+    session,
+    active: showMixer,
+    positionSeconds: () =>
+      transport.positionSamples() / Math.max(1, transport.channels()) / Math.max(1, transport.sampleRate()),
+    playing: () => transport.state() === "playing",
+  });
 
   function zoomIn() {
     setPixelsPerBeat((p) => Math.min(MAX_PIXELS_PER_BEAT, p * ZOOM_FACTOR));
@@ -1929,6 +1939,7 @@ export default function App() {
                   trackColor={resolveTrackColor}
                   masterVolume={masterVolume()}
                   level={transport.level()}
+                  trackLevel={trackMeters.level}
                   anySolo={s().tracks.some((t) => t.solo)}
                   onChangeVolume={handleChangeVolume}
                   onChangePan={handleChangePan}
