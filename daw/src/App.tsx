@@ -1751,6 +1751,7 @@ export default function App() {
         onStop={handleStop}
         onToggleLoop={() => transport.toggleLoop(bpm())}
         onClearLoop={() => transport.clearLoop(bpm())}
+        onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}
         onToggleMetronome={() => {
           const s = session();
           if (s) transport.toggleMetronome(s);

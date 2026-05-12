@@ -35,6 +35,8 @@ interface Props {
   onStop: () => void;
   onToggleLoop: () => void;
   onClearLoop: () => void;
+  /** Set the loop region (beats) — used by the ÷2 / ×2 / nudge buttons. */
+  onSetLoop: (startBeat: number, endBeat: number) => void;
   onToggleMetronome: () => void;
   onChangeMasterVolume: (next: number) => void;
   onChangeSwing: (next: number) => void;
@@ -177,13 +179,25 @@ export default function TransportBar(props: Props): JSX.Element {
             {loopLabel()}
           </button>
           <Show when={props.loopRegion != null}>
-            <button
-              class="px-1.5 py-1 ml-0.5 rounded text-xs text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) leading-none"
-              onClick={props.onClearLoop}
-              title="clear loop region"
-            >
-              ✕
-            </button>
+            {(_r) => {
+              const r = () => props.loopRegion!;
+              const len = () => r()[1] - r()[0];
+              const bpb = () => props.beatsPerBar;
+              const nudge = (dir: -1 | 1) => {
+                const d = dir < 0 ? Math.max(-bpb(), -r()[0]) : bpb();
+                props.onSetLoop(r()[0] + d, r()[1] + d);
+              };
+              const btn = "px-1 py-1 ml-0.5 rounded text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) leading-none font-mono";
+              return (
+                <>
+                  <button class={btn} onClick={() => nudge(-1)} title="move the loop region back one bar">⟨</button>
+                  <button class={btn} onClick={() => nudge(1)} title="move the loop region forward one bar">⟩</button>
+                  <button class={btn} onClick={() => props.onSetLoop(r()[0], r()[0] + Math.max(0.25, len() / 2))} title="halve the loop region's length">÷2</button>
+                  <button class={btn} onClick={() => props.onSetLoop(r()[0], r()[1] + len())} title="double the loop region's length">×2</button>
+                  <button class={btn} onClick={props.onClearLoop} title="clear the loop region">✕</button>
+                </>
+              );
+            }}
           </Show>
         </div>
         <button
