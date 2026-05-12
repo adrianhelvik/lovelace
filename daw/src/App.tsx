@@ -1845,6 +1845,7 @@ export default function App() {
                     setLibraryTrackId(trackId);
                   }}
                   onChangeColor={handleChangeTrackColor}
+                  onUngroup={handleUngroupGroup}
                   onClose={() => setShowMixer(false)}
                 />
               </Show>

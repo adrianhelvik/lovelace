@@ -1,4 +1,4 @@
-import { Index, type JSX } from "solid-js";
+import { Index, Show, type JSX } from "solid-js";
 import type { Track } from "../types";
 import Meter from "./Meter";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
@@ -25,6 +25,8 @@ interface Props {
   onOpenLibrary: (trackId: number) => void;
   /** Pick a colour override (or undefined to fall back to the auto-colour). */
   onChangeColor: (trackId: number, color: string | undefined) => void;
+  /** Dissolve a group/folder track (members become top-level). */
+  onUngroup: (groupId: number) => void;
   onClose: () => void;
 }
 
@@ -110,6 +112,10 @@ function StripButton(props: {
 }
 
 export default function Mixer(props: Props): JSX.Element {
+  /** The folder track for a given member track's `group_id`, if it resolves. */
+  const groupFor = (t: Track): Track | undefined =>
+    t.group_id == null ? undefined : props.tracks.find((g) => g.is_group && g.id === t.group_id);
+
   return (
     <div
       class="absolute inset-0 z-40 flex flex-col bg-(--color-bg)"
@@ -136,79 +142,107 @@ export default function Mixer(props: Props): JSX.Element {
               const vol = () => track().volume ?? 1.0;
               const pan = () => track().pan ?? 0;
               const fxCount = () => (track().effects ?? []).filter((e) => e.enabled !== false).length;
-              const muted = () => (props.anySolo ? !track().solo : !!track().muted);
+              const isGroup = () => !!track().is_group;
+              const parent = () => groupFor(track());
+              // Dim when this strip won't be heard: its own mute/solo plus, for a
+              // member, its folder's mute/solo. (Mirrors the emit logic.)
+              const muted = () => {
+                const own = props.anySolo ? !track().solo : !!track().muted;
+                const g = parent();
+                if (!g) return own;
+                return props.anySolo ? !(track().solo || g.solo) : (!!track().muted || !!g.muted);
+              };
+              const stripColor = () => (isGroup() ? (track().color ?? props.trackColor(i)) : props.trackColor(i));
               return (
                 <div
-                  class="w-[88px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 bg-(--color-surface) rounded"
-                  classList={{ "opacity-50": muted() }}
+                  class="w-[88px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 rounded"
+                  classList={{
+                    "opacity-50": muted(),
+                    "bg-(--color-panel-hi)": isGroup(),
+                    "bg-(--color-surface)": !isGroup(),
+                  }}
+                  style={
+                    isGroup()
+                      ? { "box-shadow": `inset 0 3px 0 ${stripColor()}` }
+                      : parent()
+                        ? { "box-shadow": `inset 3px 0 0 ${parent()!.color ?? "var(--color-text-muted)"}` }
+                        : undefined
+                  }
                   onContextMenu={(e) =>
-                    openContextMenu(e, [
-                      menuItem("Browse instruments…", () => props.onOpenLibrary(track().id)),
-                      menuItem(
-                        (track().effects?.length ?? 0) > 0
-                          ? `Effect rack (${track().effects!.length})…`
-                          : "Effect rack…",
-                        () => props.onOpenEffectRack(track().id),
-                      ),
-                      menuSeparator,
-                      menuItem(track().muted ? "Unmute" : "Mute", () =>
-                        props.onToggleMute(track().id),
-                      ),
-                      menuItem(track().solo ? "Unsolo" : "Solo", () =>
-                        props.onToggleSolo(track().id),
-                      ),
-                      menuSeparator,
-                      menuSwatches(
-                        "Colour",
-                        CLIP_COLORS,
-                        track().color,
-                        (c) => props.onChangeColor(track().id, c),
-                        { clearLabel: "Auto colour" },
-                      ),
-                    ])
+                    openContextMenu(
+                      e,
+                      isGroup()
+                        ? [
+                            menuItem(track().muted ? "Unmute group" : "Mute group", () => props.onToggleMute(track().id)),
+                            menuItem(track().solo ? "Unsolo group" : "Solo group", () => props.onToggleSolo(track().id)),
+                            menuSeparator,
+                            menuSwatches("Colour", CLIP_COLORS, track().color, (c) => props.onChangeColor(track().id, c), { clearLabel: "Auto colour" }),
+                            menuSeparator,
+                            menuItem("Ungroup", () => props.onUngroup(track().id)),
+                          ]
+                        : [
+                            menuItem("Browse instruments…", () => props.onOpenLibrary(track().id)),
+                            menuItem(
+                              (track().effects?.length ?? 0) > 0
+                                ? `Effect rack (${track().effects!.length})…`
+                                : "Effect rack…",
+                              () => props.onOpenEffectRack(track().id),
+                            ),
+                            menuSeparator,
+                            menuItem(track().muted ? "Unmute" : "Mute", () => props.onToggleMute(track().id)),
+                            menuItem(track().solo ? "Unsolo" : "Solo", () => props.onToggleSolo(track().id)),
+                            menuSeparator,
+                            menuSwatches("Colour", CLIP_COLORS, track().color, (c) => props.onChangeColor(track().id, c), { clearLabel: "Auto colour" }),
+                          ],
+                    )
                   }
                 >
                   <div class="flex items-center gap-1">
-                    <span
-                      class="inline-block w-2 h-2 rounded-full shrink-0"
-                      style={{ "background-color": props.trackColor(i) }}
-                    />
-                    <span class="text-[10px] font-medium truncate" title={track().name}>
+                    <Show
+                      when={isGroup()}
+                      fallback={<span class="inline-block w-2 h-2 rounded-full shrink-0" style={{ "background-color": stripColor() }} />}
+                    >
+                      <span class="text-[9px] shrink-0" style={{ color: stripColor() }} title="track group">▣</span>
+                    </Show>
+                    <span class="text-[10px] font-medium truncate" classList={{ "font-semibold": isGroup() }} title={track().name}>
                       {track().name}
                     </span>
                   </div>
 
-                  <button
-                    class="text-[9px] font-mono text-center rounded px-1 py-0.5 transition-colors"
-                    classList={{
-                      "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)":
-                        fxCount() === 0,
-                      "bg-(--color-accent)/20 text-(--color-accent-bright) hover:bg-(--color-accent)/30":
-                        fxCount() > 0,
-                    }}
-                    onClick={() => props.onOpenEffectRack(track().id)}
-                    title="open the effect rack"
+                  <Show
+                    when={!isGroup()}
+                    fallback={<div class="text-[8px] uppercase tracking-wider text-(--color-text-muted) text-center">group</div>}
                   >
-                    fx {fxCount()}
-                  </button>
+                    <button
+                      class="text-[9px] font-mono text-center rounded px-1 py-0.5 transition-colors"
+                      classList={{
+                        "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": fxCount() === 0,
+                        "bg-(--color-accent)/20 text-(--color-accent-bright) hover:bg-(--color-accent)/30": fxCount() > 0,
+                      }}
+                      onClick={() => props.onOpenEffectRack(track().id)}
+                      title="open the effect rack"
+                    >
+                      fx {fxCount()}
+                    </button>
 
-                  {/* pan */}
-                  <div class="flex flex-col items-center gap-0.5">
-                    <input
-                      type="range"
-                      min="-1"
-                      max="1"
-                      step="0.01"
-                      value={pan()}
-                      onInput={(e) => props.onChangePan(track().id, Number(e.currentTarget.value))}
-                      onDblClick={() => props.onChangePan(track().id, 0)}
-                      class="w-full h-1 accent-(--color-accent)"
-                      title={`pan ${pan().toFixed(2)} (double-click to centre)`}
-                    />
-                    <span class="text-[9px] font-mono text-(--color-text-muted) tabular">
-                      {pan() === 0 ? "C" : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
-                    </span>
-                  </div>
+                    {/* pan */}
+                    <div class="flex flex-col items-center gap-0.5">
+                      <input
+                        type="range"
+                        min="-1"
+                        max="1"
+                        step="0.01"
+                        value={pan()}
+                        onInput={(e) => props.onChangePan(track().id, Number(e.currentTarget.value))}
+                        onDblClick={() => props.onChangePan(track().id, 0)}
+                        class="w-full h-1 accent-(--color-accent)"
+                        title={`pan ${pan().toFixed(2)} (double-click to centre)`}
+                      />
+                      <span class="text-[9px] font-mono text-(--color-text-muted) tabular">
+                        {pan() === 0 ? "C" : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
+                      </span>
+                    </div>
+                  </Show>
 
                   {/* volume fader */}
                   <div class="flex-1 min-h-0 py-1">
@@ -216,7 +250,7 @@ export default function Mixer(props: Props): JSX.Element {
                       value={vol()}
                       max={VOL_MAX}
                       unity={1.0}
-                      color={props.trackColor(i)}
+                      color={stripColor()}
                       onChange={(v) => props.onChangeVolume(track().id, v)}
                     />
                   </div>
