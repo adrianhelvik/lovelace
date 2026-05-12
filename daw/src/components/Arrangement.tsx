@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, type JSX } from "solid-js";
-import type { Marker, Session, Track } from "../types";
+import type { AutoPoint, Marker, Session, Track } from "../types";
 import { sessionLengthBeats } from "../types";
 import { SNAP_OPTIONS } from "../snap";
 import Ruler from "./Ruler";
@@ -89,6 +89,10 @@ interface Props {
   onRemoveFromGroup: (trackId: number) => void;
   /** Dissolve a group/folder track (members become top-level). */
   onUngroup: (groupId: number) => void;
+  /** Replace a track's automation curve for `param` (empty array clears it). */
+  onChangeAutomation: (trackId: number, param: string, points: AutoPoint[]) => void;
+  /** Show / hide an automation overlay on a track's lane (`undefined` hides). */
+  onSetAutomationView: (trackId: number, param: string | undefined) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
   /** Snap granularity in bars (0 = off) for clip create / move / resize. */
   clipSnapBars: number;
@@ -254,6 +258,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         onRemove={() => props.onRemoveTrack(track.id)}
                         onGroup={() => props.onGroupTrack(track.id)}
                         onRemoveFromGroup={() => props.onRemoveFromGroup(track.id)}
+                        onSetAutomationView={(param) => props.onSetAutomationView(track.id, param)}
+                        automationView={track.automation_view}
                       />
                       <TrackLane
                         track={track}
@@ -277,6 +283,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         onClipMoveMove={props.onClipMoveMove}
                         onClipMoveEnd={props.onClipMoveEnd}
                         onResizeClip={props.onResizeClip}
+                        onChangeAutomation={(param, pts) => props.onChangeAutomation(track.id, param, pts)}
+                        onSetAutomationView={(param) => props.onSetAutomationView(track.id, param)}
                       />
                     </>
                   }

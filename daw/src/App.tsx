@@ -1,6 +1,6 @@
 import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { Clip, EffectSpec, Marker, Note, Session, Track } from "./types";
+import type { AutoPoint, Clip, EffectSpec, Marker, Note, Session, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createSessionHistory } from "./history";
@@ -1052,6 +1052,36 @@ export default function App() {
     patchTracks(targetTrackIds(trackId), () => ({ group_id: undefined }));
   }
 
+  /** Replace a track's automation curve for `param` (an empty list clears it,
+   *  dropping the whole `automation` map when no curves remain). */
+  function handleChangeAutomation(trackId: number, param: string, points: AutoPoint[]) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) => {
+              if (t.id !== trackId) return t;
+              const auto: Record<string, AutoPoint[]> = { ...(t.automation ?? {}) };
+              if (points.length === 0) delete auto[param];
+              else auto[param] = points.slice().sort((a, b) => a.beat - b.beat);
+              return { ...t, automation: Object.keys(auto).length ? auto : undefined };
+            }),
+          }
+        : s,
+    );
+  }
+
+  /** Show / hide an automation overlay on a track's lane (cosmetic). */
+  function handleSetAutomationView(trackId: number, param: string | undefined) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? { ...s, tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: param } : t)) }
+        : s,
+    );
+  }
+
   /** Dissolve a group/folder track: its members become top-level tracks (kept
    *  in place), and the folder row itself is removed. */
   function handleUngroupGroup(groupId: number) {
@@ -1817,6 +1847,8 @@ export default function App() {
                 onGroupTrack={(id) => handleGroupTracks(targetTrackIds(id))}
                 onRemoveFromGroup={handleRemoveFromGroup}
                 onUngroup={handleUngroupGroup}
+                onChangeAutomation={handleChangeAutomation}
+                onSetAutomationView={handleSetAutomationView}
                 onCreateClipAt={handleCreateClipAt}
                 clipSnapBars={clipSnapBars()}
                 onChangeSnap={setClipSnapBars}

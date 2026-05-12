@@ -55,6 +55,10 @@ interface Props {
   /** When true, the track won't be heard (muted / folder-muted / not-soloed) —
    *  the header content fades to match the lane. */
   dimmed?: boolean;
+  /** Which automation curve (if any) is currently overlaid on this track's lane. */
+  automationView?: string;
+  /** Show / hide an automation overlay on this track's lane (`undefined` hides). */
+  onSetAutomationView: (param: string | undefined) => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -145,6 +149,19 @@ export default function TrackHeader(props: Props): JSX.Element {
       menuSwatches(multi ? `Colour (${n} tracks)` : "Colour", CLIP_COLORS, props.track.color, props.onChangeColor, {
         clearLabel: "Auto colour",
       }),
+      ...(multi
+        ? []
+        : [
+            menuSeparator,
+            menuItem(
+              props.automationView === "volume" ? "Hide volume automation" : "Show volume automation",
+              () => props.onSetAutomationView(props.automationView === "volume" ? undefined : "volume"),
+            ),
+            menuItem(
+              props.automationView === "pan" ? "Hide pan automation" : "Show pan automation",
+              () => props.onSetAutomationView(props.automationView === "pan" ? undefined : "pan"),
+            ),
+          ]),
       menuSeparator,
       menuItem(multi ? `Group ${n} tracks` : "Group track", () => props.onGroup()),
       ...(props.track.group_id != null

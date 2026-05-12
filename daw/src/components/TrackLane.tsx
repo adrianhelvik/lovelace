@@ -1,7 +1,8 @@
-import { For, type JSX } from "solid-js";
-import type { Track } from "../types";
+import { For, Show, type JSX } from "solid-js";
+import type { AutoPoint, Track } from "../types";
 import { snapToGrid } from "../snap";
 import Clip from "./Clip";
+import AutomationOverlay from "./AutomationOverlay";
 
 interface Props {
   track: Track;
@@ -30,6 +31,10 @@ interface Props {
   onClipMoveMove: (anchorClipId: number, dxBars: number) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
+  /** Replace a parameter's automation curve (empty array clears it). */
+  onChangeAutomation: (param: string, points: AutoPoint[]) => void;
+  /** Show / hide an automation curve overlay on this lane (`undefined` hides). */
+  onSetAutomationView: (param: string | undefined) => void;
 }
 
 export default function TrackLane(props: Props): JSX.Element {
@@ -85,6 +90,21 @@ export default function TrackLane(props: Props): JSX.Element {
           />
         )}
       </For>
+      <Show when={props.track.automation_view}>
+        {(param) => (
+          <AutomationOverlay
+            param={param()}
+            points={props.track.automation?.[param()] ?? []}
+            staticValue={param() === "pan" ? (props.track.pan ?? 0) : (props.track.volume ?? 1)}
+            songBeats={props.totalBars * props.beatsPerBar}
+            pixelsPerBeat={props.pixelsPerBeat}
+            height={props.height}
+            trackColor={props.trackColor}
+            onChange={(pts) => props.onChangeAutomation(param(), pts)}
+            onClose={() => props.onSetAutomationView(undefined)}
+          />
+        )}
+      </Show>
       <For each={props.track.clips}>
         {(clip) => (
           <div data-clip>
