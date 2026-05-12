@@ -782,6 +782,26 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes(notes);
   }
 
+  /** Retrograde: mirror the target notes' positions in time within their
+   *  bounding span — the last note becomes the first, etc. Pitches and lengths
+   *  are kept; only start times flip. (Needs ≥2 distinct positions to matter.) */
+  function reverseNotes() {
+    const target = transformTargetIndices();
+    if (target.size === 0) return;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const i of target) {
+      const n = props.clip.notes[i]!;
+      lo = Math.min(lo, n.start_beats);
+      hi = Math.max(hi, n.start_beats + n.length_beats);
+    }
+    if (!(hi > lo)) return;
+    const notes = props.clip.notes.map((n, i) =>
+      target.has(i) ? { ...n, start_beats: Math.max(0, lo + hi - (n.start_beats + n.length_beats)) } : n,
+    );
+    commitNotes(notes);
+  }
+
   function onKeyDown(e: KeyboardEvent) {
     // Don't hijack typing in the clip-name field (or any other input).
     const target = e.target as HTMLElement | null;
@@ -1087,6 +1107,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                 <button class="chip-button hover:chip-button-hover px-2" onClick={humanizeNotes} title="random timing & velocity wobble">Humanize</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={legatoNotes} title="extend each note (or chord) to the next event">Legato</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={strumNotes} title="stagger each chord's notes low → high">Strum</button>
+                <button class="chip-button hover:chip-button-hover px-2" onClick={reverseNotes} title="retrograde — mirror the notes' timing within their span">Reverse</button>
                 <Show when={scaleOn()}>
                   <button class="chip-button hover:chip-button-hover px-2" onClick={snapNotesToScale} title="move notes to the nearest in-scale pitch">To scale</button>
                 </Show>
