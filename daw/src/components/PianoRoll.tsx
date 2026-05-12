@@ -689,6 +689,51 @@ export default function PianoRoll(props: Props): JSX.Element {
     return sel.size === 0 ? new Set<number>(props.clip.notes.map((_, i) => i)) : sel;
   }
 
+  /** Remap the velocity of every target note through `f` (clamped to 0…1) and
+   *  commit. Helper behind the Velocity tools. */
+  function mapTargetVelocities(f: (vel: number, ctx: { idx: number; order: number; count: number }) => number) {
+    const target = transformTargetIndices();
+    if (target.size === 0) return;
+    // Time-sorted order of the targets, so "fade" tools ramp along the timeline.
+    const ordered = [...target].sort(
+      (a, b) => props.clip.notes[a]!.start_beats - props.clip.notes[b]!.start_beats || a - b,
+    );
+    const orderOf = new Map<number, number>();
+    ordered.forEach((i, k) => orderOf.set(i, k));
+    const count = ordered.length;
+    const notes = props.clip.notes.map((n, idx) =>
+      target.has(idx)
+        ? { ...n, velocity: Math.max(0, Math.min(1, f(n.velocity, { idx, order: orderOf.get(idx)!, count }))) }
+        : n,
+    );
+    commitNotes(notes);
+  }
+
+  /** Squeeze velocities toward their mean (`factor` < 1) or stretch them away
+   *  (`factor` > 1). 0.5 = halve the spread, 1.6 = exaggerate it. */
+  function scaleVelocitySpread(factor: number) {
+    const target = transformTargetIndices();
+    if (target.size === 0) return;
+    const vels = [...target].map((i) => props.clip.notes[i]!.velocity);
+    const mean = vels.reduce((s, v) => s + v, 0) / vels.length;
+    mapTargetVelocities((v) => mean + (v - mean) * factor);
+  }
+
+  /** Add a small random wobble (±`amount`) to each target note's velocity. */
+  function randomizeVelocities(amount = 0.18) {
+    mapTargetVelocities((v) => v + (Math.random() - 0.5) * 2 * amount);
+  }
+
+  /** Linear velocity ramp across the time-sorted targets. `up` => 0.25→1.0,
+   *  otherwise 1.0→0.25. A single target is left untouched. */
+  function fadeVelocities(up: boolean) {
+    mapTargetVelocities((_v, { order, count }) => {
+      if (count <= 1) return _v;
+      const t = order / (count - 1);
+      return up ? 0.25 + 0.75 * t : 1.0 - 0.75 * t;
+    });
+  }
+
   /** Legato: extend each target note's end to the start of the next event
    *  (the next distinct start time among the targets) — chords sustain to the
    *  next event, runs of notes connect seamlessly. Never shortens. */
@@ -1045,6 +1090,16 @@ export default function PianoRoll(props: Props): JSX.Element {
                 <Show when={scaleOn()}>
                   <button class="chip-button hover:chip-button-hover px-2" onClick={snapNotesToScale} title="move notes to the nearest in-scale pitch">To scale</button>
                 </Show>
+              </div>
+              <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
+                <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Velocity</div>
+                <div class="grid grid-cols-3 gap-1">
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => scaleVelocitySpread(0.5)} title="squeeze velocities toward their average">Compress</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => scaleVelocitySpread(1.6)} title="stretch velocities away from their average">Expand</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => randomizeVelocities()} title="random velocity wobble (±18%)">Random</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => fadeVelocities(true)} title="ramp velocity up across the notes (quiet → loud)">Fade in</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => fadeVelocities(false)} title="ramp velocity down across the notes (loud → quiet)">Fade out</button>
+                </div>
               </div>
               <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
                 <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Arpeggiate</div>
