@@ -243,6 +243,19 @@ export default function App() {
         if (editingClipId() == null && selectedClipIds().size > 1) {
           handleConsolidateSelectedClips();
         }
+      } else if (mod && (e.key === "g" || e.key === "G")) {
+        // ⌘G — group the selected tracks; ⌘⇧G — ungroup the selected group(s).
+        if (editingClipId() == null) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            const s = session();
+            for (const id of selectedTrackIds()) {
+              if (s?.tracks.find((t) => t.id === id)?.is_group) handleUngroupGroup(id);
+            }
+          } else if (selectedTrackIds().size > 0) {
+            handleGroupSelectedTracks();
+          }
+        }
       } else if (mod && (e.key === "c" || e.key === "C")) {
         // Piano roll owns C/X/V while it's open (note clipboard).
         if (editingClipId() == null && selectedClipIds().size > 0) {
@@ -920,7 +933,13 @@ export default function App() {
       for (const t of s.tracks) {
         if (idSet.has(t.id)) for (const c of t.clips) removedClipIds.add(c.id);
       }
-      const next = { ...s, tracks: s.tracks.filter((t) => !idSet.has(t.id)) };
+      // Removing a folder track ungroups its members rather than deleting them.
+      const next = {
+        ...s,
+        tracks: s.tracks
+          .filter((t) => !idSet.has(t.id))
+          .map((t) => (t.group_id != null && idSet.has(t.group_id) ? { ...t, group_id: undefined } : t)),
+      };
       if (editingClipId() != null && removedClipIds.has(editingClipId()!)) setEditingClipId(null);
       setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => !removedClipIds.has(id))));
       setSelectedTrackIds((sel) => new Set<number>([...sel].filter((id) => !idSet.has(id))));
@@ -947,6 +966,76 @@ export default function App() {
     const label =
       ids.length === 1 ? `track "${names[0] ?? ids[0]}"` : `${ids.length} tracks`;
     if (confirm(`Remove ${label}?`)) handleRemoveTracks(ids);
+  }
+
+  /** Wrap `ids` (the current track selection, normally) in a new group/folder
+   *  track. Group tracks among `ids` are skipped (no nested folders). The new
+   *  folder is inserted at the position of the first member; the members follow
+   *  it as a contiguous block. The folder becomes the selection. */
+  function handleGroupTracks(ids: Iterable<number>) {
+    const s = session();
+    if (!s) return;
+    // Members: the requested tracks that are real (not folders), in array order.
+    const wanted = new Set<number>(ids);
+    const memberRows = s.tracks
+      .map((t, i) => ({ t, i }))
+      .filter((r) => wanted.has(r.t.id) && !r.t.is_group);
+    if (memberRows.length === 0) return;
+    const groupId = nextId(s.tracks.map((t) => t.id));
+    const groupCount = s.tracks.filter((t) => t.is_group).length;
+    const groupTrack: Track = {
+      id: groupId,
+      name: `Group ${groupCount + 1}`,
+      instrument: "",
+      clips: [],
+      is_group: true,
+      color: CLIP_COLORS[groupCount % CLIP_COLORS.length],
+    };
+    const memberIds = new Set<number>(memberRows.map((r) => r.t.id));
+    const firstIdx = memberRows[0]!.i;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      // Re-parent members; everything else keeps its group_id.
+      const reparented = cur.tracks.map((t) =>
+        memberIds.has(t.id) ? { ...t, group_id: groupId } : t,
+      );
+      const members = reparented.filter((t) => memberIds.has(t.id));
+      const rest = reparented.filter((t) => !memberIds.has(t.id));
+      // Insert [group, ...members] where the first member used to be — i.e.
+      // after however many *non-member* rows preceded it in the original array.
+      const insertAt = cur.tracks.slice(0, firstIdx).filter((t) => !memberIds.has(t.id)).length;
+      const tracks = [...rest.slice(0, insertAt), groupTrack, ...members, ...rest.slice(insertAt)];
+      return { ...cur, tracks };
+    });
+    setSelectedTrackIds(new Set<number>([groupId]));
+    trackSelectAnchor = groupId;
+    setBrowserTargetTrackId(null);
+  }
+
+  function handleGroupSelectedTracks() {
+    handleGroupTracks(selectedTrackIds());
+  }
+
+  /** Pull a track (or the whole selection, if it's part of one) out of its
+   *  group/folder — `group_id` is cleared, the track stays where it is. */
+  function handleRemoveFromGroup(trackId: number) {
+    patchTracks(targetTrackIds(trackId), () => ({ group_id: undefined }));
+  }
+
+  /** Dissolve a group/folder track: its members become top-level tracks (kept
+   *  in place), and the folder row itself is removed. */
+  function handleUngroupGroup(groupId: number) {
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const tracks = s.tracks
+        .filter((t) => t.id !== groupId)
+        .map((t) => (t.group_id === groupId ? { ...t, group_id: undefined } : t));
+      return { ...s, tracks };
+    });
+    setSelectedTrackIds((sel) => new Set<number>([...sel].filter((id) => id !== groupId)));
+    if (trackSelectAnchor === groupId) trackSelectAnchor = null;
   }
 
   function handleOpenClip(clipId: number) {
@@ -1695,6 +1784,9 @@ export default function App() {
                 onMoveTrack={handleMoveTrack}
                 onDuplicateTrack={handleDuplicateTrack}
                 onRemoveTrack={handleRemoveTrack}
+                onGroupTrack={(id) => handleGroupTracks(targetTrackIds(id))}
+                onRemoveFromGroup={handleRemoveFromGroup}
+                onUngroup={handleUngroupGroup}
                 onCreateClipAt={handleCreateClipAt}
                 clipSnapBars={clipSnapBars()}
                 onChangeSnap={setClipSnapBars}

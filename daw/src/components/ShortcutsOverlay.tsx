@@ -42,6 +42,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-V`, "Paste clip(s) at the playhead"],
       [`${MOD}-E`, "Split selected clip at the playhead"],
       [`${MOD}-J`, "Consolidate selected clips on a track into one"],
+      [`${MOD}-G  ·  ${MOD}-Shift-G`, "Group selected tracks into a folder · ungroup the selected folder"],
       ["←/→  ·  ↑/↓", "Nudge selected clip(s) by the snap grid / to the adjacent track"],
       ["Backspace / Delete", "Remove selected clip(s)"],
       ["F2", "Rename the selected clip"],

@@ -46,6 +46,12 @@ interface Props {
   onMoveDown: () => void;
   onDuplicate: () => void;
   onRemove: () => void;
+  /** Wrap this track (or the whole selection) in a new group/folder track. */
+  onGroup: () => void;
+  /** Pull this track (or the whole selection) out of its group, if any. */
+  onRemoveFromGroup: () => void;
+  /** Visual indent depth (1 when this track is a member of a group). */
+  depth: number;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -137,6 +143,11 @@ export default function TrackHeader(props: Props): JSX.Element {
         clearLabel: "Auto colour",
       }),
       menuSeparator,
+      menuItem(multi ? `Group ${n} tracks` : "Group track", () => props.onGroup()),
+      ...(props.track.group_id != null
+        ? [menuItem(multi ? `Remove ${n} tracks from group` : "Remove from group", () => props.onRemoveFromGroup())]
+        : []),
+      menuSeparator,
       menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 || multi }),
       menuItem("Move down", () => props.onMoveDown(), { disabled: props.isLast || multi }),
       multi
@@ -162,7 +173,11 @@ export default function TrackHeader(props: Props): JSX.Element {
         "bg-(--color-panel-hi)": props.selected,
         "bg-(--color-surface)": !props.selected,
       }}
-      style={{ width: `${props.width}px`, height: `${liveHeight()}px` }}
+      style={{
+        width: `${props.width}px`,
+        height: `${liveHeight()}px`,
+        "padding-left": props.depth > 0 ? `${props.depth * 14}px` : undefined,
+      }}
       onContextMenu={onContextMenu}
       onClick={onHeaderClick}
     >

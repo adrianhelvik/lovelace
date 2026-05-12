@@ -1,9 +1,10 @@
-import { For, Show, createEffect, type JSX } from "solid-js";
-import type { Marker, Session } from "../types";
+import { For, Show, createEffect, createMemo, type JSX } from "solid-js";
+import type { Marker, Session, Track } from "../types";
 import { sessionLengthBeats } from "../types";
 import { SNAP_OPTIONS } from "../snap";
 import Ruler from "./Ruler";
 import TrackHeader from "./TrackHeader";
+import GroupHeader from "./GroupHeader";
 import TrackLane from "./TrackLane";
 import Playhead from "./Playhead";
 
@@ -82,6 +83,12 @@ interface Props {
   onMoveTrack: (trackId: number, delta: -1 | 1) => void;
   onDuplicateTrack: (trackId: number) => void;
   onRemoveTrack: (trackId: number) => void;
+  /** Wrap a track (or the current track selection) in a new group/folder. */
+  onGroupTrack: (trackId: number) => void;
+  /** Pull a track (or the current selection) out of its group. */
+  onRemoveFromGroup: (trackId: number) => void;
+  /** Dissolve a group/folder track (members become top-level). */
+  onUngroup: (groupId: number) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
   /** Snap granularity in bars (0 = off) for clip create / move / resize. */
   clipSnapBars: number;
@@ -106,6 +113,30 @@ export default function Arrangement(props: Props): JSX.Element {
       TRACK_COLORS[trackIndex % TRACK_COLORS.length]
     );
   }
+
+  /** The tracks in display order: each group/folder track followed immediately
+   *  by its member tracks (members are hidden when the group is collapsed).
+   *  `childIds` is the set of tracks that appear as group members — they render
+   *  one indent level in. Tracks whose `group_id` doesn't resolve to a real
+   *  folder fall back to top-level. */
+  const displayOrder = createMemo<{ tracks: Track[]; childIds: Set<number> }>(() => {
+    const tracks = props.session.tracks;
+    const groupIds = new Set(tracks.filter((t) => t.is_group).map((t) => t.id));
+    const childIds = new Set(
+      tracks.filter((t) => t.group_id != null && groupIds.has(t.group_id)).map((t) => t.id),
+    );
+    const ordered: Track[] = [];
+    for (const t of tracks) {
+      if (childIds.has(t.id)) continue; // emitted under its folder below
+      ordered.push(t);
+      if (t.is_group && !t.collapsed) {
+        for (const c of tracks) if (childIds.has(c.id) && c.group_id === t.id) ordered.push(c);
+      }
+    }
+    return { tracks: ordered, childIds };
+  });
+  const childCountOf = (groupId: number) =>
+    props.session.tracks.filter((t) => t.group_id === groupId).length;
 
   // Auto-follow the playhead while playing: page-flip the horizontal scroll
   // when it nears the right edge (or has scrolled out behind the sticky
@@ -167,65 +198,103 @@ export default function Arrangement(props: Props): JSX.Element {
           />
         </div>
 
-        <For each={props.session.tracks}>
-          {(track, idx) => (
-            <div class="flex">
-              <TrackHeader
-                track={track}
-                index={idx()}
-                isLast={idx() === props.session.tracks.length - 1}
-                trackColor={trackColor(idx())}
-                width={TRACK_HEADER_WIDTH}
-                height={trackRowHeight(track)}
-                selected={props.selectedTrackIds.has(track.id)}
-                selectedCount={props.selectedTrackIds.size}
-                onSelect={(additive, toggle) => props.onSelectTrack(track.id, additive, toggle)}
-                onBulkRemove={props.onRemoveSelectedTracks}
-                onBulkDuplicate={props.onDuplicateSelectedTracks}
-                onRename={(name) => props.onRenameTrack(track.id, name)}
-                onChangeInstrument={(inst) =>
-                  props.onChangeInstrument(track.id, inst)
-                }
-                onToggleMute={() => props.onToggleMute(track.id)}
-                onToggleSolo={() => props.onToggleSolo(track.id)}
-                onOpenLibrary={() => props.onOpenLibrary(track.id)}
-                onOpenEffectRack={() => props.onOpenEffectRack(track.id)}
-                onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
-                onChangePan={(p) => props.onChangePan(track.id, p)}
-                onChangeTranspose={(st) => props.onChangeTranspose(track.id, st)}
-                onChangeColor={(c) => props.onChangeTrackColor(track.id, c)}
-                onToggleCollapse={() => props.onToggleTrackCollapse(track.id)}
-                onResize={(h) => props.onResizeTrack(track.id, h)}
-                onToggleLock={() => props.onToggleTrackLock(track.id)}
-                onMoveUp={() => props.onMoveTrack(track.id, -1)}
-                onMoveDown={() => props.onMoveTrack(track.id, 1)}
-                onDuplicate={() => props.onDuplicateTrack(track.id)}
-                onRemove={() => props.onRemoveTrack(track.id)}
-              />
-              <TrackLane
-                track={track}
-                trackColor={trackColor(idx())}
-                height={trackRowHeight(track)}
-                totalBars={totalBars()}
-                beatsPerBar={beatsPerBar()}
-                pixelsPerBeat={props.pixelsPerBeat}
-                selectedClipIds={props.selectedClipIds}
-                clipSnapBars={props.clipSnapBars}
-                clipDragDeltaBars={props.clipDragDeltaBars}
-                onSelectClip={props.onSelectClip}
-                onOpenClip={props.onOpenClip}
-                onToggleClipMute={props.onToggleClipMute}
-                onToggleClipLoop={props.onToggleClipLoop}
-                onClipContextMenu={props.onClipContextMenu}
-                onLaneContextMenu={props.onLaneContextMenu}
-                onCreateClipAt={props.onCreateClipAt}
-                onClipMoveStart={props.onClipMoveStart}
-                onClipMoveMove={props.onClipMoveMove}
-                onClipMoveEnd={props.onClipMoveEnd}
-                onResizeClip={props.onResizeClip}
-              />
-            </div>
-          )}
+        <For each={displayOrder().tracks}>
+          {(track) => {
+            const arrIdx = () => props.session.tracks.indexOf(track);
+            const depth = () => (displayOrder().childIds.has(track.id) ? 1 : 0);
+            return (
+              <div class="flex">
+                <Show
+                  when={track.is_group}
+                  fallback={
+                    <>
+                      <TrackHeader
+                        track={track}
+                        index={arrIdx()}
+                        isLast={arrIdx() === props.session.tracks.length - 1}
+                        depth={depth()}
+                        trackColor={trackColor(arrIdx())}
+                        width={TRACK_HEADER_WIDTH}
+                        height={trackRowHeight(track)}
+                        selected={props.selectedTrackIds.has(track.id)}
+                        selectedCount={props.selectedTrackIds.size}
+                        onSelect={(additive, toggle) => props.onSelectTrack(track.id, additive, toggle)}
+                        onBulkRemove={props.onRemoveSelectedTracks}
+                        onBulkDuplicate={props.onDuplicateSelectedTracks}
+                        onRename={(name) => props.onRenameTrack(track.id, name)}
+                        onChangeInstrument={(inst) => props.onChangeInstrument(track.id, inst)}
+                        onToggleMute={() => props.onToggleMute(track.id)}
+                        onToggleSolo={() => props.onToggleSolo(track.id)}
+                        onOpenLibrary={() => props.onOpenLibrary(track.id)}
+                        onOpenEffectRack={() => props.onOpenEffectRack(track.id)}
+                        onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
+                        onChangePan={(p) => props.onChangePan(track.id, p)}
+                        onChangeTranspose={(st) => props.onChangeTranspose(track.id, st)}
+                        onChangeColor={(c) => props.onChangeTrackColor(track.id, c)}
+                        onToggleCollapse={() => props.onToggleTrackCollapse(track.id)}
+                        onResize={(h) => props.onResizeTrack(track.id, h)}
+                        onToggleLock={() => props.onToggleTrackLock(track.id)}
+                        onMoveUp={() => props.onMoveTrack(track.id, -1)}
+                        onMoveDown={() => props.onMoveTrack(track.id, 1)}
+                        onDuplicate={() => props.onDuplicateTrack(track.id)}
+                        onRemove={() => props.onRemoveTrack(track.id)}
+                        onGroup={() => props.onGroupTrack(track.id)}
+                        onRemoveFromGroup={() => props.onRemoveFromGroup(track.id)}
+                      />
+                      <TrackLane
+                        track={track}
+                        trackColor={trackColor(arrIdx())}
+                        height={trackRowHeight(track)}
+                        totalBars={totalBars()}
+                        beatsPerBar={beatsPerBar()}
+                        pixelsPerBeat={props.pixelsPerBeat}
+                        selectedClipIds={props.selectedClipIds}
+                        clipSnapBars={props.clipSnapBars}
+                        clipDragDeltaBars={props.clipDragDeltaBars}
+                        onSelectClip={props.onSelectClip}
+                        onOpenClip={props.onOpenClip}
+                        onToggleClipMute={props.onToggleClipMute}
+                        onToggleClipLoop={props.onToggleClipLoop}
+                        onClipContextMenu={props.onClipContextMenu}
+                        onLaneContextMenu={props.onLaneContextMenu}
+                        onCreateClipAt={props.onCreateClipAt}
+                        onClipMoveStart={props.onClipMoveStart}
+                        onClipMoveMove={props.onClipMoveMove}
+                        onClipMoveEnd={props.onClipMoveEnd}
+                        onResizeClip={props.onResizeClip}
+                      />
+                    </>
+                  }
+                >
+                  <GroupHeader
+                    track={track}
+                    color={track.color ?? trackColor(arrIdx())}
+                    width={TRACK_HEADER_WIDTH}
+                    height={COLLAPSED_TRACK_HEIGHT}
+                    childCount={childCountOf(track.id)}
+                    selected={props.selectedTrackIds.has(track.id)}
+                    onSelect={(additive, toggle) => props.onSelectTrack(track.id, additive, toggle)}
+                    onToggleCollapse={() => props.onToggleTrackCollapse(track.id)}
+                    onRename={(name) => props.onRenameTrack(track.id, name)}
+                    onToggleMute={() => props.onToggleMute(track.id)}
+                    onToggleSolo={() => props.onToggleSolo(track.id)}
+                    onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
+                    onChangeColor={(c) => props.onChangeTrackColor(track.id, c)}
+                    onUngroup={() => props.onUngroup(track.id)}
+                    onRemove={() => props.onRemoveTrack(track.id)}
+                  />
+                  <div
+                    class="bg-(--color-panel)/40 border-b border-(--color-border) shrink-0"
+                    style={{
+                      width: `${totalBars() * beatsPerBar() * props.pixelsPerBeat}px`,
+                      height: `${COLLAPSED_TRACK_HEIGHT}px`,
+                      "box-shadow": `inset 0 2px 0 ${track.color ?? trackColor(arrIdx())}33`,
+                    }}
+                  />
+                </Show>
+              </div>
+            );
+          }}
         </For>
 
         {/* Add track row + below-content empty workspace */}

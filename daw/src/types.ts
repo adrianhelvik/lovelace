@@ -68,6 +68,14 @@ export interface Track {
    *  arrangement lane; context-menu actions (mute, delete, unlock) still work,
    *  so you can always recover. Playback is unaffected. */
   locked?: boolean;
+  /** When true, this is a *group* (folder) track — a container with no
+   *  instrument or clips of its own. Its mute / solo / volume fold into its
+   *  member tracks at emit time. For a group track, `collapsed` means "member
+   *  tracks hidden" rather than the mini-view. */
+  is_group?: boolean;
+  /** The id of the group (folder) track this track belongs to, if any. Group
+   *  tracks themselves are never nested (`group_id` is unset for a group). */
+  group_id?: number;
 }
 
 /** A named position on the arrangement timeline (a "locator"). Cosmetic /
