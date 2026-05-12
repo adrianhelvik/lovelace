@@ -89,6 +89,8 @@ interface Props {
   onRemoveFromGroup: (trackId: number) => void;
   /** Dissolve a group/folder track (members become top-level). */
   onUngroup: (groupId: number) => void;
+  /** Add a fresh track as a member of the given group/folder. */
+  onAddTrackToGroup: (groupId: number) => void;
   /** Replace a track's automation curve for `param` (empty array clears it). */
   onChangeAutomation: (trackId: number, param: string, points: AutoPoint[]) => void;
   /** Show / hide an automation overlay on a track's lane (`undefined` hides). */
@@ -305,6 +307,7 @@ export default function Arrangement(props: Props): JSX.Element {
                     onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
                     onChangeColor={(c) => props.onChangeTrackColor(track.id, c)}
                     onUngroup={() => props.onUngroup(track.id)}
+                    onAddTrack={() => props.onAddTrackToGroup(track.id)}
                     onRemove={() => props.onRemoveTrack(track.id)}
                   />
                   <div

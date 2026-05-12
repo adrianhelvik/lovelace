@@ -26,6 +26,8 @@ interface Props {
   onChangeColor: (color: string | undefined) => void;
   /** Dissolve the group — members become top-level tracks. */
   onUngroup: () => void;
+  /** Add a fresh track as a member of this group (inserted after its members). */
+  onAddTrack: () => void;
   /** Delete the group track (members are ungrouped, not removed). */
   onRemove: () => void;
 }
@@ -51,6 +53,7 @@ export default function GroupHeader(props: Props): JSX.Element {
       menuSeparator,
       menuSwatches("Colour", CLIP_COLORS, props.track.color, props.onChangeColor, { clearLabel: "Auto colour" }),
       menuSeparator,
+      menuItem("Add track to group", () => props.onAddTrack()),
       menuItem("Ungroup", () => props.onUngroup()),
       menuItem(
         "Delete group",

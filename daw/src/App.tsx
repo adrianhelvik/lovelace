@@ -649,6 +649,34 @@ export default function App() {
     });
   }
 
+  /** Add a fresh track as a member of `groupId`, inserted right after the
+   *  group's existing members so the folder block stays contiguous. */
+  function handleAddTrackToGroup(groupId: number) {
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const groupIdx = s.tracks.findIndex((t) => t.id === groupId && t.is_group);
+      if (groupIdx < 0) return s;
+      const trackId = nextId(s.tracks.map((t) => t.id));
+      const clipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+      const instrument = DEFAULT_INSTRUMENTS[s.tracks.length % DEFAULT_INSTRUMENTS.length];
+      const track: Track = {
+        id: trackId,
+        name: `track ${trackId}`,
+        instrument,
+        clips: [{ id: clipId, start_bars: 0, length_bars: 1, notes: [] }],
+        group_id: groupId,
+      };
+      // Insert after the last contiguous member of this group (or right after
+      // the group header if it has none yet).
+      let insertAt = groupIdx + 1;
+      while (insertAt < s.tracks.length && s.tracks[insertAt]!.group_id === groupId) insertAt++;
+      const tracks = [...s.tracks];
+      tracks.splice(insertAt, 0, track);
+      return { ...s, tracks };
+    });
+  }
+
   function handleMoveTrack(trackId: number, delta: -1 | 1) {
     history.beginTransaction();
     setSession((s) => {
@@ -1848,6 +1876,7 @@ export default function App() {
                 onGroupTrack={(id) => handleGroupTracks(targetTrackIds(id))}
                 onRemoveFromGroup={handleRemoveFromGroup}
                 onUngroup={handleUngroupGroup}
+                onAddTrackToGroup={handleAddTrackToGroup}
                 onChangeAutomation={handleChangeAutomation}
                 onSetAutomationView={handleSetAutomationView}
                 onCreateClipAt={handleCreateClipAt}
