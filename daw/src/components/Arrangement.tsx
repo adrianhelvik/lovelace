@@ -91,6 +91,8 @@ interface Props {
   onUngroup: (groupId: number) => void;
   /** Add a fresh track as a member of the given group/folder. */
   onAddTrackToGroup: (groupId: number) => void;
+  /** Collapse (mini-view) or expand every track at once. */
+  onSetAllCollapsed: (collapsed: boolean) => void;
   /** Replace a track's automation curve for `param` (empty array clears it). */
   onChangeAutomation: (trackId: number, param: string, points: AutoPoint[]) => void;
   /** Show / hide an automation overlay on a track's lane (`undefined` hides). */
@@ -196,6 +198,13 @@ export default function Arrangement(props: Props): JSX.Element {
                 {(o) => <option value={o.value}>{o.label}</option>}
               </For>
             </select>
+            <button
+              class="ml-auto shrink-0 w-5 h-5 rounded text-[10px] leading-none text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
+              onClick={() => props.onSetAllCollapsed(props.session.tracks.some((t) => !t.collapsed))}
+              title={props.session.tracks.some((t) => !t.collapsed) ? "collapse all tracks" : "expand all tracks"}
+            >
+              {props.session.tracks.some((t) => !t.collapsed) ? "⊟" : "⊞"}
+            </button>
           </div>
           <Ruler
             totalBars={totalBars()}

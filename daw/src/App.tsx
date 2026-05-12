@@ -961,6 +961,12 @@ export default function App() {
 
   /** Toggle a track's edit lock — locked tracks pin clips against move /
    *  resize / new-clip from the lane. Context-menu actions still work. */
+  /** Collapse (mini-view) or expand every track in one undo step. */
+  function handleSetAllCollapsed(collapsed: boolean) {
+    history.beginTransaction();
+    setSession((s) => (s ? { ...s, tracks: s.tracks.map((t) => ({ ...t, collapsed })) } : s));
+  }
+
   function handleToggleTrackLock(trackId: number) {
     const next = !session()?.tracks.find((t) => t.id === trackId)?.locked;
     patchTracks(targetTrackIds(trackId), () => ({ locked: next }));
@@ -1877,6 +1883,7 @@ export default function App() {
                 onRemoveFromGroup={handleRemoveFromGroup}
                 onUngroup={handleUngroupGroup}
                 onAddTrackToGroup={handleAddTrackToGroup}
+                onSetAllCollapsed={handleSetAllCollapsed}
                 onChangeAutomation={handleChangeAutomation}
                 onSetAutomationView={handleSetAutomationView}
                 onCreateClipAt={handleCreateClipAt}
