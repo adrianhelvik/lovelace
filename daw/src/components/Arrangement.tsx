@@ -138,6 +138,19 @@ export default function Arrangement(props: Props): JSX.Element {
   const childCountOf = (groupId: number) =>
     props.session.tracks.filter((t) => t.group_id === groupId).length;
 
+  /** True when `track` won't be heard given the current mute / solo state
+   *  (its own, plus its folder's). Used to fade the lane / header. Mirrors the
+   *  emit folding so the visuals match playback. */
+  function trackDimmed(track: Track): boolean {
+    const anySolo = props.session.tracks.some((t) => t.solo);
+    const g =
+      track.group_id != null
+        ? props.session.tracks.find((x) => x.is_group && x.id === track.group_id)
+        : undefined;
+    if (anySolo) return !(track.solo || (g?.solo ?? false));
+    return !!track.muted || !!g?.muted;
+  }
+
   // Auto-follow the playhead while playing: page-flip the horizontal scroll
   // when it nears the right edge (or has scrolled out behind the sticky
   // header after a seek). The sticky track-header column covers the leftmost
@@ -213,6 +226,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         index={arrIdx()}
                         isLast={arrIdx() === props.session.tracks.length - 1}
                         depth={depth()}
+                        dimmed={trackDimmed(track)}
                         trackColor={trackColor(arrIdx())}
                         width={TRACK_HEADER_WIDTH}
                         height={trackRowHeight(track)}
@@ -245,6 +259,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         track={track}
                         trackColor={trackColor(arrIdx())}
                         height={trackRowHeight(track)}
+                        dimmed={trackDimmed(track)}
                         totalBars={totalBars()}
                         beatsPerBar={beatsPerBar()}
                         pixelsPerBeat={props.pixelsPerBeat}
@@ -272,6 +287,7 @@ export default function Arrangement(props: Props): JSX.Element {
                     width={TRACK_HEADER_WIDTH}
                     height={COLLAPSED_TRACK_HEIGHT}
                     childCount={childCountOf(track.id)}
+                    dimmed={trackDimmed(track)}
                     selected={props.selectedTrackIds.has(track.id)}
                     onSelect={(additive, toggle) => props.onSelectTrack(track.id, additive, toggle)}
                     onToggleCollapse={() => props.onToggleTrackCollapse(track.id)}
@@ -284,7 +300,8 @@ export default function Arrangement(props: Props): JSX.Element {
                     onRemove={() => props.onRemoveTrack(track.id)}
                   />
                   <div
-                    class="bg-(--color-panel)/40 border-b border-(--color-border) shrink-0"
+                    class="bg-(--color-panel)/40 border-b border-(--color-border) shrink-0 transition-opacity"
+                    classList={{ "opacity-50": trackDimmed(track) }}
                     style={{
                       width: `${totalBars() * beatsPerBar() * props.pixelsPerBeat}px`,
                       height: `${COLLAPSED_TRACK_HEIGHT}px`,

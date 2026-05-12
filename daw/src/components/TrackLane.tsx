@@ -7,6 +7,9 @@ interface Props {
   track: Track;
   trackColor: string;
   height: number;
+  /** When true, the lane is faded — the track won't be heard (muted, or its
+   *  folder is muted, or something else is soloed and this isn't). */
+  dimmed?: boolean;
   totalBars: number;
   beatsPerBar: number;
   pixelsPerBeat: number;
@@ -53,7 +56,8 @@ export default function TrackLane(props: Props): JSX.Element {
 
   return (
     <div
-      class="relative border-b border-(--color-border) bg-(--color-panel) shrink-0"
+      class="relative border-b border-(--color-border) bg-(--color-panel) shrink-0 transition-opacity"
+      classList={{ "opacity-40": props.dimmed }}
       style={{ width: `${width()}px`, height: `${props.height}px` }}
       onPointerDown={onLanePointerDown}
       onContextMenu={onLaneContextMenu}

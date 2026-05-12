@@ -12,6 +12,9 @@ interface Props {
   height: number;
   /** Number of member tracks (shown when the group is collapsed). */
   childCount: number;
+  /** When true, the folder won't be heard (muted, or something else is soloed
+   *  and this isn't) — the header fades. */
+  dimmed?: boolean;
   selected: boolean;
   onSelect: (additive: boolean, toggle: boolean) => void;
   /** Toggle whether the member tracks are shown (stored on `track.collapsed`). */
@@ -61,8 +64,12 @@ export default function GroupHeader(props: Props): JSX.Element {
 
   return (
     <div
-      class="relative flex items-center gap-1.5 border-b border-(--color-border) shrink-0 sticky left-0 z-10 group/gh"
-      classList={{ "bg-(--color-panel-hi)": props.selected, "bg-(--color-surface)": !props.selected }}
+      class="relative flex items-center gap-1.5 border-b border-(--color-border) shrink-0 sticky left-0 z-10 group/gh transition-opacity"
+      classList={{
+        "bg-(--color-panel-hi)": props.selected,
+        "bg-(--color-surface)": !props.selected,
+        "opacity-50": props.dimmed,
+      }}
       style={{
         width: `${props.width}px`,
         height: `${props.height}px`,

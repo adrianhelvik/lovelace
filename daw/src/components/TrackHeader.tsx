@@ -52,6 +52,9 @@ interface Props {
   onRemoveFromGroup: () => void;
   /** Visual indent depth (1 when this track is a member of a group). */
   depth: number;
+  /** When true, the track won't be heard (muted / folder-muted / not-soloed) —
+   *  the header content fades to match the lane. */
+  dimmed?: boolean;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -187,7 +190,10 @@ export default function TrackHeader(props: Props): JSX.Element {
         style={{ "background-color": props.trackColor }}
         title="click to select this track"
       />
-      <div class="flex-1 min-w-0 flex flex-col justify-center pr-2 py-1 gap-1">
+      <div
+        class="flex-1 min-w-0 flex flex-col justify-center pr-2 py-1 gap-1 transition-opacity"
+        classList={{ "opacity-40": props.dimmed }}
+      >
         <div class="text-xs font-semibold leading-tight flex items-center gap-1">
           <button
             class="shrink-0 w-3.5 h-3.5 rounded text-[8px] leading-none text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
