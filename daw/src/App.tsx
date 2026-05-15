@@ -306,6 +306,16 @@ export default function App() {
         e.preventDefault();
         zoomReset();
       } else if (
+        e.altKey &&
+        !mod &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight")
+      ) {
+        // Alt+←/→ — jump to the previous / next marker (or bar 0).
+        if (editingClipId() == null) {
+          e.preventDefault();
+          handleJumpToAdjacentMarker(e.key === "ArrowLeft" ? -1 : 1);
+        }
+      } else if (
         !mod &&
         (e.key === "ArrowLeft" ||
           e.key === "ArrowRight" ||
@@ -887,6 +897,28 @@ export default function App() {
     const m = sorted[index1Based - 1];
     if (!m) return;
     void transport.seek(m.bar * beatsPerBar(), bpm());
+  }
+
+  /** Seek to the marker just before / after the playhead (sorted by bar). If
+   *  there's no marker in that direction, snap to bar 0 (prev) or stay (next).
+   *  Bound to Alt+←/→ — every linear DAW has a "next/prev marker" gesture. */
+  function handleJumpToAdjacentMarker(direction: -1 | 1) {
+    const ms = markers();
+    if (ms.length === 0) {
+      if (direction === -1) void transport.seek(0, bpm());
+      return;
+    }
+    const sorted = [...ms].sort((a, b) => a.bar - b.bar);
+    const bpb = beatsPerBar();
+    const here = transport.positionBeats(bpm()) / bpb;
+    const EPS = 1e-4;
+    if (direction === -1) {
+      const prev = [...sorted].reverse().find((m) => m.bar < here - EPS);
+      void transport.seek((prev ? prev.bar : 0) * bpb, bpm());
+    } else {
+      const next = sorted.find((m) => m.bar > here + EPS);
+      if (next) void transport.seek(next.bar * bpb, bpm());
+    }
   }
 
   async function handleChangeSwing(next: number) {

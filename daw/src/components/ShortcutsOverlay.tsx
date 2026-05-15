@@ -54,6 +54,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["loop ⟨ ⟩ · ÷2 · ×2 · ✕", "Nudge / halve / double / clear the loop region (when one is set)"],
       ["right-click ruler", "Add a marker · ripple-edit the loop region (insert / duplicate / delete time)"],
       ["1 … 9  ·  0", "Jump to the Nth marker (0 = 10th)"],
+      ["Alt-← / Alt-→", "Jump to the previous / next marker"],
       ["double-click clip", "Open the piano roll"],
       ["right-click clip", "Context menu — edit · dup · split · slice into bars · copy · colour · fades · mute · loop · delete"],
       ["drag clip / right edge", "Move (selection moves together) / resize"],
