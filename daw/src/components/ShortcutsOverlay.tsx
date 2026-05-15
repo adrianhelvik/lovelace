@@ -56,7 +56,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["1 … 9  ·  0", "Jump to the Nth marker (0 = 10th)"],
       ["Alt-← / Alt-→", "Jump to the previous / next marker"],
       ["double-click clip", "Open the piano roll"],
-      ["right-click clip", "Context menu — edit · dup · split · slice into bars · copy · colour · fades · mute · loop · delete"],
+      ["right-click clip", "Context menu — edit · dup · split · slice · copy · colour · fades · crossfade · mute · loop · delete"],
       ["drag clip / right edge", "Move (selection moves together) / resize"],
       ["drag empty lane", "Create a clip"],
       ["right-click empty lane", "Create clip · paste · ripple-edit the loop region · add marker"],

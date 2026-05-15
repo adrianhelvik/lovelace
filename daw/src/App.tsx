@@ -596,6 +596,62 @@ export default function App() {
     patchSelectedClips(() => ({ color }));
   }
 
+  /** Crossfade `clipId` with the next clip on the same track. If they already
+   *  overlap, the existing overlap is the fade length. Otherwise the left
+   *  clip is extended (and / or the right clip pulled back) just enough to
+   *  produce a 1-bar overlap (capped to the smaller clip's length). Sets
+   *  `fade_out_beats` on the left clip and `fade_in_beats` on the right. */
+  function handleCrossfadeWithNext(clipId: number) {
+    const s = session();
+    if (!s) return;
+    const trackIdx = s.tracks.findIndex((t) => t.clips.some((c) => c.id === clipId));
+    if (trackIdx < 0) return;
+    const track = s.tracks[trackIdx]!;
+    const left = track.clips.find((c) => c.id === clipId);
+    if (!left) return;
+    const sorted = [...track.clips].sort((a, b) => a.start_bars - b.start_bars);
+    const idx = sorted.findIndex((c) => c.id === clipId);
+    const right = sorted[idx + 1];
+    if (!right) return;
+    const bpb = beatsPerBar();
+    const leftEnd = left.start_bars + left.length_bars;
+    const existingOverlapBars = leftEnd - right.start_bars;
+    const wantOverlapBars = Math.min(
+      1,
+      Math.max(0.0001, left.length_bars),
+      Math.max(0.0001, right.length_bars),
+    );
+    const overlapBars = existingOverlapBars > 0.0001 ? existingOverlapBars : wantOverlapBars;
+    const fadeBeats = overlapBars * bpb;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      const tracks = cur.tracks.map((t, ti) => {
+        if (ti !== trackIdx) return t;
+        return {
+          ...t,
+          clips: t.clips.map((c) => {
+            if (c.id === left.id) {
+              const newLength = existingOverlapBars > 0.0001
+                ? c.length_bars
+                : right.start_bars + overlapBars - c.start_bars;
+              return {
+                ...c,
+                length_bars: newLength,
+                fade_out_beats: fadeBeats,
+              };
+            }
+            if (c.id === right.id) {
+              return { ...c, fade_in_beats: fadeBeats };
+            }
+            return c;
+          }),
+        };
+      });
+      return { ...cur, tracks };
+    });
+  }
+
   /** Right-click on a clip in the arrangement. Selects the clip first (unless
    *  it's already part of the selection — then the whole group is the target),
    *  then opens a context menu of clip operations. */
@@ -614,6 +670,16 @@ export default function App() {
     const anyFades = s.tracks
       .flatMap((t) => t.clips)
       .some((c) => sel.has(c.id) && ((c.fade_in_beats ?? 0) > 0 || (c.fade_out_beats ?? 0) > 0));
+    // "Crossfade with next" shows only on a single clip that has a clip after
+    // it on the same track (overlapping or not).
+    const track = s.tracks[info.trackIdx]!;
+    const hasNextClip = !multi && track.clips.some(
+      (c) => c.id !== clipId && c.start_bars + 1e-6 >= clip.start_bars,
+    ) && (() => {
+      const sorted = [...track.clips].sort((a, b) => a.start_bars - b.start_bars);
+      const i = sorted.findIndex((c) => c.id === clipId);
+      return i >= 0 && i + 1 < sorted.length;
+    })();
     openContextMenu(e, [
       menuItem("Edit notes", () => handleOpenClip(clipId)),
       !multi && menuItem("Rename clip…", () => handleRenameClip(clipId), { hint: "F2" }),
@@ -636,6 +702,7 @@ export default function App() {
       menuSeparator,
       menuItem(multi ? `Fade in 1 bar (${n})` : "Fade in 1 bar", () => patchSelectedClips((c) => ({ fade_in_beats: oneBarFade(c) }))),
       menuItem(multi ? `Fade out 1 bar (${n})` : "Fade out 1 bar", () => patchSelectedClips((c) => ({ fade_out_beats: oneBarFade(c) }))),
+      hasNextClip && menuItem("Crossfade with next", () => handleCrossfadeWithNext(clipId)),
       anyFades && menuItem("Clear fades", () => patchSelectedClips(() => ({ fade_in_beats: undefined, fade_out_beats: undefined }))),
       menuSeparator,
       !multi && menuItem(clip.muted ? "Unmute clip" : "Mute clip", () => handleToggleClipMute(clipId)),
