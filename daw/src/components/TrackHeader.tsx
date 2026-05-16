@@ -53,6 +53,10 @@ interface Props {
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDuplicate: () => void;
+  /** Insert a fresh, default track immediately above this one (same group). */
+  onInsertAbove: () => void;
+  /** Insert a fresh, default track immediately below this one (same group). */
+  onInsertBelow: () => void;
   onRemove: () => void;
   /** Wrap this track (or the whole selection) in a new group/folder track. */
   onGroup: () => void;
@@ -366,6 +370,8 @@ export default function TrackHeader(props: Props): JSX.Element {
       menuSeparator,
       menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 || multi }),
       menuItem("Move down", () => props.onMoveDown(), { disabled: props.isLast || multi }),
+      !multi && menuItem("Insert track above", () => props.onInsertAbove()),
+      !multi && menuItem("Insert track below", () => props.onInsertBelow()),
       multi
         ? menuItem(`Duplicate ${n} tracks`, () => props.onBulkDuplicate())
         : menuItem("Duplicate track", () => props.onDuplicate()),

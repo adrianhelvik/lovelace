@@ -87,6 +87,7 @@ interface Props {
   onToggleTrackLock: (trackId: number) => void;
   onMoveTrack: (trackId: number, delta: -1 | 1) => void;
   onDuplicateTrack: (trackId: number) => void;
+  onInsertTrack: (trackId: number, position: "above" | "below") => void;
   onRemoveTrack: (trackId: number) => void;
   /** Wrap a track (or the current track selection) in a new group/folder. */
   onGroupTrack: (trackId: number) => void;
@@ -352,6 +353,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         onMoveUp={() => props.onMoveTrack(track.id, -1)}
                         onMoveDown={() => props.onMoveTrack(track.id, 1)}
                         onDuplicate={() => props.onDuplicateTrack(track.id)}
+                        onInsertAbove={() => props.onInsertTrack(track.id, "above")}
+                        onInsertBelow={() => props.onInsertTrack(track.id, "below")}
                         onRemove={() => props.onRemoveTrack(track.id)}
                         onGroup={() => props.onGroupTrack(track.id)}
                         onRemoveFromGroup={() => props.onRemoveFromGroup(track.id)}

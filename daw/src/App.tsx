@@ -1701,6 +1701,37 @@ export default function App() {
     });
   }
 
+  /** Insert a fresh default track immediately above or below an existing one,
+   *  inheriting the neighbour's `group_id` so the new track joins the same
+   *  folder. The instrument is picked from DEFAULT_INSTRUMENTS modulo the
+   *  current track count, like handleAddTrack. */
+  function handleInsertTrack(targetId: number, position: "above" | "below") {
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const idx = s.tracks.findIndex((t) => t.id === targetId);
+      if (idx < 0) return s;
+      const target = s.tracks[idx]!;
+      // Folders can hold other tracks but not be a sibling slot themselves;
+      // for above/below on a folder header we fall through to the same insert
+      // index (caller mostly uses this on non-folder rows).
+      const insertAt = position === "above" ? idx : idx + 1;
+      const trackId = nextId(s.tracks.map((t) => t.id));
+      const clipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+      const instrument = DEFAULT_INSTRUMENTS[s.tracks.length % DEFAULT_INSTRUMENTS.length];
+      const track: Track = {
+        id: trackId,
+        name: `track ${trackId}`,
+        instrument,
+        clips: [{ id: clipId, start_bars: 0, length_bars: 1, notes: [] }],
+        group_id: target.group_id,
+      };
+      const tracks = [...s.tracks];
+      tracks.splice(insertAt, 0, track);
+      return { ...s, tracks };
+    });
+  }
+
   /** Add a fresh track as a member of `groupId`, inserted right after the
    *  group's existing members so the folder block stays contiguous. */
   function handleAddTrackToGroup(groupId: number) {
@@ -3307,6 +3338,7 @@ export default function App() {
                 onToggleTrackLock={handleToggleTrackLock}
                 onMoveTrack={handleMoveTrack}
                 onDuplicateTrack={handleDuplicateTrack}
+                onInsertTrack={handleInsertTrack}
                 onDuplicateTrackAsTemplate={handleDuplicateTrackAsTemplate}
                 onDropPattern={(clipId, patternJson) => {
                   // Treat the drop as a select-then-apply: the dropped clip
