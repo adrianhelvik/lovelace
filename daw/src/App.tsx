@@ -1386,8 +1386,12 @@ export default function App() {
   }
 
   /** Duplicate one or more tracks. The copies are inserted as a block right
-   *  after the last source track, in source order, and become the selection. */
-  function handleDuplicateTracks(ids: Iterable<number>) {
+   *  after the last source track, in source order, and become the selection.
+   *  `includeClips` defaults to true; pass false for "as template" (the
+   *  channel-strip setup is copied but each track lands with an empty 1-bar
+   *  starter clip so it's immediately usable). */
+  function handleDuplicateTracks(ids: Iterable<number>, opts?: { includeClips?: boolean }) {
+    const includeClips = opts?.includeClips ?? true;
     const idSet = new Set<number>(ids);
     if (idSet.size === 0) return;
     const s = session();
@@ -1401,9 +1405,13 @@ export default function App() {
     const copies: Track[] = srcRows.map(({ t: src }) => ({
       ...src,
       id: nextTrackId++,
-      name: `${src.name} copy`,
+      name: includeClips ? `${src.name} copy` : `${src.name} template`,
       effects: src.effects?.map((fx) => ({ ...fx, params: [...fx.params] })),
-      clips: src.clips.map((c) => ({ ...c, id: nextClipId++, notes: c.notes.map((n) => ({ ...n })) })),
+      clips: includeClips
+        ? src.clips.map((c) => ({ ...c, id: nextClipId++, notes: c.notes.map((n) => ({ ...n })) }))
+        : src.is_group
+          ? []
+          : [{ id: nextClipId++, start_bars: 0, length_bars: 1, notes: [] }],
     }));
     history.beginTransaction();
     setSession((cur) => {
@@ -1419,6 +1427,14 @@ export default function App() {
 
   function handleDuplicateTrack(trackId: number) {
     handleDuplicateTracks([trackId]);
+  }
+
+  /** Duplicate a track as a "template" — channel strip (instrument, FX,
+   *  volume, pan, colour, automation) is copied; clips are not. The new track
+   *  starts with one empty 1-bar starter clip so it's ready to draw into.
+   *  Standard "New track from this one" workflow. */
+  function handleDuplicateTrackAsTemplate(trackId: number) {
+    handleDuplicateTracks([trackId], { includeClips: false });
   }
 
   /** Duplicate the current track selection (used by the bulk context-menu
@@ -2888,6 +2904,7 @@ export default function App() {
                 onToggleTrackLock={handleToggleTrackLock}
                 onMoveTrack={handleMoveTrack}
                 onDuplicateTrack={handleDuplicateTrack}
+                onDuplicateTrackAsTemplate={handleDuplicateTrackAsTemplate}
                 onRemoveTrack={handleRemoveTrack}
                 onGroupTrack={(id) => handleGroupTracks(targetTrackIds(id))}
                 onRemoveFromGroup={handleRemoveFromGroup}

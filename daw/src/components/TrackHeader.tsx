@@ -101,6 +101,10 @@ interface Props {
    *  place. Useful for "reset the timeline without losing the channel-strip
    *  setup". Confirms via the menu's danger styling; one undo step. */
   onClearAllClipsOnTrack: () => void;
+  /** Duplicate this track's channel-strip setup (instrument, FX, volume,
+   *  pan, automation) without copying its clips. The new track lands with one
+   *  empty starter clip. */
+  onDuplicateAsTemplate: () => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -343,6 +347,7 @@ export default function TrackHeader(props: Props): JSX.Element {
       multi
         ? menuItem(`Duplicate ${n} tracks`, () => props.onBulkDuplicate())
         : menuItem("Duplicate track", () => props.onDuplicate()),
+      !multi && menuItem("Duplicate as template (no clips)", () => props.onDuplicateAsTemplate()),
       menuSeparator,
       multi
         ? menuItem(`Remove ${n} tracks`, () => props.onBulkRemove(), { danger: true, hint: "⌫" })

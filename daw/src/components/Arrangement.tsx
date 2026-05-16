@@ -129,6 +129,8 @@ interface Props {
   onUnmuteAllClipsOnTrack: (trackId: number) => void;
   /** Remove every clip on `trackId` in one undo step. */
   onClearAllClipsOnTrack: (trackId: number) => void;
+  /** Duplicate `trackId` as a template (channel-strip + starter clip, no notes). */
+  onDuplicateTrackAsTemplate: (trackId: number) => void;
   /** Tempo in BPM — passed through so the track context menu can render the
    *  per-track delay value as ms. */
   bpm: number;
@@ -352,6 +354,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         mutedClipCount={track.clips.filter((c) => !!c.muted).length}
                         onUnmuteAllClipsOnTrack={() => props.onUnmuteAllClipsOnTrack(track.id)}
                         onClearAllClipsOnTrack={() => props.onClearAllClipsOnTrack(track.id)}
+                        onDuplicateAsTemplate={() => props.onDuplicateTrackAsTemplate(track.id)}
                       />
                       <TrackLane
                         track={track}
