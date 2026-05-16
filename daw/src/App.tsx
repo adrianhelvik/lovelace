@@ -164,6 +164,27 @@ export default function App() {
     history.resetSession(await newProject());
     setRecents(await getRecents());
 
+    // Autosave: every AUTOSAVE_MS, if the project has a path AND there are
+    // unsaved changes, silently save to that path. We don't auto-save unsaved
+    // ("untitled") projects — there's no path yet, and prompting in the
+    // background would surprise the user. Silent ignore on IPC failures.
+    const AUTOSAVE_MS = 60_000; // 1 minute
+    const autosaveTimer = window.setInterval(async () => {
+      if (!history.isDirty()) return;
+      const s = session();
+      const path = projectPath();
+      if (!s || !path) return;
+      try {
+        await saveProjectTo(s, path);
+        history.markSaved(s);
+        setBounceStatus("autosaved");
+        window.setTimeout(() => setBounceStatus((v) => (v === "autosaved" ? null : v)), 2500);
+      } catch {
+        // Quiet: failed autosave shouldn't pop a dialog mid-edit.
+      }
+    }, AUTOSAVE_MS);
+    onCleanup(() => window.clearInterval(autosaveTimer));
+
     const beforeUnload = (e: BeforeUnloadEvent) => {
       if (history.isDirty()) {
         e.preventDefault();
