@@ -4734,6 +4734,34 @@ export default function App() {
               <Show when={s().markers && s().markers!.length > 0}>
                 <span>{s().markers!.length} marker{s().markers!.length === 1 ? "" : "s"}</span>
               </Show>
+              {/* Current section — the most recent marker at-or-before the
+                  playhead. Drops away with no markers (or when the playhead
+                  sits before the first one). Hooks into the transport state
+                  signal so it updates live during playback. */}
+              <Show when={(s().markers?.length ?? 0) > 0}>
+                {(() => {
+                  const playBar = () =>
+                    transport.positionBeats(bpm()) / s().time_signature[0];
+                  const currentMarker = () => {
+                    const ms = s().markers ?? [];
+                    let best: { bar: number; name: string; color?: string } | null = null;
+                    for (const m of ms) {
+                      if (m.bar <= playBar() + 1e-9 && (best == null || m.bar > best.bar)) best = m;
+                    }
+                    return best;
+                  };
+                  return (
+                    <Show when={currentMarker() != null}>
+                      <span
+                        class="text-(--color-text)"
+                        title={`current section — most recent marker before bar ${Math.floor(playBar()) + 1}`}
+                      >
+                        ◆ {currentMarker()!.name}
+                      </span>
+                    </Show>
+                  );
+                })()}
+              </Show>
               {/* Selection counts — only when the user has made a selection.
                   Lets you eyeball "I've grabbed N clips with M notes" without
                   opening anything. Shown in the accent colour so it pops out
