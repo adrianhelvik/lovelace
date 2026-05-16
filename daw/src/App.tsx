@@ -506,6 +506,16 @@ export default function App() {
             setShowMixer((v) => !v);
           }
         }
+      } else if (!mod && (e.key === "," || e.key === ".")) {
+        // , / . — nudge the playhead one bar earlier / later. Negative ends
+        // clamp to bar 0; the engine handles past-end on its own.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          const cur = transport.positionBeats(bpm());
+          const dir = e.key === "," ? -1 : 1;
+          const next = Math.max(0, cur + dir * beatsPerBar());
+          void transport.seek(next, bpm());
+        }
       } else if (!mod && e.key === "Home") {
         // Home — seek to bar 0.
         if (editingClipId() == null) {
