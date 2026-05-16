@@ -3110,6 +3110,7 @@ export default function App() {
                   onToggleMute={handleToggleMute}
                   onToggleSolo={handleToggleSolo}
                   onChangeMasterVolume={handleChangeMasterVolume}
+                  onAddTrack={handleAddTrack}
                   onBulkMuteAll={(muted) => {
                     history.beginTransaction();
                     setSession((cur) =>

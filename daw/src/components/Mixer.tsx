@@ -23,6 +23,10 @@ interface Props {
   onToggleMute: (trackId: number) => void;
   onToggleSolo: (trackId: number, exclusive?: boolean) => void;
   onChangeMasterVolume: (volume: number) => void;
+  /** Add a fresh top-level track. Mirrors the arrangement's "+ Add track"
+   *  button so the user can grow their channel-strip count without leaving
+   *  the mixer view. */
+  onAddTrack: () => void;
   /** Mute / unmute every (non-folder) track at once. */
   onBulkMuteAll: (muted: boolean) => void;
   /** Clear the solo flag on every track. */
@@ -327,6 +331,17 @@ export default function Mixer(props: Props): JSX.Element {
               );
             }}
           </Index>
+
+          {/* + add-track column: a thin "+" button between the last strip and
+              the master strip, so growing the session doesn't need a trip
+              back to the arrangement. */}
+          <button
+            class="w-9 shrink-0 self-stretch ml-1 rounded border border-dashed border-(--color-border) bg-(--color-panel)/40 text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text) text-lg font-light"
+            onClick={() => props.onAddTrack()}
+            title="add a new track"
+          >
+            +
+          </button>
 
           {/* master strip */}
           <div class="w-[96px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 bg-(--color-panel) rounded ml-2 border border-(--color-border)">
