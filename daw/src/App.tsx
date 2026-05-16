@@ -491,6 +491,22 @@ export default function App() {
             setShowMixer((v) => !v);
           }
         }
+      } else if (!mod && e.key === "Home") {
+        // Home — seek to bar 0.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          void transport.seek(0, bpm());
+        }
+      } else if (!mod && e.key === "End") {
+        // End — seek to the last clip's right edge (or bar 0 if empty).
+        if (editingClipId() == null) {
+          e.preventDefault();
+          const s = session();
+          const lastBars = s
+            ? s.tracks.flatMap((t) => t.clips).reduce((m, c) => Math.max(m, c.start_bars + c.length_bars), 0)
+            : 0;
+          void transport.seek(lastBars * beatsPerBar(), bpm());
+        }
       } else if (!mod && (e.key === "s" || e.key === "S")) {
         // S — solo selected tracks (intent fan-out). No clip-level solo, so
         // a clip selection just falls through. ⌘S (save) is handled above.
