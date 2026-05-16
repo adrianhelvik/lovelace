@@ -1765,6 +1765,41 @@ export default function App() {
     });
   }
 
+  /** Scale every note's length in the selected clips by `factor`. Clamps to
+   *  [1/256, the clip's beat span] so a note never vanishes or runs past the
+   *  clip. Mirrors the piano-roll Notes popover's Length ×2 / ÷2 but acts on
+   *  whole clips from the arrangement, so a quick rhythmic compression
+   *  doesn't need a round-trip into the piano roll. */
+  function handleScaleSelectedClipNoteLengths(factor: number) {
+    const ids = selectedClipIds();
+    if (ids.size === 0 || factor <= 0) return;
+    const bpb = beatsPerBar();
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id)) return c;
+            const span = c.length_bars * bpb;
+            return {
+              ...c,
+              notes: c.notes.map((n) => ({
+                ...n,
+                length_beats: Math.max(
+                  1 / 256,
+                  Math.min(n.length_beats * factor, Math.max(1 / 256, span - n.start_beats)),
+                ),
+              })),
+            };
+          }),
+        })),
+      };
+    });
+  }
+
   /** Stagger the selected clips on each track to constant N-bar intervals
    *  from the earliest one's start: clip[i].start = first.start + i * step.
    *  Different from Pack (which uses each clip's own length to compute
@@ -2307,6 +2342,13 @@ export default function App() {
           { label: "×2", title: "double the clip's length (silent tail if not looped)", onSelect: () => patchSelectedClips((c) => ({ length_bars: c.length_bars * 2 })) },
         ],
         { hint: !multi ? `${clip.length_bars.toFixed(2).replace(/\.00$/, "")} bars` : undefined },
+      ),
+      menuButtons(
+        multi ? `Note length (${n})` : "Note length",
+        [
+          { label: "÷2", title: "halve every note's duration (faster phrasing)", onSelect: () => handleScaleSelectedClipNoteLengths(0.5) },
+          { label: "×2", title: "double every note's duration (slower phrasing)", onSelect: () => handleScaleSelectedClipNoteLengths(2) },
+        ],
       ),
       menuItem(multi ? `Loop selection (${n} clips)` : "Loop this clip", () => {
         if (multi) {
