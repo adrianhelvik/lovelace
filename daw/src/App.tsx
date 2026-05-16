@@ -4586,6 +4586,30 @@ export default function App() {
               <Show when={s().markers && s().markers!.length > 0}>
                 <span>{s().markers!.length} marker{s().markers!.length === 1 ? "" : "s"}</span>
               </Show>
+              {/* Selection counts — only when the user has made a selection.
+                  Lets you eyeball "I've grabbed N clips with M notes" without
+                  opening anything. Shown in the accent colour so it pops out
+                  from the (muted) global counts. */}
+              <Show when={selectedClipIds().size > 0}>
+                {(() => {
+                  const ids = selectedClipIds();
+                  const bpb = s().time_signature[0];
+                  const clips = s().tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
+                  const selNotes = clips.reduce((m, c) => m + c.notes.length, 0);
+                  const selBeats = clips.reduce((m, c) => m + c.length_bars * bpb, 0);
+                  const selBars = selBeats / bpb;
+                  return (
+                    <span class="text-(--color-accent-bright)" title="selection totals">
+                      Sel: {ids.size} clip{ids.size === 1 ? "" : "s"} · {selNotes} note{selNotes === 1 ? "" : "s"} · {selBars.toFixed(selBars % 1 === 0 ? 0 : 2)} bars
+                    </span>
+                  );
+                })()}
+              </Show>
+              <Show when={selectedClipIds().size === 0 && selectedTrackIds().size > 0}>
+                <span class="text-(--color-accent-bright)" title="selection totals">
+                  Sel: {selectedTrackIds().size} track{selectedTrackIds().size === 1 ? "" : "s"}
+                </span>
+              </Show>
               <Show when={transport.state() === "playing"}>
                 {(() => {
                   const elapsedSecs = () => (transport.positionBeats(bpm()) * 60) / Math.max(1, s().bpm);
