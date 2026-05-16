@@ -818,6 +818,23 @@ export default function App() {
           const anySoloed = s.tracks.some((t) => sel.has(t.id) && !!t.solo);
           patchTracks(sel, () => ({ solo: !anySoloed }));
         }
+      } else if (!mod && (e.key === "g" || e.key === "G") && editingClipId() == null) {
+        // G — goto bar: prompt for a 1-based bar (or bar.beat) and seek.
+        // Mirrors the click-position-to-edit gesture in the transport bar
+        // for keyboard navigators.
+        e.preventDefault();
+        const s = session();
+        if (!s) return;
+        const raw = window.prompt("Go to bar (e.g. 5 or 5.1):", "");
+        if (raw == null) return;
+        const num = Number(raw.trim());
+        if (!Number.isFinite(num) || num < 1) return;
+        // 5.1 means bar 5 beat 1; convert to absolute beats.
+        const bar = Math.floor(num);
+        const beat = Math.round((num - bar) * 10);
+        const bpb = s.time_signature[0];
+        const beats = (bar - 1) * bpb + Math.max(0, beat);
+        void transport.seek(Math.max(0, beats), bpm());
       } else if (!mod && e.key === "Enter" && editingClipId() == null && selectedClipIds().size === 1) {
         // Enter on a single-selected clip → open it in the piano roll.
         // Mirrors the double-click gesture for keyboard navigators (and
