@@ -290,6 +290,7 @@ export default function Arrangement(props: Props): JSX.Element {
             onDeleteMarker={props.onDeleteMarker}
             onMoveMarker={props.onMoveMarker}
             onChangeMarkerColor={props.onChangeMarkerColor}
+            playheadBeats={props.positionBeats}
           />
         </div>
 

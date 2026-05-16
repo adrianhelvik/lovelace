@@ -29,6 +29,10 @@ interface Props {
   onMoveMarker: (id: number, bar: number) => void;
   /** Pick a flag colour (or `undefined` to fall back to the default). */
   onChangeMarkerColor: (id: number, color: string | undefined) => void;
+  /** Current playhead position (beats). Used by the marker context menu's
+   *  "Move marker to playhead" item — when the user re-aligns a section flag
+   *  to where the song is currently sitting. */
+  playheadBeats: number;
 }
 
 const DRAG_THRESHOLD_PX = 3;
@@ -166,6 +170,11 @@ export default function Ruler(props: Props): JSX.Element {
         const next = window.prompt("Marker name", m.name);
         if (next != null && next.trim() !== "") props.onRenameMarker(m.id, next.trim());
       }),
+      menuItem(
+        "Move marker to playhead",
+        () => props.onMoveMarker(m.id, Math.max(0, Math.round(props.playheadBeats / props.beatsPerBar))),
+        { hint: `bar ${Math.max(0, Math.round(props.playheadBeats / props.beatsPerBar)) + 1}` },
+      ),
       menuSwatches("Colour", CLIP_COLORS, m.color, (c) => props.onChangeMarkerColor(m.id, c), {
         clearLabel: "Default colour",
       }),
