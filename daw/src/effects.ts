@@ -273,3 +273,57 @@ export function createDefaultEffect(kind: string): EffectSpec {
   const def = effectDef(kind);
   return { kind, params: def ? def.params.map((p) => p.default) : [], enabled: true };
 }
+
+// User-defined effect-chain presets. Persisted to localStorage; loaded on App
+// mount and surfaced under a "User chains" section in the Effects tab.
+const USER_EFFECT_CHAINS_KEY = "lovelace-daw:user-effect-chains:v1";
+
+export interface UserEffectChain {
+  name: string;
+  description: string;
+  chain: EffectSpec[];
+}
+
+export function loadUserEffectChains(): UserEffectChain[] {
+  try {
+    const raw = window.localStorage?.getItem(USER_EFFECT_CHAINS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p): p is UserEffectChain =>
+        !!p &&
+        typeof (p as UserEffectChain).name === "string" &&
+        typeof (p as UserEffectChain).description === "string" &&
+        Array.isArray((p as UserEffectChain).chain),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveUserEffectChains(chains: UserEffectChain[]): void {
+  try {
+    window.localStorage?.setItem(USER_EFFECT_CHAINS_KEY, JSON.stringify(chains));
+  } catch {
+    // Quota / unavailable — silent.
+  }
+}
+
+export function addUserEffectChain(name: string, chain: EffectSpec[], description: string): UserEffectChain[] {
+  const trimmed = name.trim() || "Untitled chain";
+  const desc =
+    description.trim() ||
+    chain.map((c) => effectDef(c.kind)?.label ?? c.kind).join(" → ");
+  const existing = loadUserEffectChains();
+  const next = existing.filter((p) => p.name !== trimmed);
+  next.unshift({ name: trimmed, description: desc, chain: structuredClone(chain) });
+  saveUserEffectChains(next);
+  return next;
+}
+
+export function removeUserEffectChain(name: string): UserEffectChain[] {
+  const next = loadUserEffectChains().filter((p) => p.name !== name);
+  saveUserEffectChains(next);
+  return next;
+}

@@ -78,6 +78,8 @@ interface Props {
   onDropEffect: (effectKind: string) => void;
   /** Save this track's current instrument expression as a User preset. */
   onSaveAsPreset: () => void;
+  /** Save this track's full FX chain as a User effect-chain preset. */
+  onSaveChainAsPreset: () => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -183,6 +185,7 @@ export default function TrackHeader(props: Props): JSX.Element {
         fxCount() > 0 ? `Effect rack (${fxCount()})…` : "Effect rack…",
         () => props.onOpenEffectRack(),
       ),
+      !multi && fxCount() > 0 && menuItem("Save FX chain as preset…", () => props.onSaveChainAsPreset()),
       menuSeparator,
       menuItem(
         multi ? (props.track.muted ? `Unmute ${n} tracks` : `Mute ${n} tracks`)

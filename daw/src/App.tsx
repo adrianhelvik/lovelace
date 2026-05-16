@@ -7,7 +7,8 @@ import { createTrackMeters } from "./trackMeters";
 import { createSessionHistory } from "./history";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
-import { effectDef } from "./effects";
+import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
+import type { UserEffectChain } from "./effects";
 import { addUserPreset, loadUserPresets, removeUserPreset } from "./presets";
 import type { InstrumentPreset } from "./presets";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
@@ -134,6 +135,7 @@ export default function App() {
   const WORKSPACE_KEY = "lovelace-daw:workspace:v1";
   const [recents, setRecents] = createSignal<string[]>([]);
   const [userPresets, setUserPresets] = createSignal<InstrumentPreset[]>([]);
+  const [userEffectChains, setUserEffectChains] = createSignal<UserEffectChain[]>([]);
   const [showMixer, setShowMixer] = createSignal(false);
   const [showBrowser, setShowBrowser] = createSignal(false);
   const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
@@ -193,6 +195,7 @@ export default function App() {
     history.resetSession(await newProject());
     setRecents(await getRecents());
     setUserPresets(loadUserPresets());
+    setUserEffectChains(loadUserEffectChains());
 
     // Restore the persisted workspace before subscribing — so the next
     // createEffect's first run writes back identical bytes (no spurious save).
@@ -1189,6 +1192,20 @@ export default function App() {
 
   function handleRemoveUserPreset(name: string) {
     setUserPresets(removeUserPreset(name));
+  }
+
+  /** Save a track's full FX chain as a user-effect-chain preset. */
+  function handleSaveTrackChainAsPreset(trackId: number) {
+    const t = session()?.tracks.find((t) => t.id === trackId);
+    if (!t || (t.effects ?? []).length === 0) return;
+    const defaultName = `${t.name?.trim() || "Chain"} fx`;
+    const name = window.prompt("Save effect chain as…", defaultName);
+    if (name == null || name.trim() === "") return;
+    setUserEffectChains(addUserEffectChain(name, t.effects ?? [], ""));
+  }
+
+  function handleRemoveUserEffectChain(name: string) {
+    setUserEffectChains(removeUserEffectChain(name));
   }
 
   /** Set / clear per-track timing delay (beats; -ve = earlier, +ve = later).
@@ -2346,6 +2363,16 @@ export default function App() {
                 }}
                 userPresets={userPresets()}
                 onRemoveUserPreset={handleRemoveUserPreset}
+                userEffectChains={userEffectChains()}
+                onAppendEffectChain={(trackId, chain) => {
+                  const t = session()?.tracks.find((tt) => tt.id === trackId);
+                  if (!t) return;
+                  handleEffectsChainChange(trackId, [
+                    ...(t.effects ?? []),
+                    ...structuredClone(chain),
+                  ]);
+                }}
+                onRemoveUserEffectChain={handleRemoveUserEffectChain}
                 onClose={() => setShowBrowser(false)}
               />
             </Show>
@@ -2409,6 +2436,7 @@ export default function App() {
                 followPlayhead={followPlayhead()}
                 onDropInstrument={handleChangeInstrument}
                 onSaveTrackInstrumentAsPreset={handleSaveTrackInstrumentAsPreset}
+                onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
                 onDropEffect={(trackId, kind) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);
                   if (!t) return;

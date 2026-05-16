@@ -3,6 +3,7 @@ import type { EffectSpec, Track } from "../types";
 import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, USER_CATEGORY } from "../presets";
 import type { InstrumentPreset } from "../presets";
 import { EFFECT_CATALOG } from "../effects";
+import type { UserEffectChain } from "../effects";
 
 type Tab = "instruments" | "effects";
 
@@ -21,6 +22,11 @@ interface Props {
   userPresets: InstrumentPreset[];
   /** Remove a user preset by name (the trash button next to each User row). */
   onRemoveUserPreset: (name: string) => void;
+  /** User-saved effect chains. */
+  userEffectChains: UserEffectChain[];
+  /** Append the chain to the target track's effects. */
+  onAppendEffectChain: (trackId: number, chain: import("../types").EffectSpec[]) => void;
+  onRemoveUserEffectChain: (name: string) => void;
   onClose: () => void;
 }
 
@@ -264,6 +270,47 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         </Show>
 
         <Show when={tab() === "effects"}>
+          <Show when={props.userEffectChains.length > 0 && hit(USER_CATEGORY)}>
+            <section>
+              <div class="px-3 py-1.5 text-xs font-semibold text-(--color-text-dim) border-b border-(--color-border)/50">
+                User chains
+              </div>
+              <ul class="py-0.5">
+                <For each={props.userEffectChains.filter((c) => hit(c.name, c.description))}>
+                  {(chain) => (
+                    <li class="relative group/chain">
+                      <button
+                        class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors"
+                        onClick={() => {
+                          const id = effectiveTargetId();
+                          if (id != null) props.onAppendEffectChain(id, chain.chain);
+                        }}
+                        title={`${chain.description}\n\nClick to append ${chain.chain.length} effects to the “Apply to” track.`}
+                        disabled={effectiveTargetId() == null}
+                      >
+                        <span class="text-xs leading-tight">{chain.name}</span>
+                        <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
+                          {chain.description}
+                        </span>
+                      </button>
+                      <button
+                        class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/chain:opacity-100"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (confirm(`Remove effect chain "${chain.name}"?`)) {
+                            props.onRemoveUserEffectChain(chain.name);
+                          }
+                        }}
+                        title="remove user chain"
+                      >
+                        ✕
+                      </button>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </section>
+          </Show>
           <ul class="py-1">
             <For each={filteredEffects()}>
               {(def) => (

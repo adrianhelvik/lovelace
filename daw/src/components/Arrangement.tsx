@@ -111,6 +111,8 @@ interface Props {
   onDropEffect: (trackId: number, effectKind: string) => void;
   /** Save a track's current instrument expression as a User preset. */
   onSaveTrackInstrumentAsPreset: (trackId: number) => void;
+  /** Save a track's full FX chain as a user effect-chain preset. */
+  onSaveTrackChainAsPreset: (trackId: number) => void;
   /** Tempo in BPM — passed through so the track context menu can render the
    *  per-track delay value as ms. */
   bpm: number;
@@ -305,6 +307,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onDropInstrument={(expr) => props.onDropInstrument(track.id, expr)}
                         onDropEffect={(kind) => props.onDropEffect(track.id, kind)}
                         onSaveAsPreset={() => props.onSaveTrackInstrumentAsPreset(track.id)}
+                        onSaveChainAsPreset={() => props.onSaveTrackChainAsPreset(track.id)}
                       />
                       <TrackLane
                         track={track}
