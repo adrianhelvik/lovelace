@@ -83,7 +83,13 @@ function VFader(props: {
         dragging = false;
       }}
       onDblClick={() => props.onChange(props.unity)}
-      title={`${props.value.toFixed(2)} (double-click for unity)`}
+      onContextMenu={(e) => {
+        // Right-click a fader to snap it back to unity — matches the track-
+        // header sliders and the standard DAW gesture (Ableton, Logic).
+        e.preventDefault();
+        props.onChange(props.unity);
+      }}
+      title={`${props.value.toFixed(2)} (double-click or right-click for unity)`}
     >
       <div
         class="absolute left-0 right-0 bottom-0 rounded-full pointer-events-none"
@@ -258,8 +264,12 @@ export default function Mixer(props: Props): JSX.Element {
                         value={pan()}
                         onInput={(e) => props.onChangePan(track().id, Number(e.currentTarget.value))}
                         onDblClick={() => props.onChangePan(track().id, 0)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          props.onChangePan(track().id, 0);
+                        }}
                         class="w-full h-1 accent-(--color-accent)"
-                        title={`pan ${pan().toFixed(2)} (double-click to centre)`}
+                        title={`pan ${pan().toFixed(2)} (double-click or right-click to centre)`}
                       />
                       <span class="text-[9px] font-mono text-(--color-text-muted) tabular">
                         {pan() === 0 ? "C" : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}

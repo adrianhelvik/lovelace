@@ -233,8 +233,13 @@ export default function TransportBar(props: Props): JSX.Element {
             step="0.05"
             value={props.metronomeVolume}
             onInput={(e) => props.onChangeMetronomeVolume(Number(e.currentTarget.value))}
+            onDblClick={() => props.onChangeMetronomeVolume(0.5)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              props.onChangeMetronomeVolume(0.5);
+            }}
             class="w-16 accent-(--color-accent)"
-            title={`metronome volume — ${Math.round(props.metronomeVolume * 100)}%`}
+            title={`metronome volume — ${Math.round(props.metronomeVolume * 100)}% (double-click or right-click to reset to 50%)`}
           />
         </div>
         <button
@@ -451,6 +456,10 @@ export default function TransportBar(props: Props): JSX.Element {
               value={props.swing}
               onInput={(e) => props.onChangeSwing(Number(e.currentTarget.value))}
               onDblClick={() => props.onChangeSwing(0)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                props.onChangeSwing(0);
+              }}
               class="w-16 h-1 accent-(--color-accent)"
             />
             <span class="w-7 text-right">{Math.round(props.swing * 100)}%</span>
@@ -473,6 +482,10 @@ export default function TransportBar(props: Props): JSX.Element {
             value={props.masterVolume}
             onInput={(e) => props.onChangeMasterVolume(Number(e.currentTarget.value))}
             onDblClick={() => props.onChangeMasterVolume(1.0)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              props.onChangeMasterVolume(1.0);
+            }}
             class="w-24 h-1 accent-(--color-accent)"
           />
           <span class="w-8 text-right">{props.masterVolume.toFixed(2)}</span>

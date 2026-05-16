@@ -450,9 +450,15 @@ export default function TrackHeader(props: Props): JSX.Element {
             onInput={(e) =>
               props.onChangeVolume(Number(e.currentTarget.value))
             }
+            onDblClick={() => props.onChangeVolume(1.0)}
+            onContextMenu={(e) => {
+              // Standard DAW gesture: right-click a fader to reset to unity.
+              e.preventDefault();
+              props.onChangeVolume(1.0);
+            }}
             class="flex-1 h-1 accent-(--color-accent)"
             classList={{ "opacity-40": volAutomated() }}
-            title={volAutomated() ? "automated — edit the curve on the lane" : `volume ${volume().toFixed(2)}`}
+            title={volAutomated() ? "automated — edit the curve on the lane" : `volume ${volume().toFixed(2)} (double-click or right-click to reset)`}
           />
           <span class="w-7 text-right shrink-0">{volume().toFixed(2)}</span>
         </div>
@@ -466,9 +472,16 @@ export default function TrackHeader(props: Props): JSX.Element {
             value={pan()}
             onInput={(e) => props.onChangePan(Number(e.currentTarget.value))}
             onDblClick={() => props.onChangePan(0)}
+            onContextMenu={(e) => {
+              // Right-click on the pan slider centres it — matches the volume
+              // slider's right-click-resets gesture so the channel-strip
+              // controls feel consistent.
+              e.preventDefault();
+              props.onChangePan(0);
+            }}
             class="flex-1 h-1 accent-(--color-accent)"
             classList={{ "opacity-40": panAutomated() }}
-            title={panAutomated() ? "automated — edit the curve on the lane" : `pan ${pan().toFixed(2)} (double-click to centre)`}
+            title={panAutomated() ? "automated — edit the curve on the lane" : `pan ${pan().toFixed(2)} (double-click or right-click to centre)`}
           />
           <span class="w-7 text-right shrink-0">
             {pan() === 0 ? "C" : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
