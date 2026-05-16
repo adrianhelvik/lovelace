@@ -801,6 +801,47 @@ export default function App() {
           const anySoloed = s.tracks.some((t) => sel.has(t.id) && !!t.solo);
           patchTracks(sel, () => ({ solo: !anySoloed }));
         }
+      } else if (!mod && e.key === "Tab" && editingClipId() == null) {
+        // Tab / Shift-Tab — cycle between clips on the same track in time
+        // order. Useful for stepping through a track's takes / sections
+        // without reaching for the mouse. Behaviour:
+        //   • exactly one clip selected → select the next/prev clip on its
+        //     track (wraps around).
+        //   • no clip selected + one track selected → select that track's
+        //     first (Tab) or last (Shift-Tab) clip.
+        //   • otherwise → don't intercept (let the browser focus normally).
+        const s = session();
+        if (!s) return;
+        const direction = e.shiftKey ? -1 : 1;
+        const clipSel = selectedClipIds();
+        let trackId: number | null = null;
+        let currentClipId: number | null = null;
+        if (clipSel.size === 1) {
+          currentClipId = clipSel.values().next().value as number;
+          const owning = s.tracks.find((t) => t.clips.some((c) => c.id === currentClipId));
+          trackId = owning?.id ?? null;
+        } else if (clipSel.size === 0 && selectedTrackIds().size === 1) {
+          trackId = selectedTrackIds().values().next().value as number;
+        }
+        if (trackId == null) return;
+        const track = s.tracks.find((t) => t.id === trackId);
+        if (!track || track.clips.length === 0) return;
+        e.preventDefault();
+        const sorted = [...track.clips].sort(
+          (a, b) => a.start_bars - b.start_bars || a.id - b.id,
+        );
+        let nextIdx: number;
+        if (currentClipId == null) {
+          nextIdx = direction === 1 ? 0 : sorted.length - 1;
+        } else {
+          const i = sorted.findIndex((c) => c.id === currentClipId);
+          if (i < 0) {
+            nextIdx = direction === 1 ? 0 : sorted.length - 1;
+          } else {
+            nextIdx = (i + direction + sorted.length) % sorted.length;
+          }
+        }
+        selectClips([sorted[nextIdx]!.id]);
       } else if (!mod && e.key === "?") {
         e.preventDefault();
         setShowShortcuts((v) => !v);
