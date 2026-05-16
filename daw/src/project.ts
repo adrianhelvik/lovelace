@@ -128,3 +128,31 @@ export async function exportMidi(
   await invoke("export_midi", { session, path });
   return { path };
 }
+
+/** Recently-opened-projects list. Persisted on the Tauri side. Returns `[]`
+ *  when running outside Tauri (the IPC throws). Most-recent first. */
+export async function getRecents(): Promise<string[]> {
+  try {
+    return await invoke<string[]>("recents_get");
+  } catch {
+    return [];
+  }
+}
+
+/** Push `path` to the front of the recents list (dedup + cap server-side).
+ *  Returns the new list, or `null` if running outside Tauri. */
+export async function pushRecent(path: string): Promise<string[] | null> {
+  try {
+    return await invoke<string[]>("recents_push", { path });
+  } catch {
+    return null;
+  }
+}
+
+/** Open a project at a known path (no file dialog). Used by the recents menu. */
+export async function openProjectAt(
+  path: string,
+): Promise<{ session: Session; path: string }> {
+  const session = await invoke<Session>("open_project", { path });
+  return { session, path };
+}

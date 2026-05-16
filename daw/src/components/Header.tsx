@@ -1,4 +1,4 @@
-import type { JSX } from "solid-js";
+import { Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 
 interface Props {
   projectName: string;
@@ -13,13 +13,43 @@ interface Props {
   onExportMidi: () => void;
   onShowShortcuts: () => void;
   onShowProjectInfo: () => void;
+  /** Most-recent-first list of project file paths. Empty hides the menu. */
+  recents: string[];
+  /** Open a recent project at `path` (no file dialog). */
+  onOpenRecent: (path: string) => void;
   mixerOpen: boolean;
   onToggleMixer: () => void;
   browserOpen: boolean;
   onToggleBrowser: () => void;
 }
 
+function basename(path: string): string {
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return slash >= 0 ? path.slice(slash + 1) : path;
+}
+
 export default function Header(props: Props): JSX.Element {
+  const [recentsOpen, setRecentsOpen] = createSignal(false);
+  let recentsPopRef: HTMLDivElement | undefined;
+
+  // Close the recents popover on outside click / Escape.
+  function onDocClick(e: MouseEvent) {
+    if (!recentsOpen()) return;
+    if (recentsPopRef && e.target instanceof Node && recentsPopRef.contains(e.target)) return;
+    setRecentsOpen(false);
+  }
+  function onDocKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && recentsOpen()) setRecentsOpen(false);
+  }
+  onMount(() => {
+    window.addEventListener("mousedown", onDocClick);
+    window.addEventListener("keydown", onDocKey);
+    onCleanup(() => {
+      window.removeEventListener("mousedown", onDocClick);
+      window.removeEventListener("keydown", onDocKey);
+    });
+  });
+
   return (
     <header class="flex items-center gap-3 px-5 py-2.5 bg-(--color-surface) border-b border-(--color-border) shrink-0">
       <div class="flex items-center gap-2">
@@ -53,6 +83,35 @@ export default function Header(props: Props): JSX.Element {
         >
           Open…
         </button>
+        <Show when={props.recents.length > 0}>
+          <div class="relative" ref={recentsPopRef}>
+            <button
+              class="chip-button hover:chip-button-hover"
+              classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": recentsOpen() }}
+              onClick={() => setRecentsOpen((v) => !v)}
+              title="recently opened projects"
+            >
+              Recent ▾
+            </button>
+            <Show when={recentsOpen()}>
+              <div class="absolute top-full right-0 mt-1 z-30 min-w-64 max-w-96 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-lg py-1 text-xs">
+                {props.recents.map((p) => (
+                  <button
+                    class="w-full text-left px-3 py-1.5 hover:bg-(--color-panel-hi) flex flex-col"
+                    onClick={() => {
+                      setRecentsOpen(false);
+                      props.onOpenRecent(p);
+                    }}
+                    title={p}
+                  >
+                    <span class="text-(--color-text) truncate">{basename(p)}</span>
+                    <span class="text-[10px] text-(--color-text-muted) truncate font-mono">{p}</span>
+                  </button>
+                ))}
+              </div>
+            </Show>
+          </div>
+        </Show>
         <button class="chip-button hover:chip-button-hover" onClick={props.onSave}>
           Save
         </button>

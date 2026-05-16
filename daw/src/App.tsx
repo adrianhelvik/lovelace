@@ -12,8 +12,11 @@ import {
   bounceToWav,
   exportMidi,
   exportStems,
+  getRecents,
   newProject,
   openProject,
+  openProjectAt,
+  pushRecent,
   saveProjectAs,
   saveProjectTo,
 } from "./project";
@@ -119,6 +122,7 @@ export default function App() {
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
+  const [recents, setRecents] = createSignal<string[]>([]);
   const [showMixer, setShowMixer] = createSignal(false);
   const [showBrowser, setShowBrowser] = createSignal(false);
   const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
@@ -158,6 +162,7 @@ export default function App() {
 
   onMount(async () => {
     history.resetSession(await newProject());
+    setRecents(await getRecents());
 
     const beforeUnload = (e: BeforeUnloadEvent) => {
       if (history.isDirty()) {
@@ -419,6 +424,32 @@ export default function App() {
     setEffectRackTrackId(null);
     await transport.stop();
     await transport.clearLoop(bpm());
+    if (result.path) {
+      const next = await pushRecent(result.path);
+      if (next) setRecents(next);
+    }
+  }
+
+  /** Open a project from the recents list (no file dialog). The path is
+   *  re-pushed to the front on success so the recents list stays MRU-ordered. */
+  async function handleOpenRecent(path: string) {
+    if (!confirmDiscard("Open another project")) return;
+    try {
+      const result = await openProjectAt(path);
+      history.resetSession(result.session);
+      setProjectPath(result.path);
+      setEmitted("");
+      clearClipSelection();
+      clearTrackSelection();
+      setLibraryTrackId(null);
+      setEffectRackTrackId(null);
+      await transport.stop();
+      await transport.clearLoop(bpm());
+      const next = await pushRecent(result.path);
+      if (next) setRecents(next);
+    } catch (e) {
+      alert(`Couldn't open ${path}\n\n${String(e)}`);
+    }
   }
 
   async function handleSave() {
@@ -428,11 +459,15 @@ export default function App() {
     if (path) {
       await saveProjectTo(s, path);
       history.markSaved(s);
+      const next = await pushRecent(path);
+      if (next) setRecents(next);
     } else {
       const result = await saveProjectAs(s);
       if (result) {
         setProjectPath(result.path);
         history.markSaved(s);
+        const next = await pushRecent(result.path);
+        if (next) setRecents(next);
       }
     }
   }
@@ -444,6 +479,8 @@ export default function App() {
     if (result) {
       setProjectPath(result.path);
       history.markSaved(s);
+      const next = await pushRecent(result.path);
+      if (next) setRecents(next);
     }
   }
 
@@ -2066,6 +2103,8 @@ export default function App() {
         onExportMidi={handleExportMidi}
         onShowShortcuts={() => setShowShortcuts(true)}
         onShowProjectInfo={() => setShowProjectInfo(true)}
+        recents={recents()}
+        onOpenRecent={handleOpenRecent}
         mixerOpen={showMixer()}
         onToggleMixer={() => setShowMixer((v) => !v)}
         browserOpen={showBrowser()}

@@ -1,6 +1,7 @@
 mod audio;
 mod midi;
 mod project;
+mod recents;
 mod session;
 
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
@@ -367,6 +368,9 @@ pub fn run() {
             analyze_levels,
             export_midi,
             import_midi,
+            recents::recents_get,
+            recents::recents_push,
+            recents::recents_clear,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
