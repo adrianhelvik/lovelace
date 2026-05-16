@@ -697,6 +697,18 @@ export default function PianoRoll(props: Props): JSX.Element {
 
   /** Move notes to the nearest pitch in the active scale — selected notes only
    *  if any are selected, otherwise the whole clip. No-op when chromatic. */
+  /** Selection helpers that key off the active scale. `inScale=true` selects
+   *  every note whose pitch is in the scale; `inScale=false` selects every
+   *  note that isn't — useful for finding (and fixing) accidentals. */
+  function selectByScale(want: boolean) {
+    if (!scaleOn()) return;
+    const next = new Set<number>();
+    props.clip.notes.forEach((n, i) => {
+      if (inScale(n.pitch) === want) next.add(i);
+    });
+    setSelection(next);
+  }
+
   function snapNotesToScale() {
     if (!scaleOn()) return;
     const sel = selection();
@@ -1283,6 +1295,8 @@ export default function PianoRoll(props: Props): JSX.Element {
                 <button class="chip-button hover:chip-button-hover px-2" onClick={reverseNotes} title="retrograde — mirror the notes' timing within their span">Reverse</button>
                 <Show when={scaleOn()}>
                   <button class="chip-button hover:chip-button-hover px-2" onClick={snapNotesToScale} title="move notes to the nearest in-scale pitch">To scale</button>
+                  <button class="chip-button hover:chip-button-hover px-2" onClick={() => selectByScale(true)} title="select every note whose pitch is in the scale">Sel. in</button>
+                  <button class="chip-button hover:chip-button-hover px-2" onClick={() => selectByScale(false)} title="select every out-of-scale note (accidentals)">Sel. out</button>
                 </Show>
               </div>
               <div class="flex items-center gap-1">
