@@ -137,6 +137,10 @@ interface Props {
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
   onResizeClipLeft: (clipId: number, newStartBars: number) => void;
+  /** App-side hook to grab the arrangement's outer scroll element so it can
+   *  imperatively scroll the timeline (e.g. "zoom to selection"). Fires once
+   *  on mount with the element, and once with `null` on unmount. */
+  registerScrollEl?: (el: HTMLDivElement | null) => void;
 }
 
 export default function Arrangement(props: Props): JSX.Element {
@@ -226,7 +230,14 @@ export default function Arrangement(props: Props): JSX.Element {
   return (
     <section class="flex-1 min-h-0 flex flex-col overflow-hidden bg-(--color-bg)">
       {/* Outer scroll container — horizontal + vertical scroll for the whole arrangement */}
-      <div ref={scrollEl} class="flex-1 overflow-auto relative" onWheel={onWheel}>
+      <div
+        ref={(el) => {
+          scrollEl = el;
+          props.registerScrollEl?.(el);
+        }}
+        class="flex-1 overflow-auto relative"
+        onWheel={onWheel}
+      >
         <div class="flex sticky top-0 z-30 bg-(--color-surface) border-b border-(--color-border)">
           {/* Top-left corner above track headers — holds the snap selector */}
           <div

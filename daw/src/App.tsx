@@ -174,6 +174,56 @@ export default function App() {
     setPixelsPerBeat(DEFAULT_PIXELS_PER_BEAT);
   }
 
+  // Held so we can imperatively scroll the arrangement (e.g. "zoom to
+   // selection" wants the viewport to land on the selection's start). The
+   // child <Arrangement> registers / unregisters its outer scroll div here.
+  let arrangementScrollEl: HTMLDivElement | undefined;
+
+  /** Zoom horizontally to fit the bounding range of the selected clips (or
+   *  selected tracks' clips) into the arrangement viewport, then scroll so
+   *  the range's start aligns to the left. Falls back to `zoomToFit` when
+   *  nothing useful is selected. Triggered by the Z shortcut. */
+  function zoomToSelection() {
+    const s = session();
+    if (!s) return;
+    const bpb = s.time_signature[0];
+    let selectedClips: { start_bars: number; length_bars: number }[] = [];
+    const clipSel = selectedClipIds();
+    if (clipSel.size > 0) {
+      selectedClips = s.tracks
+        .flatMap((t) => t.clips)
+        .filter((c) => clipSel.has(c.id));
+    } else if (selectedTrackIds().size > 0) {
+      const trackSel = selectedTrackIds();
+      selectedClips = s.tracks
+        .filter((t) => trackSel.has(t.id))
+        .flatMap((t) => t.clips);
+    }
+    if (selectedClips.length === 0) {
+      zoomToFit();
+      return;
+    }
+    const startBar = Math.min(...selectedClips.map((c) => c.start_bars));
+    const endBar = Math.max(...selectedClips.map((c) => c.start_bars + c.length_bars));
+    const spanBars = endBar - startBar;
+    if (spanBars <= 1e-6) return;
+    // Add a quarter-bar of breathing room on each side so clip edges aren't
+    // flush against the viewport border.
+    const pad = Math.max(0.25, spanBars * 0.05);
+    const totalBeats = (spanBars + pad * 2) * bpb;
+    const availPx = Math.max(200, window.innerWidth - 280 - 40);
+    const wanted = availPx / totalBeats;
+    const next = Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, wanted));
+    setPixelsPerBeat(next);
+    // Scroll so the (padded) start lands at the viewport's left edge. Use
+    // queueMicrotask to give the layout a chance to widen on the new zoom.
+    queueMicrotask(() => {
+      if (!arrangementScrollEl) return;
+      const targetBeat = Math.max(0, (startBar - pad) * bpb);
+      arrangementScrollEl.scrollLeft = Math.max(0, targetBeat * next);
+    });
+  }
+
   /** Zoom horizontally so the whole arranged content (bar 0 → last clip end +
    *  ~1 bar of breathing room) fits in the arrangement viewport, accounting
    *  for the sticky track-header column. Idempotent; no-op if there are no
@@ -506,6 +556,15 @@ export default function App() {
         if (editingClipId() == null) {
           e.preventDefault();
           zoomToFit();
+        }
+      } else if (!mod && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
+        // Z — zoom horizontally to fit the current selection (clips or, if
+        // none, tracks' clips). Falls back to "fit all" when nothing useful
+        // is selected, so the gesture is never a no-op. ⌘Z (undo) is handled
+        // separately above.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          zoomToSelection();
         }
       } else if (!mod && (e.key === "m" || e.key === "M")) {
         // M precedence (piano roll closed):
@@ -2625,6 +2684,7 @@ export default function App() {
             <div class="flex-1 min-h-0 relative flex flex-col">
               <Arrangement
                 session={s()}
+                registerScrollEl={(el) => { arrangementScrollEl = el ?? undefined; }}
                 pixelsPerBeat={pixelsPerBeat()}
                 onZoomBy={(factor) => setPixelsPerBeat((p) => Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, p * factor)))}
                 positionBeats={transport.positionBeats(bpm())}
