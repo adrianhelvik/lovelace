@@ -2354,6 +2354,38 @@ export default function App() {
    *  tracks that would end up with zero clips (we never want a track to
    *  reach a clipless state — the app expects ≥1 clip per non-folder track
    *  for the create-clip-via-empty-lane flow). */
+  /** Rename every non-folder track whose name still looks generic ("track 3",
+   *  "Untitled", whitespace-only) to the matching instrument preset's name.
+   *  Tracks whose instrument doesn't match a preset, or whose name has been
+   *  user-curated, are left alone. Returns the rename count for the toast. */
+  function handleAutoNameTracks(): number {
+    const s = session();
+    if (!s) return 0;
+    const isGeneric = (name: string) =>
+      !name.trim() ||
+      /^track\s*\d*$/i.test(name.trim()) ||
+      /^untitled$/i.test(name.trim());
+    let renamed = 0;
+    for (const t of s.tracks) {
+      if (t.is_group || !isGeneric(t.name)) continue;
+      if (INSTRUMENT_PRESETS.some((p) => p.expression === t.instrument)) renamed++;
+    }
+    if (renamed === 0) return 0;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => {
+          if (t.is_group || !isGeneric(t.name)) return t;
+          const preset = INSTRUMENT_PRESETS.find((p) => p.expression === t.instrument);
+          return preset ? { ...t, name: preset.name } : t;
+        }),
+      };
+    });
+    return renamed;
+  }
+
   /** Reset every non-folder track's row height to the default, and uncollapse
    *  anything currently collapsed. Cheap cleanup after an exploratory session
    *  where heights have drifted out of uniformity. */
@@ -3805,6 +3837,7 @@ export default function App() {
                   onAutoColorByCategory={handleAutoColorTracksByCategory}
                   onRemoveEmptyClips={handleRemoveEmptyClips}
                   onResetTrackHeights={handleResetTrackHeights}
+                  onAutoNameTracks={handleAutoNameTracks}
                   onOpenEffectRack={(trackId) => {
                     setShowMixer(false);
                     setEffectRackTrackId(trackId);

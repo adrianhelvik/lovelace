@@ -60,6 +60,10 @@ interface Props {
   /** Reset every non-folder track's row height and collapse state — the
    *  arrangement falls back to the default uniform row layout. */
   onResetTrackHeights: () => void;
+  /** Rename every non-folder track whose name still looks generic
+   *  ("track 3", "Untitled", empty) to the matching instrument preset's name.
+   *  Returns the count of renames so the caller can surface a toast. */
+  onAutoNameTracks: () => number;
   onOpenEffectRack: (trackId: number) => void;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
@@ -462,6 +466,16 @@ export default function Mixer(props: Props): JSX.Element {
                 title="reset every track's row height (and expand collapsed ones) — uniform layout"
               >
                 Reset rows
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => {
+                  const n = props.onAutoNameTracks();
+                  if (n === 0) alert("No tracks left to auto-name.");
+                }}
+                title="rename generic 'track N' tracks to match their instrument preset"
+              >
+                Auto-name
               </button>
             </div>
           </div>
