@@ -34,6 +34,7 @@ import InstrumentLibrary from "./components/InstrumentLibrary";
 import EffectRack from "./components/EffectRack";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import ProjectInfoOverlay from "./components/ProjectInfoOverlay";
+import ClipFinder from "./components/ClipFinder";
 import Mixer from "./components/Mixer";
 import ContextMenuHost from "./components/ContextMenuHost";
 import BrowserSidebar from "./components/BrowserSidebar";
@@ -126,6 +127,7 @@ export default function App() {
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
+  const [showClipFinder, setShowClipFinder] = createSignal(false);
   const [followPlayhead, setFollowPlayhead] = createSignal(true);
 
   // Workspace persistence — remember the UI panel state across reloads. Reads
@@ -442,6 +444,17 @@ export default function App() {
         // ⌘P opens the project-info modal — title / author / notes.
         e.preventDefault();
         setShowProjectInfo((v) => !v);
+        return;
+      }
+      if (mod && (e.key === "f" || e.key === "F")) {
+        // ⌘F opens the clip-finder overlay — fuzzy-jump to any clip in the
+        // session. Closed by Esc / Enter from inside the overlay. Suppressed
+        // while the piano roll is open so its own search-style gestures
+        // aren't intercepted.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          setShowClipFinder((v) => !v);
+        }
         return;
       }
       if (mod && (e.key === "s" || e.key === "S")) {
@@ -3300,6 +3313,29 @@ export default function App() {
       </Show>
       <Show when={showShortcuts()}>
         <ShortcutsOverlay onClose={() => setShowShortcuts(false)} />
+      </Show>
+      <Show when={showClipFinder() && session()}>
+        <ClipFinder
+          session={session()!}
+          onClose={() => setShowClipFinder(false)}
+          onPick={(clipId) => {
+            selectClips([clipId]);
+            setShowClipFinder(false);
+            // Scroll the arrangement so the clip lands near the viewport's
+            // visible left edge. Same maths as zoomToSelection but without
+            // touching the zoom level.
+            const s = session();
+            if (!s) return;
+            const bpb = s.time_signature[0];
+            const c = s.tracks.flatMap((t) => t.clips).find((cc) => cc.id === clipId);
+            if (!c) return;
+            const targetBeat = Math.max(0, c.start_bars * bpb - 0.5 * bpb);
+            queueMicrotask(() => {
+              if (!arrangementScrollEl) return;
+              arrangementScrollEl.scrollLeft = Math.max(0, targetBeat * pixelsPerBeat());
+            });
+          }}
+        />
       </Show>
       <ContextMenuHost />
     </main>

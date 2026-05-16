@@ -36,6 +36,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-Shift-Z / ${MOD}-Y`, "Redo"],
       ["?", "This help"],
       [`${MOD}-P`, "Project info — title / author / notes"],
+      [`${MOD}-F`, "Find clip — fuzzy-jump to any clip in the session"],
     ],
   },
   {
