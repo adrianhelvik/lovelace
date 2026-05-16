@@ -37,6 +37,11 @@ export interface Clip {
    *  breakdown", "try -2 semis"). Distinct from `notes`, which is the MIDI
    *  payload. Cosmetic; ignored by emit and MIDI export. */
   comment?: string;
+  /** When true, the clip can't be moved / resized from the arrangement —
+   *  context-menu actions still work, so the user can always unlock. Pairs
+   *  with the track-level lock; either being set freezes the clip. Cosmetic
+   *  flag; playback is unaffected. */
+  locked?: boolean;
 }
 
 export interface EffectSpec {

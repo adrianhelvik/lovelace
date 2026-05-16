@@ -174,7 +174,7 @@ export default function TrackLane(props: Props): JSX.Element {
                 trackHeight={props.height}
                 trackColor={props.trackColor}
                 selected={props.selectedClipIds.has(clip.id)}
-                locked={!!props.track.locked}
+                locked={!!props.track.locked || !!clip.locked}
                 snapBars={props.clipSnapBars}
                 dragDeltaBars={props.clipDragDeltaBars}
                 dragDeltaTracks={props.clipDragDeltaTracks}

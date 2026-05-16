@@ -387,6 +387,14 @@ export default function Clip(props: Props): JSX.Element {
             📝
           </span>
         </Show>
+        <Show when={props.clip.locked}>
+          <span
+            class="shrink-0 px-1 rounded bg-black/30 text-[9px] leading-tight"
+            title="clip is locked — can't be moved / resized (unlock via right-click)"
+          >
+            🔒
+          </span>
+        </Show>
       </div>
       <button
         class="absolute top-0.5 right-5 w-4 h-4 rounded text-[10px] leading-none transition-colors"

@@ -297,6 +297,13 @@ pub struct Clip {
     /// Distinct from MIDI `notes`. Cosmetic; emitter / MIDI export ignore it.
     #[serde(default)]
     pub comment: Option<String>,
+    /// When true, the clip can't be moved / resized from the arrangement —
+    /// context-menu actions still work, so the user can always unlock.
+    /// Composes with the track-level lock; either being set freezes the
+    /// clip. Cosmetic; playback is unaffected. `#[serde(default)]` keeps
+    /// older project files loading unchanged.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 impl Default for Clip {
@@ -315,6 +322,7 @@ impl Default for Clip {
             fade_out_beats: 0.0,
             color: None,
             comment: None,
+            locked: false,
         }
     }
 }
@@ -848,6 +856,7 @@ mod tests {
                     fade_in_beats: 0.0,
                     fade_out_beats: 0.0,
                     gain: 1.0,
+                    locked: false,
                     color: None,
                     muted: false,
                     notes: vec![
@@ -1008,6 +1017,7 @@ mod tests {
                         fade_in_beats: 0.0,
                         fade_out_beats: 0.0,
                         gain: 1.0,
+                        locked: false,
                         color: None,
                         muted: false,
                         notes: vec![Note {
@@ -1053,6 +1063,7 @@ mod tests {
                         fade_in_beats: 0.0,
                         fade_out_beats: 0.0,
                         gain: 1.0,
+                        locked: false,
                         color: None,
                         muted: false,
                         notes: vec![
@@ -1200,6 +1211,7 @@ mod tests {
                         fade_in_beats: 0.0,
                         fade_out_beats: 0.0,
                         gain: 1.0,
+                        locked: false,
                         color: None,
                         muted: false,
                         notes: vec![Note {
@@ -1221,6 +1233,7 @@ mod tests {
                         fade_in_beats: 0.0,
                         fade_out_beats: 0.0,
                         gain: 1.0,
+                        locked: false,
                         color: None,
                         muted: false,
                         notes: vec![Note {
@@ -1311,6 +1324,7 @@ mod tests {
                         fade_in_beats: 0.0,
                         fade_out_beats: 0.0,
                         gain: 1.0,
+                        locked: false,
                         color: None,
                         muted: false,
                         notes: vec![Note {
@@ -1332,6 +1346,7 @@ mod tests {
                         fade_in_beats: 0.0,
                         fade_out_beats: 0.0,
                         gain: 1.0,
+                        locked: false,
                         color: None,
                         muted: false,
                         notes: vec![Note {
@@ -1383,6 +1398,7 @@ mod tests {
             fade_in_beats: 0.0,
             fade_out_beats: 0.0,
             gain: 1.0,
+            locked: false,
             color: None,
             muted: false,
             notes: vec![
@@ -1508,6 +1524,7 @@ mod tests {
                     fade_in_beats: 0.0,
                     fade_out_beats: 0.0,
                     gain: 1.0,
+                    locked: false,
                     color: None,
                     muted: false,
                     notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel, muted: false }],
@@ -1573,6 +1590,7 @@ mod tests {
                     fade_in_beats: 0.0,
                     fade_out_beats: 0.0,
                     gain: 1.0,
+                    locked: false,
                     color: None,
                     muted: false,
                     notes: vec![Note {
@@ -1885,6 +1903,7 @@ mod tests {
                 fade_in_beats: 0.0,
                 fade_out_beats: 0.0,
                 gain: 1.0,
+                locked: false,
                 color: None,
                 muted: false,
                 comment: None,
@@ -1900,6 +1919,7 @@ mod tests {
                 fade_in_beats: 0.0,
                 fade_out_beats: 0.0,
                 gain: 1.0,
+                locked: false,
                 color: None,
                 muted: true,
                 comment: None,

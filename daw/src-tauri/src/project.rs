@@ -115,6 +115,7 @@ pub fn default_session() -> Session {
                 fade_in_beats: 0.0,
                 fade_out_beats: 0.0,
                 gain: 1.0,
+                locked: false,
                 color: None,
                 muted: false,
                 notes: vec![

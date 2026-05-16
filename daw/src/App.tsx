@@ -2341,6 +2341,16 @@ export default function App() {
       anyFades && menuItem("Clear fades", () => patchSelectedClips(() => ({ fade_in_beats: undefined, fade_out_beats: undefined }))),
       menuSeparator,
       !multi && menuItem(clip.muted ? "Unmute clip" : "Mute clip", () => handleToggleClipMute(clipId)),
+      menuItem(
+        multi
+          ? (s.tracks.flatMap((t) => t.clips).filter((c) => sel.has(c.id)).every((c) => !!c.locked) ? `Unlock ${n} clips` : `Lock ${n} clips`)
+          : (clip.locked ? "Unlock clip" : "Lock clip"),
+        () => {
+          const anyLocked = s.tracks.flatMap((t) => t.clips).some((c) => sel.has(c.id) && !!c.locked);
+          patchSelectedClips(() => ({ locked: !anyLocked }));
+        },
+        { hint: "no move / resize" },
+      ),
       menuItem(multi ? `Isolate ${n} clips on track(s)` : "Isolate clip on track",
         () => handleIsolateSelectedClipsOnTrack(),
       ),
