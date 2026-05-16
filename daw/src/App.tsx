@@ -925,6 +925,22 @@ export default function App() {
         e.preventDefault();
         const id = selectedClipIds().values().next().value as number;
         setEditingClipId(id);
+      } else if (!mod && e.key === "Enter" && editingClipId() == null && selectedClipIds().size === 0 && selectedTrackIds().size === 1) {
+        // Enter with just a track selected → open the earliest clip on it.
+        // Lets the keyboard navigator drill in without first picking a clip.
+        // No-op when the track has no clips, so the gesture is never a
+        // surprise (instead of silently picking an arbitrary one).
+        const s = session();
+        if (!s) return;
+        const tid = selectedTrackIds().values().next().value as number;
+        const track = s.tracks.find((t) => t.id === tid);
+        if (!track || track.clips.length === 0) return;
+        e.preventDefault();
+        const earliest = [...track.clips].sort(
+          (a, b) => a.start_bars - b.start_bars || a.id - b.id,
+        )[0]!;
+        selectClips([earliest.id]);
+        setEditingClipId(earliest.id);
       } else if (!mod && (e.key === "q" || e.key === "Q") && editingClipId() == null && selectedClipIds().size > 0) {
         // Q — quantize selected clip(s) to 1/8 (the most common groove
         // granularity in pop / electronic / hip-hop). Shift-Q = 1/16, Alt-Q
