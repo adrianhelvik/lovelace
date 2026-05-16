@@ -2,6 +2,17 @@
 members = ["daw/src-tauri"]
 resolver = "2"
 
+# Audio DSP is unusable in unoptimised builds — a debug-mode render of a
+# multi-minute song takes ~12× longer than release. Compile the audio crates
+# with optimisations even in `dev` so playback and `.lace` auditioning feel
+# responsive; the rest of the workspace stays in debug for fast iteration.
+[profile.dev.package.lovelace]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.cpal]
+opt-level = 3
+
 [package]
 name = "lovelace"
 version = "0.1.0"

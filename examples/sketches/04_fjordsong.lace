@@ -1,0 +1,112 @@
+// =============================================================================
+// SKETCH 4 — Fjordsong
+// Folk-electronic hybrid. E minor pentatonic, 104 BPM.
+// Concept: roots and modernity colliding — Hardanger-fiddle melody over a
+// trap-leaning beat. Plays the Norwegian-heritage card without being kitsch.
+// Hook = pentatonic riff that loops and shifts octave on the chorus.
+// Vocal range: E3–E5. The melody is mostly stepwise — singable, ornamentable.
+// =============================================================================
+
+const BPM = 104
+
+// E minor pentatonic: E G A B D
+pattern chords_verse  { [E3 B3]:4 >> [E3 B3]:4 >> [D3 A3]:4 >> [D3 A3]:4 }
+pattern chords_chorus { [E3 G3 B3]:4 >> [D3 F#3 A3]:4 >> [G3 B3 D4]:4 >> [E3 G3 B3]:4 }
+
+pattern fiddle_riff {
+  E4:1 >> G4:1 >> B4:2 >> A4:1 >> G4:1 >> E4:2
+  >> D4:1 >> E4:1 >> G4:2 >> A4:1 >> B4:1 >> A4:2
+}
+
+pattern verse_melody {
+  E4:2 >> G4:1 >> A4:1 >> B4:2 >> A4:2
+  >> G4:2 >> E4:1 >> D4:1 >> E4:4
+}
+
+pattern chorus_hook {
+  B4:1 >> D5:1 >> E5:2 >> D5:1 >> B4:1 >> A4:2
+  >> G4:1 >> A4:1 >> B4:2 >> A4:1 >> G4:1 >> E4:2
+  >> E4:1 >> G4:1 >> A4:1 >> B4:1 >> D5:4
+  >> B4:8
+}
+
+pattern drone   { E2:16 }
+pattern bass_c  { E2:4 >> D2:4 >> G2:4 >> E2:4 }
+
+pattern kick_trap {
+  C2:1 >> r:1/2 >> C2:1/2 >> r:1 >> C2:1
+  >> C2:1/2 >> r:1/2 >> C2:1 >> r:1 >> C2:1
+}
+
+pattern snare_clap { r:1 >> C3:1 >> r:1 >> C3:1 }
+pattern hats_trap  {
+  C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4
+  >> C5:1/4 >> C5:1/4 >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
+  >> C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4
+}
+
+synth Fiddle = pluck(440hz, decay: 0.992, damping: 0.18, excite: 0.92)
+  -> hpf(280hz, 0.10)
+  -> vibrato(rate: 6.4, depth: 0.0032, mix: 0.46)
+  -> reverb(0.82, 0.22, 0.26, 0.82)
+
+synth Drone = supersaw(82hz, 5, 8, 0.66)
+  -> lpf(800hz, 0.16)
+  -> reverb(0.94, 0.18, 0.42, 0.92)
+
+synth Pad = supersaw(220hz, 5, 14, 0.70)
+  -> lpf(2000hz, 0.20)
+  -> chorus(0.30, 5.2, 0.34)
+  -> reverb(0.88, 0.22, 0.32, 0.86)
+
+synth Voice = saw(440hz)
+  -> hpf(260hz, 0.14)
+  -> formant(vowel: "ah", mod_depth: 0.28)
+  -> vibrato(rate: 5.6, depth: 0.0026, mix: 0.38)
+  -> reverb(0.84, 0.22, 0.28, 0.82)
+
+synth Sub = sine(55hz) -> lpf(150hz, 0.08)
+
+track drone_track     { Drone plays drone }
+track fiddle_track    { Fiddle plays fiddle_riff }
+track chords_v_track  { Pad plays chords_verse }
+track chords_c_track  { Pad plays chords_chorus }
+track bass_track      { Sub plays bass_c }
+track verse_track     { Voice plays verse_melody }
+track chorus_track    { Voice plays chorus_hook -> doubler(time: 0.020, depth: 0.0024, rate: 0.32, mix: 0.32) }
+track kick_track      { kick(0.52) plays kick_trap }
+track snare_track     { snare(0.62) plays snare_clap -> reverb(0.28, 0.50, 0.18) }
+track hats_track      { hat(0.030) plays (hats_trap |> swing(0.18) |> humanize(0.008, 0.06)) }
+
+section verse {
+  drone_track
+  chords_v_track |> pan(-0.10)
+  fiddle_track |> pan(0.22)
+  bass_track
+  kick_track
+  hats_track |> pan(0.20)
+  verse_track
+}
+
+section chorus {
+  drone_track
+  chords_c_track |> pan(-0.10)
+  fiddle_track |> pan(0.22)
+  bass_track
+  kick_track
+  snare_track
+  hats_track |> pan(0.20)
+  chorus_track
+}
+
+song fjordsong {
+  ctx tempo = BPM
+  ctx time = 4/4
+  verse
+  chorus
+  verse
+  chorus
+  chorus
+}
+
+play(fjordsong)

@@ -1,4 +1,5 @@
 mod audio;
+mod lace_import;
 mod midi;
 mod project;
 mod recents;
@@ -139,6 +140,40 @@ fn export_midi(session: Session, path: String) -> Result<(), String> {
 fn import_midi(path: String) -> Result<Session, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("read midi: {e}"))?;
     midi::smf_to_session(&bytes)
+}
+
+/// Parse a `.lace` file and convert it to an editable DAW Session. Lossy on
+/// concepts the Session can't model yet (buses, sidechain, multi-synth
+/// tracks, pattern transforms, mid-song tempo changes); see
+/// `lace_import::import_lace_file` for the full list.
+#[tauri::command]
+fn import_lace(path: String) -> Result<Session, String> {
+    lace_import::import_lace_file(&path)
+}
+
+/// Render a `.lace` file end-to-end (parser → HIR → compiler → renderer) and
+/// drop the samples into the audio engine for playback. The current Session
+/// is untouched — this is a listen-only "audition" of the script, useful for
+/// previewing sketches before deciding to import or hand-edit them.
+///
+/// The render runs on a blocking thread so the UI stays responsive (a full
+/// Eurovision-length song with deep effect chains takes several seconds even
+/// in release mode). `duration_seconds` is treated as a floor; the underlying
+/// renderer extends playback to cover the full scheduled song tail.
+#[tauri::command]
+async fn audition_lace(path: String, engine: State<'_, AudioEngine>) -> Result<(), String> {
+    let cfg = lovelace::RenderConfig {
+        sample_rate: SAMPLE_RATE as f64,
+        duration_seconds: 3.0,
+        channels: CHANNELS as usize,
+        rng_seed: None,
+    };
+    let samples = tauri::async_runtime::spawn_blocking(move || {
+        lovelace::render_file_to_samples(&path, &cfg).map_err(|e| format!("audition: {e}"))
+    })
+    .await
+    .map_err(|e| format!("audition join: {e}"))??;
+    engine.load_and_play(samples, SAMPLE_RATE, CHANNELS)
 }
 
 /// Render the session to a WAV file. When `start_beat`/`end_beat` describe a
@@ -368,6 +403,8 @@ pub fn run() {
             analyze_levels,
             export_midi,
             import_midi,
+            audition_lace,
+            import_lace,
             recents::recents_get,
             recents::recents_push,
             recents::recents_clear,

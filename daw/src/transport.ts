@@ -53,6 +53,11 @@ export interface TransportApi {
   toggleLoop: (bpm: number) => Promise<void>;
   /** Remove the loop region entirely. */
   clearLoop: (bpm: number) => Promise<void>;
+  /** Forget the cached render. The next `play(session)` will re-render via
+   *  `transport_play` instead of resuming whatever buffer is in the engine.
+   *  Use after something else has loaded a different buffer (e.g.
+   *  auditioning a `.lace` script). */
+  invalidateRender: () => void;
 }
 
 export function createTransport(): TransportApi {
@@ -198,6 +203,13 @@ export function createTransport(): TransportApi {
     toggleMetronome: async (session) => {
       setMetronomeEnabled((v) => !v);
       if (state() === "playing") await doPlay(session);
+    },
+    /** Forget the cached render. After this, the next `play(session)` will
+     *  always re-render via `transport_play` instead of resuming the buffer
+     *  currently in the engine. Used when something else has loaded a
+     *  different buffer into the engine (e.g. auditioning a `.lace` script). */
+    invalidateRender: () => {
+      lastRenderedSession = null;
     },
   };
 }

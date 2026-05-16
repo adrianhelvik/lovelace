@@ -1,0 +1,146 @@
+// =============================================================================
+// SKETCH 5 — Switchback
+// Genre-bender / risk play. Starts as 72 BPM piano ballad in A minor, then
+// at the halfway flip it explodes into 144 BPM drum-and-bass in the same key
+// (double-time — same melodic ideas, halved note values). Nemo / Käärijä lane.
+// Concept: the hidden self. Same person, two faces. The flip IS the song.
+// Hook = a 4-note motif (A–C–E–D) that reappears in both halves, transformed.
+// Vocal range: A3–E5. Ballad half is delicate; DnB half is a belt.
+// =============================================================================
+
+const BPM = 72  // ballad half. DnB half plays the same patterns at 2x density.
+
+// --- Shared harmonic skeleton (A minor) ---
+pattern chords_ballad { [A3 C4 E4]:4 >> [F3 A3 C4]:4 >> [G3 B3 D4]:4 >> [E3 G#3 B3]:4 }
+pattern chords_dnb    { [A3 C4 E4]:2 >> [F3 A3 C4]:2 >> [G3 B3 D4]:2 >> [E3 G#3 B3]:2 }
+
+// --- The motif: A–C–E–D — appears whispered then screamed ---
+pattern motif_ballad {
+  A4:2 >> C5:2 >> E5:2 >> D5:2
+  >> C5:2 >> A4:2 >> B4:4
+  >> r:8
+}
+
+pattern motif_dnb {
+  A4:1 >> C5:1 >> E5:1 >> D5:1
+  >> C5:1 >> A4:1 >> B4:2
+  >> E5:1 >> D5:1 >> C5:1 >> B4:1 >> A4:4
+}
+
+pattern verse_melody {
+  E4:2 >> G4:1 >> A4:1 >> C5:2 >> B4:2
+  >> A4:2 >> G4:1 >> E4:1 >> A4:4
+}
+
+pattern dnb_belt {
+  A4:1 >> C5:1 >> E5:1 >> D5:1 >> C5:1 >> A4:1 >> E4:2
+  >> E5:1 >> D5:1 >> C5:1 >> B4:1 >> A4:1 >> G4:1 >> E4:2
+  >> A4:2 >> E5:2 >> D5:4
+}
+
+pattern bass_ballad { A1:4 >> F1:4 >> G1:4 >> E1:4 }
+pattern bass_dnb    { A2:1/2 >> A2:1/4 >> A2:1/4 >> A2:1/2 >> r:1/2 >> A2:1/4 >> A2:1/4
+                      >> F2:1/2 >> F2:1/4 >> F2:1/4 >> F2:1/2 >> r:1/2 >> F2:1/4 >> F2:1/4
+                      >> G2:1/2 >> G2:1/4 >> G2:1/4 >> G2:1/2 >> r:1/2 >> G2:1/4 >> G2:1/4
+                      >> E2:1/2 >> E2:1/4 >> E2:1/4 >> E2:1/2 >> r:1/2 >> E2:1/4 >> E2:1/4 }
+
+pattern kick_ballad { C2:2 >> r:2 >> C2:2 >> r:2 }
+pattern kick_dnb    { C2:1 >> r:1 >> r:1/2 >> C2:1/2 >> C2:1 }
+pattern snare_dnb   { r:1 >> C3:1 >> r:1 >> C3:1 }
+pattern hats_dnb    { C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4 }
+
+synth Piano = pluck(220hz, decay: 0.992, damping: 0.40, excite: 0.86)
+  -> hpf(120hz, 0.10)
+  -> reverb(0.90, 0.24, 0.34, 0.88)
+
+synth Reese = supersaw(55hz, 7, 26, 0.86)
+  -> ladder(700hz, 0.78, 0.32, 0.22)
+  -> drive(2.0, 0.74)
+
+synth Stack = supersaw(220hz, 7, 24, 0.88)
+  -> ladder(2800hz, 0.55, 0.28, 0.18)
+  -> drive(1.4, 0.70)
+
+synth VoiceSoft = saw(440hz)
+  -> hpf(280hz, 0.14)
+  -> formant(vowel: "oo", mod_depth: 0.24)
+  -> vibrato(rate: 5.2, depth: 0.0022, mix: 0.30)
+  -> reverb(0.92, 0.22, 0.40, 0.90)
+
+synth VoiceBelt = saw(440hz)
+  -> hpf(320hz, 0.14)
+  -> formant(vowel: "ah", mod_depth: 0.34)
+  -> drive(1.3, 0.62)
+  -> vibrato(rate: 5.8, depth: 0.0028, mix: 0.38)
+  -> delay(0.1875, 0.26, 0.22)
+  -> reverb(0.84, 0.22, 0.28, 0.82)
+
+synth Sub = sine(55hz) -> lpf(150hz, 0.08)
+
+// --- Ballad half tracks ---
+track piano_track    { Piano plays chords_ballad }
+track sub_b_track    { Sub plays bass_ballad }
+track verse_track    { VoiceSoft plays verse_melody }
+track motif_b_track  { VoiceSoft plays motif_ballad }
+track kick_b_track   { kick(0.34) plays kick_ballad }
+
+// --- DnB half tracks ---
+track stack_track    { Stack plays chords_dnb }
+track reese_track    { Reese plays bass_dnb }
+track sub_d_track    { Sub plays bass_dnb }
+track motif_d_track  { VoiceBelt plays motif_dnb -> doubler(time: 0.022, depth: 0.0028, rate: 0.34, mix: 0.40) }
+track belt_track     { VoiceBelt plays dnb_belt -> doubler(time: 0.020, depth: 0.0026, rate: 0.32, mix: 0.42) }
+track kick_d_track   { kick(0.58) plays kick_dnb }
+track snare_d_track  { snare(0.74) plays snare_dnb -> reverb(0.32, 0.50, 0.18) }
+track hats_d_track   { hat(0.032) plays (hats_dnb |> swing(0.16) |> humanize(0.008, 0.06)) }
+
+section ballad_verse {
+  piano_track
+  sub_b_track
+  verse_track
+  kick_b_track
+}
+
+section ballad_motif {
+  piano_track
+  sub_b_track
+  motif_b_track
+  kick_b_track
+}
+
+section dnb_drop {
+  stack_track |> pan(-0.08)
+  reese_track
+  sub_d_track
+  kick_d_track
+  snare_d_track
+  hats_d_track |> pan(0.20)
+  motif_d_track
+}
+
+section dnb_belt_section {
+  stack_track |> pan(-0.08)
+  reese_track
+  sub_d_track
+  kick_d_track
+  snare_d_track
+  hats_d_track |> pan(0.20)
+  belt_track
+}
+
+song switchback {
+  ctx tempo = BPM
+  ctx time = 4/4
+  ballad_verse
+  ballad_motif
+  ballad_verse
+  ballad_motif
+  // The flip. Same key, double-time, reframe.
+  ctx tempo = 144
+  dnb_drop
+  dnb_belt_section
+  dnb_drop
+  dnb_belt_section
+}
+
+play(switchback)

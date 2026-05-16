@@ -1042,9 +1042,12 @@ export default function App() {
   }
 
   async function handleOpen() {
-    if (!confirmDiscard("Open another project")) return;
-    const result = await openProject();
+    const result = await openProject().catch((e) => {
+      alert(`Couldn't open file\n\n${String(e)}`);
+      return null;
+    });
     if (!result) return;
+    if (!confirmDiscard("Open another project")) return;
     history.resetSession(result.session);
     setProjectPath(result.path);
     setEmitted("");

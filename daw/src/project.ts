@@ -48,29 +48,45 @@ export async function newProject(): Promise<Session> {
   }
 }
 
-/** Open a project file, or import a MIDI file. For a `.mid`/`.midi` pick the
- *  returned `path` is `null` — the imported session is "untitled" until saved
- *  as a project. */
-export async function openProject(): Promise<
-  { session: Session; path: string | null } | null
-> {
+/** Tagged result of `openProject`. `session` covers native projects,
+ *  imported MIDI, and imported `.lace` scripts (all three produce a Session
+ *  ready to load). The `.lace` import is lossy on concepts the Session can't
+ *  model — see `lace_import.rs` on the Rust side. */
+export type OpenResult = { kind: "session"; session: Session; path: string | null };
+
+/** Show the open-file dialog and resolve the user's choice. */
+export async function openProject(): Promise<OpenResult | null> {
   const ext = await projectExtension();
   const result = await openDialog({
     multiple: false,
     directory: false,
     filters: [
       { name: "Lovelace DAW project", extensions: [ext] },
+      { name: "Lovelace script", extensions: ["lace"] },
       { name: "MIDI file", extensions: ["mid", "midi"] },
     ],
   });
   if (!result || typeof result !== "string") return null;
   const lower = result.toLowerCase();
+  if (lower.endsWith(".lace")) {
+    // `.lace` imports as a new untitled session — the file is the source
+    // material, but the DAW edits a (lossy) snapshot of it. Round-tripping
+    // back to the original `.lace` is not supported.
+    const session = await invoke<Session>("import_lace", { path: result });
+    return { kind: "session", session, path: null };
+  }
   if (lower.endsWith(".mid") || lower.endsWith(".midi")) {
     const session = await invoke<Session>("import_midi", { path: result });
-    return { session, path: null };
+    return { kind: "session", session, path: null };
   }
   const session = await invoke<Session>("open_project", { path: result });
-  return { session, path: result };
+  return { kind: "session", session, path: result };
+}
+
+/** Render a `.lace` file end-to-end and play it through the DAW's audio
+ *  engine. The current Session is untouched. Throws on render error. */
+export async function auditionLace(path: string): Promise<void> {
+  await invoke("audition_lace", { path });
 }
 
 export async function saveProjectAs(

@@ -79,7 +79,7 @@ export default function Header(props: Props): JSX.Element {
         <button
           class="chip-button hover:chip-button-hover"
           onClick={props.onOpen}
-          title="open a .lvld project, or import a .mid file"
+          title="open a .lvld project, import a .mid, or audition a .lace script"
         >
           Open…
         </button>

@@ -1,0 +1,79 @@
+// =============================================================================
+// SKETCH 1 — Northern Light
+// Nordic synth-pop ballad. E minor, 72 BPM.
+// Concept: a love that holds through polar winter. Intimacy is the moat.
+// The hook is the chorus leap: G→A→B then G→A→C — same shape, bigger reach.
+// Vocal range: B3–C5. Tenor sweet spot, no belt required.
+// =============================================================================
+
+const BPM = 72
+
+pattern chords_verse {
+  [E3 G3 B3]:4 >> [C3 E3 G3]:4 >> [A2 C3 E3]:4 >> [B2 D#3 F#3]:4
+}
+
+pattern chords_chorus {
+  [C3 E3 G3]:4 >> [G2 B2 D3]:4 >> [A2 C3 E3]:4 >> [B2 D#3 F#3]:4
+}
+
+pattern verse_melody {
+  E4:2 >> G4:1 >> E4:1 >> D4:2 >> B3:2
+  >> C4:2 >> E4:1 >> D4:1 >> B3:4
+}
+
+pattern chorus_hook {
+  G4:2 >> A4:2 >> B4:4
+  >> G4:2 >> A4:2 >> C5:4
+  >> B4:1 >> A4:1 >> G4:2 >> E4:4
+  >> D4:8
+}
+
+pattern bass_line {
+  E2:4 >> C2:4 >> A1:4 >> B1:4
+}
+
+pattern kick_ballad {
+  C2:2 >> r:2 >> C2:2 >> r:2
+}
+
+synth Piano = pluck(220hz, decay: 0.992, damping: 0.42, excite: 0.86)
+  -> hpf(120hz, 0.10)
+  -> reverb(0.88, 0.24, 0.30, 0.86)
+
+synth Pad = supersaw(220hz, 5, 12, 0.70)
+  -> lpf(2000hz, 0.22)
+  -> chorus(0.30, 5.0, 0.32)
+  -> reverb(0.92, 0.22, 0.36, 0.88)
+
+synth Voice = saw(440hz)
+  -> hpf(280hz, 0.14)
+  -> formant(vowel: "oh", mod_depth: 0.28)
+  -> vibrato(rate: 5.5, depth: 0.0024, mix: 0.36)
+  -> reverb(0.86, 0.22, 0.30, 0.84)
+
+synth Sub = sine(55hz) -> lpf(150hz, 0.08)
+
+track piano_v_track { Piano plays chords_verse }
+track piano_c_track { Piano plays chords_chorus }
+track pad_track     { Pad plays chords_chorus }
+track verse_track   { Voice plays verse_melody }
+track chorus_track  { Voice plays chorus_hook -> doubler(time: 0.022, depth: 0.0026, rate: 0.32, mix: 0.34) }
+track bass_track    { Sub plays bass_line }
+track kick_track    { kick(0.40) plays kick_ballad }
+
+section intro  { piano_v_track }
+section verse  { piano_v_track; bass_track; verse_track }
+section chorus { piano_c_track; pad_track; bass_track; kick_track; chorus_track }
+
+song northern_light {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intro
+  verse
+  chorus
+  verse
+  chorus
+  chorus
+}
+
+play(northern_light)
