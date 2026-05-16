@@ -1173,6 +1173,15 @@ export default function PianoRoll(props: Props): JSX.Element {
       setNotesMuted(sel, !allMuted);
       return;
     }
+    if ((e.key === "q" || e.key === "Q") && !mod) {
+      // Q — quantize the current note selection (or every note when nothing
+      // is selected). Same algorithm as the popover's Quantize button.
+      // Mirrors the arrangement-level Q for clips, so the gesture is
+      // consistent across views.
+      e.preventDefault();
+      quantizeNotes();
+      return;
+    }
     if (selection().size === 0) return;
     const step = 1 / gridDenom();
     if (e.key === "ArrowLeft") {
