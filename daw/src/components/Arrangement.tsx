@@ -104,6 +104,10 @@ interface Props {
   onAddTrackToGroup: (groupId: number) => void;
   /** Collapse (mini-view) or expand every track at once. */
   onSetAllCollapsed: (collapsed: boolean) => void;
+  /** When true, every muted (non-folder) track is hidden from the arrangement
+   *  view — focus mode for large mixes. Mixer + emit are unaffected. */
+  hideMutedTracks: boolean;
+  onToggleHideMutedTracks: () => void;
   /** Replace a track's automation curve for `param` (empty array clears it). */
   onChangeAutomation: (trackId: number, param: string, points: AutoPoint[]) => void;
   /** Show / hide an automation overlay on a track's lane (`undefined` hides). */
@@ -198,12 +202,18 @@ export default function Arrangement(props: Props): JSX.Element {
     const childIds = new Set(
       tracks.filter((t) => t.group_id != null && groupIds.has(t.group_id)).map((t) => t.id),
     );
+    const hide = props.hideMutedTracks;
     const ordered: Track[] = [];
     for (const t of tracks) {
       if (childIds.has(t.id)) continue; // emitted under its folder below
+      if (hide && !t.is_group && t.muted) continue;
       ordered.push(t);
       if (t.is_group && !t.collapsed) {
-        for (const c of tracks) if (childIds.has(c.id) && c.group_id === t.id) ordered.push(c);
+        for (const c of tracks) {
+          if (!childIds.has(c.id) || c.group_id !== t.id) continue;
+          if (hide && c.muted) continue;
+          ordered.push(c);
+        }
       }
     }
     return { tracks: ordered, childIds };
@@ -280,7 +290,18 @@ export default function Arrangement(props: Props): JSX.Element {
               </For>
             </select>
             <button
-              class="ml-auto shrink-0 w-5 h-5 rounded text-[10px] leading-none text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
+              class="ml-auto shrink-0 w-5 h-5 rounded text-[10px] leading-none"
+              classList={{
+                "bg-(--color-accent) text-[#18130a]": props.hideMutedTracks,
+                "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)": !props.hideMutedTracks,
+              }}
+              onClick={() => props.onToggleHideMutedTracks()}
+              title={props.hideMutedTracks ? "showing only audible tracks — click to show muted tracks again" : "hide muted tracks from the arrangement view"}
+            >
+              {props.hideMutedTracks ? "👁" : "𝙼"}
+            </button>
+            <button
+              class="shrink-0 w-5 h-5 rounded text-[10px] leading-none text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
               onClick={() => props.onSetAllCollapsed(props.session.tracks.some((t) => !t.collapsed))}
               title={props.session.tracks.some((t) => !t.collapsed) ? "collapse all tracks" : "expand all tracks"}
             >

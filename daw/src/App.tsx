@@ -137,6 +137,10 @@ export default function App() {
   const [showClipFinder, setShowClipFinder] = createSignal(false);
   const [showPatternManager, setShowPatternManager] = createSignal(false);
   const [followPlayhead, setFollowPlayhead] = createSignal(true);
+  // Arrangement-only view filter — when true, muted tracks are hidden from
+  // the arrangement (mixer and emit are untouched). Lets the user focus on
+  // audible material in large mixes without permanently removing tracks.
+  const [hideMutedTracks, setHideMutedTracks] = createSignal(false);
 
   // Workspace persistence — remember the UI panel state across reloads. Reads
   // a JSON blob from localStorage on mount; saves the relevant signals back
@@ -4473,6 +4477,8 @@ export default function App() {
                 onUngroup={handleUngroupGroup}
                 onAddTrackToGroup={handleAddTrackToGroup}
                 onSetAllCollapsed={handleSetAllCollapsed}
+                hideMutedTracks={hideMutedTracks()}
+                onToggleHideMutedTracks={() => setHideMutedTracks((v) => !v)}
                 onChangeAutomation={handleChangeAutomation}
                 onSetAutomationView={handleSetAutomationView}
                 onChangeTrackDelay={handleChangeTrackDelay}
