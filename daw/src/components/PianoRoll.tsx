@@ -176,6 +176,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [arpGate, setArpGate] = createSignal(0.5);
   const [stepMode, setStepMode] = createSignal(false);
   const [pcColors, setPcColors] = createSignal(false);
+  const [showGhosts, setShowGhosts] = createSignal(true);
 
   /** Distinct hue per pitch class (C, C♯, … B). Picked to be visually
    *  distinguishable on the dark panel; not paired with the standard 12-tone
@@ -1337,6 +1338,14 @@ export default function PianoRoll(props: Props): JSX.Element {
           >
             PC
           </button>
+          <button
+            class="chip-button hover:chip-button-hover px-2"
+            classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": !showGhosts() }}
+            onClick={() => setShowGhosts((v) => !v)}
+            title="hide / show ghost notes from this track's other clips"
+          >
+            {showGhosts() ? "Ghosts" : "No ghosts"}
+          </button>
           <label class="flex items-center gap-1 font-mono">
             <span class="text-[10px] uppercase tracking-wider">Scale</span>
             <select
@@ -1693,7 +1702,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             </For>
 
             {/* Ghost notes — context from other clips, behind the real notes */}
-            <For each={props.ghostNotes}>
+            <For each={showGhosts() ? props.ghostNotes : []}>
               {(g) => (
                 <Show when={g.pitch >= MIN_PITCH && g.pitch <= MAX_PITCH && g.length_beats > 1e-6}>
                   <div
