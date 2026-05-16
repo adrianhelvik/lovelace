@@ -345,10 +345,11 @@ export default function Mixer(props: Props): JSX.Element {
                       class="text-[9px] font-mono text-center rounded px-1 py-0.5 transition-colors"
                       classList={{
                         "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": fxCount() === 0,
-                        "bg-(--color-accent)/20 text-(--color-accent-bright) hover:bg-(--color-accent)/30": fxCount() > 0,
+                        "bg-(--color-accent)/20 text-(--color-accent-bright) hover:bg-(--color-accent)/30": fxCount() > 0 && !track().fx_bypass,
+                        "bg-(--color-panel) text-(--color-text-muted) line-through hover:bg-(--color-panel-hi)": fxCount() > 0 && !!track().fx_bypass,
                       }}
                       onClick={() => props.onOpenEffectRack(track().id)}
-                      title="open the effect rack"
+                      title={track().fx_bypass ? `fx chain bypassed (${fxCount()} effects)` : "open the effect rack"}
                     >
                       fx {fxCount()}
                     </button>
