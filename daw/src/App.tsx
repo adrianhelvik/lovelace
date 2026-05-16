@@ -3471,6 +3471,22 @@ export default function App() {
               <Show when={s().markers && s().markers!.length > 0}>
                 <span>{s().markers!.length} marker{s().markers!.length === 1 ? "" : "s"}</span>
               </Show>
+              <Show when={transport.state() === "playing"}>
+                {(() => {
+                  const elapsedSecs = () => (transport.positionBeats(bpm()) * 60) / Math.max(1, s().bpm);
+                  const fmt = (secs: number) => {
+                    const t = Math.max(0, Math.floor(secs));
+                    const m = Math.floor(t / 60);
+                    const sec = t - m * 60;
+                    return `${m}:${sec.toString().padStart(2, "0")}`;
+                  };
+                  return (
+                    <span class="text-(--color-accent-bright)" title="elapsed wall-clock time">
+                      ▶ {fmt(elapsedSecs())} / {mmss()}
+                    </span>
+                  );
+                })()}
+              </Show>
               <span class="ml-auto" title={projectPath() ?? "unsaved"}>
                 <Show when={history.isDirty()} fallback={<>● saved</>}>
                   <span class="text-(--color-accent-bright)">● unsaved changes</span>
