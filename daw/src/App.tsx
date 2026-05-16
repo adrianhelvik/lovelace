@@ -3171,6 +3171,19 @@ export default function App() {
                 onRemoveUserPreset={handleRemoveUserPreset}
                 favorites={favorites()}
                 onToggleFavorite={(name) => setFavorites((cur) => toggleFavorite(cur, name))}
+                userPatterns={userPatterns()}
+                onApplyPattern={(p) => {
+                  if (selectedClipIds().size === 0) {
+                    alert("Select one or more clips first, then apply.");
+                    return;
+                  }
+                  const resize = confirm(
+                    `Apply "${p.name}" (${p.length_bars} bars) — resize clip(s) to match?\n\nOK = resize · Cancel = keep current length`,
+                  );
+                  handleApplyPatternToSelectedClips(p, resize);
+                }}
+                onRemoveUserPattern={(name) => setUserPatterns(removeUserPattern(name))}
+                onOpenPatternManager={() => setShowPatternManager(true)}
                 userEffectChains={userEffectChains()}
                 onAppendEffectChain={(trackId, chain) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);

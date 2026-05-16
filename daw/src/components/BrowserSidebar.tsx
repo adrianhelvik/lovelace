@@ -5,7 +5,7 @@ import type { InstrumentPreset } from "../presets";
 import { EFFECT_CATALOG } from "../effects";
 import type { UserEffectChain } from "../effects";
 
-type Tab = "instruments" | "effects";
+type Tab = "instruments" | "effects" | "patterns";
 
 interface Props {
   tracks: Track[];
@@ -31,6 +31,15 @@ interface Props {
   favorites: ReadonlySet<string>;
   /** Toggle a preset's favourite status. */
   onToggleFavorite: (name: string) => void;
+  /** User-saved MIDI patterns (newest-first). */
+  userPatterns: import("../patterns").UserPattern[];
+  /** Apply a pattern to the *current* clip selection (App resolves "current"
+   *  and shows the resize confirmation). */
+  onApplyPattern: (pattern: import("../patterns").UserPattern) => void;
+  /** Remove a saved pattern by name. */
+  onRemoveUserPattern: (name: string) => void;
+  /** Open the standalone Pattern Manager modal — full rename / delete UI. */
+  onOpenPatternManager: () => void;
   onClose: () => void;
 }
 
@@ -177,6 +186,19 @@ export default function BrowserSidebar(props: Props): JSX.Element {
           onClick={() => setTab("effects")}
         >
           Effects
+        </button>
+        <button
+          class="flex-1 py-1.5 text-[11px] uppercase tracking-wider transition-colors"
+          classList={{
+            "text-(--color-text) bg-(--color-panel-hi) border-b-2 border-(--color-accent)":
+              tab() === "patterns",
+            "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)/50":
+              tab() !== "patterns",
+          }}
+          onClick={() => setTab("patterns")}
+          title="user-saved MIDI patterns (save a clip's notes from its context menu)"
+        >
+          Patterns
         </button>
       </div>
 
@@ -369,6 +391,59 @@ export default function BrowserSidebar(props: Props): JSX.Element {
           </ul>
           <Show when={filteredEffects().length === 0}>
             <p class="px-4 py-3 text-xs text-(--color-text-muted)">No effects match “{query()}”.</p>
+          </Show>
+        </Show>
+
+        <Show when={tab() === "patterns"}>
+          <Show
+            when={props.userPatterns.length > 0}
+            fallback={
+              <div class="px-4 py-3 text-xs text-(--color-text-muted)">
+                No saved patterns yet. Right-click a clip → "Save notes as
+                pattern…" to add one.
+              </div>
+            }
+          >
+            <ul class="py-1">
+              <For
+                each={props.userPatterns.filter((p) =>
+                  searching() ? p.name.toLowerCase().includes(q()) : true,
+                )}
+              >
+                {(p) => (
+                  <li class="relative group/pattern">
+                    <button
+                      class="w-full flex flex-col items-start px-3 py-1.5 pr-7 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors"
+                      onClick={() => props.onApplyPattern(p)}
+                      title="apply this pattern to the current clip selection"
+                    >
+                      <span class="text-xs leading-tight">{p.name}</span>
+                      <span class="text-[10px] text-(--color-text-muted) tabular">
+                        {p.length_bars} bar{p.length_bars === 1 ? "" : "s"} · {p.notes.length} note{p.notes.length === 1 ? "" : "s"}
+                      </span>
+                    </button>
+                    <button
+                      class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/pattern:opacity-100"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (confirm(`Remove pattern "${p.name}"?`)) props.onRemoveUserPattern(p.name);
+                      }}
+                      title="remove user pattern"
+                    >
+                      ✕
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <div class="px-3 py-2 border-t border-(--color-border)">
+              <button
+                class="w-full chip-button hover:chip-button-hover text-[11px]"
+                onClick={() => props.onOpenPatternManager()}
+              >
+                Manage patterns…
+              </button>
+            </div>
           </Show>
         </Show>
       </div>
