@@ -4611,6 +4611,45 @@ export default function App() {
                     onChange={handleClipChange}
                     onSeekBeat={handleSeek}
                     onClose={handlePianoRollClose}
+                    onStepClip={(dir) => {
+                      const s2 = session();
+                      if (!s2) return;
+                      const cur = info().clip;
+                      const track = s2.tracks[info().trackIdx];
+                      if (!track) return;
+                      const sorted = [...track.clips].sort(
+                        (a, b) => a.start_bars - b.start_bars || a.id - b.id,
+                      );
+                      const i = sorted.findIndex((c) => c.id === cur.id);
+                      if (i < 0) return;
+                      const j = i + dir;
+                      if (j < 0 || j >= sorted.length) return;
+                      const target = sorted[j]!;
+                      setEditingClipId(target.id);
+                      selectClips([target.id]);
+                    }}
+                    hasPrevClip={(() => {
+                      const s2 = session();
+                      if (!s2) return false;
+                      const track = s2.tracks[info().trackIdx];
+                      if (!track) return false;
+                      const sorted = [...track.clips].sort(
+                        (a, b) => a.start_bars - b.start_bars || a.id - b.id,
+                      );
+                      const i = sorted.findIndex((c) => c.id === info().clip.id);
+                      return i > 0;
+                    })()}
+                    hasNextClip={(() => {
+                      const s2 = session();
+                      if (!s2) return false;
+                      const track = s2.tracks[info().trackIdx];
+                      if (!track) return false;
+                      const sorted = [...track.clips].sort(
+                        (a, b) => a.start_bars - b.start_bars || a.id - b.id,
+                      );
+                      const i = sorted.findIndex((c) => c.id === info().clip.id);
+                      return i >= 0 && i + 1 < sorted.length;
+                    })()}
                   />
                 )}
               </Show>

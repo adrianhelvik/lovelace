@@ -81,6 +81,14 @@ interface Props {
   /** Move the transport to an absolute beat (the ruler converts clip-relative). */
   onSeekBeat: (beat: number) => void;
   onClose: () => void;
+  /** Step to the next / previous clip on the same track in time order, or
+   *  null when there's nothing in that direction. The App layer decides what
+   *  "same track" means and resolves wrap-around. */
+  onStepClip?: (dir: 1 | -1) => void;
+  /** Whether stepping forwards / backwards would land on a different clip
+   *  (drives the disabled state on the ◀ / ▶ buttons). */
+  hasPrevClip?: boolean;
+  hasNextClip?: boolean;
 }
 
 type Drag =
@@ -1606,6 +1614,24 @@ export default function PianoRoll(props: Props): JSX.Element {
         >
           Loop
         </button>
+        <Show when={props.onStepClip}>
+          <button
+            class="chip-button hover:chip-button-hover"
+            disabled={!props.hasPrevClip}
+            onClick={() => props.onStepClip?.(-1)}
+            title="open the previous clip on this track (Shift-Tab from the arrangement also works)"
+          >
+            ◀
+          </button>
+          <button
+            class="chip-button hover:chip-button-hover"
+            disabled={!props.hasNextClip}
+            onClick={() => props.onStepClip?.(1)}
+            title="open the next clip on this track (Tab from the arrangement also works)"
+          >
+            ▶
+          </button>
+        </Show>
         <button
           class="chip-button hover:chip-button-hover"
           onClick={props.onClose}
