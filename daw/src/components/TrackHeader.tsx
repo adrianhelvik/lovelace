@@ -80,6 +80,9 @@ interface Props {
   onSaveAsPreset: () => void;
   /** Save this track's full FX chain as a User effect-chain preset. */
   onSaveChainAsPreset: () => void;
+  /** Reset volume/pan/transpose/delay/effects/automation to defaults. Fans out
+   *  to the selection at the App layer. */
+  onResetTrack: () => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -277,6 +280,8 @@ export default function TrackHeader(props: Props): JSX.Element {
       ...(props.track.group_id != null
         ? [menuItem(multi ? `Remove ${n} tracks from group` : "Remove from group", () => props.onRemoveFromGroup())]
         : []),
+      menuSeparator,
+      menuItem(multi ? `Reset ${n} tracks` : "Reset track", () => props.onResetTrack()),
       menuSeparator,
       menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 || multi }),
       menuItem("Move down", () => props.onMoveDown(), { disabled: props.isLast || multi }),

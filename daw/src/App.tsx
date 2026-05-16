@@ -1238,6 +1238,41 @@ export default function App() {
     setUserEffectChains(removeUserEffectChain(name));
   }
 
+  /** Reset every level / processing parameter on `trackId` (and the whole
+   *  selection when it's part of one). Clears volume / pan / transpose /
+   *  delay / effects / automation back to defaults; the instrument body and
+   *  clips are untouched. Asks for confirmation so it's not a footgun. */
+  function handleResetTrack(trackId: number) {
+    const ids = targetTrackIds(trackId);
+    const n = ids.length;
+    if (!confirm(`Reset ${n === 1 ? "this track" : `${n} tracks`}?\n\nClears volume / pan / transpose / delay / effects / automation. The instrument and clips are kept.`)) {
+      return;
+    }
+    history.beginTransaction();
+    const idSet = new Set<number>(ids);
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              idSet.has(t.id)
+                ? {
+                    ...t,
+                    volume: 1,
+                    pan: 0,
+                    transpose: 0,
+                    delay_beats: undefined,
+                    effects: [],
+                    automation: undefined,
+                    automation_view: undefined,
+                  }
+                : t,
+            ),
+          }
+        : cur,
+    );
+  }
+
   /** Set / clear per-track timing delay (beats; -ve = earlier, +ve = later).
    *  Pass `0` to clear. Applied to every selected track when the right-clicked
    *  track is part of the selection (so groove tweaks fan out). */
@@ -2467,6 +2502,7 @@ export default function App() {
                 onDropInstrument={handleChangeInstrument}
                 onSaveTrackInstrumentAsPreset={handleSaveTrackInstrumentAsPreset}
                 onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
+                onResetTrack={handleResetTrack}
                 onDropEffect={(trackId, kind) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);
                   if (!t) return;
