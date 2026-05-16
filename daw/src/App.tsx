@@ -1515,6 +1515,38 @@ export default function App() {
     });
   }
 
+  /** Apply timing + velocity jitter (≈ piano-roll Humanize) to every note in
+   *  the selected clips. Timing jitter is half a 1/16-of-a-beat, velocity is
+   *  ±10% — same defaults as the piano-roll Notes popover. Lets the user
+   *  humanize several clips in one shot without opening each. */
+  function handleHumanizeSelectedClips() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const jitterBeats = (1 / 16) * 0.5; // half a 1/16 beat
+    const rand = () => (Math.random() - 0.5) * 2;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id)) return c;
+            return {
+              ...c,
+              notes: c.notes.map((n) => ({
+                ...n,
+                start_beats: Math.max(0, n.start_beats + rand() * jitterBeats),
+                velocity: Math.max(0, Math.min(1, n.velocity + rand() * 0.1)),
+              })),
+            };
+          }),
+        })),
+      };
+    });
+  }
+
   /** Snap every note in the selected clips to the nearest in-scale pitch,
    *  using the active piano-roll scale (rootPc + scaleName). A no-op when the
    *  scale is "Chromatic" (every pitch is in scale). Mirrors the piano-roll's
@@ -1802,6 +1834,9 @@ export default function App() {
       !multi && menuSeparator,
       menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
       menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
+      menuItem(multi ? `Humanize (${n} clips)` : "Humanize notes", () => handleHumanizeSelectedClips(), {
+        hint: "jitter timing & velocity",
+      }),
       ...(scaleIsActive(SCALES.find((s) => s.name === scaleName()) ?? SCALES[0]!)
         ? [
             menuItem(
