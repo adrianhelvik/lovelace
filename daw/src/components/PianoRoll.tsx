@@ -1446,12 +1446,14 @@ export default function PianoRoll(props: Props): JSX.Element {
               <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
                 <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Velocity</div>
                 <div class="grid grid-cols-3 gap-1">
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => mapTargetVelocities((v) => v * 1.1)} title="raise every target velocity by 10% (clipped at 1)">+10%</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => mapTargetVelocities((v) => v * 0.9)} title="lower every target velocity by 10%">−10%</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => randomizeVelocities()} title="random velocity wobble (±18%)">Random</button>
                   <button class="chip-button hover:chip-button-hover px-1" onClick={() => scaleVelocitySpread(0.5)} title="squeeze velocities toward their average">Compress</button>
                   <button class="chip-button hover:chip-button-hover px-1" onClick={() => scaleVelocitySpread(1.6)} title="stretch velocities away from their average">Expand</button>
-                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => randomizeVelocities()} title="random velocity wobble (±18%)">Random</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => mapTargetVelocities(() => 0.8)} title="reset every target velocity to the default (0.8)">Reset</button>
                   <button class="chip-button hover:chip-button-hover px-1" onClick={() => fadeVelocities(true)} title="ramp velocity up across the notes (quiet → loud)">Fade in</button>
                   <button class="chip-button hover:chip-button-hover px-1" onClick={() => fadeVelocities(false)} title="ramp velocity down across the notes (loud → quiet)">Fade out</button>
-                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => mapTargetVelocities(() => 0.8)} title="reset every target velocity to the default (0.8)">Reset</button>
                 </div>
               </div>
               <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
