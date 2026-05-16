@@ -1939,6 +1939,29 @@ export default function App() {
     patchTracks(targetTrackIds(trackId), () => ({ muted: next }));
   }
 
+  /** Mute every (non-folder) track except this one. The mute-others sibling
+   *  of Solo — doesn't touch solo flags, so it can be combined with a real
+   *  solo for layered A/Bs. A second call (when the track is the only
+   *  unmuted one) un-mutes everything, restoring the previous state. */
+  function handleIsolateTrack(trackId: number) {
+    const s = session();
+    if (!s) return;
+    const isAlreadyIsolated = s.tracks
+      .filter((t) => !t.is_group)
+      .every((t) => (t.id === trackId ? !t.muted : !!t.muted));
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              t.is_group ? t : { ...t, muted: isAlreadyIsolated ? false : t.id !== trackId },
+            ),
+          }
+        : cur,
+    );
+  }
+
   function handleChangeVolume(trackId: number, volume: number) {
     setSession((s) =>
       s
@@ -3415,6 +3438,7 @@ export default function App() {
                 onMoveTrack={handleMoveTrack}
                 onDuplicateTrack={handleDuplicateTrack}
                 onInsertTrack={handleInsertTrack}
+                onIsolateTrack={handleIsolateTrack}
                 onDuplicateTrackAsTemplate={handleDuplicateTrackAsTemplate}
                 onDropPattern={(clipId, patternJson) => {
                   // Treat the drop as a select-then-apply: the dropped clip

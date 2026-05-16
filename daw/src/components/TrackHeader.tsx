@@ -57,6 +57,9 @@ interface Props {
   onInsertAbove: () => void;
   /** Insert a fresh, default track immediately below this one (same group). */
   onInsertBelow: () => void;
+  /** Mute every other (non-folder) track. A second call (when this is the
+   *  only audible track) un-mutes everything. */
+  onIsolate: () => void;
   onRemove: () => void;
   /** Wrap this track (or the whole selection) in a new group/folder track. */
   onGroup: () => void;
@@ -263,6 +266,11 @@ export default function TrackHeader(props: Props): JSX.Element {
         multi ? (props.track.solo ? `Unsolo ${n} tracks` : `Solo ${n} tracks`)
               : (props.track.solo ? "Unsolo" : "Solo"),
         () => props.onToggleSolo(),
+      ),
+      !multi && menuItem(
+        "Isolate (mute others)",
+        () => props.onIsolate(),
+        { hint: "second click un-mutes all" },
       ),
       menuItem(
         multi ? (collapsed() ? `Expand ${n} tracks` : `Collapse ${n} tracks`)
