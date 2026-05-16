@@ -446,11 +446,12 @@ export default function App() {
         setShowProjectInfo((v) => !v);
         return;
       }
-      if (mod && (e.key === "f" || e.key === "F")) {
-        // ⌘F opens the clip-finder overlay — fuzzy-jump to any clip in the
-        // session. Closed by Esc / Enter from inside the overlay. Suppressed
-        // while the piano roll is open so its own search-style gestures
-        // aren't intercepted.
+      if (mod && (e.key === "f" || e.key === "F" || e.key === "k" || e.key === "K")) {
+        // ⌘F / ⌘K opens the clip-finder overlay — fuzzy-jump to any clip in
+        // the session. ⌘K is the common "command palette" alias many users
+        // reach for. Closed by Esc / Enter from inside the overlay.
+        // Suppressed while the piano roll is open so its own search-style
+        // gestures aren't intercepted.
         if (editingClipId() == null) {
           e.preventDefault();
           setShowClipFinder((v) => !v);
