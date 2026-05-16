@@ -3,6 +3,7 @@ import type { Track } from "../types";
 import Meter, { MeterBarV, linearToDb } from "./Meter";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { CLIP_COLORS } from "./PianoRoll";
+import InlineEdit from "./InlineEdit";
 
 const VOL_MAX = 1.5; // matches the track-header / master sliders
 
@@ -27,6 +28,9 @@ interface Props {
    *  button so the user can grow their channel-strip count without leaving
    *  the mixer view. */
   onAddTrack: () => void;
+  /** Inline-rename a track from its strip. Wires to the same handler the
+   *  arrangement track header uses, so a rename in either view fans out. */
+  onRenameTrack: (trackId: number, name: string) => void;
   /** Mute / unmute every (non-folder) track at once. */
   onBulkMuteAll: (muted: boolean) => void;
   /** Clear the solo flag on every track. */
@@ -243,9 +247,12 @@ export default function Mixer(props: Props): JSX.Element {
                     >
                       <span class="text-[9px] shrink-0" style={{ color: stripColor() }} title="track group">▣</span>
                     </Show>
-                    <span class="text-[10px] font-medium truncate" classList={{ "font-semibold": isGroup() }} title={track().name}>
-                      {track().name}
-                    </span>
+                    <InlineEdit
+                      value={track().name}
+                      onCommit={(next) => props.onRenameTrack(track().id, next)}
+                      class={`text-[10px] font-medium ${isGroup() ? "font-semibold" : ""}`}
+                      fullWidth
+                    />
                   </div>
 
                   <Show

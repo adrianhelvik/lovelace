@@ -3111,6 +3111,7 @@ export default function App() {
                   onToggleSolo={handleToggleSolo}
                   onChangeMasterVolume={handleChangeMasterVolume}
                   onAddTrack={handleAddTrack}
+                  onRenameTrack={handleRenameTrack}
                   onBulkMuteAll={(muted) => {
                     history.beginTransaction();
                     setSession((cur) =>
