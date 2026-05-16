@@ -15,6 +15,8 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Esc", "Stop (or close the piano roll / mixer)"],
       ["L", "Toggle loop"],
       ["Shift-L", "Loop the current clip selection (set the loop region to span it)"],
+      ["Shift-I", "Set loop in-point to the playhead (creates a 1-bar region if none is set)"],
+      ["Shift-O", "Set loop out-point to the playhead (creates a 1-bar region if none is set)"],
       ["M", "Mute selected clip(s) — else selected track(s) — else show/hide the mixer"],
       ["S", "Solo selected track(s) (no-op without a track selection)"],
       ["Follow button", "Auto-scroll the arrangement to keep the playhead in view"],

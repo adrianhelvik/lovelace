@@ -539,6 +539,42 @@ export default function App() {
             if (next != null && next.trim() !== "") handleRenameTrack(id, next.trim());
           }
         }
+      } else if (!mod && e.shiftKey && (e.key === "i" || e.key === "I")) {
+        // Shift-I — set the loop region's IN point to the playhead. With no
+        // region yet, drop a fresh 1-bar region starting at the playhead.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          const cur = transport.positionBeats(bpm());
+          const r = transport.loopRegion();
+          const bpb = beatsPerBar();
+          if (r) {
+            const newStart = Math.max(0, cur);
+            const newEnd = newStart >= r[1] ? newStart + bpb : r[1];
+            void transport.setLoopRegion(newStart, newEnd, bpm());
+          } else {
+            void transport.setLoopRegion(Math.max(0, cur), Math.max(0, cur) + bpb, bpm());
+          }
+          if (!transport.loopEnabled()) void transport.toggleLoop(bpm());
+        }
+      } else if (!mod && e.shiftKey && (e.key === "o" || e.key === "O")) {
+        // Shift-O — set the loop region's OUT point to the playhead. With no
+        // region yet, drop a fresh region ending at the playhead, starting
+        // one bar earlier (clamped at 0).
+        if (editingClipId() == null) {
+          e.preventDefault();
+          const cur = transport.positionBeats(bpm());
+          const r = transport.loopRegion();
+          const bpb = beatsPerBar();
+          if (r) {
+            const newEnd = Math.max(0, cur);
+            const newStart = newEnd <= r[0] ? Math.max(0, newEnd - bpb) : r[0];
+            if (newEnd > newStart) void transport.setLoopRegion(newStart, newEnd, bpm());
+          } else {
+            const end = Math.max(bpb, cur);
+            void transport.setLoopRegion(Math.max(0, end - bpb), end, bpm());
+          }
+          if (!transport.loopEnabled()) void transport.toggleLoop(bpm());
+        }
       } else if (!mod && e.shiftKey && (e.key === "l" || e.key === "L")) {
         // Shift-L — set the loop region to span the currently selected clips
         // (and enable looping). Falls back to the plain "L toggle" when there's
