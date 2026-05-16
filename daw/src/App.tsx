@@ -10,6 +10,8 @@ import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
 import type { UserEffectChain } from "./effects";
 import { addUserPreset, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
+import { addUserPattern, loadUserPatterns } from "./patterns";
+import type { UserPattern } from "./patterns";
 import type { InstrumentPreset } from "./presets";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
 import {
@@ -137,6 +139,7 @@ export default function App() {
   const WORKSPACE_KEY = "lovelace-daw:workspace:v1";
   const [recents, setRecents] = createSignal<string[]>([]);
   const [userPresets, setUserPresets] = createSignal<InstrumentPreset[]>([]);
+  const [userPatterns, setUserPatterns] = createSignal<UserPattern[]>([]);
   const [userEffectChains, setUserEffectChains] = createSignal<UserEffectChain[]>([]);
   const [favorites, setFavorites] = createSignal<ReadonlySet<string>>(new Set());
   const [showMixer, setShowMixer] = createSignal(false);
@@ -259,6 +262,7 @@ export default function App() {
     const initialRecents = await getRecents();
     setRecents(initialRecents);
     setUserPresets(loadUserPresets());
+    setUserPatterns(loadUserPatterns());
     setUserEffectChains(loadUserEffectChains());
     setFavorites(loadFavorites());
 
@@ -1130,6 +1134,56 @@ export default function App() {
     });
   }
 
+  /** Save the *first* selected clip's notes as a named user pattern. The
+   *  pattern's length defaults to the source clip's `length_bars`, rounded up
+   *  to a whole bar. Multi-selection: only the earliest-by-track clip is used
+   *  — the user picks a name once and gets a single pattern back. */
+  function handleSaveSelectedClipAsPattern() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const s = session();
+    if (!s) return;
+    const sel = s.tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
+    if (sel.length === 0) return;
+    const c = sel.reduce((m, cc) => (cc.start_bars < m.start_bars ? cc : m), sel[0]!);
+    if (c.notes.length === 0) {
+      window.alert("Clip has no notes — nothing to save as a pattern.");
+      return;
+    }
+    const suggested = c.name && c.name.length > 0 ? c.name : "untitled pattern";
+    const name = window.prompt(`Save pattern as`, suggested);
+    if (name == null || name.trim() === "") return;
+    setUserPatterns(addUserPattern(name, c.notes, c.length_bars));
+  }
+
+  /** Replace every selected clip's notes with the given pattern's notes (the
+   *  pattern is stored normalised so this anchors at beat 0 in each clip).
+   *  Optionally resize each clip to the pattern's suggested length, so the
+   *  pattern doesn't get visually clipped. */
+  function handleApplyPatternToSelectedClips(pattern: UserPattern, resize: boolean) {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.map((c) => {
+                if (!ids.has(c.id)) return c;
+                return {
+                  ...c,
+                  notes: pattern.notes.map((n) => ({ ...n })),
+                  length_bars: resize ? pattern.length_bars : c.length_bars,
+                };
+              }),
+            })),
+          }
+        : cur,
+    );
+  }
+
   /** Hard-quantize every note in the selected clips to the nearest 1/divisor
    *  beat boundary (e.g. divisor=4 = sixteenth notes, divisor=1 = quarter
    *  notes, divisor=2 = eighth notes). Note lengths are quantized to the same
@@ -1489,6 +1543,27 @@ export default function App() {
       menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
       menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
       menuItem(multi ? `Crop notes to span (${n} clips)` : "Crop notes to span", () => handleCropSelectedClipsToSpan()),
+      menuItem(
+        multi ? `Save pattern from first clip…` : "Save notes as pattern…",
+        () => handleSaveSelectedClipAsPattern(),
+        { hint: "→ user library" },
+      ),
+      // List up to 8 most-recent user patterns inline. For more, a future
+      // browser-sidebar tab will house the full library.
+      ...(userPatterns().length > 0
+        ? userPatterns().slice(0, 8).map((p) =>
+            menuItem(
+              `Apply pattern: ${p.name}`,
+              () => {
+                const resize = confirm(
+                  `Apply "${p.name}" (${p.length_bars} bars) — resize clip(s) to match?\n\nOK = resize · Cancel = keep current length (notes past the end won't sound)`,
+                );
+                handleApplyPatternToSelectedClips(p, resize);
+              },
+              { hint: `${p.length_bars}b · ${p.notes.length}n` },
+            ),
+          )
+        : []),
       menuItem(multi ? `Fit length to notes (${n} clips)` : "Fit length to notes", () => handleFitSelectedClipsToNotes()),
       menuButtons(
         multi ? `Quantize (${n})` : "Quantize",
