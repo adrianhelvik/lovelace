@@ -289,17 +289,30 @@ export default function Arrangement(props: Props): JSX.Element {
                 {(o) => <option value={o.value}>{o.label}</option>}
               </For>
             </select>
-            <button
-              class="ml-auto shrink-0 w-5 h-5 rounded text-[10px] leading-none"
-              classList={{
-                "bg-(--color-accent) text-[#18130a]": props.hideMutedTracks,
-                "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)": !props.hideMutedTracks,
-              }}
-              onClick={() => props.onToggleHideMutedTracks()}
-              title={props.hideMutedTracks ? "showing only audible tracks — click to show muted tracks again" : "hide muted tracks from the arrangement view"}
-            >
-              {props.hideMutedTracks ? "👁" : "𝙼"}
-            </button>
+            {(() => {
+              const mutedCount = props.session.tracks.filter((t) => !t.is_group && t.muted).length;
+              return (
+                <button
+                  class="ml-auto shrink-0 px-1 h-5 rounded text-[10px] leading-none flex items-center gap-0.5"
+                  classList={{
+                    "bg-(--color-accent) text-[#18130a]": props.hideMutedTracks,
+                    "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)": !props.hideMutedTracks,
+                    hidden: mutedCount === 0 && !props.hideMutedTracks,
+                  }}
+                  onClick={() => props.onToggleHideMutedTracks()}
+                  title={
+                    props.hideMutedTracks
+                      ? `hiding ${mutedCount} muted track${mutedCount === 1 ? "" : "s"} — click to show them again`
+                      : `hide ${mutedCount} muted track${mutedCount === 1 ? "" : "s"} from the arrangement view`
+                  }
+                >
+                  <span>{props.hideMutedTracks ? "👁" : "𝙼"}</span>
+                  <Show when={mutedCount > 0}>
+                    <span class="font-mono tabular text-[9px]">{mutedCount}</span>
+                  </Show>
+                </button>
+              );
+            })()}
             <button
               class="shrink-0 w-5 h-5 rounded text-[10px] leading-none text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
               onClick={() => props.onSetAllCollapsed(props.session.tracks.some((t) => !t.collapsed))}
