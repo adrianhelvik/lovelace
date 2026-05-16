@@ -299,6 +299,20 @@ export default function TrackHeader(props: Props): JSX.Element {
         clearLabel: "Auto colour",
       }),
       menuItem("🎲 Random colour", () => props.onChangeColor(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
+      menuItem("Custom colour…", () => {
+        const next = window.prompt(`Custom hex colour (e.g. #2a6fdc)`, props.track.color ?? "");
+        if (next == null) return;
+        const trimmed = next.trim();
+        if (!trimmed) {
+          props.onChangeColor(undefined);
+          return;
+        }
+        if (!/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
+          alert(`Not a valid hex colour: "${trimmed}". Expected #rrggbb (or #rgb).`);
+          return;
+        }
+        props.onChangeColor(trimmed);
+      }),
       ...(multi
         ? []
         : [
