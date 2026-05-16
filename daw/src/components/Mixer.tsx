@@ -241,6 +241,19 @@ export default function Mixer(props: Props): JSX.Element {
               };
               const stripColor = () => (isGroup() ? (track().color ?? props.trackColor(i)) : props.trackColor(i));
               const isSelected = () => props.selectedTrackIds.has(track().id);
+              // 1-based index among non-folder tracks — matches the
+              // arrangement header's numbering so a "track 3" reference is
+              // unambiguous across views.
+              const trackNumber = (): number | null => {
+                if (isGroup()) return null;
+                let n = 0;
+                for (const t of props.tracks) {
+                  if (t.is_group) continue;
+                  n++;
+                  if (t.id === track().id) return n;
+                }
+                return null;
+              };
               return (
                 <div
                   class="w-[88px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 rounded transition-shadow"
@@ -302,6 +315,14 @@ export default function Mixer(props: Props): JSX.Element {
                       fallback={<span class="inline-block w-2 h-2 rounded-full shrink-0" style={{ "background-color": stripColor() }} />}
                     >
                       <span class="text-[9px] shrink-0" style={{ color: stripColor() }} title="track group">▣</span>
+                    </Show>
+                    <Show when={trackNumber() != null}>
+                      <span
+                        class="shrink-0 text-[9px] font-mono text-(--color-text-muted) tabular"
+                        title="track index (excludes folder tracks)"
+                      >
+                        {trackNumber()}
+                      </span>
                     </Show>
                     <Show when={track().icon && track().icon!.length > 0}>
                       <span class="text-[11px] shrink-0 leading-none" title={`icon: ${track().icon}`}>
