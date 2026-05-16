@@ -1,6 +1,6 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
 import type { Marker } from "../types";
-import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
+import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { timeRangeLabels } from "../timeEdit";
 import { CLIP_COLORS } from "./PianoRoll";
 
@@ -97,6 +97,17 @@ export default function Ruler(props: Props): JSX.Element {
     const labels = r && to > from ? timeRangeLabels(from, to) : null;
     openContextMenu(e, [
       menuItem(`Add marker at bar ${bar + 1}`, () => props.onAddMarker(bar)),
+      menuSeparator,
+      menuButtons(
+        `Loop from bar ${bar + 1}`,
+        [
+          { label: "1 bar", title: `loop a 1-bar region starting at bar ${bar + 1}`, onSelect: () => props.onSetLoop(bar * bpb, (bar + 1) * bpb) },
+          { label: "2", title: `loop 2 bars (bars ${bar + 1}–${bar + 2})`, onSelect: () => props.onSetLoop(bar * bpb, (bar + 2) * bpb) },
+          { label: "4", title: `loop 4 bars (bars ${bar + 1}–${bar + 4})`, onSelect: () => props.onSetLoop(bar * bpb, (bar + 4) * bpb) },
+          { label: "8", title: `loop 8 bars (bars ${bar + 1}–${bar + 8})`, onSelect: () => props.onSetLoop(bar * bpb, (bar + 8) * bpb) },
+          { label: "16", title: `loop 16 bars (bars ${bar + 1}–${bar + 16})`, onSelect: () => props.onSetLoop(bar * bpb, (bar + 16) * bpb) },
+        ],
+      ),
       labels && menuSeparator,
       labels && menuItem(labels.insert, () => props.onInsertTime(), { hint: "⌘I" }),
       labels && menuItem(labels.duplicate, () => props.onDuplicateTime(), { hint: "⌘⇧D" }),
