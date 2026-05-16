@@ -3813,6 +3813,22 @@ export default function App() {
     if (newClipIds.length > 0) selectClips(newClipIds);
   }
 
+  /** Prompt for a positive bar count and ripple every clip whose start lies at
+   *  or past `bar` to the right by that many bars (clips straddling `bar` are
+   *  split there). Decouples blank-time insertion from the loop region —
+   *  useful when you want to drop, say, "8 empty bars right here" without
+   *  setting up a region first. */
+  function handleInsertEmptyBarsAt(bar: number) {
+    const s = session();
+    if (!s) return;
+    const raw = window.prompt(`Insert how many empty bars at bar ${bar + 1}?`, "4");
+    if (raw == null) return;
+    const n = Math.floor(Number(raw.trim()));
+    if (!Number.isFinite(n) || n <= 0) return;
+    history.beginTransaction();
+    setSession(insertSilence(s, bar, n));
+  }
+
   /** Right-click on empty lane space — create a clip, paste, drop a marker, or
    *  (when a loop region is set) run a ripple edit over that span. */
   function handleLaneContextMenu(trackId: number, barsRaw: number, e: MouseEvent) {
@@ -3824,6 +3840,10 @@ export default function App() {
       menuItem("Create clip here", () => handleCreateClipAt(trackId, snapped)),
       hasClips() &&
         menuItem("Paste clip(s) here", () => handlePasteClipsAt(trackId, snapped), { hint: "⌘V" }),
+      menuSeparator,
+      menuItem(`Insert N empty bars at bar ${bar + 1}…`, () => handleInsertEmptyBarsAt(bar), {
+        hint: "ripples right",
+      }),
       labels && menuSeparator,
       labels && menuItem(labels.insert, handleInsertTime, { hint: "⌘I" }),
       labels && menuItem(labels.duplicate, handleDuplicateTime, { hint: "⌘⇧D" }),
