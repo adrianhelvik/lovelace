@@ -489,6 +489,15 @@ export default function App() {
             if (next != null && next.trim() !== "") handleRenameTrack(id, next.trim());
           }
         }
+      } else if (!mod && e.shiftKey && (e.key === "l" || e.key === "L")) {
+        // Shift-L — set the loop region to span the currently selected clips
+        // (and enable looping). Falls back to the plain "L toggle" when there's
+        // no clip selection, so the gesture is never a no-op.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          if (selectedClipIds().size > 0) handleLoopSelection();
+          else transport.toggleLoop(bpm());
+        }
       } else if (!mod && (e.key === "l" || e.key === "L")) {
         e.preventDefault();
         transport.toggleLoop(bpm());
@@ -898,6 +907,24 @@ export default function App() {
     );
   }
 
+  /** Set the loop region to span every selected clip (earliest start →
+   *  latest end), and enable looping if it wasn't on. No-op without a clip
+   *  selection. Bound to Shift-L and the clip context menu's "Loop selection". */
+  function handleLoopSelection() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const s = session();
+    if (!s) return;
+    const sel = s.tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
+    if (sel.length === 0) return;
+    const bpb = beatsPerBar();
+    const startBeat = Math.min(...sel.map((c) => c.start_bars)) * bpb;
+    const endBeat = Math.max(...sel.map((c) => c.start_bars + c.length_bars)) * bpb;
+    if (endBeat <= startBeat) return;
+    void transport.setLoopRegion(startBeat, endBeat, bpm());
+    if (!transport.loopEnabled()) void transport.toggleLoop(bpm());
+  }
+
   /** Crossfade `clipId` with the next clip on the same track. If they already
    *  overlap, the existing overlap is the fade length. Otherwise the left
    *  clip is extended (and / or the right clip pulled back) just enough to
@@ -1041,13 +1068,17 @@ export default function App() {
         ],
         { hint: !multi ? `${clip.length_bars.toFixed(2).replace(/\.00$/, "")} bars` : undefined },
       ),
-      !multi && menuItem("Loop this clip", () => {
-        const bpb = beatsPerBar();
-        const start = clip.start_bars * bpb;
-        const end = (clip.start_bars + clip.length_bars) * bpb;
-        void transport.setLoopRegion(start, end, bpm());
-        if (!transport.loopEnabled()) void transport.toggleLoop(bpm());
-      }),
+      menuItem(multi ? `Loop selection (${n} clips)` : "Loop this clip", () => {
+        if (multi) {
+          handleLoopSelection();
+        } else {
+          const bpb = beatsPerBar();
+          const start = clip.start_bars * bpb;
+          const end = (clip.start_bars + clip.length_bars) * bpb;
+          void transport.setLoopRegion(start, end, bpm());
+          if (!transport.loopEnabled()) void transport.toggleLoop(bpm());
+        }
+      }, { hint: "⇧L" }),
       menuSeparator,
       menuItem(multi ? `Delete ${n} clips` : "Delete clip", () => handleRemoveSelectedClips(), {
         danger: true,
