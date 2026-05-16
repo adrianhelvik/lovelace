@@ -2185,8 +2185,26 @@ export default function App() {
         { hint: !multi && (clip.transpose ?? 0) !== 0 ? `${(clip.transpose ?? 0) >= 0 ? "+" : ""}${clip.transpose} st` : undefined },
       ),
       menuSeparator,
-      menuItem(multi ? `Fade in 1 bar (${n})` : "Fade in 1 bar", () => patchSelectedClips((c) => ({ fade_in_beats: oneBarFade(c) }))),
-      menuItem(multi ? `Fade out 1 bar (${n})` : "Fade out 1 bar", () => patchSelectedClips((c) => ({ fade_out_beats: oneBarFade(c) }))),
+      menuButtons(
+        multi ? `Fade in (${n})` : "Fade in",
+        [
+          { label: "1/4", title: "fade in over a quarter-bar", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: Math.min(bpb / 4, c.length_bars * bpb) })) },
+          { label: "1/2", title: "fade in over a half-bar", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: Math.min(bpb / 2, c.length_bars * bpb) })) },
+          { label: "1", title: "fade in over a bar", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: oneBarFade(c) })) },
+          { label: "2", title: "fade in over two bars", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: Math.min(bpb * 2, c.length_bars * bpb) })) },
+        ],
+        { hint: !multi && (clip.fade_in_beats ?? 0) > 0 ? `${((clip.fade_in_beats ?? 0) / bpb).toFixed(2)} bar` : undefined },
+      ),
+      menuButtons(
+        multi ? `Fade out (${n})` : "Fade out",
+        [
+          { label: "1/4", title: "fade out over a quarter-bar", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: Math.min(bpb / 4, c.length_bars * bpb) })) },
+          { label: "1/2", title: "fade out over a half-bar", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: Math.min(bpb / 2, c.length_bars * bpb) })) },
+          { label: "1", title: "fade out over a bar", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: oneBarFade(c) })) },
+          { label: "2", title: "fade out over two bars", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: Math.min(bpb * 2, c.length_bars * bpb) })) },
+        ],
+        { hint: !multi && (clip.fade_out_beats ?? 0) > 0 ? `${((clip.fade_out_beats ?? 0) / bpb).toFixed(2)} bar` : undefined },
+      ),
       hasNextClip && menuItem("Crossfade with next", () => handleCrossfadeWithNext(clipId)),
       !multi && menuItem("Stretch to next clip", () => handleStretchToNextClip(clipId), {
         hint: hasNextClip ? "fill the gap" : "fill to song end",
