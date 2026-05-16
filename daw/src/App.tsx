@@ -1872,6 +1872,46 @@ export default function App() {
     });
   }
 
+  /** Trim leading silence: shift each selected clip so it starts at its
+   *  earliest note. The clip's `start_bars` moves later by the silence
+   *  duration; `length_bars` shrinks by the same amount; every note's
+   *  `start_beats` is decremented so the played content is identical. No-op
+   *  when the clip's first note is already at 0 (or it's a looping clip). */
+  function handleTrimLeadingSilence() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const bpb = beatsPerBar();
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id) || c.loop || c.notes.length === 0) return c;
+            const earliest = Math.min(
+              ...c.notes.filter((n) => !n.muted).map((n) => n.start_beats),
+            );
+            if (!Number.isFinite(earliest) || earliest < 1e-6) return c;
+            const shiftBars = earliest / bpb;
+            const newLen = c.length_bars - shiftBars;
+            if (newLen < 1 / 64) return c; // would collapse the clip
+            return {
+              ...c,
+              start_bars: c.start_bars + shiftBars,
+              length_bars: newLen,
+              notes: c.notes.map((n) => ({
+                ...n,
+                start_beats: Math.max(0, n.start_beats - earliest),
+              })),
+            };
+          }),
+        })),
+      };
+    });
+  }
+
   /** Snap each selected clip's start and length to whole bars (rounded to
    *  the nearest, length clamped to ≥ 1 bar). One-click cleanup after a
    *  free-drag (Alt-drag bypasses snap) has left clips on fractional bar
@@ -2372,6 +2412,9 @@ export default function App() {
         () => setShowPatternManager(true),
       ),
       menuItem(multi ? `Fit length to notes (${n} clips)` : "Fit length to notes", () => handleFitSelectedClipsToNotes()),
+      menuItem(multi ? `Trim leading silence (${n} clips)` : "Trim leading silence", () => handleTrimLeadingSilence(), {
+        hint: "tighten the start",
+      }),
       menuItem(multi ? `Stretch notes to span (${n} clips)` : "Stretch notes to span", () => handleStretchSelectedClipNotes(), {
         hint: "inverse of fit",
       }),
