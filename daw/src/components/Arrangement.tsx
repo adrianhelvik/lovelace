@@ -109,6 +109,8 @@ interface Props {
   onDropInstrument: (trackId: number, expression: string) => void;
   /** Browser sidebar dropped an effect kind on a track header (append). */
   onDropEffect: (trackId: number, effectKind: string) => void;
+  /** Browser sidebar dropped a whole effect-chain JSON on a track header. */
+  onDropEffectChain: (trackId: number, chainJson: string) => void;
   /** Save a track's current instrument expression as a User preset. */
   onSaveTrackInstrumentAsPreset: (trackId: number) => void;
   /** Save a track's full FX chain as a user effect-chain preset. */
@@ -312,6 +314,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         bpm={props.bpm}
                         onDropInstrument={(expr) => props.onDropInstrument(track.id, expr)}
                         onDropEffect={(kind) => props.onDropEffect(track.id, kind)}
+                        onDropEffectChain={(json) => props.onDropEffectChain(track.id, json)}
                         onSaveAsPreset={() => props.onSaveTrackInstrumentAsPreset(track.id)}
                         onSaveChainAsPreset={() => props.onSaveTrackChainAsPreset(track.id)}
                         onResetTrack={() => props.onResetTrack(track.id)}

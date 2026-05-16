@@ -80,6 +80,8 @@ interface Props {
   onDropInstrument: (expression: string) => void;
   /** Browser sidebar dropped an effect kind on this header (append to chain). */
   onDropEffect: (effectKind: string) => void;
+  /** Browser sidebar dropped a whole effect chain on this header (append). */
+  onDropEffectChain: (chainJson: string) => void;
   /** Save this track's current instrument expression as a User preset. */
   onSaveAsPreset: () => void;
   /** Save this track's full FX chain as a User effect-chain preset. */
@@ -145,12 +147,15 @@ export default function TrackHeader(props: Props): JSX.Element {
   // --- drop targets for the browser sidebar ----------------------------
   const INSTR_MIME = "application/x-lovelace-instrument";
   const FX_MIME = "application/x-lovelace-effect";
-  const [dragOverKind, setDragOverKind] = createSignal<"instrument" | "effect" | null>(null);
-  function dragHasOurMime(e: DragEvent): "instrument" | "effect" | null {
+  const FX_CHAIN_MIME = "application/x-lovelace-effect-chain";
+  const [dragOverKind, setDragOverKind] = createSignal<"instrument" | "effect" | "chain" | null>(null);
+  function dragHasOurMime(e: DragEvent): "instrument" | "effect" | "chain" | null {
     const types = e.dataTransfer?.types;
     if (!types) return null;
-    if (Array.from(types).includes(INSTR_MIME)) return "instrument";
-    if (Array.from(types).includes(FX_MIME)) return "effect";
+    const arr = Array.from(types);
+    if (arr.includes(INSTR_MIME)) return "instrument";
+    if (arr.includes(FX_CHAIN_MIME)) return "chain";
+    if (arr.includes(FX_MIME)) return "effect";
     return null;
   }
   function onDragOver(e: DragEvent) {
@@ -171,6 +176,9 @@ export default function TrackHeader(props: Props): JSX.Element {
     if (k === "instrument") {
       const expr = e.dataTransfer?.getData(INSTR_MIME);
       if (expr) props.onDropInstrument(expr);
+    } else if (k === "chain") {
+      const json = e.dataTransfer?.getData(FX_CHAIN_MIME);
+      if (json) props.onDropEffectChain(json);
     } else {
       const kind = e.dataTransfer?.getData(FX_MIME);
       if (kind) props.onDropEffect(kind);
@@ -338,7 +346,9 @@ export default function TrackHeader(props: Props): JSX.Element {
         ? "Drop to apply this instrument to the track"
         : dragOverKind() === "effect"
           ? "Drop to append this effect to the track"
-          : undefined}
+          : dragOverKind() === "chain"
+            ? "Drop to append this effect chain to the track"
+            : undefined}
     >
       <span
         class="inline-block w-1.5 my-1.5 rounded-sm shrink-0 cursor-pointer hover:brightness-125 hover:w-2 transition-all"

@@ -2659,6 +2659,20 @@ export default function App() {
                     { kind: def.kind, params: def.params.map((p) => p.default) },
                   ]);
                 }}
+                onDropEffectChain={(trackId, json) => {
+                  const t = session()?.tracks.find((tt) => tt.id === trackId);
+                  if (!t) return;
+                  try {
+                    const chain = JSON.parse(json) as EffectSpec[];
+                    if (!Array.isArray(chain)) return;
+                    handleEffectsChainChange(trackId, [
+                      ...(t.effects ?? []),
+                      ...chain,
+                    ]);
+                  } catch {
+                    // Bad JSON on the wire — ignore.
+                  }
+                }}
                 onCreateClipAt={handleCreateClipAt}
                 clipSnapBars={clipSnapBars()}
                 onChangeSnap={setClipSnapBars}

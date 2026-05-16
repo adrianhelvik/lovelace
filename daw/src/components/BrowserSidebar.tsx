@@ -128,6 +128,13 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     e.dataTransfer.setData("text/plain", label);
     e.dataTransfer.effectAllowed = "copy";
   }
+  const FX_CHAIN_MIME = "application/x-lovelace-effect-chain";
+  function onEffectChainDragStart(e: DragEvent, chain: import("../types").EffectSpec[], label: string) {
+    if (!e.dataTransfer) return;
+    e.dataTransfer.setData(FX_CHAIN_MIME, JSON.stringify(chain));
+    e.dataTransfer.setData("text/plain", label);
+    e.dataTransfer.effectAllowed = "copy";
+  }
 
   const instrumentHasAnyMatch = () => allCategories().some((c) => presetsIn(c).length > 0);
 
@@ -306,13 +313,15 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                   {(chain) => (
                     <li class="relative group/chain">
                       <button
-                        class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors"
+                        class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
                         onClick={() => {
                           const id = effectiveTargetId();
                           if (id != null) props.onAppendEffectChain(id, chain.chain);
                         }}
-                        title={`${chain.description}\n\nClick to append ${chain.chain.length} effects to the “Apply to” track.`}
+                        title={`${chain.description}\n\nClick to append, or drag onto a track header.`}
                         disabled={effectiveTargetId() == null}
+                        draggable={true}
+                        onDragStart={(e) => onEffectChainDragStart(e, chain.chain, chain.name)}
                       >
                         <span class="text-xs leading-tight">{chain.name}</span>
                         <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
