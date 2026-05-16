@@ -776,7 +776,16 @@ export default function App() {
           const next = Math.max(0, cur + dir * beatsPerBar());
           void transport.seek(next, bpm());
         }
-      } else if (!mod && (e.key === "b" || e.key === "B")) {
+      } else if (!mod && e.shiftKey && (e.key === "b" || e.key === "B")) {
+        // Shift-B — toggle the browser sidebar. Lets the keyboardist open the
+        // instrument/effect library without reaching for the header button.
+        // Plain B is reserved for "add marker" below, so the shift modifier
+        // disambiguates "browser" from "bar marker".
+        if (editingClipId() == null) {
+          e.preventDefault();
+          setShowBrowser((v) => !v);
+        }
+      } else if (!mod && !e.shiftKey && (e.key === "b" || e.key === "B")) {
         // B — add a marker at the playhead's current bar (closest preceding
         // bar boundary). Standard arrangement-navigation gesture.
         if (editingClipId() == null) {

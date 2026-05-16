@@ -145,7 +145,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
   {
     title: "Browser & library",
     items: [
-      ["Browser button", "Toggle the instrument / effect sidebar"],
+      ["Shift-B  ·  Browser button", "Toggle the instrument / effect sidebar"],
       ["Browser search", "Filter the instruments / effects lists by name or description"],
       ["♪ (track header)", "Open the searchable instrument-preset library"],
       ["Effect rack ON / BYP", "Enable or bypass an effect (kept in the chain)"],
