@@ -308,8 +308,11 @@ export default function Mixer(props: Props): JSX.Element {
                     </div>
                     <MeterBarV level={meterLevel(track())} />
                   </div>
-                  <span class="text-[9px] font-mono text-center text-(--color-text-dim) tabular leading-tight">
-                    {(track().automation?.volume?.length ?? 0) >= 2 ? "auto" : vol().toFixed(2)}
+                  <span
+                    class="text-[9px] font-mono text-center text-(--color-text-dim) tabular leading-tight"
+                    title={`linear ${vol().toFixed(2)}`}
+                  >
+                    {(track().automation?.volume?.length ?? 0) >= 2 ? "auto" : linearToDb(vol())}
                   </span>
                   <span
                     class="text-[9px] font-mono text-center text-(--color-text-muted) tabular leading-tight"
@@ -367,8 +370,11 @@ export default function Mixer(props: Props): JSX.Element {
                 onChange={props.onChangeMasterVolume}
               />
             </div>
-            <span class="text-[9px] font-mono text-center text-(--color-text-dim) tabular">
-              {props.masterVolume.toFixed(2)}
+            <span
+              class="text-[9px] font-mono text-center text-(--color-text-dim) tabular"
+              title={`linear ${props.masterVolume.toFixed(2)}`}
+            >
+              {linearToDb(props.masterVolume)}
             </span>
             <div class="flex flex-col gap-0.5 mt-1 pt-1 border-t border-(--color-border)">
               <button

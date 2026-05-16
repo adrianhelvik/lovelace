@@ -487,9 +487,16 @@ export default function TrackHeader(props: Props): JSX.Element {
             }}
             class="flex-1 h-1 accent-(--color-accent)"
             classList={{ "opacity-40": volAutomated() }}
-            title={volAutomated() ? "automated — edit the curve on the lane" : `volume ${volume().toFixed(2)} (double-click or right-click to reset)`}
+            title={volAutomated()
+              ? "automated — edit the curve on the lane"
+              : `volume ${volume().toFixed(2)} = ${linearToDb(volume())} dB (double-click or right-click to reset)`}
           />
-          <span class="w-7 text-right shrink-0">{volume().toFixed(2)}</span>
+          <span
+            class="w-9 text-right shrink-0 tabular"
+            title={`linear ${volume().toFixed(2)}`}
+          >
+            {linearToDb(volume())}
+          </span>
         </div>
         <div class="flex items-center gap-1.5 text-[9px] font-mono text-(--color-text-muted) tabular">
           <span class="w-3 shrink-0" classList={{ "text-(--color-accent)": panAutomated() }} title={panAutomated() ? "pan is automated (the curve overrides this slider)" : undefined}>{panAutomated() ? "Pᵃ" : "P"}</span>
