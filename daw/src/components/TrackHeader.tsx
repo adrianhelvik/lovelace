@@ -383,6 +383,21 @@ export default function TrackHeader(props: Props): JSX.Element {
       !multi && menuItem("Insert track above", () => props.onInsertAbove()),
       !multi && menuItem("Insert track below", () => props.onInsertBelow()),
       !multi && menuItem("Bounce this track…", () => props.onBounceTrack(), { hint: "→ WAV" }),
+      !multi && menuItem(
+        "Copy instrument expression",
+        async () => {
+          try {
+            await navigator.clipboard.writeText(props.track.instrument);
+          } catch {
+            // Fallback for non-secure contexts: hand the user a prompt.
+            window.prompt(
+              `Copy this Lovelace expression`,
+              props.track.instrument,
+            );
+          }
+        },
+        { hint: "→ system clipboard" },
+      ),
       multi
         ? menuItem(`Duplicate ${n} tracks`, () => props.onBulkDuplicate())
         : menuItem("Duplicate track", () => props.onDuplicate()),
