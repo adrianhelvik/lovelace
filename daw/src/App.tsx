@@ -10,7 +10,7 @@ import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
 import type { UserEffectChain } from "./effects";
 import { addUserPreset, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
-import { addUserPattern, loadUserPatterns } from "./patterns";
+import { addUserPattern, loadUserPatterns, removeUserPattern } from "./patterns";
 import type { UserPattern } from "./patterns";
 import type { InstrumentPreset } from "./presets";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
@@ -37,6 +37,7 @@ import EffectRack from "./components/EffectRack";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import ProjectInfoOverlay from "./components/ProjectInfoOverlay";
 import ClipFinder from "./components/ClipFinder";
+import PatternManager from "./components/PatternManager";
 import Mixer from "./components/Mixer";
 import ContextMenuHost from "./components/ContextMenuHost";
 import BrowserSidebar from "./components/BrowserSidebar";
@@ -130,6 +131,7 @@ export default function App() {
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
   const [showClipFinder, setShowClipFinder] = createSignal(false);
+  const [showPatternManager, setShowPatternManager] = createSignal(false);
   const [followPlayhead, setFollowPlayhead] = createSignal(true);
 
   // Workspace persistence — remember the UI panel state across reloads. Reads
@@ -1548,8 +1550,8 @@ export default function App() {
         () => handleSaveSelectedClipAsPattern(),
         { hint: "→ user library" },
       ),
-      // List up to 8 most-recent user patterns inline. For more, a future
-      // browser-sidebar tab will house the full library.
+      // List up to 8 most-recent user patterns inline; the full library is
+      // available via "Manage patterns…" below.
       ...(userPatterns().length > 0
         ? userPatterns().slice(0, 8).map((p) =>
             menuItem(
@@ -1564,6 +1566,12 @@ export default function App() {
             ),
           )
         : []),
+      userPatterns().length > 0 && menuItem(
+        userPatterns().length > 8
+          ? `Manage patterns… (+${userPatterns().length - 8} more)`
+          : "Manage patterns…",
+        () => setShowPatternManager(true),
+      ),
       menuItem(multi ? `Fit length to notes (${n} clips)` : "Fit length to notes", () => handleFitSelectedClipsToNotes()),
       menuButtons(
         multi ? `Quantize (${n})` : "Quantize",
@@ -3547,6 +3555,32 @@ export default function App() {
       </Show>
       <Show when={showShortcuts()}>
         <ShortcutsOverlay onClose={() => setShowShortcuts(false)} />
+      </Show>
+      <Show when={showPatternManager()}>
+        <PatternManager
+          patterns={userPatterns()}
+          onClose={() => setShowPatternManager(false)}
+          onRename={(oldName, newName) => {
+            const p = userPatterns().find((q) => q.name === oldName);
+            if (!p) return;
+            // Save under the new name then drop the old. Saving overwrites
+            // any existing same-named pattern.
+            setUserPatterns(addUserPattern(newName, p.notes, p.length_bars));
+            setUserPatterns(removeUserPattern(oldName));
+          }}
+          onRemove={(name) => setUserPatterns(removeUserPattern(name))}
+          onApply={(p) => {
+            if (selectedClipIds().size === 0) {
+              alert("Select one or more clips first, then apply.");
+              return;
+            }
+            const resize = confirm(
+              `Apply "${p.name}" (${p.length_bars} bars) — resize clip(s) to match?\n\nOK = resize · Cancel = keep current length`,
+            );
+            handleApplyPatternToSelectedClips(p, resize);
+            setShowPatternManager(false);
+          }}
+        />
       </Show>
       <Show when={showClipFinder() && session()}>
         <ClipFinder

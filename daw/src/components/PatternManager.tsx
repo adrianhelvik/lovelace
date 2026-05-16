@@ -1,0 +1,107 @@
+import { For, Show, type JSX } from "solid-js";
+import type { UserPattern } from "../patterns";
+
+interface Props {
+  patterns: UserPattern[];
+  onClose: () => void;
+  onRename: (oldName: string, newName: string) => void;
+  onRemove: (name: string) => void;
+  /** Apply the pattern to the *current* clip selection in the App. Closes the
+   *  modal on apply so the user can see the result. The App handles the
+   *  resize confirmation. */
+  onApply: (pattern: UserPattern) => void;
+}
+
+function timeAgo(ts: number): string {
+  const diff = Date.now() - ts;
+  const m = Math.round(diff / 60_000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h}h ago`;
+  const d = Math.round(h / 24);
+  return `${d}d ago`;
+}
+
+/** A modal listing every saved user pattern with rename / delete / apply
+ *  actions. Backed by the same store the inline clip-menu items use. */
+export default function PatternManager(props: Props): JSX.Element {
+  return (
+    <div
+      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      onClick={props.onClose}
+    >
+      <div
+        class="w-[560px] max-h-[70vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header class="flex items-center px-5 py-3 border-b border-(--color-border)">
+          <h2 class="text-sm font-semibold">User patterns</h2>
+          <span class="ml-2 text-xs text-(--color-text-muted) font-mono">
+            {props.patterns.length} saved
+          </span>
+          <button
+            class="ml-auto chip-button hover:chip-button-hover"
+            onClick={props.onClose}
+          >
+            Close
+          </button>
+        </header>
+        <div class="flex-1 overflow-y-auto">
+          <Show
+            when={props.patterns.length > 0}
+            fallback={
+              <div class="px-5 py-6 text-xs text-(--color-text-muted)">
+                No saved patterns yet. Right-click a clip → "Save notes as
+                pattern…" to add one.
+              </div>
+            }
+          >
+            <For each={props.patterns}>
+              {(p) => (
+                <div class="flex items-center gap-3 px-5 py-2 border-b border-(--color-border)">
+                  <div class="flex-1 min-w-0">
+                    <div class="text-xs text-(--color-text) font-medium truncate">
+                      {p.name}
+                    </div>
+                    <div class="text-[10px] text-(--color-text-muted) font-mono tabular">
+                      {p.length_bars} bar{p.length_bars === 1 ? "" : "s"} ·{" "}
+                      {p.notes.length} note{p.notes.length === 1 ? "" : "s"} ·{" "}
+                      {timeAgo(p.saved_at)}
+                    </div>
+                  </div>
+                  <button
+                    class="chip-button hover:chip-button-hover text-[10px]"
+                    onClick={() => props.onApply(p)}
+                    title="apply to the current clip selection"
+                  >
+                    Apply
+                  </button>
+                  <button
+                    class="chip-button hover:chip-button-hover text-[10px]"
+                    onClick={() => {
+                      const next = window.prompt("Rename pattern", p.name);
+                      if (next != null && next.trim() !== "" && next.trim() !== p.name) {
+                        props.onRename(p.name, next.trim());
+                      }
+                    }}
+                  >
+                    Rename
+                  </button>
+                  <button
+                    class="chip-button hover:chip-button-hover text-[10px] hover:bg-red-700/40 hover:text-red-200"
+                    onClick={() => {
+                      if (confirm(`Remove pattern "${p.name}"?`)) props.onRemove(p.name);
+                    }}
+                  >
+                    Delete
+                  </button>
+                </div>
+              )}
+            </For>
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
+}
