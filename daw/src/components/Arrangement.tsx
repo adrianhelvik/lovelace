@@ -39,6 +39,8 @@ export { MIN_TRACK_HEIGHT, MAX_TRACK_HEIGHT };
 interface Props {
   session: Session;
   pixelsPerBeat: number;
+  /** Mouse-wheel + Cmd/Ctrl zooms the timeline (App owns the min/max clamp). */
+  onZoomBy: (factor: number) => void;
   positionBeats: number;
   isPlaying: boolean;
   /** Current playback peak (linear, 0..1+) for a track id — 0 when stopped or
@@ -212,10 +214,19 @@ export default function Arrangement(props: Props): JSX.Element {
     }
   });
 
+  function onWheel(e: WheelEvent) {
+    if (!(e.ctrlKey || e.metaKey)) return; // browser handles plain scroll
+    e.preventDefault();
+    // Wheel up → zoom in (factor > 1); wheel down → zoom out. Pick a soft
+    // step so a single notch isn't jarring.
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    props.onZoomBy(factor);
+  }
+
   return (
     <section class="flex-1 min-h-0 flex flex-col overflow-hidden bg-(--color-bg)">
       {/* Outer scroll container — horizontal + vertical scroll for the whole arrangement */}
-      <div ref={scrollEl} class="flex-1 overflow-auto relative">
+      <div ref={scrollEl} class="flex-1 overflow-auto relative" onWheel={onWheel}>
         <div class="flex sticky top-0 z-30 bg-(--color-surface) border-b border-(--color-border)">
           {/* Top-left corner above track headers — holds the snap selector */}
           <div

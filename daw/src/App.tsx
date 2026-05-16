@@ -2595,6 +2595,7 @@ export default function App() {
               <Arrangement
                 session={s()}
                 pixelsPerBeat={pixelsPerBeat()}
+                onZoomBy={(factor) => setPixelsPerBeat((p) => Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, p * factor)))}
                 positionBeats={transport.positionBeats(bpm())}
                 isPlaying={transport.state() === "playing"}
                 trackLevel={trackMeters.level}
