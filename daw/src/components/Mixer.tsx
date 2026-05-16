@@ -57,6 +57,9 @@ interface Props {
    *  one-click cleanup of scratch / placeholder clips. Returns the count
    *  of removed clips (for the toast). */
   onRemoveEmptyClips: () => number;
+  /** Reset every non-folder track's row height and collapse state — the
+   *  arrangement falls back to the default uniform row layout. */
+  onResetTrackHeights: () => void;
   onOpenEffectRack: (trackId: number) => void;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
@@ -452,6 +455,13 @@ export default function Mixer(props: Props): JSX.Element {
                 title="delete every clip in the session whose notes array is empty"
               >
                 Tidy empty
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => props.onResetTrackHeights()}
+                title="reset every track's row height (and expand collapsed ones) — uniform layout"
+              >
+                Reset rows
               </button>
             </div>
           </div>

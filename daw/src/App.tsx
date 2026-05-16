@@ -2354,6 +2354,23 @@ export default function App() {
    *  tracks that would end up with zero clips (we never want a track to
    *  reach a clipless state — the app expects ≥1 clip per non-folder track
    *  for the create-clip-via-empty-lane flow). */
+  /** Reset every non-folder track's row height to the default, and uncollapse
+   *  anything currently collapsed. Cheap cleanup after an exploratory session
+   *  where heights have drifted out of uniformity. */
+  function handleResetTrackHeights() {
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              t.is_group ? t : { ...t, height: undefined, collapsed: false },
+            ),
+          }
+        : cur,
+    );
+  }
+
   function handleRemoveEmptyClips(): number {
     const s = session();
     if (!s) return 0;
@@ -3787,6 +3804,7 @@ export default function App() {
                   }}
                   onAutoColorByCategory={handleAutoColorTracksByCategory}
                   onRemoveEmptyClips={handleRemoveEmptyClips}
+                  onResetTrackHeights={handleResetTrackHeights}
                   onOpenEffectRack={(trackId) => {
                     setShowMixer(false);
                     setEffectRackTrackId(trackId);
