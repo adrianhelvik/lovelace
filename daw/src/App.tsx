@@ -446,6 +446,15 @@ export default function App() {
         setShowProjectInfo((v) => !v);
         return;
       }
+      if (!mod && e.key === "/") {
+        // / — fast clip-finder alias for keyboard-first users (mirrors Slack /
+        // GitHub command-palette gestures). Suppressed in the piano roll.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          setShowClipFinder(true);
+          return;
+        }
+      }
       if (mod && (e.key === "f" || e.key === "F" || e.key === "k" || e.key === "K")) {
         // ⌘F / ⌘K opens the clip-finder overlay — fuzzy-jump to any clip in
         // the session. ⌘K is the common "command palette" alias many users
