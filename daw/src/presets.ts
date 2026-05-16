@@ -393,3 +393,36 @@ export function removeUserPreset(name: string): InstrumentPreset[] {
   saveUserPresets(next);
   return next;
 }
+
+// Favourite-preset names (by preset.name). Surfaced in a pinned "Favorites"
+// category at the very top of the browser, before User.
+export const FAV_CATEGORY = "Favorites";
+const FAVORITES_KEY = "lovelace-daw:preset-favorites:v1";
+
+export function loadFavorites(): ReadonlySet<string> {
+  try {
+    const raw = window.localStorage?.getItem(FAVORITES_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((s): s is string => typeof s === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveFavorites(favs: ReadonlySet<string>): void {
+  try {
+    window.localStorage?.setItem(FAVORITES_KEY, JSON.stringify([...favs]));
+  } catch {
+    // Quota / unavailable — silent.
+  }
+}
+
+export function toggleFavorite(current: ReadonlySet<string>, name: string): Set<string> {
+  const next = new Set(current);
+  if (next.has(name)) next.delete(name);
+  else next.add(name);
+  saveFavorites(next);
+  return next;
+}

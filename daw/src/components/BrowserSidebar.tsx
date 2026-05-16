@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import type { EffectSpec, Track } from "../types";
-import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, USER_CATEGORY } from "../presets";
+import { FAV_CATEGORY, INSTRUMENT_PRESETS, PRESET_CATEGORIES, USER_CATEGORY } from "../presets";
 import type { InstrumentPreset } from "../presets";
 import { EFFECT_CATALOG } from "../effects";
 import type { UserEffectChain } from "../effects";
@@ -27,6 +27,10 @@ interface Props {
   /** Append the chain to the target track's effects. */
   onAppendEffectChain: (trackId: number, chain: import("../types").EffectSpec[]) => void;
   onRemoveUserEffectChain: (name: string) => void;
+  /** Favourite preset names (by preset.name). */
+  favorites: ReadonlySet<string>;
+  /** Toggle a preset's favourite status. */
+  onToggleFavorite: (name: string) => void;
   onClose: () => void;
 }
 
@@ -37,9 +41,9 @@ interface Props {
 export default function BrowserSidebar(props: Props): JSX.Element {
   const [tab, setTab] = createSignal<Tab>("instruments");
   const [openCats, setOpenCats] = createSignal<ReadonlySet<string>>(
-    // Open the User category by default if any user presets exist, plus the
-    // first three built-in categories.
-    new Set([USER_CATEGORY, ...PRESET_CATEGORIES.slice(0, 3)]),
+    // Open Favourites + User by default (when populated) and the first three
+    // built-in categories.
+    new Set([FAV_CATEGORY, USER_CATEGORY, ...PRESET_CATEGORIES.slice(0, 3)]),
   );
   const [query, setQuery] = createSignal("");
   const q = () => query().trim().toLowerCase();
@@ -47,19 +51,25 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   const hit = (...fields: string[]) =>
     !searching() || fields.some((f) => f.toLowerCase().includes(q()));
 
-  // User category sorts above all the built-in categories so saved presets
-  // are immediately at the top.
+  // Favourites pinned above User, which pins above the built-in categories.
   const allCategories = createMemo(() => {
-    const userOnly = props.userPresets.length > 0 ? [USER_CATEGORY] : [];
-    return [...userOnly, ...PRESET_CATEGORIES];
+    const cats: string[] = [];
+    if (props.favorites.size > 0) cats.push(FAV_CATEGORY);
+    if (props.userPresets.length > 0) cats.push(USER_CATEGORY);
+    return [...cats, ...PRESET_CATEGORIES];
   });
   const allPresets = createMemo<InstrumentPreset[]>(() => [
     ...props.userPresets,
     ...INSTRUMENT_PRESETS,
   ]);
-  /** Instrument presets in `cat` matching the current filter. */
-  const presetsIn = (cat: string) =>
-    allPresets().filter((p) => p.category === cat && hit(p.name, p.description, p.category));
+  /** Instrument presets in `cat` matching the current filter. The synthetic
+   *  Favorites category collects favourited presets from anywhere. */
+  const presetsIn = (cat: string) => {
+    if (cat === FAV_CATEGORY) {
+      return allPresets().filter((p) => props.favorites.has(p.name) && hit(p.name, p.description, p.category));
+    }
+    return allPresets().filter((p) => p.category === cat && hit(p.name, p.description, p.category));
+  };
   const filteredEffects = createMemo(() =>
     EFFECT_CATALOG.filter((d) => hit(d.label, d.description, d.kind)),
   );
@@ -228,7 +238,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                           {(p) => (
                             <li class="relative group/preset">
                               <button
-                                class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
+                                class="w-full flex flex-col items-start px-4 py-1 pr-8 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
                                 onClick={() => applyInstrument(p.expression)}
                                 title={`${p.description}\n\nClick to apply to “Apply to” track, or drag onto a track header.`}
                                 disabled={effectiveTargetId() == null}
@@ -240,9 +250,25 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                                   {p.description}
                                 </span>
                               </button>
+                              {/* ★ favourite toggle — visible always when set, on hover otherwise. */}
+                              <button
+                                class="absolute right-1 top-1 w-4 h-4 rounded text-[12px] leading-none transition-opacity"
+                                classList={{
+                                  "text-(--color-accent-bright) opacity-100": props.favorites.has(p.name),
+                                  "text-(--color-text-muted) hover:text-(--color-text) opacity-0 group-hover/preset:opacity-100":
+                                    !props.favorites.has(p.name),
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  props.onToggleFavorite(p.name);
+                                }}
+                                title={props.favorites.has(p.name) ? "Unfavourite" : "Favourite"}
+                              >
+                                ★
+                              </button>
                               <Show when={p.category === USER_CATEGORY}>
                                 <button
-                                  class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/preset:opacity-100"
+                                  class="absolute right-5 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/preset:opacity-100"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     if (confirm(`Remove preset "${p.name}"?`)) {

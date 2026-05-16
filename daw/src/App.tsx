@@ -9,7 +9,7 @@ import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
 import type { UserEffectChain } from "./effects";
-import { addUserPreset, loadUserPresets, removeUserPreset } from "./presets";
+import { addUserPreset, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
 import type { InstrumentPreset } from "./presets";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
 import {
@@ -136,6 +136,7 @@ export default function App() {
   const [recents, setRecents] = createSignal<string[]>([]);
   const [userPresets, setUserPresets] = createSignal<InstrumentPreset[]>([]);
   const [userEffectChains, setUserEffectChains] = createSignal<UserEffectChain[]>([]);
+  const [favorites, setFavorites] = createSignal<ReadonlySet<string>>(new Set());
   const [showMixer, setShowMixer] = createSignal(false);
   const [showBrowser, setShowBrowser] = createSignal(false);
   const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
@@ -196,6 +197,7 @@ export default function App() {
     setRecents(await getRecents());
     setUserPresets(loadUserPresets());
     setUserEffectChains(loadUserEffectChains());
+    setFavorites(loadFavorites());
 
     // Restore the persisted workspace before subscribing — so the next
     // createEffect's first run writes back identical bytes (no spurious save).
@@ -2474,6 +2476,8 @@ export default function App() {
                 }}
                 userPresets={userPresets()}
                 onRemoveUserPreset={handleRemoveUserPreset}
+                favorites={favorites()}
+                onToggleFavorite={(name) => setFavorites((cur) => toggleFavorite(cur, name))}
                 userEffectChains={userEffectChains()}
                 onAppendEffectChain={(trackId, chain) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);
