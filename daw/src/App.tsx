@@ -4384,6 +4384,23 @@ export default function App() {
                   onAutoColorByCategory={handleAutoColorTracksByCategory}
                   onRemoveEmptyClips={handleRemoveEmptyClips}
                   onResetTrackHeights={handleResetTrackHeights}
+                  allCollapsed={
+                    s().tracks.filter((t) => !t.is_group).length > 0 &&
+                    s().tracks.filter((t) => !t.is_group).every((t) => !!t.collapsed)
+                  }
+                  onBulkCollapse={(collapse) => {
+                    history.beginTransaction();
+                    setSession((cur) =>
+                      cur
+                        ? {
+                            ...cur,
+                            tracks: cur.tracks.map((t) =>
+                              t.is_group ? t : { ...t, collapsed: collapse },
+                            ),
+                          }
+                        : cur,
+                    );
+                  }}
                   onAutoNameTracks={handleAutoNameTracks}
                   onSortTracksAlpha={handleSortTracksAlphabetically}
                   onOpenEffectRack={(trackId) => {

@@ -67,6 +67,13 @@ interface Props {
   /** Reset every non-folder track's row height and collapse state — the
    *  arrangement falls back to the default uniform row layout. */
   onResetTrackHeights: () => void;
+  /** True when **every** non-folder track is currently collapsed — used to
+   *  flip the button's label from "Collapse all" to "Expand all". */
+  allCollapsed: boolean;
+  /** Set `collapsed` on every (non-folder) track at once. Lets the user
+   *  fold the whole arrangement into the slim mini-view for an overview,
+   *  then expand back. */
+  onBulkCollapse: (collapse: boolean) => void;
   /** Rename every non-folder track whose name still looks generic
    *  ("track 3", "Untitled", empty) to the matching instrument preset's name.
    *  Returns the count of renames so the caller can surface a toast. */
@@ -488,6 +495,21 @@ export default function Mixer(props: Props): JSX.Element {
                 title="reset every track's row height (and expand collapsed ones) — uniform layout"
               >
                 Reset rows
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded"
+                classList={{
+                  "bg-(--color-accent)/30 text-(--color-accent-bright)": props.allCollapsed,
+                  "bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)": !props.allCollapsed,
+                }}
+                onClick={() => props.onBulkCollapse(!props.allCollapsed)}
+                title={
+                  props.allCollapsed
+                    ? "every track is collapsed — click to expand them all"
+                    : "fold every track into mini-view (arrangement overview)"
+                }
+              >
+                {props.allCollapsed ? "Expand all" : "Collapse all"}
               </button>
               <button
                 class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
