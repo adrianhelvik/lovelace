@@ -62,6 +62,15 @@ export default function EffectRack(props: Props): JSX.Element {
     props.onChangeChain(next);
   }
 
+  function setAllEnabled(enabled: boolean) {
+    if (props.effects.length === 0) return;
+    const next = props.effects.map((fx) => ({ ...fx, enabled }));
+    props.onChangeChain(next);
+  }
+
+  const anyEnabled = () => props.effects.some((fx) => fx.enabled !== false);
+  const allEnabled = () => props.effects.every((fx) => fx.enabled !== false);
+
   function setParam(effectIdx: number, paramIdx: number, value: number) {
     const next = props.effects.map((fx, i) =>
       i === effectIdx
@@ -90,7 +99,20 @@ export default function EffectRack(props: Props): JSX.Element {
             Effect Rack
             <span class="text-(--color-text-dim) font-normal"> · {props.trackName}</span>
           </h2>
-          <button class="ml-auto chip-button hover:chip-button-hover" onClick={props.onClose}>
+          <Show when={props.effects.length > 0}>
+            <button
+              class="ml-auto chip-button hover:chip-button-hover text-[11px]"
+              onClick={() => setAllEnabled(!anyEnabled())}
+              title={anyEnabled() ? "bypass every effect in this rack" : "re-enable every effect in this rack"}
+            >
+              {allEnabled() ? "Disable all" : anyEnabled() ? "Disable all" : "Enable all"}
+            </button>
+          </Show>
+          <button
+            class="chip-button hover:chip-button-hover"
+            classList={{ "ml-auto": props.effects.length === 0 }}
+            onClick={props.onClose}
+          >
             Close
           </button>
         </header>
