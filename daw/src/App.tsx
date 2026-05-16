@@ -945,6 +945,39 @@ export default function App() {
     });
   }
 
+  /** For each selected clip, set `length_bars` to the smallest whole-bar count
+   *  that holds every note's end. A clip with no notes is left alone (a
+   *  zero-bar clip would be unusable). Useful inverse of "Crop notes to span"
+   *  — the clip shrink-wraps its content. */
+  function handleFitSelectedClipsToNotes() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const bpb = beatsPerBar();
+    const EPS = 1e-9;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id)) return c;
+            if (c.notes.length === 0) return c;
+            const contentEndBeats = c.notes.reduce(
+              (m, n) => (n.muted ? m : Math.max(m, Math.max(0, n.start_beats) + Math.max(0, n.length_beats))),
+              0,
+            );
+            if (contentEndBeats <= EPS) return c;
+            const wantedBars = Math.max(1, Math.ceil(contentEndBeats / bpb - EPS));
+            if (Math.abs(wantedBars - c.length_bars) < EPS) return c;
+            return { ...c, length_bars: wantedBars };
+          }),
+        })),
+      };
+    });
+  }
+
   /** Retrograde each selected clip's notes — mirror their start times within
    *  the clip's beat span. Note lengths / pitches / velocities stay. Mirrors
    *  the piano-roll Reverse but acts per-clip from the arrangement. */
@@ -1157,6 +1190,7 @@ export default function App() {
       menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
       menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
       menuItem(multi ? `Crop notes to span (${n} clips)` : "Crop notes to span", () => handleCropSelectedClipsToSpan()),
+      menuItem(multi ? `Fit length to notes (${n} clips)` : "Fit length to notes", () => handleFitSelectedClipsToNotes()),
       menuButtons(
         multi ? `Length (${n})` : "Length",
         [
