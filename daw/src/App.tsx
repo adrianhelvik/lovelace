@@ -1238,7 +1238,30 @@ export default function App() {
     patchTracks(targetTrackIds(trackId), () => ({ color }));
   }
 
-  function handleToggleSolo(trackId: number) {
+  function handleToggleSolo(trackId: number, exclusive?: boolean) {
+    if (exclusive) {
+      // Alt-click — clear every other solo, force this track on. Toggles off
+      // when the track is already the sole soloed one.
+      const s = session();
+      if (!s) return;
+      const t = s.tracks.find((t) => t.id === trackId);
+      if (!t) return;
+      const isOnlySoloed = !!t.solo && s.tracks.every((x) => !x.solo || x.id === trackId);
+      const target = !isOnlySoloed;
+      history.beginTransaction();
+      setSession((cur) =>
+        cur
+          ? {
+              ...cur,
+              tracks: cur.tracks.map((tt) => ({
+                ...tt,
+                solo: tt.id === trackId ? target : false,
+              })),
+            }
+          : cur,
+      );
+      return;
+    }
     const next = !session()?.tracks.find((t) => t.id === trackId)?.solo;
     patchTracks(targetTrackIds(trackId), () => ({ solo: next }));
   }

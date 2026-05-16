@@ -98,6 +98,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     title: "Tracks",
     items: [
       ["right-click header", "Track context menu (mute · solo · move · dup · group · automation · remove)"],
+      ["Alt-click S (solo)", "Solo only this track (clear other solos)"],
       ["hover header → ↑ ↓", "Move track up / down"],
       ["hover header → ⧉", "Duplicate track"],
       ["hover header → ×", "Remove track"],

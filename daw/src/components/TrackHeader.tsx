@@ -31,7 +31,8 @@ interface Props {
   onRename: (next: string) => void;
   onChangeInstrument: (next: string) => void;
   onToggleMute: () => void;
-  onToggleSolo: () => void;
+  /** Toggle solo. `exclusive` = Alt-click — clear other solos, force this on. */
+  onToggleSolo: (exclusive?: boolean) => void;
   onOpenLibrary: () => void;
   onOpenEffectRack: () => void;
   onChangeVolume: (next: number) => void;
@@ -487,9 +488,9 @@ export default function TrackHeader(props: Props): JSX.Element {
           }}
           onClick={(e) => {
             e.stopPropagation();
-            props.onToggleSolo();
+            props.onToggleSolo(e.altKey);
           }}
-          title={props.track.solo ? "unsolo" : "solo"}
+          title={props.track.solo ? "unsolo (Alt-click = solo only this)" : "solo (Alt-click = solo only this)"}
         >
           S
         </button>

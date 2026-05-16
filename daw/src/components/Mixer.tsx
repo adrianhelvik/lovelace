@@ -21,7 +21,7 @@ interface Props {
   onChangeVolume: (trackId: number, volume: number) => void;
   onChangePan: (trackId: number, pan: number) => void;
   onToggleMute: (trackId: number) => void;
-  onToggleSolo: (trackId: number) => void;
+  onToggleSolo: (trackId: number, exclusive?: boolean) => void;
   onChangeMasterVolume: (volume: number) => void;
   onOpenEffectRack: (trackId: number) => void;
   /** Open the per-track instrument library (modal). */
@@ -95,7 +95,7 @@ function StripButton(props: {
   active: boolean;
   tone: "mute" | "solo";
   title: string;
-  onClick: () => void;
+  onClick: (e: MouseEvent) => void;
 }): JSX.Element {
   return (
     <button
@@ -106,7 +106,7 @@ function StripButton(props: {
         "bg-(--color-panel) text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text)":
           !props.active,
       }}
-      onClick={props.onClick}
+      onClick={(e) => props.onClick(e)}
       title={props.title}
     >
       {props.label}
@@ -286,8 +286,8 @@ export default function Mixer(props: Props): JSX.Element {
                       label="S"
                       active={!!track().solo}
                       tone="solo"
-                      title={track().solo ? "unsolo" : "solo"}
-                      onClick={() => props.onToggleSolo(track().id)}
+                      title={track().solo ? "unsolo (Alt-click = solo only this)" : "solo (Alt-click = solo only this)"}
+                      onClick={(e) => props.onToggleSolo(track().id, e.altKey)}
                     />
                   </div>
                 </div>
