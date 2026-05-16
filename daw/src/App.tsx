@@ -1226,6 +1226,43 @@ export default function App() {
     if (!transport.loopEnabled()) void transport.toggleLoop(bpm());
   }
 
+  /** Extend `clipId`'s length to butt up against the next clip on the same
+   *  track (sorted by `start_bars`). With no next clip, extend to the longest
+   *  track's right edge. No-op if the clip is already at that boundary. */
+  function handleStretchToNextClip(clipId: number) {
+    const s = session();
+    if (!s) return;
+    const trackIdx = s.tracks.findIndex((t) => t.clips.some((c) => c.id === clipId));
+    if (trackIdx < 0) return;
+    const track = s.tracks[trackIdx]!;
+    const me = track.clips.find((c) => c.id === clipId);
+    if (!me) return;
+    const sorted = [...track.clips]
+      .filter((c) => c.start_bars > me.start_bars + 1e-9)
+      .sort((a, b) => a.start_bars - b.start_bars);
+    const targetEndBar = sorted.length > 0
+      ? sorted[0]!.start_bars
+      : Math.max(
+          me.start_bars + me.length_bars,
+          ...s.tracks.flatMap((t) => t.clips).map((c) => c.start_bars + c.length_bars),
+        );
+    const newLength = Math.max(0.25, targetEndBar - me.start_bars);
+    if (Math.abs(newLength - me.length_bars) < 1e-9) return;
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t, ti) =>
+              ti === trackIdx
+                ? { ...t, clips: t.clips.map((c) => (c.id === clipId ? { ...c, length_bars: newLength } : c)) }
+                : t,
+            ),
+          }
+        : cur,
+    );
+  }
+
   /** Crossfade `clipId` with the next clip on the same track. If they already
    *  overlap, the existing overlap is the fade length. Otherwise the left
    *  clip is extended (and / or the right clip pulled back) just enough to
@@ -1351,6 +1388,9 @@ export default function App() {
       menuItem(multi ? `Fade in 1 bar (${n})` : "Fade in 1 bar", () => patchSelectedClips((c) => ({ fade_in_beats: oneBarFade(c) }))),
       menuItem(multi ? `Fade out 1 bar (${n})` : "Fade out 1 bar", () => patchSelectedClips((c) => ({ fade_out_beats: oneBarFade(c) }))),
       hasNextClip && menuItem("Crossfade with next", () => handleCrossfadeWithNext(clipId)),
+      !multi && menuItem("Stretch to next clip", () => handleStretchToNextClip(clipId), {
+        hint: hasNextClip ? "fill the gap" : "fill to song end",
+      }),
       anyFades && menuItem("Clear fades", () => patchSelectedClips(() => ({ fade_in_beats: undefined, fade_out_beats: undefined }))),
       menuSeparator,
       !multi && menuItem(clip.muted ? "Unmute clip" : "Mute clip", () => handleToggleClipMute(clipId)),
