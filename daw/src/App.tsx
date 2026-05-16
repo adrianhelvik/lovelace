@@ -490,6 +490,19 @@ export default function App() {
       } else if (mod && e.shiftKey && (e.key === "T" || e.key === "t")) {
         e.preventDefault();
         handleAddTrack();
+      } else if (mod && e.shiftKey && (e.key === "b" || e.key === "B")) {
+        // ⌘⇧B — toggle fx_bypass on the selected track(s). Falls back to
+        // every non-folder track if no track is selected (whole-mix A/B).
+        e.preventDefault();
+        const s = session();
+        if (s) {
+          const sel = selectedTrackIds();
+          const targets = sel.size > 0 ? sel : new Set<number>(
+            s.tracks.filter((t) => !t.is_group).map((t) => t.id),
+          );
+          const anyOn = s.tracks.some((t) => targets.has(t.id) && !!t.fx_bypass);
+          patchTracks(targets, () => ({ fx_bypass: !anyOn }));
+        }
       } else if (mod && (e.key === "b" || e.key === "B")) {
         e.preventDefault();
         handleBounce();
