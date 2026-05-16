@@ -1009,6 +1009,15 @@ export default function App() {
     );
   }
 
+  /** Set / clear per-track timing delay (beats; -ve = earlier, +ve = later).
+   *  Pass `0` to clear. Applied to every selected track when the right-clicked
+   *  track is part of the selection (so groove tweaks fan out). */
+  function handleChangeTrackDelay(trackId: number, delayBeats: number) {
+    const v = Math.abs(delayBeats) < 1e-6 ? undefined : delayBeats;
+    history.beginTransaction();
+    patchTracks(targetTrackIds(trackId), () => ({ delay_beats: v }));
+  }
+
   function handleChangeTranspose(trackId: number, transpose: number) {
     history.beginTransaction();
     const clamped = Math.max(-48, Math.min(48, Math.round(transpose)));
@@ -2166,6 +2175,8 @@ export default function App() {
                 onSetAllCollapsed={handleSetAllCollapsed}
                 onChangeAutomation={handleChangeAutomation}
                 onSetAutomationView={handleSetAutomationView}
+                onChangeTrackDelay={handleChangeTrackDelay}
+                bpm={bpm()}
                 onCreateClipAt={handleCreateClipAt}
                 clipSnapBars={clipSnapBars()}
                 onChangeSnap={setClipSnapBars}

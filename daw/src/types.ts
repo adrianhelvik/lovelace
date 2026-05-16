@@ -93,6 +93,10 @@ export interface Track {
   /** Which automation curve (param name) is shown overlaid on this track's
    *  lane in the arrangement, if any. Cosmetic UI state. */
   automation_view?: string;
+  /** Per-track timing offset (beats; negative = earlier, positive = later).
+   *  Applied at emit time as a shift on every clip's note start, with the
+   *  resulting absolute start clamped at 0. Default 0. */
+  delay_beats?: number;
 }
 
 /** One breakpoint of a parameter-automation curve. `beat` is the absolute

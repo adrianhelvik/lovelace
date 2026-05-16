@@ -94,6 +94,12 @@ pub struct Track {
     /// track's lane in the arrangement, if any. Cosmetic — playback unaffected.
     #[serde(default)]
     pub automation_view: Option<String>,
+    /// Per-track timing offset (beats; negative = earlier, positive = later).
+    /// Applied at emit time as a shift on every clip's note start, with the
+    /// resulting absolute start clamped to ≥ 0 (Lovelace patterns can't start
+    /// in negative time). Default 0.
+    #[serde(default)]
+    pub delay_beats: f64,
 }
 
 /// One breakpoint of a parameter-automation curve. `beat` is the absolute
@@ -583,7 +589,8 @@ pub(crate) fn clip_note_events(clip: &Clip, beats_per_bar: f64) -> Vec<(f64, f64
 }
 
 /// Flatten all of a track's non-muted clips into one timeline of note events
-/// with absolute beat positions, sorted by start (then by length).
+/// with absolute beat positions, sorted by start (then by length). Applies the
+/// track's `delay_beats` (clamping the resulting absolute start at 0).
 fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
     let mut clips: Vec<&Clip> = track.clips.iter().collect();
     clips.sort_by(|a, b| {
@@ -591,6 +598,7 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
             .partial_cmp(&b.start_bars)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    let delay = track.delay_beats;
     let mut events: Vec<NoteEvent> = Vec::new();
     for clip in &clips {
         if clip.muted {
@@ -598,7 +606,15 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
         }
         let clip_start_beats = clip.start_bars * beats_per_bar;
         for (rel_start, len, pitch, vel) in clip_note_events(clip, beats_per_bar) {
-            events.push((clip_start_beats + rel_start, len, pitch, vel));
+            let raw = clip_start_beats + rel_start + delay;
+            let start = raw.max(0.0);
+            // A negative delay shaves any length that would have spilled into
+            // negative time, so the note ends where it would have without delay.
+            let len = if raw < 0.0 { (len + raw).max(0.0) } else { len };
+            if len <= 1e-9 {
+                continue;
+            }
+            events.push((start, len, pitch, vel));
         }
     }
     events.sort_by(|a, b| {
@@ -752,6 +768,7 @@ mod tests {
                 group_id: None,
                 automation: Default::default(),
                 automation_view: None,
+                delay_beats: 0.0,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -902,6 +919,7 @@ mod tests {
                     group_id: None,
                     automation: Default::default(),
                     automation_view: None,
+                    delay_beats: 0.0,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -941,6 +959,7 @@ mod tests {
                     group_id: None,
                     automation: Default::default(),
                     automation_view: None,
+                    delay_beats: 0.0,
                     color: None,
                     clips: vec![Clip {
                         id: 2,
@@ -1077,6 +1096,7 @@ mod tests {
                 group_id: None,
                 automation: Default::default(),
                 automation_view: None,
+                delay_beats: 0.0,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1177,6 +1197,7 @@ mod tests {
                 group_id: None,
                 automation: Default::default(),
                 automation_view: None,
+                delay_beats: 0.0,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1363,6 +1384,7 @@ mod tests {
                 group_id: None,
                 automation: Default::default(),
                 automation_view: None,
+                delay_beats: 0.0,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1418,6 +1440,7 @@ mod tests {
                 group_id: None,
                 automation: Default::default(),
                 automation_view: None,
+                delay_beats: 0.0,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -2016,6 +2039,35 @@ mod tests {
     }
 
     #[test]
+    fn track_delay_shifts_note_starts() {
+        // A track with `delay_beats = 0.5` should push every event 0.5 beats
+        // later. A track with `delay_beats = -0.25` should pull events earlier
+        // and clamp them at 0 if they'd go negative.
+        let mut s = three_note_session();
+        s.tracks[0].delay_beats = 0.5;
+        let evs = track_note_events(&s.tracks[0], 4.0);
+        // Each clip starts at bar 0 → original first note at beat 0; with
+        // +0.5 delay it should now be at 0.5.
+        assert!(evs.iter().any(|e| (e.0 - 0.5).abs() < 1e-6), "events:\n{evs:?}");
+
+        let mut s = three_note_session();
+        s.tracks[0].delay_beats = -0.25;
+        let evs = track_note_events(&s.tracks[0], 4.0);
+        assert!(evs.iter().all(|e| e.0 >= 0.0), "negative delay must clamp to 0: {evs:?}");
+        // The first event should now be at 0 (was at 0; -0.25 clamps to 0).
+        assert!(evs.iter().any(|e| e.0 < 1e-6), "events:\n{evs:?}");
+    }
+
+    #[test]
+    fn track_delay_zero_is_a_no_op_round_trip() {
+        let s = three_note_session();
+        let lace_before = s.to_lace().expect("emit");
+        let mut s2 = three_note_session();
+        s2.tracks[0].delay_beats = 0.0;
+        assert_eq!(lace_before, s2.to_lace().expect("emit"));
+    }
+
+    #[test]
     fn clip_gain_scales_note_velocity() {
         let mut session = three_note_session();
         session.tracks[0].clips[0].gain = 0.5;
@@ -2144,6 +2196,7 @@ mod tests {
                 group_id: None,
                 automation: Default::default(),
                 automation_view: None,
+                delay_beats: 0.0,
                 color: None,
                 clips: vec![],
             }],

@@ -95,6 +95,7 @@ pub fn default_session() -> Session {
             group_id: None,
             automation: Default::default(),
             automation_view: None,
+            delay_beats: 0.0,
             color: None,
             clips: vec![Clip {
                 id: 1,

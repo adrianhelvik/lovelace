@@ -66,6 +66,11 @@ interface Props {
   automationView?: string;
   /** Show / hide an automation overlay on this track's lane (`undefined` hides). */
   onSetAutomationView: (param: string | undefined) => void;
+  /** Tempo in BPM — used to display `delay_beats` as ms in the menu. */
+  bpm: number;
+  /** Set the per-track timing offset (beats; -ve = earlier, +ve = later).
+   *  Pass `0` to clear. Fans out to the whole selection at the App layer. */
+  onChangeDelay: (delayBeats: number) => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -190,6 +195,37 @@ export default function TrackHeader(props: Props): JSX.Element {
                 }),
             ),
           ]),
+      menuSeparator,
+      // Per-track timing offset (groove micro-timing). Prompt for ms; convert
+      // to beats with the current BPM. The label shows the current value.
+      ((): MenuItem => {
+        const beats = props.track.delay_beats ?? 0;
+        const ms = (beats / props.bpm) * 60_000;
+        const label = Math.abs(beats) < 1e-6
+          ? "Set track delay…"
+          : `Set track delay… (${ms >= 0 ? "+" : ""}${ms.toFixed(0)} ms)`;
+        return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, () => {
+          const cur = (beats / props.bpm) * 60_000;
+          const next = window.prompt(
+            "Track delay (ms; negative = earlier, positive = later, 0 = none)",
+            cur.toFixed(1),
+          );
+          if (next == null) return;
+          const trimmed = next.trim();
+          if (trimmed === "") {
+            props.onChangeDelay(0);
+            return;
+          }
+          const val = Number(trimmed);
+          if (!Number.isFinite(val)) return;
+          // Cap the entry at ±1 second — anything bigger is almost certainly a typo.
+          const clamped = Math.max(-1000, Math.min(1000, val));
+          props.onChangeDelay((clamped / 60_000) * props.bpm);
+        });
+      })(),
+      ...(Math.abs(props.track.delay_beats ?? 0) > 1e-6
+        ? [menuItem(multi ? `Reset delay (${n})` : "Reset delay", () => props.onChangeDelay(0))]
+        : []),
       menuSeparator,
       menuItem(multi ? `Group ${n} tracks` : "Group track", () => props.onGroup()),
       ...(props.track.group_id != null

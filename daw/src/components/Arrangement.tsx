@@ -100,6 +100,11 @@ interface Props {
   onChangeAutomation: (trackId: number, param: string, points: AutoPoint[]) => void;
   /** Show / hide an automation overlay on a track's lane (`undefined` hides). */
   onSetAutomationView: (trackId: number, param: string | undefined) => void;
+  /** Set per-track timing offset (beats; -ve = earlier, +ve = later). */
+  onChangeTrackDelay: (trackId: number, delayBeats: number) => void;
+  /** Tempo in BPM — passed through so the track context menu can render the
+   *  per-track delay value as ms. */
+  bpm: number;
   onCreateClipAt: (trackId: number, startBars: number) => void;
   /** Snap granularity in bars (0 = off) for clip create / move / resize. */
   clipSnapBars: number;
@@ -286,6 +291,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         onRemoveFromGroup={() => props.onRemoveFromGroup(track.id)}
                         onSetAutomationView={(param) => props.onSetAutomationView(track.id, param)}
                         automationView={track.automation_view}
+                        onChangeDelay={(b) => props.onChangeTrackDelay(track.id, b)}
+                        bpm={props.bpm}
                       />
                       <TrackLane
                         track={track}

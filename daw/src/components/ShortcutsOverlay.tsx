@@ -103,6 +103,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["right-click header → Show … automation", "Edit a volume / pan / fx-param curve on the lane (click = add point, drag = move, right-click point = delete)"],
       ["effect rack param → ⌇", "Automate an effect parameter — opens a curve on the track lane"],
       ["meter (right edge)", "Per-track output level during playback (also in the mixer)"],
+      ["right-click header → Set track delay…", "Per-track timing offset in ms (-ve = earlier, +ve = later)"],
     ],
   },
   {

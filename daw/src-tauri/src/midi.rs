@@ -412,6 +412,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
             group_id: None,
             automation: Default::default(),
             automation_view: None,
+            delay_beats: 0.0,
             color: None,
         });
     }
@@ -542,6 +543,7 @@ mod tests {
                     group_id: None,
                     automation: Default::default(),
                     automation_view: None,
+                    delay_beats: 0.0,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -579,6 +581,7 @@ mod tests {
                     group_id: None,
                     automation: Default::default(),
                     automation_view: None,
+                    delay_beats: 0.0,
                     color: None,
                     clips: vec![
                         Clip {
@@ -653,6 +656,7 @@ mod tests {
                 group_id: None,
                 automation: Default::default(),
                 automation_view: None,
+                delay_beats: 0.0,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
