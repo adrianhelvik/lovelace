@@ -78,6 +78,9 @@ pub fn default_session() -> Session {
         master_volume: 1.0,
         swing: 0.0,
         markers: vec![],
+        title: None,
+        author: None,
+        notes: None,
         tracks: vec![Track {
             id: 1,
             name: "lead".into(),

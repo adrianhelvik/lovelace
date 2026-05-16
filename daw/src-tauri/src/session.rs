@@ -19,6 +19,16 @@ pub struct Session {
     /// older project files.)
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// Project title (free-form). Shown in the header and used as a fallback
+    /// when the project hasn't been saved yet. Cosmetic — the emitter ignores it.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Author / artist name (free-form). Cosmetic — the emitter ignores it.
+    #[serde(default)]
+    pub author: Option<String>,
+    /// Free-form session notes (multi-line). Cosmetic — the emitter ignores it.
+    #[serde(default)]
+    pub notes: Option<String>,
 }
 
 /// A named position on the arrangement timeline. `bar` is 0-based; the UI
@@ -751,6 +761,9 @@ mod tests {
             master_volume: 1.0,
             swing: 0.0,
             markers: vec![],
+            title: None,
+            author: None,
+            notes: None,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -901,6 +914,9 @@ mod tests {
             master_volume: 1.0,
             swing: 0.0,
             markers: vec![],
+            title: None,
+            author: None,
+            notes: None,
             tracks: vec![
                 Track {
                     id: 1,
@@ -1079,6 +1095,9 @@ mod tests {
             master_volume: 1.0,
             swing: 0.0,
             markers: vec![],
+            title: None,
+            author: None,
+            notes: None,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1180,6 +1199,9 @@ mod tests {
             master_volume: 1.0,
             swing: 0.0,
             markers: vec![],
+            title: None,
+            author: None,
+            notes: None,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1367,6 +1389,9 @@ mod tests {
             master_volume: 1.0,
             swing: 0.0,
             markers: vec![],
+            title: None,
+            author: None,
+            notes: None,
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -1423,6 +1448,9 @@ mod tests {
             master_volume: 1.0,
             swing: 0.0,
             markers: vec![],
+            title: None,
+            author: None,
+            notes: None,
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
@@ -2179,6 +2207,9 @@ mod tests {
             master_volume: 1.0,
             swing: 0.0,
             markers: vec![],
+            title: None,
+            author: None,
+            notes: None,
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),

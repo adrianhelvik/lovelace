@@ -12,6 +12,7 @@ interface Props {
   onExportStems: () => void;
   onExportMidi: () => void;
   onShowShortcuts: () => void;
+  onShowProjectInfo: () => void;
   mixerOpen: boolean;
   onToggleMixer: () => void;
   browserOpen: boolean;
@@ -27,10 +28,14 @@ export default function Header(props: Props): JSX.Element {
       </div>
       <div class="flex items-center gap-1.5">
         <span class="text-xs text-(--color-text-muted)">·</span>
-        <span class="text-xs text-(--color-text-dim)">
+        <button
+          class="text-xs text-(--color-text-dim) hover:text-(--color-text) transition-colors"
+          onClick={props.onShowProjectInfo}
+          title="project info — title, author, notes"
+        >
           {props.projectName}
           {props.isDirty ? "*" : ""}
-        </span>
+        </button>
       </div>
       <div class="ml-auto flex items-center gap-1.5">
         {props.bounceStatus && (

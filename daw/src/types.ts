@@ -127,6 +127,12 @@ export interface Session {
   swing?: number;
   /** Named timeline positions (locators). */
   markers?: Marker[];
+  /** Free-form project title. Falls back to the file name in the header. */
+  title?: string;
+  /** Author / artist (free-form). */
+  author?: string;
+  /** Free-form session notes (multi-line). */
+  notes?: string;
 }
 
 export type PlayState = "stopped" | "paused" | "playing";

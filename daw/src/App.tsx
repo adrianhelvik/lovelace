@@ -26,6 +26,7 @@ import PianoRoll from "./components/PianoRoll";
 import InstrumentLibrary from "./components/InstrumentLibrary";
 import EffectRack from "./components/EffectRack";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
+import ProjectInfoOverlay from "./components/ProjectInfoOverlay";
 import Mixer from "./components/Mixer";
 import ContextMenuHost from "./components/ContextMenuHost";
 import BrowserSidebar from "./components/BrowserSidebar";
@@ -117,6 +118,7 @@ export default function App() {
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   const [showShortcuts, setShowShortcuts] = createSignal(false);
+  const [showProjectInfo, setShowProjectInfo] = createSignal(false);
   const [showMixer, setShowMixer] = createSignal(false);
   const [showBrowser, setShowBrowser] = createSignal(false);
   const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
@@ -2032,11 +2034,22 @@ export default function App() {
   });
 
   const projectName = () => {
+    // Prefer the user-set Session.title, then the saved-file basename, else "untitled".
+    const t = session()?.title?.trim();
+    if (t) return t;
     const path = projectPath();
     if (!path) return "untitled";
     const slash = path.lastIndexOf("/");
     return slash >= 0 ? path.slice(slash + 1) : path;
   };
+
+  /** Patch a free-form session-info field (`title` / `author` / `notes`) in
+   *  one undo step. Empty trimmed string clears the field back to undefined. */
+  function setSessionInfoField(key: "title" | "author" | "notes", value: string) {
+    const trimmed = value.trim();
+    history.beginTransaction();
+    setSession((s) => (s ? { ...s, [key]: trimmed === "" ? undefined : value } : s));
+  }
 
   return (
     <main class="h-screen w-screen flex flex-col bg-(--color-bg) text-(--color-text) overflow-hidden">
@@ -2052,6 +2065,7 @@ export default function App() {
         onExportStems={handleExportStems}
         onExportMidi={handleExportMidi}
         onShowShortcuts={() => setShowShortcuts(true)}
+        onShowProjectInfo={() => setShowProjectInfo(true)}
         mixerOpen={showMixer()}
         onToggleMixer={() => setShowMixer((v) => !v)}
         browserOpen={showBrowser()}
@@ -2290,6 +2304,20 @@ export default function App() {
             />
           </>
         )}
+      </Show>
+      <Show when={showProjectInfo() && session()}>
+        <ProjectInfoOverlay
+          title={session()!.title ?? ""}
+          author={session()!.author ?? ""}
+          notes={session()!.notes ?? ""}
+          trackCount={session()!.tracks.filter((t) => !t.is_group).length}
+          clipCount={session()!.tracks.flatMap((t) => t.clips).length}
+          bpm={bpm()}
+          onChangeTitle={(v) => setSessionInfoField("title", v)}
+          onChangeAuthor={(v) => setSessionInfoField("author", v)}
+          onChangeNotes={(v) => setSessionInfoField("notes", v)}
+          onClose={() => setShowProjectInfo(false)}
+        />
       </Show>
       <Show when={showShortcuts()}>
         <ShortcutsOverlay onClose={() => setShowShortcuts(false)} />
