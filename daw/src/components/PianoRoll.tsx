@@ -769,6 +769,31 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes(notes);
   }
 
+  /** For every target note, add a *copy* an octave (12 semitones) above or
+   *  below — leaves the original in place. Pitches that would land outside
+   *  MIDI 0..127 silently drop. The newly-added notes get added to the
+   *  selection so a further transform can act on the doubled set. */
+  function doubleOctave(direction: -1 | 1) {
+    const sel = selection();
+    const targetIdx = sel.size === 0 ? new Set<number>(props.clip.notes.map((_, i) => i)) : sel;
+    if (targetIdx.size === 0) return;
+    const added: Note[] = [];
+    for (const i of targetIdx) {
+      const n = props.clip.notes[i]!;
+      const p = n.pitch + 12 * direction;
+      if (p < 0 || p > 127) continue;
+      added.push({ ...n, pitch: p });
+    }
+    if (added.length === 0) return;
+    const notes = [...props.clip.notes, ...added];
+    commitNotes(notes);
+    // Select the originals + the new copies so iterative doubling stacks
+    // (e.g. press Double ↑oct twice and both octaves end up selected).
+    const next = new Set<number>(targetIdx);
+    for (let i = props.clip.notes.length; i < notes.length; i++) next.add(i);
+    setSelection(next);
+  }
+
   /** Mirror each target note's pitch around the centre of the target range
    *  (max + min) / 2 — the classic compositional retrograde. So if the range
    *  is C4..C5, C4 becomes C5, D4 → A♯4, etc. Pitches clamp to MIDI 0..127.
@@ -1319,6 +1344,8 @@ export default function PianoRoll(props: Props): JSX.Element {
                 <button class="chip-button hover:chip-button-hover px-2" onClick={strumNotes} title="stagger each chord's notes low → high">Strum</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={reverseNotes} title="retrograde — mirror the notes' timing within their span">Reverse</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={invertPitches} title="mirror each pitch around the centre of the target range — classic compositional retrograde">Invert</button>
+                <button class="chip-button hover:chip-button-hover px-2" onClick={() => doubleOctave(1)} title="add a copy of each note an octave above">Double ↑oct</button>
+                <button class="chip-button hover:chip-button-hover px-2" onClick={() => doubleOctave(-1)} title="add a copy of each note an octave below">Double ↓oct</button>
                 <Show when={scaleOn()}>
                   <button class="chip-button hover:chip-button-hover px-2" onClick={snapNotesToScale} title="move notes to the nearest in-scale pitch">To scale</button>
                   <button class="chip-button hover:chip-button-hover px-2" onClick={() => selectByScale(true)} title="select every note whose pitch is in the scale">Sel. in</button>
