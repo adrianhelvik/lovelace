@@ -69,6 +69,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["1 … 9  ·  0", "Jump to the Nth marker (0 = 10th)"],
       ["Alt-← / Alt-→", "Jump to the previous / next marker"],
       ["B", "Drop a marker at the playhead bar"],
+      ["A", "Audition the selected clip — seek to its start and play"],
       ["Home / End", "Seek to song start / end"],
       [", / .", "Nudge the playhead one bar earlier / later"],
       ["double-click clip", "Open the piano roll"],

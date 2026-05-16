@@ -713,6 +713,26 @@ export default function App() {
           const bar = Math.floor(transport.positionBeats(bpm()) / beatsPerBar());
           handleAddMarker(bar);
         }
+      } else if (!mod && !e.shiftKey && (e.key === "a" || e.key === "A")) {
+        // A — "audition" the selected clip: stop, seek to its start, play.
+        // With a multi-clip selection, audition the earliest one. With no
+        // selection it's a no-op (don't surprise the user by playing). ⌘A is
+        // handled above (select-all). The piano roll owns A while open.
+        if (editingClipId() == null && selectedClipIds().size > 0) {
+          e.preventDefault();
+          const s = session();
+          if (!s) return;
+          const ids = selectedClipIds();
+          const sel = s.tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
+          if (sel.length === 0) return;
+          const earliest = sel.reduce((m, c) => (c.start_bars < m.start_bars ? c : m), sel[0]!);
+          const startBeat = earliest.start_bars * beatsPerBar();
+          void (async () => {
+            if (transport.state() === "playing") await transport.stop();
+            await transport.seek(startBeat, bpm());
+            await transport.play(s);
+          })();
+        }
       } else if (!mod && e.key === "Home") {
         // Home — seek to bar 0.
         if (editingClipId() == null) {
