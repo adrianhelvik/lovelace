@@ -90,6 +90,8 @@ interface Props {
   onInsertTrack: (trackId: number, position: "above" | "below") => void;
   /** Mute every other (non-folder) track; a second call un-mutes all. */
   onIsolateTrack: (trackId: number) => void;
+  /** Render this track alone to a WAV (user picks the destination). */
+  onBounceTrack: (trackId: number) => void;
   onRemoveTrack: (trackId: number) => void;
   /** Wrap a track (or the current track selection) in a new group/folder. */
   onGroupTrack: (trackId: number) => void;
@@ -358,6 +360,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onInsertAbove={() => props.onInsertTrack(track.id, "above")}
                         onInsertBelow={() => props.onInsertTrack(track.id, "below")}
                         onIsolate={() => props.onIsolateTrack(track.id)}
+                        onBounceTrack={() => props.onBounceTrack(track.id)}
                         onRemove={() => props.onRemoveTrack(track.id)}
                         onGroup={() => props.onGroupTrack(track.id)}
                         onRemoveFromGroup={() => props.onRemoveFromGroup(track.id)}

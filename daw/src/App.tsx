@@ -1011,6 +1011,35 @@ export default function App() {
     }
   }
 
+  /** Bounce a single track's stem to a user-chosen WAV. Same isolation logic
+   *  as `export_stems` (mute/solo cleared, group_id stripped), but only for
+   *  this one track and via a save-dialog so the user names the file. */
+  async function handleBounceTrack(trackId: number) {
+    const s = session();
+    if (!s) return;
+    const t = s.tracks.find((tt) => tt.id === trackId);
+    if (!t || t.is_group) return;
+    const isolated: Session = {
+      ...s,
+      tracks: [{ ...t, muted: false, solo: false, group_id: undefined }],
+    };
+    setBounceStatus("rendering…");
+    try {
+      const result = await bounceToWav(isolated);
+      if (result) {
+        const slash = result.path.lastIndexOf("/");
+        const name = slash >= 0 ? result.path.slice(slash + 1) : result.path;
+        setBounceStatus(`bounced ${name}`);
+        setTimeout(() => setBounceStatus(null), 4000);
+      } else {
+        setBounceStatus(null);
+      }
+    } catch (e) {
+      setBounceStatus(`error: ${e}`);
+      setTimeout(() => setBounceStatus(null), 6000);
+    }
+  }
+
   async function handleExportStems() {
     const s = session();
     if (!s) return;
@@ -3481,6 +3510,7 @@ export default function App() {
                 onDuplicateTrack={handleDuplicateTrack}
                 onInsertTrack={handleInsertTrack}
                 onIsolateTrack={handleIsolateTrack}
+                onBounceTrack={handleBounceTrack}
                 onDuplicateTrackAsTemplate={handleDuplicateTrackAsTemplate}
                 onDropPattern={(clipId, patternJson) => {
                   // Treat the drop as a select-then-apply: the dropped clip

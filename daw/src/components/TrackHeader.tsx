@@ -60,6 +60,8 @@ interface Props {
   /** Mute every other (non-folder) track. A second call (when this is the
    *  only audible track) un-mutes everything. */
   onIsolate: () => void;
+  /** Render this track in isolation to a user-chosen WAV. */
+  onBounceTrack: () => void;
   onRemove: () => void;
   /** Wrap this track (or the whole selection) in a new group/folder track. */
   onGroup: () => void;
@@ -380,6 +382,7 @@ export default function TrackHeader(props: Props): JSX.Element {
       menuItem("Move down", () => props.onMoveDown(), { disabled: props.isLast || multi }),
       !multi && menuItem("Insert track above", () => props.onInsertAbove()),
       !multi && menuItem("Insert track below", () => props.onInsertBelow()),
+      !multi && menuItem("Bounce this track…", () => props.onBounceTrack(), { hint: "→ WAV" }),
       multi
         ? menuItem(`Duplicate ${n} tracks`, () => props.onBulkDuplicate())
         : menuItem("Duplicate track", () => props.onDuplicate()),
