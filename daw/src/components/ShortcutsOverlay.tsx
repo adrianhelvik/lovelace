@@ -59,6 +59,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["double-click clip", "Open the piano roll"],
       ["right-click clip", "Context menu — edit · dup · split · slice · copy · colour · fades · crossfade · mute · loop · delete"],
       ["drag clip / right edge", "Move (selection moves together) / resize"],
+      ["Alt-drag clip", "Free move/resize — bypasses both magnetic snap and the grid"],
       ["drag empty lane", "Create a clip"],
       ["right-click empty lane", "Create clip · paste · ripple-edit the loop region · add marker"],
       ["Snap selector", "Clip grid: Off · 1 · 1/2 · 1/4 · 1/8 · 1/16 bar"],

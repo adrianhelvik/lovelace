@@ -32,8 +32,9 @@ interface Props {
   onContextMenu?: (e: MouseEvent) => void;
   /** A move drag began on this clip. */
   onMoveStart?: (anchorClipId: number) => void;
-  /** Move-drag progress: `dxBars` is the *unsnapped* delta from drag start. */
-  onMoveMove?: (anchorClipId: number, dxBars: number) => void;
+  /** Move-drag progress: `dxBars` is the *unsnapped* delta from drag start.
+   *  `freeMove` is true when the user holds Alt to bypass snap-to-grid. */
+  onMoveMove?: (anchorClipId: number, dxBars: number, freeMove: boolean) => void;
   /** The move drag ended — commit whatever `dragDeltaBars` settled on. */
   onMoveEnd?: () => void;
   /** Commit a new clip length (right-edge resize ends — single setSession). */
@@ -62,12 +63,16 @@ export default function Clip(props: Props): JSX.Element {
   const displayStartBars = () => {
     const ld = leftDeltaBars();
     if (ld === null) return props.clip.start_bars;
-    const wanted = snapToGrid(props.clip.start_bars + ld, props.snapBars);
+    const raw = props.clip.start_bars + ld;
+    const wanted = altHeld ? raw : snapToGrid(raw, props.snapBars);
     return Math.max(0, Math.min(rightEdgeBars() - MIN_CLIP_BARS, wanted));
   };
   const displayLengthBars = () => {
     const rd = resizeDeltaBars();
-    if (rd !== null) return Math.max(MIN_CLIP_BARS, snapToGrid(props.clip.length_bars + rd, props.snapBars));
+    if (rd !== null) {
+      const raw = props.clip.length_bars + rd;
+      return Math.max(MIN_CLIP_BARS, altHeld ? raw : snapToGrid(raw, props.snapBars));
+    }
     if (leftDeltaBars() !== null) return rightEdgeBars() - displayStartBars();
     return props.clip.length_bars;
   };
@@ -187,14 +192,19 @@ export default function Clip(props: Props): JSX.Element {
     const d = dragState();
     if (!d) return;
     const dxBars = (e.clientX - pointerStartX) / (props.beatsPerBar * props.pixelsPerBeat);
+    altHeld = e.altKey;
     if (d.kind === "move") {
-      props.onMoveMove?.(props.clip.id, dxBars);
+      props.onMoveMove?.(props.clip.id, dxBars, e.altKey);
     } else if (d.kind === "resizeLeft") {
       setLeftDeltaBars(dxBars);
     } else {
       setResizeDeltaBars(dxBars);
     }
   }
+
+  // Whether the most recent pointer event had Alt held — left/right resize
+  // checks this in their displayLengthBars/displayStartBars to skip the snap.
+  let altHeld = false;
 
   /** Abort whatever resize / move drag is live (used on right-click mid-drag). */
   function cancelDrag() {
@@ -219,9 +229,10 @@ export default function Clip(props: Props): JSX.Element {
         props.onResizeLeft?.(props.clip.id, finalStart);
       }
     } else {
+      const raw = d.originLen + (resizeDeltaBars() ?? 0);
       const finalLen = Math.max(
         MIN_CLIP_BARS,
-        snapToGrid(d.originLen + (resizeDeltaBars() ?? 0), props.snapBars),
+        altHeld ? raw : snapToGrid(raw, props.snapBars),
       );
       setResizeDeltaBars(null);
       if (Math.abs(finalLen - props.clip.length_bars) > 1e-9) {

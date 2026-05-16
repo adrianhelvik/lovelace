@@ -119,7 +119,7 @@ interface Props {
   /** Live arrangement move-drag offset (bars), or null when idle. */
   clipDragDeltaBars: number | null;
   onClipMoveStart: (anchorClipId: number) => void;
-  onClipMoveMove: (anchorClipId: number, dxBars: number) => void;
+  onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
   onResizeClipLeft: (clipId: number, newStartBars: number) => void;

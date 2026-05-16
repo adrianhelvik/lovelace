@@ -61,7 +61,7 @@ interface Props {
   onLaneContextMenu: (trackId: number, barsRaw: number, e: MouseEvent) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
   onClipMoveStart: (anchorClipId: number) => void;
-  onClipMoveMove: (anchorClipId: number, dxBars: number) => void;
+  onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
   /** Commit a new clip start (left-edge resize: trims/extends from the left). */

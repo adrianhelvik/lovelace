@@ -1518,12 +1518,18 @@ export default function App() {
     setClipDragDelta(0);
   }
 
-  function handleClipMoveMove(anchorClipId: number, dxBars: number) {
+  function handleClipMoveMove(anchorClipId: number, dxBars: number, freeMove: boolean) {
     const origins = clipDragOrigins;
     if (!origins) return;
     const anchorOrigin = origins.get(anchorClipId);
     if (anchorOrigin === undefined) return;
     const rawStart = anchorOrigin + dxBars;
+    // Hold Alt: skip both magnetic and grid snap — fully free placement.
+    if (freeMove) {
+      const minOrigin = Math.min(...origins.values());
+      setClipDragDelta(Math.max(rawStart - anchorOrigin, -minOrigin));
+      return;
+    }
     // Magnetic snap: if the dragged clip's leading or trailing edge lands
     // within ~8px (or 0.25 bars, whichever is smaller) of a magnet target,
     // pull it there; otherwise fall back to the grid.
