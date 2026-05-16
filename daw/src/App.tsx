@@ -802,6 +802,15 @@ export default function App() {
           const anySoloed = s.tracks.some((t) => sel.has(t.id) && !!t.solo);
           patchTracks(sel, () => ({ solo: !anySoloed }));
         }
+      } else if (!mod && (e.key === "q" || e.key === "Q") && editingClipId() == null && selectedClipIds().size > 0) {
+        // Q — quantize selected clip(s) to 1/8 (the most common groove
+        // granularity in pop / electronic / hip-hop). Shift-Q = 1/16, Alt-Q
+        // = 1/4. We keep this single-key (no modifier) because clips are
+        // the most touched object in the arrangement and a quick re-grid
+        // is the canonical Ableton/FL gesture.
+        e.preventDefault();
+        const div = e.shiftKey ? 4 : e.altKey ? 1 : 2;
+        handleQuantizeSelectedClips(div);
       } else if (!mod && e.key === "Tab" && editingClipId() == null) {
         // Tab / Shift-Tab — cycle between clips on the same track in time
         // order. Useful for stepping through a track's takes / sections
