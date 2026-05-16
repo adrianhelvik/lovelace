@@ -5101,9 +5101,12 @@ export default function App() {
                   // breadcrumb. Multi-selection drops the name (no single
                   // sensible label) and shows just the counts.
                   const lone = ids.size === 1 ? clips[0] : null;
+                  const loneTrack = lone
+                    ? s().tracks.find((t) => t.clips.some((c) => c.id === lone.id))
+                    : null;
                   return (
                     <span class="text-(--color-accent-bright)" title="selection totals">
-                      Sel:{lone ? ` "${(lone.name && lone.name.length > 0 ? lone.name : `clip ${lone.id}`)}" · ` : " "}{ids.size} clip{ids.size === 1 ? "" : "s"} · {selNotes} note{selNotes === 1 ? "" : "s"} · {selBars.toFixed(selBars % 1 === 0 ? 0 : 2)} bars
+                      Sel:{lone ? ` "${(lone.name && lone.name.length > 0 ? lone.name : `clip ${lone.id}`)}"${loneTrack ? ` on ${loneTrack.name}` : ""} · ` : " "}{ids.size} clip{ids.size === 1 ? "" : "s"} · {selNotes} note{selNotes === 1 ? "" : "s"} · {selBars.toFixed(selBars % 1 === 0 ? 0 : 2)} bars
                     </span>
                   );
                 })()}
