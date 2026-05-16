@@ -49,6 +49,9 @@ interface Props {
    *  alone — paired with `onResetAllVolumes` so the two pieces of channel-
    *  strip state can be cleared independently. */
   onResetAllPans: () => void;
+  /** Reset every (non-folder) track's transpose to 0. Useful when a "tune
+   *  it up a step" experiment fans out across the mix and needs an undo. */
+  onResetAllTransposes: () => void;
   /** True when **every** non-folder track currently has fx_bypass on — the
    *  button shows the active state and toggling clears it. */
   allFxBypassed: boolean;
@@ -521,6 +524,13 @@ export default function Mixer(props: Props): JSX.Element {
                 title="snap every track's pan back to centre"
               >
                 Reset pans
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => props.onResetAllTransposes()}
+                title="clear every track's transpose (0 st)"
+              >
+                Reset trsp
               </button>
               <button
                 class="text-[9px] font-mono px-1 py-0.5 rounded"
