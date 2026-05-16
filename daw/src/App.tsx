@@ -2190,6 +2190,21 @@ export default function App() {
         if (matches.length <= 1) return [];
         return [menuItem(`Select all of this colour (${matches.length})`, () => selectClips(matches))];
       })(),
+      ...((): ReturnType<typeof menuItem>[] => {
+        // Select all clips whose explicit name matches. Skipped when the
+        // clip is nameless — auto-generated labels would match every other
+        // nameless clip in the session, which is rarely what the user wants.
+        const target = clip.name?.trim();
+        if (!target) return [];
+        const matches: number[] = [];
+        for (const t of s.tracks) {
+          for (const c of t.clips) {
+            if ((c.name?.trim() ?? "") === target) matches.push(c.id);
+          }
+        }
+        if (matches.length <= 1) return [];
+        return [menuItem(`Select all named "${target}" (${matches.length})`, () => selectClips(matches))];
+      })(),
       menuItem("🎲 Random colour", () => handleColorSelectedClips(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
       menuItem("Custom colour…", () => {
         const next = window.prompt(`Custom hex colour (e.g. #2a6fdc)`, clip.color ?? "");
