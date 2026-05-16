@@ -1008,6 +1008,14 @@ export default function App() {
       !multi && menuSeparator,
       menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
       menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
+      menuButtons(
+        multi ? `Length (${n})` : "Length",
+        [
+          { label: "÷2", title: "halve the clip's length (truncates if not looped)", onSelect: () => patchSelectedClips((c) => ({ length_bars: Math.max(0.25, c.length_bars / 2) })) },
+          { label: "×2", title: "double the clip's length (silent tail if not looped)", onSelect: () => patchSelectedClips((c) => ({ length_bars: c.length_bars * 2 })) },
+        ],
+        { hint: !multi ? `${clip.length_bars.toFixed(2).replace(/\.00$/, "")} bars` : undefined },
+      ),
       !multi && menuItem("Loop this clip", () => {
         const bpb = beatsPerBar();
         const start = clip.start_bars * bpb;
