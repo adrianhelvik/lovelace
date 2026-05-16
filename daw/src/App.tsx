@@ -5030,17 +5030,29 @@ export default function App() {
                   const selNotes = clips.reduce((m, c) => m + c.notes.length, 0);
                   const selBeats = clips.reduce((m, c) => m + c.length_bars * bpb, 0);
                   const selBars = selBeats / bpb;
+                  // Lone selection: surface the clip's explicit name (or "clip
+                  // N" fallback) so the footer doubles as a "what am I editing"
+                  // breadcrumb. Multi-selection drops the name (no single
+                  // sensible label) and shows just the counts.
+                  const lone = ids.size === 1 ? clips[0] : null;
                   return (
                     <span class="text-(--color-accent-bright)" title="selection totals">
-                      Sel: {ids.size} clip{ids.size === 1 ? "" : "s"} · {selNotes} note{selNotes === 1 ? "" : "s"} · {selBars.toFixed(selBars % 1 === 0 ? 0 : 2)} bars
+                      Sel:{lone ? ` "${(lone.name && lone.name.length > 0 ? lone.name : `clip ${lone.id}`)}" · ` : " "}{ids.size} clip{ids.size === 1 ? "" : "s"} · {selNotes} note{selNotes === 1 ? "" : "s"} · {selBars.toFixed(selBars % 1 === 0 ? 0 : 2)} bars
                     </span>
                   );
                 })()}
               </Show>
               <Show when={selectedClipIds().size === 0 && selectedTrackIds().size > 0}>
-                <span class="text-(--color-accent-bright)" title="selection totals">
-                  Sel: {selectedTrackIds().size} track{selectedTrackIds().size === 1 ? "" : "s"}
-                </span>
+                {(() => {
+                  const tids = selectedTrackIds();
+                  const tracks = s().tracks.filter((t) => tids.has(t.id));
+                  const lone = tracks.length === 1 ? tracks[0] : null;
+                  return (
+                    <span class="text-(--color-accent-bright)" title="selection totals">
+                      Sel:{lone ? ` "${lone.name}" · ` : " "}{tids.size} track{tids.size === 1 ? "" : "s"}
+                    </span>
+                  );
+                })()}
               </Show>
               <Show when={transport.state() === "playing"}>
                 {(() => {
