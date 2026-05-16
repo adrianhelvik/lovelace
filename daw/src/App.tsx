@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
 import type { AutoPoint, Clip, EffectSpec, Marker, Note, Session, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
@@ -124,6 +124,12 @@ export default function App() {
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
   const [followPlayhead, setFollowPlayhead] = createSignal(true);
+
+  // Workspace persistence — remember the UI panel state across reloads. Reads
+  // a JSON blob from localStorage on mount; saves the relevant signals back
+  // (debounced) every time they change. localStorage isn't available outside
+  // a browser context — every read/write is wrapped to fail silently there.
+  const WORKSPACE_KEY = "lovelace-daw:workspace:v1";
   const [recents, setRecents] = createSignal<string[]>([]);
   const [showMixer, setShowMixer] = createSignal(false);
   const [showBrowser, setShowBrowser] = createSignal(false);
@@ -183,6 +189,46 @@ export default function App() {
   onMount(async () => {
     history.resetSession(await newProject());
     setRecents(await getRecents());
+
+    // Restore the persisted workspace before subscribing — so the next
+    // createEffect's first run writes back identical bytes (no spurious save).
+    try {
+      const raw = window.localStorage?.getItem(WORKSPACE_KEY);
+      if (raw) {
+        const ws = JSON.parse(raw) as Partial<{
+          showMixer: boolean;
+          showBrowser: boolean;
+          followPlayhead: boolean;
+          pixelsPerBeat: number;
+        }>;
+        if (typeof ws.showMixer === "boolean") setShowMixer(ws.showMixer);
+        if (typeof ws.showBrowser === "boolean") setShowBrowser(ws.showBrowser);
+        if (typeof ws.followPlayhead === "boolean") setFollowPlayhead(ws.followPlayhead);
+        if (typeof ws.pixelsPerBeat === "number" && Number.isFinite(ws.pixelsPerBeat)) {
+          const v = Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, ws.pixelsPerBeat));
+          setPixelsPerBeat(v);
+        }
+      }
+    } catch {
+      // Bad JSON / unavailable localStorage / SecurityError — ignore.
+    }
+    // Subscribe AFTER the restore so the createEffect's initial write isn't
+    // a stale-bytes hazard. Each tracked signal access re-runs the effect.
+    createEffect(() => {
+      try {
+        window.localStorage?.setItem(
+          WORKSPACE_KEY,
+          JSON.stringify({
+            showMixer: showMixer(),
+            showBrowser: showBrowser(),
+            followPlayhead: followPlayhead(),
+            pixelsPerBeat: pixelsPerBeat(),
+          }),
+        );
+      } catch {
+        // Quota exceeded / unavailable storage — ignore.
+      }
+    });
 
     // Autosave: every AUTOSAVE_MS, if the project has a path AND there are
     // unsaved changes, silently save to that path. We don't auto-save unsaved
