@@ -402,14 +402,21 @@ export default function TrackHeader(props: Props): JSX.Element {
           <button
             class="shrink-0 h-4 px-1 rounded text-[9px] font-semibold leading-none hover:bg-(--color-panel-hi)"
             classList={{
-              "text-(--color-accent)": fxCount() > 0,
+              "text-(--color-accent)": fxCount() > 0 && !props.track.fx_bypass,
               "text-(--color-text-muted) hover:text-(--color-accent)": fxCount() === 0,
+              "text-(--color-text-muted) line-through": fxCount() > 0 && !!props.track.fx_bypass,
             }}
             onClick={(e) => {
               e.stopPropagation();
               props.onOpenEffectRack();
             }}
-            title={fxCount() > 0 ? `effect rack (${fxCount()})` : "effect rack"}
+            title={
+              fxCount() === 0
+                ? "effect rack"
+                : props.track.fx_bypass
+                  ? `effect rack (${fxCount()}) — BYPASSED`
+                  : `effect rack (${fxCount()})`
+            }
           >
             fx{fxCount() > 0 ? `·${fxCount()}` : ""}
           </button>
