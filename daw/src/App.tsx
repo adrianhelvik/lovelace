@@ -9,7 +9,7 @@ import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
 import type { UserEffectChain } from "./effects";
-import { addUserPreset, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
+import { addUserPreset, INSTRUMENT_PRESETS, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
 import { addUserPattern, loadUserPatterns, removeUserPattern } from "./patterns";
 import type { UserPattern } from "./patterns";
 import type { InstrumentPreset } from "./presets";
@@ -2230,6 +2230,41 @@ export default function App() {
     patchTracks(targetTrackIds(trackId), () => ({ color }));
   }
 
+  /** Map an instrument-preset category name → CSS hex colour. Distinct hues
+   *  picked to read well on the dark panel; tweak as needed without breaking
+   *  anything (the colour is only ever rendered, not interpreted). */
+  const CATEGORY_COLORS: Record<string, string> = {
+    Bass: "#c46e7a",
+    Lead: "#dcc06b",
+    Pluck: "#d99a5e",
+    Keys: "#c89b5a",
+    Organ: "#8fc06b",
+    Brass: "#d9a14a",
+    Pad: "#a87fdc",
+    FX: "#5fb8b8",
+    Bells: "#5f9fe0",
+    "Synth Drums": "#8a8f99",
+  };
+
+  /** Walk every non-folder track and set its colour to the hue tied to the
+   *  instrument's preset category. Tracks whose instrument expression doesn't
+   *  match any preset are left alone (their existing colour stays). */
+  function handleAutoColorTracksByCategory() {
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => {
+          if (t.is_group) return t;
+          const preset = INSTRUMENT_PRESETS.find((p) => p.expression === t.instrument);
+          const color = preset ? CATEGORY_COLORS[preset.category] : undefined;
+          return color ? { ...t, color } : t;
+        }),
+      };
+    });
+  }
+
   function handleToggleSolo(trackId: number, exclusive?: boolean) {
     if (exclusive) {
       // Alt-click — clear every other solo, force this track on. Toggles off
@@ -3613,6 +3648,7 @@ export default function App() {
                         : cur,
                     );
                   }}
+                  onAutoColorByCategory={handleAutoColorTracksByCategory}
                   onOpenEffectRack={(trackId) => {
                     setShowMixer(false);
                     setEffectRackTrackId(trackId);

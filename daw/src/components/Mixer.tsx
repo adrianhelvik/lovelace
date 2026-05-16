@@ -48,6 +48,11 @@ interface Props {
   /** Set fx_bypass on every (non-folder) track to `bypass`. Lets the user
    *  A/B the whole mix dry-vs-processed in one click. */
   onBulkFxBypass: (bypass: boolean) => void;
+  /** Walk every (non-folder) track and override its colour with a category
+   *  hue picked from the matching instrument preset (Bass = rose, Lead =
+   *  yellow, Pad = purple, …). Tracks whose instrument doesn't match a
+   *  preset are left alone. */
+  onAutoColorByCategory: () => void;
   onOpenEffectRack: (trackId: number) => void;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
@@ -426,6 +431,13 @@ export default function Mixer(props: Props): JSX.Element {
                 }
               >
                 {props.allFxBypassed ? "FX bypassed" : "Bypass FX"}
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => props.onAutoColorByCategory()}
+                title="colour every track by its instrument category (bass/lead/pad/…)"
+              >
+                Auto-color
               </button>
             </div>
           </div>
