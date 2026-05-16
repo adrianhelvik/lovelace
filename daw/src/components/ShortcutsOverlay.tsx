@@ -31,6 +31,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-Z`, "Undo"],
       [`${MOD}-Shift-Z / ${MOD}-Y`, "Redo"],
       ["?", "This help"],
+      [`${MOD}-P`, "Project info — title / author / notes"],
     ],
   },
   {

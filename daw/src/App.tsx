@@ -343,6 +343,12 @@ export default function App() {
           return;
         }
       }
+      if (mod && (e.key === "p" || e.key === "P")) {
+        // ⌘P opens the project-info modal — title / author / notes.
+        e.preventDefault();
+        setShowProjectInfo((v) => !v);
+        return;
+      }
       if (mod && (e.key === "s" || e.key === "S")) {
         e.preventDefault();
         if (e.shiftKey) handleSaveAs();
