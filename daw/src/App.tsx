@@ -1393,6 +1393,77 @@ export default function App() {
     });
   }
 
+  /** Move the selected clip(s) onto a brand-new track inserted immediately
+   *  after the rightmost source track. The new track inherits the source
+   *  track's instrument expression (and channel-strip basics — volume / pan
+   *  / fx — copied from the *anchor* clip's track) so the moved clips sound
+   *  identical. Source tracks lose the clips. Useful for splitting a part
+   *  out for independent processing without losing the channel-strip setup. */
+  function handleSendClipsToNewTrack() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const s = session();
+    if (!s) return;
+    // Anchor = the source track of the first selected clip (in track-order).
+    let anchorTrack: Track | null = null;
+    let lastSourceIdx = -1;
+    s.tracks.forEach((t, i) => {
+      const has = t.clips.some((c) => ids.has(c.id));
+      if (has) {
+        if (!anchorTrack) anchorTrack = t;
+        lastSourceIdx = i;
+      }
+    });
+    if (!anchorTrack) return;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      const trackId = nextId(cur.tracks.map((t) => t.id));
+      // Collect clips, strip them from the source tracks.
+      const collected: Clip[] = [];
+      const trackedSource: Track = anchorTrack!;
+      const updatedTracks = cur.tracks.map((t) => {
+        if (t.clips.some((c) => ids.has(c.id))) {
+          const moved = t.clips.filter((c) => ids.has(c.id));
+          collected.push(...moved);
+          return { ...t, clips: t.clips.filter((c) => !ids.has(c.id)) };
+        }
+        return t;
+      });
+      // Guarantee the anchor source still has at least one clip (the create-
+      // clip-via-empty-lane flow expects ≥1 per non-folder track).
+      if (!trackedSource.is_group) {
+        const idx = updatedTracks.findIndex((t) => t.id === trackedSource.id);
+        if (idx >= 0 && updatedTracks[idx]!.clips.length === 0) {
+          const clipId = nextId(
+            updatedTracks.flatMap((t) => t.clips.map((c) => c.id)).concat(collected.map((c) => c.id)),
+          );
+          updatedTracks[idx] = {
+            ...updatedTracks[idx]!,
+            clips: [{ id: clipId, start_bars: 0, length_bars: 1, notes: [] }],
+          };
+        }
+      }
+      const newTrack: Track = {
+        id: trackId,
+        name: `${trackedSource.name} (split)`,
+        instrument: trackedSource.instrument,
+        clips: collected,
+        volume: trackedSource.volume,
+        pan: trackedSource.pan,
+        transpose: trackedSource.transpose,
+        effects: trackedSource.effects ? trackedSource.effects.map((fx) => ({ ...fx })) : undefined,
+        color: trackedSource.color,
+        group_id: trackedSource.group_id,
+      };
+      const tracks = [...updatedTracks];
+      tracks.splice(lastSourceIdx + 1, 0, newTrack);
+      return { ...cur, tracks };
+    });
+    // Keep the selection — the clips are still the same instances, just on a
+    // different track now.
+  }
+
   /** Bake each selected clip's per-clip transforms (transpose / gain / loop /
    *  fade_in / fade_out) directly into its notes, then clear the transforms.
    *  After baking the clip plays the same but the note edits are first-class
@@ -1796,6 +1867,11 @@ export default function App() {
       menuItem(multi ? `Bake ${n} clips` : "Bake clip", () => handleBakeSelectedClips(), {
         hint: "flatten transpose/gain/loop/fades into notes",
       }),
+      menuItem(
+        multi ? `Send ${n} clips to a new track` : "Send to a new track",
+        () => handleSendClipsToNewTrack(),
+        { hint: "copies channel strip" },
+      ),
       menuItem(multi ? `Reset ${n} clips` : "Reset clip", () => handleResetSelectedClips(), {
         hint: "clears gain/transpose/fades/color/name",
       }),
