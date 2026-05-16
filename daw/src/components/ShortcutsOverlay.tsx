@@ -11,6 +11,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     title: "Transport",
     items: [
       ["Space", "Play / stop (stop rewinds to the start)"],
+      ["Shift-Space", "Stop · seek to bar 0 · play (always plays from the top)"],
       ["Esc", "Stop (or close the piano roll / mixer)"],
       ["L", "Toggle loop"],
       ["M", "Mute selected clip(s) — else selected track(s) — else show/hide the mixer"],

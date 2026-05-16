@@ -292,7 +292,18 @@ export default function App() {
 
       if (e.code === "Space" && !mod) {
         e.preventDefault();
-        handlePlayStop();
+        if (e.shiftKey) {
+          // Shift+Space — stop, seek to bar 0, play. Always starts fresh.
+          void (async () => {
+            const s = session();
+            if (!s) return;
+            if (transport.state() === "playing") await transport.stop();
+            await transport.seek(0, bpm());
+            await transport.play(s);
+          })();
+        } else {
+          handlePlayStop();
+        }
         return;
       }
       if (e.key === "Escape") {
