@@ -82,7 +82,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Home / End", "Seek to song start / end"],
       [", / .", "Nudge the playhead one bar earlier / later"],
       ["double-click clip", "Open the piano roll"],
-      ["right-click clip", "Context menu — edit · dup · split · slice · copy · colour · fades · crossfade · mute · loop · delete"],
+      ["right-click clip", "Context menu — edit · dup · split · trim · slice · copy · colour · fades · crossfade · mute · loop · delete"],
       ["drag clip / right edge", "Move (selection moves together) / resize"],
       ["Alt-drag clip", "Free move/resize — bypasses both magnetic snap and the grid"],
       ["drag empty lane", "Create a clip"],

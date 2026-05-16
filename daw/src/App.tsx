@@ -1890,6 +1890,20 @@ export default function App() {
         hint: "⌘D",
       }),
       menuItem("Split at playhead", () => handleSplitClip(clipId), { disabled: multi, hint: "⌘E" }),
+      ...(anySelectedClipContainsPlayhead()
+        ? [
+            menuItem(
+              multi ? `Trim end to playhead (${n})` : "Trim end to playhead",
+              () => handleTrimSelectedClipsToPlayhead("end"),
+              { hint: "drop right" },
+            ),
+            menuItem(
+              multi ? `Trim start to playhead (${n})` : "Trim start to playhead",
+              () => handleTrimSelectedClipsToPlayhead("start"),
+              { hint: "drop left" },
+            ),
+          ]
+        : []),
       !multi && clip.length_bars > 1.000001 &&
         menuItem(`Slice into ${Math.ceil(clip.length_bars - 1e-9)} bar clips`, () => handleSliceClipToBars(clipId)),
       multi &&
@@ -3527,6 +3541,92 @@ export default function App() {
         : cur,
     );
     selectClips(newClips.map((c) => c.id));
+  }
+
+  /** Snap the absolute playhead position to the split grid (quarter-bar in
+   *  beats — same convention as handleSplitClip). Shared by the trim-to-
+   *  playhead handlers and the menu-visibility check that decides whether
+   *  the trim items make sense for the current selection. */
+  function snappedPlayheadBeats(): number {
+    const s = session();
+    if (!s) return 0;
+    const bpb = s.time_signature[0];
+    const snapBeats = 0.25 * bpb;
+    return Math.round(transport.positionBeats(s.bpm) / snapBeats) * snapBeats;
+  }
+
+  /** True when at least one selected clip strictly contains the snapped
+   *  playhead — i.e. the trim-to-playhead gestures would actually change
+   *  something. Used to gate the menu items so they don't appear inert. */
+  function anySelectedClipContainsPlayhead(): boolean {
+    const s = session();
+    if (!s) return false;
+    const ids = selectedClipIds();
+    if (ids.size === 0) return false;
+    const bpb = s.time_signature[0];
+    const ph = snappedPlayheadBeats();
+    for (const t of s.tracks) {
+      for (const c of t.clips) {
+        if (!ids.has(c.id)) continue;
+        const start = c.start_bars * bpb;
+        const end = start + c.length_bars * bpb;
+        if (ph > start + 1e-6 && ph < end - 1e-6) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Trim each selected clip at the playhead, keeping the side indicated by
+   *  `side`: "end" keeps the left half (drops material *after* the playhead),
+   *  "start" keeps the right half (drops material *before* the playhead).
+   *  Clips that don't contain the snapped playhead are left untouched, so the
+   *  gesture is safe to run over a heterogeneous selection. */
+  function handleTrimSelectedClipsToPlayhead(side: "start" | "end") {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const s = session();
+    if (!s) return;
+    const bpb = beatsPerBar();
+    const ph = snappedPlayheadBeats();
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id)) return c;
+            const start = c.start_bars * bpb;
+            const end = start + c.length_bars * bpb;
+            if (ph <= start + 1e-6 || ph >= end - 1e-6) return c;
+            if (side === "end") {
+              const newLenBeats = ph - start;
+              return {
+                ...c,
+                length_bars: newLenBeats / bpb,
+                notes: c.notes
+                  .filter((n) => n.start_beats < newLenBeats - 1e-6)
+                  .map((n) => ({
+                    ...n,
+                    length_beats: Math.min(n.length_beats, newLenBeats - n.start_beats),
+                  })),
+              };
+            }
+            const dropBeats = ph - start;
+            const newLenBeats = end - ph;
+            return {
+              ...c,
+              start_bars: ph / bpb,
+              length_bars: newLenBeats / bpb,
+              notes: c.notes
+                .filter((n) => n.start_beats >= dropBeats - 1e-6)
+                .map((n) => ({ ...n, start_beats: n.start_beats - dropBeats })),
+            };
+          }),
+        })),
+      };
+    });
   }
 
   /** Collect the selected clips with the index of the track each lives on. */
