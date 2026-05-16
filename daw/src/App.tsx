@@ -7,6 +7,7 @@ import { createTrackMeters } from "./trackMeters";
 import { createSessionHistory } from "./history";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
+import { effectDef } from "./effects";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
 import {
   bounceToWav,
@@ -2251,6 +2252,17 @@ export default function App() {
                 onSetAutomationView={handleSetAutomationView}
                 onChangeTrackDelay={handleChangeTrackDelay}
                 bpm={bpm()}
+                onDropInstrument={handleChangeInstrument}
+                onDropEffect={(trackId, kind) => {
+                  const t = session()?.tracks.find((tt) => tt.id === trackId);
+                  if (!t) return;
+                  const def = effectDef(kind);
+                  if (!def) return;
+                  handleEffectsChainChange(trackId, [
+                    ...(t.effects ?? []),
+                    { kind: def.kind, params: def.params.map((p) => p.default) },
+                  ]);
+                }}
                 onCreateClipAt={handleCreateClipAt}
                 clipSnapBars={clipSnapBars()}
                 onChangeSnap={setClipSnapBars}

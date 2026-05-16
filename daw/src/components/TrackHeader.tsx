@@ -71,6 +71,10 @@ interface Props {
   /** Set the per-track timing offset (beats; -ve = earlier, +ve = later).
    *  Pass `0` to clear. Fans out to the whole selection at the App layer. */
   onChangeDelay: (delayBeats: number) => void;
+  /** Browser sidebar dropped an instrument expression on this header. */
+  onDropInstrument: (expression: string) => void;
+  /** Browser sidebar dropped an effect kind on this header (append to chain). */
+  onDropEffect: (effectKind: string) => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -125,6 +129,41 @@ export default function TrackHeader(props: Props): JSX.Element {
     const d = resizeDelta();
     return d === null ? props.height : Math.max(60, Math.min(400, resizeStartH + d));
   };
+
+  // --- drop targets for the browser sidebar ----------------------------
+  const INSTR_MIME = "application/x-lovelace-instrument";
+  const FX_MIME = "application/x-lovelace-effect";
+  const [dragOverKind, setDragOverKind] = createSignal<"instrument" | "effect" | null>(null);
+  function dragHasOurMime(e: DragEvent): "instrument" | "effect" | null {
+    const types = e.dataTransfer?.types;
+    if (!types) return null;
+    if (Array.from(types).includes(INSTR_MIME)) return "instrument";
+    if (Array.from(types).includes(FX_MIME)) return "effect";
+    return null;
+  }
+  function onDragOver(e: DragEvent) {
+    const k = dragHasOurMime(e);
+    if (!k) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    if (dragOverKind() !== k) setDragOverKind(k);
+  }
+  function onDragLeave() {
+    setDragOverKind(null);
+  }
+  function onDrop(e: DragEvent) {
+    const k = dragHasOurMime(e);
+    if (!k) return;
+    e.preventDefault();
+    setDragOverKind(null);
+    if (k === "instrument") {
+      const expr = e.dataTransfer?.getData(INSTR_MIME);
+      if (expr) props.onDropInstrument(expr);
+    } else {
+      const kind = e.dataTransfer?.getData(FX_MIME);
+      if (kind) props.onDropEffect(kind);
+    }
+  }
 
   function onContextMenu(e: MouseEvent) {
     // Leave the text fields' native copy/paste menu alone.
@@ -255,7 +294,8 @@ export default function TrackHeader(props: Props): JSX.Element {
       class="relative flex items-stretch gap-2 border-b border-(--color-border) shrink-0 sticky left-0 z-10 group"
       classList={{
         "bg-(--color-panel-hi)": props.selected,
-        "bg-(--color-surface)": !props.selected,
+        "bg-(--color-surface)": !props.selected && dragOverKind() == null,
+        "bg-(--color-accent)/20 outline outline-2 outline-(--color-accent) -outline-offset-2": dragOverKind() != null,
       }}
       style={{
         width: `${props.width}px`,
@@ -264,6 +304,14 @@ export default function TrackHeader(props: Props): JSX.Element {
       }}
       onContextMenu={onContextMenu}
       onClick={onHeaderClick}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      title={dragOverKind() === "instrument"
+        ? "Drop to apply this instrument to the track"
+        : dragOverKind() === "effect"
+          ? "Drop to append this effect to the track"
+          : undefined}
     >
       <span
         class="inline-block w-1.5 my-1.5 rounded-sm shrink-0 cursor-pointer hover:brightness-125 hover:w-2 transition-all"

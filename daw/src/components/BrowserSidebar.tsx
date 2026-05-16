@@ -76,6 +76,26 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     });
   }
 
+  // Drag-and-drop: each tile sets a custom MIME type so a track header can
+  // accept it as a drop and apply / append directly. We set both the custom
+  // type (carries the payload) and `text/plain` (fallback so the browser
+  // shows a drag image and other tracks-of-thought drop targets see *some*
+  // text).
+  const INSTR_MIME = "application/x-lovelace-instrument";
+  const FX_MIME = "application/x-lovelace-effect";
+  function onInstrumentDragStart(e: DragEvent, expression: string, label: string) {
+    if (!e.dataTransfer) return;
+    e.dataTransfer.setData(INSTR_MIME, expression);
+    e.dataTransfer.setData("text/plain", label);
+    e.dataTransfer.effectAllowed = "copy";
+  }
+  function onEffectDragStart(e: DragEvent, kind: string, label: string) {
+    if (!e.dataTransfer) return;
+    e.dataTransfer.setData(FX_MIME, kind);
+    e.dataTransfer.setData("text/plain", label);
+    e.dataTransfer.effectAllowed = "copy";
+  }
+
   const instrumentHasAnyMatch = () => PRESET_CATEGORIES.some((c) => presetsIn(c).length > 0);
 
   return (
@@ -185,10 +205,12 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                           {(p) => (
                             <li>
                               <button
-                                class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors"
+                                class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
                                 onClick={() => applyInstrument(p.expression)}
-                                title={p.description}
+                                title={`${p.description}\n\nClick to apply to “Apply to” track, or drag onto a track header.`}
                                 disabled={effectiveTargetId() == null}
+                                draggable={true}
+                                onDragStart={(e) => onInstrumentDragStart(e, p.expression, p.name)}
                               >
                                 <span class="text-xs leading-tight">{p.name}</span>
                                 <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
@@ -216,10 +238,12 @@ export default function BrowserSidebar(props: Props): JSX.Element {
               {(def) => (
                 <li>
                   <button
-                    class="w-full flex flex-col items-start px-3 py-1.5 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors"
+                    class="w-full flex flex-col items-start px-3 py-1.5 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
                     onClick={() => addEffect(def.kind)}
-                    title={def.description}
+                    title={`${def.description}\n\nClick to append to “Apply to” track, or drag onto a track header.`}
                     disabled={effectiveTargetId() == null}
+                    draggable={true}
+                    onDragStart={(e) => onEffectDragStart(e, def.kind, def.label)}
                   >
                     <span class="text-xs leading-tight">{def.label}</span>
                     <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">

@@ -115,6 +115,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Effect rack ON / BYP", "Enable or bypass an effect (kept in the chain)"],
       ["Effect rack ↑ / ↓ / ✕", "Reorder · remove an effect"],
       ["Apply to ▾ (sidebar)", "Which track the next sidebar pick lands on"],
+      ["drag tile → track header", "Apply instrument / append effect to that track"],
     ],
   },
 ];

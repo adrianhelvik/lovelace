@@ -102,6 +102,10 @@ interface Props {
   onSetAutomationView: (trackId: number, param: string | undefined) => void;
   /** Set per-track timing offset (beats; -ve = earlier, +ve = later). */
   onChangeTrackDelay: (trackId: number, delayBeats: number) => void;
+  /** Browser sidebar dropped an instrument expression on a track header. */
+  onDropInstrument: (trackId: number, expression: string) => void;
+  /** Browser sidebar dropped an effect kind on a track header (append). */
+  onDropEffect: (trackId: number, effectKind: string) => void;
   /** Tempo in BPM — passed through so the track context menu can render the
    *  per-track delay value as ms. */
   bpm: number;
@@ -293,6 +297,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         automationView={track.automation_view}
                         onChangeDelay={(b) => props.onChangeTrackDelay(track.id, b)}
                         bpm={props.bpm}
+                        onDropInstrument={(expr) => props.onDropInstrument(track.id, expr)}
+                        onDropEffect={(kind) => props.onDropEffect(track.id, kind)}
                       />
                       <TrackLane
                         track={track}
