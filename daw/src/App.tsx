@@ -908,6 +908,43 @@ export default function App() {
     patchSelectedClips(() => ({ color }));
   }
 
+  /** For each selected clip, drop notes that start at or past the clip's
+   *  end (`length_bars * beats_per_bar`), and shorten any note that extends
+   *  past the end down to fit. Useful after dragging a clip shorter — the
+   *  hidden tail of notes is destroyed once you commit. (Notes that start
+   *  before 0, which can't happen via the UI, are also clamped to 0 so the
+   *  invariant holds.) */
+  function handleCropSelectedClipsToSpan() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const bpb = beatsPerBar();
+    const EPS = 1e-9;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id)) return c;
+            const span = c.length_bars * bpb;
+            const cropped = c.notes
+              .map((n) => {
+                const start = Math.max(0, n.start_beats);
+                if (start >= span - EPS) return null;
+                const end = Math.min(start + n.length_beats, span);
+                if (end <= start + EPS) return null;
+                return { ...n, start_beats: start, length_beats: end - start };
+              })
+              .filter((n): n is NonNullable<typeof n> => n !== null);
+            return { ...c, notes: cropped };
+          }),
+        })),
+      };
+    });
+  }
+
   /** Retrograde each selected clip's notes — mirror their start times within
    *  the clip's beat span. Note lengths / pitches / velocities stay. Mirrors
    *  the piano-roll Reverse but acts per-clip from the arrangement. */
@@ -1119,6 +1156,7 @@ export default function App() {
       !multi && menuSeparator,
       menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
       menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
+      menuItem(multi ? `Crop notes to span (${n} clips)` : "Crop notes to span", () => handleCropSelectedClipsToSpan()),
       menuButtons(
         multi ? `Length (${n})` : "Length",
         [
