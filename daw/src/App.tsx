@@ -1067,6 +1067,34 @@ export default function App() {
     );
   }
 
+  /** Strip every non-note attribute from each selected clip — gain, transpose,
+   *  fades, colour, mute, loop, name — back to defaults. Notes survive. The
+   *  "fresh start" gesture after experimenting with a clip's settings. */
+  function handleResetSelectedClips() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id)) return c;
+            return {
+              id: c.id,
+              start_bars: c.start_bars,
+              length_bars: c.length_bars,
+              notes: c.notes,
+              // name / muted / transpose / loop / gain / fade_*  / color all dropped.
+            };
+          }),
+        })),
+      };
+    });
+  }
+
   /** Hard-quantize every note in the selected clips to the nearest 1/divisor
    *  beat boundary (e.g. divisor=4 = sixteenth notes, divisor=1 = quarter
    *  notes, divisor=2 = eighth notes). Note lengths are quantized to the same
@@ -1457,6 +1485,9 @@ export default function App() {
         }
       }, { hint: "⇧L" }),
       menuSeparator,
+      menuItem(multi ? `Reset ${n} clips` : "Reset clip", () => handleResetSelectedClips(), {
+        hint: "clears gain/transpose/fades/color/name",
+      }),
       menuItem(multi ? `Delete ${n} clips` : "Delete clip", () => handleRemoveSelectedClips(), {
         danger: true,
         hint: "⌫",
