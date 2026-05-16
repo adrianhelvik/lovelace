@@ -948,6 +948,13 @@ export default function App() {
       !multi && menuSeparator,
       menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
       menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
+      !multi && menuItem("Loop this clip", () => {
+        const bpb = beatsPerBar();
+        const start = clip.start_bars * bpb;
+        const end = (clip.start_bars + clip.length_bars) * bpb;
+        void transport.setLoopRegion(start, end, bpm());
+        if (!transport.loopEnabled()) void transport.toggleLoop(bpm());
+      }),
       menuSeparator,
       menuItem(multi ? `Delete ${n} clips` : "Delete clip", () => handleRemoveSelectedClips(), {
         danger: true,
