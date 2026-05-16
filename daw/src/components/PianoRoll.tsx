@@ -134,6 +134,21 @@ export default function PianoRoll(props: Props): JSX.Element {
     });
     return identifyChord(pitches);
   });
+  /** Lowest..highest pitch across non-muted notes, formatted "C3..G5".
+   *  Empty / all-muted clips read as null (the indicator hides). For a
+   *  single-pitch clip we just show that one pitch (no "..."). */
+  const pitchRange = createMemo<string | null>(() => {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const n of props.clip.notes) {
+      if (n.muted) continue;
+      if (n.pitch < lo) lo = n.pitch;
+      if (n.pitch > hi) hi = n.pitch;
+    }
+    if (!Number.isFinite(lo)) return null;
+    if (lo === hi) return midiToName(lo);
+    return `${midiToName(lo)}..${midiToName(hi)}`;
+  });
   /** Pitches a fresh click should add: just `[snapPitch(p)]`, or the whole
    *  chord rooted there when chord mode is on. Out-of-range / duplicate
    *  pitches are dropped. */
@@ -1141,6 +1156,9 @@ export default function PianoRoll(props: Props): JSX.Element {
           </h2>
           <span class="text-xs text-(--color-text-muted) font-mono whitespace-nowrap">
             {props.clip.notes.length} note{props.clip.notes.length === 1 ? "" : "s"}
+            <Show when={pitchRange()}>
+              {" "}· <span class="text-(--color-text)" title="lowest..highest pitch in this clip">{pitchRange()}</span>
+            </Show>
             <Show when={selection().size > 0}>
               {" "}
               · <span class="text-(--color-accent-bright)">{selection().size} sel</span>
