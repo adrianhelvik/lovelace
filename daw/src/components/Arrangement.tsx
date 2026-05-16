@@ -123,6 +123,8 @@ interface Props {
   onToggleSoloDefeat: (trackId: number) => void;
   /** Toggle a track's fx_bypass flag. */
   onToggleFxBypass: (trackId: number) => void;
+  /** Replace the clip selection with every clip on `trackId`. */
+  onSelectAllClipsOnTrack: (trackId: number) => void;
   /** Tempo in BPM — passed through so the track context menu can render the
    *  per-track delay value as ms. */
   bpm: number;
@@ -342,6 +344,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onResetTrack={() => props.onResetTrack(track.id)}
                         onToggleSoloDefeat={() => props.onToggleSoloDefeat(track.id)}
                         onToggleFxBypass={() => props.onToggleFxBypass(track.id)}
+                        onSelectAllClipsOnTrack={() => props.onSelectAllClipsOnTrack(track.id)}
                       />
                       <TrackLane
                         track={track}

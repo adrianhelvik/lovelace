@@ -89,6 +89,9 @@ interface Props {
   /** Reset volume/pan/transpose/delay/effects/automation to defaults. Fans out
    *  to the selection at the App layer. */
   onResetTrack: () => void;
+  /** Select every clip on this track (replaces any current clip selection).
+   *  Cheap multi-select gesture for "operate on the whole track's content". */
+  onSelectAllClipsOnTrack: () => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -193,9 +196,14 @@ export default function TrackHeader(props: Props): JSX.Element {
     if (!props.selected) props.onSelect(false, false);
     const n = props.selected ? props.selectedCount : 1; // effective target count
     const multi = n > 1;
+    const clipCount = props.track.clips.length;
     openContextMenu(e, [
       menuItem("Browse instruments…", () => props.onOpenLibrary()),
       !multi && menuItem("Save instrument as preset…", () => props.onSaveAsPreset()),
+      !multi && clipCount > 0 && menuItem(
+        clipCount === 1 ? "Select 1 clip on this track" : `Select ${clipCount} clips on this track`,
+        () => props.onSelectAllClipsOnTrack(),
+      ),
       menuItem(
         fxCount() > 0 ? `Effect rack (${fxCount()})…` : "Effect rack…",
         () => props.onOpenEffectRack(),

@@ -2753,6 +2753,11 @@ export default function App() {
                   const next = !session()?.tracks.find((t) => t.id === trackId)?.fx_bypass;
                   patchTracks(targetTrackIds(trackId), () => ({ fx_bypass: next }));
                 }}
+                onSelectAllClipsOnTrack={(trackId) => {
+                  const t = session()?.tracks.find((tt) => tt.id === trackId);
+                  if (!t) return;
+                  selectClips(t.clips.map((c) => c.id));
+                }}
                 onDropEffect={(trackId, kind) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);
                   if (!t) return;
