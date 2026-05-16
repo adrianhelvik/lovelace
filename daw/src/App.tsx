@@ -2538,6 +2538,40 @@ export default function App() {
     return renamed;
   }
 
+  /** Sort tracks alphabetically by name, with folders bundled with their
+   *  members. Each top-level group (folder + its members) is treated as a
+   *  unit: the folder's name decides the unit's position, members keep their
+   *  internal alphabetical order. Top-level non-folder tracks slot in by
+   *  their own names. Stable for ties — the original order acts as
+   *  tie-breaker. */
+  function handleSortTracksAlphabetically() {
+    const s = session();
+    if (!s) return;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      // Build units: each is either a top-level track or [group, …members].
+      type Unit = { name: string; tracks: Track[]; originalIdx: number };
+      const units: Unit[] = [];
+      cur.tracks.forEach((t, idx) => {
+        if (t.group_id != null) return; // folded into its group below
+        if (t.is_group) {
+          const members = cur.tracks.filter((x) => x.group_id === t.id);
+          // Sort members alphabetically within the group.
+          members.sort((a, b) => a.name.localeCompare(b.name));
+          units.push({ name: t.name, tracks: [t, ...members], originalIdx: idx });
+        } else {
+          units.push({ name: t.name, tracks: [t], originalIdx: idx });
+        }
+      });
+      units.sort((a, b) => {
+        const c = a.name.localeCompare(b.name);
+        return c !== 0 ? c : a.originalIdx - b.originalIdx;
+      });
+      return { ...cur, tracks: units.flatMap((u) => u.tracks) };
+    });
+  }
+
   /** Reset every non-folder track's row height to the default, and uncollapse
    *  anything currently collapsed. Cheap cleanup after an exploratory session
    *  where heights have drifted out of uniformity. */
@@ -4042,6 +4076,7 @@ export default function App() {
                   onRemoveEmptyClips={handleRemoveEmptyClips}
                   onResetTrackHeights={handleResetTrackHeights}
                   onAutoNameTracks={handleAutoNameTracks}
+                  onSortTracksAlpha={handleSortTracksAlphabetically}
                   onOpenEffectRack={(trackId) => {
                     setShowMixer(false);
                     setEffectRackTrackId(trackId);

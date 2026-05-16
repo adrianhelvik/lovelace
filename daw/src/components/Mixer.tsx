@@ -64,6 +64,9 @@ interface Props {
    *  ("track 3", "Untitled", empty) to the matching instrument preset's name.
    *  Returns the count of renames so the caller can surface a toast. */
   onAutoNameTracks: () => number;
+  /** Sort tracks alphabetically by name, keeping folders before their
+   *  members (so groups remain contiguous and named in alphabetical order). */
+  onSortTracksAlpha: () => void;
   onOpenEffectRack: (trackId: number) => void;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
@@ -476,6 +479,13 @@ export default function Mixer(props: Props): JSX.Element {
                 title="rename generic 'track N' tracks to match their instrument preset"
               >
                 Auto-name
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => props.onSortTracksAlpha()}
+                title="sort tracks alphabetically by name (folders stay above their members)"
+              >
+                Sort A–Z
               </button>
             </div>
           </div>
