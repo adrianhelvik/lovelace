@@ -328,7 +328,25 @@ export default function Clip(props: Props): JSX.Element {
         e.preventDefault();
         props.onDropPattern?.(props.clip.id, json);
       }}
-      title="drag to move · shift-click to multi-select · drag either edge to resize · double-click to edit notes"
+      title={(() => {
+        // Hover tooltip — show the clip's content summary alongside the
+        // drag/resize hints. Empty clips still surface the gestures so a
+        // fresh clip isn't bare on hover.
+        const n = props.clip.notes.length;
+        const summary = (() => {
+          if (n === 0) return "(empty)";
+          let lo = Infinity, hi = -Infinity;
+          for (const nn of props.clip.notes) {
+            lo = Math.min(lo, nn.pitch);
+            hi = Math.max(hi, nn.pitch);
+          }
+          const NAMES = ["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"];
+          const fmt = (p: number) => `${NAMES[p % 12]}${Math.floor(p / 12) - 1}`;
+          return `${n} note${n === 1 ? "" : "s"} · ${fmt(lo)}–${fmt(hi)}`;
+        })();
+        const base = "drag to move · shift-click to multi-select · drag either edge to resize · double-click to edit notes";
+        return `${summary}\n${base}`;
+      })()}
     >
       <div class="absolute inset-0 bg-gradient-to-b from-white/10 to-black/20 pointer-events-none" />
       <Show when={fadeInFrac() > 1e-4}>
