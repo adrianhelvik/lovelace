@@ -398,6 +398,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
                 color: None,
                 muted: false,
                 notes,
+                comment: None,
             }],
             muted: false,
             solo: false,
@@ -576,6 +577,7 @@ mod tests {
                             Note { pitch: 64, start_beats: 1.0, length_beats: 0.5, velocity: 1.0, muted: false },
                             Note { pitch: 67, start_beats: 2.0, length_beats: 2.0, velocity: 0.25, muted: false },
                         ],
+                        comment: None,
                     }],
                 },
                 Track {
@@ -614,6 +616,7 @@ mod tests {
                             color: None,
                             muted: false,
                             notes: vec![Note { pitch: 36, start_beats: 0.0, length_beats: 4.0, velocity: 0.9, muted: false }],
+                            comment: None,
                         },
                         Clip {
                             id: 3,
@@ -628,6 +631,7 @@ mod tests {
                             color: None,
                             muted: true, // muted clip → its note must be skipped
                             notes: vec![Note { pitch: 38, start_beats: 0.0, length_beats: 4.0, velocity: 0.9, muted: false }],
+                            comment: None,
                         },
                     ],
                 },
@@ -695,6 +699,7 @@ mod tests {
                     color: None,
                     muted: false,
                     notes: vec![Note { pitch: 69, start_beats: 0.5, length_beats: 0.5, velocity: 0.5, muted: false }],
+                    comment: None,
                 }],
             }],
         };

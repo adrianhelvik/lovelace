@@ -1498,6 +1498,16 @@ export default function App() {
         }
       }, { hint: "⇧L" }),
       menuSeparator,
+      !multi && menuItem(
+        clip.comment && clip.comment.length > 0 ? "Comment… (edit)" : "Comment…",
+        () => {
+          const next = window.prompt(`Comment for this clip`, clip.comment ?? "");
+          if (next == null) return;
+          const trimmed = next.trim();
+          patchSelectedClips(() => ({ comment: trimmed.length === 0 ? undefined : trimmed }));
+        },
+        { hint: clip.comment && clip.comment.length > 0 ? `📝 ${clip.comment.slice(0, 24)}${clip.comment.length > 24 ? "…" : ""}` : undefined },
+      ),
       menuItem(multi ? `Reset ${n} clips` : "Reset clip", () => handleResetSelectedClips(), {
         hint: "clears gain/transpose/fades/color/name",
       }),

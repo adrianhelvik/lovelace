@@ -287,6 +287,10 @@ pub struct Clip {
     /// colour in the UI. Purely cosmetic — not used by the emitter.
     #[serde(default)]
     pub color: Option<String>,
+    /// Free-form clip annotation ("this is the breakdown" / "try -2 semis").
+    /// Distinct from MIDI `notes`. Cosmetic; emitter / MIDI export ignore it.
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 impl Default for Clip {
@@ -304,6 +308,7 @@ impl Default for Clip {
             fade_in_beats: 0.0,
             fade_out_beats: 0.0,
             color: None,
+            comment: None,
         }
     }
 }
@@ -861,6 +866,7 @@ mod tests {
                             muted: false,
                         },
                     ],
+                    comment: None,
                 }],
             }],
         }
@@ -1003,6 +1009,7 @@ mod tests {
                             velocity: 0.7,
                             muted: false,
                         }],
+                        comment: None,
                     }],
                 },
                 Track {
@@ -1055,6 +1062,7 @@ mod tests {
                                 muted: false,
                             },
                         ],
+                        comment: None,
                     }],
                 },
             ],
@@ -1191,6 +1199,7 @@ mod tests {
                             velocity: 0.8,
                             muted: false,
                         }],
+                        comment: None,
                     },
                     Clip {
                         id: 2,
@@ -1211,6 +1220,7 @@ mod tests {
                             velocity: 0.8,
                             muted: false,
                         }],
+                        comment: None,
                     },
                 ],
             }],
@@ -1299,6 +1309,7 @@ mod tests {
                             velocity: 0.8,
                             muted: false,
                         }],
+                        comment: None,
                     },
                     Clip {
                         id: 2,
@@ -1319,6 +1330,7 @@ mod tests {
                             velocity: 0.8,
                             muted: false,
                         }],
+                        comment: None,
                     },
                 ],
             }],
@@ -1368,6 +1380,7 @@ mod tests {
                 Note { pitch: 67, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false },
                 Note { pitch: 72, start_beats: 1.0, length_beats: 1.0, velocity: 0.8, muted: false },
             ],
+            comment: None,
         }];
         let lace = session.to_lace().expect("polyphonic clip must emit");
         // At least 4 lanes: the 3-note chord forces 3, and the C5 melody note
@@ -1486,6 +1499,7 @@ mod tests {
                     color: None,
                     muted: false,
                     notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel, muted: false }],
+                    comment: None,
                 }],
             }],
         };
@@ -1555,6 +1569,7 @@ mod tests {
                         velocity: 0.7,
                         muted: false,
                     }],
+                    comment: None,
                 }],
             }],
         };
@@ -1859,6 +1874,7 @@ mod tests {
                 gain: 1.0,
                 color: None,
                 muted: false,
+                comment: None,
             },
             Clip {
                 id: 2,
@@ -1873,6 +1889,7 @@ mod tests {
                 gain: 1.0,
                 color: None,
                 muted: true,
+                comment: None,
             },
         ];
         let lace = session.to_lace().expect("emit");

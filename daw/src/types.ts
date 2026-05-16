@@ -33,6 +33,10 @@ export interface Clip {
   fade_out_beats?: number;
   /** Optional clip colour (CSS hex) overriding the track colour. Cosmetic. */
   color?: string;
+  /** Free-form clip comment — production annotations ("this is the
+   *  breakdown", "try -2 semis"). Distinct from `notes`, which is the MIDI
+   *  payload. Cosmetic; ignored by emit and MIDI export. */
+  comment?: string;
 }
 
 export interface EffectSpec {

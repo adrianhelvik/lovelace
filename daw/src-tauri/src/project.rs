@@ -139,6 +139,7 @@ pub fn default_session() -> Session {
                         muted: false,
                     },
                 ],
+                comment: None,
             }],
         }],
     }

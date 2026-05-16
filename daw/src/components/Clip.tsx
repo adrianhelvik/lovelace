@@ -336,6 +336,14 @@ export default function Clip(props: Props): JSX.Element {
             {Math.round((props.clip.gain ?? 1) * 100)}%
           </span>
         </Show>
+        <Show when={props.clip.comment && props.clip.comment.length > 0}>
+          <span
+            class="shrink-0 px-1 rounded bg-black/30 text-[9px] leading-tight"
+            title={`Clip comment:\n${props.clip.comment}`}
+          >
+            📝
+          </span>
+        </Show>
       </div>
       <button
         class="absolute top-0.5 right-5 w-4 h-4 rounded text-[10px] leading-none transition-colors"
