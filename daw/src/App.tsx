@@ -113,6 +113,9 @@ export default function App() {
   let clipDragMagnets: number[] = [];
   let clipDragAnchorLen = 0;
   const [clipDragDelta, setClipDragDelta] = createSignal<number | null>(null);
+  const [clipDragTrackDelta, setClipDragTrackDelta] = createSignal<number | null>(null);
+  // Anchor track index captured at drag start, for the cross-track math.
+  let clipDragAnchorTi = 0;
 
   const selectClips = (ids: Iterable<number>) => setSelectedClipIds(new Set<number>(ids));
   const clearClipSelection = () => setSelectedClipIds(new Set<number>());
@@ -2760,27 +2763,44 @@ export default function App() {
     clipDragOrigins = new Map();
     const magnets: number[] = [0];
     const bpb = s.time_signature[0];
-    for (const t of s.tracks) {
+    clipDragAnchorTi = 0;
+    s.tracks.forEach((t, ti) => {
       for (const c of t.clips) {
         if (ids.has(c.id)) {
-          clipDragOrigins.set(c.id, c.start_bars);
-          if (c.id === anchorClipId) clipDragAnchorLen = c.length_bars;
+          clipDragOrigins!.set(c.id, c.start_bars);
+          if (c.id === anchorClipId) {
+            clipDragAnchorLen = c.length_bars;
+            clipDragAnchorTi = ti;
+          }
         } else {
           magnets.push(c.start_bars, c.start_bars + c.length_bars);
         }
       }
-    }
+    });
     magnets.push(transport.positionBeats(s.bpm) / bpb);
     for (const m of s.markers ?? []) magnets.push(m.bar);
     clipDragMagnets = magnets;
     setClipDragDelta(0);
+    setClipDragTrackDelta(0);
   }
 
-  function handleClipMoveMove(anchorClipId: number, dxBars: number, freeMove: boolean) {
+  function handleClipMoveMove(anchorClipId: number, dxBars: number, freeMove: boolean, dyPx: number = 0) {
     const origins = clipDragOrigins;
     if (!origins) return;
     const anchorOrigin = origins.get(anchorClipId);
     if (anchorOrigin === undefined) return;
+    // Cross-track move: round dyPx to a track-row delta (TRACK_HEIGHT = 100).
+    // Clamp so the anchor still lands in [0, tracks.length-1]. Folder rows
+    // are valid targets — the commit step skips clips trying to land on one
+    // (folders can't hold clips), so dragging over them is harmless.
+    const s = session();
+    if (s) {
+      const lanePitchPx = 100;
+      const rawDy = Math.round(dyPx / lanePitchPx);
+      const minDy = -clipDragAnchorTi;
+      const maxDy = s.tracks.length - 1 - clipDragAnchorTi;
+      setClipDragTrackDelta(Math.max(minDy, Math.min(maxDy, rawDy)));
+    }
     const rawStart = anchorOrigin + dxBars;
     // Hold Alt: skip both magnetic and grid snap — fully free placement.
     if (freeMove) {
@@ -2808,29 +2828,63 @@ export default function App() {
   function handleClipMoveEnd() {
     const origins = clipDragOrigins;
     const delta = clipDragDelta();
+    const trackDelta = clipDragTrackDelta() ?? 0;
     clipDragOrigins = null;
     clipDragMagnets = [];
     setClipDragDelta(null);
-    if (!origins || delta === null || Math.abs(delta) < 1e-9) return;
+    setClipDragTrackDelta(null);
+    if (!origins) return;
+    const noTimeMove = delta === null || Math.abs(delta) < 1e-9;
+    const noTrackMove = trackDelta === 0;
+    if (noTimeMove && noTrackMove) return;
+    const timeDelta = delta ?? 0;
     history.beginTransaction();
-    setSession((cur) =>
-      cur
-        ? {
-            ...cur,
-            tracks: cur.tracks.map((t) =>
-              t.clips.some((c) => origins.has(c.id))
-                ? {
-                    ...t,
-                    clips: t.clips.map((c) => {
-                      const o = origins.get(c.id);
-                      return o === undefined ? c : { ...c, start_bars: Math.max(0, o + delta) };
-                    }),
-                  }
-                : t,
-            ),
+    setSession((cur) => {
+      if (!cur) return cur;
+      // First pass — for each track, peel off the dragged clips, then push
+      // them onto their destination track (source-index + trackDelta, but
+      // never landing on a folder; folder rows fall through to the next
+      // non-folder slot in the drag direction).
+      const tracks = cur.tracks.map((t) => ({ ...t, clips: t.clips.slice() }));
+      // Buckets to relocate. Each entry: { destIdx, clip }.
+      const moves: Array<{ destIdx: number; clip: Clip }> = [];
+      tracks.forEach((t, srcIdx) => {
+        const keep: Clip[] = [];
+        for (const c of t.clips) {
+          const o = origins.get(c.id);
+          if (o === undefined) {
+            keep.push(c);
+            continue;
           }
-        : cur,
-    );
+          const shifted: Clip = { ...c, start_bars: Math.max(0, o + timeDelta) };
+          if (trackDelta === 0) {
+            keep.push(shifted);
+            continue;
+          }
+          // Cross-track move: find a non-folder destination in the desired
+          // direction starting from srcIdx + trackDelta. If none, stay put.
+          let destIdx = Math.max(0, Math.min(tracks.length - 1, srcIdx + trackDelta));
+          const step = trackDelta > 0 ? 1 : -1;
+          while (
+            destIdx >= 0 &&
+            destIdx < tracks.length &&
+            tracks[destIdx]!.is_group
+          ) {
+            destIdx += step;
+          }
+          if (destIdx < 0 || destIdx >= tracks.length || tracks[destIdx]!.is_group) {
+            keep.push(shifted);
+            continue;
+          }
+          moves.push({ destIdx, clip: shifted });
+        }
+        t.clips = keep;
+      });
+      // Drop into the destinations. We let id collisions live since the moved
+      // clip keeps its id — it just changed tracks.
+      for (const { destIdx, clip } of moves) tracks[destIdx]!.clips.push(clip);
+      return { ...cur, tracks };
+    });
   }
 
   /** Nudge the selected clip(s) by `dBars` along the timeline and/or `dTrack`
@@ -3720,6 +3774,7 @@ export default function App() {
                 clipSnapBars={clipSnapBars()}
                 onChangeSnap={setClipSnapBars}
                 clipDragDeltaBars={clipDragDelta()}
+                clipDragDeltaTracks={clipDragTrackDelta()}
                 onClipMoveStart={handleClipMoveStart}
                 onClipMoveMove={handleClipMoveMove}
                 onClipMoveEnd={handleClipMoveEnd}

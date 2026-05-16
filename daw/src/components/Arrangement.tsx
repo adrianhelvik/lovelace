@@ -149,8 +149,10 @@ interface Props {
   onChangeSnap: (snapBars: number) => void;
   /** Live arrangement move-drag offset (bars), or null when idle. */
   clipDragDeltaBars: number | null;
+  /** Live vertical move-drag delta in tracks (signed). */
+  clipDragDeltaTracks: number | null;
   onClipMoveStart: (anchorClipId: number) => void;
-  onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean) => void;
+  onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean, dyPx: number) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
   onResizeClipLeft: (clipId: number, newStartBars: number) => void;
@@ -395,6 +397,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         selectedClipIds={props.selectedClipIds}
                         clipSnapBars={props.clipSnapBars}
                         clipDragDeltaBars={props.clipDragDeltaBars}
+                        clipDragDeltaTracks={props.clipDragDeltaTracks}
+                        rowPitchPx={TRACK_HEIGHT}
                         onSelectClip={props.onSelectClip}
                         onOpenClip={props.onOpenClip}
                         onToggleClipMute={props.onToggleClipMute}

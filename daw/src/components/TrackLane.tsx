@@ -52,6 +52,11 @@ interface Props {
   clipSnapBars: number;
   /** Live arrangement move-drag offset (bars), or null when idle. */
   clipDragDeltaBars: number | null;
+  /** Live vertical move-drag delta in tracks (negative = up), or null. */
+  clipDragDeltaTracks: number | null;
+  /** Row pitch in pixels for the cross-track drag math (App's average row
+   *  height). */
+  rowPitchPx: number;
   onSelectClip: (clipId: number, additive: boolean) => void;
   onOpenClip: (clipId: number) => void;
   onToggleClipMute: (clipId: number) => void;
@@ -61,7 +66,7 @@ interface Props {
   onLaneContextMenu: (trackId: number, barsRaw: number, e: MouseEvent) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
   onClipMoveStart: (anchorClipId: number) => void;
-  onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean) => void;
+  onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean, dyPx: number) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
   /** Commit a new clip start (left-edge resize: trims/extends from the left). */
@@ -172,6 +177,8 @@ export default function TrackLane(props: Props): JSX.Element {
                 locked={!!props.track.locked}
                 snapBars={props.clipSnapBars}
                 dragDeltaBars={props.clipDragDeltaBars}
+                dragDeltaTracks={props.clipDragDeltaTracks}
+                rowPitchPx={props.rowPitchPx}
                 live={live()}
                 onSelect={(additive) => props.onSelectClip(clip.id, additive)}
                 onOpen={() => props.onOpenClip(clip.id)}

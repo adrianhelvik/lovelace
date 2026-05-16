@@ -23,6 +23,13 @@ interface Props {
    *  commit happens once on pointer-up so the session isn't churned mid-drag
    *  (which would tear down this element via `<For>` reconciliation). */
   dragDeltaBars?: number | null;
+  /** Vertical track-index delta for the in-progress drag (negative = up).
+   *  Cosmetic only — moves the floating clip ghost so the user can see the
+   *  intended target lane. Commit happens at pointer-up. */
+  dragDeltaTracks?: number | null;
+  /** Approximate row height used for cross-track drag math. App-supplied so
+   *  Clip can render its vertical drag offset and compute dy → tracks. */
+  rowPitchPx?: number;
   /** Click. `additive` (shift-click) toggles this clip in/out of the
    *  selection without starting a drag. */
   onSelect?: (additive: boolean) => void;
@@ -34,8 +41,10 @@ interface Props {
   /** A move drag began on this clip. */
   onMoveStart?: (anchorClipId: number) => void;
   /** Move-drag progress: `dxBars` is the *unsnapped* delta from drag start.
-   *  `freeMove` is true when the user holds Alt to bypass snap-to-grid. */
-  onMoveMove?: (anchorClipId: number, dxBars: number, freeMove: boolean) => void;
+   *  `freeMove` is true when the user holds Alt to bypass snap-to-grid.
+   *  `dyPx` is the vertical pixel delta from drag start (App turns it into a
+   *  track-index delta using the row pitch). */
+  onMoveMove?: (anchorClipId: number, dxBars: number, freeMove: boolean, dyPx: number) => void;
   /** The move drag ended — commit whatever `dragDeltaBars` settled on. */
   onMoveEnd?: () => void;
   /** Commit a new clip length (right-edge resize ends — single setSession). */
@@ -91,9 +100,14 @@ export default function Clip(props: Props): JSX.Element {
     props.selected && props.dragDeltaBars != null
       ? props.dragDeltaBars * props.beatsPerBar * props.pixelsPerBeat
       : 0;
+  const moveOffsetYPx = () =>
+    props.selected && props.dragDeltaTracks != null && props.rowPitchPx
+      ? props.dragDeltaTracks * props.rowPitchPx
+      : 0;
 
   const [dragState, setDragState] = createSignal<DragState>(null);
   let pointerStartX = 0;
+  let pointerStartY = 0;
 
   const noteRange = createMemo(() => {
     if (props.clip.notes.length === 0) return { min: 60, max: 72 };
@@ -179,6 +193,7 @@ export default function Clip(props: Props): JSX.Element {
     props.onSelect?.(false);
     if (props.locked) return; // locked tracks: select, but no drag
     pointerStartX = e.clientX;
+    pointerStartY = e.clientY;
     setDragState({ kind: "move" });
     props.onMoveStart?.(props.clip.id);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -214,7 +229,8 @@ export default function Clip(props: Props): JSX.Element {
     const dxBars = (e.clientX - pointerStartX) / (props.beatsPerBar * props.pixelsPerBeat);
     altHeld = e.altKey;
     if (d.kind === "move") {
-      props.onMoveMove?.(props.clip.id, dxBars, e.altKey);
+      const dyPx = e.clientY - pointerStartY;
+      props.onMoveMove?.(props.clip.id, dxBars, e.altKey, dyPx);
     } else if (d.kind === "resizeLeft") {
       setLeftDeltaBars(dxBars);
     } else {
@@ -276,7 +292,11 @@ export default function Clip(props: Props): JSX.Element {
       style={{
         left: `${baseLeftPx()}px`,
         width: `${widthPx()}px`,
-        transform: moveOffsetPx() !== 0 ? `translateX(${moveOffsetPx()}px)` : undefined,
+        transform:
+          moveOffsetPx() !== 0 || moveOffsetYPx() !== 0
+            ? `translate(${moveOffsetPx()}px, ${moveOffsetYPx()}px)`
+            : undefined,
+        "z-index": moveOffsetYPx() !== 0 ? 20 : undefined,
         "background-color": props.clip.color ?? props.trackColor,
         "box-shadow": "inset 0 1px 0 rgba(255,255,255,0.08), 0 1px 2px rgba(0,0,0,0.3)",
       }}
