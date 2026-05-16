@@ -2635,6 +2635,10 @@ export default function App() {
                 onSaveTrackInstrumentAsPreset={handleSaveTrackInstrumentAsPreset}
                 onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
                 onResetTrack={handleResetTrack}
+                onToggleSoloDefeat={(trackId) => {
+                  const next = !session()?.tracks.find((t) => t.id === trackId)?.solo_defeat;
+                  patchTracks(targetTrackIds(trackId), () => ({ solo_defeat: next }));
+                }}
                 onDropEffect={(trackId, kind) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);
                   if (!t) return;

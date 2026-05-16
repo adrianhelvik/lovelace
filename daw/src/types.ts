@@ -97,6 +97,9 @@ export interface Track {
    *  Applied at emit time as a shift on every clip's note start, with the
    *  resulting absolute start clamped at 0. Default 0. */
   delay_beats?: number;
+  /** When true, the track is exempt from solo — it stays audible even when
+   *  other tracks are soloed (the "click-track" override). Mute still works. */
+  solo_defeat?: boolean;
 }
 
 /** One breakpoint of a parameter-automation curve. `beat` is the absolute

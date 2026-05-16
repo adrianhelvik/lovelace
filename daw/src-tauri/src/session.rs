@@ -118,6 +118,11 @@ pub struct Track {
     /// in negative time). Default 0.
     #[serde(default)]
     pub delay_beats: f64,
+    /// When true, this track is exempt from solo: it plays even when other
+    /// tracks are soloed (a "click-track" override). The track's own solo
+    /// flag becomes moot. Mute still silences it as usual.
+    #[serde(default)]
+    pub solo_defeat: bool,
 }
 
 /// One breakpoint of a parameter-automation curve. `beat` is the absolute
@@ -369,11 +374,20 @@ impl Session {
         // a member whose folder is muted counts as muted.
         let any_solo = self.tracks.iter().any(|t| t.solo);
         let track_active = |t: &Track| -> bool {
+            if t.muted {
+                return false;
+            }
+            // solo_defeat exempts a track from the solo system — it stays
+            // audible regardless of who else is soloed.
+            if t.solo_defeat {
+                let g = group_of(t);
+                return !g.is_some_and(|g| g.muted);
+            }
             let g = group_of(t);
             if any_solo {
                 t.solo || g.is_some_and(|g| g.solo)
             } else {
-                !t.muted && !g.is_some_and(|g| g.muted)
+                !g.is_some_and(|g| g.muted)
             }
         };
         // Volume contributed by a track's parent folder (1.0 when none).
@@ -795,6 +809,7 @@ mod tests {
                 automation: Default::default(),
                 automation_view: None,
                 delay_beats: 0.0,
+                solo_defeat: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -950,6 +965,7 @@ mod tests {
                     automation: Default::default(),
                     automation_view: None,
                     delay_beats: 0.0,
+                    solo_defeat: false,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -990,6 +1006,7 @@ mod tests {
                     automation: Default::default(),
                     automation_view: None,
                     delay_beats: 0.0,
+                    solo_defeat: false,
                     color: None,
                     clips: vec![Clip {
                         id: 2,
@@ -1131,6 +1148,7 @@ mod tests {
                 automation: Default::default(),
                 automation_view: None,
                 delay_beats: 0.0,
+                solo_defeat: false,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1236,6 +1254,7 @@ mod tests {
                 automation: Default::default(),
                 automation_view: None,
                 delay_beats: 0.0,
+                solo_defeat: false,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1427,6 +1446,7 @@ mod tests {
                 automation: Default::default(),
                 automation_view: None,
                 delay_beats: 0.0,
+                solo_defeat: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1487,6 +1507,7 @@ mod tests {
                 automation: Default::default(),
                 automation_view: None,
                 delay_beats: 0.0,
+                solo_defeat: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -2114,6 +2135,27 @@ mod tests {
     }
 
     #[test]
+    fn solo_defeat_keeps_track_audible_when_others_soloed() {
+        // multi_track_session emits both tracks in the section line (e.g.
+        // 't_1:1bars + t_2:1bars'). Without a solo, both are present. When
+        // track 1 is soloed and track 2 isn't, t_2 disappears. solo_defeat
+        // on track 2 brings it back.
+        let mut s = multi_track_session();
+        s.tracks[0].solo = true;
+        s.tracks[1].solo_defeat = false;
+        let lace = s.to_lace().expect("emit");
+        // Section participants are introduced as "tN:Mbars".
+        let in_section = |lace: &str, prefix: &str| lace.contains(&format!("{prefix}:")) ;
+        assert!(in_section(&lace, "t_1"), "t_1 should be present: {lace}");
+        assert!(!in_section(&lace, "t_2"), "t_2 expected silenced: {lace}");
+
+        s.tracks[1].solo_defeat = true;
+        let lace2 = s.to_lace().expect("emit");
+        assert!(in_section(&lace2, "t_1"), "t_1 still present: {lace2}");
+        assert!(in_section(&lace2, "t_2"), "solo_defeat should keep t_2 audible: {lace2}");
+    }
+
+    #[test]
     fn clip_gain_scales_note_velocity() {
         let mut session = three_note_session();
         session.tracks[0].clips[0].gain = 0.5;
@@ -2247,6 +2289,7 @@ mod tests {
                 automation: Default::default(),
                 automation_view: None,
                 delay_beats: 0.0,
+                solo_defeat: false,
                 color: None,
                 clips: vec![],
             }],

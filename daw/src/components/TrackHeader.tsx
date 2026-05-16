@@ -33,6 +33,8 @@ interface Props {
   onToggleMute: () => void;
   /** Toggle solo. `exclusive` = Alt-click — clear other solos, force this on. */
   onToggleSolo: (exclusive?: boolean) => void;
+  /** Toggle the solo-defeat flag (track is exempt from the solo system). */
+  onToggleSoloDefeat: () => void;
   onOpenLibrary: () => void;
   onOpenEffectRack: () => void;
   onChangeVolume: (next: number) => void;
@@ -209,6 +211,11 @@ export default function TrackHeader(props: Props): JSX.Element {
         multi ? (props.track.locked ? `Unlock ${n} tracks` : `Lock ${n} tracks`)
               : (props.track.locked ? "Unlock track" : "Lock track (no move / resize)"),
         () => props.onToggleLock(),
+      ),
+      menuItem(
+        multi ? (props.track.solo_defeat ? `Stop solo-defeating ${n} tracks` : `Solo-defeat ${n} tracks`)
+              : (props.track.solo_defeat ? "Stop solo-defeating" : "Solo defeat (always audible)"),
+        () => props.onToggleSoloDefeat(),
       ),
       menuSeparator,
       menuSwatches(multi ? `Colour (${n} tracks)` : "Colour", CLIP_COLORS, props.track.color, props.onChangeColor, {
