@@ -78,7 +78,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["←/→", "Nudge selection by one grid cell"],
       ["↑/↓ (Shift = octave)", "Transpose selection"],
       ["Backspace / Delete", "Delete selection"],
-      ["Notes ▾ menu", "Quantize · Humanize · Legato · Strum · To scale · Arpeggiate"],
+      ["Notes ▾ menu", "Quantize · Humanize · Legato · Strum · Length · Velocity · Arpeggiate"],
       ["drag velocity bar", "Set a note's velocity (Shift-drag = ramp across notes)"],
       ["Ghost notes", "Faint notes from other clips show the surrounding arrangement"],
       ["Scale picker", "Highlight in-scale rows; new/dragged notes snap to it"],

@@ -838,6 +838,23 @@ export default function PianoRoll(props: Props): JSX.Element {
     setSelection(new Set<number>(made.map((_, k) => base + k)));
   }
 
+  /** Multiply or replace each target note's length. `mode` is either a scale
+   *  factor ({k:"scale", factor}) or an absolute set ({k:"set", beats}).
+   *  Length is clamped to [1/256, the clip's beat span] so a note never
+   *  vanishes or runs past the clip. */
+  function transformTargetLengths(mode: { k: "scale"; factor: number } | { k: "set"; beats: number }) {
+    const target = transformTargetIndices();
+    if (target.size === 0) return;
+    const spanBeats = props.clip.length_bars * props.beatsPerBar;
+    const notes = props.clip.notes.map((n, i) => {
+      if (!target.has(i)) return n;
+      const wanted = mode.k === "scale" ? n.length_beats * mode.factor : mode.beats;
+      const maxLen = Math.max(1 / 256, spanBeats - n.start_beats);
+      return { ...n, length_beats: Math.max(1 / 256, Math.min(wanted, maxLen)) };
+    });
+    commitNotes(notes);
+  }
+
   /** Retrograde: mirror the target notes' positions in time within their
    *  bounding span — the last note becomes the first, etc. Pitches and lengths
    *  are kept; only start times flip. (Needs ≥2 distinct positions to matter.) */
@@ -1229,6 +1246,16 @@ export default function PianoRoll(props: Props): JSX.Element {
                     <option value={v}>×{v}</option>
                   ))}
                 </select>
+              </div>
+              <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
+                <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Length</div>
+                <div class="grid grid-cols-5 gap-1">
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => transformTargetLengths({ k: "scale", factor: 2 })} title="double each note's length">×2</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => transformTargetLengths({ k: "scale", factor: 0.5 })} title="halve each note's length">÷2</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => transformTargetLengths({ k: "set", beats: 1 })} title="set every note to 1/4 (1 beat)">1/4</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => transformTargetLengths({ k: "set", beats: 0.5 })} title="set every note to 1/8 (½ beat)">1/8</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => transformTargetLengths({ k: "set", beats: 0.25 })} title="set every note to 1/16 (¼ beat)">1/16</button>
+                </div>
               </div>
               <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
                 <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Velocity</div>
