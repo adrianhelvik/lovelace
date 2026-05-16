@@ -1915,6 +1915,22 @@ export default function App() {
       menuSwatches(multi ? `Colour (${n} clips)` : "Colour", CLIP_COLORS, clip.color, handleColorSelectedClips, {
         clearLabel: "Track colour",
       }),
+      ...((): ReturnType<typeof menuItem>[] => {
+        // Select all clips whose effective colour matches this one. Useful
+        // when colour is used semantically (chorus / verse / bridge) and you
+        // want to grab the whole role across the arrangement.
+        const targetColor = clip.color ?? resolveTrackColor(info.trackIdx);
+        const matches: number[] = [];
+        s.tracks.forEach((t, ti) => {
+          const trackEff = resolveTrackColor(ti);
+          for (const c of t.clips) {
+            const eff = c.color ?? trackEff;
+            if (eff === targetColor) matches.push(c.id);
+          }
+        });
+        if (matches.length <= 1) return [];
+        return [menuItem(`Select all of this colour (${matches.length})`, () => selectClips(matches))];
+      })(),
       menuItem("🎲 Random colour", () => handleColorSelectedClips(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
       menuItem("Custom colour…", () => {
         const next = window.prompt(`Custom hex colour (e.g. #2a6fdc)`, clip.color ?? "");
