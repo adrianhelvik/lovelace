@@ -656,6 +656,25 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes(notes);
   }
 
+  /** Quantize the *starts* of target notes to the grid but leave their lengths
+   *  alone — useful when a part is rhythmically off but the note durations are
+   *  intentionally varied (sustain held until a specific point). Honors the
+   *  same `quantizeStrength` as the full quantize. */
+  function quantizeStartsOnly() {
+    const sel = selection();
+    const strength = quantizeStrength();
+    const q64 = (v: number) => Math.round(v * 64) / 64;
+    const toward = (v: number, target: number) => q64(v + (target - v) * strength);
+    const apply = (n: Note) => ({
+      ...n,
+      start_beats: Math.max(0, toward(n.start_beats, snap(n.start_beats))),
+    });
+    const notes = props.clip.notes.map((n, i) =>
+      sel.size === 0 || sel.has(i) ? apply(n) : n,
+    );
+    commitNotes(notes);
+  }
+
   const clipTranspose = () => props.clip.transpose ?? 0;
   /** Set the clip's non-destructive pitch offset (clamped to ±4 octaves);
    *  `undefined` when it lands on 0 so the project file stays tidy. */
@@ -1378,6 +1397,7 @@ export default function PianoRoll(props: Props): JSX.Element {
               </div>
               <div class="flex items-center gap-1">
                 <button class="chip-button hover:chip-button-hover px-2 flex-1" onClick={quantizeNotes} title="snap start & length toward the grid">Quantize</button>
+                <button class="chip-button hover:chip-button-hover px-1.5" onClick={quantizeStartsOnly} title="snap only the note starts toward the grid — keep their lengths">Starts</button>
                 <select
                   class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent) font-mono"
                   value={quantizeStrength()}
