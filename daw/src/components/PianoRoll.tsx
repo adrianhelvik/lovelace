@@ -446,17 +446,27 @@ export default function PianoRoll(props: Props): JSX.Element {
       const dyRows =
         Math.floor(eventToGridXY(e).y / ROW_HEIGHT) -
         Math.floor(d.pointerStartGridY / ROW_HEIGHT);
+      // Modifier locks while dragging:
+      //   Shift held  → pitch is locked (vertical motion ignored)
+      //   ⌘ / Ctrl    → time is locked (horizontal motion ignored)
+      const lockPitch = e.shiftKey;
+      const lockTime = e.metaKey || e.ctrlKey;
       // Snap the *delta* (anchored on the first note) so the group keeps shape.
       const anchor = d.origins[0]!;
-      const dx = snap(Math.max(0, anchor.startBeats + dxRaw)) - anchor.startBeats;
+      const dx = lockTime
+        ? 0
+        : snap(Math.max(0, anchor.startBeats + dxRaw)) - anchor.startBeats;
       const byIndex = new Map(d.origins.map((o) => [o.index, o]));
       const notes = props.clip.notes.map((n, i) => {
         const o = byIndex.get(i);
         if (!o) return n;
+        const newPitch = lockPitch
+          ? o.pitch
+          : snapPitch(Math.max(MIN_PITCH, Math.min(MAX_PITCH, o.pitch - dyRows)));
         return {
           ...n,
           start_beats: Math.max(0, o.startBeats + dx),
-          pitch: snapPitch(Math.max(MIN_PITCH, Math.min(MAX_PITCH, o.pitch - dyRows))),
+          pitch: newPitch,
         };
       });
       commitNotes(notes);

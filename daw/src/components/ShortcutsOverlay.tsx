@@ -73,6 +73,8 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Step toggle", "Click cells to toggle fixed-length notes (drum-style)"],
       ["click ruler", "Move the playhead"],
       ["drag note / right edge", "Move / resize (a selection moves together)"],
+      ["… while dragging: Shift", "Lock pitch (horizontal only)"],
+      ["… while dragging: ⌘/Ctrl", "Lock time (vertical only)"],
       ["right-click note", "Context menu — mute / un-mute · delete (acts on the selection)"],
       ["Shift-click / Shift-drag", "Add to selection / rubber-band select"],
       [`${MOD}-A`, "Select all notes"],
