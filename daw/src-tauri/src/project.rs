@@ -101,6 +101,7 @@ pub fn default_session() -> Session {
             automation_view: None,
             delay_beats: 0.0,
             solo_defeat: false,
+            fx_bypass: false,
             color: None,
             clips: vec![Clip {
                 id: 1,

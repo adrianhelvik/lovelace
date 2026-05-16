@@ -123,6 +123,12 @@ pub struct Track {
     /// flag becomes moot. Mute still silences it as usual.
     #[serde(default)]
     pub solo_defeat: bool,
+    /// When true, the whole effects chain is bypassed at emit time (kept in
+    /// the rack so it can be flipped back on). Per-effect `enabled` flags are
+    /// honoured underneath this — fx_bypass just short-circuits the whole
+    /// chain. Useful for A/B-ing the dry track signal vs the processed one.
+    #[serde(default)]
+    pub fx_bypass: bool,
 }
 
 /// One breakpoint of a parameter-automation curve. `beat` is the absolute
@@ -400,9 +406,11 @@ impl Session {
 
         for t in self.tracks.iter().filter(|t| !t.is_group) {
             let mut body = t.instrument.clone();
-            for fx in t.effects.iter().filter(|fx| fx.enabled) {
-                body.push_str(" -> ");
-                body.push_str(&fx.to_call(beats_per_bar));
+            if !t.fx_bypass {
+                for fx in t.effects.iter().filter(|fx| fx.enabled) {
+                    body.push_str(" -> ");
+                    body.push_str(&fx.to_call(beats_per_bar));
+                }
             }
             buf.push_str(&format!("synth s_{} {{\n  out = {}\n}}\n\n", t.id, body));
         }
@@ -810,6 +818,7 @@ mod tests {
                 automation_view: None,
                 delay_beats: 0.0,
                 solo_defeat: false,
+                fx_bypass: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -966,6 +975,7 @@ mod tests {
                     automation_view: None,
                     delay_beats: 0.0,
                     solo_defeat: false,
+                    fx_bypass: false,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -1007,6 +1017,7 @@ mod tests {
                     automation_view: None,
                     delay_beats: 0.0,
                     solo_defeat: false,
+                    fx_bypass: false,
                     color: None,
                     clips: vec![Clip {
                         id: 2,
@@ -1149,6 +1160,7 @@ mod tests {
                 automation_view: None,
                 delay_beats: 0.0,
                 solo_defeat: false,
+                fx_bypass: false,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1255,6 +1267,7 @@ mod tests {
                 automation_view: None,
                 delay_beats: 0.0,
                 solo_defeat: false,
+                fx_bypass: false,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1447,6 +1460,7 @@ mod tests {
                 automation_view: None,
                 delay_beats: 0.0,
                 solo_defeat: false,
+                fx_bypass: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1508,6 +1522,7 @@ mod tests {
                 automation_view: None,
                 delay_beats: 0.0,
                 solo_defeat: false,
+                fx_bypass: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -2135,6 +2150,21 @@ mod tests {
     }
 
     #[test]
+    fn fx_bypass_skips_the_whole_chain_at_emit() {
+        let mut s = three_note_session();
+        s.tracks[0].effects = vec![EffectSpec {
+            kind: "reverb".into(),
+            params: vec![0.5, 0.3, 0.5],
+            ..Default::default()
+        }];
+        let with_fx = s.to_lace().expect("emit");
+        assert!(with_fx.contains("reverb(0.5"), "expected reverb in chain: {with_fx}");
+        s.tracks[0].fx_bypass = true;
+        let bypassed = s.to_lace().expect("emit");
+        assert!(!bypassed.contains("reverb("), "fx_bypass should skip the chain: {bypassed}");
+    }
+
+    #[test]
     fn solo_defeat_keeps_track_audible_when_others_soloed() {
         // multi_track_session emits both tracks in the section line (e.g.
         // 't_1:1bars + t_2:1bars'). Without a solo, both are present. When
@@ -2290,6 +2320,7 @@ mod tests {
                 automation_view: None,
                 delay_beats: 0.0,
                 solo_defeat: false,
+                fx_bypass: false,
                 color: None,
                 clips: vec![],
             }],

@@ -100,6 +100,9 @@ export interface Track {
   /** When true, the track is exempt from solo — it stays audible even when
    *  other tracks are soloed (the "click-track" override). Mute still works. */
   solo_defeat?: boolean;
+  /** When true, the whole FX chain is bypassed at emit time (kept in the rack
+   *  so it can be flipped back on). Useful for A/B-ing dry vs processed. */
+  fx_bypass?: boolean;
 }
 
 /** One breakpoint of a parameter-automation curve. `beat` is the absolute

@@ -414,6 +414,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
             automation_view: None,
             delay_beats: 0.0,
             solo_defeat: false,
+            fx_bypass: false,
             color: None,
         });
     }
@@ -554,6 +555,7 @@ mod tests {
                     automation_view: None,
                     delay_beats: 0.0,
                     solo_defeat: false,
+                    fx_bypass: false,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -593,6 +595,7 @@ mod tests {
                     automation_view: None,
                     delay_beats: 0.0,
                     solo_defeat: false,
+                    fx_bypass: false,
                     color: None,
                     clips: vec![
                         Clip {
@@ -673,6 +676,7 @@ mod tests {
                 automation_view: None,
                 delay_beats: 0.0,
                 solo_defeat: false,
+                fx_bypass: false,
                 color: None,
                 clips: vec![Clip {
                     id: 1,

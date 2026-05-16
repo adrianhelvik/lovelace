@@ -35,6 +35,8 @@ interface Props {
   onToggleSolo: (exclusive?: boolean) => void;
   /** Toggle the solo-defeat flag (track is exempt from the solo system). */
   onToggleSoloDefeat: () => void;
+  /** Toggle the fx_bypass flag (whole FX chain off at emit). */
+  onToggleFxBypass: () => void;
   onOpenLibrary: () => void;
   onOpenEffectRack: () => void;
   onChangeVolume: (next: number) => void;
@@ -189,6 +191,12 @@ export default function TrackHeader(props: Props): JSX.Element {
       menuItem(
         fxCount() > 0 ? `Effect rack (${fxCount()})…` : "Effect rack…",
         () => props.onOpenEffectRack(),
+      ),
+      fxCount() > 0 && menuItem(
+        multi
+          ? (props.track.fx_bypass ? `Re-enable FX (${n})` : `Bypass FX (${n})`)
+          : (props.track.fx_bypass ? "Re-enable FX chain" : "Bypass FX chain"),
+        () => props.onToggleFxBypass(),
       ),
       !multi && fxCount() > 0 && menuItem("Save FX chain as preset…", () => props.onSaveChainAsPreset()),
       menuSeparator,
