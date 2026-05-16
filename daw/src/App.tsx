@@ -854,8 +854,10 @@ export default function App() {
             : Math.max(...sel.map((c) => c.start_bars + c.length_bars)) * bpb;
           void transport.seek(Math.max(0, targetBeats), bpm());
         }
-      } else if (!mod && e.key === "Home") {
-        // Home — seek to bar 0.
+      } else if (!mod && (e.key === "Home" || e.key === "r" || e.key === "R")) {
+        // Home / R — rewind to bar 0. The "R" alias is a nod to FL's
+        // rewind-the-tape gesture; useful when the Home key isn't on the
+        // primary cluster of a small / TKL keyboard.
         if (editingClipId() == null) {
           e.preventDefault();
           void transport.seek(0, bpm());
