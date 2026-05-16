@@ -1,4 +1,5 @@
 import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
+import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import { formatBBT } from "../transport";
 import type { Marker, PlayState } from "../types";
 import Meter from "./Meter";
@@ -138,6 +139,41 @@ export default function TransportBar(props: Props): JSX.Element {
     const n = Number(bpmDraft());
     if (Number.isFinite(n) && n >= 20 && n <= 300) props.onChangeBpm(n);
     setBpmEditing(false);
+  }
+  /** Clamp a tempo change to the same 20..300 BPM window the +/- buttons
+   *  use, and round to one decimal so we don't accumulate floating-point
+   *  drift after repeated halve/double cycles. */
+  function setBpmClamped(next: number) {
+    const v = Math.max(20, Math.min(300, next));
+    props.onChangeBpm(Math.round(v * 10) / 10);
+  }
+  function onBpmContextMenu(e: MouseEvent) {
+    e.preventDefault();
+    const isInt = Math.abs(props.bpm - Math.round(props.bpm)) < 1e-6;
+    const half = props.bpm / 2;
+    const double = props.bpm * 2;
+    openContextMenu(e, [
+      menuItem(`Halve (${half.toFixed(half % 1 === 0 ? 0 : 1)} BPM)`, () => setBpmClamped(half), {
+        disabled: half < 20,
+        hint: "÷2",
+      }),
+      menuItem(`Double (${double.toFixed(double % 1 === 0 ? 0 : 1)} BPM)`, () => setBpmClamped(double), {
+        disabled: double > 300,
+        hint: "×2",
+      }),
+      menuSeparator,
+      menuItem("Round to integer", () => setBpmClamped(Math.round(props.bpm)), {
+        disabled: isInt,
+        hint: isInt ? "(already integer)" : `→ ${Math.round(props.bpm)}`,
+      }),
+      menuSeparator,
+      menuItem("Type a precise BPM…", () => {
+        const raw = window.prompt("BPM (20 – 300, one decimal)", String(props.bpm));
+        if (raw == null) return;
+        const n = Number(raw.trim());
+        if (Number.isFinite(n)) setBpmClamped(n);
+      }),
+    ]);
   }
   function cancelBpm() {
     setBpmEditing(false);
@@ -439,13 +475,14 @@ export default function TransportBar(props: Props): JSX.Element {
             <button
               class="px-1.5 py-1 rounded text-xs font-mono tabular text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
               onClick={startBpmEdit}
+              onContextMenu={onBpmContextMenu}
               onWheel={(e) => {
                 e.preventDefault();
                 const step = e.shiftKey ? 5 : 1;
                 const dir = e.deltaY < 0 ? 1 : -1;
                 props.onChangeBpm(Math.max(20, Math.min(300, props.bpm + dir * step)));
               }}
-              title="click to edit · scroll to nudge (shift = ±5)"
+              title="click to edit · right-click for halve/double/round · scroll to nudge (shift = ±5)"
             >
               {props.bpm.toFixed(props.bpm % 1 === 0 ? 0 : 1)}{" "}
               <span class="text-[10px]">BPM</span>
