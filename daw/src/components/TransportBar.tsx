@@ -389,6 +389,31 @@ export default function TransportBar(props: Props): JSX.Element {
           </span>
         </div>
 
+        {/* Beat-pulse dots — one tiny dot per beat in the bar, lit on the
+            currently-playing beat. Cheap visual metronome for verifying
+            tempo / time-signature feel at a glance. Hidden when stopped. */}
+        <Show when={isPlaying()}>
+          <div class="flex items-center gap-0.5 ml-1" title="current beat in the bar">
+            <For each={Array.from({ length: props.beatsPerBar }, (_, i) => i)}>
+              {(beatIdx) => {
+                const live = () => {
+                  const b = Math.floor(props.positionBeats) % props.beatsPerBar;
+                  return b === beatIdx;
+                };
+                return (
+                  <span
+                    class="w-1.5 h-1.5 rounded-full transition-colors"
+                    classList={{
+                      "bg-(--color-accent-bright)": live(),
+                      "bg-(--color-border)": !live(),
+                    }}
+                  />
+                );
+              }}
+            </For>
+          </div>
+        </Show>
+
         <div class="flex items-center gap-1 ml-1">
           <Show
             when={!bpmEditing()}
