@@ -159,6 +159,19 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [arpOctaves, setArpOctaves] = createSignal(1);
   const [arpGate, setArpGate] = createSignal(0.5);
   const [stepMode, setStepMode] = createSignal(false);
+  const [pcColors, setPcColors] = createSignal(false);
+
+  /** Distinct hue per pitch class (C, C♯, … B). Picked to be visually
+   *  distinguishable on the dark panel; not paired with the standard 12-tone
+   *  spectral wheel — those tend to muddy on similar-luminance pairs. */
+  const PC_COLORS = [
+    "#e85d75", "#e8a155", "#d6c44b", "#9bcc4a", // C  C♯ D  D♯
+    "#5fc77a", "#4ec3b8", "#5aa9e8", "#7d8de8", // E  F  F♯ G
+    "#a575e8", "#cc6dca", "#d75aa3", "#d77a7a", // G♯ A  A♯ B
+  ] as const;
+  const pitchClassColor = (pitch: number) => PC_COLORS[((pitch % 12) + 12) % 12]!;
+  /** Either the clip colour (default) or the pitch-class colour for `pitch`. */
+  const noteColor = (pitch: number) => (pcColors() ? pitchClassColor(pitch) : clipColor());
 
   // Selection is a set of note *indices* into props.clip.notes. `onChange`
   // replaces the whole notes array preserving order (map/filter), so indices
@@ -1174,6 +1187,14 @@ export default function PianoRoll(props: Props): JSX.Element {
           >
             Step
           </button>
+          <button
+            class="chip-button hover:chip-button-hover px-2"
+            classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": pcColors() }}
+            onClick={() => setPcColors((v) => !v)}
+            title="colour notes by pitch class — every C is the same hue, every C♯ another, etc."
+          >
+            PC
+          </button>
           <label class="flex items-center gap-1 font-mono">
             <span class="text-[10px] uppercase tracking-wider">Scale</span>
             <select
@@ -1528,7 +1549,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   pixelsPerBeat={props.pixelsPerBeat}
                   rowHeight={ROW_HEIGHT}
                   pitchToY={pitchToY}
-                  trackColor={clipColor()}
+                  trackColor={noteColor(note.pitch)}
                   selected={isSelected(idx())}
                   onPointerDown={(e, mode) => onNotePointerDown(e, idx(), mode)}
                   onContextMenu={(e) => onNoteContextMenu(e, idx())}
@@ -1595,7 +1616,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                       left: `${x}px`,
                       width: `${VELOCITY_BAR_WIDTH}px`,
                       height: `${h}px`,
-                      "background-color": clipColor(),
+                      "background-color": noteColor(note.pitch),
                       "box-shadow": "inset 0 1px 0 rgba(255,255,255,0.15)",
                     }}
                     title={

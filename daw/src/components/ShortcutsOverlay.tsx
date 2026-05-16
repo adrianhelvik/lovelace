@@ -83,6 +83,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["drag velocity bar", "Set a note's velocity (Shift-drag = ramp across notes)"],
       ["Ghost notes", "Faint notes from other clips show the surrounding arrangement"],
       ["Scale picker", "Highlight in-scale rows; new/dragged notes snap to it"],
+      ["PC button", "Colour notes by pitch class — every C is one hue, every C♯ another, …"],
       ["Chord picker", "Each click drops the whole chord rooted on that row"],
       ["Colour swatch", "Pick a clip colour (overrides the track colour)"],
       ["Transpose ±", "Non-destructive clip pitch offset (double-click resets)"],
