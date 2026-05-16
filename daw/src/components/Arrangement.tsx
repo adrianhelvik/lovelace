@@ -297,6 +297,18 @@ export default function Arrangement(props: Props): JSX.Element {
           {(track) => {
             const arrIdx = () => props.session.tracks.indexOf(track);
             const depth = () => (displayOrder().childIds.has(track.id) ? 1 : 0);
+            // Track index, 1-based, counting only non-folder tracks (folders
+            // get null and render as ▣ instead of a number).
+            const trackNumber = (): number | null => {
+              if (track.is_group) return null;
+              let n = 0;
+              for (const t of props.session.tracks) {
+                if (t.is_group) continue;
+                n++;
+                if (t.id === track.id) return n;
+              }
+              return null;
+            };
             return (
               <div class="flex">
                 <Show
@@ -355,6 +367,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onUnmuteAllClipsOnTrack={() => props.onUnmuteAllClipsOnTrack(track.id)}
                         onClearAllClipsOnTrack={() => props.onClearAllClipsOnTrack(track.id)}
                         onDuplicateAsTemplate={() => props.onDuplicateTrackAsTemplate(track.id)}
+                        trackNumber={trackNumber()}
                       />
                       <TrackLane
                         track={track}

@@ -105,6 +105,10 @@ interface Props {
    *  pan, automation) without copying its clips. The new track lands with one
    *  empty starter clip. */
   onDuplicateAsTemplate: () => void;
+  /** 1-based position among non-folder tracks (skipping folders / members of
+   *  folders aren't given separate numbers — this matches Ableton's "Track 1"
+   *  numbering). Folder tracks get `null` (rendered as ▣ instead of a number). */
+  trackNumber: number | null;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -408,6 +412,14 @@ export default function TrackHeader(props: Props): JSX.Element {
           >
             {collapsed() ? "▶" : "▼"}
           </button>
+          <Show when={props.trackNumber != null}>
+            <span
+              class="shrink-0 text-[9px] font-mono text-(--color-text-muted) tabular"
+              title="track index (excludes folder tracks)"
+            >
+              {props.trackNumber}
+            </span>
+          </Show>
           <span class="flex-1 min-w-0">
             <InlineEdit
               value={props.track.name}
