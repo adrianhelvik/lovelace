@@ -370,10 +370,16 @@ export default function App() {
       }
       if (e.key === "Escape") {
         // Esc is owned by the piano roll when it's open; closes the mixer if
-        // it's up; clears a track selection; otherwise stops the transport.
+        // it's up; clears a clip selection; then a track selection; otherwise
+        // stops the transport. (Clip first since it's the most recent gesture
+        // most of the time.)
         if (editingClipId() != null) return;
         if (showMixer()) {
           setShowMixer(false);
+          return;
+        }
+        if (selectedClipIds().size > 0) {
+          clearClipSelection();
           return;
         }
         if (selectedTrackIds().size > 0) {
