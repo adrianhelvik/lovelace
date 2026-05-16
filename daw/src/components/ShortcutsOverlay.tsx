@@ -13,7 +13,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Space", "Play / stop (stop rewinds to the start)"],
       ["Esc", "Stop (or close the piano roll / mixer)"],
       ["L", "Toggle loop"],
-      ["M", "Show / hide the mixer"],
+      ["M", "Show / hide the mixer (or mute selected clip(s) when any are selected)"],
       ["Follow button", "Auto-scroll the arrangement to keep the playhead in view"],
     ],
   },

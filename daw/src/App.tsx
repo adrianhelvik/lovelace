@@ -454,11 +454,23 @@ export default function App() {
           zoomToFit();
         }
       } else if (!mod && (e.key === "m" || e.key === "M")) {
-        // Mixer is an overlay over the arrangement; the piano roll owns the
-        // screen when it's open.
+        // M with clips selected: mute/unmute them. Without selection (and
+        // with no piano roll open): toggle the mixer overlay.
         if (editingClipId() == null) {
           e.preventDefault();
-          setShowMixer((v) => !v);
+          if (selectedClipIds().size > 0) {
+            // Toggle based on the anchor clip's current state — fan-out the
+            // *intent* (mute all / unmute all) instead of flipping each.
+            const s = session();
+            if (!s) return;
+            const sel = selectedClipIds();
+            const anyMuted = s.tracks
+              .flatMap((t) => t.clips)
+              .some((c) => sel.has(c.id) && !!c.muted);
+            patchSelectedClips(() => ({ muted: !anyMuted }));
+          } else {
+            setShowMixer((v) => !v);
+          }
         }
       } else if (!mod && e.key === "?") {
         e.preventDefault();
