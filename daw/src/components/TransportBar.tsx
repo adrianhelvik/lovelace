@@ -414,7 +414,11 @@ export default function TransportBar(props: Props): JSX.Element {
             <button
               class="text-(--color-text) hover:text-(--color-accent-bright) cursor-text"
               onClick={startPosEdit}
-              title="click to jump to a bar (e.g. 5 or 5.1)"
+              onContextMenu={(e) => {
+                e.preventDefault();
+                props.onSeekBeat(0);
+              }}
+              title="click to jump to a bar (e.g. 5 or 5.1) · right-click to rewind"
             >
               {formatBBT(props.positionBeats, props.beatsPerBar)}
             </button>
