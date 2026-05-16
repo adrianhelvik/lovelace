@@ -1734,6 +1734,44 @@ export default function App() {
     });
   }
 
+  /** Pack the selected clips back-to-back on each track they live on. The
+   *  earliest selected clip on a track stays put; every later selected clip
+   *  on that track is moved to start exactly where the previous one ended
+   *  (i.e. zero gap, no overlap). Tracks are processed independently so a
+   *  multi-track selection keeps its vertical layout. Length / notes / colour
+   *  are untouched — this is purely a horizontal layout fix for "I scattered
+   *  these clips and want them tight again". */
+  function handlePackSelectedClips() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => {
+          const targets = t.clips.filter((c) => ids.has(c.id));
+          if (targets.length < 2) return t;
+          const sorted = [...targets].sort(
+            (a, b) => a.start_bars - b.start_bars || a.id - b.id,
+          );
+          const newStart = new Map<number, number>();
+          let cursor = sorted[0]!.start_bars;
+          for (const c of sorted) {
+            newStart.set(c.id, cursor);
+            cursor = cursor + c.length_bars;
+          }
+          return {
+            ...t,
+            clips: t.clips.map((c) =>
+              newStart.has(c.id) ? { ...c, start_bars: newStart.get(c.id)! } : c,
+            ),
+          };
+        }),
+      };
+    });
+  }
+
   /** Move the selected clips to bar 0, preserving inter-clip offsets so the
    *  whole group keeps its relative layout. The earliest clip lands at bar 0;
    *  every other selected clip shifts by the same delta. */
@@ -2002,6 +2040,9 @@ export default function App() {
         ),
       !multi && menuSeparator,
       menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
+      multi && menuItem(`Pack ${n} clips back-to-back`, () => handlePackSelectedClips(), {
+        hint: "close gaps, no overlap",
+      }),
       menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
       menuItem(multi ? `Humanize (${n} clips)` : "Humanize notes", () => handleHumanizeSelectedClips(), {
         hint: "jitter timing & velocity",
