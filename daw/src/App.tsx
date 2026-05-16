@@ -533,6 +533,14 @@ export default function App() {
           const next = Math.max(0, cur + dir * beatsPerBar());
           void transport.seek(next, bpm());
         }
+      } else if (!mod && (e.key === "b" || e.key === "B")) {
+        // B — add a marker at the playhead's current bar (closest preceding
+        // bar boundary). Standard arrangement-navigation gesture.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          const bar = Math.floor(transport.positionBeats(bpm()) / beatsPerBar());
+          handleAddMarker(bar);
+        }
       } else if (!mod && e.key === "Home") {
         // Home — seek to bar 0.
         if (editingClipId() == null) {
