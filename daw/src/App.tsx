@@ -2868,6 +2868,21 @@ export default function App() {
                   if (!t) return;
                   selectClips(t.clips.map((c) => c.id));
                 }}
+                onUnmuteAllClipsOnTrack={(trackId) => {
+                  history.beginTransaction();
+                  setSession((cur) =>
+                    cur
+                      ? {
+                          ...cur,
+                          tracks: cur.tracks.map((t) =>
+                            t.id === trackId
+                              ? { ...t, clips: t.clips.map((c) => (c.muted ? { ...c, muted: false } : c)) }
+                              : t,
+                          ),
+                        }
+                      : cur,
+                  );
+                }}
                 onDropEffect={(trackId, kind) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);
                   if (!t) return;

@@ -92,6 +92,11 @@ interface Props {
   /** Select every clip on this track (replaces any current clip selection).
    *  Cheap multi-select gesture for "operate on the whole track's content". */
   onSelectAllClipsOnTrack: () => void;
+  /** Number of muted clips on this track (drives the "Unmute N clips" item). */
+  mutedClipCount: number;
+  /** Unmute every clip on this track (cheap recovery from "Isolate clip on
+   *  track" without walking back the per-clip mutes by hand). */
+  onUnmuteAllClipsOnTrack: () => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -203,6 +208,12 @@ export default function TrackHeader(props: Props): JSX.Element {
       !multi && clipCount > 0 && menuItem(
         clipCount === 1 ? "Select 1 clip on this track" : `Select ${clipCount} clips on this track`,
         () => props.onSelectAllClipsOnTrack(),
+      ),
+      !multi && props.mutedClipCount > 0 && menuItem(
+        props.mutedClipCount === 1
+          ? "Unmute 1 muted clip"
+          : `Unmute ${props.mutedClipCount} muted clips`,
+        () => props.onUnmuteAllClipsOnTrack(),
       ),
       menuItem(
         fxCount() > 0 ? `Effect rack (${fxCount()})…` : "Effect rack…",
