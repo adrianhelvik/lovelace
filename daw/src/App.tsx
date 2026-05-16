@@ -1734,6 +1734,49 @@ export default function App() {
     });
   }
 
+  /** Distribute the selected clips evenly within their span on each track:
+   *  the earliest and latest selected clips stay put; every clip in between
+   *  is repositioned so the gap to the previous one is uniform. Falls back
+   *  to back-to-back packing if the clips wouldn't fit (total clip width
+   *  exceeds the span). Operated per-track so a multi-track selection keeps
+   *  its vertical layout. */
+  function handleDistributeSelectedClipsEvenly() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => {
+          const targets = t.clips.filter((c) => ids.has(c.id));
+          if (targets.length < 3) return t;
+          const sorted = [...targets].sort(
+            (a, b) => a.start_bars - b.start_bars || a.id - b.id,
+          );
+          const first = sorted[0]!;
+          const last = sorted[sorted.length - 1]!;
+          const span = last.start_bars + last.length_bars - first.start_bars;
+          const totalLen = sorted.reduce((m, c) => m + c.length_bars, 0);
+          const gapTotal = span - totalLen;
+          const gap = Math.max(0, gapTotal / (sorted.length - 1));
+          const newStart = new Map<number, number>();
+          let cursor = first.start_bars;
+          for (const c of sorted) {
+            newStart.set(c.id, cursor);
+            cursor += c.length_bars + gap;
+          }
+          return {
+            ...t,
+            clips: t.clips.map((c) =>
+              newStart.has(c.id) ? { ...c, start_bars: newStart.get(c.id)! } : c,
+            ),
+          };
+        }),
+      };
+    });
+  }
+
   /** Solo every track that contains a selected clip, clear solo on every
    *  other track. Tracks marked `solo_defeat` are skipped (they're already
    *  exempt from the solo system). Lets you go from "I've grabbed these
@@ -2075,6 +2118,9 @@ export default function App() {
       menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
       multi && menuItem(`Pack ${n} clips back-to-back`, () => handlePackSelectedClips(), {
         hint: "close gaps, no overlap",
+      }),
+      multi && menuItem(`Distribute ${n} clips evenly`, () => handleDistributeSelectedClipsEvenly(), {
+        hint: "uniform gaps",
       }),
       menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
       menuItem(multi ? `Humanize (${n} clips)` : "Humanize notes", () => handleHumanizeSelectedClips(), {
