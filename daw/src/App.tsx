@@ -1034,6 +1034,39 @@ export default function App() {
     );
   }
 
+  /** Hard-quantize every note in the selected clips to the nearest 1/divisor
+   *  beat boundary (e.g. divisor=4 = sixteenth notes, divisor=1 = quarter
+   *  notes, divisor=2 = eighth notes). Note lengths are quantized to the same
+   *  grid (min 1/64 beat). Mirrors the piano-roll "Quantize" with strength 1.
+   *  Bound to the clip context menu's Quantize submenu. */
+  function handleQuantizeSelectedClips(divisor: number) {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    if (!Number.isFinite(divisor) || divisor <= 0) return;
+    const step = 1 / divisor;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id)) return c;
+            return {
+              ...c,
+              notes: c.notes.map((n) => ({
+                ...n,
+                start_beats: Math.max(0, Math.round(n.start_beats / step) * step),
+                length_beats: Math.max(1 / 64, Math.round(n.length_beats / step) * step),
+              })),
+            };
+          }),
+        })),
+      };
+    });
+  }
+
   /** For each selected clip, drop notes that start at or past the clip's
    *  end (`length_bars * beats_per_bar`), and shorten any note that extends
    *  past the end down to fit. Useful after dragging a clip shorter — the
@@ -1320,6 +1353,17 @@ export default function App() {
       menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
       menuItem(multi ? `Crop notes to span (${n} clips)` : "Crop notes to span", () => handleCropSelectedClipsToSpan()),
       menuItem(multi ? `Fit length to notes (${n} clips)` : "Fit length to notes", () => handleFitSelectedClipsToNotes()),
+      menuButtons(
+        multi ? `Quantize (${n})` : "Quantize",
+        [
+          { label: "1/1", title: "snap note starts + lengths to whole-note grid", onSelect: () => handleQuantizeSelectedClips(1 / 4) },
+          { label: "1/2", title: "snap to half notes (2 beats)", onSelect: () => handleQuantizeSelectedClips(1 / 2) },
+          { label: "1/4", title: "snap to quarter notes (every beat)", onSelect: () => handleQuantizeSelectedClips(1) },
+          { label: "1/8", title: "snap to eighth notes", onSelect: () => handleQuantizeSelectedClips(2) },
+          { label: "1/16", title: "snap to sixteenth notes", onSelect: () => handleQuantizeSelectedClips(4) },
+          { label: "1/32", title: "snap to thirty-second notes", onSelect: () => handleQuantizeSelectedClips(8) },
+        ],
+      ),
       menuButtons(
         multi ? `Length (${n})` : "Length",
         [
