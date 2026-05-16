@@ -407,6 +407,11 @@ export default function Arrangement(props: Props): JSX.Element {
                         onChangeAutomation={(param, pts) => props.onChangeAutomation(track.id, param, pts)}
                         onSetAutomationView={(param) => props.onSetAutomationView(track.id, param)}
                         onDropPattern={props.onDropPattern}
+                        playheadBars={
+                          props.isPlaying
+                            ? props.positionBeats / beatsPerBar()
+                            : null
+                        }
                       />
                     </>
                   }

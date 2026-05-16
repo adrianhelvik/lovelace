@@ -72,6 +72,10 @@ interface Props {
   onSetAutomationView: (param: string | undefined) => void;
   /** Browser sidebar dropped a pattern on a clip — forwards to App. */
   onDropPattern: (clipId: number, patternJson: string) => void;
+  /** Current playhead position in bars; clips whose bar range straddles this
+   *  value light up with an accent ring while playing. `null` hides the
+   *  highlight (transport stopped). */
+  playheadBars: number | null;
 }
 
 export default function TrackLane(props: Props): JSX.Element {
@@ -150,32 +154,40 @@ export default function TrackLane(props: Props): JSX.Element {
         }}
       </Show>
       <For each={props.track.clips}>
-        {(clip) => (
-          <div data-clip>
-            <Clip
-              clip={clip}
-              beatsPerBar={props.beatsPerBar}
-              pixelsPerBeat={props.pixelsPerBeat}
-              trackHeight={props.height}
-              trackColor={props.trackColor}
-              selected={props.selectedClipIds.has(clip.id)}
-              locked={!!props.track.locked}
-              snapBars={props.clipSnapBars}
-              dragDeltaBars={props.clipDragDeltaBars}
-              onSelect={(additive) => props.onSelectClip(clip.id, additive)}
-              onOpen={() => props.onOpenClip(clip.id)}
-              onToggleMute={() => props.onToggleClipMute(clip.id)}
-              onToggleLoop={() => props.onToggleClipLoop(clip.id)}
-              onContextMenu={(e) => props.onClipContextMenu(clip.id, e)}
-              onMoveStart={props.onClipMoveStart}
-              onMoveMove={props.onClipMoveMove}
-              onMoveEnd={props.onClipMoveEnd}
-              onResize={props.onResizeClip}
-              onResizeLeft={props.onResizeClipLeft}
-              onDropPattern={props.onDropPattern}
-            />
-          </div>
-        )}
+        {(clip) => {
+          const live = () => {
+            const p = props.playheadBars;
+            if (p == null) return false;
+            return p >= clip.start_bars && p < clip.start_bars + clip.length_bars;
+          };
+          return (
+            <div data-clip>
+              <Clip
+                clip={clip}
+                beatsPerBar={props.beatsPerBar}
+                pixelsPerBeat={props.pixelsPerBeat}
+                trackHeight={props.height}
+                trackColor={props.trackColor}
+                selected={props.selectedClipIds.has(clip.id)}
+                locked={!!props.track.locked}
+                snapBars={props.clipSnapBars}
+                dragDeltaBars={props.clipDragDeltaBars}
+                live={live()}
+                onSelect={(additive) => props.onSelectClip(clip.id, additive)}
+                onOpen={() => props.onOpenClip(clip.id)}
+                onToggleMute={() => props.onToggleClipMute(clip.id)}
+                onToggleLoop={() => props.onToggleClipLoop(clip.id)}
+                onContextMenu={(e) => props.onClipContextMenu(clip.id, e)}
+                onMoveStart={props.onClipMoveStart}
+                onMoveMove={props.onClipMoveMove}
+                onMoveEnd={props.onClipMoveEnd}
+                onResize={props.onResizeClip}
+                onResizeLeft={props.onResizeClipLeft}
+                onDropPattern={props.onDropPattern}
+              />
+            </div>
+          );
+        }}
       </For>
     </div>
   );

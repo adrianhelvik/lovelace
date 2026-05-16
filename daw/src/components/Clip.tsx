@@ -46,6 +46,10 @@ interface Props {
   /** Browser-sidebar dropped a pattern JSON on this clip. App resolves the
    *  resize confirmation. */
   onDropPattern?: (clipId: number, patternJson: string) => void;
+  /** When true, the playhead is currently inside this clip's bar range — the
+   *  clip glows with an accent ring so the user can see which clip is
+   *  actually sounding right now. Cosmetic. */
+  live?: boolean;
 }
 
 type DragState =
@@ -265,6 +269,8 @@ export default function Clip(props: Props): JSX.Element {
         "cursor-default": !!props.locked,
         "ring-2 ring-(--color-accent-bright) ring-offset-1 ring-offset-(--color-panel)":
           !!props.selected,
+        "ring-1 ring-(--color-accent-bright)/70":
+          !!props.live && !props.selected,
         "opacity-45": !!props.clip.muted,
       }}
       style={{
