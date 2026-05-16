@@ -53,6 +53,10 @@ interface Props {
    *  yellow, Pad = purple, …). Tracks whose instrument doesn't match a
    *  preset are left alone. */
   onAutoColorByCategory: () => void;
+  /** Delete every clip across the session whose `notes` array is empty —
+   *  one-click cleanup of scratch / placeholder clips. Returns the count
+   *  of removed clips (for the toast). */
+  onRemoveEmptyClips: () => number;
   onOpenEffectRack: (trackId: number) => void;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
@@ -438,6 +442,16 @@ export default function Mixer(props: Props): JSX.Element {
                 title="colour every track by its instrument category (bass/lead/pad/…)"
               >
                 Auto-color
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => {
+                  const n = props.onRemoveEmptyClips();
+                  if (n === 0) alert("No empty clips to remove.");
+                }}
+                title="delete every clip in the session whose notes array is empty"
+              >
+                Tidy empty
               </button>
             </div>
           </div>

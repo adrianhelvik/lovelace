@@ -2340,6 +2340,38 @@ export default function App() {
     "Synth Drums": "#8a8f99",
   };
 
+  /** Delete every clip in the session whose `notes` array is empty. Returns
+   *  the count of removed clips so the caller can surface a toast. Skips
+   *  tracks that would end up with zero clips (we never want a track to
+   *  reach a clipless state — the app expects ≥1 clip per non-folder track
+   *  for the create-clip-via-empty-lane flow). */
+  function handleRemoveEmptyClips(): number {
+    const s = session();
+    if (!s) return 0;
+    let removed = 0;
+    for (const t of s.tracks) {
+      if (t.is_group) continue;
+      const empties = t.clips.filter((c) => c.notes.length === 0).length;
+      if (empties === t.clips.length) continue; // would leave the track clipless
+      removed += empties;
+    }
+    if (removed === 0) return 0;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => {
+          if (t.is_group) return t;
+          const kept = t.clips.filter((c) => c.notes.length > 0);
+          if (kept.length === 0 || kept.length === t.clips.length) return t;
+          return { ...t, clips: kept };
+        }),
+      };
+    });
+    return removed;
+  }
+
   /** Walk every non-folder track and set its colour to the hue tied to the
    *  instrument's preset category. Tracks whose instrument expression doesn't
    *  match any preset are left alone (their existing colour stays). */
@@ -3745,6 +3777,7 @@ export default function App() {
                     );
                   }}
                   onAutoColorByCategory={handleAutoColorTracksByCategory}
+                  onRemoveEmptyClips={handleRemoveEmptyClips}
                   onOpenEffectRack={(trackId) => {
                     setShowMixer(false);
                     setEffectRackTrackId(trackId);
