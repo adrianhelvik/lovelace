@@ -1734,6 +1734,34 @@ export default function App() {
     });
   }
 
+  /** Snap each selected clip's start and length to whole bars (rounded to
+   *  the nearest, length clamped to ≥ 1 bar). One-click cleanup after a
+   *  free-drag (Alt-drag bypasses snap) has left clips on fractional bar
+   *  positions. Notes are untouched — they keep their beat-relative
+   *  positions inside the (possibly larger) clip. */
+  function handleSnapSelectedClipsToBars() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id)) return c;
+            const start = Math.max(0, Math.round(c.start_bars));
+            const length = Math.max(1, Math.round(c.length_bars));
+            if (Math.abs(start - c.start_bars) < 1e-9 && Math.abs(length - c.length_bars) < 1e-9)
+              return c;
+            return { ...c, start_bars: start, length_bars: length };
+          }),
+        })),
+      };
+    });
+  }
+
   /** Distribute the selected clips evenly within their span on each track:
    *  the earliest and latest selected clips stay put; every clip in between
    *  is repositioned so the gap to the previous one is uniform. Falls back
@@ -2121,6 +2149,9 @@ export default function App() {
       }),
       multi && menuItem(`Distribute ${n} clips evenly`, () => handleDistributeSelectedClipsEvenly(), {
         hint: "uniform gaps",
+      }),
+      menuItem(multi ? `Snap ${n} clips to whole bars` : "Snap to whole bars", () => handleSnapSelectedClipsToBars(), {
+        hint: "round start + length",
       }),
       menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
       menuItem(multi ? `Humanize (${n} clips)` : "Humanize notes", () => handleHumanizeSelectedClips(), {
