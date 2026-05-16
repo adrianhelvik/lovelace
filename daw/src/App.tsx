@@ -146,6 +146,11 @@ export default function App() {
    *  back to the first track" — the sidebar resolves it lazily. */
   const [browserTargetTrackId, setBrowserTargetTrackId] = createSignal<number | null>(null);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
+  // The arrangement's scroll offset, mirrored into signals so the workspace
+  // effect can persist it. The Arrangement reports back via `onScrollChange`
+  // (debounced through a rAF in App's scroll listener).
+  const [arrangementScrollLeft, setArrangementScrollLeft] = createSignal(0);
+  const [arrangementScrollTop, setArrangementScrollTop] = createSignal(0);
   const [gridSubdivisions, setGridSubdivisions] = createSignal(4); // 1/16 note (piano roll)
   const [scaleRootPc, setScaleRootPc] = createSignal(0); // C
   const [scaleName, setScaleName] = createSignal("Chromatic"); // piano-roll scale
@@ -178,6 +183,11 @@ export default function App() {
    // selection" wants the viewport to land on the selection's start). The
    // child <Arrangement> registers / unregisters its outer scroll div here.
   let arrangementScrollEl: HTMLDivElement | undefined;
+  // Restore-once buffer for the persisted scroll: set during workspace
+  // restore on mount, consumed the first time <Arrangement> registers its
+  // scroll element (which can happen *after* the workspace restore since
+  // the component mounts inside a `<Show when=…>`).
+  let pendingArrangementScroll: { left: number; top: number } | null = null;
 
   /** Zoom horizontally to fit the bounding range of the selected clips (or
    *  selected tracks' clips) into the arrangement viewport, then scroll so
@@ -274,6 +284,8 @@ export default function App() {
           showBrowser: boolean;
           followPlayhead: boolean;
           pixelsPerBeat: number;
+          arrangementScrollLeft: number;
+          arrangementScrollTop: number;
         }>;
         if (typeof ws.showMixer === "boolean") setShowMixer(ws.showMixer);
         if (typeof ws.showBrowser === "boolean") setShowBrowser(ws.showBrowser);
@@ -281,6 +293,19 @@ export default function App() {
         if (typeof ws.pixelsPerBeat === "number" && Number.isFinite(ws.pixelsPerBeat)) {
           const v = Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, ws.pixelsPerBeat));
           setPixelsPerBeat(v);
+        }
+        if (
+          typeof ws.arrangementScrollLeft === "number" && Number.isFinite(ws.arrangementScrollLeft) &&
+          typeof ws.arrangementScrollTop === "number" && Number.isFinite(ws.arrangementScrollTop)
+        ) {
+          // Stash for the next time the Arrangement registers its scroll el
+          // (its `<Show>`'s gate flips after the project loads).
+          pendingArrangementScroll = {
+            left: Math.max(0, ws.arrangementScrollLeft),
+            top: Math.max(0, ws.arrangementScrollTop),
+          };
+          setArrangementScrollLeft(pendingArrangementScroll.left);
+          setArrangementScrollTop(pendingArrangementScroll.top);
         }
       }
     } catch {
@@ -297,6 +322,8 @@ export default function App() {
             showBrowser: showBrowser(),
             followPlayhead: followPlayhead(),
             pixelsPerBeat: pixelsPerBeat(),
+            arrangementScrollLeft: arrangementScrollLeft(),
+            arrangementScrollTop: arrangementScrollTop(),
           }),
         );
       } catch {
@@ -2874,7 +2901,31 @@ export default function App() {
             <div class="flex-1 min-h-0 relative flex flex-col">
               <Arrangement
                 session={s()}
-                registerScrollEl={(el) => { arrangementScrollEl = el ?? undefined; }}
+                registerScrollEl={(el) => {
+                  arrangementScrollEl = el ?? undefined;
+                  if (!el) return;
+                  // Restore the persisted scroll once the element is mounted —
+                  // before the first paint so the user doesn't see a flash at
+                  // bar 0. Saved values are set during workspace restore below.
+                  if (pendingArrangementScroll != null) {
+                    el.scrollLeft = pendingArrangementScroll.left;
+                    el.scrollTop = pendingArrangementScroll.top;
+                    pendingArrangementScroll = null;
+                  }
+                  // Mirror scroll to signals on idle ticks (rAF-coalesced so
+                  // a fast scroll doesn't fire dozens of writes per frame).
+                  let pending = false;
+                  el.addEventListener("scroll", () => {
+                    if (pending) return;
+                    pending = true;
+                    requestAnimationFrame(() => {
+                      pending = false;
+                      if (!arrangementScrollEl) return;
+                      setArrangementScrollLeft(arrangementScrollEl.scrollLeft);
+                      setArrangementScrollTop(arrangementScrollEl.scrollTop);
+                    });
+                  });
+                }}
                 pixelsPerBeat={pixelsPerBeat()}
                 onZoomBy={(factor) => setPixelsPerBeat((p) => Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, p * factor)))}
                 positionBeats={transport.positionBeats(bpm())}
