@@ -1765,6 +1765,39 @@ export default function App() {
     });
   }
 
+  /** Stagger the selected clips on each track to constant N-bar intervals
+   *  from the earliest one's start: clip[i].start = first.start + i * step.
+   *  Different from Pack (which uses each clip's own length to compute
+   *  intervals) — Stagger uses a fixed step. Useful for laying out an echo
+   *  or off-beat pattern. Per-track so the vertical layout is preserved. */
+  function handleStaggerSelectedClips(stepBars: number) {
+    const ids = selectedClipIds();
+    if (ids.size === 0 || stepBars <= 0) return;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => {
+          const targets = t.clips.filter((c) => ids.has(c.id));
+          if (targets.length < 2) return t;
+          const sorted = [...targets].sort(
+            (a, b) => a.start_bars - b.start_bars || a.id - b.id,
+          );
+          const anchor = sorted[0]!.start_bars;
+          const newStart = new Map<number, number>();
+          sorted.forEach((c, k) => newStart.set(c.id, anchor + k * stepBars));
+          return {
+            ...t,
+            clips: t.clips.map((c) =>
+              newStart.has(c.id) ? { ...c, start_bars: newStart.get(c.id)! } : c,
+            ),
+          };
+        }),
+      };
+    });
+  }
+
   /** Snap each selected clip's start and length to whole bars (rounded to
    *  the nearest, length clamped to ≥ 1 bar). One-click cleanup after a
    *  free-drag (Alt-drag bypasses snap) has left clips on fractional bar
@@ -2181,6 +2214,12 @@ export default function App() {
       multi && menuItem(`Distribute ${n} clips evenly`, () => handleDistributeSelectedClipsEvenly(), {
         hint: "uniform gaps",
       }),
+      multi && menuItem(`Stagger ${n} clips…`, () => {
+        const raw = window.prompt("Stagger interval (bars)", "2");
+        if (raw == null) return;
+        const step = Number(raw.trim());
+        if (Number.isFinite(step) && step > 0) handleStaggerSelectedClips(step);
+      }, { hint: "fixed step" }),
       menuItem(multi ? `Snap ${n} clips to whole bars` : "Snap to whole bars", () => handleSnapSelectedClipsToBars(), {
         hint: "round start + length",
       }),
