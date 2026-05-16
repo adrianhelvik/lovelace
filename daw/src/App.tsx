@@ -441,11 +441,19 @@ export default function App() {
           handleJumpToMarker(e.key === "0" ? 10 : Number(e.key));
         }
       } else if (!mod && e.key === "F2") {
-        // Rename the sole selected clip (arrangement only — piano roll has its
-        // own InlineEdit for clip name).
+        // Rename the sole selected clip — or, if no clip is selected, the
+        // sole selected track. (Piano roll owns clip name editing inline.)
         if (editingClipId() == null && soleSelectedClipId() != null) {
           e.preventDefault();
           handleRenameClip(soleSelectedClipId()!);
+        } else if (editingClipId() == null && selectedTrackIds().size === 1) {
+          e.preventDefault();
+          const id = [...selectedTrackIds()][0]!;
+          const t = session()?.tracks.find((t) => t.id === id);
+          if (t) {
+            const next = window.prompt("Track name", t.name);
+            if (next != null && next.trim() !== "") handleRenameTrack(id, next.trim());
+          }
         }
       } else if (!mod && (e.key === "l" || e.key === "L")) {
         e.preventDefault();
