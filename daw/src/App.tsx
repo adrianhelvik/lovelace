@@ -351,6 +351,18 @@ export default function App() {
             await transport.seek(0, bpm());
             await transport.play(s);
           })();
+        } else if (e.altKey) {
+          // Alt+Space — stop, seek to the loop region's start (or bar 0 if no
+          // region is set), play. "Rehearse this section from the top."
+          void (async () => {
+            const s = session();
+            if (!s) return;
+            const r = transport.loopRegion();
+            const startBeat = r ? r[0] : 0;
+            if (transport.state() === "playing") await transport.stop();
+            await transport.seek(startBeat, bpm());
+            await transport.play(s);
+          })();
         } else {
           handlePlayStop();
         }
