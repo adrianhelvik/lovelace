@@ -51,6 +51,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-Shift-D`, "Duplicate the loop region's content (push later material right)"],
       [`${MOD}-Shift-Backspace`, "Delete the loop region's bars and close the gap"],
       [`${MOD}-= / ${MOD}-- / ${MOD}-0`, "Zoom in / out / reset"],
+      ["F", "Zoom horizontally to fit the whole arrangement"],
       ["click ruler", "Seek · drag the ruler to set a loop region"],
       ["loop ⟨ ⟩ · ÷2 · ×2 · ✕", "Nudge / halve / double / clear the loop region (when one is set)"],
       ["right-click ruler", "Add a marker · ripple-edit the loop region (insert / duplicate / delete time)"],

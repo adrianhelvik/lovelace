@@ -162,6 +162,24 @@ export default function App() {
     setPixelsPerBeat(DEFAULT_PIXELS_PER_BEAT);
   }
 
+  /** Zoom horizontally so the whole arranged content (bar 0 → last clip end +
+   *  ~1 bar of breathing room) fits in the arrangement viewport, accounting
+   *  for the sticky track-header column. Idempotent; no-op if there are no
+   *  clips. Triggered by the F shortcut. */
+  function zoomToFit() {
+    const s = session();
+    if (!s) return;
+    const bpb = s.time_signature[0];
+    const lastBar = s.tracks
+      .flatMap((t) => t.clips)
+      .reduce((m, c) => Math.max(m, c.start_bars + c.length_bars), 0);
+    if (lastBar < 1e-6) return;
+    const totalBeats = (lastBar + 1) * bpb;
+    const availPx = Math.max(200, window.innerWidth - 280 - 40); // sticky track-header (~280) + padding
+    const wanted = availPx / totalBeats;
+    setPixelsPerBeat(Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, wanted)));
+  }
+
   onMount(async () => {
     history.resetSession(await newProject());
     setRecents(await getRecents());
@@ -379,6 +397,12 @@ export default function App() {
       } else if (!mod && (e.key === "l" || e.key === "L")) {
         e.preventDefault();
         transport.toggleLoop(bpm());
+      } else if (!mod && (e.key === "f" || e.key === "F")) {
+        // F — zoom horizontally to fit the whole arrangement (last clip + 1 bar).
+        if (editingClipId() == null) {
+          e.preventDefault();
+          zoomToFit();
+        }
       } else if (!mod && (e.key === "m" || e.key === "M")) {
         // Mixer is an overlay over the arrangement; the piano roll owns the
         // screen when it's open.
