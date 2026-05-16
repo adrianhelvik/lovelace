@@ -1182,6 +1182,14 @@ export default function PianoRoll(props: Props): JSX.Element {
       quantizeNotes();
       return;
     }
+    if ((e.key === "h" || e.key === "H") && !mod) {
+      // H — toggle ghost notes (the faint other-clips overlay). Mirrors
+      // the header's "Ghosts" button without forcing the user to reach for
+      // the mouse mid-edit.
+      e.preventDefault();
+      setShowGhosts((v) => !v);
+      return;
+    }
     if (selection().size === 0) return;
     const step = 1 / gridDenom();
     if (e.key === "ArrowLeft") {
