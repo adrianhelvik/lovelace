@@ -908,6 +908,41 @@ export default function App() {
     patchSelectedClips(() => ({ color }));
   }
 
+  /** Mute every clip that shares a track with one of the selected clips, but
+   *  isn't itself selected — so on each affected track the selection becomes
+   *  the only audible clip. Tracks without a selected clip are left alone.
+   *  Recovery is `⌘Z` or the per-clip Mute toggles. Mirrors the standard DAW
+   *  "isolate" / "solo this region" gesture (no real per-clip solo state). */
+  function handleIsolateSelectedClipsOnTrack() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const s = session();
+    if (!s) return;
+    const affectedTrackIds = new Set<number>();
+    for (const t of s.tracks) {
+      if (t.clips.some((c) => ids.has(c.id))) affectedTrackIds.add(t.id);
+    }
+    if (affectedTrackIds.size === 0) return;
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              affectedTrackIds.has(t.id)
+                ? {
+                    ...t,
+                    clips: t.clips.map((c) =>
+                      ids.has(c.id) ? { ...c, muted: false } : { ...c, muted: true },
+                    ),
+                  }
+                : t,
+            ),
+          }
+        : cur,
+    );
+  }
+
   /** For each selected clip, drop notes that start at or past the clip's
    *  end (`length_bars * beats_per_bar`), and shorten any note that extends
    *  past the end down to fit. Useful after dragging a clip shorter — the
@@ -1182,6 +1217,9 @@ export default function App() {
       anyFades && menuItem("Clear fades", () => patchSelectedClips(() => ({ fade_in_beats: undefined, fade_out_beats: undefined }))),
       menuSeparator,
       !multi && menuItem(clip.muted ? "Unmute clip" : "Mute clip", () => handleToggleClipMute(clipId)),
+      menuItem(multi ? `Isolate ${n} clips on track(s)` : "Isolate clip on track",
+        () => handleIsolateSelectedClipsOnTrack(),
+      ),
       !multi &&
         menuItem(clip.loop ? "Stop looping content" : "Loop content to fill", () =>
           handleToggleClipLoop(clipId),
