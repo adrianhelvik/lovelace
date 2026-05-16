@@ -348,6 +348,26 @@ export default function TransportBar(props: Props): JSX.Element {
             </button>
           </Show>
           <button
+            class="px-1 py-0.5 rounded text-[10px] font-mono text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+            onClick={(e) => {
+              const step = e.shiftKey ? 5 : 1;
+              props.onChangeBpm(Math.max(20, Math.min(300, props.bpm - step)));
+            }}
+            title="−1 (shift = −5)"
+          >
+            −
+          </button>
+          <button
+            class="px-1 py-0.5 rounded text-[10px] font-mono text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+            onClick={(e) => {
+              const step = e.shiftKey ? 5 : 1;
+              props.onChangeBpm(Math.max(20, Math.min(300, props.bpm + step)));
+            }}
+            title="+1 (shift = +5)"
+          >
+            +
+          </button>
+          <button
             class="px-1.5 py-1 rounded text-[10px] font-mono uppercase tracking-wider text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text) active:bg-(--color-accent)/30 active:text-(--color-accent-bright)"
             onClick={tapTempo}
             title="tap repeatedly to set the tempo"
