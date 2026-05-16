@@ -76,6 +76,8 @@ interface Props {
   onDropInstrument: (expression: string) => void;
   /** Browser sidebar dropped an effect kind on this header (append to chain). */
   onDropEffect: (effectKind: string) => void;
+  /** Save this track's current instrument expression as a User preset. */
+  onSaveAsPreset: () => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -176,6 +178,7 @@ export default function TrackHeader(props: Props): JSX.Element {
     const multi = n > 1;
     openContextMenu(e, [
       menuItem("Browse instruments…", () => props.onOpenLibrary()),
+      !multi && menuItem("Save instrument as preset…", () => props.onSaveAsPreset()),
       menuItem(
         fxCount() > 0 ? `Effect rack (${fxCount()})…` : "Effect rack…",
         () => props.onOpenEffectRack(),

@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import type { EffectSpec, Track } from "../types";
-import { INSTRUMENT_PRESETS, PRESET_CATEGORIES } from "../presets";
+import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, USER_CATEGORY } from "../presets";
+import type { InstrumentPreset } from "../presets";
 import { EFFECT_CATALOG } from "../effects";
 
 type Tab = "instruments" | "effects";
@@ -16,6 +17,10 @@ interface Props {
   /** Append an effect (with its default params) to the target track's chain
    *  (Effects tab). */
   onAddEffect: (trackId: number, effect: EffectSpec) => void;
+  /** User-saved presets (loaded from localStorage by App). */
+  userPresets: InstrumentPreset[];
+  /** Remove a user preset by name (the trash button next to each User row). */
+  onRemoveUserPreset: (name: string) => void;
   onClose: () => void;
 }
 
@@ -26,7 +31,9 @@ interface Props {
 export default function BrowserSidebar(props: Props): JSX.Element {
   const [tab, setTab] = createSignal<Tab>("instruments");
   const [openCats, setOpenCats] = createSignal<ReadonlySet<string>>(
-    new Set(PRESET_CATEGORIES.slice(0, 3)), // first three open by default
+    // Open the User category by default if any user presets exist, plus the
+    // first three built-in categories.
+    new Set([USER_CATEGORY, ...PRESET_CATEGORIES.slice(0, 3)]),
   );
   const [query, setQuery] = createSignal("");
   const q = () => query().trim().toLowerCase();
@@ -34,9 +41,19 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   const hit = (...fields: string[]) =>
     !searching() || fields.some((f) => f.toLowerCase().includes(q()));
 
+  // User category sorts above all the built-in categories so saved presets
+  // are immediately at the top.
+  const allCategories = createMemo(() => {
+    const userOnly = props.userPresets.length > 0 ? [USER_CATEGORY] : [];
+    return [...userOnly, ...PRESET_CATEGORIES];
+  });
+  const allPresets = createMemo<InstrumentPreset[]>(() => [
+    ...props.userPresets,
+    ...INSTRUMENT_PRESETS,
+  ]);
   /** Instrument presets in `cat` matching the current filter. */
   const presetsIn = (cat: string) =>
-    INSTRUMENT_PRESETS.filter((p) => p.category === cat && hit(p.name, p.description, p.category));
+    allPresets().filter((p) => p.category === cat && hit(p.name, p.description, p.category));
   const filteredEffects = createMemo(() =>
     EFFECT_CATALOG.filter((d) => hit(d.label, d.description, d.kind)),
   );
@@ -96,7 +113,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     e.dataTransfer.effectAllowed = "copy";
   }
 
-  const instrumentHasAnyMatch = () => PRESET_CATEGORIES.some((c) => presetsIn(c).length > 0);
+  const instrumentHasAnyMatch = () => allCategories().some((c) => presetsIn(c).length > 0);
 
   return (
     <aside class="shrink-0 w-[280px] flex flex-col bg-(--color-surface) border-r border-(--color-border) overflow-hidden">
@@ -183,7 +200,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
 
       <div class="flex-1 min-h-0 overflow-y-auto">
         <Show when={tab() === "instruments"}>
-          <For each={PRESET_CATEGORIES}>
+          <For each={allCategories()}>
             {(cat) => {
               const presets = () => presetsIn(cat);
               return (
@@ -203,7 +220,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                       <ul class="py-0.5">
                         <For each={presets()}>
                           {(p) => (
-                            <li>
+                            <li class="relative group/preset">
                               <button
                                 class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
                                 onClick={() => applyInstrument(p.expression)}
@@ -217,6 +234,20 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                                   {p.description}
                                 </span>
                               </button>
+                              <Show when={p.category === USER_CATEGORY}>
+                                <button
+                                  class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/preset:opacity-100"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (confirm(`Remove preset "${p.name}"?`)) {
+                                      props.onRemoveUserPreset(p.name);
+                                    }
+                                  }}
+                                  title="remove user preset"
+                                >
+                                  ✕
+                                </button>
+                              </Show>
                             </li>
                           )}
                         </For>

@@ -8,6 +8,8 @@ import { createSessionHistory } from "./history";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
 import { effectDef } from "./effects";
+import { addUserPreset, loadUserPresets, removeUserPreset } from "./presets";
+import type { InstrumentPreset } from "./presets";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
 import {
   bounceToWav,
@@ -131,6 +133,7 @@ export default function App() {
   // a browser context — every read/write is wrapped to fail silently there.
   const WORKSPACE_KEY = "lovelace-daw:workspace:v1";
   const [recents, setRecents] = createSignal<string[]>([]);
+  const [userPresets, setUserPresets] = createSignal<InstrumentPreset[]>([]);
   const [showMixer, setShowMixer] = createSignal(false);
   const [showBrowser, setShowBrowser] = createSignal(false);
   const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
@@ -189,6 +192,7 @@ export default function App() {
   onMount(async () => {
     history.resetSession(await newProject());
     setRecents(await getRecents());
+    setUserPresets(loadUserPresets());
 
     // Restore the persisted workspace before subscribing — so the next
     // createEffect's first run writes back identical bytes (no spurious save).
@@ -1157,6 +1161,22 @@ export default function App() {
           }
         : s,
     );
+  }
+
+  /** Save a track's current instrument expression as a User preset. Prompts
+   *  for a name (defaults to the track's name); the description defaults to
+   *  the expression itself. Stored in localStorage via `addUserPreset`. */
+  function handleSaveTrackInstrumentAsPreset(trackId: number) {
+    const t = session()?.tracks.find((t) => t.id === trackId);
+    if (!t) return;
+    const defaultName = t.name?.trim() || "My preset";
+    const name = window.prompt("Save instrument preset as…", defaultName);
+    if (name == null || name.trim() === "") return;
+    setUserPresets(addUserPreset(name, t.instrument, ""));
+  }
+
+  function handleRemoveUserPreset(name: string) {
+    setUserPresets(removeUserPreset(name));
   }
 
   /** Set / clear per-track timing delay (beats; -ve = earlier, +ve = later).
@@ -2312,6 +2332,8 @@ export default function App() {
                   if (!t) return;
                   handleEffectsChainChange(trackId, [...(t.effects ?? []), effect]);
                 }}
+                userPresets={userPresets()}
+                onRemoveUserPreset={handleRemoveUserPreset}
                 onClose={() => setShowBrowser(false)}
               />
             </Show>
@@ -2374,6 +2396,7 @@ export default function App() {
                 bpm={bpm()}
                 followPlayhead={followPlayhead()}
                 onDropInstrument={handleChangeInstrument}
+                onSaveTrackInstrumentAsPreset={handleSaveTrackInstrumentAsPreset}
                 onDropEffect={(trackId, kind) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);
                   if (!t) return;

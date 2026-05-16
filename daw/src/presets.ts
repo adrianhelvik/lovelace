@@ -337,3 +337,59 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
 export const PRESET_CATEGORIES = Array.from(
   new Set(INSTRUMENT_PRESETS.map((p) => p.category)),
 );
+
+// User-defined presets — saved from the track header context menu's
+// "Save instrument as preset…" action. Persisted to localStorage so they
+// survive reloads. The "User" category sorts above the built-ins in the
+// browser sidebar.
+const USER_PRESETS_KEY = "lovelace-daw:user-presets:v1";
+export const USER_CATEGORY = "User";
+
+export function loadUserPresets(): InstrumentPreset[] {
+  try {
+    const raw = window.localStorage?.getItem(USER_PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p): p is InstrumentPreset =>
+        !!p &&
+        typeof (p as InstrumentPreset).name === "string" &&
+        typeof (p as InstrumentPreset).expression === "string" &&
+        typeof (p as InstrumentPreset).category === "string" &&
+        typeof (p as InstrumentPreset).description === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveUserPresets(presets: InstrumentPreset[]): void {
+  try {
+    window.localStorage?.setItem(USER_PRESETS_KEY, JSON.stringify(presets));
+  } catch {
+    // Quota / unavailable — drop silently.
+  }
+}
+
+/** Add a preset under the "User" category (or replace one with the same
+ *  name). Returns the updated list so callers can refresh their state. */
+export function addUserPreset(name: string, expression: string, description: string): InstrumentPreset[] {
+  const trimmed = name.trim() || "Untitled";
+  const existing = loadUserPresets();
+  const next = existing.filter((p) => p.name !== trimmed);
+  next.unshift({
+    category: USER_CATEGORY,
+    name: trimmed,
+    description: description.trim() || expression,
+    expression,
+  });
+  saveUserPresets(next);
+  return next;
+}
+
+export function removeUserPreset(name: string): InstrumentPreset[] {
+  const next = loadUserPresets().filter((p) => p.name !== name);
+  saveUserPresets(next);
+  return next;
+}
