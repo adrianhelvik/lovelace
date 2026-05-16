@@ -1515,6 +1515,41 @@ export default function App() {
     });
   }
 
+  /** Match every selected clip's length to the first selected clip's length
+   *  (in track-order). Useful when copy-pasting takes that ended up with
+   *  jagged lengths — pick one as the reference and the rest snap to it.
+   *  Notes are kept as-is (cropping or extending the length doesn't touch
+   *  notes; use 'Crop notes to span' separately if you want trimming). */
+  function handleMatchSelectedClipLengths() {
+    const ids = selectedClipIds();
+    if (ids.size < 2) return;
+    const s = session();
+    if (!s) return;
+    let refLen: number | null = null;
+    for (const t of s.tracks) {
+      for (const c of t.clips) {
+        if (ids.has(c.id)) {
+          refLen = c.length_bars;
+          break;
+        }
+      }
+      if (refLen != null) break;
+    }
+    if (refLen == null) return;
+    const target = refLen;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => (ids.has(c.id) ? { ...c, length_bars: target } : c)),
+        })),
+      };
+    });
+  }
+
   /** Clear every note from the selected clips without deleting the clips
    *  themselves — useful for re-starting a part with the same channel-strip
    *  setup and timing slot. The clip's `transpose` / `gain` / `loop` /
@@ -1951,6 +1986,9 @@ export default function App() {
       menuItem(multi ? `Fit length to notes (${n} clips)` : "Fit length to notes", () => handleFitSelectedClipsToNotes()),
       menuItem(multi ? `Stretch notes to span (${n} clips)` : "Stretch notes to span", () => handleStretchSelectedClipNotes(), {
         hint: "inverse of fit",
+      }),
+      multi && menuItem(`Match lengths to first (${n} clips)`, () => handleMatchSelectedClipLengths(), {
+        hint: "uniform length",
       }),
       menuButtons(
         multi ? `Quantize (${n})` : "Quantize",
