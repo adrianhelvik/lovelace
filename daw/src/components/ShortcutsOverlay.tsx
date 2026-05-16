@@ -63,6 +63,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-Wheel`, "Smooth zoom the arrangement timeline"],
       ["F", "Zoom horizontally to fit the whole arrangement"],
       ["Z", "Zoom horizontally to fit the current selection (clips → tracks)"],
+      ["C", "Centre the arrangement on the playhead"],
       ["click ruler", "Seek · drag the ruler to set a loop region"],
       ["loop ⟨ ⟩ · ÷2 · ×2 · ✕", "Nudge / halve / double / clear the loop region (when one is set)"],
       ["right-click ruler", "Add a marker · ripple-edit the loop region (insert / duplicate / delete time)"],

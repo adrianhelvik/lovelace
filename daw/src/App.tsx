@@ -661,6 +661,17 @@ export default function App() {
           e.preventDefault();
           zoomToFit();
         }
+      } else if (!mod && (e.key === "c" || e.key === "C")) {
+        // C — recentre the arrangement viewport on the playhead. Useful when
+        // follow-playhead is off and the playhead has scrolled off-screen.
+        // ⌘C is the copy shortcut and is handled above.
+        if (editingClipId() == null && arrangementScrollEl) {
+          e.preventDefault();
+          const playheadPx = transport.positionBeats(bpm()) * pixelsPerBeat();
+          const TRACK_HEADER_WIDTH = 200;
+          const visW = arrangementScrollEl.clientWidth - TRACK_HEADER_WIDTH;
+          arrangementScrollEl.scrollLeft = Math.max(0, playheadPx - visW / 2);
+        }
       } else if (!mod && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
         // Z — zoom horizontally to fit the current selection (clips or, if
         // none, tracks' clips). Falls back to "fit all" when nothing useful
