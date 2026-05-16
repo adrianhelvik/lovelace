@@ -1383,6 +1383,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   <button class="chip-button hover:chip-button-hover px-1" onClick={() => randomizeVelocities()} title="random velocity wobble (±18%)">Random</button>
                   <button class="chip-button hover:chip-button-hover px-1" onClick={() => fadeVelocities(true)} title="ramp velocity up across the notes (quiet → loud)">Fade in</button>
                   <button class="chip-button hover:chip-button-hover px-1" onClick={() => fadeVelocities(false)} title="ramp velocity down across the notes (loud → quiet)">Fade out</button>
+                  <button class="chip-button hover:chip-button-hover px-1" onClick={() => mapTargetVelocities(() => 0.8)} title="reset every target velocity to the default (0.8)">Reset</button>
                 </div>
               </div>
               <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
