@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import type { Clip as ClipModel } from "../types";
 import { MIN_CLIP_BARS, snapToGrid } from "../snap";
+import { identifyChord } from "../chords";
 
 const RESIZE_HANDLE_PX = 6;
 
@@ -103,10 +104,22 @@ export default function Clip(props: Props): JSX.Element {
     Math.max(0, Math.min(1, (props.clip.fade_in_beats ?? 0) / Math.max(1e-9, totalBeats())));
   const fadeOutFrac = () =>
     Math.max(0, Math.min(1, (props.clip.fade_out_beats ?? 0) / Math.max(1e-9, totalBeats())));
+  // If the clip has no explicit name, look for a chord shape across the
+  // distinct unmuted notes — handy for chord-stamping workflows so the
+  // arrangement labels read "Am" instead of "3 notes". Falls back to the
+  // note-count when no chord matches.
+  const autoLabel = () => {
+    const pitches = props.clip.notes.filter((n) => !n.muted).map((n) => n.pitch);
+    if (pitches.length >= 2) {
+      const chord = identifyChord(pitches);
+      if (chord) return chord;
+    }
+    return `${props.clip.notes.length} note${props.clip.notes.length === 1 ? "" : "s"}`;
+  };
   const label = () =>
     props.clip.name && props.clip.name.length > 0
       ? props.clip.name
-      : `${props.clip.notes.length} note${props.clip.notes.length === 1 ? "" : "s"}`;
+      : autoLabel();
 
   // Loop period (beats), or null when the clip isn't looping / wouldn't repeat.
   // Mirrors the backend's `clip_note_events`: the smallest whole number of bars
