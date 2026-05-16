@@ -34,6 +34,12 @@ interface Props {
    *  alone — paired with `onResetAllVolumes` so the two pieces of channel-
    *  strip state can be cleared independently. */
   onResetAllPans: () => void;
+  /** True when **every** non-folder track currently has fx_bypass on — the
+   *  button shows the active state and toggling clears it. */
+  allFxBypassed: boolean;
+  /** Set fx_bypass on every (non-folder) track to `bypass`. Lets the user
+   *  A/B the whole mix dry-vs-processed in one click. */
+  onBulkFxBypass: (bypass: boolean) => void;
   onOpenEffectRack: (trackId: number) => void;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
@@ -377,6 +383,21 @@ export default function Mixer(props: Props): JSX.Element {
                 title="snap every track's pan back to centre"
               >
                 Reset pans
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded"
+                classList={{
+                  "bg-(--color-accent)/30 text-(--color-accent-bright)": props.allFxBypassed,
+                  "bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)": !props.allFxBypassed,
+                }}
+                onClick={() => props.onBulkFxBypass(!props.allFxBypassed)}
+                title={
+                  props.allFxBypassed
+                    ? "every track's FX chain is bypassed — click to re-enable all"
+                    : "bypass every track's FX chain (A/B dry vs processed)"
+                }
+              >
+                {props.allFxBypassed ? "FX bypassed" : "Bypass FX"}
               </button>
             </div>
           </div>

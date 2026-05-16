@@ -3006,6 +3006,23 @@ export default function App() {
                         : cur,
                     );
                   }}
+                  allFxBypassed={
+                    s().tracks.filter((t) => !t.is_group).length > 0 &&
+                    s().tracks.filter((t) => !t.is_group).every((t) => !!t.fx_bypass)
+                  }
+                  onBulkFxBypass={(bypass) => {
+                    history.beginTransaction();
+                    setSession((cur) =>
+                      cur
+                        ? {
+                            ...cur,
+                            tracks: cur.tracks.map((t) =>
+                              t.is_group ? t : { ...t, fx_bypass: bypass },
+                            ),
+                          }
+                        : cur,
+                    );
+                  }}
                   onOpenEffectRack={(trackId) => {
                     setShowMixer(false);
                     setEffectRackTrackId(trackId);
