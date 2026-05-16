@@ -4401,6 +4401,23 @@ export default function App() {
                         : cur,
                     );
                   }}
+                  allLocked={
+                    s().tracks.filter((t) => !t.is_group).length > 0 &&
+                    s().tracks.filter((t) => !t.is_group).every((t) => !!t.locked)
+                  }
+                  onBulkLock={(lock) => {
+                    history.beginTransaction();
+                    setSession((cur) =>
+                      cur
+                        ? {
+                            ...cur,
+                            tracks: cur.tracks.map((t) =>
+                              t.is_group ? t : { ...t, locked: lock },
+                            ),
+                          }
+                        : cur,
+                    );
+                  }}
                   onAutoNameTracks={handleAutoNameTracks}
                   onSortTracksAlpha={handleSortTracksAlphabetically}
                   onOpenEffectRack={(trackId) => {

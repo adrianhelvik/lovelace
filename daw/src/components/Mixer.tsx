@@ -74,6 +74,13 @@ interface Props {
    *  fold the whole arrangement into the slim mini-view for an overview,
    *  then expand back. */
   onBulkCollapse: (collapse: boolean) => void;
+  /** True when **every** non-folder track is currently locked — flips the
+   *  button's label to "Unlock all" so a finalized mix is one click away
+   *  from being re-editable. */
+  allLocked: boolean;
+  /** Set `locked` on every (non-folder) track at once. Useful for
+   *  protecting a finished arrangement from accidental drag/resize. */
+  onBulkLock: (lock: boolean) => void;
   /** Rename every non-folder track whose name still looks generic
    *  ("track 3", "Untitled", empty) to the matching instrument preset's name.
    *  Returns the count of renames so the caller can surface a toast. */
@@ -510,6 +517,21 @@ export default function Mixer(props: Props): JSX.Element {
                 }
               >
                 {props.allCollapsed ? "Expand all" : "Collapse all"}
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded"
+                classList={{
+                  "bg-(--color-accent)/30 text-(--color-accent-bright)": props.allLocked,
+                  "bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)": !props.allLocked,
+                }}
+                onClick={() => props.onBulkLock(!props.allLocked)}
+                title={
+                  props.allLocked
+                    ? "every track is locked — click to unlock them all"
+                    : "lock every track (no move / resize / new clips from the lane)"
+                }
+              >
+                {props.allLocked ? "Unlock all" : "Lock all"}
               </button>
               <button
                 class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
