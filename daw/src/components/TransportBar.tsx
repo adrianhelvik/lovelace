@@ -149,6 +149,22 @@ export default function TransportBar(props: Props): JSX.Element {
     return startBar === endBar ? `Loop ${startBar}` : `Loop ${startBar}–${endBar}`;
   };
 
+  /** Loop region length as "Nbars" or "Nbars Mbeats" (truncating ".00"). Empty
+   *  string when no region is set. Shown next to the loop label so the user
+   *  doesn't have to do the math. */
+  const loopLengthLabel = (): string => {
+    const r = props.loopRegion;
+    if (!r) return "";
+    const lenBeats = r[1] - r[0];
+    if (lenBeats <= 0) return "";
+    const bars = Math.floor(lenBeats / props.beatsPerBar);
+    const beats = lenBeats - bars * props.beatsPerBar;
+    if (Math.abs(beats) < 1e-6) return `${bars} bar${bars === 1 ? "" : "s"}`;
+    const beatsStr = Number.isInteger(beats) ? `${beats}` : beats.toFixed(2).replace(/\.?0+$/, "");
+    if (bars === 0) return `${beatsStr} beat${beats === 1 ? "" : "s"}`;
+    return `${bars}b ${beatsStr}♩`;
+  };
+
   return (
     <section class="flex items-center gap-3 px-5 py-2 bg-(--color-surface) border-b border-(--color-border) shrink-0">
       <div class="flex items-center gap-1.5">
@@ -208,6 +224,12 @@ export default function TransportBar(props: Props): JSX.Element {
                     title="snap loop edges to the nearest bar boundary"
                   >⌖</button>
                   <button class={btn} onClick={props.onClearLoop} title="clear the loop region">✕</button>
+                  <span
+                    class="px-1 ml-1 text-[10px] text-(--color-text-muted) font-mono tabular leading-none"
+                    title="length of the loop region"
+                  >
+                    {loopLengthLabel()}
+                  </span>
                 </>
               );
             }}
