@@ -1425,6 +1425,7 @@ export default function App() {
       menuSwatches(multi ? `Colour (${n} clips)` : "Colour", CLIP_COLORS, clip.color, handleColorSelectedClips, {
         clearLabel: "Track colour",
       }),
+      menuItem("🎲 Random colour", () => handleColorSelectedClips(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
       menuSeparator,
       menuButtons(
         multi ? `Transpose (${n})` : "Transpose",

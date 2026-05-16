@@ -282,6 +282,7 @@ export default function TrackHeader(props: Props): JSX.Element {
       menuSwatches(multi ? `Colour (${n} tracks)` : "Colour", CLIP_COLORS, props.track.color, props.onChangeColor, {
         clearLabel: "Auto colour",
       }),
+      menuItem("🎲 Random colour", () => props.onChangeColor(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
       ...(multi
         ? []
         : [
