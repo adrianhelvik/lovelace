@@ -22,12 +22,15 @@ function isParamAutomated(fx: EffectSpec, j: number): boolean {
 }
 
 export default function EffectRack(props: Props): JSX.Element {
-  const [picking, setPicking] = createSignal(false);
+  /** `null` = the picker is closed. A number = the picker is open in
+   *  *replace* mode for that slot (the chosen effect kind replaces the one
+   *  at this index instead of appending). `"append"` = classic append mode. */
+  const [picking, setPicking] = createSignal<null | "append" | number>(null);
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
       e.stopPropagation();
-      if (picking()) setPicking(false);
+      if (picking() != null) setPicking(null);
       else props.onClose();
     }
   }
@@ -37,8 +40,24 @@ export default function EffectRack(props: Props): JSX.Element {
   });
 
   function addEffect(kind: string) {
-    props.onChangeChain([...props.effects, createDefaultEffect(kind)]);
-    setPicking(false);
+    const mode = picking();
+    if (typeof mode === "number") {
+      // Replace mode: swap the effect at this slot, keep the enabled flag and
+      // automation curves only if the new kind has the same number of params
+      // (params count tied to the effect; cross-kind automation would be
+      // semantically wrong).
+      const old = props.effects[mode];
+      const fresh = createDefaultEffect(kind);
+      const replacement: EffectSpec =
+        old && fresh.params.length === old.params.length
+          ? { ...fresh, enabled: old.enabled, param_automation: old.param_automation }
+          : fresh;
+      const next = props.effects.map((fx, i) => (i === mode ? replacement : fx));
+      props.onChangeChain(next);
+    } else {
+      props.onChangeChain([...props.effects, createDefaultEffect(kind)]);
+    }
+    setPicking(null);
   }
 
   function removeEffect(idx: number) {
@@ -87,7 +106,7 @@ export default function EffectRack(props: Props): JSX.Element {
     >
       <div
         class="relative w-[560px] max-h-[80vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
-        classList={{ "min-h-[24rem]": picking() }}
+        classList={{ "min-h-[24rem]": picking() != null }}
         onClick={(e) => e.stopPropagation()}
       >
         <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border)">
@@ -179,6 +198,13 @@ export default function EffectRack(props: Props): JSX.Element {
                           ↓
                         </button>
                         <button
+                          class="chip-button text-[10px] px-1.5"
+                          onClick={() => setPicking(idx())}
+                          title="replace this effect with a different kind"
+                        >
+                          ⇄
+                        </button>
+                        <button
                           class="chip-button text-[10px] px-1.5 hover:bg-red-900/50 hover:text-red-200"
                           onClick={() => removeEffect(idx())}
                           title="remove effect"
@@ -239,17 +265,22 @@ export default function EffectRack(props: Props): JSX.Element {
         </div>
 
         <footer class="px-3 py-3 border-t border-(--color-border) shrink-0">
-          <button class="chip-button hover:chip-button-hover w-full" onClick={() => setPicking((p) => !p)}>
-            {picking() ? "Cancel" : "+ Add effect"}
+          <button
+            class="chip-button hover:chip-button-hover w-full"
+            onClick={() => setPicking((p) => (p == null ? "append" : null))}
+          >
+            {picking() != null ? "Cancel" : "+ Add effect"}
           </button>
         </footer>
 
         {/* Effect picker — an overlay panel bounded by the modal (so it never
             gets clipped by the modal's rounded/overflow-hidden frame). */}
-        <Show when={picking()}>
+        <Show when={picking() != null}>
           <div class="absolute inset-x-3 top-14 bottom-[3.75rem] z-20 flex flex-col bg-(--color-surface) border border-(--color-border-strong) rounded shadow-2xl overflow-hidden">
             <div class="px-3 py-2 border-b border-(--color-border) text-[11px] uppercase tracking-wider text-(--color-text-muted) shrink-0">
-              Add an effect
+              {typeof picking() === "number"
+                ? `Replace slot ${(picking() as number) + 1} with…`
+                : "Add an effect"}
             </div>
             <div class="flex-1 overflow-y-auto">
               <For each={EFFECT_CATALOG}>
