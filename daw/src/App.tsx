@@ -755,6 +755,36 @@ export default function App() {
     patchSelectedClips(() => ({ color }));
   }
 
+  /** Retrograde each selected clip's notes — mirror their start times within
+   *  the clip's beat span. Note lengths / pitches / velocities stay. Mirrors
+   *  the piano-roll Reverse but acts per-clip from the arrangement. */
+  function handleReverseSelectedClipNotes() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const bpb = beatsPerBar();
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id)) return c;
+            const span = c.length_bars * bpb;
+            return {
+              ...c,
+              notes: c.notes.map((n) => ({
+                ...n,
+                start_beats: Math.max(0, span - (n.start_beats + n.length_beats)),
+              })),
+            };
+          }),
+        })),
+      };
+    });
+  }
+
   /** Move the selected clips to bar 0, preserving inter-clip offsets so the
    *  whole group keeps its relative layout. The earliest clip lands at bar 0;
    *  every other selected clip shifts by the same delta. */
@@ -917,6 +947,7 @@ export default function App() {
         ),
       !multi && menuSeparator,
       menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
+      menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
       menuSeparator,
       menuItem(multi ? `Delete ${n} clips` : "Delete clip", () => handleRemoveSelectedClips(), {
         danger: true,
