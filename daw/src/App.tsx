@@ -14,6 +14,7 @@ import { addUserPattern, loadUserPatterns, removeUserPattern } from "./patterns"
 import type { UserPattern } from "./patterns";
 import type { InstrumentPreset } from "./presets";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
+import { PITCH_CLASS_NAMES, SCALES, scaleIsActive, snapPitchToScale } from "./scales";
 import {
   bounceToWav,
   exportMidi,
@@ -1364,6 +1365,38 @@ export default function App() {
     });
   }
 
+  /** Snap every note in the selected clips to the nearest in-scale pitch,
+   *  using the active piano-roll scale (rootPc + scaleName). A no-op when the
+   *  scale is "Chromatic" (every pitch is in scale). Mirrors the piano-roll's
+   *  "To scale" tool but acts on whole clips from the arrangement. */
+  function handleSnapSelectedClipsToScale() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const scale = SCALES.find((s) => s.name === scaleName()) ?? SCALES[0]!;
+    if (!scaleIsActive(scale)) return;
+    const root = scaleRootPc();
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id)) return c;
+            return {
+              ...c,
+              notes: c.notes.map((n) => ({
+                ...n,
+                pitch: snapPitchToScale(n.pitch, root, scale),
+              })),
+            };
+          }),
+        })),
+      };
+    });
+  }
+
   /** Retrograde each selected clip's notes — mirror their start times within
    *  the clip's beat span. Note lengths / pitches / velocities stay. Mirrors
    *  the piano-roll Reverse but acts per-clip from the arrangement. */
@@ -1619,6 +1652,15 @@ export default function App() {
       !multi && menuSeparator,
       menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
       menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
+      ...(scaleIsActive(SCALES.find((s) => s.name === scaleName()) ?? SCALES[0]!)
+        ? [
+            menuItem(
+              multi ? `Snap to scale (${n} clips)` : "Snap notes to scale",
+              () => handleSnapSelectedClipsToScale(),
+              { hint: `${PITCH_CLASS_NAMES[scaleRootPc()]} ${scaleName()}` },
+            ),
+          ]
+        : []),
       menuItem(multi ? `Crop notes to span (${n} clips)` : "Crop notes to span", () => handleCropSelectedClipsToSpan()),
       menuItem(
         multi ? `Save pattern from first clip…` : "Save notes as pattern…",
