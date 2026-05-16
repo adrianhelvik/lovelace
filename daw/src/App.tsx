@@ -355,10 +355,10 @@ export default function App() {
     onCleanup(() => window.clearInterval(autosaveTimer));
 
     const beforeUnload = (e: BeforeUnloadEvent) => {
-      if (history.isDirty()) {
-        e.preventDefault();
-        e.returnValue = "";
-      }
+      // Modern WebKit / Blink show the leave-confirmation purely from
+      // preventDefault — we used to also set `returnValue = ""` for older
+      // Firefox / Chrome, but both have since deprecated that path.
+      if (history.isDirty()) e.preventDefault();
     };
     window.addEventListener("beforeunload", beforeUnload);
     onCleanup(() => window.removeEventListener("beforeunload", beforeUnload));
