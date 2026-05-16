@@ -1,8 +1,8 @@
 import { createSignal } from "solid-js";
 
-/** One row of a context menu: a clickable item, a divider, or a colour-swatch
- *  row (a small palette rendered inline so a setting like clip colour can be
- *  picked in one click instead of opening a sub-popover). */
+/** One row of a context menu: a clickable item, a divider, a colour-swatch
+ *  row, or a button strip (small inline buttons for one-click adjustments
+ *  like ±transpose nudges that don't deserve a full menu item each). */
 export type MenuItem =
   | {
       type: "item";
@@ -30,6 +30,16 @@ export type MenuItem =
        *  reset row is rendered that calls `onSelect(undefined)`. */
       clearLabel?: string;
       onSelect: (color: string | undefined) => void;
+    }
+  | {
+      type: "buttons";
+      /** Section heading shown above the button strip. */
+      label: string;
+      /** Buttons to render in a flex row. Each carries its own onSelect. */
+      buttons: ReadonlyArray<{ label: string; title?: string; onSelect: () => void }>;
+      /** Optional right-aligned hint shown next to the label (e.g. the
+       *  current parameter value). */
+      hint?: string;
     };
 
 /** Build a clickable menu item without spelling out `type: "item"` every time. */
@@ -53,6 +63,15 @@ export function menuSwatches(
 }
 
 export const menuSeparator: MenuItem = { type: "separator" };
+
+/** Build a button-strip row. */
+export function menuButtons(
+  label: string,
+  buttons: ReadonlyArray<{ label: string; title?: string; onSelect: () => void }>,
+  opts?: { hint?: string },
+): MenuItem {
+  return { type: "buttons", label, buttons, ...opts };
+}
 
 interface OpenMenu {
   x: number;

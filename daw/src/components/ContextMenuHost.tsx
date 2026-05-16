@@ -48,7 +48,14 @@ export default function ContextMenuHost(): JSX.Element {
         const estHeight = () =>
           m().items.reduce(
             (h, it) =>
-              h + (it.type === "swatches" ? 80 : it.type === "separator" ? 8 : 28),
+              h +
+              (it.type === "swatches"
+                ? 80
+                : it.type === "buttons"
+                  ? 56
+                  : it.type === "separator"
+                    ? 8
+                    : 28),
             8,
           );
         const top = () => Math.max(4, Math.min(m().y, window.innerHeight - estHeight() - 4));
@@ -65,6 +72,39 @@ export default function ContextMenuHost(): JSX.Element {
                 {(it) => {
                   if (it.type === "separator")
                     return <div class="my-1 border-t border-(--color-border)" />;
+                  if (it.type === "buttons") {
+                    const bs = it;
+                    return (
+                      <div class="px-3 py-1.5">
+                        <div class="flex items-center gap-2 mb-1">
+                          <span class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">
+                            {bs.label}
+                          </span>
+                          <Show when={bs.hint}>
+                            <span class="ml-auto text-[10px] text-(--color-text-muted) font-mono">
+                              {bs.hint}
+                            </span>
+                          </Show>
+                        </div>
+                        <div class="flex gap-1 flex-wrap">
+                          <For each={bs.buttons}>
+                            {(b) => (
+                              <button
+                                class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                                onClick={() => {
+                                  closeContextMenu();
+                                  b.onSelect();
+                                }}
+                                title={b.title}
+                              >
+                                {b.label}
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </div>
+                    );
+                  }
                   if (it.type === "swatches") {
                     // Narrow once so the closures below don't keep re-narrowing.
                     const sw = it;

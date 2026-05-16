@@ -35,7 +35,7 @@ import Mixer from "./components/Mixer";
 import ContextMenuHost from "./components/ContextMenuHost";
 import BrowserSidebar from "./components/BrowserSidebar";
 import { CLIP_COLORS } from "./components/PianoRoll";
-import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
+import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
 
 const DEFAULT_PIXELS_PER_BEAT = 64;
 const MIN_PIXELS_PER_BEAT = 16;
@@ -761,6 +761,24 @@ export default function App() {
       menuSwatches(multi ? `Colour (${n} clips)` : "Colour", CLIP_COLORS, clip.color, handleColorSelectedClips, {
         clearLabel: "Track colour",
       }),
+      menuSeparator,
+      menuButtons(
+        multi ? `Transpose (${n})` : "Transpose",
+        [
+          { label: "−12", title: "octave down", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 12 })) },
+          { label: "−7", title: "down a fifth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 7 })) },
+          { label: "−5", title: "down a fourth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 5 })) },
+          { label: "−2", title: "down a tone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 2 })) },
+          { label: "−1", title: "down a semitone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 1 })) },
+          { label: "0", title: "reset", onSelect: () => patchSelectedClips(() => ({ transpose: 0 })) },
+          { label: "+1", title: "up a semitone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 1 })) },
+          { label: "+2", title: "up a tone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 2 })) },
+          { label: "+5", title: "up a fourth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 5 })) },
+          { label: "+7", title: "up a fifth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 7 })) },
+          { label: "+12", title: "octave up", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 12 })) },
+        ],
+        { hint: !multi && (clip.transpose ?? 0) !== 0 ? `${(clip.transpose ?? 0) >= 0 ? "+" : ""}${clip.transpose} st` : undefined },
+      ),
       menuSeparator,
       menuItem(multi ? `Fade in 1 bar (${n})` : "Fade in 1 bar", () => patchSelectedClips((c) => ({ fade_in_beats: oneBarFade(c) }))),
       menuItem(multi ? `Fade out 1 bar (${n})` : "Fade out 1 bar", () => patchSelectedClips((c) => ({ fade_out_beats: oneBarFade(c) }))),
