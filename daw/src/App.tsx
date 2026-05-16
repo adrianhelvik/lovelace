@@ -2536,6 +2536,10 @@ export default function App() {
         onSeekBeat={handleSeek}
         markers={markers()}
         onSelectMarkerBar={(bar) => void transport.seek(bar * beatsPerBar(), bpm())}
+        onClearAllMarkers={() => {
+          history.beginTransaction();
+          setMarkers([]);
+        }}
         followPlayhead={followPlayhead()}
         onToggleFollowPlayhead={() => setFollowPlayhead((v) => !v)}
       />

@@ -50,6 +50,8 @@ interface Props {
   markers: Marker[];
   /** Click on a marker row: seek to that bar (0-based). */
   onSelectMarkerBar: (bar: number) => void;
+  /** Remove every marker (after the popover's confirm). */
+  onClearAllMarkers: () => void;
   /** When true, the arrangement page-flips horizontal scroll to keep the
    *  playhead in view during playback. */
   followPlayhead: boolean;
@@ -277,6 +279,18 @@ export default function TransportBar(props: Props): JSX.Element {
                     </button>
                   )}
                 </For>
+                <button
+                  class="w-full mt-1 px-2.5 py-1 text-left text-[10px] text-(--color-text-muted) hover:bg-red-900/30 hover:text-red-300 transition-colors border-t border-(--color-border)"
+                  onClick={() => {
+                    if (confirm(`Remove all ${sortedMarkers().length} markers?`)) {
+                      props.onClearAllMarkers();
+                      setMarkersOpen(false);
+                    }
+                  }}
+                  title="remove every marker"
+                >
+                  Clear all markers
+                </button>
               </Show>
             </div>
           </Show>
