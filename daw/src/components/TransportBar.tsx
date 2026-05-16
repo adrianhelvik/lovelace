@@ -26,6 +26,8 @@ interface Props {
   loopEnabled: boolean;
   loopRegion: [number, number] | null;
   metronomeEnabled: boolean;
+  metronomeVolume: number;
+  onChangeMetronomeVolume: (volume: number) => void;
   masterVolume: number;
   /** Global swing/shuffle amount, 0..1. */
   swing: number;
@@ -197,18 +199,30 @@ export default function TransportBar(props: Props): JSX.Element {
             }}
           </Show>
         </div>
-        <button
-          class="transport-button"
-          classList={{ "transport-button-active": props.metronomeEnabled }}
-          onClick={props.onToggleMetronome}
-          title={
-            props.metronomeEnabled
-              ? "Metronome on — click to disable"
-              : "Metronome off — click to enable"
-          }
-        >
-          Metro
-        </button>
+        <div class="flex items-center gap-1">
+          <button
+            class="transport-button"
+            classList={{ "transport-button-active": props.metronomeEnabled }}
+            onClick={props.onToggleMetronome}
+            title={
+              props.metronomeEnabled
+                ? "Metronome on — click to disable"
+                : "Metronome off — click to enable"
+            }
+          >
+            Metro
+          </button>
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            value={props.metronomeVolume}
+            onInput={(e) => props.onChangeMetronomeVolume(Number(e.currentTarget.value))}
+            class="w-16 accent-(--color-accent)"
+            title={`metronome volume — ${Math.round(props.metronomeVolume * 100)}%`}
+          />
+        </div>
         <button
           class="transport-button"
           classList={{ "transport-button-active": props.followPlayhead }}

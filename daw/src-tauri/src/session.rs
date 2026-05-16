@@ -29,6 +29,14 @@ pub struct Session {
     /// Free-form session notes (multi-line). Cosmetic — the emitter ignores it.
     #[serde(default)]
     pub notes: Option<String>,
+    /// Linear gain for the metronome track when active (default 0.5). 0.0
+    /// renders the click silent; 1.0 = the same level as a track at unity.
+    #[serde(default = "default_metronome_volume")]
+    pub metronome_volume: f64,
+}
+
+fn default_metronome_volume() -> f64 {
+    0.5
 }
 
 /// A named position on the arrangement timeline. `bar` is 0-based; the UI
@@ -472,7 +480,11 @@ impl Session {
                  track t_metro {{\n  s_metro plays p_metro\n}}\n\n",
                 metronome_pattern_body(total_song_beats as u32, beats_per_bar as u32)
             ));
-            section_lines.push(format!("t_metro:{}bars |> volume(0.5)", max_bars));
+            section_lines.push(format!(
+                "t_metro:{}bars |> volume({})",
+                max_bars,
+                format_float(self.metronome_volume.clamp(0.0, 1.5)),
+            ));
         }
 
         // Build a placeholder synth+pattern+track for an all-silent section
@@ -764,6 +776,7 @@ mod tests {
             title: None,
             author: None,
             notes: None,
+            metronome_volume: 0.5,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -917,6 +930,7 @@ mod tests {
             title: None,
             author: None,
             notes: None,
+            metronome_volume: 0.5,
             tracks: vec![
                 Track {
                     id: 1,
@@ -1098,6 +1112,7 @@ mod tests {
             title: None,
             author: None,
             notes: None,
+            metronome_volume: 0.5,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1202,6 +1217,7 @@ mod tests {
             title: None,
             author: None,
             notes: None,
+            metronome_volume: 0.5,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1392,6 +1408,7 @@ mod tests {
             title: None,
             author: None,
             notes: None,
+            metronome_volume: 0.5,
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -1451,6 +1468,7 @@ mod tests {
             title: None,
             author: None,
             notes: None,
+            metronome_volume: 0.5,
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
@@ -2210,6 +2228,7 @@ mod tests {
             title: None,
             author: None,
             notes: None,
+            metronome_volume: 0.5,
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),

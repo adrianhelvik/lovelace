@@ -133,6 +133,9 @@ export interface Session {
   author?: string;
   /** Free-form session notes (multi-line). */
   notes?: string;
+  /** Linear gain for the metronome track during playback (0..1.5; default
+   *  0.5). Persisted so projects with delicate mixes can mute / loud the click. */
+  metronome_volume?: number;
 }
 
 export type PlayState = "stopped" | "paused" | "playing";

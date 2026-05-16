@@ -2499,6 +2499,11 @@ export default function App() {
         loopEnabled={transport.loopEnabled()}
         loopRegion={transport.loopRegion()}
         metronomeEnabled={transport.metronomeEnabled()}
+        metronomeVolume={session()?.metronome_volume ?? 0.5}
+        onChangeMetronomeVolume={(v) => {
+          history.beginTransaction();
+          setSession((s) => (s ? { ...s, metronome_volume: Math.max(0, Math.min(1.5, v)) } : s));
+        }}
         masterVolume={masterVolume()}
         swing={swing()}
         level={transport.level()}
