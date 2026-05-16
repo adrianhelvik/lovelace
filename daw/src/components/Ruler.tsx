@@ -105,6 +105,16 @@ export default function Ruler(props: Props): JSX.Element {
     const labels = r && to > from ? timeRangeLabels(from, to) : null;
     openContextMenu(e, [
       menuItem(`Add marker at bar ${bar + 1}`, () => props.onAddMarker(bar)),
+      menuItem(`Add markers every N bars from bar ${bar + 1}…`, () => {
+        const raw = window.prompt(
+          `Drop a marker every how many bars (starting at bar ${bar + 1})?`,
+          "4",
+        );
+        if (raw == null) return;
+        const n = Math.floor(Number(raw.trim()));
+        if (!Number.isFinite(n) || n <= 0) return;
+        for (let b = bar; b < props.totalBars; b += n) props.onAddMarker(b);
+      }, { hint: "section grid" }),
       menuSeparator,
       menuButtons(
         `Loop from bar ${bar + 1}`,
