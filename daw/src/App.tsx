@@ -4081,6 +4081,7 @@ export default function App() {
                   trackLevel={trackMeters.level}
                   anySolo={s().tracks.some((t) => t.solo)}
                   selectedTrackIds={selectedTrackIds()}
+                  onSelectTrack={handleSelectTrack}
                   onChangeVolume={handleChangeVolume}
                   onChangePan={handleChangePan}
                   onToggleMute={handleToggleMute}

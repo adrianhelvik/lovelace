@@ -23,6 +23,9 @@ interface Props {
    *  same selection so it's clear which strips are about to receive a bulk
    *  action (Cmd-Shift-B, M/S keys, etc.). */
   selectedTrackIds: ReadonlySet<number>;
+  /** Click a strip's name area to select that track (Shift = additive,
+   *  ⌘/Ctrl = toggle). Same shape as the arrangement-header gesture. */
+  onSelectTrack: (trackId: number, additive: boolean, toggle: boolean) => void;
   onChangeVolume: (trackId: number, volume: number) => void;
   onChangePan: (trackId: number, pan: number) => void;
   onToggleMute: (trackId: number) => void;
@@ -265,7 +268,17 @@ export default function Mixer(props: Props): JSX.Element {
                     )
                   }
                 >
-                  <div class="flex items-center gap-1">
+                  <div
+                    class="flex items-center gap-1 cursor-pointer"
+                    onClick={(e) => {
+                      // Don't hijack double-click-to-rename: only handle a
+                      // bare click. InlineEdit owns clicks on the name span
+                      // itself, but we still get the gap / swatch clicks.
+                      if ((e.target as HTMLElement).closest("input")) return;
+                      props.onSelectTrack(track().id, e.shiftKey, e.ctrlKey || e.metaKey);
+                    }}
+                    title="click to select this track (Shift = additive, ⌘/Ctrl = toggle)"
+                  >
                     <Show
                       when={isGroup()}
                       fallback={<span class="inline-block w-2 h-2 rounded-full shrink-0" style={{ "background-color": stripColor() }} />}
