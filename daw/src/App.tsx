@@ -3829,6 +3829,28 @@ export default function App() {
     setSession(insertSilence(s, bar, n));
   }
 
+  /** Replace the clip selection with every clip whose span overlaps the
+   *  current loop region. Wired into the ruler's right-click menu when a
+   *  region is set; complements the existing Insert/Duplicate/Delete time
+   *  edits that already treat the region as the arrangement's time selection. */
+  function handleSelectClipsInLoopRegion() {
+    const s = session();
+    const lr = loopRegionBars();
+    if (!s || !lr) return;
+    const ids: number[] = [];
+    for (const t of s.tracks) {
+      for (const c of t.clips) {
+        const startBar = c.start_bars;
+        const endBar = c.start_bars + c.length_bars;
+        // Half-open overlap: a clip touching the region's right edge from
+        // outside doesn't count, matching how labels.insert/delete treat the
+        // edges as exclusive on the high end.
+        if (endBar > lr.from + 1e-9 && startBar < lr.to - 1e-9) ids.push(c.id);
+      }
+    }
+    selectClips(ids);
+  }
+
   /** Right-click on empty lane space — create a clip, paste, drop a marker, or
    *  (when a loop region is set) run a ripple edit over that span. */
   function handleLaneContextMenu(trackId: number, barsRaw: number, e: MouseEvent) {
@@ -4094,6 +4116,7 @@ export default function App() {
                 onInsertTime={handleInsertTime}
                 onDuplicateTime={handleDuplicateTime}
                 onDeleteTime={handleDeleteTime}
+                onSelectClipsInRegion={handleSelectClipsInLoopRegion}
                 markers={markers()}
                 onAddMarker={handleAddMarker}
                 onRenameMarker={handleRenameMarker}

@@ -62,6 +62,7 @@ interface Props {
   onInsertTime: () => void;
   onDuplicateTime: () => void;
   onDeleteTime: () => void;
+  onSelectClipsInRegion: () => void;
   markers: Marker[];
   onAddMarker: (bar: number) => void;
   onRenameMarker: (id: number, name: string) => void;
@@ -296,6 +297,7 @@ export default function Arrangement(props: Props): JSX.Element {
             onInsertTime={props.onInsertTime}
             onDuplicateTime={props.onDuplicateTime}
             onDeleteTime={props.onDeleteTime}
+            onSelectClipsInRegion={props.onSelectClipsInRegion}
             onAddMarker={props.onAddMarker}
             onRenameMarker={props.onRenameMarker}
             onDeleteMarker={props.onDeleteMarker}

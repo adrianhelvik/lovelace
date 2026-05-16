@@ -21,6 +21,10 @@ interface Props {
   onInsertTime: () => void;
   onDuplicateTime: () => void;
   onDeleteTime: () => void;
+  /** Select every clip whose span overlaps the current loop region; offered
+   *  in the ruler's right-click menu when a region is set. The handler
+   *  decides clip overlap — the ruler just signals intent. */
+  onSelectClipsInRegion: () => void;
   /** Add a marker at the given 0-based bar (already snapped to a whole bar). */
   onAddMarker: (bar: number) => void;
   onRenameMarker: (id: number, name: string) => void;
@@ -113,6 +117,7 @@ export default function Ruler(props: Props): JSX.Element {
         ],
       ),
       labels && menuSeparator,
+      labels && menuItem(`Select clips in bars ${from + 1}–${to}`, () => props.onSelectClipsInRegion()),
       labels && menuItem(labels.insert, () => props.onInsertTime(), { hint: "⌘I" }),
       labels && menuItem(labels.duplicate, () => props.onDuplicateTime(), { hint: "⌘⇧D" }),
       labels && menuItem(labels.delete, () => props.onDeleteTime(), { danger: true, hint: "⌘⇧⌫" }),
