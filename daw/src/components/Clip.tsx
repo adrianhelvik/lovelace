@@ -43,6 +43,9 @@ interface Props {
   /** Commit a new clip start (left-edge resize ends — trims/extends from the
    *  left; the right edge stays put). */
   onResizeLeft?: (clipId: number, newStartBars: number) => void;
+  /** Browser-sidebar dropped a pattern JSON on this clip. App resolves the
+   *  resize confirmation. */
+  onDropPattern?: (clipId: number, patternJson: string) => void;
 }
 
 type DragState =
@@ -284,6 +287,20 @@ export default function Clip(props: Props): JSX.Element {
       onDblClick={(e) => {
         e.stopPropagation();
         props.onOpen?.();
+      }}
+      onDragOver={(e) => {
+        // Accept a sidebar-pattern drop. Other drag types fall through to the
+        // browser's default behaviour.
+        if (e.dataTransfer?.types.includes("application/x-lovelace-pattern")) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+        }
+      }}
+      onDrop={(e) => {
+        const json = e.dataTransfer?.getData("application/x-lovelace-pattern");
+        if (!json) return;
+        e.preventDefault();
+        props.onDropPattern?.(props.clip.id, json);
       }}
       title="drag to move · shift-click to multi-select · drag either edge to resize · double-click to edit notes"
     >

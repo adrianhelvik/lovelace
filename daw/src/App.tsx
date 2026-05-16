@@ -3271,6 +3271,20 @@ export default function App() {
                 onMoveTrack={handleMoveTrack}
                 onDuplicateTrack={handleDuplicateTrack}
                 onDuplicateTrackAsTemplate={handleDuplicateTrackAsTemplate}
+                onDropPattern={(clipId, patternJson) => {
+                  // Treat the drop as a select-then-apply: the dropped clip
+                  // becomes the (sole) selection, then the pattern overwrites
+                  // its notes. Length is preserved by default — Alt-drop
+                  // (caller-side, future) could be wired to resize.
+                  try {
+                    const p = JSON.parse(patternJson) as UserPattern;
+                    if (!p || !Array.isArray(p.notes)) return;
+                    selectClips([clipId]);
+                    handleApplyPatternToSelectedClips(p, false);
+                  } catch {
+                    // bad JSON — silent
+                  }
+                }}
                 onChangeTrackNotes={(trackId, notes) => {
                   history.beginTransaction();
                   setSession((cur) =>

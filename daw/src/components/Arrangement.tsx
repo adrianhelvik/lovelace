@@ -133,6 +133,8 @@ interface Props {
   onDuplicateTrackAsTemplate: (trackId: number) => void;
   /** Set/clear the per-track free-form notes. */
   onChangeTrackNotes: (trackId: number, notes: string | undefined) => void;
+  /** Browser-sidebar dropped a pattern JSON on a clip in the arrangement. */
+  onDropPattern: (clipId: number, patternJson: string) => void;
   /** Tempo in BPM — passed through so the track context menu can render the
    *  per-track delay value as ms. */
   bpm: number;
@@ -398,6 +400,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onResizeClipLeft={props.onResizeClipLeft}
                         onChangeAutomation={(param, pts) => props.onChangeAutomation(track.id, param, pts)}
                         onSetAutomationView={(param) => props.onSetAutomationView(track.id, param)}
+                        onDropPattern={props.onDropPattern}
                       />
                     </>
                   }

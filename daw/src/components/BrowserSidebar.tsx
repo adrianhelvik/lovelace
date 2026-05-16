@@ -144,6 +144,13 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     e.dataTransfer.setData("text/plain", label);
     e.dataTransfer.effectAllowed = "copy";
   }
+  const PATTERN_MIME = "application/x-lovelace-pattern";
+  function onPatternDragStart(e: DragEvent, pattern: import("../patterns").UserPattern) {
+    if (!e.dataTransfer) return;
+    e.dataTransfer.setData(PATTERN_MIME, JSON.stringify(pattern));
+    e.dataTransfer.setData("text/plain", pattern.name);
+    e.dataTransfer.effectAllowed = "copy";
+  }
 
   const instrumentHasAnyMatch = () => allCategories().some((c) => presetsIn(c).length > 0);
 
@@ -413,9 +420,11 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                 {(p) => (
                   <li class="relative group/pattern">
                     <button
-                      class="w-full flex flex-col items-start px-3 py-1.5 pr-7 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors"
+                      class="w-full flex flex-col items-start px-3 py-1.5 pr-7 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
                       onClick={() => props.onApplyPattern(p)}
-                      title="apply this pattern to the current clip selection"
+                      title="click to apply to the current clip selection, or drag onto a clip in the arrangement"
+                      draggable={true}
+                      onDragStart={(e) => onPatternDragStart(e, p)}
                     >
                       <span class="text-xs leading-tight">{p.name}</span>
                       <span class="text-[10px] text-(--color-text-muted) tabular">

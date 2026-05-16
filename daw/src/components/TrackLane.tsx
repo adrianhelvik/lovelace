@@ -70,6 +70,8 @@ interface Props {
   onChangeAutomation: (param: string, points: AutoPoint[]) => void;
   /** Show / hide an automation curve overlay on this lane (`undefined` hides). */
   onSetAutomationView: (param: string | undefined) => void;
+  /** Browser sidebar dropped a pattern on a clip — forwards to App. */
+  onDropPattern: (clipId: number, patternJson: string) => void;
 }
 
 export default function TrackLane(props: Props): JSX.Element {
@@ -170,6 +172,7 @@ export default function TrackLane(props: Props): JSX.Element {
               onMoveEnd={props.onClipMoveEnd}
               onResize={props.onResizeClip}
               onResizeLeft={props.onResizeClipLeft}
+              onDropPattern={props.onDropPattern}
             />
           </div>
         )}
