@@ -1162,6 +1162,17 @@ export default function PianoRoll(props: Props): JSX.Element {
         return;
       }
     }
+    if ((e.key === "m" || e.key === "M") && !mod && selection().size > 0) {
+      // M — toggle mute on the current note selection (mirrors the
+      // right-click menu's mute item, and the arrangement-level M for
+      // clips). Only fires with a real selection so a stray keypress
+      // doesn't silently flip every note in the clip.
+      e.preventDefault();
+      const sel = selection();
+      const allMuted = [...sel].every((i) => props.clip.notes[i]?.muted);
+      setNotesMuted(sel, !allMuted);
+      return;
+    }
     if (selection().size === 0) return;
     const step = 1 / gridDenom();
     if (e.key === "ArrowLeft") {

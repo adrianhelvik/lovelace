@@ -109,6 +109,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["←/→", "Nudge selection by one grid cell"],
       ["↑/↓ (Shift = octave)", "Transpose selection"],
       ["Backspace / Delete", "Delete selection"],
+      ["M", "Mute / un-mute the note selection (toggles)"],
       ["Tab / Shift-Tab", "Step to the next / previous clip on this track without leaving the piano roll"],
       ["Notes ▾ menu", "Quantize · Humanize · Legato · Strum · Join · Reverse · Invert · Length · Velocity · Chop · Roll · Arpeggiate"],
       ["drag velocity bar", "Set a note's velocity (Shift-drag = ramp across notes)"],
