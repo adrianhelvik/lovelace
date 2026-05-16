@@ -60,6 +60,10 @@ interface Props {
    *  yellow, Pad = purple, …). Tracks whose instrument doesn't match a
    *  preset are left alone. */
   onAutoColorByCategory: () => void;
+  /** Clear every track + clip colour override, falling everything back to
+   *  the positional auto-colour. Counter-balance to Auto-color when
+   *  overrides accumulate. */
+  onClearAllColors: () => void;
   /** Delete every clip across the session whose `notes` array is empty —
    *  one-click cleanup of scratch / placeholder clips. Returns the count
    *  of removed clips (for the toast). */
@@ -490,6 +494,13 @@ export default function Mixer(props: Props): JSX.Element {
                 title="colour every track by its instrument category (bass/lead/pad/…)"
               >
                 Auto-color
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => props.onClearAllColors()}
+                title="clear every track + clip colour override (fall back to auto-colour)"
+              >
+                Clear colors
               </button>
               <button
                 class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"

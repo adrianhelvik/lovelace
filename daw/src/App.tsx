@@ -4395,6 +4395,21 @@ export default function App() {
                     );
                   }}
                   onAutoColorByCategory={handleAutoColorTracksByCategory}
+                  onClearAllColors={() => {
+                    history.beginTransaction();
+                    setSession((cur) =>
+                      cur
+                        ? {
+                            ...cur,
+                            tracks: cur.tracks.map((t) => ({
+                              ...t,
+                              color: undefined,
+                              clips: t.clips.map((c) => ({ ...c, color: undefined })),
+                            })),
+                          }
+                        : cur,
+                    );
+                  }}
                   onRemoveEmptyClips={handleRemoveEmptyClips}
                   onResetTrackHeights={handleResetTrackHeights}
                   allCollapsed={
