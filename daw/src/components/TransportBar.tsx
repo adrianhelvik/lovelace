@@ -35,6 +35,8 @@ interface Props {
   level: { l: number; r: number };
   /** Play↔stop toggle (Space). Stopping rewinds to the start. */
   onPlayStop: () => void;
+  /** Pause / resume — hold the playhead in place. Mirrors the `P` shortcut. */
+  onPauseResume: () => void;
   onToggleLoop: () => void;
   onClearLoop: () => void;
   /** Set the loop region (beats) — used by the ÷2 / ×2 / nudge buttons. */
@@ -175,6 +177,24 @@ export default function TransportBar(props: Props): JSX.Element {
           title={isPlaying() ? "Stop (Space) — rewinds to the start" : "Play (Space)"}
         >
           {isPlaying() ? "Stop" : "Play"}
+        </button>
+        <button
+          class="transport-button"
+          classList={{
+            "transport-button-active": props.state === "paused",
+            "opacity-50 cursor-default": props.state === "stopped",
+          }}
+          disabled={props.state === "stopped"}
+          onClick={props.onPauseResume}
+          title={
+            props.state === "playing"
+              ? "Pause — hold the playhead in place (P)"
+              : props.state === "paused"
+                ? "Resume (P)"
+                : "Pause is only available during playback"
+          }
+        >
+          {props.state === "paused" ? "Resume" : "Pause"}
         </button>
         <div class="flex items-center">
           <button

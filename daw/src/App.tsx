@@ -3014,6 +3014,15 @@ export default function App() {
         swing={swing()}
         level={transport.level()}
         onPlayStop={handlePlayStop}
+        onPauseResume={() => {
+          void (async () => {
+            const s = session();
+            if (!s) return;
+            if (transport.state() === "playing") await transport.pause();
+            else if (transport.state() === "paused") await transport.play(s);
+            // stopped → do nothing; the button is disabled in that state.
+          })();
+        }}
         onToggleLoop={() => transport.toggleLoop(bpm())}
         onClearLoop={() => transport.clearLoop(bpm())}
         onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}
