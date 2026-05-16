@@ -180,6 +180,29 @@ export default function App() {
     playing: () => transport.state() === "playing",
   });
 
+  // Tap tempo — mirrors the transport bar's TAP button so the keyboard
+  // shortcut (T) feels identical. Taps older than 2s drop out so a fresh
+  // count-off resets the rolling average. (The transport bar keeps its own
+  // identical buffer — they don't share state, so click-taps and key-taps
+  // are independent count-offs, which matches user mental model.)
+  const TAP_RESET_MS = 2000;
+  const TAP_MAX_HISTORY = 5;
+  let tapTimes: number[] = [];
+  function tapTempo() {
+    const now = performance.now();
+    if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1]! > TAP_RESET_MS) {
+      tapTimes = [];
+    }
+    tapTimes.push(now);
+    if (tapTimes.length > TAP_MAX_HISTORY) tapTimes.shift();
+    if (tapTimes.length < 2) return;
+    let sum = 0;
+    for (let i = 1; i < tapTimes.length; i++) sum += tapTimes[i]! - tapTimes[i - 1]!;
+    const avgMs = sum / (tapTimes.length - 1);
+    const bpm = Math.round(60000 / avgMs);
+    if (bpm >= 20 && bpm <= 300) void handleChangeBpm(bpm);
+  }
+
   function zoomIn() {
     setPixelsPerBeat((p) => Math.min(MAX_PIXELS_PER_BEAT, p * ZOOM_FACTOR));
   }
@@ -837,6 +860,14 @@ export default function App() {
           const anySoloed = s.tracks.some((t) => sel.has(t.id) && !!t.solo);
           patchTracks(sel, () => ({ solo: !anySoloed }));
         }
+      } else if (!mod && (e.key === "t" || e.key === "T") && editingClipId() == null) {
+        // T — tap tempo. Multiple taps set the BPM (same algorithm as the
+        // transport bar's TAP button). Lets a keyboardist nail tempo without
+        // reaching for the mouse. Taps older than 2s are dropped (a fresh
+        // count-off restarts the rolling average).
+        e.preventDefault();
+        tapTempo();
+        return;
       } else if (!mod && (e.key === "k" || e.key === "K") && editingClipId() == null) {
         // K — toggle metronome (matches Logic Pro's "Click" shortcut).
         e.preventDefault();
