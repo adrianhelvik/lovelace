@@ -103,6 +103,9 @@ export interface Track {
   /** When true, the whole FX chain is bypassed at emit time (kept in the rack
    *  so it can be flipped back on). Useful for A/B-ing dry vs processed. */
   fx_bypass?: boolean;
+  /** Free-form notes for the track (a few sentences max, in practice).
+   *  Cosmetic — the emitter and MIDI export ignore it. */
+  notes?: string;
 }
 
 /** One breakpoint of a parameter-automation curve. `beat` is the absolute

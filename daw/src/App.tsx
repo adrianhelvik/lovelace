@@ -3133,6 +3133,19 @@ export default function App() {
                 onMoveTrack={handleMoveTrack}
                 onDuplicateTrack={handleDuplicateTrack}
                 onDuplicateTrackAsTemplate={handleDuplicateTrackAsTemplate}
+                onChangeTrackNotes={(trackId, notes) => {
+                  history.beginTransaction();
+                  setSession((cur) =>
+                    cur
+                      ? {
+                          ...cur,
+                          tracks: cur.tracks.map((t) =>
+                            t.id === trackId ? { ...t, notes } : t,
+                          ),
+                        }
+                      : cur,
+                  );
+                }}
                 onRemoveTrack={handleRemoveTrack}
                 onGroupTrack={(id) => handleGroupTracks(targetTrackIds(id))}
                 onRemoveFromGroup={handleRemoveFromGroup}

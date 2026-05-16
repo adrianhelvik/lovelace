@@ -109,6 +109,8 @@ interface Props {
    *  folders aren't given separate numbers — this matches Ableton's "Track 1"
    *  numbering). Folder tracks get `null` (rendered as ▣ instead of a number). */
   trackNumber: number | null;
+  /** Set or clear the per-track free-form notes (empty string clears). */
+  onChangeNotes: (notes: string | undefined) => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -350,6 +352,16 @@ export default function TrackHeader(props: Props): JSX.Element {
         ? [menuItem(multi ? `Remove ${n} tracks from group` : "Remove from group", () => props.onRemoveFromGroup())]
         : []),
       menuSeparator,
+      !multi && menuItem(
+        props.track.notes && props.track.notes.length > 0 ? "Notes… (edit)" : "Notes…",
+        () => {
+          const next = window.prompt(`Notes for "${props.track.name}"`, props.track.notes ?? "");
+          if (next == null) return;
+          const trimmed = next.trim();
+          props.onChangeNotes(trimmed.length === 0 ? undefined : trimmed);
+        },
+        { hint: props.track.notes && props.track.notes.length > 0 ? `📝 ${props.track.notes.slice(0, 24)}${props.track.notes.length > 24 ? "…" : ""}` : undefined },
+      ),
       menuItem(multi ? `Reset ${n} tracks` : "Reset track", () => props.onResetTrack()),
       menuSeparator,
       menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 || multi }),
@@ -440,6 +452,14 @@ export default function TrackHeader(props: Props): JSX.Element {
               title="track is locked — clips can't be moved / resized"
             >
               🔒
+            </span>
+          </Show>
+          <Show when={props.track.notes && props.track.notes.length > 0}>
+            <span
+              class="shrink-0 text-[10px] text-(--color-text-muted)"
+              title={`Track notes:\n${props.track.notes}`}
+            >
+              📝
             </span>
           </Show>
         </div>

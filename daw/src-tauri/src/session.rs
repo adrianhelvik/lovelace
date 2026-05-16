@@ -129,6 +129,11 @@ pub struct Track {
     /// chain. Useful for A/B-ing the dry track signal vs the processed one.
     #[serde(default)]
     pub fx_bypass: bool,
+    /// Free-form per-track notes — the user's annotations on this track.
+    /// Cosmetic; the emitter and MIDI export ignore it. Defaults to `None`
+    /// so older project files round-trip unchanged.
+    #[serde(default)]
+    pub notes: Option<String>,
 }
 
 /// One breakpoint of a parameter-automation curve. `beat` is the absolute
@@ -819,6 +824,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                notes: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -976,6 +982,7 @@ mod tests {
                     delay_beats: 0.0,
                     solo_defeat: false,
                     fx_bypass: false,
+                notes: None,
                     color: None,
                     clips: vec![Clip {
                         id: 1,
@@ -1018,6 +1025,7 @@ mod tests {
                     delay_beats: 0.0,
                     solo_defeat: false,
                     fx_bypass: false,
+                notes: None,
                     color: None,
                     clips: vec![Clip {
                         id: 2,
@@ -1161,6 +1169,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                notes: None,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1268,6 +1277,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                notes: None,
                 color: None,
                 clips: vec![
                     Clip {
@@ -1461,6 +1471,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                notes: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -1523,6 +1534,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                notes: None,
                 color: None,
                 clips: vec![Clip {
                     id: 1,
@@ -2321,6 +2333,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                notes: None,
                 color: None,
                 clips: vec![],
             }],

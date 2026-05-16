@@ -131,6 +131,8 @@ interface Props {
   onClearAllClipsOnTrack: (trackId: number) => void;
   /** Duplicate `trackId` as a template (channel-strip + starter clip, no notes). */
   onDuplicateTrackAsTemplate: (trackId: number) => void;
+  /** Set/clear the per-track free-form notes. */
+  onChangeTrackNotes: (trackId: number, notes: string | undefined) => void;
   /** Tempo in BPM — passed through so the track context menu can render the
    *  per-track delay value as ms. */
   bpm: number;
@@ -369,6 +371,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onClearAllClipsOnTrack={() => props.onClearAllClipsOnTrack(track.id)}
                         onDuplicateAsTemplate={() => props.onDuplicateTrackAsTemplate(track.id)}
                         trackNumber={trackNumber()}
+                        onChangeNotes={(notes) => props.onChangeTrackNotes(track.id, notes)}
                       />
                       <TrackLane
                         track={track}
