@@ -769,6 +769,21 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes(notes);
   }
 
+  /** Mirror each target note's pitch around the centre of the target range
+   *  (max + min) / 2 — the classic compositional retrograde. So if the range
+   *  is C4..C5, C4 becomes C5, D4 → A♯4, etc. Pitches clamp to MIDI 0..127.
+   *  Time / length / velocity / muted stay. */
+  function invertPitches() {
+    const sel = selection();
+    const target = sel.size === 0 ? new Set<number>(props.clip.notes.map((_, i) => i)) : sel;
+    if (target.size === 0) return;
+    const pitches = [...target].map((i) => props.clip.notes[i]!.pitch);
+    const sum = Math.min(...pitches) + Math.max(...pitches);
+    const apply = (n: Note): Note => ({ ...n, pitch: Math.max(0, Math.min(127, sum - n.pitch)) });
+    const notes = props.clip.notes.map((n, i) => (target.has(i) ? apply(n) : n));
+    commitNotes(notes);
+  }
+
   /** Indices of the notes a transform should act on: the selection, or every
    *  note when nothing is selected. */
   function transformTargetIndices(): ReadonlySet<number> {
@@ -1303,6 +1318,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                 <button class="chip-button hover:chip-button-hover px-2" onClick={legatoNotes} title="extend each note (or chord) to the next event">Legato</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={strumNotes} title="stagger each chord's notes low → high">Strum</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={reverseNotes} title="retrograde — mirror the notes' timing within their span">Reverse</button>
+                <button class="chip-button hover:chip-button-hover px-2" onClick={invertPitches} title="mirror each pitch around the centre of the target range — classic compositional retrograde">Invert</button>
                 <Show when={scaleOn()}>
                   <button class="chip-button hover:chip-button-hover px-2" onClick={snapNotesToScale} title="move notes to the nearest in-scale pitch">To scale</button>
                   <button class="chip-button hover:chip-button-hover px-2" onClick={() => selectByScale(true)} title="select every note whose pitch is in the scale">Sel. in</button>
