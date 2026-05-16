@@ -818,6 +818,14 @@ export default function App() {
           const anySoloed = s.tracks.some((t) => sel.has(t.id) && !!t.solo);
           patchTracks(sel, () => ({ solo: !anySoloed }));
         }
+      } else if (!mod && e.key === "Enter" && editingClipId() == null && selectedClipIds().size === 1) {
+        // Enter on a single-selected clip → open it in the piano roll.
+        // Mirrors the double-click gesture for keyboard navigators (and
+        // pairs with Tab/Shift-Tab clip-cycling so you can step through
+        // a track's clips and open each).
+        e.preventDefault();
+        const id = selectedClipIds().values().next().value as number;
+        setEditingClipId(id);
       } else if (!mod && (e.key === "q" || e.key === "Q") && editingClipId() == null && selectedClipIds().size > 0) {
         // Q — quantize selected clip(s) to 1/8 (the most common groove
         // granularity in pop / electronic / hip-hop). Shift-Q = 1/16, Alt-Q

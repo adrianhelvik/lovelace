@@ -56,6 +56,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-G  ·  ${MOD}-Shift-G`, "Group selected tracks into a folder · ungroup the selected folder"],
       ["←/→  ·  ↑/↓", "Nudge selected clip(s) by the snap grid / to the adjacent track"],
       ["Tab  ·  Shift-Tab", "Step to the next / previous clip on the same track (wraps)"],
+      ["Enter", "Open the selected clip in the piano roll"],
       ["Q  ·  Shift-Q  ·  Alt-Q", "Quantize selected clip(s) to 1/8 · 1/16 · 1/4"],
       [`${MOD}-Shift-B`, "Toggle FX bypass on selected track(s) (or whole mix if none selected)"],
       ["Backspace / Delete", "Remove selected clip(s)"],
