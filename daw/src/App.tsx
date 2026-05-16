@@ -4173,6 +4173,19 @@ export default function App() {
                       : cur,
                   );
                 }}
+                onChangeTrackIcon={(trackId, icon) => {
+                  history.beginTransaction();
+                  setSession((cur) =>
+                    cur
+                      ? {
+                          ...cur,
+                          tracks: cur.tracks.map((t) =>
+                            t.id === trackId ? { ...t, icon } : t,
+                          ),
+                        }
+                      : cur,
+                  );
+                }}
                 onRemoveTrack={handleRemoveTrack}
                 onGroupTrack={(id) => handleGroupTracks(targetTrackIds(id))}
                 onRemoveFromGroup={handleRemoveFromGroup}

@@ -110,6 +110,10 @@ export interface Track {
   /** Free-form notes for the track (a few sentences max, in practice).
    *  Cosmetic — the emitter and MIDI export ignore it. */
   notes?: string;
+  /** Short display icon — an emoji or 1-2 characters shown next to the
+   *  track name in the arrangement / mixer. Cosmetic; emit / MIDI export
+   *  ignore it. */
+  icon?: string;
 }
 
 /** One breakpoint of a parameter-automation curve. `beat` is the absolute

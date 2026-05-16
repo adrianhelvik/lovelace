@@ -134,6 +134,12 @@ pub struct Track {
     /// so older project files round-trip unchanged.
     #[serde(default)]
     pub notes: Option<String>,
+    /// Short display icon — an emoji or 1–2 characters shown next to the
+    /// track name in the arrangement / mixer. Cosmetic; the emitter and MIDI
+    /// export ignore it. `#[serde(default)]` keeps older project files
+    /// loading unchanged.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// One breakpoint of a parameter-automation curve. `beat` is the absolute
@@ -829,6 +835,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                icon: None,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -988,6 +995,7 @@ mod tests {
                     delay_beats: 0.0,
                     solo_defeat: false,
                     fx_bypass: false,
+                    icon: None,
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -1032,6 +1040,7 @@ mod tests {
                     delay_beats: 0.0,
                     solo_defeat: false,
                     fx_bypass: false,
+                    icon: None,
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -1177,6 +1186,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                icon: None,
                 notes: None,
                 color: None,
                 clips: vec![
@@ -1287,6 +1297,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                icon: None,
                 notes: None,
                 color: None,
                 clips: vec![
@@ -1484,6 +1495,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                icon: None,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -1548,6 +1560,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                icon: None,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -2350,6 +2363,7 @@ mod tests {
                 delay_beats: 0.0,
                 solo_defeat: false,
                 fx_bypass: false,
+                icon: None,
                 notes: None,
                 color: None,
                 clips: vec![],

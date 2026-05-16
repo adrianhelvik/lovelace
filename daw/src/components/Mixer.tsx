@@ -299,6 +299,11 @@ export default function Mixer(props: Props): JSX.Element {
                     >
                       <span class="text-[9px] shrink-0" style={{ color: stripColor() }} title="track group">▣</span>
                     </Show>
+                    <Show when={track().icon && track().icon!.length > 0}>
+                      <span class="text-[11px] shrink-0 leading-none" title={`icon: ${track().icon}`}>
+                        {track().icon}
+                      </span>
+                    </Show>
                     <InlineEdit
                       value={track().name}
                       onCommit={(next) => props.onRenameTrack(track().id, next)}

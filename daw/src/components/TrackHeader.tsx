@@ -120,6 +120,8 @@ interface Props {
   trackNumber: number | null;
   /** Set or clear the per-track free-form notes (empty string clears). */
   onChangeNotes: (notes: string | undefined) => void;
+  /** Set or clear the per-track display icon (empty / undefined clears). */
+  onChangeIcon: (icon: string | undefined) => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -390,6 +392,18 @@ export default function TrackHeader(props: Props): JSX.Element {
         },
         { hint: props.track.notes && props.track.notes.length > 0 ? `📝 ${props.track.notes.slice(0, 24)}${props.track.notes.length > 24 ? "…" : ""}` : undefined },
       ),
+      !multi && menuItem(
+        props.track.icon && props.track.icon.length > 0 ? "Icon… (change)" : "Icon…",
+        () => {
+          const next = window.prompt(
+            `Track icon for "${props.track.name}" (emoji or 1–2 chars; empty to clear)`,
+            props.track.icon ?? "",
+          );
+          if (next == null) return;
+          props.onChangeIcon(next.trim() || undefined);
+        },
+        { hint: props.track.icon && props.track.icon.length > 0 ? props.track.icon : undefined },
+      ),
       menuItem(multi ? `Reset ${n} tracks` : "Reset track", () => props.onResetTrack()),
       menuSeparator,
       menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 || multi }),
@@ -483,6 +497,23 @@ export default function TrackHeader(props: Props): JSX.Element {
             >
               {props.trackNumber}
             </span>
+          </Show>
+          <Show when={props.track.icon && props.track.icon.length > 0}>
+            <button
+              class="shrink-0 text-[13px] leading-none hover:opacity-70"
+              onClick={(e) => {
+                e.stopPropagation();
+                const next = window.prompt(
+                  "Track icon (an emoji or 1–2 characters; empty to clear)",
+                  props.track.icon ?? "",
+                );
+                if (next == null) return;
+                props.onChangeIcon(next.trim() || undefined);
+              }}
+              title={`track icon — click to change\n${props.track.icon}`}
+            >
+              {props.track.icon}
+            </button>
           </Show>
           <span class="flex-1 min-w-0">
             <InlineEdit
