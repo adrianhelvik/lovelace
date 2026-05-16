@@ -945,6 +945,57 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes(notes);
   }
 
+  /** Join: merge runs of consecutive same-pitch target notes whose ends touch
+   *  (gap ≤ 1/64 of a beat) or overlap. Velocity / muted-ness of the head note
+   *  win; the merged note's length stretches to cover the run. The inverse of
+   *  Chop — useful for cleaning up post-quantize / post-paste duplication. */
+  function joinNotes() {
+    const target = transformTargetIndices();
+    if (target.size === 0) return;
+    const GAP = 1 / 64;
+    // Sort target indices by pitch then start so we can walk runs without
+    // mutating original-array indices.
+    const ordered = [...target].sort((a, b) => {
+      const na = props.clip.notes[a]!;
+      const nb = props.clip.notes[b]!;
+      return na.pitch - nb.pitch || na.start_beats - nb.start_beats;
+    });
+    const dropped = new Set<number>();
+    // Track-side mutated copies of head notes so the next iteration sees the
+    // extended length when chaining A-B-C runs.
+    const mutated = new Map<number, Note>();
+    let headIdx: number | null = null;
+    for (const i of ordered) {
+      const cur = mutated.get(i) ?? props.clip.notes[i]!;
+      if (headIdx == null) {
+        headIdx = i;
+        continue;
+      }
+      const head = mutated.get(headIdx) ?? props.clip.notes[headIdx]!;
+      if (cur.pitch === head.pitch && cur.start_beats <= head.start_beats + head.length_beats + GAP) {
+        const newEnd = Math.max(head.start_beats + head.length_beats, cur.start_beats + cur.length_beats);
+        mutated.set(headIdx, { ...head, length_beats: newEnd - head.start_beats });
+        dropped.add(i);
+      } else {
+        headIdx = i;
+      }
+    }
+    if (dropped.size === 0 && mutated.size === 0) return;
+    const notes = props.clip.notes
+      .map((n, i) => mutated.get(i) ?? n)
+      .filter((_, i) => !dropped.has(i));
+    commitNotes(notes);
+    // Selection: the surviving heads, re-indexed against the new list.
+    const survivingHeads = new Set<number>();
+    let outIdx = 0;
+    for (let i = 0; i < props.clip.notes.length; i++) {
+      if (dropped.has(i)) continue;
+      if (mutated.has(i) || (target.has(i) && !dropped.has(i))) survivingHeads.add(outIdx);
+      outIdx++;
+    }
+    setSelection(survivingHeads);
+  }
+
   /** Chop: split each target note into `chopCount` equal back-to-back pieces,
    *  keeping pitch and velocity. Useful for stutters / ratchets. Selects the
    *  fresh pieces afterwards. */
@@ -1422,6 +1473,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                 <button class="chip-button hover:chip-button-hover px-2" onClick={humanizeNotes} title="random timing & velocity wobble">Humanize</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={legatoNotes} title="extend each note (or chord) to the next event">Legato</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={strumNotes} title="stagger each chord's notes low → high">Strum</button>
+                <button class="chip-button hover:chip-button-hover px-2" onClick={joinNotes} title="merge consecutive same-pitch notes whose ends touch (inverse of Chop)">Join</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={reverseNotes} title="retrograde — mirror the notes' timing within their span">Reverse</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={invertPitches} title="mirror each pitch around the centre of the target range — classic compositional retrograde">Invert</button>
                 <button class="chip-button hover:chip-button-hover px-2" onClick={() => doubleOctave(1)} title="add a copy of each note an octave above">Double ↑oct</button>
