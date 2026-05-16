@@ -23,6 +23,10 @@ interface Props {
   onToggleMute: (trackId: number) => void;
   onToggleSolo: (trackId: number, exclusive?: boolean) => void;
   onChangeMasterVolume: (volume: number) => void;
+  /** Mute / unmute every (non-folder) track at once. */
+  onBulkMuteAll: (muted: boolean) => void;
+  /** Clear the solo flag on every track. */
+  onClearAllSolos: () => void;
   onOpenEffectRack: (trackId: number) => void;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
@@ -315,6 +319,29 @@ export default function Mixer(props: Props): JSX.Element {
             <span class="text-[9px] font-mono text-center text-(--color-text-dim) tabular">
               {props.masterVolume.toFixed(2)}
             </span>
+            <div class="flex flex-col gap-0.5 mt-1 pt-1 border-t border-(--color-border)">
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-red-700/40 text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => props.onBulkMuteAll(true)}
+                title="mute every (non-folder) track"
+              >
+                Mute all
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => props.onBulkMuteAll(false)}
+                title="unmute every (non-folder) track"
+              >
+                Unmute all
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => props.onClearAllSolos()}
+                title="clear every solo"
+              >
+                Solo off
+              </button>
+            </div>
           </div>
         </div>
       </div>

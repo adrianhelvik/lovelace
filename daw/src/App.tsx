@@ -2528,6 +2528,28 @@ export default function App() {
                   onToggleMute={handleToggleMute}
                   onToggleSolo={handleToggleSolo}
                   onChangeMasterVolume={handleChangeMasterVolume}
+                  onBulkMuteAll={(muted) => {
+                    history.beginTransaction();
+                    setSession((cur) =>
+                      cur
+                        ? {
+                            ...cur,
+                            tracks: cur.tracks.map((t) => (t.is_group ? t : { ...t, muted })),
+                          }
+                        : cur,
+                    );
+                  }}
+                  onClearAllSolos={() => {
+                    history.beginTransaction();
+                    setSession((cur) =>
+                      cur
+                        ? {
+                            ...cur,
+                            tracks: cur.tracks.map((t) => ({ ...t, solo: false })),
+                          }
+                        : cur,
+                    );
+                  }}
                   onOpenEffectRack={(trackId) => {
                     setShowMixer(false);
                     setEffectRackTrackId(trackId);
