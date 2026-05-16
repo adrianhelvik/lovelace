@@ -741,7 +741,15 @@ export default function App() {
           e.preventDefault();
           zoomToSelection();
         }
-      } else if (!mod && (e.key === "m" || e.key === "M")) {
+      } else if (!mod && e.shiftKey && (e.key === "m" || e.key === "M")) {
+        // Shift-M — unconditionally toggle the mixer overlay. Plain M is
+        // context-sensitive (mutes clips / tracks when there's a selection),
+        // so Shift-M is the "always toggle mixer" escape hatch.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          setShowMixer((v) => !v);
+        }
+      } else if (!mod && !e.shiftKey && (e.key === "m" || e.key === "M")) {
         // M precedence (piano roll closed):
         //   clips selected  → toggle their muted flag (intent fan-out)
         //   tracks selected → toggle their muted flag
