@@ -48,6 +48,10 @@ interface Props {
   markers: Marker[];
   /** Click on a marker row: seek to that bar (0-based). */
   onSelectMarkerBar: (bar: number) => void;
+  /** When true, the arrangement page-flips horizontal scroll to keep the
+   *  playhead in view during playback. */
+  followPlayhead: boolean;
+  onToggleFollowPlayhead: () => void;
 }
 
 export default function TransportBar(props: Props): JSX.Element {
@@ -204,6 +208,18 @@ export default function TransportBar(props: Props): JSX.Element {
           }
         >
           Metro
+        </button>
+        <button
+          class="transport-button"
+          classList={{ "transport-button-active": props.followPlayhead }}
+          onClick={props.onToggleFollowPlayhead}
+          title={
+            props.followPlayhead
+              ? "Auto-scroll the arrangement to follow the playhead during playback (click to disable)"
+              : "Follow disabled — playhead can scroll out of view (click to re-enable)"
+          }
+        >
+          Follow
         </button>
         <div class="relative" ref={markersPopRef}>
           <button

@@ -123,6 +123,7 @@ export default function App() {
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
+  const [followPlayhead, setFollowPlayhead] = createSignal(true);
   const [recents, setRecents] = createSignal<string[]>([]);
   const [showMixer, setShowMixer] = createSignal(false);
   const [showBrowser, setShowBrowser] = createSignal(false);
@@ -2160,6 +2161,8 @@ export default function App() {
         onSeekBeat={handleSeek}
         markers={markers()}
         onSelectMarkerBar={(bar) => void transport.seek(bar * beatsPerBar(), bpm())}
+        followPlayhead={followPlayhead()}
+        onToggleFollowPlayhead={() => setFollowPlayhead((v) => !v)}
       />
 
       <Show when={transport.error()}>
@@ -2252,6 +2255,7 @@ export default function App() {
                 onSetAutomationView={handleSetAutomationView}
                 onChangeTrackDelay={handleChangeTrackDelay}
                 bpm={bpm()}
+                followPlayhead={followPlayhead()}
                 onDropInstrument={handleChangeInstrument}
                 onDropEffect={(trackId, kind) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);

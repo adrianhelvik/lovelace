@@ -102,6 +102,9 @@ interface Props {
   onSetAutomationView: (trackId: number, param: string | undefined) => void;
   /** Set per-track timing offset (beats; -ve = earlier, +ve = later). */
   onChangeTrackDelay: (trackId: number, delayBeats: number) => void;
+  /** When true, page-flip horizontal scroll to keep the playhead in view
+   *  during playback. When false, the user owns the scroll position. */
+  followPlayhead: boolean;
   /** Browser sidebar dropped an instrument expression on a track header. */
   onDropInstrument: (trackId: number, expression: string) => void;
   /** Browser sidebar dropped an effect kind on a track header (append). */
@@ -188,7 +191,7 @@ export default function Arrangement(props: Props): JSX.Element {
   let scrollEl: HTMLDivElement | undefined;
   createEffect(() => {
     const x = TRACK_HEADER_WIDTH + props.positionBeats * props.pixelsPerBeat;
-    if (!props.isPlaying || !scrollEl) return;
+    if (!props.isPlaying || !scrollEl || !props.followPlayhead) return;
     const left = scrollEl.scrollLeft;
     const right = left + scrollEl.clientWidth;
     const margin = 48;
