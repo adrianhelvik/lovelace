@@ -11,7 +11,7 @@ import {
 
 import type { Clip, Note } from "../types";
 import { copyNotes, pasteNotes } from "../clipboard";
-import { CHORDS, chordByName, chordIsActive } from "../chords";
+import { CHORDS, chordByName, chordIsActive, identifyChord } from "../chords";
 import { ARP_DIRECTIONS, ARP_GATES, ARP_RATES, arpeggiate, type ArpDirection } from "../arp";
 import {
   PITCH_CLASS_NAMES,
@@ -120,6 +120,20 @@ export default function PianoRoll(props: Props): JSX.Element {
 
   const chord = createMemo(() => chordByName(props.chordName));
   const chordOn = () => chordIsActive(chord());
+
+  /** Name of the chord currently formed by the selected notes — null when
+   *  fewer than 2 selected notes, or when the pitches don't match anything in
+   *  the catalog. Pure UI hint, not used by emit. */
+  const selectedChordName = createMemo(() => {
+    const sel = selection();
+    if (sel.size < 2) return null;
+    const pitches: number[] = [];
+    sel.forEach((i) => {
+      const n = props.clip.notes[i];
+      if (n && !n.muted) pitches.push(n.pitch);
+    });
+    return identifyChord(pitches);
+  });
   /** Pitches a fresh click should add: just `[snapPitch(p)]`, or the whole
    *  chord rooted there when chord mode is on. Out-of-range / duplicate
    *  pitches are dropped. */
@@ -1012,6 +1026,12 @@ export default function PianoRoll(props: Props): JSX.Element {
             <Show when={selection().size > 0}>
               {" "}
               · <span class="text-(--color-accent-bright)">{selection().size} sel</span>
+            </Show>
+            <Show when={selectedChordName()}>
+              {" "}· <span
+                class="text-(--color-text)"
+                title="chord identified from the selected notes' pitches"
+              >{selectedChordName()}</span>
             </Show>
           </span>
           <div class="flex items-center gap-1 text-[10px] font-mono text-(--color-text-muted) tabular pl-2 shrink-0">
