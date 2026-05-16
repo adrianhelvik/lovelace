@@ -209,11 +209,32 @@ export default function Ruler(props: Props): JSX.Element {
   const region = () => preview() ?? props.loopRegion;
   const regionActive = () => (preview() != null ? true : props.loopEnabled);
 
+  // Live mouse-x in ruler space (px from the ruler's left edge), or null
+  // when the cursor isn't over the ruler. Drives the hover tooltip below.
+  const [hoverX, setHoverX] = createSignal<number | null>(null);
+  function onRulerHover(e: MouseEvent) {
+    const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+    setHoverX(e.clientX - rect.left);
+  }
+  /** Format the hover-x as "bar.beat" using the same 1-based bar / 1-based
+   *  beat convention as the transport bar's BBT display. Ticks are dropped
+   *  to keep the tooltip compact at any zoom. */
+  function hoverLabel(): string | null {
+    const x = hoverX();
+    if (x == null) return null;
+    const beats = Math.max(0, x / props.pixelsPerBeat);
+    const bar = Math.floor(beats / props.beatsPerBar) + 1;
+    const beat = Math.floor(beats - (bar - 1) * props.beatsPerBar) + 1;
+    return `${bar}.${beat}`;
+  }
+
   return (
     <div
       class="relative h-8 bg-(--color-bg) border-b border-(--color-border) shrink-0 select-none cursor-text"
       style={{ width: `${width()}px`, "min-width": "100%" }}
       onMouseDown={onMouseDown}
+      onMouseMove={onRulerHover}
+      onMouseLeave={() => setHoverX(null)}
       onContextMenu={onRulerContextMenu}
       title="click to seek · drag to set loop region · right-click to add a marker"
     >
@@ -319,6 +340,17 @@ export default function Ruler(props: Props): JSX.Element {
           </>
         )}
       </For>
+      {/* Hover tooltip — small floating "bar.beat" label that follows the
+          cursor. Disabled during a drag-out so it doesn't fight the loop-
+          region preview. `pointer-events-none` so it never blocks a click. */}
+      <Show when={hoverLabel() != null && preview() == null}>
+        <span
+          class="absolute top-0 -translate-x-1/2 -translate-y-full mt-[-2px] px-1.5 py-0.5 text-[9px] font-mono tabular bg-(--color-surface) border border-(--color-border-strong) text-(--color-text) rounded shadow-sm pointer-events-none whitespace-nowrap"
+          style={{ left: `${hoverX()!}px` }}
+        >
+          {hoverLabel()}
+        </span>
+      </Show>
     </div>
   );
 }
