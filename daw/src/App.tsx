@@ -1515,6 +1515,26 @@ export default function App() {
     });
   }
 
+  /** Clear every note from the selected clips without deleting the clips
+   *  themselves — useful for re-starting a part with the same channel-strip
+   *  setup and timing slot. The clip's `transpose` / `gain` / `loop` /
+   *  fades / colour / name are kept (only the note array empties). */
+  function handleClearSelectedClipNotes() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => (ids.has(c.id) ? { ...c, notes: [] } : c)),
+        })),
+      };
+    });
+  }
+
   /** Time-stretch the selected clips' notes so the last note's end aligns
    *  with the clip's span. Pitches and velocities are kept; only the timing
    *  scales. Useful inverse of 'Fit length to notes' — instead of resizing
@@ -1975,6 +1995,9 @@ export default function App() {
       ),
       menuItem(multi ? `Bake ${n} clips` : "Bake clip", () => handleBakeSelectedClips(), {
         hint: "flatten transpose/gain/loop/fades into notes",
+      }),
+      menuItem(multi ? `Clear ${n} clips' notes` : "Clear notes", () => handleClearSelectedClipNotes(), {
+        hint: "empty the note list, keep the clip",
       }),
       menuItem(
         multi ? `Send ${n} clips to a new track` : "Send to a new track",
