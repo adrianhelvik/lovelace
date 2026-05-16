@@ -19,6 +19,10 @@ interface Props {
   trackLevel: (trackId: number) => number;
   /** Whether any track is soloed (for the dimmed-when-not-soloed look). */
   anySolo: boolean;
+  /** Tracks marked as selected in the arrangement — the mixer matches the
+   *  same selection so it's clear which strips are about to receive a bulk
+   *  action (Cmd-Shift-B, M/S keys, etc.). */
+  selectedTrackIds: ReadonlySet<number>;
   onChangeVolume: (trackId: number, volume: number) => void;
   onChangePan: (trackId: number, pan: number) => void;
   onToggleMute: (trackId: number) => void;
@@ -215,13 +219,15 @@ export default function Mixer(props: Props): JSX.Element {
                 return props.anySolo ? !(track().solo || g.solo) : (!!track().muted || !!g.muted);
               };
               const stripColor = () => (isGroup() ? (track().color ?? props.trackColor(i)) : props.trackColor(i));
+              const isSelected = () => props.selectedTrackIds.has(track().id);
               return (
                 <div
-                  class="w-[88px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 rounded"
+                  class="w-[88px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 rounded transition-shadow"
                   classList={{
                     "opacity-50": muted(),
                     "bg-(--color-panel-hi)": isGroup(),
                     "bg-(--color-surface)": !isGroup(),
+                    "ring-1 ring-(--color-accent)": isSelected(),
                   }}
                   style={
                     isGroup()

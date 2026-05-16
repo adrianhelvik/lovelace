@@ -4080,6 +4080,7 @@ export default function App() {
                   level={transport.level()}
                   trackLevel={trackMeters.level}
                   anySolo={s().tracks.some((t) => t.solo)}
+                  selectedTrackIds={selectedTrackIds()}
                   onChangeVolume={handleChangeVolume}
                   onChangePan={handleChangePan}
                   onToggleMute={handleToggleMute}
