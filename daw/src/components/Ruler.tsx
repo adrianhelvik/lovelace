@@ -220,19 +220,50 @@ export default function Ruler(props: Props): JSX.Element {
       </For>
 
       <Show when={region()}>
-        {(r) => (
-          <div
-            class="absolute bottom-0 h-2.5 pointer-events-none border-x-2"
-            classList={{
-              "bg-(--color-accent)/40 border-(--color-accent)": regionActive(),
-              "bg-(--color-text-dim)/20 border-(--color-text-dim)": !regionActive(),
-            }}
-            style={{
-              left: `${r()[0] * props.pixelsPerBeat}px`,
-              width: `${(r()[1] - r()[0]) * props.pixelsPerBeat}px`,
-            }}
-          />
-        )}
+        {(r) => {
+          const lenBeats = () => r()[1] - r()[0];
+          const lenLabel = () => {
+            const lb = lenBeats();
+            if (lb <= 0) return "";
+            const bars = Math.floor(lb / props.beatsPerBar);
+            const beats = lb - bars * props.beatsPerBar;
+            if (Math.abs(beats) < 1e-6) return `${bars}b`;
+            const bStr = Number.isInteger(beats) ? `${beats}` : beats.toFixed(2).replace(/\.?0+$/, "");
+            return bars === 0 ? `${bStr}♩` : `${bars}b ${bStr}♩`;
+          };
+          // Only label regions wide enough to fit ~32px (avoids visual noise
+          // on a tiny drag-out region).
+          const wide = () => (lenBeats() * props.pixelsPerBeat) >= 32;
+          return (
+            <>
+              <div
+                class="absolute bottom-0 h-2.5 pointer-events-none border-x-2"
+                classList={{
+                  "bg-(--color-accent)/40 border-(--color-accent)": regionActive(),
+                  "bg-(--color-text-dim)/20 border-(--color-text-dim)": !regionActive(),
+                }}
+                style={{
+                  left: `${r()[0] * props.pixelsPerBeat}px`,
+                  width: `${lenBeats() * props.pixelsPerBeat}px`,
+                }}
+              />
+              <Show when={wide()}>
+                <span
+                  class="absolute bottom-2.5 text-[9px] font-mono leading-none px-1 rounded-sm pointer-events-none tabular"
+                  classList={{
+                    "text-(--color-accent-bright) bg-(--color-bg)/70": regionActive(),
+                    "text-(--color-text-muted) bg-(--color-bg)/70": !regionActive(),
+                  }}
+                  style={{
+                    left: `${r()[0] * props.pixelsPerBeat + 2}px`,
+                  }}
+                >
+                  {lenLabel()}
+                </span>
+              </Show>
+            </>
+          );
+        }}
       </Show>
 
       {/* Marker flags */}
