@@ -3428,6 +3428,47 @@ export default function App() {
           }}
         />
       </Show>
+      <Show when={session()}>
+        {(s) => {
+          const trackCount = () => s().tracks.filter((t) => !t.is_group).length;
+          const groupCount = () => s().tracks.filter((t) => t.is_group).length;
+          const clipCount = () => s().tracks.flatMap((t) => t.clips).length;
+          const songBars = () => Math.max(1, Math.ceil(sessionLengthBeats(s()) / s().time_signature[0]));
+          // Estimate the song's wall-clock length at the current BPM. 4 beats per
+          // bar implicitly assumed — the time-signature denominator is for
+          // notation, not for `seconds = beats * 60 / bpm`.
+          const songSecs = () => (songBars() * s().time_signature[0] * 60) / Math.max(1, s().bpm);
+          const mmss = () => {
+            const t = Math.round(songSecs());
+            const m = Math.floor(t / 60);
+            const sec = t - m * 60;
+            return `${m}:${sec.toString().padStart(2, "0")}`;
+          };
+          return (
+            <footer class="flex items-center gap-4 px-4 py-1 bg-(--color-surface) border-t border-(--color-border) text-[10px] font-mono text-(--color-text-muted) shrink-0 tabular">
+              <span title="non-folder tracks + folders">
+                {trackCount()} track{trackCount() === 1 ? "" : "s"}
+                <Show when={groupCount() > 0}>{` · ${groupCount()} group${groupCount() === 1 ? "" : "s"}`}</Show>
+              </span>
+              <span>{clipCount()} clip{clipCount() === 1 ? "" : "s"}</span>
+              <span title="song length">
+                {songBars()} bars · {mmss()}
+              </span>
+              <span title="tempo">{s().bpm.toFixed(s().bpm % 1 === 0 ? 0 : 1)} BPM</span>
+              <span title="time signature">{s().time_signature[0]}/{s().time_signature[1]}</span>
+              <Show when={s().markers && s().markers!.length > 0}>
+                <span>{s().markers!.length} marker{s().markers!.length === 1 ? "" : "s"}</span>
+              </Show>
+              <span class="ml-auto" title={projectPath() ?? "unsaved"}>
+                <Show when={history.isDirty()} fallback={<>● saved</>}>
+                  <span class="text-(--color-accent-bright)">● unsaved changes</span>
+                </Show>
+              </span>
+            </footer>
+          );
+        }}
+      </Show>
+
       <ContextMenuHost />
     </main>
   );
