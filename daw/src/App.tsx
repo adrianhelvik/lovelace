@@ -467,13 +467,13 @@ export default function App() {
           zoomToFit();
         }
       } else if (!mod && (e.key === "m" || e.key === "M")) {
-        // M with clips selected: mute/unmute them. Without selection (and
-        // with no piano roll open): toggle the mixer overlay.
+        // M precedence (piano roll closed):
+        //   clips selected  → toggle their muted flag (intent fan-out)
+        //   tracks selected → toggle their muted flag
+        //   neither         → toggle the mixer overlay
         if (editingClipId() == null) {
           e.preventDefault();
           if (selectedClipIds().size > 0) {
-            // Toggle based on the anchor clip's current state — fan-out the
-            // *intent* (mute all / unmute all) instead of flipping each.
             const s = session();
             if (!s) return;
             const sel = selectedClipIds();
@@ -481,9 +481,26 @@ export default function App() {
               .flatMap((t) => t.clips)
               .some((c) => sel.has(c.id) && !!c.muted);
             patchSelectedClips(() => ({ muted: !anyMuted }));
+          } else if (selectedTrackIds().size > 0) {
+            const s = session();
+            if (!s) return;
+            const sel = selectedTrackIds();
+            const anyMuted = s.tracks.some((t) => sel.has(t.id) && !!t.muted);
+            patchTracks(sel, () => ({ muted: !anyMuted }));
           } else {
             setShowMixer((v) => !v);
           }
+        }
+      } else if (!mod && (e.key === "s" || e.key === "S")) {
+        // S — solo selected tracks (intent fan-out). No clip-level solo, so
+        // a clip selection just falls through. ⌘S (save) is handled above.
+        if (editingClipId() == null && selectedTrackIds().size > 0) {
+          e.preventDefault();
+          const s = session();
+          if (!s) return;
+          const sel = selectedTrackIds();
+          const anySoloed = s.tracks.some((t) => sel.has(t.id) && !!t.solo);
+          patchTracks(sel, () => ({ solo: !anySoloed }));
         }
       } else if (!mod && e.key === "?") {
         e.preventDefault();
