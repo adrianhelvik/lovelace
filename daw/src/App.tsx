@@ -434,10 +434,20 @@ export default function App() {
         e.preventDefault();
         handleBounce();
       } else if (mod && (e.key === "a" || e.key === "A")) {
-        // Piano roll owns ⌘A while it's open (select all notes).
+        // Piano roll owns ⌘A while it's open (select all notes). ⌘⇧A inverts
+        // the current clip selection — every clip that *wasn't* selected
+        // becomes the new selection. Useful for "everything except this".
         if (editingClipId() == null) {
           e.preventDefault();
-          selectClips(allClipIds());
+          if (e.shiftKey) {
+            const all = new Set<number>(allClipIds());
+            const cur = selectedClipIds();
+            const inv: number[] = [];
+            for (const id of all) if (!cur.has(id)) inv.push(id);
+            selectClips(inv);
+          } else {
+            selectClips(allClipIds());
+          }
         }
       } else if (mod && (e.key === "d" || e.key === "D")) {
         e.preventDefault();

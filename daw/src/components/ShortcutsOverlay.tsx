@@ -45,6 +45,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["click track header", "Select the track (shift = range · ⌘/Ctrl = toggle · Esc = clear)"],
       ["click / shift-click clip", "Select · add to selection"],
       [`${MOD}-A`, "Select all clips"],
+      [`${MOD}-Shift-A`, "Invert the clip selection (everything except the current selection)"],
       [`${MOD}-D`, "Duplicate selected clip(s)"],
       [`${MOD}-C / ${MOD}-X`, "Copy / cut selected clip(s)"],
       [`${MOD}-V`, "Paste clip(s) at the playhead"],
