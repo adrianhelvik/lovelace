@@ -1289,6 +1289,40 @@ export default function App() {
     });
   }
 
+  /** Bake each selected clip's per-clip transforms (transpose / gain / loop /
+   *  fade_in / fade_out) directly into its notes, then clear the transforms.
+   *  After baking the clip plays the same but the note edits are first-class
+   *  — useful before applying further edits in the piano roll where the
+   *  transforms aren't visible. Muted notes are dropped. */
+  function handleBakeSelectedClips() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const bpb = beatsPerBar();
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id)) return c;
+            const baked = effectiveClipNotes(c, bpb);
+            return {
+              ...c,
+              notes: baked,
+              transpose: 0,
+              gain: 1,
+              loop: false,
+              fade_in_beats: undefined,
+              fade_out_beats: undefined,
+            };
+          }),
+        })),
+      };
+    });
+  }
+
   /** Retrograde each selected clip's notes — mirror their start times within
    *  the clip's beat span. Note lengths / pitches / velocities stay. Mirrors
    *  the piano-roll Reverse but acts per-clip from the arrangement. */
@@ -1614,6 +1648,9 @@ export default function App() {
         },
         { hint: clip.comment && clip.comment.length > 0 ? `📝 ${clip.comment.slice(0, 24)}${clip.comment.length > 24 ? "…" : ""}` : undefined },
       ),
+      menuItem(multi ? `Bake ${n} clips` : "Bake clip", () => handleBakeSelectedClips(), {
+        hint: "flatten transpose/gain/loop/fades into notes",
+      }),
       menuItem(multi ? `Reset ${n} clips` : "Reset clip", () => handleResetSelectedClips(), {
         hint: "clears gain/transpose/fades/color/name",
       }),
