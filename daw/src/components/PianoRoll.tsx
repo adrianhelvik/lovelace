@@ -1151,6 +1151,17 @@ export default function PianoRoll(props: Props): JSX.Element {
       e.preventDefault();
       return;
     }
+    if (e.key === "Tab" && !mod) {
+      // Tab / Shift-Tab — step to the next/prev clip on the same track
+      // without leaving the piano roll. Mirrors the arrangement-level Tab
+      // gesture and the new ◀ / ▶ buttons in the header. No-op if the App
+      // didn't supply a stepper.
+      if (props.onStepClip) {
+        e.preventDefault();
+        props.onStepClip(e.shiftKey ? -1 : 1);
+        return;
+      }
+    }
     if (selection().size === 0) return;
     const step = 1 / gridDenom();
     if (e.key === "ArrowLeft") {
