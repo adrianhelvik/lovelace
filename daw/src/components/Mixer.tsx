@@ -30,6 +30,10 @@ interface Props {
   /** Reset every (non-folder) track's volume to unity (1.0) — the "snap to
    *  zero dB on every fader" mixer reflex. Pans are left alone. */
   onResetAllVolumes: () => void;
+  /** Reset every (non-folder) track's pan back to centre (0). Volumes left
+   *  alone — paired with `onResetAllVolumes` so the two pieces of channel-
+   *  strip state can be cleared independently. */
+  onResetAllPans: () => void;
   onOpenEffectRack: (trackId: number) => void;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
@@ -356,6 +360,13 @@ export default function Mixer(props: Props): JSX.Element {
                 title="snap every track's volume back to unity (0 dB)"
               >
                 Reset vols
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => props.onResetAllPans()}
+                title="snap every track's pan back to centre"
+              >
+                Reset pans
               </button>
             </div>
           </div>
