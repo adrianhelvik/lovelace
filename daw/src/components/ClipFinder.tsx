@@ -15,6 +15,7 @@ interface Row {
   trackName: string;
   label: string;
   bar: number; // 1-based for display
+  comment: string;
 }
 
 /** ⌘F overlay listing every clip with a fuzzy text filter — typing into the
@@ -48,6 +49,7 @@ export default function ClipFinder(props: Props): JSX.Element {
           trackName: t.name,
           label,
           bar: Math.floor(c.start_bars) + 1,
+          comment: c.comment ?? "",
           // (bpb only used for sort tie-break below)
           ...{ _sort: c.start_bars * bpb },
         } as Row);
@@ -62,6 +64,7 @@ export default function ClipFinder(props: Props): JSX.Element {
     return rows().filter((r) =>
       r.trackName.toLowerCase().includes(q) ||
       r.label.toLowerCase().includes(q) ||
+      r.comment.toLowerCase().includes(q) ||
       `${r.bar}`.includes(q),
     );
   });
@@ -144,7 +147,14 @@ export default function ClipFinder(props: Props): JSX.Element {
                   onMouseEnter={() => setCursor(i())}
                   onClick={() => props.onPick(row.clipId)}
                 >
-                  <span class="flex-1 truncate font-medium">{row.label}</span>
+                  <span class="flex-1 truncate font-medium">
+                    {row.label}
+                    <Show when={row.comment !== ""}>
+                      <span class="ml-1.5 text-(--color-text-muted) text-[10px] font-normal">
+                        📝 {row.comment.slice(0, 28)}{row.comment.length > 28 ? "…" : ""}
+                      </span>
+                    </Show>
+                  </span>
                   <span class="text-(--color-text-muted) truncate min-w-0">{row.trackName}</span>
                   <span class="font-mono text-(--color-text-muted) tabular shrink-0 w-10 text-right">
                     bar {row.bar}
