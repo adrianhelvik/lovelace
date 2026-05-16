@@ -1734,6 +1734,34 @@ export default function App() {
     });
   }
 
+  /** Solo every track that contains a selected clip, clear solo on every
+   *  other track. Tracks marked `solo_defeat` are skipped (they're already
+   *  exempt from the solo system). Lets you go from "I've grabbed these
+   *  clips" to "play just these tracks" in one click, without walking up to
+   *  the track headers. Recovery is the master strip's "Solo off". */
+  function handleSoloSelectionTracks() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const s = session();
+    if (!s) return;
+    const targetTracks = new Set<number>();
+    for (const t of s.tracks) {
+      if (t.clips.some((c) => ids.has(c.id))) targetTracks.add(t.id);
+    }
+    if (targetTracks.size === 0) return;
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              t.solo_defeat ? t : { ...t, solo: targetTracks.has(t.id) },
+            ),
+          }
+        : cur,
+    );
+  }
+
   /** Pack the selected clips back-to-back on each track they live on. The
    *  earliest selected clip on a track stays put; every later selected clip
    *  on that track is moved to start exactly where the previous one ended
@@ -2033,6 +2061,11 @@ export default function App() {
       !multi && menuItem(clip.muted ? "Unmute clip" : "Mute clip", () => handleToggleClipMute(clipId)),
       menuItem(multi ? `Isolate ${n} clips on track(s)` : "Isolate clip on track",
         () => handleIsolateSelectedClipsOnTrack(),
+      ),
+      menuItem(
+        multi ? `Solo ${n} clips' tracks` : "Solo this clip's track",
+        () => handleSoloSelectionTracks(),
+        { hint: "across the mix" },
       ),
       !multi &&
         menuItem(clip.loop ? "Stop looping content" : "Loop content to fill", () =>
