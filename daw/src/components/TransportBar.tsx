@@ -355,7 +355,13 @@ export default function TransportBar(props: Props): JSX.Element {
             <button
               class="px-1.5 py-1 rounded text-xs font-mono tabular text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
               onClick={startBpmEdit}
-              title="click to edit tempo"
+              onWheel={(e) => {
+                e.preventDefault();
+                const step = e.shiftKey ? 5 : 1;
+                const dir = e.deltaY < 0 ? 1 : -1;
+                props.onChangeBpm(Math.max(20, Math.min(300, props.bpm + dir * step)));
+              }}
+              title="click to edit · scroll to nudge (shift = ±5)"
             >
               {props.bpm.toFixed(props.bpm % 1 === 0 ? 0 : 1)}{" "}
               <span class="text-[10px]">BPM</span>
