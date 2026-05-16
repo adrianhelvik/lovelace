@@ -818,6 +818,11 @@ export default function App() {
           const anySoloed = s.tracks.some((t) => sel.has(t.id) && !!t.solo);
           patchTracks(sel, () => ({ solo: !anySoloed }));
         }
+      } else if (!mod && (e.key === "k" || e.key === "K") && editingClipId() == null) {
+        // K — toggle metronome (matches Logic Pro's "Click" shortcut).
+        e.preventDefault();
+        const s = session();
+        if (s) void transport.toggleMetronome(s);
       } else if (!mod && (e.key === "g" || e.key === "G") && editingClipId() == null) {
         // G — goto bar: prompt for a 1-based bar (or bar.beat) and seek.
         // Mirrors the click-position-to-edit gesture in the transport bar
