@@ -214,6 +214,33 @@ export default function Mixer(props: Props): JSX.Element {
         <span class="text-xs text-(--color-text-muted) font-mono">
           {props.tracks.length} track{props.tracks.length === 1 ? "" : "s"}
         </span>
+        {/* Quick mix-state badges — muted / soloed / bypassed counts give a
+            one-glance picture of the current state without scanning strips.
+            Hidden when zero so the header stays clean for a fresh session. */}
+        {(() => {
+          const muted = props.tracks.filter((t) => !t.is_group && t.muted).length;
+          const soloed = props.tracks.filter((t) => !t.is_group && t.solo).length;
+          const bypassed = props.tracks.filter((t) => !t.is_group && t.fx_bypass).length;
+          return (
+            <>
+              <Show when={muted > 0}>
+                <span class="text-[11px] font-mono text-(--color-text-muted)" title={`${muted} muted track${muted === 1 ? "" : "s"}`}>
+                  · {muted}M
+                </span>
+              </Show>
+              <Show when={soloed > 0}>
+                <span class="text-[11px] font-mono text-(--color-accent-bright)" title={`${soloed} soloed track${soloed === 1 ? "" : "s"}`}>
+                  · {soloed}S
+                </span>
+              </Show>
+              <Show when={bypassed > 0}>
+                <span class="text-[11px] font-mono text-(--color-text-muted)" title={`${bypassed} track${bypassed === 1 ? "" : "s"} with FX bypassed`}>
+                  · {bypassed} fx⊘
+                </span>
+              </Show>
+            </>
+          );
+        })()}
         <button class="chip-button hover:chip-button-hover ml-auto" onClick={props.onClose}>
           Close
         </button>
