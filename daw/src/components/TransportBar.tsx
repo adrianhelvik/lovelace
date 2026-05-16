@@ -195,6 +195,18 @@ export default function TransportBar(props: Props): JSX.Element {
                   <button class={btn} onClick={() => nudge(1)} title="move the loop region forward one bar">⟩</button>
                   <button class={btn} onClick={() => props.onSetLoop(r()[0], r()[0] + Math.max(0.25, len() / 2))} title="halve the loop region's length">÷2</button>
                   <button class={btn} onClick={() => props.onSetLoop(r()[0], r()[1] + len())} title="double the loop region's length">×2</button>
+                  <button
+                    class={btn}
+                    onClick={() => {
+                      // Snap both ends to the nearest whole bar — round-down
+                      // start, round-up end (so the region never shrinks below
+                      // a bar).
+                      const snapStart = Math.floor(r()[0] / bpb()) * bpb();
+                      const snapEnd = Math.max(snapStart + bpb(), Math.ceil(r()[1] / bpb()) * bpb());
+                      props.onSetLoop(snapStart, snapEnd);
+                    }}
+                    title="snap loop edges to the nearest bar boundary"
+                  >⌖</button>
                   <button class={btn} onClick={props.onClearLoop} title="clear the loop region">✕</button>
                 </>
               );
