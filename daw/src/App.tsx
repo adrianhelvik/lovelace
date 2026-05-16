@@ -747,6 +747,34 @@ export default function App() {
     patchSelectedClips(() => ({ color }));
   }
 
+  /** Move the selected clips to bar 0, preserving inter-clip offsets so the
+   *  whole group keeps its relative layout. The earliest clip lands at bar 0;
+   *  every other selected clip shifts by the same delta. */
+  function handleMoveSelectedClipsToStart() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const s = session();
+    if (!s) return;
+    const selectedClips = s.tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
+    if (selectedClips.length === 0) return;
+    const minStart = Math.min(...selectedClips.map((c) => c.start_bars));
+    if (Math.abs(minStart) < 1e-9) return;
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.map((c) =>
+                ids.has(c.id) ? { ...c, start_bars: Math.max(0, c.start_bars - minStart) } : c,
+              ),
+            })),
+          }
+        : cur,
+    );
+  }
+
   /** Crossfade `clipId` with the next clip on the same track. If they already
    *  overlap, the existing overlap is the fade length. Otherwise the left
    *  clip is extended (and / or the right clip pulled back) just enough to
@@ -880,6 +908,8 @@ export default function App() {
           handleToggleClipLoop(clipId),
         ),
       !multi && menuSeparator,
+      menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
+      menuSeparator,
       menuItem(multi ? `Delete ${n} clips` : "Delete clip", () => handleRemoveSelectedClips(), {
         danger: true,
         hint: "⌫",
