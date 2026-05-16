@@ -194,10 +194,25 @@ export default function App() {
 
   onMount(async () => {
     history.resetSession(await newProject());
-    setRecents(await getRecents());
+    const initialRecents = await getRecents();
+    setRecents(initialRecents);
     setUserPresets(loadUserPresets());
     setUserEffectChains(loadUserEffectChains());
     setFavorites(loadFavorites());
+
+    // Auto-reopen the most-recent project. If it's gone / corrupt the load
+    // throws; we swallow and stay on the default starter session. This means
+    // the workspace feels persistent across launches (the standard DAW behaviour).
+    if (initialRecents.length > 0) {
+      const path = initialRecents[0]!;
+      try {
+        const result = await openProjectAt(path);
+        history.resetSession(result.session);
+        setProjectPath(result.path);
+      } catch {
+        // Stale / missing file — leave the default and let the user re-pick.
+      }
+    }
 
     // Restore the persisted workspace before subscribing — so the next
     // createEffect's first run writes back identical bytes (no spurious save).
