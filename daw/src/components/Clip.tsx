@@ -306,6 +306,17 @@ export default function Clip(props: Props): JSX.Element {
           }}
         />
       </Show>
+      <Show when={widthPx() >= 64}>
+        <span
+          class="absolute bottom-0.5 left-1.5 text-[9px] font-mono leading-none text-white/40 tabular pointer-events-none select-none"
+          title={`${displayLengthBars().toFixed(2).replace(/\.?0+$/, "")} bars`}
+        >
+          {(() => {
+            const l = displayLengthBars();
+            return Number.isInteger(l) ? `${l}b` : `${l.toFixed(2).replace(/\.?0+$/, "")}b`;
+          })()}
+        </span>
+      </Show>
       <div class="absolute top-1 left-2 right-11 flex items-center gap-1 text-[11px] font-medium text-white/90 pointer-events-none">
         <span class="truncate">{label()}</span>
         <Show when={(props.clip.transpose ?? 0) !== 0}>
