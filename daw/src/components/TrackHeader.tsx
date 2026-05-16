@@ -97,6 +97,10 @@ interface Props {
   /** Unmute every clip on this track (cheap recovery from "Isolate clip on
    *  track" without walking back the per-clip mutes by hand). */
   onUnmuteAllClipsOnTrack: () => void;
+  /** Remove every clip on this track — keeps the track + instrument + FX in
+   *  place. Useful for "reset the timeline without losing the channel-strip
+   *  setup". Confirms via the menu's danger styling; one undo step. */
+  onClearAllClipsOnTrack: () => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -214,6 +218,15 @@ export default function TrackHeader(props: Props): JSX.Element {
           ? "Unmute 1 muted clip"
           : `Unmute ${props.mutedClipCount} muted clips`,
         () => props.onUnmuteAllClipsOnTrack(),
+      ),
+      !multi && clipCount > 0 && menuItem(
+        clipCount === 1 ? "Clear 1 clip" : `Clear ${clipCount} clips`,
+        () => {
+          if (confirm(`Remove all ${clipCount} clip${clipCount === 1 ? "" : "s"} from "${props.track.name}"? The track itself stays.`)) {
+            props.onClearAllClipsOnTrack();
+          }
+        },
+        { danger: true },
       ),
       menuItem(
         fxCount() > 0 ? `Effect rack (${fxCount()})…` : "Effect rack…",

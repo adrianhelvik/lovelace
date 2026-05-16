@@ -2931,6 +2931,26 @@ export default function App() {
                       : cur,
                   );
                 }}
+                onClearAllClipsOnTrack={(trackId) => {
+                  history.beginTransaction();
+                  setSession((cur) =>
+                    cur
+                      ? {
+                          ...cur,
+                          tracks: cur.tracks.map((t) =>
+                            t.id === trackId ? { ...t, clips: [] } : t,
+                          ),
+                        }
+                      : cur,
+                  );
+                  // Drop any selected clip ids that pointed at this track's now-removed clips.
+                  setSelectedClipIds((sel) => {
+                    const next = new Set(sel);
+                    const removed = session()?.tracks.find((t) => t.id === trackId)?.clips ?? [];
+                    for (const c of removed) next.delete(c.id);
+                    return next;
+                  });
+                }}
                 onDropEffect={(trackId, kind) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);
                   if (!t) return;
