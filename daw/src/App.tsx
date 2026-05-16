@@ -4048,6 +4048,11 @@ export default function App() {
           const trackCount = () => s().tracks.filter((t) => !t.is_group).length;
           const groupCount = () => s().tracks.filter((t) => t.is_group).length;
           const clipCount = () => s().tracks.flatMap((t) => t.clips).length;
+          const noteCount = () =>
+            s().tracks.reduce(
+              (m, t) => m + t.clips.reduce((mm, c) => mm + c.notes.length, 0),
+              0,
+            );
           const songBars = () => Math.max(1, Math.ceil(sessionLengthBeats(s()) / s().time_signature[0]));
           // Estimate the song's wall-clock length at the current BPM. 4 beats per
           // bar implicitly assumed — the time-signature denominator is for
@@ -4066,6 +4071,7 @@ export default function App() {
                 <Show when={groupCount() > 0}>{` · ${groupCount()} group${groupCount() === 1 ? "" : "s"}`}</Show>
               </span>
               <span>{clipCount()} clip{clipCount() === 1 ? "" : "s"}</span>
+              <span title="total notes across every clip">{noteCount()} note{noteCount() === 1 ? "" : "s"}</span>
               <span title="song length">
                 {songBars()} bars · {mmss()}
               </span>
