@@ -1550,6 +1550,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   rowHeight={ROW_HEIGHT}
                   pitchToY={pitchToY}
                   trackColor={noteColor(note.pitch)}
+                  pitchName={midiToName(note.pitch)}
                   selected={isSelected(idx())}
                   onPointerDown={(e, mode) => onNotePointerDown(e, idx(), mode)}
                   onContextMenu={(e) => onNoteContextMenu(e, idx())}
@@ -1621,8 +1622,8 @@ export default function PianoRoll(props: Props): JSX.Element {
                     }}
                     title={
                       note.muted
-                        ? `muted · vel ${note.velocity.toFixed(2)}`
-                        : `vel ${note.velocity.toFixed(2)} — drag to adjust`
+                        ? `${midiToName(note.pitch)} · muted · vel ${note.velocity.toFixed(2)}`
+                        : `${midiToName(note.pitch)} · vel ${note.velocity.toFixed(2)} — drag to adjust`
                     }
                     onPointerDown={(e) => onVelocityBarPointerDown(e, idx())}
                   />
@@ -1668,6 +1669,9 @@ interface PianoNoteProps {
   pitchToY: (pitch: number) => number;
   trackColor: string;
   selected: boolean;
+  /** Pre-formatted name for the note ("C4", "F♯3") — passed in so PianoNote
+   *  doesn't need to know about midiToName. */
+  pitchName: string;
   onPointerDown: (e: PointerEvent, mode: "move" | "resize") => void;
   onContextMenu: (e: MouseEvent) => void;
 }
@@ -1702,8 +1706,8 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       }}
       title={
         props.note.muted
-          ? `muted — vel ${props.note.velocity.toFixed(2)} · right-click to un-mute`
-          : `vel ${props.note.velocity.toFixed(2)} · right-click for options`
+          ? `${props.pitchName} · muted · vel ${props.note.velocity.toFixed(2)} · right-click to un-mute`
+          : `${props.pitchName} · vel ${props.note.velocity.toFixed(2)} · ${(props.note.length_beats).toFixed(2)}β · right-click for options`
       }
       onPointerDown={(e) => props.onPointerDown(e, "move")}
       onContextMenu={(e) => props.onContextMenu(e)}
