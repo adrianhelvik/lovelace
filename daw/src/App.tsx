@@ -823,6 +823,12 @@ export default function App() {
         e.preventDefault();
         const s = session();
         if (s) void transport.toggleMetronome(s);
+      } else if (!mod && (e.key === "n" || e.key === "N") && editingClipId() == null) {
+        // N — toggle follow-playhead (auto-scroll the arrangement during
+        // playback). 'N' for 'follow' is a stretch; using N to leave M / F /
+        // L for things already bound. Documented in the shortcuts overlay.
+        e.preventDefault();
+        setFollowPlayhead((v) => !v);
       } else if (!mod && (e.key === "g" || e.key === "G") && editingClipId() == null) {
         // G — goto bar: prompt for a 1-based bar (or bar.beat) and seek.
         // Mirrors the click-position-to-edit gesture in the transport bar
