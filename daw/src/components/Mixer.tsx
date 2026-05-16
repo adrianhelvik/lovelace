@@ -27,6 +27,9 @@ interface Props {
   onBulkMuteAll: (muted: boolean) => void;
   /** Clear the solo flag on every track. */
   onClearAllSolos: () => void;
+  /** Reset every (non-folder) track's volume to unity (1.0) — the "snap to
+   *  zero dB on every fader" mixer reflex. Pans are left alone. */
+  onResetAllVolumes: () => void;
   onOpenEffectRack: (trackId: number) => void;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
@@ -346,6 +349,13 @@ export default function Mixer(props: Props): JSX.Element {
                 title="clear every solo"
               >
                 Solo off
+              </button>
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                onClick={() => props.onResetAllVolumes()}
+                title="snap every track's volume back to unity (0 dB)"
+              >
+                Reset vols
               </button>
             </div>
           </div>

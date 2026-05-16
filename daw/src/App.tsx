@@ -2927,6 +2927,19 @@ export default function App() {
                         : cur,
                     );
                   }}
+                  onResetAllVolumes={() => {
+                    history.beginTransaction();
+                    setSession((cur) =>
+                      cur
+                        ? {
+                            ...cur,
+                            tracks: cur.tracks.map((t) =>
+                              t.is_group ? t : { ...t, volume: 1.0 },
+                            ),
+                          }
+                        : cur,
+                    );
+                  }}
                   onOpenEffectRack={(trackId) => {
                     setShowMixer(false);
                     setEffectRackTrackId(trackId);
