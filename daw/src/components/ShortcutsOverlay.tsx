@@ -13,6 +13,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Space", "Play / stop (stop rewinds to the start)"],
       ["Shift-Space", "Stop · seek to bar 0 · play (always plays from the top)"],
       ["Alt-Space", "Stop · seek to the loop region's start · play (else bar 0)"],
+      ["P", "Pause / resume — hold the playhead in place (vs Space which rewinds)"],
       ["Esc", "Clear clip selection → clear track selection → close mixer / piano roll → stop"],
       ["L", "Toggle loop"],
       ["Shift-L", "Loop the current clip selection (set the loop region to span it)"],

@@ -725,6 +725,20 @@ export default function App() {
           const bar = Math.floor(transport.positionBeats(bpm()) / beatsPerBar());
           handleAddMarker(bar);
         }
+      } else if (!mod && (e.key === "p" || e.key === "P")) {
+        // P — pause / resume the transport without rewinding. Space toggles
+        // play↔stop (with a rewind on stop); P holds the playhead in place,
+        // matching the "tape" deck convention. ⌘P opens project info and is
+        // handled separately above.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          void (async () => {
+            const s = session();
+            if (!s) return;
+            if (transport.state() === "playing") await transport.pause();
+            else await transport.play(s);
+          })();
+        }
       } else if (!mod && !e.shiftKey && (e.key === "a" || e.key === "A")) {
         // A — "audition" the selected clip: stop, seek to its start, play.
         // With a multi-clip selection, audition the earliest one. With no
