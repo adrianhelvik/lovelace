@@ -791,6 +791,25 @@ export default function App() {
             await transport.play(s);
           })();
         }
+      } else if (!mod && (e.key === "[" || e.key === "]")) {
+        // [ / ] — seek the playhead to the selected clip's start / end. With
+        // a multi-clip selection, [ uses the earliest start and ] uses the
+        // latest end, so the gesture frames the whole selection's span.
+        // Mirrors FL Studio's clip-edge navigation; complements ←/→ (nudge)
+        // and , / . (bar-step playhead).
+        if (editingClipId() == null && selectedClipIds().size > 0) {
+          e.preventDefault();
+          const s = session();
+          if (!s) return;
+          const ids = selectedClipIds();
+          const sel = s.tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
+          if (sel.length === 0) return;
+          const bpb = beatsPerBar();
+          const targetBeats = e.key === "["
+            ? Math.min(...sel.map((c) => c.start_bars)) * bpb
+            : Math.max(...sel.map((c) => c.start_bars + c.length_bars)) * bpb;
+          void transport.seek(Math.max(0, targetBeats), bpm());
+        }
       } else if (!mod && e.key === "Home") {
         // Home — seek to bar 0.
         if (editingClipId() == null) {

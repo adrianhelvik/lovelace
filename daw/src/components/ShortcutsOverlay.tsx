@@ -80,6 +80,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["B", "Drop a marker at the playhead bar"],
       ["A", "Audition the selected clip — seek to its start and play"],
       ["Home / End", "Seek to song start / end"],
+      ["[ / ]", "Seek to the selected clip's start / end (multi: earliest / latest)"],
       [", / .", "Nudge the playhead one bar earlier / later"],
       ["double-click clip", "Open the piano roll"],
       ["right-click clip", "Context menu — edit · dup · split · trim · slice · copy · colour · fades · crossfade · mute · loop · delete"],
