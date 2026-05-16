@@ -523,6 +523,22 @@ export default function TrackHeader(props: Props): JSX.Element {
               fullWidth
             />
           </span>
+          <Show when={(props.track.transpose ?? 0) !== 0}>
+            <span
+              class="shrink-0 text-[9px] font-mono text-(--color-text-muted) tabular"
+              title={`track transpose: ${(props.track.transpose ?? 0) > 0 ? "+" : ""}${props.track.transpose} st`}
+            >
+              {(props.track.transpose ?? 0) > 0 ? "+" : ""}{props.track.transpose}st
+            </span>
+          </Show>
+          <Show when={Math.abs(props.track.delay_beats ?? 0) > 1e-6}>
+            <span
+              class="shrink-0 text-[10px] text-(--color-text-muted)"
+              title={`track delay: ${(((props.track.delay_beats ?? 0) / props.bpm) * 60_000).toFixed(0)} ms`}
+            >
+              ⏰
+            </span>
+          </Show>
           <Show when={props.track.locked}>
             <span
               class="shrink-0 text-[10px] text-(--color-text-muted)"
