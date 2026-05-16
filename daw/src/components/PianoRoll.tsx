@@ -154,6 +154,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [arpOpen, setArpOpen] = createSignal(false);
   const [quantizeStrength, setQuantizeStrength] = createSignal(1.0);
   const [chopCount, setChopCount] = createSignal(2);
+  const [rollRate, setRollRate] = createSignal(0.25); // 1/16 beat in beats
   const [arpDir, setArpDir] = createSignal<ArpDirection>("up");
   const [arpRateIdx, setArpRateIdx] = createSignal(3); // 1/16
   const [arpOctaves, setArpOctaves] = createSignal(1);
@@ -937,6 +938,38 @@ export default function PianoRoll(props: Props): JSX.Element {
     setSelection(new Set<number>(made.map((_, k) => base + k)));
   }
 
+  /** Roll / note-repeat: replace each target note with a stream of pulses at a
+   *  fixed rate (in beats) — like FL Studio's "Note Repeat" / Ableton's
+   *  "Repeat". Differs from Chop (count-based): the rate is fixed, so a short
+   *  note produces 1 pulse and a long note many. Each pulse length = `rate`;
+   *  the final pulse is clamped if the note's length doesn't divide evenly. */
+  function rollNotes(rate: number) {
+    const target = transformTargetIndices();
+    if (target.size === 0) return;
+    const r = Math.max(1 / 256, rate);
+    const kept: Note[] = [];
+    const made: Note[] = [];
+    props.clip.notes.forEach((note, i) => {
+      if (!target.has(i)) {
+        kept.push(note);
+        return;
+      }
+      const count = Math.max(1, Math.floor(note.length_beats / r + 1e-9));
+      if (count < 2) {
+        kept.push(note);
+        return;
+      }
+      for (let k = 0; k < count; k++) {
+        const start = note.start_beats + k * r;
+        const end = Math.min(note.start_beats + note.length_beats, start + r);
+        made.push({ ...note, start_beats: start, length_beats: Math.max(1 / 256, end - start) });
+      }
+    });
+    const base = kept.length;
+    commitNotes([...kept, ...made]);
+    setSelection(new Set<number>(made.map((_, k) => base + k)));
+  }
+
   /** Multiply or replace each target note's length. `mode` is either a scale
    *  factor ({k:"scale", factor}) or an absolute set ({k:"set", beats}).
    *  Length is clamped to [1/256, the clip's beat span] so a note never
@@ -1363,6 +1396,23 @@ export default function PianoRoll(props: Props): JSX.Element {
                   {[2, 3, 4, 6, 8, 12, 16].map((v) => (
                     <option value={v}>×{v}</option>
                   ))}
+                </select>
+              </div>
+              <div class="flex items-center gap-1">
+                <button class="chip-button hover:chip-button-hover px-2 flex-1" onClick={() => rollNotes(rollRate())} title="repeat each note at a fixed rate to fill its length — like note-repeat / drum-roll">Roll</button>
+                <select
+                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent) font-mono"
+                  value={rollRate()}
+                  onChange={(e) => setRollRate(Number(e.currentTarget.value))}
+                  title="pulse rate for the roll"
+                >
+                  <option value={1}>1/4</option>
+                  <option value={0.5}>1/8</option>
+                  <option value={0.25}>1/16</option>
+                  <option value={0.125}>1/32</option>
+                  <option value={0.0625}>1/64</option>
+                  <option value={2 / 3}>1/8T</option>
+                  <option value={1 / 3}>1/16T</option>
                 </select>
               </div>
               <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
