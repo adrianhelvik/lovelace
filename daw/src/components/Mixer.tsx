@@ -443,10 +443,16 @@ export default function Mixer(props: Props): JSX.Element {
                       onClick={() => props.onToggleMute(track().id)}
                     />
                     <StripButton
-                      label="S"
+                      label={track().solo_defeat ? "S✕" : "S"}
                       active={!!track().solo}
                       tone="solo"
-                      title={track().solo ? "unsolo (Alt-click = solo only this)" : "solo (Alt-click = solo only this)"}
+                      title={
+                        track().solo_defeat
+                          ? "solo defeat — track is exempt from the solo system (always audible)"
+                          : track().solo
+                            ? "unsolo (Alt-click = solo only this)"
+                            : "solo (Alt-click = solo only this)"
+                      }
                       onClick={(e) => props.onToggleSolo(track().id, e.altKey)}
                     />
                   </div>
