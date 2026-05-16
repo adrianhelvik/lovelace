@@ -525,17 +525,28 @@ export default function TrackHeader(props: Props): JSX.Element {
           class="text-[10px] w-5 h-5 rounded font-semibold border transition-colors"
           classList={{
             "bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-dim) border-(--color-border)":
-              !props.track.solo,
+              !props.track.solo && !props.track.solo_defeat,
             "bg-(--color-accent) hover:bg-(--color-accent-bright) text-[#18130a] border-(--color-accent-bright)":
               !!props.track.solo,
+            // Solo-defeat: track is exempt from the solo system. Show a hint
+            // by tinting the border without engaging the active look (solo
+            // is moot for this track).
+            "bg-(--color-panel) text-(--color-text-muted) border-dashed border-(--color-text-muted)":
+              !!props.track.solo_defeat && !props.track.solo,
           }}
           onClick={(e) => {
             e.stopPropagation();
             props.onToggleSolo(e.altKey);
           }}
-          title={props.track.solo ? "unsolo (Alt-click = solo only this)" : "solo (Alt-click = solo only this)"}
+          title={
+            props.track.solo_defeat
+              ? "solo defeat — track is exempt from the solo system (always audible)"
+              : props.track.solo
+                ? "unsolo (Alt-click = solo only this)"
+                : "solo (Alt-click = solo only this)"
+          }
         >
-          S
+          {props.track.solo_defeat ? "S✕" : "S"}
         </button>
       </div>
       <div class="absolute top-0.5 right-0.5 flex gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity bg-(--color-surface)/80 rounded">
