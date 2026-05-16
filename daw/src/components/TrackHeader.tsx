@@ -5,7 +5,7 @@ import InlineEdit from "./InlineEdit";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { CLIP_COLORS } from "./PianoRoll";
 import { effectDef } from "../effects";
-import { MeterBarV } from "./Meter";
+import { MeterBarV, linearToDb } from "./Meter";
 
 interface Props {
   track: Track;
@@ -585,11 +585,21 @@ export default function TrackHeader(props: Props): JSX.Element {
           title="drag to resize this track"
         />
       </Show>
-      {/* Playback meter — a thin sliver at the header's right edge while playing. */}
+      {/* Playback meter — a thin sliver at the header's right edge while playing.
+          A tiny dB readout sits below it (hidden on collapsed mini-view rows). */}
       <Show when={props.playing}>
-        <div class="absolute right-0 top-1 bottom-2 w-1.5 pointer-events-none">
+        <div class="absolute right-0 top-1 bottom-5 w-1.5 pointer-events-none">
           <MeterBarV level={props.meterLevel?.() ?? 0} />
         </div>
+        <Show when={!collapsed()}>
+          <span
+            class="absolute right-0 bottom-1 text-[8px] font-mono text-(--color-text-muted) tabular pointer-events-none whitespace-nowrap"
+            style={{ "writing-mode": "horizontal-tb" }}
+            title="peak dBFS"
+          >
+            {linearToDb(props.meterLevel?.() ?? 0)}
+          </span>
+        </Show>
       </Show>
     </div>
   );
