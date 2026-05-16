@@ -1515,6 +1515,46 @@ export default function App() {
     });
   }
 
+  /** Time-stretch the selected clips' notes so the last note's end aligns
+   *  with the clip's span. Pitches and velocities are kept; only the timing
+   *  scales. Useful inverse of 'Fit length to notes' — instead of resizing
+   *  the clip to its content, this resizes the content to the clip. A clip
+   *  with no notes or with notes already filling the span is left alone. */
+  function handleStretchSelectedClipNotes() {
+    const ids = selectedClipIds();
+    if (ids.size === 0) return;
+    const bpb = beatsPerBar();
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            if (!ids.has(c.id) || c.notes.length === 0) return c;
+            const spanBeats = c.length_bars * bpb;
+            const contentEnd = c.notes.reduce(
+              (m, n) => Math.max(m, n.start_beats + n.length_beats),
+              0,
+            );
+            if (contentEnd <= 1e-9) return c;
+            const factor = spanBeats / contentEnd;
+            if (Math.abs(factor - 1) < 1e-9) return c;
+            return {
+              ...c,
+              notes: c.notes.map((n) => ({
+                ...n,
+                start_beats: n.start_beats * factor,
+                length_beats: Math.max(1 / 64, n.length_beats * factor),
+              })),
+            };
+          }),
+        })),
+      };
+    });
+  }
+
   /** Apply timing + velocity jitter (≈ piano-roll Humanize) to every note in
    *  the selected clips. Timing jitter is half a 1/16-of-a-beat, velocity is
    *  ±10% — same defaults as the piano-roll Notes popover. Lets the user
@@ -1875,6 +1915,9 @@ export default function App() {
         () => setShowPatternManager(true),
       ),
       menuItem(multi ? `Fit length to notes (${n} clips)` : "Fit length to notes", () => handleFitSelectedClipsToNotes()),
+      menuItem(multi ? `Stretch notes to span (${n} clips)` : "Stretch notes to span", () => handleStretchSelectedClipNotes(), {
+        hint: "inverse of fit",
+      }),
       menuButtons(
         multi ? `Quantize (${n})` : "Quantize",
         [
