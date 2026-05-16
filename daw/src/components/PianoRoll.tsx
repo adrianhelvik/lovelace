@@ -549,6 +549,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     const n = sel.size;
     const multi = n > 1;
     const allMuted = [...sel].every((i) => props.clip.notes[i]?.muted);
+    const clickedPitch = props.clip.notes[idx]?.pitch;
     openContextMenu(e, [
       menuItem(
         allMuted
@@ -560,6 +561,15 @@ export default function PianoRoll(props: Props): JSX.Element {
             : "Mute note",
         () => setNotesMuted(sel, !allMuted),
       ),
+      menuSeparator,
+      // Quick selection helpers — useful when shaping one row of a beat-grid.
+      clickedPitch != null && menuItem("Select all of this pitch", () => {
+        const next = new Set<number>();
+        props.clip.notes.forEach((nn, i) => {
+          if (nn.pitch === clickedPitch) next.add(i);
+        });
+        setSelection(next);
+      }),
       menuSeparator,
       menuItem(multi ? `Delete ${n} notes` : "Delete note", () => deleteSelected(), {
         danger: true,
