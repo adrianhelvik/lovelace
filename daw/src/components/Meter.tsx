@@ -61,6 +61,13 @@ export default function Meter(props: Props): JSX.Element {
   );
 }
 
+/** Linear amplitude → dBFS (peak), clamped to a -inf-friendly minimum. */
+function linearToDb(level: number): string {
+  if (level <= 1e-4) return "−∞";
+  const db = 20 * Math.log10(level);
+  return `${db >= 0 ? "+" : ""}${db.toFixed(1)}`;
+}
+
 /** A thin vertical meter that sits beside a fader / inside a track header. The
  *  fill height tracks the peak (sqrt-scaled for a touch more low-level
  *  resolution); near clipping it goes solid red. */
@@ -70,7 +77,7 @@ export function MeterBarV(props: { level: number; class?: string }): JSX.Element
   return (
     <div
       class={`relative w-1.5 h-full rounded-full overflow-hidden bg-black/45 shrink-0 ${props.class ?? ""}`}
-      title={`peak ${props.level.toFixed(2)}`}
+      title={`peak ${props.level.toFixed(2)} (${linearToDb(props.level)} dB)`}
     >
       <div
         class="absolute left-0 right-0 bottom-0 rounded-full pointer-events-none"
@@ -85,3 +92,5 @@ export function MeterBarV(props: { level: number; class?: string }): JSX.Element
     </div>
   );
 }
+
+export { linearToDb };

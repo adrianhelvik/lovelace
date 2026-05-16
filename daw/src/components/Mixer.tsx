@@ -1,6 +1,6 @@
 import { Index, Show, type JSX } from "solid-js";
 import type { Track } from "../types";
-import Meter, { MeterBarV } from "./Meter";
+import Meter, { MeterBarV, linearToDb } from "./Meter";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { CLIP_COLORS } from "./PianoRoll";
 
@@ -274,8 +274,14 @@ export default function Mixer(props: Props): JSX.Element {
                     </div>
                     <MeterBarV level={meterLevel(track())} />
                   </div>
-                  <span class="text-[9px] font-mono text-center text-(--color-text-dim) tabular">
+                  <span class="text-[9px] font-mono text-center text-(--color-text-dim) tabular leading-tight">
                     {(track().automation?.volume?.length ?? 0) >= 2 ? "auto" : vol().toFixed(2)}
+                  </span>
+                  <span
+                    class="text-[9px] font-mono text-center text-(--color-text-muted) tabular leading-tight"
+                    title="current peak amplitude in dBFS"
+                  >
+                    {linearToDb(meterLevel(track()))} dB
                   </span>
 
                   <div class="flex gap-1">
