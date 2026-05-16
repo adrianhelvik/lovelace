@@ -273,6 +273,11 @@ export default function TrackHeader(props: Props): JSX.Element {
               : (props.track.solo_defeat ? "Stop solo-defeating" : "Solo defeat (always audible)"),
         () => props.onToggleSoloDefeat(),
       ),
+      !multi && Math.abs(props.track.pan ?? 0) > 1e-6 && menuItem(
+        "Flip pan (left ↔ right)",
+        () => props.onChangePan(-(props.track.pan ?? 0)),
+        { hint: `${(props.track.pan ?? 0) >= 0 ? "R" : "L"}${Math.round(Math.abs(props.track.pan ?? 0) * 100)} → ${(props.track.pan ?? 0) >= 0 ? "L" : "R"}${Math.round(Math.abs(props.track.pan ?? 0) * 100)}` },
+      ),
       menuSeparator,
       menuSwatches(multi ? `Colour (${n} tracks)` : "Colour", CLIP_COLORS, props.track.color, props.onChangeColor, {
         clearLabel: "Auto colour",
