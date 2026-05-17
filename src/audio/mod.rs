@@ -210,6 +210,7 @@ impl AudioEngine {
             let mut ctx = ProcessContext {
                 sample_rate,
                 block_size,
+                channels: 1,
                 buffers: &mut self.buffers,
                 time_samples: self.time_samples,
                 tempo: self.tempo,
@@ -326,6 +327,7 @@ impl AudioEngine {
                 let ctx = ProcessContext {
                     sample_rate,
                     block_size,
+                    channels: 1,
                     buffers: &mut self.buffers,
                     time_samples: self.time_samples,
                     tempo: self.tempo,
@@ -718,6 +720,7 @@ impl AudioEngine {
         let ctx = ProcessContext {
             sample_rate: self.config.sample_rate,
             block_size,
+            channels: 1,
             buffers: &mut self.buffers,
             time_samples: self.time_samples,
             tempo: self.tempo,
@@ -897,6 +900,7 @@ mod tests {
                 let mut ctx = ProcessContext {
                     sample_rate: 44100.0,
                     block_size: 256,
+                    channels: 1,
                     buffers: &mut engine.buffers,
                     time_samples: engine.time_samples,
                     tempo: engine.tempo,

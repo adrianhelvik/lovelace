@@ -363,6 +363,7 @@ mod tests {
         ProcessContext {
             sample_rate,
             block_size,
+            channels: 1,
             buffers,
             time_samples: 0,
             tempo: 120.0,
@@ -634,6 +635,7 @@ mod tests {
             let mut ctx = ProcessContext {
                 sample_rate: 44100.0,
                 block_size: 256,
+            channels: 1,
                 buffers,
                 time_samples: 0,
                 tempo: 120.0,

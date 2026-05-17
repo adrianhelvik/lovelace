@@ -40,9 +40,22 @@ pub enum ProcessingRate {
 }
 
 /// Context passed to processors during processing.
+///
+/// `block_size` is the FRAME count (one frame = one sample across all
+/// channels). `channels` is how many samples make up a frame. The audio
+/// buffer length is therefore `channels * block_size`, and processors must
+/// iterate by frame (`output.chunks_exact_mut(channels)`) rather than by
+/// sample. This is the pair-of-channels interleaved-stereo contract that
+/// makes the entire signal graph stereo-capable. Mono processors should write
+/// the same value to every channel of each frame; true stereo processors
+/// maintain per-channel state.
 pub struct ProcessContext<'a> {
     pub sample_rate: f64,
     pub block_size: usize,
+    /// Number of channels per frame in the audio buffers. Always >= 1.
+    /// Today the engine sets this to 1 (mono); α.3's later commits flip it
+    /// to 2 (interleaved stereo) once every stdlib processor honours it.
+    pub channels: usize,
     pub buffers: &'a mut BufferPool,
     pub time_samples: u64,
     pub tempo: f64,
