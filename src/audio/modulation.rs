@@ -249,6 +249,175 @@ impl Processor for Lfo {
     }
 }
 
+/// Duration unit for a ramp's `over` parameter.
+///
+/// Beats and bars are resolved per-block from `ProcessContext::tempo` so the
+/// ramp moves at musical time, not wall-clock time. Seconds are absolute.
+#[derive(Debug, Clone, Copy)]
+pub enum RampDuration {
+    Seconds(f64),
+    Beats(f64),
+    Bars(f64),
+}
+
+impl RampDuration {
+    /// Convert this duration to the number of samples it spans, given the
+    /// current sample rate and tempo.
+    pub fn to_samples(self, sample_rate: f64, tempo: f64, time_sig: (u8, u8)) -> f64 {
+        let beats_per_second = (tempo / 60.0).max(1e-6);
+        let beats_per_bar = (time_sig.0 as f64).max(1.0);
+        match self {
+            RampDuration::Seconds(s) => s * sample_rate,
+            RampDuration::Beats(b) => b * sample_rate / beats_per_second,
+            RampDuration::Bars(bars) => bars * beats_per_bar * sample_rate / beats_per_second,
+        }
+    }
+}
+
+/// A scripted, one-shot ramp from one value to another over a musical duration.
+///
+/// Unlike [`Lfo`] (which is continuous and audio-rate-aware), `Ramp` plays
+/// once: it lerps from `from` to `to` over `over`, then holds at `to`. It
+/// emits its output directly (not in [-1, 1]); the user picks the value
+/// range. Typical use: filter cutoff sweeps, reverb size builds.
+///
+/// Tempo-aware via `ProcessContext`, so `Bars(4)` always means four musical
+/// bars even if tempo is changing.
+pub struct Ramp {
+    from: f64,
+    to: f64,
+    over: RampDuration,
+    elapsed_samples: u64,
+}
+
+impl Ramp {
+    pub fn new(from: f64, to: f64, over: RampDuration) -> Self {
+        Self {
+            from,
+            to,
+            over,
+            elapsed_samples: 0,
+        }
+    }
+}
+
+impl Processor for Ramp {
+    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+        // Re-compute span each block so live tempo changes are honoured.
+        let over_samples = self
+            .over
+            .to_samples(ctx.sample_rate, ctx.tempo, ctx.time_sig)
+            .max(1.0);
+        let span = self.to - self.from;
+
+        for frame_idx in 0..frames {
+            let t = (self.elapsed_samples as f64 / over_samples).clamp(0.0, 1.0);
+            let value = (self.from + span * t) as f32;
+            let base = frame_idx * channels;
+            for ch in 0..channels {
+                output[base + ch] = value;
+            }
+            self.elapsed_samples = self.elapsed_samples.saturating_add(1);
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "from" | "start" => self.from = value as f64,
+            "to" | "end" => self.to = value as f64,
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.elapsed_samples = 0;
+    }
+
+    fn rate(&self) -> ProcessingRate {
+        ProcessingRate::Control
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Ramp"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Ramp::new(self.from, self.to, self.over)))
+    }
+}
+
+#[cfg(test)]
+mod ramp_tests {
+    use super::*;
+    use crate::audio::buffer::BufferPool;
+
+    fn ctx_at(sample_rate: f64, tempo: f64) -> (BufferPool, f64, f64) {
+        (BufferPool::new(64, 1), sample_rate, tempo)
+    }
+
+    #[test]
+    fn ramp_outputs_from_at_start() {
+        let mut ramp = Ramp::new(100.0, 1000.0, RampDuration::Seconds(1.0));
+        let (mut buffers, sr, bpm) = ctx_at(1000.0, 120.0);
+        let ctx = ProcessContext {
+            sample_rate: sr,
+            block_size: 16,
+            channels: 1,
+            buffers: &mut buffers,
+            time_samples: 0,
+            tempo: bpm,
+            time_sig: (4, 4),
+            mod_sources: None,
+        };
+        let mut out = vec![0.0; 16];
+        ramp.process(&ctx, &[], &mut out);
+        assert!((out[0] - 100.0).abs() < 0.5, "first sample should ~= from");
+    }
+
+    #[test]
+    fn ramp_reaches_to_by_end() {
+        // 1s ramp at 1000 Hz sample rate = 1000 samples.
+        let mut ramp = Ramp::new(100.0, 1000.0, RampDuration::Seconds(1.0));
+        let (mut buffers, sr, bpm) = ctx_at(1000.0, 120.0);
+        // Process 1100 samples in chunks; the last should equal `to`.
+        let mut last_sample = 0.0;
+        for _ in 0..69 {
+            let ctx = ProcessContext {
+                sample_rate: sr,
+                block_size: 16,
+                channels: 1,
+                buffers: &mut buffers,
+                time_samples: 0,
+                tempo: bpm,
+                time_sig: (4, 4),
+                mod_sources: None,
+            };
+            let mut out = vec![0.0; 16];
+            ramp.process(&ctx, &[], &mut out);
+            last_sample = *out.last().unwrap();
+        }
+        assert!(
+            (last_sample - 1000.0).abs() < 1.0,
+            "should reach `to` after the duration elapses (got {})",
+            last_sample
+        );
+    }
+
+    #[test]
+    fn ramp_in_bars_scales_with_tempo() {
+        // 1 bar at 120 BPM 4/4 = 2 seconds = 2000 samples at sr=1000.
+        let ramp = Ramp::new(0.0, 1.0, RampDuration::Bars(1.0));
+        let samples_120 = ramp.over.to_samples(1000.0, 120.0, (4, 4));
+        assert!((samples_120 - 2000.0).abs() < 0.5);
+
+        // Same bar at 60 BPM should take twice as long.
+        let samples_60 = ramp.over.to_samples(1000.0, 60.0, (4, 4));
+        assert!((samples_60 - 4000.0).abs() < 0.5);
+    }
+}
+
 /// Step sequencer playback mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SeqMode {

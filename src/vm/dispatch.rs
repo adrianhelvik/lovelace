@@ -1745,6 +1745,35 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // Ramp - one-shot scripted parameter automation
+        // Usage: ramp(from, to, over) where `over` is a Duration (4bars, 2beats,
+        // 1.5s) or a plain float (seconds). Outputs `from` at t=0, lerps to
+        // `to` over the duration, then holds at `to`. Feed into `_mod` filters
+        // for filter sweeps: lpf_mod(0hz, ramp(400hz, 1800hz, 4bars), 1.0, q).
+        self.define_native("ramp", 3, |vm, args| {
+            use crate::audio::modulation::{Ramp, RampDuration};
+            use crate::vm::value::DurationRepr;
+            let from = args[0].as_float().unwrap_or(0.0);
+            let to = args[1].as_float().unwrap_or(1.0);
+            let over = match &args[2] {
+                Value::Duration(d) => match d {
+                    DurationRepr::Seconds(s) => RampDuration::Seconds(*s),
+                    DurationRepr::Milliseconds(ms) => RampDuration::Seconds(ms / 1000.0),
+                    DurationRepr::Beats(b) => RampDuration::Beats(*b),
+                    DurationRepr::Bars(b) => RampDuration::Bars(*b),
+                    DurationRepr::Samples(n) => RampDuration::Seconds(*n as f64 / 44100.0),
+                },
+                _ => RampDuration::Seconds(args[2].as_float().unwrap_or(1.0)),
+            };
+            let processor = Box::new(Ramp::new(from, to, over));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         // LFO - Low Frequency Oscillator for modulation
         // Usage: lfo(rate: 2, shape: "sine") or lfo(2) or lfo(rate: 2)
         self.define_native_variadic("lfo", 1, 2, |vm, args| {

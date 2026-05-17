@@ -177,8 +177,9 @@ impl ResolveCtx {
             // Filters
             "lpf", "lpf_mod", "hpf", "bpf", "svf", "comb",
             "ladder",    // Phase 1: Self-oscillating ladder filter
-            // Envelopes
+            // Envelopes & automation
             "adsr", "ar", "lfo",
+            "ramp",      // α.5: one-shot scripted automation (filter sweeps, etc.)
             "seq",       // Phase 2: Step sequencer
             // Effects
             "reverb", "delay", "compress", "compressor", "gate", "drive", "chorus", "tremolo", "vibrato", "doubler",

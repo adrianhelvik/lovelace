@@ -155,8 +155,13 @@ synth GuitarBright = pluck(440hz, decay: 0.994, damping: 0.20, excite: 0.92)
   -> delay(0.208, 0.22, 0.18)
   -> reverb(0.74, 0.24, 0.28, 0.80, 0.012)
 
+// Pad filter opens across the choruses via a scripted ramp — the classic
+// ballad "build" that lifts you from verse to chorus without an LFO wobble.
+// ramp(400hz, 2200hz, 4bars) sweeps cutoff over four bars, anchored to the
+// first note that voices this synth (the chorus entrance). After the sweep
+// completes, cutoff holds at 2200hz for the rest of the song.
 synth Pad = supersaw(220hz, 5, 12, 0.62)
-  -> lpf(1800hz, 0.20)
+  -> lpf_mod(0hz, ramp(400hz, 2200hz, 4bars), 1.0, 0.20)
   -> chorus(0.28, 5.0, 0.30)
   -> reverb(0.92, 0.20, 0.40, 0.88)
 

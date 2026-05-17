@@ -218,6 +218,99 @@ fn pattern_repeat_on_block_repeats_sequence() {
 }
 
 // ============================================================================
+// Parameter automation (`ramp`)
+// ============================================================================
+
+/// Peak-amplitude proxy for brightness on a filtered-saw signal. A wide-open
+/// filter passes the saw's sharp discontinuities and produces high peaks; a
+/// closing filter smooths them. Peak tracks cutoff monotonically.
+fn peak_abs(samples: &[f32]) -> f64 {
+    samples.iter().map(|s| s.abs() as f64).fold(0.0_f64, f64::max)
+}
+
+/// `ramp(from, to, over)` connected to a lowpass cutoff changes the audio's
+/// brightness over time. We compare two ramp speeds rendered through the
+/// same filter chain: a fast ramp (cutoff fully open by ~50 ms) is much
+/// brighter through the first ~0.5 s than a slow ramp (cutoff still nearly
+/// closed at 30 s). Same notes, same synth, same filter — only the ramp
+/// duration changes.
+#[test]
+fn ramp_sweeps_filter_cutoff() {
+    let fast = r#"
+        synth Test = saw(220hz) -> lpf_mod(0hz, ramp(200hz, 4000hz, 0.05), 1.0, 0.3)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let slow = r#"
+        synth Test = saw(220hz) -> lpf_mod(0hz, ramp(200hz, 4000hz, 30.0), 1.0, 0.3)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+
+    let fast_samples = render(fast, 0.5);
+    let slow_samples = render(slow, 0.5);
+
+    let fast_brightness = peak_abs(&fast_samples);
+    let slow_brightness = peak_abs(&slow_samples);
+
+    assert!(
+        fast_brightness > slow_brightness * 1.5,
+        "fast ramp (open by 50ms) should be much brighter than slow ramp \
+         (still closed at the 30s mark): fast={:.5}, slow={:.5}",
+        fast_brightness,
+        slow_brightness
+    );
+}
+
+/// A ramp specified in bars scales with tempo: at 4× the BPM, `ramp(...,
+/// 1bars)` finishes in a quarter the wall-clock time. Same source, different
+/// `ctx tempo`. We sample only the first 100 ms in both renders (the slow-
+/// tempo render is silent past that point because note duration also scales,
+/// but the fast-tempo render has the filter much more open by 100 ms).
+#[test]
+fn ramp_bars_scale_with_tempo() {
+    // At 480 BPM: 1bar = 0.5s, so by 100 ms the ramp is 20% open (cutoff ~960hz).
+    // At  60 BPM: 1bar = 4s,   so by 100 ms the ramp is 2.5% open (cutoff ~295hz).
+    let fast = r#"
+        synth Test = saw(220hz) -> lpf_mod(0hz, ramp(200hz, 4000hz, 1bars), 1.0, 0.3)
+        pattern note = { C4:1bars }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 480; sec }
+        play(so)
+    "#;
+    let slow = r#"
+        synth Test = saw(220hz) -> lpf_mod(0hz, ramp(200hz, 4000hz, 1bars), 1.0, 0.3)
+        pattern note = { C4:1bars }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 60; sec }
+        play(so)
+    "#;
+
+    let fast_samples = render(fast, 0.15);
+    let slow_samples = render(slow, 0.15);
+
+    // Compare only the audible window — first 100 ms — in both renders.
+    let window = 0..((0.10 * 44100.0) as usize).min(fast_samples.len()).min(slow_samples.len());
+    let fast_brightness = peak_abs(&fast_samples[window.clone()]);
+    let slow_brightness = peak_abs(&slow_samples[window]);
+
+    assert!(
+        fast_brightness > slow_brightness * 1.3,
+        "ramp in bars should scale with tempo (fast={:.5}, slow={:.5})",
+        fast_brightness,
+        slow_brightness
+    );
+}
+
+// ============================================================================
 // Per-note velocity dynamics
 // ============================================================================
 
