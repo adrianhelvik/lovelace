@@ -175,14 +175,16 @@ impl ResolveCtx {
             "saw", "sine", "square", "triangle", "tri", "glottal", "pluck", "noise", "wavetable",
             "supersaw",  // Phase 1: Unison supersaw
             // Filters
-            "lpf", "lpf_mod", "hpf", "bpf", "svf", "comb",
+            "lpf", "lpf_mod", "hpf", "hpf_mod", "bpf", "bpf_mod", "svf", "comb",
             "ladder",    // Phase 1: Self-oscillating ladder filter
             // Envelopes & automation
             "adsr", "ar", "lfo",
             "ramp",      // α.5: one-shot scripted automation (filter sweeps, etc.)
             "seq",       // Phase 2: Step sequencer
             // Effects
-            "reverb", "delay", "compress", "compressor", "gate", "drive", "chorus", "tremolo", "vibrato", "doubler",
+            "reverb", "reverb_mod", "delay", "delay_mod",
+            "compress", "compressor", "gate",
+            "drive", "drive_mod", "chorus", "tremolo", "vibrato", "doubler",
             "bitcrush", "saturate", "exciter", "deess", "transient", "eq", "eq_peak", "tilt", "limit", "flanger", "phaser",
             "wavefold", "stutter",
             "formant", "formant_mod", "band_split", "band_merge",

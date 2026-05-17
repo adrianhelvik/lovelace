@@ -1850,6 +1850,114 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // Generic graph-modulated effect builders. Each wraps the inner
+        // processor in a `GraphParamModulator` that intercepts a named
+        // parameter via `set_param`, driven by a control signal.
+        // hpf_mod(base_freq, mod_signal, mod_depth, res)
+        self.define_native("hpf_mod", 4, |vm, args| {
+            use crate::audio::modulation::GraphParamModulator;
+            let base_freq = args[0].as_float().unwrap_or(1000.0);
+            let mod_signal = &args[1];
+            let mod_depth = args[2].as_float().unwrap_or(1000.0);
+            let res = args[3].as_float().unwrap_or(0.5);
+
+            let inner = Box::new(crate::stdlib::Hpf::new(base_freq, res));
+            let processor = Box::new(GraphParamModulator::new(inner, "freq", base_freq, mod_depth));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+            if let Value::Signal(mod_id) = mod_signal {
+                audio.graph.connect(crate::audio::NodeId(mod_id.0), node_id);
+            }
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // bpf_mod(base_freq, mod_signal, mod_depth, q)
+        self.define_native("bpf_mod", 4, |vm, args| {
+            use crate::audio::modulation::GraphParamModulator;
+            let base_freq = args[0].as_float().unwrap_or(1000.0);
+            let mod_signal = &args[1];
+            let mod_depth = args[2].as_float().unwrap_or(1000.0);
+            let q = args[3].as_float().unwrap_or(1.0);
+
+            let inner = Box::new(crate::stdlib::Bpf::new(base_freq, q));
+            let processor = Box::new(GraphParamModulator::new(inner, "freq", base_freq, mod_depth));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+            if let Value::Signal(mod_id) = mod_signal {
+                audio.graph.connect(crate::audio::NodeId(mod_id.0), node_id);
+            }
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // drive_mod(base_amount, mod_signal, mod_depth) — sweep drive over time.
+        self.define_native("drive_mod", 3, |vm, args| {
+            use crate::audio::modulation::GraphParamModulator;
+            use crate::stdlib::Drive;
+            let base = args[0].as_float().unwrap_or(1.0);
+            let mod_signal = &args[1];
+            let mod_depth = args[2].as_float().unwrap_or(1.0);
+
+            let inner = Box::new(Drive::new(base));
+            let processor = Box::new(GraphParamModulator::new(inner, "amount", base, mod_depth));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+            if let Value::Signal(mod_id) = mod_signal {
+                audio.graph.connect(crate::audio::NodeId(mod_id.0), node_id);
+            }
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // reverb_mod(size, mod_signal, mod_depth, damping, mix) — sweep the
+        // wet `mix` (most musical reverb automation).
+        self.define_native("reverb_mod", 5, |vm, args| {
+            use crate::audio::modulation::GraphParamModulator;
+            use crate::stdlib::Reverb;
+            let size = args[0].as_float().unwrap_or(0.5);
+            let mod_signal = &args[1];
+            let mod_depth = args[2].as_float().unwrap_or(0.5);
+            let damping = args[3].as_float().unwrap_or(0.3);
+            let mix = args[4].as_float().unwrap_or(0.3);
+
+            let inner = Box::new(Reverb::new(size, damping, mix));
+            let processor = Box::new(GraphParamModulator::new(inner, "mix", mix, mod_depth));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+            if let Value::Signal(mod_id) = mod_signal {
+                audio.graph.connect(crate::audio::NodeId(mod_id.0), node_id);
+            }
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // delay_mod(time, mod_signal, mod_depth, feedback, mix) — sweep mix.
+        self.define_native("delay_mod", 5, |vm, args| {
+            use crate::audio::modulation::GraphParamModulator;
+            use crate::stdlib::Delay;
+            let time = args[0].as_float().unwrap_or(0.3);
+            let mod_signal = &args[1];
+            let mod_depth = args[2].as_float().unwrap_or(0.5);
+            let feedback = args[3].as_float().unwrap_or(0.4);
+            let mix = args[4].as_float().unwrap_or(0.5);
+
+            let inner = Box::new(Delay::new(time, feedback, mix));
+            let processor = Box::new(GraphParamModulator::new(inner, "mix", mix, mod_depth));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+            if let Value::Signal(mod_id) = mod_signal {
+                audio.graph.connect(crate::audio::NodeId(mod_id.0), node_id);
+            }
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         self.define_native("hpf", 2, |vm, args| {
             let res = args[1].as_float().unwrap_or(0.5);
 

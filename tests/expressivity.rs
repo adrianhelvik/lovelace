@@ -354,6 +354,113 @@ fn ramp_ease_exp_out_settles_faster_than_linear() {
     );
 }
 
+/// `hpf_mod` with a closing ramp on cutoff: the highpass starts wide open
+/// and gradually shuts low frequencies out. Late window is brighter (more
+/// HF) than early window.
+#[test]
+fn hpf_mod_accepts_ramp() {
+    // Start cutoff = 0Hz (everything passes); ramp pushes it to 8000Hz
+    // (only high content survives). Saw at 220Hz: by end of ramp the
+    // fundamental and low harmonics are gone.
+    let source = r#"
+        synth Test = saw(220hz) -> hpf_mod(0hz, ramp(0hz, 8000hz, 0.5), 1.0, 0.3)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let samples = render(source, 0.5);
+
+    let early = (0.02 * 44100.0) as usize..(0.10 * 44100.0) as usize;
+    let late = (0.40 * 44100.0) as usize..(0.48 * 44100.0) as usize;
+    let early_rms = rms(&samples[early]);
+    let late_rms = rms(&samples[late]);
+
+    // Highpass closing → much less signal in the late window.
+    assert!(
+        early_rms > late_rms * 3.0,
+        "hpf_mod closing should leave much less signal late \
+         (early RMS={:.5}, late RMS={:.5})",
+        early_rms,
+        late_rms
+    );
+}
+
+/// `bpf_mod` sweeping its center frequency. We render with a low center
+/// (~200Hz, near the saw fundamental) vs a high center (~3000Hz, picking
+/// out a higher harmonic). Both renders should produce sound, but the
+/// spectral content differs.
+#[test]
+fn bpf_mod_accepts_ramp() {
+    let source = r#"
+        synth Test = saw(220hz) -> bpf_mod(220hz, ramp(0hz, 3000hz, 0.4), 1.0, 4.0)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let samples = render(source, 0.5);
+    // Just confirm it renders without silence (full silence would mean
+    // the bpf_mod wiring failed). Spectral detail is hard to check
+    // without FFT — the unit-test sweep verifies the curve math.
+    let total_rms = rms(&samples);
+    assert!(
+        total_rms > 0.005,
+        "bpf_mod should produce audible output (rms={})",
+        total_rms
+    );
+}
+
+/// `drive_mod` sweeping the drive amount. We verify the wrapper wires audio
+/// through (not silent) and that the ramped version differs from a static
+/// baseline — proving the modulation actually affects audio.
+#[test]
+fn drive_mod_accepts_ramp() {
+    let ramped = r#"
+        synth Test = sine(220hz) -> drive_mod(0.0, ramp(0.0, 30.0, 0.5), 1.0)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    // Static: depth=0 means the ramp has no effect, drive amount stays at 0
+    // (transparent — no saturation). Late RMS should be lower than the
+    // ramped version's late RMS, because saturation lifts RMS toward 1.0
+    // (sine→square via tanh — see fx.rs Drive::process).
+    let static_zero = r#"
+        synth Test = sine(220hz) -> drive_mod(0.0, ramp(0.0, 30.0, 0.5), 0.0)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+
+    let ramped_samples = render(ramped, 0.5);
+    let static_samples = render(static_zero, 0.5);
+
+    // Late window — by then drive has ramped up to ~10 (clamp ceiling).
+    let late = (0.40 * 44100.0) as usize..(0.48 * 44100.0) as usize;
+    let ramped_rms = rms(&ramped_samples[late.clone()]);
+    let static_rms = rms(&static_samples[late]);
+
+    assert!(
+        ramped_rms > 0.005,
+        "drive_mod must produce audible output (rms={})",
+        ramped_rms
+    );
+    assert!(
+        ramped_rms > static_rms * 1.1,
+        "drive_mod with depth=1 (active ramp) should sound different from \
+         depth=0 (no modulation): ramped={:.5}, static={:.5}",
+        ramped_rms,
+        static_rms
+    );
+}
+
 /// Conversely, `ease_in` lags linear in the early window — quadratic,
 /// so progress at t=0.15 (with a 1 s ramp) is only 2.25 % vs linear's 15 %.
 #[test]

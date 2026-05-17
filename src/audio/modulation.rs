@@ -103,6 +103,120 @@ impl Processor for ModulatedProcessor {
     }
 }
 
+/// Wraps any [`Processor`] so that one of its parameters is driven by a
+/// graph-connected control signal once per block.
+///
+/// This is the bridge between Lovelace's two modulation systems:
+///   • The named-source style (`~modref`, [`ModulatedProcessor`]) reads from
+///     `ProcessContext::mod_sources` — pre-registered LFO/env buffers.
+///   • The graph-connected style (used by `lpf_mod`, our new `ramp`) feeds a
+///     Signal through a graph edge into the target node's inputs.
+///
+/// `GraphParamModulator` accepts a graph-connected Signal as `inputs[0]`,
+/// samples one value per block, and writes it to the inner processor via
+/// `inner.set_param(param_name, base + sample * depth)`. The audio is taken
+/// from the *other* inputs (typically `inputs[1]`). This means any effect
+/// with a `set_param` handler for the target name can be automated by a
+/// `ramp` or LFO without per-effect plumbing.
+///
+/// Per-block update is fine for slow automation (filter sweeps, decay times,
+/// reverb size). For audio-rate FM, use processor-native mod paths.
+pub struct GraphParamModulator {
+    inner: Box<dyn Processor>,
+    param_name: String,
+    base: f64,
+    depth: f64,
+    /// Modulation source, embedded when the wrapper is cloned into a voice
+    /// pool (via [`Processor::set_mod_source`]). Outside a voice pool the
+    /// modulation comes through the graph as `inputs[0]`.
+    mod_source: Option<Box<dyn Processor>>,
+    /// Scratch buffer for the embedded mod source's output.
+    mod_buffer: Vec<f32>,
+}
+
+impl GraphParamModulator {
+    pub fn new(inner: Box<dyn Processor>, param_name: &str, base: f64, depth: f64) -> Self {
+        Self {
+            inner,
+            param_name: param_name.to_string(),
+            base,
+            depth,
+            mod_source: None,
+            mod_buffer: Vec::new(),
+        }
+    }
+}
+
+impl Processor for GraphParamModulator {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        // Two paths depending on how this wrapper is being run:
+        //
+        //   • Top-level graph: the audio engine feeds inputs[0] = mod signal,
+        //     inputs[1] = audio (Lpf convention).
+        //   • Voice pool: the engine flattens the chain into a linear list of
+        //     processors and embeds modulation sources via set_mod_source().
+        //     Here inputs[0] = audio, no mod input; we run mod_source
+        //     ourselves into a scratch buffer.
+        let (mod_val, audio_inputs): (f64, Vec<&[f32]>) =
+            if let Some(mod_source) = self.mod_source.as_mut() {
+                self.mod_buffer.resize(ctx.block_size.max(1), 0.0);
+                mod_source.process(ctx, &[], &mut self.mod_buffer);
+                let sample = self.mod_buffer.first().copied().unwrap_or(0.0) as f64;
+                (sample, inputs.to_vec())
+            } else if inputs.len() > 1 {
+                let mod_in = inputs[0];
+                let sample = mod_in.first().copied().unwrap_or(0.0) as f64;
+                (sample, inputs[1..].to_vec())
+            } else {
+                // No modulation reachable — pass through with base value.
+                (0.0, inputs.to_vec())
+            };
+
+        let value = self.base + mod_val * self.depth;
+        self.inner.set_param(&self.param_name, value as f32);
+        self.inner.process(ctx, &audio_inputs, output);
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        if name == self.param_name {
+            self.base = value as f64;
+        } else {
+            self.inner.set_param(name, value);
+        }
+    }
+
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        // The graph clones the upstream modulation processor and hands it to
+        // us so we can keep modulating even after we've been ripped out of
+        // the graph and cloned into a voice's linear chain.
+        self.mod_source = Some(source);
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+        if let Some(mod_source) = self.mod_source.as_mut() {
+            mod_source.reset();
+        }
+    }
+
+    fn rate(&self) -> ProcessingRate {
+        self.inner.rate()
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "GraphParamModulator"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let inner = self.inner.clone_processor()?;
+        let mut cloned = GraphParamModulator::new(inner, &self.param_name, self.base, self.depth);
+        if let Some(source) = &self.mod_source {
+            cloned.mod_source = source.clone_processor();
+        }
+        Some(Box::new(cloned))
+    }
+}
+
 /// LFO waveform shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LfoShape {
