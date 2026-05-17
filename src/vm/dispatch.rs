@@ -1746,12 +1746,22 @@ impl VM {
         });
 
         // Ramp - one-shot scripted parameter automation
-        // Usage: ramp(from, to, over) where `over` is a Duration (4bars, 2beats,
-        // 1.5s) or a plain float (seconds). Outputs `from` at t=0, lerps to
-        // `to` over the duration, then holds at `to`. Feed into `_mod` filters
-        // for filter sweeps: lpf_mod(0hz, ramp(400hz, 1800hz, 4bars), 1.0, q).
-        self.define_native("ramp", 3, |vm, args| {
-            use crate::audio::modulation::{Ramp, RampDuration};
+        // Usage:
+        //   ramp(from, to, over)                       — linear (default)
+        //   ramp(from, to, over, "exp_out")            — eased
+        //   ramp(from, to, over, ease: "ease_in_out")  — named form
+        //
+        // `over` accepts a Duration (4bars, 2beats, 1.5s) or a plain float
+        // interpreted as seconds. Outputs `from` at t=0, lerps to `to` over
+        // the duration (under the chosen curve), then holds at `to`. Feed
+        // into `_mod` filters for filter sweeps:
+        //   lpf_mod(0hz, ramp(400hz, 1800hz, 4bars, "exp_out"), 1.0, q)
+        //
+        // Curves: "linear", "ease_in"/"ease_out"/"ease_in_out" (quadratic),
+        // "exp_in"/"exp_out"/"exp_in_out" (Penner exponential). Unknown
+        // names fall back to linear.
+        self.define_native_variadic("ramp", 3, 4, |vm, args| {
+            use crate::audio::modulation::{EaseCurve, Ramp, RampDuration};
             use crate::vm::value::DurationRepr;
             let from = args[0].as_float().unwrap_or(0.0);
             let to = args[1].as_float().unwrap_or(1.0);
@@ -1765,7 +1775,18 @@ impl VM {
                 },
                 _ => RampDuration::Seconds(args[2].as_float().unwrap_or(1.0)),
             };
-            let processor = Box::new(Ramp::new(from, to, over));
+            let ease = match args.get(3) {
+                Some(Value::String(s)) => EaseCurve::from_str(s),
+                Some(Value::Object(obj)) => obj
+                    .get("ease")
+                    .and_then(|v| match v {
+                        Value::String(s) => Some(EaseCurve::from_str(s)),
+                        _ => None,
+                    })
+                    .unwrap_or_default(),
+                _ => EaseCurve::default(),
+            };
+            let processor = Box::new(Ramp::with_ease(from, to, over, ease));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;

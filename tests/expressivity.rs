@@ -310,6 +310,88 @@ fn ramp_bars_scale_with_tempo() {
     );
 }
 
+/// `exp_out` settles much faster than linear: at t=0.1 (in a 1 s ramp),
+/// linear is 10 % open and exp_out is ~63 % open. The audio rendered
+/// through exp_out is audibly brighter through the early window.
+#[test]
+fn ramp_ease_exp_out_settles_faster_than_linear() {
+    let linear = r#"
+        synth Test = saw(220hz) -> lpf_mod(0hz, ramp(200hz, 4000hz, 1.0, "linear"), 1.0, 0.3)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let exp_out = r#"
+        synth Test = saw(220hz) -> lpf_mod(0hz, ramp(200hz, 4000hz, 1.0, "exp_out"), 1.0, 0.3)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+
+    let linear_samples = render(linear, 0.5);
+    let exp_out_samples = render(exp_out, 0.5);
+
+    // Peak over the first 300 ms. At t=0.3:
+    //   linear cutoff ≈ 1340 Hz, exp_out cutoff ≈ 3525 Hz.
+    // Peak is a cleaner signal than RMS here: RMS is muddied by the
+    // resonance bump that sweeps through harmonics on the slower linear
+    // curve. The brightest saw discontinuities only escape the filter
+    // when cutoff is high, so peak tracks "is it open" monotonically.
+    let window = 0..(0.30 * 44100.0) as usize;
+    let linear_peak = peak_abs(&linear_samples[window.clone()]);
+    let exp_out_peak = peak_abs(&exp_out_samples[window]);
+
+    assert!(
+        exp_out_peak > linear_peak * 1.15,
+        "exp_out should reach the open state sooner than linear \
+         (linear peak={:.5}, exp_out peak={:.5})",
+        linear_peak,
+        exp_out_peak
+    );
+}
+
+/// Conversely, `ease_in` lags linear in the early window — quadratic,
+/// so progress at t=0.15 (with a 1 s ramp) is only 2.25 % vs linear's 15 %.
+#[test]
+fn ramp_ease_in_lags_linear() {
+    let linear = r#"
+        synth Test = saw(220hz) -> lpf_mod(0hz, ramp(200hz, 4000hz, 1.0, "linear"), 1.0, 0.3)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let ease_in = r#"
+        synth Test = saw(220hz) -> lpf_mod(0hz, ramp(200hz, 4000hz, 1.0, "ease_in"), 1.0, 0.3)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+
+    let linear_samples = render(linear, 0.5);
+    let ease_in_samples = render(ease_in, 0.5);
+
+    // Peak window — same rationale as exp_out test above.
+    let window = 0..(0.30 * 44100.0) as usize;
+    let linear_peak = peak_abs(&linear_samples[window.clone()]);
+    let ease_in_peak = peak_abs(&ease_in_samples[window]);
+
+    assert!(
+        linear_peak > ease_in_peak * 1.15,
+        "linear ramp should lead ease_in in the early window \
+         (linear peak={:.5}, ease_in peak={:.5})",
+        linear_peak,
+        ease_in_peak
+    );
+}
+
 // ============================================================================
 // Duration units & codegen alignment
 // ============================================================================

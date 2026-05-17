@@ -249,6 +249,101 @@ impl Processor for Lfo {
     }
 }
 
+/// Easing curve for `Ramp` progression. Based on Robert Penner's easing
+/// equations (2001) — the same set used in CSS, Flash, iOS, and most
+/// animation libraries. For audio specifically:
+///   • Linear is right for spectral sweeps (filter cutoffs, pitch).
+///   • ExpOut feels natural for any "settling" parameter — its rapid
+///     start matches the way our ears perceive level changes (Pirkle,
+///     "Designing Audio Effect Plugins", ch. on parameter smoothing).
+///   • EaseInOut is a good default for fades, where a perceptually-flat
+///     start and end avoid clicks.
+///
+/// All curves take a normalised `t ∈ [0, 1]` and return a value in `[0, 1]`
+/// — the caller then lerps that into [from, to].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EaseCurve {
+    #[default]
+    Linear,
+    /// Quadratic ease-in: t².  Slow start, fast end.
+    EaseIn,
+    /// Quadratic ease-out: 1 − (1−t)².  Fast start, slow end.
+    EaseOut,
+    /// Quadratic ease-in-out: symmetric S-curve.
+    EaseInOut,
+    /// Exponential ease-in (Penner): 2^(10(t−1)). Stays near zero, then
+    /// jumps. Useful for risers / anticipations.
+    ExpIn,
+    /// Exponential ease-out (Penner): 1 − 2^(−10t). Rapid start, smooth
+    /// settle — natural for decays and any parameter the ear judges
+    /// logarithmically.
+    ExpOut,
+    /// Exponential ease-in-out (Penner): joined Exp curves.
+    ExpInOut,
+}
+
+impl EaseCurve {
+    /// Parse from a Lovelace string literal.
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "linear" => EaseCurve::Linear,
+            "ease_in" | "in" | "ease-in" => EaseCurve::EaseIn,
+            "ease_out" | "out" | "ease-out" => EaseCurve::EaseOut,
+            "ease_in_out" | "in_out" | "ease-in-out" => EaseCurve::EaseInOut,
+            "exp_in" | "exp-in" => EaseCurve::ExpIn,
+            "exp_out" | "exp" | "exp-out" => EaseCurve::ExpOut,
+            "exp_in_out" | "exp-in-out" => EaseCurve::ExpInOut,
+            _ => EaseCurve::Linear,
+        }
+    }
+
+    /// Apply the curve to a normalised progress `t ∈ [0, 1]`.
+    pub fn apply(self, t: f64) -> f64 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            EaseCurve::Linear => t,
+            EaseCurve::EaseIn => t * t,
+            EaseCurve::EaseOut => {
+                let inv = 1.0 - t;
+                1.0 - inv * inv
+            }
+            EaseCurve::EaseInOut => {
+                if t < 0.5 {
+                    2.0 * t * t
+                } else {
+                    let inv = 1.0 - t;
+                    1.0 - 2.0 * inv * inv
+                }
+            }
+            EaseCurve::ExpIn => {
+                if t == 0.0 {
+                    0.0
+                } else {
+                    2.0_f64.powf(10.0 * (t - 1.0))
+                }
+            }
+            EaseCurve::ExpOut => {
+                if t >= 1.0 {
+                    1.0
+                } else {
+                    1.0 - 2.0_f64.powf(-10.0 * t)
+                }
+            }
+            EaseCurve::ExpInOut => {
+                if t == 0.0 {
+                    0.0
+                } else if t >= 1.0 {
+                    1.0
+                } else if t < 0.5 {
+                    0.5 * 2.0_f64.powf(20.0 * t - 10.0)
+                } else {
+                    1.0 - 0.5 * 2.0_f64.powf(-20.0 * t + 10.0)
+                }
+            }
+        }
+    }
+}
+
 /// Duration unit for a ramp's `over` parameter.
 ///
 /// Beats and bars are resolved per-block from `ProcessContext::tempo` so the
@@ -287,15 +382,21 @@ pub struct Ramp {
     from: f64,
     to: f64,
     over: RampDuration,
+    ease: EaseCurve,
     elapsed_samples: u64,
 }
 
 impl Ramp {
     pub fn new(from: f64, to: f64, over: RampDuration) -> Self {
+        Self::with_ease(from, to, over, EaseCurve::Linear)
+    }
+
+    pub fn with_ease(from: f64, to: f64, over: RampDuration, ease: EaseCurve) -> Self {
         Self {
             from,
             to,
             over,
+            ease,
             elapsed_samples: 0,
         }
     }
@@ -313,7 +414,8 @@ impl Processor for Ramp {
         let span = self.to - self.from;
 
         for frame_idx in 0..frames {
-            let t = (self.elapsed_samples as f64 / over_samples).clamp(0.0, 1.0);
+            let raw_t = (self.elapsed_samples as f64 / over_samples).clamp(0.0, 1.0);
+            let t = self.ease.apply(raw_t);
             let value = (self.from + span * t) as f32;
             let base = frame_idx * channels;
             for ch in 0..channels {
@@ -344,7 +446,9 @@ impl Processor for Ramp {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Ramp::new(self.from, self.to, self.over)))
+        Some(Box::new(Ramp::with_ease(
+            self.from, self.to, self.over, self.ease,
+        )))
     }
 }
 
@@ -403,6 +507,64 @@ mod ramp_tests {
             "should reach `to` after the duration elapses (got {})",
             last_sample
         );
+    }
+
+    #[test]
+    fn ease_curves_obey_endpoints() {
+        // All curves must hit 0 at t=0 and 1 at t=1.
+        for curve in [
+            EaseCurve::Linear,
+            EaseCurve::EaseIn,
+            EaseCurve::EaseOut,
+            EaseCurve::EaseInOut,
+            EaseCurve::ExpIn,
+            EaseCurve::ExpOut,
+            EaseCurve::ExpInOut,
+        ] {
+            assert!((curve.apply(0.0)).abs() < 1e-6, "{:?} at 0 should be 0", curve);
+            assert!((curve.apply(1.0) - 1.0).abs() < 1e-6, "{:?} at 1 should be 1", curve);
+        }
+    }
+
+    #[test]
+    fn ease_in_lags_linear_lags_ease_out() {
+        // At the midpoint t=0.5:
+        //   ease_in (quad)  → 0.25  (still ramping up)
+        //   linear          → 0.50
+        //   ease_out (quad) → 0.75  (already past halfway)
+        let mid = 0.5;
+        let ein = EaseCurve::EaseIn.apply(mid);
+        let lin = EaseCurve::Linear.apply(mid);
+        let eout = EaseCurve::EaseOut.apply(mid);
+        assert!(ein < lin, "ease_in({}) should be below linear({})", ein, lin);
+        assert!(lin < eout, "linear({}) should be below ease_out({})", lin, eout);
+    }
+
+    #[test]
+    fn ease_in_out_is_symmetric() {
+        // f(t) + f(1-t) should equal 1 for any symmetric in-out curve.
+        for &t in &[0.1, 0.25, 0.4, 0.6, 0.75, 0.9] {
+            let v = EaseCurve::EaseInOut.apply(t);
+            let mirror = EaseCurve::EaseInOut.apply(1.0 - t);
+            assert!(
+                (v + mirror - 1.0).abs() < 1e-6,
+                "EaseInOut should be symmetric at t={}: {} + {} != 1",
+                t,
+                v,
+                mirror
+            );
+        }
+    }
+
+    #[test]
+    fn ease_curve_from_str_handles_common_spellings() {
+        assert_eq!(EaseCurve::from_str("linear"), EaseCurve::Linear);
+        assert_eq!(EaseCurve::from_str("ease_out"), EaseCurve::EaseOut);
+        assert_eq!(EaseCurve::from_str("ease-out"), EaseCurve::EaseOut);
+        assert_eq!(EaseCurve::from_str("out"), EaseCurve::EaseOut);
+        assert_eq!(EaseCurve::from_str("exp"), EaseCurve::ExpOut);
+        // Unknown → linear (don't surprise the user with a wrong curve).
+        assert_eq!(EaseCurve::from_str("bogus"), EaseCurve::Linear);
     }
 
     #[test]
