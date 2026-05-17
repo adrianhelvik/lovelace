@@ -85,6 +85,22 @@ pub trait Processor: Send {
     fn set_mod_source(&mut self, _source: Box<dyn Processor>) {
         // Default: ignore. Only processors that support modulation override this.
     }
+
+    /// Trigger a note on this processor. Used by the scheduler to route note-on
+    /// events through the graph for voice-aware processors (voice pools, mono
+    /// synths with gates, etc.). Default: ignore — most processors are stateless
+    /// w.r.t. notes.
+    fn note_on(&mut self, _pitch: u8, _velocity: f64, _adsr: Option<(f64, f64, f32, f64)>) {}
+
+    /// Release a note on this processor. Default: ignore.
+    fn note_off(&mut self, _pitch: u8) {}
+
+    /// Number of currently active voices (including release tails). Used by the
+    /// engine to skip per-track work on silent tracks. Default: 0 (treat as
+    /// inactive — non-voice processors don't gate the per-track loop).
+    fn active_count(&self) -> usize {
+        0
+    }
 }
 
 /// A node in the signal graph.

@@ -338,6 +338,18 @@ impl Processor for VoicePoolNode {
     fn debug_name(&self) -> &'static str {
         "VoicePool"
     }
+
+    fn note_on(&mut self, pitch: u8, velocity: f64, adsr: Option<(f64, f64, f32, f64)>) {
+        self.pool.note_on(pitch, velocity, adsr);
+    }
+
+    fn note_off(&mut self, pitch: u8) {
+        self.pool.note_off(pitch);
+    }
+
+    fn active_count(&self) -> usize {
+        self.pool.active_count()
+    }
 }
 
 #[cfg(test)]

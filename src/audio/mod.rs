@@ -18,7 +18,7 @@ pub use graph::{SignalGraph, SignalNode, NodeId, Processor, ProcessContext};
 pub use modulation::{Lfo, LfoShape, ModulatedProcessor, ModParam, ModulationRegistry};
 pub use sample::{SampleData, SampleError, SharedSampleData};
 pub use scheduler::{Scheduler, MusicalEvent, ScheduledEvent};
-pub use synth_voice::SynthVoicePool;
+pub use synth_voice::{SynthVoicePool, VoicePoolNode};
 pub use voice::{VoiceManager, Voice, VoiceId, Waveform};
 
 /// Audio engine configuration.
@@ -55,8 +55,11 @@ pub struct TrackState {
     pub volume: f32,
     /// Track pan position (-1.0 = left, 0.0 = center, 1.0 = right).
     pub pan: f32,
-    /// Optional polyphonic synth voice pool (for synths with closures).
-    pub synth_voices: Option<SynthVoicePool>,
+    /// Graph node holding this track's polyphonic voice pool (`VoicePoolNode`).
+    /// When set, the engine reads the track's voice mix from the graph instead
+    /// of calling a pool directly — this is what lets per-track polyphonic audio
+    /// flow through buses and master FX (the missing piece behind PL-000009).
+    pub voice_node: Option<graph::NodeId>,
     /// Signal graph output node for monophonic synth chains.
     pub synth_output_node: Option<graph::NodeId>,
 }
@@ -228,36 +231,34 @@ impl AudioEngine {
 
         for track_idx in 0..self.tracks.len() {
             let track_id = self.tracks[track_idx].track_id;
-            let has_synth_voices = self.tracks[track_idx].synth_voices.is_some();
+            let voice_node = self.tracks[track_idx].voice_node;
             let synth_output = self.tracks[track_idx].synth_output_node;
             let has_track_effects = !self.tracks[track_idx].effects.is_empty();
 
-            if has_synth_voices {
-                // Polyphonic synth path: only process pool when active.
-                let has_active_pool_voices = self.tracks[track_idx]
-                    .synth_voices
-                    .as_ref()
-                    .map(|pool| pool.active_count() > 0)
-                    .unwrap_or(false);
+            if let Some(voice_node_id) = voice_node {
+                // Polyphonic synth path: the VoicePoolNode is a graph node and
+                // has already been processed by graph.process() above. Read its
+                // mixed output directly. Skip silent tracks unless they have
+                // effects whose tails still need to ring out.
+                let active = self
+                    .graph
+                    .get_node(voice_node_id)
+                    .map(|n| n.processor.active_count())
+                    .unwrap_or(0);
 
-                if has_active_pool_voices {
-                    let ctx = ProcessContext {
-                        sample_rate,
-                        block_size,
-                        buffers: &mut self.buffers,
-                        time_samples: self.time_samples,
-                        tempo: self.tempo,
-                        time_sig: self.time_sig,
-                        mod_sources: mod_sources_opt,
-                    };
-                    if let Some(pool) = &mut self.tracks[track_idx].synth_voices {
-                        let mixed = pool.process(&ctx);
-                        self.track_buffer[..block_size].copy_from_slice(&mixed[..block_size]);
+                if active > 0 {
+                    if let Some(node_output) = self.graph.get_node_output(voice_node_id) {
+                        let len = self.track_buffer.len().min(node_output.len());
+                        self.track_buffer[..len].copy_from_slice(&node_output[..len]);
+                        if len < self.track_buffer.len() {
+                            self.track_buffer[len..].fill(0.0);
+                        }
+                    } else {
+                        self.track_buffer.fill(0.0);
                     }
                 } else if !has_track_effects {
                     continue;
                 } else {
-                    // No active voices, but keep processing effects for tails.
                     self.track_buffer.fill(0.0);
                 }
             } else if let Some(output_node) = synth_output {
@@ -409,18 +410,15 @@ impl AudioEngine {
         match event.event {
             MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env } => {
                 let track_idx = track_id.and_then(|tid| self.track_indices.get(&tid).copied());
-                let has_synth_pool = track_idx
+                let voice_node = track_idx
                     .and_then(|idx| self.tracks.get(idx))
-                    .map(|t| t.synth_voices.is_some())
-                    .unwrap_or(false);
+                    .and_then(|t| t.voice_node);
 
-                if has_synth_pool {
-                    // Route to the SynthVoicePool for polyphonic synth rendering
-                    if let Some(idx) = track_idx {
-                        let track = &mut self.tracks[idx];
-                        if let Some(pool) = &mut track.synth_voices {
-                            pool.note_on(pitch, velocity, adsr);
-                        }
+                if let Some(node_id) = voice_node {
+                    // Route to the VoicePoolNode in the graph. Dispatch through the
+                    // Processor trait so the graph (not the engine) owns the pool.
+                    if let Some(node) = self.graph.get_node_mut(node_id) {
+                        node.processor.note_on(pitch, velocity, adsr);
                     }
                 } else {
                     // Route to the VoiceManager
@@ -445,17 +443,13 @@ impl AudioEngine {
             }
             MusicalEvent::NoteOff { voice, pitch, track_id } => {
                 let track_idx = track_id.and_then(|tid| self.track_indices.get(&tid).copied());
-                let has_synth_pool = track_idx
+                let voice_node = track_idx
                     .and_then(|idx| self.tracks.get(idx))
-                    .map(|t| t.synth_voices.is_some())
-                    .unwrap_or(false);
+                    .and_then(|t| t.voice_node);
 
-                if has_synth_pool {
-                    if let Some(idx) = track_idx {
-                        let track = &mut self.tracks[idx];
-                        if let Some(pool) = &mut track.synth_voices {
-                            pool.note_off(pitch);
-                        }
+                if let Some(node_id) = voice_node {
+                    if let Some(node) = self.graph.get_node_mut(node_id) {
+                        node.processor.note_off(pitch);
                     }
                 } else {
                     self.voices.note_off(voice);
@@ -554,7 +548,7 @@ impl AudioEngine {
             effects,
             volume: 1.0,
             pan: 0.0,
-            synth_voices: None,
+            voice_node: None,
             synth_output_node: None,
         });
         self.track_indices.insert(track_id, idx);
@@ -562,10 +556,16 @@ impl AudioEngine {
     }
 
     /// Set a synth voice pool for a track (for polyphonic graph synths).
+    ///
+    /// The pool is wrapped in a `VoicePoolNode` and added to the signal graph
+    /// so its audio output is a real graph node that can be wired into bus FX
+    /// chains, sends, and master routing. The previous design kept pools
+    /// outside the graph entirely, which is why bus FX was bypassed for the
+    /// DAW's track-based playback (see `planning/master-fx-investigation.md`).
     pub fn set_track_synth_voices(&mut self, track_id: u32, pool: SynthVoicePool) {
         if let Some(&idx) = self.track_indices.get(&track_id) {
-            let track = &mut self.tracks[idx];
-            track.synth_voices = Some(pool);
+            let node_id = self.graph.add_node(Box::new(VoicePoolNode::new(pool)));
+            self.tracks[idx].voice_node = Some(node_id);
         }
     }
 
@@ -756,6 +756,72 @@ mod tests {
         let mut out = vec![1.0f32; 20]; // 10 frames; only 8 frames are rendered
         engine.process(&mut out);
         assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn set_track_synth_voices_places_voice_pool_into_the_graph() {
+        // α.1 invariant: after registering a synth pool on a track, the track
+        // owns a NodeId pointing at a VoicePoolNode in the graph, and that node
+        // has the expected zero active voices before any note-on.
+        use crate::stdlib::osc::Saw;
+
+        let mut engine = AudioEngine::new(AudioConfig::default());
+        let track_id = engine.register_track(Vec::new());
+        let template: Vec<Box<dyn graph::Processor>> = vec![Box::new(Saw::new(440.0))];
+        let pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        engine.set_track_synth_voices(track_id, pool);
+
+        let idx = engine.track_indices[&track_id];
+        let voice_node = engine.tracks[idx].voice_node.expect("voice_node should be set");
+
+        let node = engine.graph.get_node(voice_node).expect("graph holds the node");
+        assert_eq!(node.processor.debug_name(), "VoicePool");
+        assert_eq!(node.processor.active_count(), 0);
+    }
+
+    #[test]
+    fn note_on_event_drives_voice_pool_through_graph() {
+        // α.1 invariant: a scheduled note-on for a synth-pool track reaches the
+        // VoicePoolNode via the Processor trait dispatch, the graph processes
+        // the node, the engine reads its output, and the rendered audio is
+        // non-silent. This proves the engine's playback path no longer touches
+        // the pool directly — it goes through the graph end-to-end.
+        use crate::stdlib::osc::Saw;
+
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 256,
+            channels: 1,
+            max_voices: 8,
+        });
+        let track_id = engine.register_track(Vec::new());
+        let template: Vec<Box<dyn graph::Processor>> = vec![Box::new(Saw::new(440.0))];
+        let pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        engine.set_track_synth_voices(track_id, pool);
+
+        // Schedule a note that starts immediately and lasts the whole block.
+        engine.schedule_note_with_waveform(
+            69,
+            0.8,
+            0,
+            44100, // ~1 second so it stays gated across the block
+            Waveform::default(),
+            None,
+            Some(track_id),
+        );
+
+        let mut out = vec![0.0f32; 256];
+        engine.process(&mut out);
+
+        let rms = (out.iter().map(|s| s * s).sum::<f32>() / out.len() as f32).sqrt();
+        assert!(rms > 0.001, "track audio routed through the graph should be non-silent, got rms={}", rms);
+
+        // After the note-on dispatch, the voice pool node should report an
+        // active voice — proof the trait dispatch reached the pool.
+        let idx = engine.track_indices[&track_id];
+        let voice_node = engine.tracks[idx].voice_node.unwrap();
+        let active = engine.graph.get_node(voice_node).unwrap().processor.active_count();
+        assert_eq!(active, 1, "the scheduled note should have triggered exactly one voice");
     }
 
     #[test]
