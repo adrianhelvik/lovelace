@@ -23,15 +23,15 @@ const BPM = 72
 
 // --- the seed: chromatic ascent, repeated tones like stepping stones ---
 pattern simple_melody = {
-    [B2]:8 >>
-    [B2]:8 >>
-    [C3]:8 >>
-    [C#3]:8 >>
-    [C#3]:8 >>
-    [D#3]:8 >>
-    [D#3]:8 >>
-    [F#3]:8 >>
-    [F#3]:8
+    [B2]:1/8 >>
+    [B2]:1/8 >>
+    [C3]:1/8 >>
+    [C#3]:1/8 >>
+    [C#3]:1/8 >>
+    [D#3]:1/8 >>
+    [D#3]:1/8 >>
+    [F#3]:1/8 >>
+    [F#3]:1/8
 }
 
 // --- chord pairs sharing the chromatic spine, breath between each ---
@@ -39,66 +39,66 @@ pattern simple_melody = {
 // the corresponding chord tones (F# E# A# A#). Each pair is two eighths
 // then a quarter-rest — the inhale between phrases.
 pattern riff = {
-    [B2 F#3]:8 >>
-    [B2 F#3]:8 >>
+    [B2 F#3]:1/8 >>
+    [B2 F#3]:1/8 >>
 
-    r:4 >>
+    r:1/4 >>
 
-    [C#3 F3]:8 >>
-    [C#3 F3]:8 >>
+    [C#3 F3]:1/8 >>
+    [C#3 F3]:1/8 >>
 
-    r:4 >>
+    r:1/4 >>
 
-    [D#3 A#3]:8 >>
-    [D#3 A#3]:8 >>
+    [D#3 A#3]:1/8 >>
+    [D#3 A#3]:1/8 >>
 
-    r:4 >>
+    r:1/4 >>
 
-    [F#3 A#3]:8 >>
-    [F#3 A#3]:8
+    [F#3 A#3]:1/8 >>
+    [F#3 A#3]:1/8
 }
 
 // --- descending answer to the rising stair, in F# major ---
 pattern countermelody = {
-    F#4:4 >> D#4:4 >> C#4:4 >> B3:4 >>
-    A#3:4 >> C#4:4 >> D#4:4 >> F#4:2 >> r:2
+    F#4:1/4 >> D#4:1/4 >> C#4:1/4 >> B3:1/4 >>
+    A#3:1/4 >> C#4:1/4 >> D#4:1/4 >> F#4:1/2 >> r:1/2
 }
 
 // --- open chord voicings of IV V vi I (matches `riff` harmonically) ---
 pattern chords_open = {
-    [B2 F#3 B3 D#4]:4 >>
-    [C#3 G#3 C#4 F4]:4 >>
-    [D#3 A#3 D#4 F#4]:4 >>
-    [F#3 C#4 F#4 A#4]:4
+    [B2 F#3 B3 D#4]:1/4 >>
+    [C#3 G#3 C#4 F4]:1/4 >>
+    [D#3 A#3 D#4 F#4]:1/4 >>
+    [F#3 C#4 F#4 A#4]:1/4
 }
 
 // --- bass: chromatic mirror of `simple_melody`, one octave below ---
 pattern bass_verse = {
-    B1:8 >> B1:8 >> C2:8 >> C#2:8 >> C#2:8 >>
-    D#2:8 >> D#2:8 >> F#2:8 >> F#2:8
+    B1:1/8 >> B1:1/8 >> C2:1/8 >> C#2:1/8 >> C#2:1/8 >>
+    D#2:1/8 >> D#2:1/8 >> F#2:1/8 >> F#2:1/8
 }
 
 // --- bass: IV V vi I roots locked to the 7-beat shape of `riff` ---
 pattern bass_chorus = {
-    B1:4 >> r:4 >>
-    C#2:4 >> r:4 >>
-    D#2:4 >> r:4 >>
-    F#2:4
+    B1:1/4 >> r:1/4 >>
+    C#2:1/4 >> r:1/4 >>
+    D#2:1/4 >> r:1/4 >>
+    F#2:1/4
 }
 
 // --- bridge: suspended on tonic, breathing slowly ---
-pattern bridge_drone = { [F#2 C#3 F#3 A#3]:8 }
+pattern bridge_drone = { [F#2 C#3 F#3 A#3]:1/8 }
 pattern bridge_motif = {
-    F#4:4 >> A#4:2 >> F#4:2 >>
-    D#4:4 >> C#4:2 >> B3:2 >>
-    A#3:4 >> r:4
+    F#4:1/4 >> A#4:1/2 >> F#4:1/2 >>
+    D#4:1/4 >> C#4:1/2 >> B3:1/2 >>
+    A#3:1/4 >> r:1/4
 }
 
 // --- drums: ballad pulse, sparse to honour the meditative pace ---
-pattern kick_soft = { C2:2 >> r:2 >> C2:2 >> r:2 }
+pattern kick_soft = { C2:1/2 >> r:1/2 >> C2:1/2 >> r:1/2 }
 pattern snare_back = { r:1 >> C3:1 >> r:1 >> C3:1 }
-pattern hats_steady = { C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4 >>
-                      C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4 }
+// `* 8` is the α.4 repetition operator — eight 1/4-note hats.
+pattern hats_steady = { C5:1/4 * 8 }
 
 // =============================================================================
 // Guitar — fingerpicked acoustic, nylon-leaning small-body
@@ -155,13 +155,13 @@ synth GuitarBright = pluck(440hz, decay: 0.994, damping: 0.20, excite: 0.92)
   -> delay(0.208, 0.22, 0.18)
   -> reverb(0.74, 0.24, 0.28, 0.80, 0.012)
 
-// Pad filter opens across the choruses via a scripted ramp — the classic
-// ballad "build" that lifts you from verse to chorus without an LFO wobble.
-// ramp(400hz, 2200hz, 4bars) sweeps cutoff over four bars, anchored to the
-// first note that voices this synth (the chorus entrance). After the sweep
-// completes, cutoff holds at 2200hz for the rest of the song.
+// Pad filter opens across each chorus via an exponential-out ramp (α.7).
+// `exp_out` settles fast then eases into its target — the cutoff "swooshes"
+// up musically rather than walking linearly. `len(chords_open)` (α.9) sizes
+// the build to exactly one cycle of the chord pattern, so the lift always
+// completes on the downbeat after the chord progression resolves.
 synth Pad = supersaw(220hz, 5, 12, 0.62)
-  -> lpf_mod(0hz, ramp(400hz, 2200hz, 4bars), 1.0, 0.20)
+  -> lpf_mod(0hz, ramp(400hz, 2200hz, len(chords_open), "exp_out"), 1.0, 0.20)
   -> chorus(0.28, 5.0, 0.30)
   -> reverb(0.92, 0.20, 0.40, 0.88)
 
@@ -173,9 +173,20 @@ synth Voice = saw(440hz)
 
 synth Sub = sine(55hz) -> lpf(150hz, 0.08)
 
+// --- pattern variants composed via the α.10 fade transforms ---
+// `riff_lifted` is the riff with a 2-beat velocity fade-in — softens the
+// chorus entrance after the bare verse. Pipeline transforms in decl
+// position work as of α.11.
+pattern riff_lifted = riff |> fade_in(2beats)
+// `melody_outro` drifts off over the last two beats — the song doesn't
+// slam shut, it dissolves where it began.
+pattern melody_outro = simple_melody |> fade_out(2beats)
+
 // --- tracks ---
 track gtr_melody_track    { Guitar plays simple_melody }
+track gtr_outro_track     { Guitar plays melody_outro }
 track gtr_riff_track      { Guitar plays riff }
+track gtr_riff_lift_track { Guitar plays riff_lifted }
 track gtr_shimmer_track   { GuitarBright plays riff }
 track pad_track           { Pad plays chords_open }
 track counter_track       { Voice plays countermelody }
@@ -197,13 +208,15 @@ section verse {
   bass_v_track
 }
 
+// First chorus uses the lifted (fade-in) riff so the dynamics build
+// into the section. Subsequent choruses use the full-strength `riff`.
 section chorus {
-  gtr_riff_track     |> pan(-0.14)
-  gtr_shimmer_track  |> pan(0.18)
+  gtr_riff_lift_track |> pan(-0.14)
+  gtr_shimmer_track   |> pan(0.18)
   pad_track
   bass_c_track
   kick_track
-  hats_track         |> pan(0.16)
+  hats_track          |> pan(0.16)
   counter_track
 }
 
@@ -225,7 +238,7 @@ section final_chorus {
 }
 
 section outro {
-  gtr_melody_track
+  gtr_outro_track
 }
 
 song circle {
