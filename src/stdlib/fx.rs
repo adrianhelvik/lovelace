@@ -1366,22 +1366,14 @@ impl Processor for DeEsser {
         let threshold_lin = 10.0_f32.powf(self.threshold_db as f32 / 20.0).max(1e-6);
         let ratio_factor = 1.0_f32 - (1.0_f32 / self.ratio as f32);
         let mix = self.mix as f32;
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
-            // Isolate the sibilance band with a one-pole highpass detector path.
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let high = alpha * (self.hp_y1 + dry - self.hp_x1);
             self.hp_x1 = dry;
             self.hp_y1 = high;
 
             let detector = high.abs();
-            let coeff = if detector > self.envelope {
-                attack_coeff
-            } else {
-                release_coeff
-            };
+            let coeff = if detector > self.envelope { attack_coeff } else { release_coeff };
             self.envelope = coeff * self.envelope + (1.0 - coeff) * detector;
 
             let mut gain = 1.0_f32;
@@ -1393,8 +1385,8 @@ impl Processor for DeEsser {
             }
 
             let wet = dry - high + high * gain;
-            *sample = dry * (1.0 - mix) + wet * mix;
-        }
+            dry * (1.0 - mix) + wet * mix
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1468,16 +1460,12 @@ impl Processor for Transient {
         let attack_amt = self.attack as f32;
         let sustain_amt = self.sustain as f32;
         let mix = self.mix as f32;
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let level = dry.abs();
-
             self.env_fast = fast_coeff * self.env_fast + (1.0 - fast_coeff) * level;
             self.env_slow = slow_coeff * self.env_slow + (1.0 - slow_coeff) * level;
 
-            // Normalize by slow envelope so shaping responds consistently across levels.
             let delta = self.env_fast - self.env_slow;
             let norm = delta / (self.env_slow + 0.02);
             let attack_term = norm.max(0.0);
@@ -1486,8 +1474,8 @@ impl Processor for Transient {
             let gain = ((1.0 + attack_amt * attack_term) * (1.0 + sustain_amt * sustain_term))
                 .clamp(0.0, 4.0);
             let wet = dry * gain;
-            *sample = dry * (1.0 - mix) + wet * mix;
-        }
+            dry * (1.0 - mix) + wet * mix
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1590,7 +1578,6 @@ impl Eq {
 impl Processor for Eq {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
 
         // Calculate coefficients for shelves
         let w0_low = 2.0 * PI * self.low_shelf_freq / self.sample_rate;
@@ -1650,28 +1637,22 @@ impl Processor for Eq {
             )
         }).collect();
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let mut x = input.get(i).copied().unwrap_or(0.0) as f64;
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+            let mut x = dry as f64;
 
-            // Apply low shelf if gain is non-zero
             if self.low_shelf_gain.abs() > 0.001 {
                 x = Self::process_biquad(x, &mut self.low_shelf_state, b0_low, b1_low, b2_low, a1_low, a2_low);
             }
-
-            // Apply high shelf if gain is non-zero
             if self.high_shelf_gain.abs() > 0.001 {
                 x = Self::process_biquad(x, &mut self.high_shelf_state, b0_high, b1_high, b2_high, a1_high, a2_high);
             }
-
-            // Apply peak bands
             for (j, &(b0, b1, b2, a1, a2)) in band_coeffs.iter().enumerate() {
                 if self.bands[j].gain.abs() > 0.001 {
                     x = Self::process_biquad(x, &mut self.band_states[j], b0, b1, b2, a1, a2);
                 }
             }
-
-            *sample = x as f32;
-        }
+            x as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1762,21 +1743,19 @@ impl Processor for TiltEq {
             self.update_coeff();
         }
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
         let a = self.low_coeff;
         let low_gain = Self::db_to_linear(-0.5 * self.amount_db) as f32;
         let high_gain = Self::db_to_linear(0.5 * self.amount_db) as f32;
         let mix = self.mix as f32;
         let dry_mix = 1.0 - mix;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let low = ((1.0 - a) as f32) * dry + (a as f32) * self.low_state as f32;
             self.low_state = low as f64;
             let high = dry - low;
             let wet = low * low_gain + high * high_gain;
-            *sample = dry * dry_mix + wet * mix;
-        }
+            dry * dry_mix + wet * mix
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1834,33 +1813,25 @@ impl Limiter {
 impl Processor for Limiter {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
 
         let ceiling_linear = Self::db_to_linear(self.ceiling);
         let release_coef = (-1.0 / (self.release * self.sample_rate)).exp();
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let x = input.get(i).copied().unwrap_or(0.0);
-            let x_abs = x.abs() as f64;
-
-            // Calculate required gain reduction
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+            let x_abs = dry.abs() as f64;
             let target_envelope = if x_abs > ceiling_linear {
                 x_abs / ceiling_linear
             } else {
                 1.0
             };
-
-            // Attack is instant (brick-wall), release is smooth
             if target_envelope > self.envelope {
                 self.envelope = target_envelope;
             } else {
                 self.envelope = release_coef * self.envelope + (1.0 - release_coef) * target_envelope;
             }
-
-            // Apply limiting
             let gain = 1.0 / self.envelope.max(1.0);
-            *sample = (x as f64 * gain) as f32;
-        }
+            (dry as f64 * gain) as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1936,21 +1907,13 @@ impl Flanger {
 impl Processor for Flanger {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
-
         let phase_inc = self.rate / self.sample_rate;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
-            // Calculate modulated delay using triangle LFO for flanger characteristic
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let lfo = (self.phase * 2.0 * PI).sin();
             let delay = self.modulated_delay_samples(lfo);
-
-            // Read delayed sample
             let delayed = self.read_interpolated(delay);
 
-            // Write to buffer with feedback
             self.buffer[self.write_pos] = dry + delayed * self.feedback as f32;
             self.write_pos = (self.write_pos + 1) % self.buffer.len();
 
@@ -1959,9 +1922,8 @@ impl Processor for Flanger {
                 self.phase -= 1.0;
             }
 
-            // Mix
-            *sample = dry * (1.0 - self.mix as f32) + delayed * self.mix as f32;
-        }
+            dry * (1.0 - self.mix as f32) + delayed * self.mix as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -2031,24 +1993,17 @@ impl Phaser {
 impl Processor for Phaser {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
-
         let phase_inc = self.rate / self.sample_rate;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
-            // LFO modulates the allpass frequency
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let lfo = (self.phase * 2.0 * PI).sin();
             let min_freq = 200.0;
             let max_freq = 4000.0;
             let freq = min_freq + (1.0 + lfo) * 0.5 * self.depth * (max_freq - min_freq);
 
-            // Calculate allpass coefficient
             let w0 = 2.0 * PI * freq / self.sample_rate;
             let coef = (w0.tan() - 1.0) / (w0.tan() + 1.0);
 
-            // Apply cascaded allpass filters
             let mut x = dry as f64 + self.last_output * self.feedback;
             for state in &mut self.allpass_states {
                 x = Self::process_allpass(x, state, coef);
@@ -2060,9 +2015,8 @@ impl Processor for Phaser {
                 self.phase -= 1.0;
             }
 
-            // Mix
-            *sample = dry * (1.0 - self.mix as f32) + x as f32 * self.mix as f32;
-        }
+            dry * (1.0 - self.mix as f32) + x as f32 * self.mix as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -2185,16 +2139,12 @@ impl Wavefolder {
 }
 
 impl Processor for Wavefolder {
-    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        let input = inputs.first().copied().unwrap_or(&[]);
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let os = self.oversample.clamp(1, 4);
         let os_inv = 1.0 / os as f64;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0) as f64;
-
-            // Optional oversampling: interpolate sub-samples between previous
-            // and current input, fold at the higher rate, then average.
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry_f32| {
+            let dry = dry_f32 as f64;
             let mut wet_sum = 0.0;
             for sub in 0..os {
                 let t = (sub + 1) as f64 * os_inv;
@@ -2207,14 +2157,9 @@ impl Processor for Wavefolder {
                 wet_sum += folded;
             }
             self.prev_input = dry;
-            let wet = wet_sum * os_inv;
-
-            // DC block the folded signal
-            let wet = self.dc_block(wet);
-
-            // Mix
-            *sample = (dry * (1.0 - self.mix) + wet * self.mix) as f32;
-        }
+            let wet = self.dc_block(wet_sum * os_inv);
+            (dry * (1.0 - self.mix) + wet * self.mix) as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -2390,35 +2335,26 @@ impl Stutter {
 impl Processor for Stutter {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
-        let input = inputs.first().copied().unwrap_or(&[]);
-
         let buf_len = self.buffer.len();
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
-            // Always write to buffer (continuous capture)
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let write_idx = self.write_pos % buf_len;
             self.buffer[write_idx] = dry;
             self.write_pos = (self.write_pos + 1) % buf_len;
 
             if !self.active {
-                *sample = dry;
-                continue;
+                return dry;
             }
 
-            // Read from buffer
             let read_idx = self.read_pos % buf_len;
             let mut wet = self.buffer[read_idx];
 
-            // Apply crossfade at retrigger points
             if self.crossfade_pos < self.crossfade_length {
                 let fade = self.crossfade_pos as f32 / self.crossfade_length as f32;
                 wet = self.crossfade_from * (1.0 - fade) + wet * fade;
                 self.crossfade_pos += 1;
             }
 
-            // Advance read position
             if self.current_forward {
                 self.read_pos = (self.read_pos + 1) % buf_len;
             } else {
@@ -2429,15 +2365,13 @@ impl Processor for Stutter {
                 };
             }
 
-            // Check for retrigger
             self.retrigger_countdown = self.retrigger_countdown.saturating_sub(1);
             if self.retrigger_countdown == 0 {
                 self.retrigger();
             }
 
-            // Mix
-            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
-        }
+            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -2540,16 +2474,12 @@ impl PitchShift {
 impl Processor for PitchShift {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
-        let input = inputs.first().copied().unwrap_or(&[]);
         let buf_len = self.buffer.len();
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             self.buffer[self.write_pos] = dry;
             self.write_pos = (self.write_pos + 1) % buf_len;
 
-            // Read from two grains with crossfade
             let a = self.read_interpolated(self.read_pos_a);
             let b = self.read_interpolated(self.read_pos_b);
 
@@ -2559,9 +2489,8 @@ impl Processor for PitchShift {
                 self.grain_size,
             );
 
-            *sample = a * gain_a + b * gain_b;
+            let wet = a * gain_a + b * gain_b;
 
-            // Advance read heads by pitch ratio
             self.read_pos_a += self.pitch_ratio;
             self.read_pos_b += self.pitch_ratio;
             if self.read_pos_a >= buf_len as f64 {
@@ -2572,7 +2501,8 @@ impl Processor for PitchShift {
             }
 
             self.grain_pos = (self.grain_pos + 1) % self.grain_size;
-        }
+            wet
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -2656,15 +2586,12 @@ impl Processor for LrLpf {
             self.update_coefficients();
         }
 
-        let input = inputs.first().copied().unwrap_or(&[]);
-
-        for (i, sample) in output.iter_mut().enumerate() {
-            let mut x = input.get(i).copied().unwrap_or(0.0) as f64;
-            // Two cascaded stages for 4th-order (24dB/oct)
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+            let mut x = dry as f64;
             x = Self::process_biquad(x, &mut self.states[0], &self.coeffs);
             x = Self::process_biquad(x, &mut self.states[1], &self.coeffs);
-            *sample = x as f32;
-        }
+            x as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -2738,14 +2665,12 @@ impl Processor for LrHpf {
             self.update_coefficients();
         }
 
-        let input = inputs.first().copied().unwrap_or(&[]);
-
-        for (i, sample) in output.iter_mut().enumerate() {
-            let mut x = input.get(i).copied().unwrap_or(0.0) as f64;
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+            let mut x = dry as f64;
             x = Self::process_biquad(x, &mut self.states[0], &self.coeffs);
             x = Self::process_biquad(x, &mut self.states[1], &self.coeffs);
-            *sample = x as f32;
-        }
+            x as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
