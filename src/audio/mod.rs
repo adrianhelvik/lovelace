@@ -49,8 +49,19 @@ impl Default for AudioConfig {
 pub struct TrackState {
     /// Unique track identifier.
     pub track_id: u32,
-    /// Owned effect processors for this track's effect chain (source → sink order).
+    /// Legacy owned effect processors (source → sink). Used by the legacy
+    /// alternating-buffer effect loop for tracks that aren't fully in the
+    /// graph yet (VoiceManager-rendered tracks, or tracks whose effects
+    /// don't support `clone_processor`). Empty once effects have been
+    /// migrated to graph nodes — see `effect_nodes` and `track_output_node`.
     pub effects: Vec<Box<dyn graph::Processor>>,
+    /// Per-track effect chain as graph node IDs (source → sink). Populated by
+    /// `migrate_effects_to_graph` once a graph-based voice source exists; the
+    /// chain is wired voice_node → effect_nodes[0] → effect_nodes[1] → … .
+    /// When this is non-empty, `effects` is empty and the engine reads track
+    /// audio from `track_output_node` instead of running the legacy effect
+    /// loop. This is what lets per-track FX participate in bus/master routing.
+    pub effect_nodes: Vec<graph::NodeId>,
     /// Track volume (linear, 0.0-1.0).
     pub volume: f32,
     /// Track pan position (-1.0 = left, 0.0 = center, 1.0 = right).
@@ -62,6 +73,11 @@ pub struct TrackState {
     pub voice_node: Option<graph::NodeId>,
     /// Signal graph output node for monophonic synth chains.
     pub synth_output_node: Option<graph::NodeId>,
+    /// The track's final audio output node in the graph (effect chain tail, or
+    /// the voice/synth node when the chain is empty or unmigrated). `None`
+    /// means the track is on the legacy non-graph rendering path
+    /// (VoiceManager voices + alternating-buffer effects).
+    pub track_output_node: Option<graph::NodeId>,
 }
 
 /// Audio engine state.
@@ -234,8 +250,25 @@ impl AudioEngine {
             let voice_node = self.tracks[track_idx].voice_node;
             let synth_output = self.tracks[track_idx].synth_output_node;
             let has_track_effects = !self.tracks[track_idx].effects.is_empty();
+            let migrated_output = self.tracks[track_idx].track_output_node;
 
-            if let Some(voice_node_id) = voice_node {
+            if let Some(output_id) = migrated_output {
+                // Fast path: voice + effect chain live in the graph already
+                // (migrated by migrate_effects_to_graph). graph.process() above
+                // has produced the tail's output. Read it; skip the legacy
+                // alternating-buffer effect loop entirely. Always read — even
+                // for silent voices — so stateful FX tails (reverb, delay)
+                // continue to evolve.
+                if let Some(node_output) = self.graph.get_node_output(output_id) {
+                    let len = self.track_buffer.len().min(node_output.len());
+                    self.track_buffer[..len].copy_from_slice(&node_output[..len]);
+                    if len < self.track_buffer.len() {
+                        self.track_buffer[len..].fill(0.0);
+                    }
+                } else {
+                    self.track_buffer.fill(0.0);
+                }
+            } else if let Some(voice_node_id) = voice_node {
                 // Polyphonic synth path: the VoicePoolNode is a graph node and
                 // has already been processed by graph.process() above. Read its
                 // mixed output directly. Skip silent tracks unless they have
@@ -539,6 +572,13 @@ impl AudioEngine {
     }
 
     /// Register a track with its owned effect processors.
+    ///
+    /// Effects start in the legacy alternating-buffer path. If a graph-based
+    /// voice source is later attached via `set_track_synth_voices` or
+    /// `set_track_synth_output`, the engine attempts to migrate the effect
+    /// chain into the signal graph so it can participate in bus/master
+    /// routing. The migration is best-effort: if any effect doesn't implement
+    /// `clone_processor`, the track stays on the legacy path.
     pub fn register_track(&mut self, effects: Vec<Box<dyn graph::Processor>>) -> u32 {
         let track_id = self.next_track_id;
         self.next_track_id += 1;
@@ -546,13 +586,50 @@ impl AudioEngine {
         self.tracks.push(TrackState {
             track_id,
             effects,
+            effect_nodes: Vec::new(),
             volume: 1.0,
             pan: 0.0,
             voice_node: None,
             synth_output_node: None,
+            track_output_node: None,
         });
         self.track_indices.insert(track_id, idx);
         track_id
+    }
+
+    /// Migrate this track's owned effect chain into the signal graph, wired
+    /// from `head_node` (the track's voice/synth output) through each effect
+    /// in series. On success the legacy `effects` vector is cleared and
+    /// `track_output_node` is set to the chain's tail (or `head_node` if the
+    /// chain is empty). On failure (any effect can't be cloned into the
+    /// graph) the track stays on the legacy alternating-buffer path.
+    fn migrate_effects_to_graph(&mut self, idx: usize, head_node: graph::NodeId) {
+        if self.tracks[idx].effects.is_empty() {
+            self.tracks[idx].track_output_node = Some(head_node);
+            return;
+        }
+
+        let mut cloned: Vec<Box<dyn graph::Processor>> =
+            Vec::with_capacity(self.tracks[idx].effects.len());
+        for proc in &self.tracks[idx].effects {
+            match proc.clone_processor() {
+                Some(c) => cloned.push(c),
+                None => return, // stay on legacy path
+            }
+        }
+
+        let mut node_ids: Vec<graph::NodeId> = Vec::with_capacity(cloned.len());
+        let mut prev = head_node;
+        for proc in cloned {
+            let id = self.graph.add_node(proc);
+            self.graph.connect(prev, id);
+            node_ids.push(id);
+            prev = id;
+        }
+
+        self.tracks[idx].effects.clear();
+        self.tracks[idx].effect_nodes = node_ids;
+        self.tracks[idx].track_output_node = Some(prev);
     }
 
     /// Set a synth voice pool for a track (for polyphonic graph synths).
@@ -566,14 +643,15 @@ impl AudioEngine {
         if let Some(&idx) = self.track_indices.get(&track_id) {
             let node_id = self.graph.add_node(Box::new(VoicePoolNode::new(pool)));
             self.tracks[idx].voice_node = Some(node_id);
+            self.migrate_effects_to_graph(idx, node_id);
         }
     }
 
     /// Set the monophonic synth output node for a track.
     pub fn set_track_synth_output(&mut self, track_id: u32, node_id: graph::NodeId) {
         if let Some(&idx) = self.track_indices.get(&track_id) {
-            let track = &mut self.tracks[idx];
-            track.synth_output_node = Some(node_id);
+            self.tracks[idx].synth_output_node = Some(node_id);
+            self.migrate_effects_to_graph(idx, node_id);
         }
     }
 
@@ -730,6 +808,119 @@ mod tests {
         let id_b = engine.register_track(Vec::new());
         assert_eq!(engine.track_indices.get(&id_a), Some(&0));
         assert_eq!(engine.track_indices.get(&id_b), Some(&1));
+    }
+
+    #[test]
+    fn set_track_synth_voices_migrates_effects_into_graph_chain() {
+        // α.2 invariant: when a track has effects AND a graph-based voice
+        // source, the effects move into the signal graph wired in series from
+        // the voice node. The owned `effects` field is cleared; `effect_nodes`
+        // and `track_output_node` are populated.
+        use crate::stdlib::osc::Saw;
+        use crate::stdlib::fx::Delay;
+
+        let mut engine = AudioEngine::new(AudioConfig::default());
+        let fx: Vec<Box<dyn graph::Processor>> = vec![Box::new(Delay::new(0.05, 0.4, 0.5))];
+        let track_id = engine.register_track(fx);
+
+        // Before voice attachment, effects are still owned (legacy path).
+        let idx = engine.track_indices[&track_id];
+        assert_eq!(engine.tracks[idx].effects.len(), 1);
+        assert!(engine.tracks[idx].effect_nodes.is_empty());
+        assert!(engine.tracks[idx].track_output_node.is_none());
+
+        let template: Vec<Box<dyn graph::Processor>> = vec![Box::new(Saw::new(440.0))];
+        let pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        engine.set_track_synth_voices(track_id, pool);
+
+        // After voice attachment, the chain has migrated into the graph.
+        let t = &engine.tracks[idx];
+        assert!(t.effects.is_empty(), "owned effects should be cleared after migration");
+        assert_eq!(t.effect_nodes.len(), 1, "effect should be in the graph");
+        let voice_node = t.voice_node.expect("voice node should be set");
+        let chain_tail = t.effect_nodes.last().copied().unwrap();
+        assert_eq!(t.track_output_node, Some(chain_tail));
+        assert_ne!(voice_node, chain_tail);
+    }
+
+    #[test]
+    fn migrated_track_audio_can_flow_through_a_bus_effect_chain() {
+        // The point of the whole Voyage so far: a DAW-style track (synth pool
+        // + per-track FX) can now be wired into a bus whose effect chain
+        // measurably shapes the track's audio. This is the architectural
+        // proof that PL-000009 is unblocked at the engine level.
+        use crate::stdlib::osc::Saw;
+        use crate::stdlib::fx::Delay;
+        use crate::stdlib::filter::Lpf;
+
+        fn render(use_bus_lpf: bool) -> f32 {
+            let mut engine = AudioEngine::new(AudioConfig {
+                sample_rate: 44100.0,
+                block_size: 256,
+                channels: 1,
+                max_voices: 8,
+            });
+
+            let fx: Vec<Box<dyn graph::Processor>> = vec![Box::new(Delay::new(0.05, 0.3, 0.4))];
+            let track_id = engine.register_track(fx);
+
+            let template: Vec<Box<dyn graph::Processor>> = vec![Box::new(Saw::new(440.0))];
+            let pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+            engine.set_track_synth_voices(track_id, pool);
+
+            // Wire the track's migrated output into a bus, with or without LPF.
+            let track_output = engine.tracks[engine.track_indices[&track_id]]
+                .track_output_node.unwrap();
+            engine.graph.create_bus("master");
+            assert!(engine.graph.send_to_bus(track_output, "master"));
+            let bus_out = if use_bus_lpf {
+                let lpf = engine.graph.add_node(Box::new(Lpf::new(200.0, 0.0)));
+                assert!(engine.graph.set_bus_effects("master", lpf));
+                lpf
+            } else {
+                engine.graph.get_bus_output("master").unwrap()
+            };
+            engine.graph.set_output(bus_out);
+
+            engine.schedule_note_with_waveform(
+                69, 0.8, 0, 8192,
+                Waveform::default(), None, Some(track_id),
+            );
+
+            // Drive several blocks and measure the bus output directly.
+            let mut peak = 0.0f32;
+            for _ in 0..16 {
+                let mut block_out = vec![0.0f32; 256];
+                engine.process(&mut block_out);
+                let mod_sources = engine.mod_registry.sources();
+                let has_mod = !mod_sources.is_empty();
+                let mut ctx = ProcessContext {
+                    sample_rate: 44100.0,
+                    block_size: 256,
+                    buffers: &mut engine.buffers,
+                    time_samples: engine.time_samples,
+                    tempo: engine.tempo,
+                    time_sig: engine.time_sig,
+                    mod_sources: if has_mod { Some(mod_sources) } else { None },
+                };
+                if let Some(out) = engine.graph.process(&mut ctx) {
+                    for &s in out {
+                        peak = peak.max(s.abs());
+                    }
+                }
+            }
+            peak
+        }
+
+        let dry = render(false);
+        let filtered = render(true);
+        assert!(dry > 0.01, "dry bus should be audible, got peak={}", dry);
+        assert!(filtered > 0.0001, "filtered bus should not be silent, got peak={}", filtered);
+        assert!(
+            filtered < dry * 0.8,
+            "bus LPF should reduce track peak: dry={}, filtered={}",
+            dry, filtered
+        );
     }
 
     #[test]
