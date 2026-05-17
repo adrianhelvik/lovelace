@@ -22,22 +22,28 @@ impl Processor for Saw {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         // Optional FM input: inputs[0] contains frequency modulation signal
         let fm_input = inputs.get(0);
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            // Apply FM modulation if present
-            let freq = if let Some(fm) = fm_input {
-                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            // FM is downmixed across channels (mono-equivalent modulation)
+            let fm_val = if let Some(fm) = fm_input {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
             } else {
-                self.freq
+                0.0
             };
-
+            let freq = self.freq + fm_val;
             let phase_inc = freq / ctx.sample_rate;
 
             // Band-limited saw using polyBLEP
             let mut out = 2.0 * self.phase - 1.0;
             out -= poly_blep(self.phase, phase_inc);
-
-            *sample = out as f32;
+            let wet = out as f32;
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
@@ -45,6 +51,11 @@ impl Processor for Saw {
             }
             if self.phase < 0.0 {
                 self.phase += 1.0;
+            }
+
+            // Write same wet sample to every channel of this frame.
+            for ch in 0..channels {
+                output[base + ch] = wet;
             }
         }
     }
@@ -84,18 +95,24 @@ impl Processor for Sine {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         // Optional FM input: inputs[0] contains frequency modulation signal
         let fm_input = inputs.get(0);
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            // Apply FM modulation if present
-            let freq = if let Some(fm) = fm_input {
-                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            let fm_val = if let Some(fm) = fm_input {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
             } else {
-                self.freq
+                0.0
             };
-
+            let freq = self.freq + fm_val;
             let phase_inc = freq / ctx.sample_rate;
 
-            *sample = (self.phase * 2.0 * PI).sin() as f32;
+            let wet = (self.phase * 2.0 * PI).sin() as f32;
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
@@ -103,6 +120,10 @@ impl Processor for Sine {
             }
             if self.phase < 0.0 {
                 self.phase += 1.0;
+            }
+
+            for ch in 0..channels {
+                output[base + ch] = wet;
             }
         }
     }
@@ -182,14 +203,21 @@ impl Processor for Glottal {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let fm_input = inputs.get(0);
         let breath = self.breath as f32;
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let freq = if let Some(fm) = fm_input {
-                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            let fm_val = if let Some(fm) = fm_input {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
             } else {
-                self.freq
-            }
-            .clamp(20.0, 12000.0);
+                0.0
+            };
+            let freq = (self.freq + fm_val).clamp(20.0, 12000.0);
 
             let phase_inc = freq / ctx.sample_rate.max(1.0);
             let pulse = self.pulse(self.phase);
@@ -204,7 +232,7 @@ impl Processor for Glottal {
             let aspiration = self.next_noise() * breath * aspiration_env;
 
             let voiced = hp * (1.0 - 0.5 * breath);
-            *sample = (voiced + 0.35 * aspiration).clamp(-1.0, 1.0);
+            let wet = (voiced + 0.35 * aspiration).clamp(-1.0, 1.0);
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
@@ -212,6 +240,10 @@ impl Processor for Glottal {
             }
             if self.phase < 0.0 {
                 self.phase += 1.0;
+            }
+
+            for ch in 0..channels {
+                output[base + ch] = wet;
             }
         }
     }
@@ -272,17 +304,22 @@ impl Square {
 
 impl Processor for Square {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        // Optional FM input: inputs[0] contains frequency modulation signal
         let fm_input = inputs.get(0);
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            // Apply FM modulation if present
-            let freq = if let Some(fm) = fm_input {
-                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            let fm_val = if let Some(fm) = fm_input {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
             } else {
-                self.freq
+                0.0
             };
-
+            let freq = self.freq + fm_val;
             let phase_inc = freq / ctx.sample_rate;
 
             // Band-limited square using polyBLEP
@@ -294,8 +331,7 @@ impl Processor for Square {
 
             out += poly_blep(self.phase, phase_inc);
             out -= poly_blep((self.phase + 1.0 - self.pulse_width) % 1.0, phase_inc);
-
-            *sample = out as f32;
+            let wet = out as f32;
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
@@ -303,6 +339,10 @@ impl Processor for Square {
             }
             if self.phase < 0.0 {
                 self.phase += 1.0;
+            }
+
+            for ch in 0..channels {
+                output[base + ch] = wet;
             }
         }
     }
@@ -342,17 +382,22 @@ impl Triangle {
 
 impl Processor for Triangle {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        // Optional FM input: inputs[0] contains frequency modulation signal
         let fm_input = inputs.get(0);
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            // Apply FM modulation if present
-            let freq = if let Some(fm) = fm_input {
-                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            let fm_val = if let Some(fm) = fm_input {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
             } else {
-                self.freq
+                0.0
             };
-
+            let freq = self.freq + fm_val;
             let phase_inc = freq / ctx.sample_rate;
 
             // Triangle from integrated square
@@ -361,8 +406,7 @@ impl Processor for Triangle {
             } else {
                 3.0 - 4.0 * self.phase
             };
-
-            *sample = out as f32;
+            let wet = out as f32;
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
@@ -370,6 +414,10 @@ impl Processor for Triangle {
             }
             if self.phase < 0.0 {
                 self.phase += 1.0;
+            }
+
+            for ch in 0..channels {
+                output[base + ch] = wet;
             }
         }
     }
@@ -480,8 +528,10 @@ impl Processor for Pluck {
         let len = self.delay_line.len();
         let damp = self.damping as f32;
         let decay = self.decay as f32;
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for sample in output.iter_mut() {
+        for frame_idx in 0..frames {
             let read_idx = self.write_idx;
             let next_idx = (read_idx + 1) % len;
 
@@ -491,9 +541,14 @@ impl Processor for Pluck {
             self.lp_state = filtered;
 
             self.delay_line[read_idx] = filtered * decay;
-            *sample = current;
+            let wet = current;
 
             self.write_idx = next_idx;
+
+            let base = frame_idx * channels;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -551,9 +606,17 @@ impl Default for Noise {
 }
 
 impl Processor for Noise {
-    fn process(&mut self, _ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
-        for sample in output.iter_mut() {
-            *sample = self.next_white_sample();
+    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        // One random per frame, written to all channels (mono-in-stereo).
+        // True stereo noise (independent L/R) would need separate state.
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+        for frame_idx in 0..frames {
+            let wet = self.next_white_sample();
+            let base = frame_idx * channels;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -613,9 +676,11 @@ impl Default for PinkNoise {
 }
 
 impl Processor for PinkNoise {
-    fn process(&mut self, _ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
         // Paul Kellet's pink-noise filter approximation.
-        for sample in output.iter_mut() {
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+        for frame_idx in 0..frames {
             let white = self.next_white_sample();
             self.b0 = 0.99886 * self.b0 + white * 0.0555179;
             self.b1 = 0.99332 * self.b1 + white * 0.0750759;
@@ -625,7 +690,11 @@ impl Processor for PinkNoise {
             self.b5 = -0.7616 * self.b5 - white * 0.0168980;
             let pink = self.b0 + self.b1 + self.b2 + self.b3 + self.b4 + self.b5 + self.b6 + white * 0.5362;
             self.b6 = white * 0.115926;
-            *sample = (pink * 0.11).clamp(-1.0, 1.0);
+            let wet = (pink * 0.11).clamp(-1.0, 1.0);
+            let base = frame_idx * channels;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -693,20 +762,26 @@ impl Processor for Wavetable {
 
         let phase_inc = self.freq / ctx.sample_rate;
         let table_len = self.table.len() as f64;
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for sample in output.iter_mut() {
-            // Linear interpolation
+        for frame_idx in 0..frames {
             let pos = self.phase * table_len;
             let idx0 = pos as usize;
             let idx1 = (idx0 + 1) % self.table.len();
             let frac = pos - idx0 as f64;
 
-            *sample = self.table[idx0] * (1.0 - frac) as f32
+            let wet = self.table[idx0] * (1.0 - frac) as f32
                 + self.table[idx1] * frac as f32;
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
+            }
+
+            let base = frame_idx * channels;
+            for ch in 0..channels {
+                output[base + ch] = wet;
             }
         }
     }
@@ -959,17 +1034,22 @@ impl Processor for SuperSaw {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         // Optional FM input
         let fm_input = inputs.first();
-
-        // Normalize output based on voice count to prevent clipping
         let voice_gain = 1.0 / (self.num_voices as f64).sqrt();
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            // Apply FM modulation if present
-            let freq = if let Some(fm) = fm_input {
-                self.freq + fm.get(i).copied().unwrap_or(0.0) as f64
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            let fm_val = if let Some(fm) = fm_input {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
             } else {
-                self.freq
+                0.0
             };
+            let freq = self.freq + fm_val;
 
             let mut sum = 0.0;
 
@@ -982,7 +1062,6 @@ impl Processor for SuperSaw {
                 // For mono output, use center-panned mix
                 sum += voice_out * (voice.pan_left + voice.pan_right) * 0.5;
 
-                // Advance phase
                 voice.phase += phase_inc;
                 if voice.phase >= 1.0 {
                     voice.phase -= 1.0;
@@ -992,7 +1071,10 @@ impl Processor for SuperSaw {
                 }
             }
 
-            *sample = (sum * voice_gain) as f32;
+            let wet = (sum * voice_gain) as f32;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
