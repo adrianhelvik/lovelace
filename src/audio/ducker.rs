@@ -66,39 +66,42 @@ impl Processor for Ducker {
         let trigger = inputs.get(0).map(|s| s.as_ref());
         let target = inputs.get(1).map(|s| s.as_ref());
 
-        // Calculate attack/release coefficients
         let attack_coeff = (-1.0 / (self.attack_time * ctx.sample_rate)).exp();
         let release_coeff = (-1.0 / (self.release_time * ctx.sample_rate)).exp();
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for i in 0..output.len() {
-            // Get trigger level (absolute value)
-            let trigger_level = trigger
-                .and_then(|t| t.get(i))
-                .copied()
-                .unwrap_or(0.0)
-                .abs() as f64;
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
 
-            // Get target sample
-            let target_sample = target
-                .and_then(|t| t.get(i))
-                .copied()
-                .unwrap_or(0.0);
+            // Trigger level: max abs across the frame's channels (any channel
+            // peaking triggers the duck).
+            let mut trigger_level = 0.0f64;
+            if let Some(t) = trigger {
+                for ch in 0..channels {
+                    let v = t.get(base + ch).copied().unwrap_or(0.0).abs() as f64;
+                    if v > trigger_level { trigger_level = v; }
+                }
+            }
 
-            // Envelope follower with different attack/release
+            // Envelope follower: single shared state, advances once per frame.
             if trigger_level > self.threshold {
-                // Attack: envelope rises toward 1.0
                 self.envelope = self.envelope * attack_coeff + (1.0 - attack_coeff);
             } else {
-                // Release: envelope falls toward 0.0
                 self.envelope = self.envelope * release_coeff;
             }
 
-            // Calculate gain (1.0 when no duck, `amount` when fully ducked)
-            // When envelope is 1.0, gain = amount (e.g., 0.5 for -6dB)
-            // When envelope is 0.0, gain = 1.0 (no reduction)
-            let gain = 1.0 - self.envelope * (1.0 - self.amount);
+            let gain = (1.0 - self.envelope * (1.0 - self.amount)) as f32;
 
-            output[i] = target_sample * gain as f32;
+            // Apply the same gain to every channel of the target frame
+            // (true stereo would maintain L/R independence; this is mono-in-stereo).
+            for ch in 0..channels {
+                let target_sample = target
+                    .and_then(|t| t.get(base + ch))
+                    .copied()
+                    .unwrap_or(0.0);
+                output[base + ch] = target_sample * gain;
+            }
         }
     }
 

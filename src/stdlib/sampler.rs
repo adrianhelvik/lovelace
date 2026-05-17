@@ -83,23 +83,29 @@ impl Processor for Sampler {
         // Calculate playback increment based on sample rate ratio and playback rate
         let rate_ratio = self.sample.sample_rate as f64 / ctx.sample_rate;
         let increment = rate_ratio * self.rate;
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for sample in output.iter_mut() {
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
             if self.play_head >= self.sample.length_samples as f64 {
                 if self.looping {
                     self.play_head = 0.0;
                 } else {
                     self.is_playing = false;
-                    *sample = 0.0;
-                    continue;
                 }
             }
-
-            // Get interpolated sample (mono for now)
-            let value = self.sample.get_sample_mono(self.play_head);
-            *sample = (value as f64 * self.gain) as f32;
-
-            self.play_head += increment;
+            let wet = if !self.is_playing {
+                0.0_f32
+            } else {
+                let value = self.sample.get_sample_mono(self.play_head);
+                let w = (value as f64 * self.gain) as f32;
+                self.play_head += increment;
+                w
+            };
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 

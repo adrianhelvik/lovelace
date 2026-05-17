@@ -211,9 +211,15 @@ impl Lfo {
 
 impl Processor for Lfo {
     fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
-        for sample in output.iter_mut() {
-            *sample = self.generate_sample();
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+        for frame_idx in 0..frames {
+            let wet = self.generate_sample();
             self.advance(ctx.sample_rate);
+            let base = frame_idx * channels;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -401,14 +407,14 @@ impl Processor for StepSequencer {
         // Calculate glide rate (amount to change per sample)
         let glide_samples = (self.glide * ctx.sample_rate).max(1.0);
 
-        for sample in output.iter_mut() {
-            // Advance step if needed
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+        for frame_idx in 0..frames {
             if self.step_samples >= self.samples_per_step && !self.finished {
                 self.step_samples = 0;
                 self.advance_step();
             }
 
-            // Apply glide smoothing
             if self.glide > 0.0 {
                 let diff = self.target_value - self.current_value;
                 let rate = 1.0 / glide_samples;
@@ -417,9 +423,13 @@ impl Processor for StepSequencer {
                 self.current_value = self.target_value;
             }
 
-            *sample = self.current_value as f32;
-
+            let wet = self.current_value as f32;
             self.step_samples += 1;
+
+            let base = frame_idx * channels;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 

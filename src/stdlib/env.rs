@@ -180,11 +180,19 @@ impl Processor for Adsr {
 
         // Check for gate input
         let gate_input = inputs.first().copied();
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            // Check gate from input
-            if let Some(gate) = gate_input.and_then(|g| g.get(i)) {
-                let gate_on = *gate > 0.5;
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            // Gate input is downmixed: any channel > 0.5 triggers gate
+            if let Some(gate) = gate_input {
+                let mut gate_val = 0.0;
+                for ch in 0..channels {
+                    gate_val += gate.get(base + ch).copied().unwrap_or(0.0);
+                }
+                gate_val /= channels as f32;
+                let gate_on = gate_val > 0.5;
                 if gate_on && !self.gate {
                     self.trigger();
                 } else if !gate_on && self.gate {
@@ -245,7 +253,10 @@ impl Processor for Adsr {
                 }
             }
 
-            *sample = self.level as f32;
+            let wet = self.level as f32;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -371,10 +382,18 @@ impl Processor for Ar {
         self.sample_rate = ctx.sample_rate;
 
         let gate_input = inputs.first().map(|i| *i);
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            if let Some(gate) = gate_input.and_then(|g| g.get(i)) {
-                let gate_on = *gate > 0.5;
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            if let Some(gate) = gate_input {
+                let mut gate_val = 0.0;
+                for ch in 0..channels {
+                    gate_val += gate.get(base + ch).copied().unwrap_or(0.0);
+                }
+                gate_val /= channels as f32;
+                let gate_on = gate_val > 0.5;
                 if gate_on && !self.gate {
                     self.trigger();
                 } else if !gate_on && self.gate {
@@ -391,7 +410,6 @@ impl Processor for Ar {
                     self.level += rate;
                     if self.level >= 1.0 {
                         self.level = 1.0;
-                        // AR stays at 1.0 until release
                     }
                 }
                 EnvStage::Release | EnvStage::Decay | EnvStage::Sustain => {
@@ -404,7 +422,10 @@ impl Processor for Ar {
                 }
             }
 
-            *sample = self.level as f32;
+            let wet = self.level as f32;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -497,8 +518,10 @@ impl Lfo {
 impl Processor for Lfo {
     fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
         let phase_inc = self.freq / ctx.sample_rate;
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for sample in output.iter_mut() {
+        for frame_idx in 0..frames {
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
@@ -526,7 +549,11 @@ impl Processor for Lfo {
                 LfoShape::SampleHold => self.sh_value,
             };
 
-            *sample = out as f32;
+            let wet = out as f32;
+            let base = frame_idx * channels;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -618,10 +645,16 @@ impl LineEnvelope {
 impl Processor for LineEnvelope {
     fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
-        for sample in output.iter_mut() {
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+        for frame_idx in 0..frames {
             let time = self.position as f64 / self.sample_rate;
-            *sample = self.interpolate(time) as f32;
+            let wet = self.interpolate(time) as f32;
             self.position += 1;
+            let base = frame_idx * channels;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -717,10 +750,16 @@ impl CurveEnvelope {
 impl Processor for CurveEnvelope {
     fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
-        for sample in output.iter_mut() {
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+        for frame_idx in 0..frames {
             let time = self.position as f64 / self.sample_rate;
-            *sample = self.interpolate(time) as f32;
+            let wet = self.interpolate(time) as f32;
             self.position += 1;
+            let base = frame_idx * channels;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
