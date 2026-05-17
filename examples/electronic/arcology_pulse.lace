@@ -5,47 +5,47 @@
 
 const BPM = 148
 
-pattern kick_floor {
+pattern kick_floor = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern kick_surge {
+pattern kick_surge = {
   C2:1/4 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
 }
 
-pattern snare_backbeat {
+pattern snare_backbeat = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern hats_tight {
+pattern hats_tight = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern hats_open {
+pattern hats_open = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }
 
-pattern bass_main {
+pattern bass_main = {
   D2:1/8 >> D2:1/8 >> F2:1/8 >> A2:1/8 >> C3:1/8 >> A2:1/8 >> F2:1/8 >> D2:1/8
 }
 
-pattern bass_lift {
+pattern bass_lift = {
   D2:1/4 >> A2:1/8 >> C3:1/8 >> D3:1/4 >> C3:1/8 >> A2:1/8 >> F2:1/4
 }
 
-pattern lead_main {
+pattern lead_main = {
   A4:1/8 >> C5:1/8 >> D5:1/8 >> F5:1/8 >> A5:1/4 >> F5:1/8 >> D5:1/8
 }
 
-pattern lead_reply {
+pattern lead_reply = {
   F4:1/8 >> A4:1/8 >> C5:1/8 >> D5:1/8 >> F5:1/8 >> D5:1/8 >> C5:1/8 >> A4:1/8
 }
 
-pattern pad_field {
+pattern pad_field = {
   [D3 F3 A3]:2 >> [C3 E3 G3]:2
 }
 

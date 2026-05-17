@@ -238,7 +238,7 @@ pub fn render_to_samples(source: &str, duration_secs: f64) -> Result<Vec<f32>, c
 pub fn wrap_synth(synth_expr: &str) -> String {
     format!(
         r#"synth S = {synth_expr}
-pattern p {{ A4:1 }}
+pattern p = {{ A4:1 }}
 track t {{ S plays p }}
 section m {{ t }}
 song s {{ section m {{ t }} }}

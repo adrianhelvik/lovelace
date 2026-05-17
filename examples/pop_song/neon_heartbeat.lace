@@ -18,24 +18,24 @@ const SPARK_BITS = randomInt(9, 11)
 // Patterns — Harmonic
 // =============================================================================
 
-pattern chords_verse {
+pattern chords_verse = {
   [E3 G3 B3]:2 >> [C3 E3 G3]:2 >> [G3 B3 D4]:2 >> [D3 F#3 A3]:2
 }
 
-pattern chords_pre {
+pattern chords_pre = {
   [C3 E3 G3]:1 >> [D3 F#3 A3]:1 >> [E3 G3 B3]:1 >> [D3 F#3 A3]:1
   >> [C3 E3 G3]:1 >> [D3 F#3 A3]:1 >> [E3 G3 B3]:1 >> [B2 D#3 F#3]:1
 }
 
-pattern chords_drop {
+pattern chords_drop = {
   [E4 G4 B4]:2 >> [C4 E4 G4]:2 >> [G3 B3 D4]:2 >> [D4 F#4 A4]:2
 }
 
-pattern chords_breakdown {
+pattern chords_breakdown = {
   [E3 G3 B3]:4 >> [C3 E3 G3]:4
 }
 
-pattern chords_final {
+pattern chords_final = {
   [E4 G4 B4]:1 >> [C4 E4 G4]:1 >> [G3 B3 D4]:1 >> [D4 F#4 A4]:1
   >> [E4 G4 B4]:1 >> [C4 E4 G4]:1 >> [G3 B3 D4]:1 >> [B3 D#4 F#4]:1
 }
@@ -44,33 +44,33 @@ pattern chords_final {
 // Patterns — Bass / Sub
 // =============================================================================
 
-pattern bass_verse {
+pattern bass_verse = {
   E2:1/2 >> E2:1/2 >> C2:1/2 >> C2:1/2 >> G2:1/2 >> G2:1/2 >> D2:1/2 >> D2:1/2
 }
 
-pattern bass_drop {
+pattern bass_drop = {
   E2:1/4 >> E2:1/8 >> G2:1/8 >> C2:1/4 >> C2:1/8 >> D2:1/8
   >> G2:1/4 >> G2:1/8 >> B2:1/8 >> D2:1/4 >> E2:1/8 >> D2:1/8
 }
 
-pattern bass_drop_b {
+pattern bass_drop_b = {
   E2:1/8 >> E2:1/8 >> E2:1/8 >> G2:1/8 >> C2:1/4 >> D2:1/4
   >> G2:1/8 >> G2:1/8 >> B2:1/8 >> D3:1/8 >> D2:1/4 >> E2:1/4
 }
 
-pattern bass_halftime {
+pattern bass_halftime = {
   E2:1 >> r:1 >> C2:1 >> r:1
 }
 
-pattern sub_verse {
+pattern sub_verse = {
   E1:8
 }
 
-pattern sub_drop {
+pattern sub_drop = {
   E1:2 >> C1:2 >> G1:2 >> D1:2
 }
 
-pattern sub_breakdown {
+pattern sub_breakdown = {
   E1:4 >> r:4
 }
 
@@ -78,60 +78,60 @@ pattern sub_breakdown {
 // Patterns — Lead / Vocal Proxy
 // =============================================================================
 
-pattern verse_melody {
+pattern verse_melody = {
   r:1/4 >> E4:1/8 >> G4:1/8 >> B4:1/4 >> A4:1/8 >> G4:1/8
   >> E4:1/4 >> D4:1/4 >> E4:1/2
 }
 
-pattern verse_melody_b {
+pattern verse_melody_b = {
   r:1/4 >> B4:1/8 >> A4:1/8 >> G4:1/4 >> E4:1/8 >> D4:1/8
   >> E4:1/4 >> G4:1/4 >> A4:1/4 >> B4:1/4
 }
 
-pattern hook_main {
+pattern hook_main = {
   B4:1/4 >> B4:1/8 >> A4:1/8 >> G4:1/4 >> A4:1/4
   >> B4:1/4 >> D5:1/2 >> B4:1/4
 }
 
-pattern hook_answer {
+pattern hook_answer = {
   G4:1/4 >> A4:1/4 >> B4:1/4 >> D5:1/4
   >> B4:1/4 >> A4:1/4 >> G4:1/2
 }
 
-pattern hook_harmony_hi {
+pattern hook_harmony_hi = {
   D5:1/4 >> D5:1/8 >> C5:1/8 >> B4:1/4 >> C5:1/4
   >> D5:1/4 >> F#5:1/2 >> D5:1/4
 }
 
-pattern hook_harmony_low {
+pattern hook_harmony_low = {
   E4:1/4 >> E4:1/8 >> D4:1/8 >> B3:1/4 >> D4:1/4
   >> E4:1/4 >> G4:1/2 >> E4:1/4
 }
 
-pattern hook_octave {
+pattern hook_octave = {
   B5:1/4 >> B5:1/8 >> A5:1/8 >> G5:1/4 >> A5:1/4
   >> B5:1/4 >> D6:1/2 >> B5:1/4
 }
 
-pattern falsetto_soar {
+pattern falsetto_soar = {
   E6:1/4 >> G6:1/4 >> A6:1/4 >> B6:1/4
   >> A6:1/4 >> G6:1/4 >> E6:1/4 >> D6:1/4
 }
 
-pattern whisper_chops {
+pattern whisper_chops = {
   r:1/8 >> B4:1/8 >> r:1/8 >> A4:1/8 >> r:1/8 >> G4:1/8 >> r:1/8 >> E4:1/8
   >> r:1/8 >> B4:1/8 >> r:1/8 >> A4:1/8 >> r:1/8 >> G4:1/8 >> r:1/8 >> E4:1/8
 }
 
-pattern adlib_run {
+pattern adlib_run = {
   G5:1/8 >> A5:1/8 >> B5:1/8 >> D6:1/8 >> B5:1/4 >> A5:1/2
 }
 
-pattern crowd_chant {
+pattern crowd_chant = {
   B4:1/2 >> r:1/2 >> D5:1/2 >> r:1/2
 }
 
-pattern breakdown_vocal {
+pattern breakdown_vocal = {
   r:1/4 >> E4:1/8 >> G4:1/8 >> r:1/4 >> B4:1/8 >> A4:1/8
   >> r:1/4 >> G4:1/4 >> r:1/2
 }
@@ -140,30 +140,30 @@ pattern breakdown_vocal {
 // Patterns — Synth Layers
 // =============================================================================
 
-pattern arp_cascade {
+pattern arp_cascade = {
   E5:1/16 >> G5:1/16 >> B5:1/16 >> D6:1/16
   >> E6:1/16 >> D6:1/16 >> B5:1/16 >> G5:1/16
   >> E5:1/16 >> B5:1/16 >> D6:1/16 >> E6:1/16
   >> D6:1/16 >> B5:1/16 >> G5:1/16 >> E5:1/16
 }
 
-pattern pluck_verse {
+pattern pluck_verse = {
   E4:1/2 >> B4:1/2 >> G4:1/2 >> B4:1/2
   >> C4:1/2 >> G4:1/2 >> E4:1/2 >> G4:1/2
 }
 
-pattern sparkle_dust {
+pattern sparkle_dust = {
   B6:1/16 >> D7:1/16 >> E7:1/16 >> D7:1/16
   >> B6:1/16 >> G6:1/16 >> E6:1/16 >> G6:1/16
   >> B6:1/16 >> D7:1/16 >> E7:1/16 >> G7:1/16
   >> E7:1/16 >> D7:1/16 >> B6:1/16 >> G6:1/16
 }
 
-pattern wobble_grind {
+pattern wobble_grind = {
   E2:1/4 >> G2:1/4 >> E2:1/4 >> B2:1/4
 }
 
-pattern air_texture {
+pattern air_texture = {
   E6:1/8 >> r:1/8 >> E6:1/8 >> r:1/8 >> E6:1/8 >> r:1/8 >> E6:1/8 >> r:1/8
 }
 
@@ -171,55 +171,55 @@ pattern air_texture {
 // Patterns — Drums
 // =============================================================================
 
-pattern kick_verse {
+pattern kick_verse = {
   C2:1/2 >> C2:1/2 >> r:1/2 >> C2:1/2
   >> C2:1/2 >> C2:1/2 >> r:1/2 >> C2:1/2
 }
 
-pattern kick_four {
+pattern kick_four = {
   C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4
   >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4
 }
 
-pattern kick_halftime {
+pattern kick_halftime = {
   C2:1 >> r:1 >> C2:1 >> r:1
 }
 
-pattern snare_backbeat {
+pattern snare_backbeat = {
   r:1/2 >> C3:1/2 >> r:1/2 >> C3:1/2
   >> r:1/2 >> C3:1/2 >> r:1/2 >> C3:1/2
 }
 
-pattern snare_buildup {
+pattern snare_buildup = {
   r:2 >> C3:1/8 >> C3:1/8 >> C3:1/8 >> C3:1/8
   >> C3:1/16 >> C3:1/16 >> C3:1/16 >> C3:1/16
   >> C3:1/16 >> C3:1/16 >> C3:1/16 >> C3:1/16
 }
 
-pattern snare_fill {
+pattern snare_fill = {
   C3:1/8 >> C3:1/8 >> C3:1/8 >> C3:1/8
   >> C3:1/16 >> C3:1/16 >> C3:1/16 >> C3:1/16
   >> C3:1/16 >> C3:1/16 >> C3:1/16 >> C3:1/16
 }
 
-pattern clap_offbeat {
+pattern clap_offbeat = {
   r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4
   >> r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4
 }
 
-pattern hats_8ths {
+pattern hats_8ths = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }
 
-pattern hats_16ths {
+pattern hats_16ths = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern perc_shaker {
+pattern perc_shaker = {
   C6:1/16 >> C6:1/16 >> r:1/8 >> C6:1/8 >> r:1/4 >> C6:1/4
 }
 
@@ -227,23 +227,23 @@ pattern perc_shaker {
 // Patterns — Transitions
 // =============================================================================
 
-pattern riser_long {
+pattern riser_long = {
   B5:8
 }
 
-pattern riser_short {
+pattern riser_short = {
   B5:4
 }
 
-pattern downlifter {
+pattern downlifter = {
   E6:8
 }
 
-pattern impact_hit {
+pattern impact_hit = {
   C2:1/8
 }
 
-pattern reverse_swell {
+pattern reverse_swell = {
   B5:1
 }
 

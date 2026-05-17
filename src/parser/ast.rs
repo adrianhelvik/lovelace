@@ -48,7 +48,7 @@ pub enum Item {
     Instrument(InstrumentDecl),
     /// `effect name = expr` or `effect name { ... }`
     Effect(EffectDecl),
-    /// `pattern name { ... }`
+    /// `pattern name = { ... }` or `pattern name = pattern_expr`
     Pattern(PatternDecl),
     /// `drums name [grid] { ... }`
     Drums(DrumsDecl),
@@ -249,6 +249,9 @@ pub enum PatternElement {
     Parallel(Vec<Spanned<PatternElement>>),
     /// Pipeline operation on pattern: `pattern |> transform`
     Pipeline(Box<Spanned<PatternElement>>, Spanned<Expr>),
+    /// Repetition: `pattern * N` — inline N copies of the inner pattern.
+    /// Binds tighter than `>>`, so `A >> B * 2` parses as `A >> (B * 2)`.
+    Repeat(Box<Spanned<PatternElement>>, u32),
 }
 
 #[derive(Debug, Clone)]

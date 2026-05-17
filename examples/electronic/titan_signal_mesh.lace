@@ -6,51 +6,51 @@
 
 const BPM = 154
 
-pattern kick_anchor {
+pattern kick_anchor = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern kick_surge {
+pattern kick_surge = {
   C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
 }
 
-pattern snare_lane {
+pattern snare_lane = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern hats_micro {
+pattern hats_micro = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern hats_open {
+pattern hats_open = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }
 
-pattern bass_grid {
+pattern bass_grid = {
   E2:1/8 >> E2:1/8 >> G2:1/8 >> B2:1/8 >> D3:1/8 >> B2:1/8 >> G2:1/8 >> E2:1/8
 }
 
-pattern bass_break {
+pattern bass_break = {
   E2:1/4 >> B2:1/8 >> D3:1/8 >> E3:1/4 >> D3:1/8 >> B2:1/8 >> G2:1/4
 }
 
-pattern lead_arc {
+pattern lead_arc = {
   B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> B5:1/4 >> G5:1/8 >> E5:1/8
 }
 
-pattern lead_reply {
+pattern lead_reply = {
   G4:1/8 >> B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> E5:1/8 >> D5:1/8 >> B4:1/8
 }
 
-pattern chord_bed {
+pattern chord_bed = {
   [E3 G3 B3]:2 >> [D3 F#3 A3]:2
 }
 
-pattern arp_spark {
+pattern arp_spark = {
   E5:1/16 >> G5:1/16 >> B5:1/16 >> D6:1/16
   >> E6:1/16 >> D6:1/16 >> B5:1/16 >> G5:1/16
   >> E5:1/16 >> G5:1/16 >> B5:1/16 >> D6:1/16

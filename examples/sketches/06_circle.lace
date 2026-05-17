@@ -1,0 +1,238 @@
+// =============================================================================
+// SKETCH 6 — Circle
+// Slow chromatic ascent in F# major, 72 BPM. The opening melody walks
+// B → C → C# → D# → F# (a chromatic neighbour on the rise) over a
+// IV–V–vi–I dyad sequence. Title concept: a feeling that keeps returning
+// to where it started. The song circles back: bare guitar opens it, bare
+// guitar closes it, same notes both times.
+// Vocal range: pad-led, B3–F#5 territory.
+//
+// Guitar voicing is grounded in plucked-string DSP literature:
+//   • Karplus & Strong (1983)  — KS feedback loop with averaging-filter decay
+//   • Jaffe & Smith   (1983)   — Extended KS: pick position, sympathetic
+//                                strings, decay stretching, dynamics
+//   • Smith — Physical Audio Signal Processing (CCRMA, online)
+//                                — body modelling via formant/resonant banks
+//   • Penttinen et al. (2001)  — real-time acoustic guitar synthesis,
+//                                top-plate / Helmholtz mode parametrisation
+//   • Pirkle — Designing Audio Effect Plugins in C++ (2e)
+//                                — effect-chain ordering for stringed sources
+// =============================================================================
+
+const BPM = 72
+
+// --- the seed: chromatic ascent, repeated tones like stepping stones ---
+pattern simple_melody = {
+    [B2]:8 >>
+    [B2]:8 >>
+    [C3]:8 >>
+    [C#3]:8 >>
+    [C#3]:8 >>
+    [D#3]:8 >>
+    [D#3]:8 >>
+    [F#3]:8 >>
+    [F#3]:8
+}
+
+// --- chord pairs sharing the chromatic spine, breath between each ---
+// Bottom notes trace IV–V–vi–I in F# major (B–C#–D#–F#); top notes are
+// the corresponding chord tones (F# E# A# A#). Each pair is two eighths
+// then a quarter-rest — the inhale between phrases.
+pattern riff = {
+    [B2 F#3]:8 >>
+    [B2 F#3]:8 >>
+
+    r:4 >>
+
+    [C#3 F3]:8 >>
+    [C#3 F3]:8 >>
+
+    r:4 >>
+
+    [D#3 A#3]:8 >>
+    [D#3 A#3]:8 >>
+
+    r:4 >>
+
+    [F#3 A#3]:8 >>
+    [F#3 A#3]:8
+}
+
+// --- descending answer to the rising stair, in F# major ---
+pattern countermelody = {
+    F#4:4 >> D#4:4 >> C#4:4 >> B3:4 >>
+    A#3:4 >> C#4:4 >> D#4:4 >> F#4:2 >> r:2
+}
+
+// --- open chord voicings of IV V vi I (matches `riff` harmonically) ---
+pattern chords_open = {
+    [B2 F#3 B3 D#4]:4 >>
+    [C#3 G#3 C#4 F4]:4 >>
+    [D#3 A#3 D#4 F#4]:4 >>
+    [F#3 C#4 F#4 A#4]:4
+}
+
+// --- bass: chromatic mirror of `simple_melody`, one octave below ---
+pattern bass_verse = {
+    B1:8 >> B1:8 >> C2:8 >> C#2:8 >> C#2:8 >>
+    D#2:8 >> D#2:8 >> F#2:8 >> F#2:8
+}
+
+// --- bass: IV V vi I roots locked to the 7-beat shape of `riff` ---
+pattern bass_chorus = {
+    B1:4 >> r:4 >>
+    C#2:4 >> r:4 >>
+    D#2:4 >> r:4 >>
+    F#2:4
+}
+
+// --- bridge: suspended on tonic, breathing slowly ---
+pattern bridge_drone = { [F#2 C#3 F#3 A#3]:8 }
+pattern bridge_motif = {
+    F#4:4 >> A#4:2 >> F#4:2 >>
+    D#4:4 >> C#4:2 >> B3:2 >>
+    A#3:4 >> r:4
+}
+
+// --- drums: ballad pulse, sparse to honour the meditative pace ---
+pattern kick_soft = { C2:2 >> r:2 >> C2:2 >> r:2 }
+pattern snare_back = { r:1 >> C3:1 >> r:1 >> C3:1 }
+pattern hats_steady = { C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4 >>
+                      C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4 }
+
+// =============================================================================
+// Guitar — fingerpicked acoustic, nylon-leaning small-body
+//
+// Signal flow (top → bottom):
+//   1. pluck          Karplus–Strong (1983): noise burst into a delay loop
+//                     of length fs/f0, fed back through an averaging filter
+//                     so high harmonics decay first. decay 0.991 ≈ ~2 s
+//                     ring at 220 Hz; damping 0.34 rolls off the upper
+//                     partials like nylon (Smith JOS, “Karplus-Strong
+//                     String”); excite 0.84 = moderate fingernail energy.
+//   2. hpf 110 Hz     Trim sub-Helmholtz frequencies (the modelled body
+//                     has no air mode below this).
+//   3. eq_peak ×3     Three resonant lifts/dips that emulate a small-body
+//                     acoustic (Penttinen et al. 2001):
+//                       195 Hz +2.4 dB  Q 1.4   top-plate mode T(1,1)₁
+//                       440 Hz −1.6 dB  Q 0.8   tame the boxy T(1,2) region
+//                      2400 Hz +1.8 dB  Q 0.7   presence — string brilliance
+//   4. comb           Sympathetic-string detune (Jaffe–Smith ext. 5):
+//                     short negative-feedback comb (~2.8 ms) mimics
+//                     a neighbouring open string vibrating through the body.
+//   5. transient      Soften pick attack, lengthen sustain — pushes the
+//                     character from “plucked” toward “fingerpicked”
+//                     (Pirkle, ch. on transient shapers).
+//   6. chorus         Slow, narrow chorus = the ensemble blur of six
+//                     slightly-detuned strings sounding together.
+//   7. reverb         Small wooden room; 18 ms predelay separates the
+//                     dry pluck from ambience (Smith JOS — room as a
+//                     separable network downstream of the string model).
+// =============================================================================
+synth Guitar = pluck(220hz, decay: 0.991, damping: 0.34, excite: 0.84)
+  -> hpf(110hz, 0.10)
+  -> eq_peak(195hz, 2.4, 1.4)
+  -> eq_peak(440hz, -1.6, 0.8)
+  -> eq_peak(2400hz, 1.8, 0.7)
+  -> comb(0.0028, -0.22, 0.40, 0.30)
+  -> transient(0.65, 0.85, 0.40)
+  -> chorus(0.28, 4.6, 0.22)
+  -> reverb(0.78, 0.26, 0.32, 0.84, 0.018)
+
+// =============================================================================
+// GuitarBright — capo'd steel-string overlay for chorus shimmer
+// Same physical-modelling skeleton, an octave up. Reduced damping (steel
+// rings brighter than nylon); faster chorus depth widens it into a
+// 12-string-like double; a 1/16-note ghost tap (60 / (72 · 4) = 0.208 s)
+// cascades the fingerpick figures so they ring into each other.
+// =============================================================================
+synth GuitarBright = pluck(440hz, decay: 0.994, damping: 0.20, excite: 0.92)
+  -> hpf(180hz, 0.10)
+  -> eq_peak(380hz, 1.2, 0.9)
+  -> eq_peak(3200hz, 2.6, 0.6)
+  -> comb(0.0014, -0.18, 0.30, 0.26)
+  -> chorus(0.18, 5.6, 0.32)
+  -> delay(0.208, 0.22, 0.18)
+  -> reverb(0.74, 0.24, 0.28, 0.80, 0.012)
+
+synth Pad = supersaw(220hz, 5, 12, 0.62)
+  -> lpf(1800hz, 0.20)
+  -> chorus(0.28, 5.0, 0.30)
+  -> reverb(0.92, 0.20, 0.40, 0.88)
+
+synth Voice = saw(440hz)
+  -> hpf(280hz, 0.14)
+  -> formant(vowel: "oo", mod_depth: 0.26)
+  -> vibrato(rate: 5.4, depth: 0.0022, mix: 0.32)
+  -> reverb(0.86, 0.22, 0.32, 0.84)
+
+synth Sub = sine(55hz) -> lpf(150hz, 0.08)
+
+// --- tracks ---
+track gtr_melody_track    { Guitar plays simple_melody }
+track gtr_riff_track      { Guitar plays riff }
+track gtr_shimmer_track   { GuitarBright plays riff }
+track pad_track           { Pad plays chords_open }
+track counter_track       { Voice plays countermelody }
+track bridge_pad_track    { Pad plays bridge_drone }
+track bridge_motif_track  { GuitarBright plays bridge_motif }
+track bass_v_track        { Sub plays bass_verse }
+track bass_c_track        { Sub plays bass_chorus }
+track kick_track          { kick(0.34) plays kick_soft }
+track snare_track         { snare(0.46) plays snare_back -> reverb(0.30, 0.50, 0.18) }
+track hats_track          { hat(0.026) plays (hats_steady |> swing(0.14) |> humanize(0.006, 0.04)) }
+
+// --- sections ---
+section intro {
+  gtr_melody_track
+}
+
+section verse {
+  gtr_melody_track |> pan(-0.10)
+  bass_v_track
+}
+
+section chorus {
+  gtr_riff_track     |> pan(-0.14)
+  gtr_shimmer_track  |> pan(0.18)
+  pad_track
+  bass_c_track
+  kick_track
+  hats_track         |> pan(0.16)
+  counter_track
+}
+
+section bridge {
+  bridge_pad_track
+  bridge_motif_track |> pan(0.10)
+  bass_c_track
+}
+
+section final_chorus {
+  gtr_riff_track     |> pan(-0.14)
+  gtr_shimmer_track  |> pan(0.18)
+  pad_track
+  bass_c_track
+  kick_track
+  snare_track
+  hats_track         |> pan(0.16)
+  counter_track
+}
+
+section outro {
+  gtr_melody_track
+}
+
+song circle {
+  ctx tempo = BPM
+  ctx time = 4/4
+  intro
+  verse
+  chorus
+  verse
+  bridge
+  final_chorus
+  outro
+}
+
+play(circle)

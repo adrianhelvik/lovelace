@@ -21,20 +21,20 @@ synth lead_synth {
 // Patterns
 // -----------------------------------------------------------------------------
 
-pattern bass_pattern {
+pattern bass_pattern = {
   E2:1/4 >> G2:1/4 >> A2:1/4 >> B2:1/4
 }
 
-pattern lead_pattern {
+pattern lead_pattern = {
   E4:1/8 >> D4:1/8 >> E4:1/4 >> G4:1/4 >> E4:1/4
 }
 
-pattern chord_pattern {
+pattern chord_pattern = {
   [E3 G3 B3]:2 >> [C3 E3 G3]:2
 }
 
 // Transposed version to test transforms
-pattern bass_pattern_high {
+pattern bass_pattern_high = {
   E3:1/4 >> G3:1/4 >> A3:1/4 >> B3:1/4
 }
 

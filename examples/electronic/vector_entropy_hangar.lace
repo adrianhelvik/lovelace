@@ -14,55 +14,55 @@ const HAT_RATE = random(0.44, 0.82)
 const ARP_BITS = randomInt(7, 12)
 const ARP_RATE = random(0.38, 0.72)
 
-pattern kick_anchor {
+pattern kick_anchor = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern kick_rush {
+pattern kick_rush = {
   C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
 }
 
-pattern snare_grid {
+pattern snare_grid = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern hats_tick {
+pattern hats_tick = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern hats_lift {
+pattern hats_lift = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }
 
-pattern sub_rail {
+pattern sub_rail = {
   F1:1/4 >> C2:1/8 >> D#2:1/8 >> F1:1/4 >> G1:1/4
 }
 
-pattern bass_lane_a {
+pattern bass_lane_a = {
   F2:1/8 >> F2:1/8 >> G#2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> G#2:1/8 >> F2:1/8
 }
 
-pattern bass_lane_b {
+pattern bass_lane_b = {
   F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> G#2:1/4
 }
 
-pattern lead_vector {
+pattern lead_vector = {
   C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> C6:1/4 >> G#5:1/8 >> F5:1/8
 }
 
-pattern lead_reply {
+pattern lead_reply = {
   G#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
 }
 
-pattern pad_field {
+pattern pad_field = {
   [F3 G#3 C4]:2 >> [D#3 G3 A#3]:2
 }
 
-pattern arp_matrix {
+pattern arp_matrix = {
   F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
   >> F6:1/16 >> D#6:1/16 >> C6:1/16 >> G#5:1/16
   >> F5:1/16 >> C6:1/16 >> D#6:1/16 >> F6:1/16

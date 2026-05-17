@@ -940,6 +940,16 @@ impl LowerCtx {
                 pattern: Box::new(self.lower_pattern_element(pattern)?),
                 transform: self.lower_expr(transform)?,
             },
+
+            // `pattern * N` lowers to a Sequence of N clones of the inner
+            // element. This is equivalent to writing `inner >> inner >> …`
+            // by hand, which means codegen and HIR consumers don't need any
+            // new awareness of repetition.
+            ast::PatternElement::Repeat(inner, count) => {
+                let lowered_once = self.lower_pattern_element(inner)?;
+                let copies: Vec<_> = (0..*count).map(|_| lowered_once.clone()).collect();
+                HirPatternElement::Sequence(copies)
+            }
         };
 
         Ok(HirNode::untyped(hir_elem, elem.span))

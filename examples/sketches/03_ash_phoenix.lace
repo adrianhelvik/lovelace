@@ -9,44 +9,44 @@
 
 const BPM = 96
 
-pattern chords_verse {
+pattern chords_verse = {
   [D3 F3 A3]:4 >> [A2 C#3 E3]:4 >> [Bb2 D3 F3]:4 >> [A2 C#3 E3]:4
 }
 
-pattern chords_chorus {
+pattern chords_chorus = {
   [Bb2 D3 F3]:4 >> [F3 A3 C4]:4 >> [G2 Bb2 D3]:4 >> [A2 C#3 E3]:4
 }
 
-pattern chords_chorus_up {
+pattern chords_chorus_up = {
   [B2 D#3 F#3]:4 >> [F#3 A#3 C#4]:4 >> [G#2 B2 D#3]:4 >> [Bb2 D3 F3]:4
 }
 
-pattern verse_melody {
+pattern verse_melody = {
   D4:2 >> F4:1 >> E4:1 >> D4:2 >> A3:2
   >> Bb3:2 >> D4:1 >> C4:1 >> A3:4
 }
 
-pattern chorus_hook {
+pattern chorus_hook = {
   F4:2 >> G4:2 >> A4:2 >> Bb4:2
   >> A4:4 >> F4:4
   >> F4:1 >> G4:1 >> A4:1 >> Bb4:1 >> C5:4
   >> A4:8
 }
 
-pattern chorus_hook_up {
+pattern chorus_hook_up = {
   F#4:2 >> G#4:2 >> A#4:2 >> B4:2
   >> A#4:4 >> F#4:4
   >> F#4:1 >> G#4:1 >> A#4:1 >> B4:1 >> C#5:4
   >> A#4:8
 }
 
-pattern bass_line  { D2:4 >> A2:4 >> Bb1:4 >> A1:4 }
-pattern bass_chor  { Bb1:4 >> F2:4 >> G1:4 >> A1:4 }
-pattern bass_up    { B1:4 >> F#2:4 >> G#1:4 >> Bb1:4 }
+pattern bass_line = { D2:4 >> A2:4 >> Bb1:4 >> A1:4 }
+pattern bass_chor = { Bb1:4 >> F2:4 >> G1:4 >> A1:4 }
+pattern bass_up = { B1:4 >> F#2:4 >> G#1:4 >> Bb1:4 }
 
-pattern kick_dram { C2:2 >> r:2 >> C2:1 >> C2:1 >> C2:2 }
-pattern snare_hit { r:4 >> r:2 >> C3:1 >> C3:1 }
-pattern timpani   { D2:2 >> r:6 >> D2:2 >> r:6 }
+pattern kick_dram = { C2:2 >> r:2 >> C2:1 >> C2:1 >> C2:2 }
+pattern snare_hit = { r:4 >> r:2 >> C3:1 >> C3:1 }
+pattern timpani = { D2:2 >> r:6 >> D2:2 >> r:6 }
 
 synth Strings = supersaw(220hz, 7, 18, 0.74)
   -> lpf(1800hz, 0.20)

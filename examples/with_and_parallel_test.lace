@@ -14,15 +14,15 @@ synth lead_synth {
 }
 
 // Base patterns
-pattern bass_pattern {
+pattern bass_pattern = {
   E2:1/4 >> G2:1/4 >> A2:1/4 >> B2:1/4
 }
 
-pattern lead_melody {
+pattern lead_melody = {
   E4:1/8 >> D4:1/8 >> E4:1/4 >> G4:1/4 >> E4:1/4
 }
 
-pattern building_beat {
+pattern building_beat = {
   E2:1/8 >> E2:1/8 >> G2:1/4 >> A2:1/4 >> B2:1/4
 }
 

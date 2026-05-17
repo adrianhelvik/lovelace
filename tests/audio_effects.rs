@@ -16,7 +16,7 @@ const SAMPLE_RATE: f64 = 44100.0;
 fn test_delay_creates_echo() {
     // Delay should create audible echoes
     let no_delay = r#"
-        pattern note { A4:1/8 }
+        pattern note = { A4:1/8 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.05, 0.0, 0.001)
         }
@@ -27,7 +27,7 @@ fn test_delay_creates_echo() {
     "#;
 
     let with_delay = r#"
-        pattern note { A4:1/8 }
+        pattern note = { A4:1/8 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.05, 0.0, 0.001)
         }
@@ -68,7 +68,7 @@ fn test_delay_creates_echo() {
 fn test_delay_feedback_creates_multiple_echoes() {
     // With feedback, delay should create multiple decaying echoes
     let source = r#"
-        pattern note { A4:1/16 }
+        pattern note = { A4:1/16 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.02, 0.0, 0.001)
         }
@@ -116,7 +116,7 @@ fn test_delay_feedback_creates_multiple_echoes() {
 fn test_reverb_extends_decay() {
     // Reverb should extend the decay time of a sound
     let no_reverb = r#"
-        pattern note { A4:1/8 }
+        pattern note = { A4:1/8 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.1, 0.0, 0.05)
         }
@@ -127,7 +127,7 @@ fn test_reverb_extends_decay() {
     "#;
 
     let with_reverb = r#"
-        pattern note { A4:1/8 }
+        pattern note = { A4:1/8 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.1, 0.0, 0.05)
         }
@@ -165,7 +165,7 @@ fn test_reverb_extends_decay() {
 fn test_reverb_adds_diffusion() {
     // Reverb should add spectral complexity (diffuse reflections)
     let source = r#"
-        pattern note { A4:1/4 }
+        pattern note = { A4:1/4 }
         synth TestSynth = sine(440hz) {
             amp_env = adsr(0.01, 0.1, 0.5, 0.3)
         }
@@ -203,7 +203,7 @@ fn test_reverb_adds_diffusion() {
 #[test]
 fn test_deess_reduces_high_band_energy() {
     let no_deess = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> exciter(0.9, 4500, 1.0)
         track test { TestSynth plays note }
         section main { test }
@@ -212,7 +212,7 @@ fn test_deess_reduces_high_band_energy() {
     "#;
 
     let with_deess = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
           -> exciter(0.9, 4500, 1.0)
           -> deess(6500, -28, 6.0, 0.0015, 0.08, 1.0)
@@ -254,7 +254,7 @@ fn test_deess_reduces_high_band_energy() {
 #[test]
 fn test_tilt_eq_positive_amount_brightens_spectrum() {
     let dry = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -263,7 +263,7 @@ fn test_tilt_eq_positive_amount_brightens_spectrum() {
     "#;
 
     let bright = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> tilt(8.0, 1600.0, 1.0)
         track test { TestSynth plays note }
         section main { test }
@@ -290,7 +290,7 @@ fn test_tilt_eq_positive_amount_brightens_spectrum() {
 #[test]
 fn test_deess_mix_zero_is_transparent() {
     let dry_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> exciter(0.8, 4200, 1.0)
         track test { TestSynth plays note }
         section main { test }
@@ -299,7 +299,7 @@ fn test_deess_mix_zero_is_transparent() {
     "#;
 
     let mix0_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
           -> exciter(0.8, 4200, 1.0)
           -> deess(cutoff: 6400, threshold: -28, ratio: 5.0, attack: 0.002, release: 0.09, mix: 0.0)
@@ -332,7 +332,7 @@ fn test_deess_mix_zero_is_transparent() {
 #[test]
 fn test_gate_reduces_low_level_sustain_tail() {
     let dry_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.02, 0.04, 0.05)
         }
@@ -343,7 +343,7 @@ fn test_gate_reduces_low_level_sustain_tail() {
     "#;
 
     let gated_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.02, 0.04, 0.05)
         }
@@ -379,7 +379,7 @@ fn test_gate_reduces_low_level_sustain_tail() {
 #[test]
 fn test_tremolo_modifies_signal() {
     let dry_source = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = sine(440hz) {
             amp_env = adsr(0.001, 0.01, 1.0, 0.01)
         }
@@ -390,7 +390,7 @@ fn test_tremolo_modifies_signal() {
     "#;
 
     let tremolo_source = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = sine(440hz) {
             amp_env = adsr(0.001, 0.01, 1.0, 0.01)
         }
@@ -422,7 +422,7 @@ fn test_tremolo_modifies_signal() {
 #[test]
 fn test_vibrato_modifies_signal() {
     let dry_source = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = sine(440hz) {
             amp_env = adsr(0.001, 0.01, 1.0, 0.01)
         }
@@ -433,7 +433,7 @@ fn test_vibrato_modifies_signal() {
     "#;
 
     let vibrato_source = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = sine(440hz) {
             amp_env = adsr(0.001, 0.01, 1.0, 0.01)
         }
@@ -465,7 +465,7 @@ fn test_vibrato_modifies_signal() {
 #[test]
 fn test_formant_named_vowels_change_timbre() {
     let ah_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> formant(vowel: "ah", mod_depth: 0.0)
         track test { TestSynth plays note }
         section main { test }
@@ -474,7 +474,7 @@ fn test_formant_named_vowels_change_timbre() {
     "#;
 
     let oo_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> formant(vowel: "oo", mod_depth: 0.0)
         track test { TestSynth plays note }
         section main { test }
@@ -505,7 +505,7 @@ fn test_formant_named_vowels_change_timbre() {
 #[test]
 fn test_transient_increases_onset_to_tail_contrast() {
     let dry_source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.10, 0.35, 0.18)
         }
@@ -516,7 +516,7 @@ fn test_transient_increases_onset_to_tail_contrast() {
     "#;
 
     let shaped_source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.10, 0.35, 0.18)
         }
@@ -556,7 +556,7 @@ fn test_transient_increases_onset_to_tail_contrast() {
 #[test]
 fn test_transient_mix_zero_is_transparent() {
     let dry_source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -565,7 +565,7 @@ fn test_transient_mix_zero_is_transparent() {
     "#;
 
     let mix0_source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz)
         track test {
             TestSynth plays note
@@ -600,7 +600,7 @@ fn test_transient_mix_zero_is_transparent() {
 fn test_drive_adds_harmonics() {
     // Drive should add harmonic content to a pure sine
     let no_drive = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = sine(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -609,7 +609,7 @@ fn test_drive_adds_harmonics() {
     "#;
 
     let with_drive = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = sine(440hz) -> drive(5.0)
         track test { TestSynth plays note }
         section main { test }
@@ -639,7 +639,7 @@ fn test_drive_adds_harmonics() {
 #[test]
 fn test_drive_zero_amount_is_transparent() {
     let dry_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -648,7 +648,7 @@ fn test_drive_zero_amount_is_transparent() {
     "#;
 
     let zero_drive_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> drive(0.0)
         track test { TestSynth plays note }
         section main { test }
@@ -675,7 +675,7 @@ fn test_drive_zero_amount_is_transparent() {
 #[test]
 fn test_drive_mix_controls_dry_wet_balance() {
     let dry_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -684,7 +684,7 @@ fn test_drive_mix_controls_dry_wet_balance() {
     "#;
 
     let mix0_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> drive(5.0, 0.0)
         track test { TestSynth plays note }
         section main { test }
@@ -693,7 +693,7 @@ fn test_drive_mix_controls_dry_wet_balance() {
     "#;
 
     let mix1_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> drive(5.0, 1.0)
         track test { TestSynth plays note }
         section main { test }
@@ -732,7 +732,7 @@ fn test_drive_mix_controls_dry_wet_balance() {
 fn test_drive_limits_output() {
     // Drive should limit/saturate the output
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = sine(440hz) -> drive(8.0)
         track test { TestSynth plays note }
         section main { test }
@@ -754,7 +754,7 @@ fn test_drive_limits_output() {
 #[test]
 fn test_saturate_positional_mode_and_mix() {
     let dry_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -763,7 +763,7 @@ fn test_saturate_positional_mode_and_mix() {
     "#;
 
     let mix0_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> saturate(0.8, "tube", 0.0)
         track test { TestSynth plays note }
         section main { test }
@@ -772,7 +772,7 @@ fn test_saturate_positional_mode_and_mix() {
     "#;
 
     let tube_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> saturate(0.8, "tube", 1.0)
         track test { TestSynth plays note }
         section main { test }
@@ -781,7 +781,7 @@ fn test_saturate_positional_mode_and_mix() {
     "#;
 
     let hard_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> saturate(0.8, "hard", 1.0)
         track test { TestSynth plays note }
         section main { test }
@@ -820,7 +820,7 @@ fn test_saturate_positional_mode_and_mix() {
 #[test]
 fn test_bitcrush_mix_controls_dry_wet_balance() {
     let dry_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -829,7 +829,7 @@ fn test_bitcrush_mix_controls_dry_wet_balance() {
     "#;
 
     let mix0_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> bitcrush(bits: 4, rate: 0.5, mix: 0.0)
         track test { TestSynth plays note }
         section main { test }
@@ -838,7 +838,7 @@ fn test_bitcrush_mix_controls_dry_wet_balance() {
     "#;
 
     let mix1_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> bitcrush(bits: 4, rate: 0.5, mix: 1.0)
         track test { TestSynth plays note }
         section main { test }
@@ -882,7 +882,7 @@ fn test_bitcrush_mix_controls_dry_wet_balance() {
 fn test_wavefolder_adds_harmonics() {
     // Wavefolder should add harmonics to the signal
     let no_fold = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = sine(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -891,7 +891,7 @@ fn test_wavefolder_adds_harmonics() {
     "#;
 
     let with_fold = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = sine(440hz) -> wavefold(3.0)
         track test { TestSynth plays note }
         section main { test }
@@ -921,7 +921,7 @@ fn test_wavefolder_adds_harmonics() {
 fn test_wavefolder_increases_spectral_complexity() {
     // Higher fold amount should increase spectral complexity
     let low_fold = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = sine(440hz) -> wavefold(1.5)
         track test { TestSynth plays note }
         section main { test }
@@ -930,7 +930,7 @@ fn test_wavefolder_increases_spectral_complexity() {
     "#;
 
     let high_fold = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = sine(440hz) -> wavefold(5.0)
         track test { TestSynth plays note }
         section main { test }
@@ -960,7 +960,7 @@ fn test_wavefolder_increases_spectral_complexity() {
 #[test]
 fn test_wavefolder_named_args_mix_zero_is_transparent() {
     let dry_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -969,7 +969,7 @@ fn test_wavefolder_named_args_mix_zero_is_transparent() {
     "#;
 
     let folded_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> wavefold(amount: 3.0, symmetry: 0.2, mix: 0.0, oversample: 4)
         track test { TestSynth plays note }
         section main { test }
@@ -1003,7 +1003,7 @@ fn test_compressor_reduces_dynamic_range() {
     // We'll test by comparing peak/RMS ratio (crest factor)
 
     let no_compression = r#"
-        pattern loud { A4:1/4 }
+        pattern loud = { A4:1/4 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.05, 0.0, 0.001)
         }
@@ -1014,7 +1014,7 @@ fn test_compressor_reduces_dynamic_range() {
     "#;
 
     let with_compression = r#"
-        pattern loud { A4:1/4 }
+        pattern loud = { A4:1/4 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.05, 0.0, 0.001)
         }
@@ -1052,7 +1052,7 @@ fn test_compressor_reduces_dynamic_range() {
 fn test_compressor_preserves_signal() {
     // Compressor should not kill the signal completely
     let source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz)
         track test {
             TestSynth plays note
@@ -1081,7 +1081,7 @@ fn test_compressor_preserves_signal() {
 fn test_stutter_modifies_signal() {
     // Stutter should modify the signal (repeat segments)
     let no_stutter = r#"
-        pattern melody { C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4 }
+        pattern melody = { C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays melody }
         section main { test }
@@ -1090,7 +1090,7 @@ fn test_stutter_modifies_signal() {
     "#;
 
     let with_stutter = r#"
-        pattern melody { C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4 }
+        pattern melody = { C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4 }
         synth TestSynth = saw(440hz)
         track test {
             TestSynth plays melody
@@ -1136,7 +1136,7 @@ fn test_stutter_modifies_signal() {
 fn test_multiple_effects_chain() {
     // Multiple effects should combine without issues
     let source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz)
         track test {
             TestSynth plays note
@@ -1161,7 +1161,7 @@ fn test_multiple_effects_chain() {
 fn test_effects_do_not_introduce_dc_offset() {
     // Effects should not introduce significant DC offset
     let source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz) -> drive(3.0) -> wavefold(2.0)
         track test { TestSynth plays note }
         section main { test }
@@ -1194,7 +1194,7 @@ fn test_effects_do_not_introduce_dc_offset() {
 fn test_chorus_creates_movement() {
     // Chorus should add spectral movement over time
     let no_chorus = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -1203,7 +1203,7 @@ fn test_chorus_creates_movement() {
     "#;
 
     let with_chorus = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test {
             TestSynth plays note
@@ -1228,7 +1228,7 @@ fn test_chorus_creates_movement() {
 #[test]
 fn test_doubler_modifies_vocal_like_signal() {
     let dry_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> hpf(320hz, 0.16)
         track test { TestSynth plays note }
         section main { test }
@@ -1237,7 +1237,7 @@ fn test_doubler_modifies_vocal_like_signal() {
     "#;
 
     let doubled_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> hpf(320hz, 0.16) -> doubler(time: 0.024, depth: 0.004, rate: 0.35, mix: 0.55)
         track test { TestSynth plays note }
         section main { test }
@@ -1281,7 +1281,7 @@ fn test_effects_maintain_reasonable_levels() {
     ];
 
     let dry_source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -1295,7 +1295,7 @@ fn test_effects_maintain_reasonable_levels() {
     for (name, fx_line) in effects_to_test {
         let source = format!(
             r#"
-            pattern note {{ A4:1 }}
+            pattern note = {{ A4:1 }}
             synth TestSynth = saw(440hz)
             track test {{
                 TestSynth plays note

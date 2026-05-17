@@ -16,7 +16,7 @@ const SAMPLE_RATE: f64 = 44100.0;
 #[test]
 fn test_lpf_cuts_highs() {
     let no_filter = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise()
         track test { TestSynth plays note }
         section main { test }
@@ -25,7 +25,7 @@ fn test_lpf_cuts_highs() {
     "#;
 
     let with_filter = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise() -> lpf(1000hz, res: 0.3)
         track test { TestSynth plays note }
         section main { test }
@@ -56,7 +56,7 @@ fn test_lpf_cuts_highs() {
 #[test]
 fn test_lpf_spectral_centroid_reduction() {
     let dry = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -65,7 +65,7 @@ fn test_lpf_spectral_centroid_reduction() {
     "#;
 
     let filtered = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> lpf(800hz, res: 0.5)
         track test { TestSynth plays note }
         section main { test }
@@ -94,7 +94,7 @@ fn test_lpf_spectral_centroid_reduction() {
 #[test]
 fn test_hpf_cuts_lows() {
     let dry = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise()
         track test { TestSynth plays note }
         section main { test }
@@ -103,7 +103,7 @@ fn test_hpf_cuts_lows() {
     "#;
 
     let filtered = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise() -> hpf(1000hz, res: 0.3)
         track test { TestSynth plays note }
         section main { test }
@@ -134,7 +134,7 @@ fn test_hpf_cuts_lows() {
 #[test]
 fn test_hpf_spectral_centroid_increase() {
     let dry = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -143,7 +143,7 @@ fn test_hpf_spectral_centroid_increase() {
     "#;
 
     let filtered = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> hpf(800hz, res: 0.3)
         track test { TestSynth plays note }
         section main { test }
@@ -172,7 +172,7 @@ fn test_hpf_spectral_centroid_increase() {
 #[test]
 fn test_bpf_passes_band() {
     let dry = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise()
         track test { TestSynth plays note }
         section main { test }
@@ -181,7 +181,7 @@ fn test_bpf_passes_band() {
     "#;
 
     let filtered = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise() -> bpf(1000hz, q: 2.0)
         track test { TestSynth plays note }
         section main { test }
@@ -227,7 +227,7 @@ fn test_bpf_passes_band() {
 #[test]
 fn test_filter_resonance_creates_peak() {
     let low_res = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise() -> lpf(1000hz, res: 0.1)
         track test { TestSynth plays note }
         section main { test }
@@ -236,7 +236,7 @@ fn test_filter_resonance_creates_peak() {
     "#;
 
     let high_res = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise() -> lpf(1000hz, res: 0.9)
         track test { TestSynth plays note }
         section main { test }
@@ -268,7 +268,7 @@ fn test_filter_resonance_creates_peak() {
 #[test]
 fn test_ladder_filter_basic() {
     let dry = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -277,7 +277,7 @@ fn test_ladder_filter_basic() {
     "#;
 
     let filtered = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> ladder(800hz, res: 0.5)
         track test { TestSynth plays note }
         section main { test }
@@ -307,7 +307,7 @@ fn test_ladder_filter_basic() {
 #[test]
 fn test_ladder_steeper_than_regular_lpf() {
     let lpf = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise() -> lpf(1000hz, res: 0.3)
         track test { TestSynth plays note }
         section main { test }
@@ -316,7 +316,7 @@ fn test_ladder_steeper_than_regular_lpf() {
     "#;
 
     let ladder = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise() -> ladder(1000hz, res: 0.3)
         track test { TestSynth plays note }
         section main { test }
@@ -355,7 +355,7 @@ fn test_ladder_steeper_than_regular_lpf() {
 #[test]
 fn test_filter_chain() {
     let single = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> lpf(2000hz, res: 0.3)
         track test { TestSynth plays note }
         section main { test }
@@ -364,7 +364,7 @@ fn test_filter_chain() {
     "#;
 
     let double = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> lpf(2000hz, res: 0.3) -> lpf(2000hz, res: 0.3)
         track test { TestSynth plays note }
         section main { test }
@@ -393,7 +393,7 @@ fn test_filter_chain() {
 #[test]
 fn test_comb_modifies_timbre() {
     let dry = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -402,7 +402,7 @@ fn test_comb_modifies_timbre() {
     "#;
 
     let combed = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> comb(time: 0.013, feedback: 0.48, damping: 0.30, mix: 1.0)
         track test { TestSynth plays note }
         section main { test }
@@ -433,7 +433,7 @@ fn test_comb_modifies_timbre() {
 #[test]
 fn test_filter_does_not_clip() {
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> lpf(500hz, res: 0.95)
         track test { TestSynth plays note }
         section main { test }
@@ -460,7 +460,7 @@ fn test_all_filters_produce_output() {
     for (name, synth_def) in filters {
         let source = format!(
             r#"
-            pattern note {{ A4:2 }}
+            pattern note = {{ A4:2 }}
             {}
             track test {{ TestSynth plays note }}
             section main {{ test }}

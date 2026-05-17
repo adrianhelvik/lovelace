@@ -7,42 +7,42 @@
 
 const BPM = 124
 
-pattern vox_lead_a {
+pattern vox_lead_a = {
   A4:1/2 >> C5:1/2 >> E5:1/2 >> C5:1/2
   >> G4:1/2 >> A4:1/2 >> C5:1/2 >> E5:1/2
 }
 
-pattern vox_lead_b {
+pattern vox_lead_b = {
   E5:1/4 >> G5:1/4 >> A5:1/2 >> G5:1/2
   >> E5:1/4 >> D5:1/4 >> C5:1/2 >> A4:1/2
 }
 
-pattern vox_harmony {
+pattern vox_harmony = {
   E4:1/2 >> G4:1/2 >> C5:1/2 >> G4:1/2
   >> D4:1/2 >> E4:1/2 >> G4:1/2 >> C5:1/2
 }
 
-pattern bass_line {
+pattern bass_line = {
   A2:1/2 >> A2:1/2 >> C3:1/2 >> E3:1/2
   >> G2:1/2 >> G2:1/2 >> A2:1/2 >> C3:1/2
 }
 
-pattern chord_plucks {
+pattern chord_plucks = {
   A3:1/4 >> C4:1/4 >> E4:1/4 >> C4:1/4
   >> G3:1/4 >> B3:1/4 >> D4:1/4 >> B3:1/4
 }
 
-pattern kick_pat {
+pattern kick_pat = {
   C2:1/4 >> r:1/4 >> C2:1/4 >> r:1/4
   >> C2:1/4 >> r:1/4 >> C2:1/4 >> r:1/4
 }
 
-pattern snare_pat {
+pattern snare_pat = {
   r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4
   >> r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4
 }
 
-pattern hat_pat {
+pattern hat_pat = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }

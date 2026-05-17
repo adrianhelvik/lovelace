@@ -33,24 +33,24 @@ synth wobble {
 // --- Patterns --------------------------------------------------------------
 
 // Bass: driving eighth-note riff
-pattern bass_riff {
+pattern bass_riff = {
   E2:1/8 >> E2:1/8 >> G2:1/8 >> A2:1/8
   >> B2:1/8 >> A2:1/8 >> G2:1/8 >> E2:1/8
 }
 
 // Pad: polyphonic chords (tests Phase 4 voice cloning)
-pattern pad_chords {
+pattern pad_chords = {
   [E3 G3 B3]:2 >> [C3 E3 G3]:2
 }
 
 // Lead melody over the top
-pattern lead_melody {
+pattern lead_melody = {
   B4:1/4 >> E5:1/4 >> D5:1/8 >> B4:1/8 >> A4:1/4
   >> G4:1/4 >> A4:1/4 >> B4:1/2
 }
 
 // Wobble: sustained low note for the drop
-pattern wobble_line {
+pattern wobble_line = {
   E1:4
 }
 

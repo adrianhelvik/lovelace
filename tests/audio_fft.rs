@@ -293,7 +293,7 @@ pub fn find_harmonics(
 #[test]
 fn test_single_note_c4_pitch() {
     let source = r#"
-        pattern note {
+        pattern note = {
             C4:1
         }
         synth TestSynth = saw(440hz)
@@ -341,7 +341,7 @@ fn test_single_note_c4_pitch() {
 fn test_melody_ascending_pitches() {
     // Test C4 -> E4 -> G4 -> C5 ascending melody
     let source = r#"
-        pattern melody {
+        pattern melody = {
             C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4
         }
         synth TestSynth = saw(440hz)
@@ -405,7 +405,7 @@ fn test_melody_ascending_pitches() {
 fn test_chord_simultaneous_pitches() {
     // Test a C major chord (C4, E4, G4 simultaneously)
     let source = r#"
-        pattern chord {
+        pattern chord = {
             [C4 E4 G4]:1
         }
         synth TestSynth = saw(440hz)
@@ -450,7 +450,7 @@ fn test_chord_simultaneous_pitches() {
 fn test_silence_between_notes() {
     // Test that there's decay/silence between notes (simpler than explicit rest)
     let source = r#"
-        pattern notes {
+        pattern notes = {
             C4:1/8 >> E4:1/8
         }
         synth TestSynth = saw(440hz)
@@ -498,7 +498,7 @@ fn test_octave_relationship() {
 #[test]
 fn test_voice_synthesis_produces_nonzero_output() {
     let source = r#"
-        pattern note {
+        pattern note = {
             A4:1
         }
         synth TestSynth = saw(440hz)

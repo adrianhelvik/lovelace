@@ -113,22 +113,17 @@ impl<'a> Parser<'a> {
 
     /// Parse a note/rest *duration* expression.
     ///
-    /// Equivalent to `parse_expr_with_precedence(Precedence::Factor)` for the
-    /// arithmetic it accepts (`1/4`, `1.5 * 2`, `(1/8)`, …), but a trailing
-    /// `(` is **not** consumed as a call. In `C4:1/4(velocity: 0.8)` the
-    /// `(...)` is a note-attribute list; the generic expression parser would
-    /// otherwise read it as `(1/4)(velocity: 0.8)` — silently dropping the
-    /// attribute, or erroring `cannot call int` for `[C4]:1(velocity: 0.8)`.
-    /// See PL-000018.
+    /// Accepts atomic duration forms — a ratio token like `1/4`, an integer
+    /// like `8`, a parenthesised expression like `(1/4 + 1/8)`, or a duration
+    /// literal like `1bar`. A trailing `(` is **not** consumed as a call:
+    /// in `C4:1/4(velocity: 0.8)` the `(...)` is a note-attribute list, not
+    /// a function call on the ratio (PL-000018).
+    ///
+    /// `*` is reserved at this position for pattern repetition (`C4:1/4 * 2`
+    /// = two quarter notes), so this routine stops before any Factor-level
+    /// infix op. Users who want duration arithmetic can wrap in parens.
     pub(crate) fn parse_pattern_duration(&mut self) -> Result<Spanned<Expr>, ParseError> {
-        let mut left = self.parse_prefix()?;
-        while let Some(prec) = infix_precedence(&self.peek().kind) {
-            if prec < Precedence::Factor {
-                break;
-            }
-            left = self.parse_infix(left, prec)?;
-        }
-        Ok(left)
+        self.parse_prefix()
     }
 
     /// Parse an expression with a minimum precedence.

@@ -5,34 +5,34 @@
 
 const BPM = 138
 
-pattern kick_grid {
+pattern kick_grid = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern snare_grid {
+pattern snare_grid = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern hat_grid {
+pattern hat_grid = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }
 
-pattern bass_cycle {
+pattern bass_cycle = {
   D2:1/4 >> F2:1/8 >> A2:1/8 >> C3:1/4
   >> A2:1/8 >> F2:1/8 >> D2:1/4 >> D2:1/4
 }
 
-pattern bass_push {
+pattern bass_push = {
   D2:1/8 >> D2:1/8 >> F2:1/8 >> A2:1/8
   >> C3:1/8 >> A2:1/8 >> F2:1/8 >> D2:1/8
 }
 
-pattern stab_line {
+pattern stab_line = {
   A4:1/8 >> C5:1/8 >> D5:1/4 >> F5:1/8 >> D5:1/8 >> C5:1/4
 }
 
-pattern pad_chords {
+pattern pad_chords = {
   [D3 F3 A3]:2 >> [C3 E3 G3]:2
 }
 

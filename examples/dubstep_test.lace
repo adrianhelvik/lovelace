@@ -8,7 +8,7 @@ synth wobble {
 }
 
 // Pattern
-pattern bass_line { C2:2bars }
+pattern bass_line = { C2:2bars }
 
 // Track
 track bass { wobble plays bass_line }

@@ -254,26 +254,26 @@ fn build_riser(duration: Duration, intensity: float) -> Effect {
 // Patterns
 // -----------------------------------------------------------------------------
 
-pattern drop_bass {
+pattern drop_bass = {
   F1:1/8(dirt: 0.3) >> F1:1/16(dirt: 0.5) >> F1:1/16(dirt: 0.7)
   >> r:1/8
   >> Ab1:1/8(dirt: 0.4) >> r:1/8
   >> F1:1/4(dirt: 0.8)
 }
 
-pattern drop_bass_variation {
+pattern drop_bass_variation = {
   drop_bass
   |> every(4, reverse)
   |> every(8, |p| p |> stutter(1/32, times: 4))
 }
 
-pattern lead_melody {
+pattern lead_melody = {
   r:1/8 >> F5:1/8(intensity: 0.5) >> Ab5:1/8(intensity: 0.6)
   >> C6:1/4(intensity: 0.8) >> Bb5:1/8(intensity: 0.7) >> Ab5:1/8
   >> G5:1/4(intensity: 0.5) >> F5:1/4(intensity: 0.4)
 }
 
-pattern pad_chords {
+pattern pad_chords = {
   [F3 Ab3 C4]:2bars
   >> [Db3 F3 Ab3]:2bars
   >> [Eb3 G3 Bb3]:2bars

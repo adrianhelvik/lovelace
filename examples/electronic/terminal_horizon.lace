@@ -5,30 +5,30 @@
 
 const BPM = 150
 
-pattern riff_a {
+pattern riff_a = {
   D2:1/4 >> D2:1/8 >> F2:1/8 >> A2:1/4
   >> C3:1/8 >> A2:1/8 >> F2:1/4 >> D2:1/4
 }
 
-pattern riff_b {
+pattern riff_b = {
   D2:1/8 >> F2:1/8 >> A2:1/8 >> C3:1/8
   >> A2:1/8 >> F2:1/8 >> D2:1/4 >> D2:1/4
 }
 
-pattern subline {
+pattern subline = {
   D1:2 >> C1:2
 }
 
-pattern lead_motif {
+pattern lead_motif = {
   A4:1/8 >> C5:1/8 >> D5:1/4 >> F5:1/8 >> D5:1/8 >> C5:1/4
 }
 
-pattern top_arp {
+pattern top_arp = {
   D5:1/16 >> F5:1/16 >> A5:1/16 >> C6:1/16
   >> A5:1/16 >> F5:1/16 >> D5:1/16 >> C5:1/16
 }
 
-pattern pad_scene {
+pattern pad_scene = {
   [D3 F3 A3]:2 >> [C3 E3 G3]:2
 }
 

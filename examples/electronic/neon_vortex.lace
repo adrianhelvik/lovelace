@@ -5,25 +5,25 @@
 
 const BPM = 142
 
-pattern bass_phrase {
+pattern bass_phrase = {
   F2:1/4 >> F2:1/8 >> G2:1/8 >> A#2:1/4
   >> C3:1/8 >> A#2:1/8 >> G2:1/4 >> F2:1/4
 }
 
-pattern sub_phrase {
+pattern sub_phrase = {
   F1:2 >> C2:2
 }
 
-pattern stab_hook {
+pattern stab_hook = {
   C5:1/8 >> D5:1/8 >> F5:1/4 >> D5:1/4
   >> C5:1/8 >> A#4:1/8 >> C5:1/4 >> D5:1/4
 }
 
-pattern air_pad {
+pattern air_pad = {
   [F3 A3 C4]:2 >> [D3 F3 A3]:2
 }
 
-pattern arp_line {
+pattern arp_line = {
   C5:1/8 >> F5:1/8 >> A5:1/8 >> C6:1/8
   >> A5:1/8 >> F5:1/8 >> D5:1/8 >> C5:1/8
 }

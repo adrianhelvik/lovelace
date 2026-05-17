@@ -5,42 +5,42 @@
 
 const BPM = 150
 
-pattern kick_grid {
+pattern kick_grid = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern kick_drive_grid {
+pattern kick_drive_grid = {
   C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
 }
 
-pattern snare_grid {
+pattern snare_grid = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern hats_grid {
+pattern hats_grid = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern bass_a {
+pattern bass_a = {
   G2:1/8 >> G2:1/8 >> A#2:1/8 >> D3:1/8 >> F3:1/8 >> D3:1/8 >> A#2:1/8 >> G2:1/8
 }
 
-pattern bass_b {
+pattern bass_b = {
   G2:1/4 >> D3:1/8 >> F3:1/8 >> G3:1/4 >> F3:1/8 >> D3:1/8 >> A#2:1/4
 }
 
-pattern arp_a {
+pattern arp_a = {
   D4:1/8 >> F4:1/8 >> A#4:1/8 >> D5:1/8 >> F5:1/8 >> D5:1/8 >> A#4:1/8 >> F4:1/8
 }
 
-pattern arp_b {
+pattern arp_b = {
   F4:1/8 >> A#4:1/8 >> D5:1/8 >> F5:1/8 >> A#5:1/8 >> F5:1/8 >> D5:1/8 >> A#4:1/8
 }
 
-pattern pad_field {
+pattern pad_field = {
   [G3 A#3 D4]:2 >> [F3 A3 C4]:2
 }
 

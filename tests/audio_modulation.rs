@@ -16,7 +16,7 @@ const SAMPLE_RATE: f64 = 44100.0;
 fn test_lfo_modulates_filter() {
     // LFO modulating filter cutoff should create spectral variation
     let no_mod = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = saw(440hz) -> lpf(1000hz, res: 0.5)
         track test { TestSynth plays note }
         section main { test }
@@ -25,7 +25,7 @@ fn test_lfo_modulates_filter() {
     "#;
 
     let with_lfo = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = saw(440hz) -> lpf_mod(1000hz, res: 0.5, mod_depth: 500) {
             mod = lfo(4hz, shape: "sine")
         }
@@ -62,7 +62,7 @@ fn test_lfo_modulates_filter() {
 fn test_lfo_produces_cyclic_variation() {
     // LFO should produce cyclic amplitude variation when modulating amplitude
     let source = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = saw(440hz) {
             amp_mod = lfo(2hz, shape: "sine")
         }
@@ -104,7 +104,7 @@ fn test_lfo_shapes_produce_different_waveforms() {
     for shape in &shapes {
         let source = format!(
             r#"
-            pattern note {{ A4:2 }}
+            pattern note = {{ A4:2 }}
             synth TestSynth = saw(440hz) -> lpf_mod(1000hz, res: 0.3, mod_depth: 400) {{
                 mod = lfo(4hz, shape: "{}")
             }}
@@ -136,7 +136,7 @@ fn test_lfo_shapes_produce_different_waveforms() {
 fn test_lfo_rate_affects_modulation_speed() {
     // Different LFO rates should produce different modulation speeds
     let slow_lfo = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = saw(440hz) {
             amp_mod = lfo(0.5hz, shape: "sine")
         }
@@ -147,7 +147,7 @@ fn test_lfo_rate_affects_modulation_speed() {
     "#;
 
     let fast_lfo = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = saw(440hz) {
             amp_mod = lfo(8hz, shape: "sine")
         }
@@ -203,7 +203,7 @@ fn test_lfo_rate_affects_modulation_speed() {
 fn test_filter_cutoff_modulation() {
     // Modulating filter cutoff should change brightness over time
     let source = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = saw(440hz) -> lpf_mod(500hz, res: 0.6, mod_depth: 1000) {
             mod = lfo(2hz, shape: "sine")
         }
@@ -247,7 +247,7 @@ fn test_filter_cutoff_modulation() {
 fn test_step_sequencer_basic() {
     // Step sequencer should produce output at different steps
     let source = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = saw(440hz) -> lpf_mod(500hz, res: 0.5, mod_depth: 2000) {
             mod = seq([0, 0.5, 1.0, 0.5], div: "1/4")
         }
@@ -271,7 +271,7 @@ fn test_step_sequencer_basic() {
 fn test_step_sequencer_changes_parameter() {
     // Step sequencer should create distinct parameter changes
     let source = r#"
-        pattern note { A4:8 }
+        pattern note = { A4:8 }
         synth TestSynth = saw(440hz) -> lpf_mod(200hz, res: 0.7, mod_depth: 3000) {
             mod = seq([0, 0, 1, 1], div: "1/2")
         }
@@ -324,7 +324,7 @@ fn test_step_sequencer_changes_parameter() {
 fn test_modulation_depth_affects_range() {
     // Higher mod depth should create larger parameter changes
     let low_depth = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> lpf_mod(1000hz, res: 0.5, mod_depth: 200) {
             mod = lfo(4hz, shape: "sine")
         }
@@ -335,7 +335,7 @@ fn test_modulation_depth_affects_range() {
     "#;
 
     let high_depth = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> lpf_mod(1000hz, res: 0.5, mod_depth: 800) {
             mod = lfo(4hz, shape: "sine")
         }
@@ -375,7 +375,7 @@ fn test_modulation_depth_affects_range() {
 fn test_multiple_modulators() {
     // Multiple modulators should work together
     let source = r#"
-        pattern note { A4:4 }
+        pattern note = { A4:4 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.1, 0.2, 0.6, 0.3)
             amp_mod = lfo(3hz, shape: "sine")
@@ -404,7 +404,7 @@ fn test_multiple_modulators() {
 fn test_modulation_does_not_clip() {
     // Modulation should not cause clipping
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) -> lpf_mod(500hz, res: 0.8, mod_depth: 4000) {
             mod = lfo(8hz, shape: "square")
         }

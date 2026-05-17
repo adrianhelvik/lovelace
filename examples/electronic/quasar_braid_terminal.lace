@@ -15,70 +15,70 @@ const TEXTURE_RATE = random(0.32, 0.66)
 const FOLD_AMOUNT = random(2.2, 4.0)
 const FOLD_SYM = random(-0.20, 0.24)
 
-pattern kick_grid {
+pattern kick_grid = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern kick_fill {
+pattern kick_fill = {
   C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
 }
 
-pattern snare_grid {
+pattern snare_grid = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern hats_grid {
+pattern hats_grid = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern hats_open {
+pattern hats_open = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }
 
-pattern perc_clicks {
+pattern perc_clicks = {
   C6:1/16 >> C6:1/16 >> C6:1/8 >> C6:1/8 >> C6:1/4 >> C6:1/4
 }
 
-pattern subline {
+pattern subline = {
   F1:1/4 >> C2:1/8 >> D#2:1/8 >> F1:1/4 >> G1:1/4
 }
 
-pattern bass_a {
+pattern bass_a = {
   F2:1/8 >> F2:1/8 >> G#2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> G#2:1/8 >> F2:1/8
 }
 
-pattern bass_b {
+pattern bass_b = {
   F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> G#2:1/4
 }
 
-pattern bass_c {
+pattern bass_c = {
   F2:1/8 >> C3:1/8 >> D#3:1/8 >> F3:1/8 >> G#3:1/8 >> F3:1/8 >> D#3:1/8 >> C3:1/8
 }
 
-pattern lead_call {
+pattern lead_call = {
   C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> C6:1/4 >> G#5:1/8 >> F5:1/8
 }
 
-pattern lead_reply {
+pattern lead_reply = {
   G#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
 }
 
-pattern arp_glass {
+pattern arp_glass = {
   F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
   >> F6:1/16 >> D#6:1/16 >> C6:1/16 >> G#5:1/16
   >> F5:1/16 >> C6:1/16 >> D#6:1/16 >> F6:1/16
   >> D#6:1/16 >> C6:1/16 >> G#5:1/16 >> F5:1/16
 }
 
-pattern pad_chords {
+pattern pad_chords = {
   [F3 G#3 C4]:2 >> [D#3 G3 A#3]:2
 }
 
-pattern air_sparks {
+pattern air_sparks = {
   C6:1/32 >> D#6:1/32 >> F6:1/32 >> G#6:1/32
   >> C7:1/32 >> G#6:1/32 >> F6:1/32 >> D#6:1/32
   >> C6:1/32 >> D#6:1/32 >> F6:1/32 >> G#6:1/32

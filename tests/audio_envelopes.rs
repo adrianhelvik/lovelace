@@ -17,7 +17,7 @@ const SAMPLE_RATE: f64 = 44100.0;
 fn test_envelope_produces_output() {
     // A synth with ADSR envelope should produce audio
     let source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.01, 0.1, 0.7, 0.2)
         }
@@ -41,7 +41,7 @@ fn test_envelope_produces_output() {
 fn test_envelope_shapes_amplitude() {
     // Envelope should shape the amplitude over time
     let source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.1, 0.2, 0.5, 0.3)
         }
@@ -78,7 +78,7 @@ fn test_envelope_shapes_amplitude() {
 fn test_attack_time_short() {
     // Short attack should reach peak quickly
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.01, 0.1, 0.8, 0.1)
         }
@@ -122,7 +122,7 @@ fn test_attack_time_short() {
 fn test_attack_time_long() {
     // Long attack should take longer to reach peak
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.5, 0.1, 0.8, 0.1)
         }
@@ -167,7 +167,7 @@ fn test_attack_time_long() {
 fn test_decay_reduces_amplitude() {
     // After attack peak, amplitude should decay to sustain level
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.01, 0.3, 0.3, 0.1)
         }
@@ -213,7 +213,7 @@ fn test_decay_reduces_amplitude() {
 fn test_release_fades_to_silence() {
     // After note off, amplitude should fade to silence
     let source = r#"
-        pattern note { A4:1/2 }
+        pattern note = { A4:1/2 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.01, 0.1, 0.8, 0.5)
         }
@@ -277,7 +277,7 @@ fn test_envelope_with_different_curves() {
     // Note: This test assumes curve parameter is available
 
     let linear_env = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.3, 0.2, 0.5, 0.2)
         }
@@ -302,7 +302,7 @@ fn test_envelope_with_different_curves() {
 fn test_envelope_retrigger() {
     // Multiple notes should each trigger their own envelope
     let source = r#"
-        pattern notes { A4:1/4 >> A4:1/4 >> A4:1/4 >> A4:1/4 }
+        pattern notes = { A4:1/4 >> A4:1/4 >> A4:1/4 >> A4:1/4 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.01, 0.05, 0.7, 0.1)
         }
@@ -348,7 +348,7 @@ fn test_envelope_retrigger() {
 fn test_envelope_timing_consistency() {
     // The envelope should produce consistent timing across different notes
     let source = r#"
-        pattern notes { C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4 }
+        pattern notes = { C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.05, 0.1, 0.6, 0.2)
         }
@@ -376,7 +376,7 @@ fn test_envelope_timing_consistency() {
 fn test_very_short_envelope() {
     // Very short envelope should still work
     let source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.001, 0.001, 1.0, 0.001)
         }
@@ -397,7 +397,7 @@ fn test_very_short_envelope() {
 fn test_zero_sustain_envelope() {
     // Zero sustain should decay to silence during note
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.01, 0.3, 0.0, 0.1)
         }
@@ -434,7 +434,7 @@ fn test_zero_sustain_envelope() {
 fn test_full_sustain_envelope() {
     // Full sustain should maintain peak level
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.01, 0.1, 1.0, 0.1)
         }

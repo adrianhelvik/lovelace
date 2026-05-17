@@ -5,47 +5,47 @@
 
 const BPM = 153
 
-pattern kick_a {
+pattern kick_a = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern kick_b {
+pattern kick_b = {
   C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
 }
 
-pattern snare_pat {
+pattern snare_pat = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern hats_a {
+pattern hats_a = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern hats_b {
+pattern hats_b = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }
 
-pattern bass_a {
+pattern bass_a = {
   F2:1/8 >> F2:1/8 >> A2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> A2:1/8 >> F2:1/8
 }
 
-pattern bass_b {
+pattern bass_b = {
   F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> A2:1/4
 }
 
-pattern lead_a {
+pattern lead_a = {
   C5:1/8 >> D#5:1/8 >> F5:1/8 >> G5:1/8 >> A#5:1/4 >> G5:1/8 >> F5:1/8
 }
 
-pattern lead_b {
+pattern lead_b = {
   A#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
 }
 
-pattern pad {
+pattern pad = {
   [F3 A3 C4]:2 >> [D#3 G3 A#3]:2
 }
 

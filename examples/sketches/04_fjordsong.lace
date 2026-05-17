@@ -10,36 +10,36 @@
 const BPM = 104
 
 // E minor pentatonic: E G A B D
-pattern chords_verse  { [E3 B3]:4 >> [E3 B3]:4 >> [D3 A3]:4 >> [D3 A3]:4 }
-pattern chords_chorus { [E3 G3 B3]:4 >> [D3 F#3 A3]:4 >> [G3 B3 D4]:4 >> [E3 G3 B3]:4 }
+pattern chords_verse = { [E3 B3]:4 >> [E3 B3]:4 >> [D3 A3]:4 >> [D3 A3]:4 }
+pattern chords_chorus = { [E3 G3 B3]:4 >> [D3 F#3 A3]:4 >> [G3 B3 D4]:4 >> [E3 G3 B3]:4 }
 
-pattern fiddle_riff {
+pattern fiddle_riff = {
   E4:1 >> G4:1 >> B4:2 >> A4:1 >> G4:1 >> E4:2
   >> D4:1 >> E4:1 >> G4:2 >> A4:1 >> B4:1 >> A4:2
 }
 
-pattern verse_melody {
+pattern verse_melody = {
   E4:2 >> G4:1 >> A4:1 >> B4:2 >> A4:2
   >> G4:2 >> E4:1 >> D4:1 >> E4:4
 }
 
-pattern chorus_hook {
+pattern chorus_hook = {
   B4:1 >> D5:1 >> E5:2 >> D5:1 >> B4:1 >> A4:2
   >> G4:1 >> A4:1 >> B4:2 >> A4:1 >> G4:1 >> E4:2
   >> E4:1 >> G4:1 >> A4:1 >> B4:1 >> D5:4
   >> B4:8
 }
 
-pattern drone   { E2:16 }
-pattern bass_c  { E2:4 >> D2:4 >> G2:4 >> E2:4 }
+pattern drone = { E2:16 }
+pattern bass_c = { E2:4 >> D2:4 >> G2:4 >> E2:4 }
 
-pattern kick_trap {
+pattern kick_trap = {
   C2:1 >> r:1/2 >> C2:1/2 >> r:1 >> C2:1
   >> C2:1/2 >> r:1/2 >> C2:1 >> r:1 >> C2:1
 }
 
-pattern snare_clap { r:1 >> C3:1 >> r:1 >> C3:1 }
-pattern hats_trap  {
+pattern snare_clap = { r:1 >> C3:1 >> r:1 >> C3:1 }
+pattern hats_trap = {
   C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4
   >> C5:1/4 >> C5:1/4 >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/4 >> C5:1/4 >> C5:1/4 >> C5:1/4

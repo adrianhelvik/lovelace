@@ -11,40 +11,40 @@ const BPM = 116
 // Harmonic / Melodic Material
 // -----------------------------------------------------------------------------
 
-pattern chords_verse {
+pattern chords_verse = {
   [A3 C4 E4]:2 >> [F3 A3 C4]:2 >> [C3 E3 G3]:2 >> [G3 B3 D4]:2
 }
 
-pattern chords_chorus {
+pattern chords_chorus = {
   [C4 E4 G4]:2 >> [G3 B3 D4]:2 >> [A3 C4 E4]:2 >> [F3 A3 C4]:2
 }
 
-pattern bass_verse {
+pattern bass_verse = {
   A2:1/2 >> A2:1/2 >> F2:1/2 >> F2:1/2 >> C2:1/2 >> C2:1/2 >> G2:1/2 >> G2:1/2
 }
 
-pattern bass_chorus {
+pattern bass_chorus = {
   C2:1/4 >> C2:1/4 >> G2:1/4 >> G2:1/4
   >> A2:1/4 >> A2:1/4 >> F2:1/4 >> F2:1/4
 }
 
-pattern lead_verse {
+pattern lead_verse = {
   r:1/2 >> C5:1/4 >> D5:1/4 >> E5:1/2 >> r:1/4 >> D5:1/4 >> C5:1/2
 }
 
-pattern lead_hook {
+pattern lead_hook = {
   E5:1/4 >> E5:1/8 >> D5:1/8 >> C5:1/4 >> D5:1/4 >> E5:1/4 >> G5:1/2
 }
 
-pattern lead_double {
+pattern lead_double = {
   C5:1/4 >> D5:1/4 >> E5:1/4 >> G5:1/4 >> E5:1/4 >> D5:1/4 >> C5:1/2
 }
 
-pattern chant_pulse {
+pattern chant_pulse = {
   E5:1/8 >> r:1/8 >> G5:1/8 >> r:1/8 >> A5:1/8 >> r:1/8 >> G5:1/8 >> r:1/8
 }
 
-pattern air_pulses {
+pattern air_pulses = {
   C6:1/8 >> r:1/8 >> C6:1/8 >> r:1/8 >> C6:1/8 >> r:1/8 >> C6:1/8 >> r:1/8
 }
 
@@ -52,19 +52,19 @@ pattern air_pulses {
 // Drum Material
 // -----------------------------------------------------------------------------
 
-pattern kick_verse {
+pattern kick_verse = {
   C2:1/2 >> C2:1/2 >> r:1/2 >> C2:1/2 >> C2:1/2 >> C2:1/2 >> r:1/2 >> C2:1/2
 }
 
-pattern kick_chorus {
+pattern kick_chorus = {
   C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4
 }
 
-pattern snare_backbeat {
+pattern snare_backbeat = {
   r:1/2 >> C3:1/2 >> r:1/2 >> C3:1/2 >> r:1/2 >> C3:1/2 >> r:1/2 >> C3:1/2
 }
 
-pattern hats_16ths {
+pattern hats_16ths = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16

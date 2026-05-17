@@ -6,25 +6,25 @@
 
 const BPM = 146
 
-pattern bass_intro {
+pattern bass_intro = {
   E2:1/2 >> G2:1/2 >> B2:1/2 >> D3:1/2
 }
 
-pattern bass_drop {
+pattern bass_drop = {
   E2:1/4 >> E2:1/8 >> G2:1/8 >> B2:1/4
   >> D3:1/8 >> B2:1/8 >> G2:1/4 >> E2:1/4
 }
 
-pattern lead_hook {
+pattern lead_hook = {
   B4:1/4 >> D5:1/8 >> E5:1/8 >> G5:1/4
   >> E5:1/4 >> D5:1/4 >> B4:1/2
 }
 
-pattern pad_chords {
+pattern pad_chords = {
   [E3 G3 B3]:2 >> [D3 F#3 A3]:2
 }
 
-pattern sub_hold {
+pattern sub_hold = {
   E1:4
 }
 

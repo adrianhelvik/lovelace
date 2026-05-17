@@ -638,6 +638,12 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse a pattern declaration.
+    ///
+    /// Grammar: `pattern Name = pattern_expr`
+    ///
+    /// where `pattern_expr` is either a `{ block }` of pattern elements, or
+    /// a bare pattern expression like `A >> B * 2`. The `=` is required, to
+    /// match the form of `synth Name = ...`.
     fn parse_pattern_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
         let start_token = self.expect(&TokenKind::Pattern)?;
         let start_span = start_token.span;
@@ -645,13 +651,22 @@ impl<'a> Parser<'a> {
         let name_token = self.expect_ident()?;
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
 
-        self.expect(&TokenKind::LBrace)?;
-        let body = self.parse_pattern_body()?;
-        let end_token = self.expect(&TokenKind::RBrace)?;
+        self.expect(&TokenKind::Eq)?;
+
+        let (body, end_span) = if self.check(&TokenKind::LBrace) {
+            self.advance();
+            let body = self.parse_pattern_body()?;
+            let end = self.expect(&TokenKind::RBrace)?;
+            (body, end.span)
+        } else {
+            let elem = self.parse_pattern_element()?;
+            let span = elem.span;
+            (vec![elem], span)
+        };
 
         Ok(Spanned::new(
             Item::Pattern(PatternDecl { name, body }),
-            self.span_from(start_span, end_token.span),
+            self.span_from(start_span, end_span),
         ))
     }
 
@@ -681,13 +696,14 @@ impl<'a> Parser<'a> {
     fn parse_pattern_element(&mut self) -> Result<Spanned<PatternElement>, ParseError> {
         let start_span = self.peek().span;
 
-        // Parse primary element
-        let mut left = self.parse_pattern_primary()?;
+        // Parse primary element, then any repetition (`* N`) on it.
+        // Repetition binds tighter than `>>` so `A >> B * 2` = `A >> (B * 2)`.
+        let mut left = self.parse_pattern_repeat()?;
 
         // Check for sequence operator >>
         while self.check(&TokenKind::DoubleGt) {
             self.advance();
-            let right = self.parse_pattern_primary()?;
+            let right = self.parse_pattern_repeat()?;
 
             // Flatten sequences
             let elements = match left.node {
@@ -731,6 +747,39 @@ impl<'a> Parser<'a> {
         }
 
         Ok(left)
+    }
+
+    /// Parse a pattern primary with an optional trailing `* INT` repetition.
+    ///
+    /// `riff * 4` inlines four copies of `riff` end-to-end. Chains like
+    /// `riff * 2 * 3` apply right-to-left as you'd expect (= 6 copies).
+    fn parse_pattern_repeat(&mut self) -> Result<Spanned<PatternElement>, ParseError> {
+        let mut elem = self.parse_pattern_primary()?;
+        while self.check(&TokenKind::Star) {
+            let star_span = self.peek().span;
+            self.advance();
+            let count_token = self.advance().clone();
+            let count = match count_token.kind {
+                TokenKind::Integer(n) if n > 0 => n as u32,
+                TokenKind::Integer(n) => {
+                    return Err(ParseError::unexpected_token(
+                        vec!["positive integer".to_string()],
+                        format!("{}", n),
+                        count_token.span,
+                    ));
+                }
+                _ => {
+                    return Err(ParseError::unexpected_token(
+                        vec!["positive integer".to_string()],
+                        self.token_to_string(&count_token),
+                        count_token.span,
+                    ));
+                }
+            };
+            let span = self.span_from(elem.span, star_span);
+            elem = Spanned::new(PatternElement::Repeat(Box::new(elem), count), span);
+        }
+        Ok(elem)
     }
 
     fn parse_pattern_primary(&mut self) -> Result<Spanned<PatternElement>, ParseError> {
@@ -1785,7 +1834,7 @@ mod tests {
 
     #[test]
     fn test_pattern() {
-        let result = parse("pattern melody { C4:1/4 >> E4:1/4 >> G4:1/2 }");
+        let result = parse("pattern melody = { C4:1/4 >> E4:1/4 >> G4:1/2 }");
         assert!(result.is_ok());
     }
 
@@ -1847,7 +1896,7 @@ mod tests {
             r#"
             const BPM = 120
             synth lead = saw
-            pattern melody { C4:1/4 }
+            pattern melody = { C4:1/4 }
             "#,
         );
         assert!(result.is_ok());

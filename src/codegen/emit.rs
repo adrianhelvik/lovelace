@@ -1,6 +1,6 @@
 //! HIR to bytecode emission for Lovelace.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::bytecode::OpCode;
@@ -45,6 +45,9 @@ pub struct Compiler {
     parent_locals: Vec<Vec<Local>>,
     /// Stack of parent upvalue descriptors.
     parent_upvalues: Vec<Vec<UpvalueDesc>>,
+    /// Patterns currently being expanded via reference — used to detect cycles
+    /// like `pattern a = b` / `pattern b = a` before they blow the stack.
+    expanding_patterns: HashSet<DefId>,
 }
 
 /// Location of a variable.
@@ -84,6 +87,7 @@ impl Compiler {
             upvalues: Vec::new(),
             parent_locals: Vec::new(),
             parent_upvalues: Vec::new(),
+            expanding_patterns: HashSet::new(),
         }
     }
 
@@ -177,7 +181,9 @@ impl Compiler {
             }
 
             DefKind::Pattern(pat) => {
-                let event_count = self.compile_pattern(&pat, line)?;
+                self.expanding_patterns.insert(def.id);
+                let event_count = self.compile_pattern(&pat, program, line)?;
+                self.expanding_patterns.remove(&def.id);
                 self.emit_byte(OpCode::MakePattern as u8, line);
                 self.emit_u16(event_count as u16, line);
 
@@ -1105,12 +1111,18 @@ impl Compiler {
 
     /// Compile a pattern definition to bytecode.
     /// Returns the number of events compiled.
-    fn compile_pattern(&mut self, pattern: &HirPattern, line: u32) -> Result<usize, CompileError> {
+    fn compile_pattern(
+        &mut self,
+        pattern: &HirPattern,
+        program: &HirProgram,
+        line: u32,
+    ) -> Result<usize, CompileError> {
         let mut event_count = 0;
         let mut current_offset: f64 = 0.0;
 
         for element in &pattern.elements {
-            let events = self.compile_pattern_element(&element.node, &mut current_offset, line)?;
+            let events =
+                self.compile_pattern_element(&element.node, &mut current_offset, program, line)?;
             event_count += events;
         }
 
@@ -1123,6 +1135,7 @@ impl Compiler {
         &mut self,
         element: &HirPatternElement,
         current_offset: &mut f64,
+        program: &HirProgram,
         line: u32,
     ) -> Result<usize, CompileError> {
         match element {
@@ -1230,7 +1243,8 @@ impl Compiler {
             HirPatternElement::Sequence(elements) => {
                 let mut count = 0;
                 for elem in elements {
-                    count += self.compile_pattern_element(&elem.node, current_offset, line)?;
+                    count +=
+                        self.compile_pattern_element(&elem.node, current_offset, program, line)?;
                 }
                 Ok(count)
             }
@@ -1243,7 +1257,8 @@ impl Compiler {
                 for elem in elements {
                     let elem_start = start_offset;
                     *current_offset = elem_start;
-                    count += self.compile_pattern_element(&elem.node, current_offset, line)?;
+                    count +=
+                        self.compile_pattern_element(&elem.node, current_offset, program, line)?;
                     if *current_offset > max_end {
                         max_end = *current_offset;
                     }
@@ -1252,16 +1267,53 @@ impl Compiler {
                 Ok(count)
             }
 
-            HirPatternElement::Reference(_def_id) => {
-                // Pattern references would need to be expanded at runtime
-                // For now, skip them
-                Ok(0)
+            HirPatternElement::Reference(def_id) => {
+                // Inline the referenced pattern's elements at the current offset.
+                // Cycles (`pattern a = b` / `pattern b = a`) would otherwise blow
+                // the stack, so we maintain a visited set of patterns currently
+                // being expanded.
+                if !self.expanding_patterns.insert(*def_id) {
+                    let name = program
+                        .defs
+                        .get(def_id)
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| "<unknown>".into());
+                    return Err(CompileError::new(format!(
+                        "cyclic pattern reference: `{}` ultimately references itself",
+                        name
+                    )));
+                }
+
+                let result = match program.defs.get(def_id).map(|d| &d.kind) {
+                    Some(DefKind::Pattern(target)) => {
+                        let mut count = 0;
+                        for elem in &target.elements {
+                            count += self.compile_pattern_element(
+                                &elem.node,
+                                current_offset,
+                                program,
+                                line,
+                            )?;
+                        }
+                        Ok(count)
+                    }
+                    Some(other) => Err(CompileError::new(format!(
+                        "pattern reference points to non-pattern definition (kind: {:?})",
+                        std::mem::discriminant(other)
+                    ))),
+                    None => Err(CompileError::new(
+                        "pattern reference points to unknown DefId".to_string(),
+                    )),
+                };
+
+                self.expanding_patterns.remove(def_id);
+                result
             }
 
             HirPatternElement::Transform { pattern, transform: _ } => {
                 // Transforms would modify pattern elements
                 // For now, just compile the base pattern
-                self.compile_pattern_element(&pattern.node, current_offset, line)
+                self.compile_pattern_element(&pattern.node, current_offset, program, line)
             }
 
             HirPatternElement::DrumHit {

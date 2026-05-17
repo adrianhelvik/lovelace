@@ -59,9 +59,9 @@ fn test_complex_production_example_render_smoke() {
 fn test_complete_song_structure() {
     // Render a complete multi-section song
     let source = r#"
-        pattern intro_bass { E2:1 >> G2:1 >> A2:1 >> B2:1 }
-        pattern main_bass { E2:1/2 >> E2:1/2 >> G2:1/2 >> A2:1/2 }
-        pattern lead { E4:1/4 >> G4:1/4 >> A4:1/4 >> B4:1/4 >> E5:1 }
+        pattern intro_bass = { E2:1 >> G2:1 >> A2:1 >> B2:1 }
+        pattern main_bass = { E2:1/2 >> E2:1/2 >> G2:1/2 >> A2:1/2 }
+        pattern lead = { E4:1/4 >> G4:1/4 >> A4:1/4 >> B4:1/4 >> E5:1 }
 
         synth Bass = saw(440hz) -> lpf(500hz, res: 0.6)
         synth Lead = square(440hz) -> lpf(2000hz, res: 0.3)
@@ -110,8 +110,8 @@ fn test_complete_song_structure() {
 fn test_song_with_multiple_sections() {
     // Different sections should produce different content
     let source = r#"
-        pattern low { C2:1 }
-        pattern high { C5:1 }
+        pattern low = { C2:1 }
+        pattern high = { C5:1 }
 
         synth SynthLow = saw(440hz) -> lpf(300hz, res: 0.5)
         synth SynthHigh = saw(440hz) -> hpf(1000hz, res: 0.3)
@@ -168,7 +168,7 @@ fn test_song_with_multiple_sections() {
 #[test]
 fn test_master_chain_with_named_fx_args_renders() {
     let source = r#"
-        pattern bass { C2:1/2 >> C2:1/2 >> G2:1/2 >> A2:1/2 }
+        pattern bass = { C2:1/2 >> C2:1/2 >> G2:1/2 >> A2:1/2 }
         synth Bass = saw(440hz) -> lpf(500hz, res: 0.4)
         track bass_track { Bass plays bass }
 
@@ -205,7 +205,7 @@ fn test_master_chain_with_named_fx_args_renders() {
 #[test]
 fn test_bus_master_level_attenuates_routed_track() {
     let dry_source = r#"
-        pattern p { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
+        pattern p = { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
         synth S = saw(440hz) -> lpf(1200hz, res: 0.4)
         track t { S plays p }
         section a { t }
@@ -214,7 +214,7 @@ fn test_bus_master_level_attenuates_routed_track() {
     "#;
 
     let bused_source = r#"
-        pattern p { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
+        pattern p = { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
         synth S = saw(440hz) -> lpf(1200hz, res: 0.4)
         track t { S plays p }
         section a { t }
@@ -250,7 +250,7 @@ fn test_bus_master_level_attenuates_routed_track() {
 #[test]
 fn test_send_track_to_bus_routes_into_master_mix() {
     let dry_source = r#"
-        pattern p { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
+        pattern p = { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
         synth S = saw(440hz) -> lpf(1200hz, res: 0.4)
         track t { S plays p }
         section a { t }
@@ -259,7 +259,7 @@ fn test_send_track_to_bus_routes_into_master_mix() {
     "#;
 
     let send_source = r#"
-        pattern p { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
+        pattern p = { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
         synth S = saw(440hz) -> lpf(1200hz, res: 0.4)
         track t { S plays p }
         section a { t }
@@ -296,7 +296,7 @@ fn test_send_track_to_bus_routes_into_master_mix() {
 #[test]
 fn test_seeded_random_render_is_reproducible() {
     let source = r#"
-        pattern p { A4:1/8 >> C5:1/8 >> E5:1/8 >> G5:1/8 }
+        pattern p = { A4:1/8 >> C5:1/8 >> E5:1/8 >> G5:1/8 }
         synth S = saw(440hz) -> drive(random(0.5, 4.0))
         track t { S plays p }
         section a { t }
@@ -349,7 +349,7 @@ fn test_seeded_random_render_is_reproducible() {
 fn test_parallel_tracks_mix() {
     // Multiple tracks playing simultaneously should all be audible
     let single_track = r#"
-        pattern bass { E2:1 }
+        pattern bass = { E2:1 }
         synth Bass = saw(440hz) -> lpf(500hz, res: 0.5)
         track bass_track { Bass plays bass }
         section main { bass_track }
@@ -358,8 +358,8 @@ fn test_parallel_tracks_mix() {
     "#;
 
     let two_tracks = r#"
-        pattern bass { E2:1 }
-        pattern lead { E4:1 }
+        pattern bass = { E2:1 }
+        pattern lead = { E4:1 }
         synth Bass = saw(440hz) -> lpf(500hz, res: 0.5)
         synth Lead = saw(440hz) -> lpf(2000hz, res: 0.3)
         track bass_track { Bass plays bass }
@@ -400,8 +400,8 @@ fn test_parallel_tracks_mix() {
 fn test_parallel_tracks_spectral_content() {
     // Combined tracks should have spectral content from both sources
     let source = r#"
-        pattern bass { E2:2 }
-        pattern treble { E5:2 }
+        pattern bass = { E2:2 }
+        pattern treble = { E5:2 }
 
         synth Bass = sine(440hz)
         synth Treble = sine(440hz)
@@ -448,7 +448,7 @@ fn test_parallel_tracks_spectral_content() {
 fn test_complex_synth_chain() {
     // Complex synth with multiple processing stages
     let source = r#"
-        pattern note { A3:2 }
+        pattern note = { A3:2 }
 
         synth ComplexBass = supersaw(440hz, voices: 5, detune: 20)
             -> ladder(800hz, res: 0.7)
@@ -486,7 +486,7 @@ fn test_complex_synth_chain() {
 fn test_synth_with_effects_chain() {
     // Synth with multiple track effects
     let source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
 
         synth Lead = saw(440hz)
 
@@ -527,7 +527,7 @@ fn test_synth_with_effects_chain() {
 fn test_basic_synth_and_pattern() {
     // Basic synth with pattern should work
     let source = r#"
-        pattern melody { C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4 }
+        pattern melody = { C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4 }
         synth SimpleSynth = saw(440hz)
         track test { SimpleSynth plays melody }
         section main { test }
@@ -545,7 +545,7 @@ fn test_basic_synth_and_pattern() {
 fn test_synth_with_envelope() {
     // Synth with ADSR should work
     let source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth EnvSynth = saw(440hz) {
             amp_env = adsr(0.01, 0.1, 0.6, 0.3)
         }
@@ -565,7 +565,7 @@ fn test_synth_with_envelope() {
 fn test_synth_with_filter() {
     // Synth with filter should work
     let source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth FilteredSynth = saw(440hz) -> lpf(1000hz, res: 0.5)
         track test { FilteredSynth plays note }
         section main { test }
@@ -595,7 +595,7 @@ fn test_synth_with_filter() {
 fn test_dubstep_bass_foundation() {
     // Basic dubstep-style bass should work
     let source = r#"
-        pattern bass { E2:1/2 >> E2:1/4 >> G2:1/4 }
+        pattern bass = { E2:1/2 >> E2:1/4 >> G2:1/4 }
 
         synth DubBass = supersaw(440hz, voices: 3, detune: 15)
             -> ladder(400hz, res: 0.8)
@@ -636,7 +636,7 @@ fn test_dubstep_bass_foundation() {
 fn test_very_low_frequency() {
     // Very low bass frequencies should work
     let source = r#"
-        pattern subbass { E1:2 }
+        pattern subbass = { E1:2 }
         synth SubBass = sine(440hz)
         track bass { SubBass plays subbass }
         section main { bass }
@@ -655,7 +655,7 @@ fn test_very_low_frequency() {
 fn test_high_frequency() {
     // High frequencies should work
     let source = r#"
-        pattern high { C7:1 }
+        pattern high = { C7:1 }
         synth HighSynth = sine(440hz)
         track high { HighSynth plays high }
         section main { high }
@@ -674,7 +674,7 @@ fn test_high_frequency() {
 fn test_chord_rendering() {
     // Chords should render all notes
     let source = r#"
-        pattern chord { [C4 E4 G4]:1 }
+        pattern chord = { [C4 E4 G4]:1 }
         synth ChordSynth = saw(440hz)
         track chords { ChordSynth plays chord }
         section main { chords }
@@ -707,7 +707,7 @@ fn test_chord_rendering() {
 fn test_long_render_stability() {
     // Longer renders should be stable (no accumulating errors)
     let source = r#"
-        pattern loop { A4:1/4 >> C5:1/4 >> E5:1/4 >> A5:1/4 }
+        pattern loop = { A4:1/4 >> C5:1/4 >> E5:1/4 >> A5:1/4 }
         synth Synth = saw(440hz) -> lpf(2000hz, res: 0.3)
         track main { Synth plays loop }
         section s { main }
@@ -742,7 +742,7 @@ fn test_long_render_stability() {
 fn test_no_dc_offset() {
     // Output should not have significant DC offset
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth Synth = saw(440hz)
         track main { Synth plays note }
         section s { main }
@@ -771,7 +771,7 @@ fn test_no_dc_offset() {
 fn test_symmetric_waveform() {
     // Basic oscillators should produce roughly symmetric waveforms
     let source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth Synth = sine(440hz)
         track main { Synth plays note }
         section s { main }

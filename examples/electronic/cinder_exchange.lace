@@ -5,47 +5,47 @@
 
 const BPM = 149
 
-pattern kick_anchor {
+pattern kick_anchor = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern kick_burst {
+pattern kick_burst = {
   C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
 }
 
-pattern snare_backbeat {
+pattern snare_backbeat = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern hats_machine {
+pattern hats_machine = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern hats_open {
+pattern hats_open = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }
 
-pattern bass_lane_a {
+pattern bass_lane_a = {
   E2:1/8 >> E2:1/8 >> G2:1/8 >> B2:1/8 >> D3:1/8 >> B2:1/8 >> G2:1/8 >> E2:1/8
 }
 
-pattern bass_lane_b {
+pattern bass_lane_b = {
   E2:1/4 >> B2:1/8 >> D3:1/8 >> E3:1/4 >> D3:1/8 >> B2:1/8 >> G2:1/4
 }
 
-pattern lead_shock {
+pattern lead_shock = {
   B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> B5:1/4 >> G5:1/8 >> E5:1/8
 }
 
-pattern lead_response {
+pattern lead_response = {
   G4:1/8 >> B4:1/8 >> D5:1/8 >> E5:1/8 >> G5:1/8 >> E5:1/8 >> D5:1/8 >> B4:1/8
 }
 
-pattern pad_smoke {
+pattern pad_smoke = {
   [E3 G3 B3]:2 >> [D3 F#3 A3]:2
 }
 

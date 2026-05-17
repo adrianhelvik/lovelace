@@ -32,32 +32,32 @@ synth drums = drum_kit(style: "pop")
 // Patterns
 // -----------------------------------------------------------------------------
 
-pattern verse_piano {
+pattern verse_piano = {
   for chord in VERSE_CHORDS {
     [chord.root chord.third chord.fifth]:1bar
   }
 }
 
-pattern verse_guitar {
+pattern verse_guitar = {
   for chord in VERSE_CHORDS {
     chord:1/8 >> r:1/8 >> chord:1/8 >> chord:1/8
     >> r:1/8 >> chord:1/8 >> chord:1/8 >> chord:1/8
   }
 }
 
-pattern verse_bass {
+pattern verse_bass = {
   for chord in VERSE_CHORDS {
     chord.root:1/4 >> r:1/4 >> chord.root:1/4 >> chord.fifth(-1):1/4
   }
 }
 
-pattern chorus_piano {
+pattern chorus_piano = {
   for chord in CHORUS_CHORDS {
     [chord.root chord.third chord.fifth chord.octave]:1bar
   }
 }
 
-pattern chorus_bass {
+pattern chorus_bass = {
   for chord in CHORUS_CHORDS {
     chord.root:1/8 >> chord.root:1/8 >> r:1/4
     >> chord.fifth(-1):1/8 >> chord.root:1/8 >> r:1/4

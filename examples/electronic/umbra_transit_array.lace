@@ -6,55 +6,55 @@
 
 const BPM = 156
 
-pattern kick_foundation {
+pattern kick_foundation = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern kick_impulse {
+pattern kick_impulse = {
   C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
 }
 
-pattern snare_axis {
+pattern snare_axis = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern clap_axis {
+pattern clap_axis = {
   C4:1 >> C4:1 >> C4:1 >> C4:1
 }
 
-pattern hats_tight {
+pattern hats_tight = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern hats_air {
+pattern hats_air = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }
 
-pattern bass_cell_a {
+pattern bass_cell_a = {
   A1:1/8 >> A1:1/8 >> C2:1/8 >> E2:1/8 >> G2:1/8 >> E2:1/8 >> C2:1/8 >> A1:1/8
 }
 
-pattern bass_cell_b {
+pattern bass_cell_b = {
   A1:1/4 >> E2:1/8 >> G2:1/8 >> A2:1/4 >> G2:1/8 >> E2:1/8 >> C2:1/4
 }
 
-pattern lead_main {
+pattern lead_main = {
   E5:1/8 >> G5:1/8 >> A5:1/8 >> C6:1/8 >> E6:1/4 >> C6:1/8 >> A5:1/8
 }
 
-pattern lead_counter {
+pattern lead_counter = {
   C5:1/8 >> E5:1/8 >> G5:1/8 >> A5:1/8 >> C6:1/8 >> A5:1/8 >> G5:1/8 >> E5:1/8
 }
 
-pattern chord_air {
+pattern chord_air = {
   [A3 C4 E4]:2 >> [G3 B3 D4]:2
 }
 
-pattern arp_shards {
+pattern arp_shards = {
   A5:1/16 >> C6:1/16 >> E6:1/16 >> G6:1/16
   >> A6:1/16 >> G6:1/16 >> E6:1/16 >> C6:1/16
   >> A5:1/16 >> C6:1/16 >> E6:1/16 >> G6:1/16

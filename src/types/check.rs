@@ -226,6 +226,7 @@ impl CheckCtx {
                 self.check_pattern_element(&elem.node)?;
                 self.check_expr(&transform.node)
             }
+            ast::PatternElement::Repeat(elem, _) => self.check_pattern_element(&elem.node),
         }
     }
 

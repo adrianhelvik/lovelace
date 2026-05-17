@@ -6,71 +6,71 @@
 
 const BPM = 166
 
-pattern kick_anchor {
+pattern kick_anchor = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern kick_rush {
+pattern kick_rush = {
   C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
 }
 
-pattern snare_grid {
+pattern snare_grid = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern snare_fills {
+pattern snare_fills = {
   C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2 >> C3:1/2
 }
 
-pattern hats_clock {
+pattern hats_clock = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern hats_lift {
+pattern hats_lift = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }
 
-pattern sub_rail {
+pattern sub_rail = {
   F1:1/4 >> F1:1/8 >> C2:1/8 >> D#2:1/4 >> C2:1/8 >> F1:1/8 >> G1:1/4
 }
 
-pattern bass_lane_one {
+pattern bass_lane_one = {
   F2:1/8 >> F2:1/8 >> G#2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> G#2:1/8 >> F2:1/8
 }
 
-pattern bass_lane_two {
+pattern bass_lane_two = {
   F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> G#2:1/4
 }
 
-pattern lead_line_a {
+pattern lead_line_a = {
   C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> C6:1/4 >> G#5:1/8 >> F5:1/8
 }
 
-pattern lead_line_b {
+pattern lead_line_b = {
   G#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
 }
 
-pattern chord_field {
+pattern chord_field = {
   [F3 G#3 C4]:2 >> [D#3 G3 A#3]:2
 }
 
-pattern arp_dust {
+pattern arp_dust = {
   F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
   >> F6:1/16 >> D#6:1/16 >> C6:1/16 >> G#5:1/16
   >> F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
   >> F6:1/16 >> C6:1/16 >> G#5:1/16 >> F5:1/16
 }
 
-pattern stab_cells {
+pattern stab_cells = {
   [F4 G#4 C5]:1/2 >> r:1/2 >> [D#4 G4 A#4]:1/2 >> r:1/2
   >> [F4 G#4 C5]:1/2 >> r:1/2 >> [G#4 C5 D#5]:1/2 >> r:1/2
 }
 
-pattern rim_pulse {
+pattern rim_pulse = {
   C4:1/8 >> r:1/8 >> C4:1/8 >> r:1/8 >> C4:1/8 >> r:1/8 >> C4:1/8 >> r:1/8
 }
 

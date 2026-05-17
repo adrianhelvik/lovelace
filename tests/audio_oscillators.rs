@@ -20,7 +20,7 @@ const SAMPLE_RATE: f64 = 44100.0;
 #[test]
 fn test_sine_is_pure() {
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = sine(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -51,7 +51,7 @@ fn test_sine_is_pure() {
 fn test_saw_has_all_harmonics() {
     // Saw wave should have all harmonics (1/n amplitude)
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -95,7 +95,7 @@ fn test_saw_has_all_harmonics() {
 fn test_square_has_odd_harmonics_only() {
     // Square wave should have only odd harmonics (1, 3, 5, 7, ...)
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = square(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -166,7 +166,7 @@ fn test_square_has_odd_harmonics_only() {
 #[test]
 fn test_triangle_has_odd_harmonics_with_steep_rolloff() {
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = triangle(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -214,7 +214,7 @@ fn test_triangle_has_odd_harmonics_with_steep_rolloff() {
 fn test_supersaw_is_richer_than_single_saw() {
     // Supersaw with multiple voices should have broader spectral content
     let single_saw = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -223,7 +223,7 @@ fn test_supersaw_is_richer_than_single_saw() {
     "#;
 
     let supersaw = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = supersaw(440hz, voices: 7, detune: 25)
         track test { TestSynth plays note }
         section main { test }
@@ -259,7 +259,7 @@ fn test_supersaw_is_richer_than_single_saw() {
 fn test_supersaw_detune_creates_beating() {
     // With detune, supersaw should show spectral variation over time (beating)
     let no_detune = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = supersaw(440hz, voices: 7, detune: 0)
         track test { TestSynth plays note }
         section main { test }
@@ -268,7 +268,7 @@ fn test_supersaw_detune_creates_beating() {
     "#;
 
     let with_detune = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = supersaw(440hz, voices: 7, detune: 50)
         track test { TestSynth plays note }
         section main { test }
@@ -319,7 +319,7 @@ fn test_oscillator_frequency_accuracy() {
     for (expected_freq, note) in test_freqs {
         let source = format!(
             r#"
-            pattern note {{ {}:2 }}
+            pattern note = {{ {}:2 }}
             synth TestSynth = saw(440hz)
             track test {{ TestSynth plays note }}
             section main {{ test }}
@@ -373,7 +373,7 @@ fn test_oscillator_output_levels() {
     for (name, synth_def, min_rms, min_rms_peak_ratio) in oscillators {
         let source = format!(
             r#"
-            pattern note {{ A4:2 }}
+            pattern note = {{ A4:2 }}
             {}
             track test {{ TestSynth plays note }}
             section main {{ test }}
@@ -413,7 +413,7 @@ fn test_oscillator_output_levels() {
 #[test]
 fn test_pluck_has_fast_attack_and_decay_tail() {
     let source = r#"
-        pattern note { A4:1 }
+        pattern note = { A4:1 }
         synth TestSynth = pluck(440hz, decay: 0.989, damping: 0.28, excite: 1.0)
         track test { TestSynth plays note }
         section main { test }
@@ -444,7 +444,7 @@ fn test_pluck_has_fast_attack_and_decay_tail() {
 fn test_saw_harmonic_decay() {
     // Saw wave harmonics should decay as 1/n
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = saw(440hz)
         track test { TestSynth plays note }
         section main { test }
@@ -490,7 +490,7 @@ fn test_saw_harmonic_decay() {
 fn test_noise_is_broadband() {
     // Noise should have energy across the spectrum
     let source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise()
         track test { TestSynth plays note }
         section main { test }
@@ -531,7 +531,7 @@ fn test_noise_is_broadband() {
 #[test]
 fn test_pink_noise_has_low_frequency_tilt() {
     let white_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise()
         track test { TestSynth plays note }
         section main { test }
@@ -540,7 +540,7 @@ fn test_pink_noise_has_low_frequency_tilt() {
     "#;
 
     let pink_source = r#"
-        pattern note { A4:2 }
+        pattern note = { A4:2 }
         synth TestSynth = noise("pink")
         track test { TestSynth plays note }
         section main { test }
@@ -575,7 +575,7 @@ fn test_pink_noise_has_low_frequency_tilt() {
 #[test]
 fn test_glottal_has_voiced_harmonic_structure() {
     let sine_source = r#"
-        pattern note { A3:2 }
+        pattern note = { A3:2 }
         synth TestSynth = sine(220hz)
         track test { TestSynth plays note }
         section main { test }
@@ -584,7 +584,7 @@ fn test_glottal_has_voiced_harmonic_structure() {
     "#;
 
     let glottal_source = r#"
-        pattern note { A3:2 }
+        pattern note = { A3:2 }
         synth TestSynth = glottal(220hz, 0.20, 0.72)
         track test { TestSynth plays note }
         section main { test }

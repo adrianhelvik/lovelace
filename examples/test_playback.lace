@@ -3,7 +3,7 @@
 
 const BPM = 120
 
-pattern melody {
+pattern melody = {
   C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4
 }
 

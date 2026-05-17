@@ -629,6 +629,15 @@ impl<'a> Importer<'a> {
                 // — we drop it and just expand the inner pattern.
                 self.expand_element(&inner.node, start_beats, out, seen)
             }
+            PatternElement::Repeat(inner, count) => {
+                // `inner * N` lays N copies end-to-end starting at `start_beats`.
+                let mut cursor = 0.0_f64;
+                for _ in 0..*count {
+                    cursor +=
+                        self.expand_element(&inner.node, start_beats + cursor, out, seen);
+                }
+                cursor
+            }
         }
     }
 

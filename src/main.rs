@@ -2234,7 +2234,7 @@ mod tests {
     #[test]
     fn test_analyze_example_source_counts_bus_and_master() {
         let src = r#"
-            pattern p { C4:1 }
+            pattern p = { C4:1 }
             synth S = saw(440hz)
             track t { S plays p }
             section a { t }

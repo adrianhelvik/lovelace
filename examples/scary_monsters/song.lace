@@ -71,30 +71,30 @@ synth pluck {
 
 // --- Chord Progressions ---
 
-pattern intro_chords {
+pattern intro_chords = {
   [E3 B3 E4]:4 >> [C3 G3 C4]:4
   >> [G3 B3 D4]:4 >> [D3 A3 D4]:4
 }
 
-pattern verse_chords {
+pattern verse_chords = {
   [E3 B3]:2 >> [E3 G3]:2
   >> [C3 G3]:2 >> [C3 E3]:2
   >> [G3 D4]:2 >> [G3 B3]:2
   >> [D3 A3]:2 >> [D3 F#3]:2
 }
 
-pattern breakdown_chords {
+pattern breakdown_chords = {
   [E3 B3 E4]:8
 }
 
 // --- Melodies ---
 
-pattern intro_melody {
+pattern intro_melody = {
   r:1 >> E5:1/2 >> D5:1/4 >> B4:1/4
   >> r:1/2 >> G4:1/4 >> A4:1/4 >> B4:1
 }
 
-pattern drop_melody {
+pattern drop_melody = {
   E5:1/8 >> E5:1/8 >> D5:1/8 >> E5:1/8
   >> r:1/4 >> G5:1/4
   >> E5:1/4 >> D5:1/4 >> B4:1/2
@@ -103,30 +103,30 @@ pattern drop_melody {
 // --- Bass Patterns ---
 
 // The signature dubstep wobble — sustained low notes for LFO to modulate
-pattern wobble_line {
+pattern wobble_line = {
   E1:2 >> E1:2
   >> G1:2 >> E1:2
 }
 
-pattern fast_wobble_line {
+pattern fast_wobble_line = {
   E1:1 >> G1:1 >> E1:1 >> B1:1
   >> E1:1 >> G1:1 >> A1:1 >> E1:1
 }
 
-pattern growl_riff {
+pattern growl_riff = {
   E1:1/4 >> r:1/4 >> E1:1/8 >> E1:1/8 >> G1:1/4
   >> E1:1/4 >> r:1/4 >> B1:1/4 >> A1:1/4
 }
 
-pattern sub_drop {
+pattern sub_drop = {
   E1:4 >> E1:4
 }
 
-pattern reese_line {
+pattern reese_line = {
   E2:4 >> C2:4
 }
 
-pattern build_bass {
+pattern build_bass = {
   E2:1/8 >> E2:1/8 >> E2:1/8 >> E2:1/8
   >> E2:1/8 >> E2:1/8 >> E2:1/8 >> E2:1/8
   >> G2:1/8 >> G2:1/8 >> G2:1/8 >> G2:1/8
@@ -136,41 +136,41 @@ pattern build_bass {
 // --- Drum Patterns ---
 
 // Using synth-based drums (kick = sine w/ pitch sweep, snare = noise burst)
-pattern kick_intro {
+pattern kick_intro = {
   E1:1/4 >> r:1/4 >> E1:1/4 >> r:1/4
   >> E1:1/4 >> r:1/4 >> E1:1/4 >> r:1/4
 }
 
-pattern kick_main {
+pattern kick_main = {
   E1:1/4 >> r:1/8 >> E1:1/8 >> r:1/4 >> E1:1/4
   >> E1:1/4 >> r:1/8 >> E1:1/8 >> r:1/4 >> E1:1/4
 }
 
-pattern kick_heavy {
+pattern kick_heavy = {
   E1:1/8 >> E1:1/8 >> r:1/4 >> E1:1/4 >> E1:1/8 >> E1:1/8
   >> E1:1/8 >> E1:1/8 >> r:1/4 >> E1:1/4 >> E1:1/4
 }
 
-pattern snare_backbeat {
+pattern snare_backbeat = {
   r:1/4 >> E3:1/4 >> r:1/4 >> E3:1/4
   >> r:1/4 >> E3:1/4 >> r:1/4 >> E3:1/4
 }
 
-pattern snare_fill {
+pattern snare_fill = {
   E3:1/8 >> E3:1/8 >> E3:1/8 >> E3:1/8
   >> E3:1/16 >> E3:1/16 >> E3:1/16 >> E3:1/16
   >> E3:1/16 >> E3:1/16 >> E3:1/16 >> E3:1/16
   >> E3:1/16 >> E3:1/16 >> E3:1/16 >> E3:1/16
 }
 
-pattern hat_8ths {
+pattern hat_8ths = {
   E5:1/8 >> E5:1/8 >> E5:1/8 >> E5:1/8
   >> E5:1/8 >> E5:1/8 >> E5:1/8 >> E5:1/8
   >> E5:1/8 >> E5:1/8 >> E5:1/8 >> E5:1/8
   >> E5:1/8 >> E5:1/8 >> E5:1/8 >> E5:1/8
 }
 
-pattern hat_16ths {
+pattern hat_16ths = {
   E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16
   >> E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16
   >> E5:1/16 >> E5:1/16 >> E5:1/16 >> E5:1/16

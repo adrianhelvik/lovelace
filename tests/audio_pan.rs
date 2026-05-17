@@ -3,7 +3,7 @@ use lovelace::{render_to_samples, RenderConfig};
 fn render_stereo_pan(position: f64) -> Vec<f32> {
     let source = format!(
         r#"
-pattern riff {{
+pattern riff = {{
   A4:4
 }}
 
@@ -74,7 +74,7 @@ fn test_track_pan_transform_routes_signal_left_and_right() {
 #[test]
 fn test_default_track_pan_is_centered() {
     let source = r#"
-pattern riff {
+pattern riff = {
   A4:4
 }
 

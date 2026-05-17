@@ -18,21 +18,21 @@ export mod talking = sequence ["a", "e", "i", "o", "a", "i"] @ 1/8
 // Drop Patterns
 // -----------------------------------------------------------------------------
 
-export pattern drop_riff_a {
+export pattern drop_riff_a = {
   E1:1/8(@vowel: ~yoi) >> r:1/8
   >> E1:1/16(@vowel: ~yoi_fast) >> E1:1/16(@vowel: ~yoi_fast) >> r:1/8
   >> E1:1/8(@vowel: ~bree) >> r:1/8
   >> G1:1/4(@vowel: ~yoi)
 }
 
-export pattern drop_riff_b {
+export pattern drop_riff_b = {
   E1:1/16(@vowel: ~yoi_fast) >> E1:1/16 >> E1:1/16 >> r:1/16
   >> E1:1/8(@vowel: ~bree) >> r:1/8
   >> G1:1/8(@vowel: ~yoi) >> F#1:1/8(@vowel: ~bree)
   >> E1:1/4(@vowel: ~talking)
 }
 
-export pattern drop_riff_full {
+export pattern drop_riff_full = {
   drop_riff_a >> drop_riff_b
 }
 
@@ -40,12 +40,12 @@ export pattern drop_riff_full {
 // Breakdown Patterns
 // -----------------------------------------------------------------------------
 
-export pattern breakdown_bass {
+export pattern breakdown_bass = {
   E1:1/4 >> r:1/4 >> E1:1/8 >> G1:1/8 >> r:1/4
   >> E1:1/4 >> r:1/4 >> A1:1/4 >> G1:1/4
 }
 
-export pattern breakdown_wobble {
+export pattern breakdown_wobble = {
   E1:1(@wobble_rate: 1/4)
   >> E1:1(@wobble_rate: 1/8)
   >> G1:1(@wobble_rate: 1/4)
@@ -56,12 +56,12 @@ export pattern breakdown_wobble {
 // Sub Patterns
 // -----------------------------------------------------------------------------
 
-export pattern sub_drop {
+export pattern sub_drop = {
   E0:1/2 >> r:1/4 >> E0:1/4
   >> E0:1/2 >> G0:1/4 >> E0:1/4
 }
 
-export pattern sub_sustain {
+export pattern sub_sustain = {
   E0:4
 }
 
@@ -69,7 +69,7 @@ export pattern sub_sustain {
 // Build Patterns
 // -----------------------------------------------------------------------------
 
-export pattern build_bass {
+export pattern build_bass = {
   E1:1/8 * 8
   >> E1:1/16 * 8
   >> E1:1/32 * 8 |> pitch_rise(semitones: 12, duration: 1bar)
@@ -79,7 +79,7 @@ export pattern build_bass {
 // Growl Bass Patterns
 // -----------------------------------------------------------------------------
 
-export pattern growl_riff {
+export pattern growl_riff = {
   E1:1/8(@dirt: 0.4) >> E1:1/8(@dirt: 0.6)
   >> G1:1/8(@dirt: 0.8) >> E1:1/8(@dirt: 0.5)
   >> r:1/4
@@ -90,12 +90,12 @@ export pattern growl_riff {
 // Reese Patterns
 // -----------------------------------------------------------------------------
 
-export pattern reese_slow {
+export pattern reese_slow = {
   E1:2 >> G1:2
   >> A1:2 >> G1:2
 }
 
-export pattern reese_moving {
+export pattern reese_moving = {
   E1:1/2 >> F#1:1/2 >> G1:1/2 >> F#1:1/2
   >> E1:1/2 >> D1:1/2 >> E1:1
 }

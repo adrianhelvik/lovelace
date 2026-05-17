@@ -2,7 +2,7 @@
 // This tests pattern, synth, track, section, and song compilation
 
 // Simple pattern: C major arpeggio
-pattern melody {
+pattern melody = {
     C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/2
 }
 

@@ -5,41 +5,41 @@
 
 const BPM = 136
 
-pattern kick_a {
+pattern kick_a = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern kick_b {
+pattern kick_b = {
   C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4
   >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/2
 }
 
-pattern snare_back {
+pattern snare_back = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern hats_line {
+pattern hats_line = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern bass_root {
+pattern bass_root = {
   D2:1/4 >> F2:1/8 >> A2:1/8 >> C3:1/4
   >> A2:1/8 >> F2:1/8 >> D2:1/4 >> D2:1/4
 }
 
-pattern bass_rush {
+pattern bass_rush = {
   D2:1/8 >> D2:1/8 >> F2:1/8 >> A2:1/8
   >> C3:1/8 >> A2:1/8 >> F2:1/8 >> D2:1/8
 }
 
-pattern lead_frag {
+pattern lead_frag = {
   A4:1/8 >> C5:1/8 >> D5:1/4 >> F5:1/8 >> D5:1/8 >> C5:1/4
 }
 
-pattern pad_cloud {
+pattern pad_cloud = {
   [D3 F3 A3]:2 >> [C3 E3 G3]:2
 }
 

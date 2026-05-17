@@ -28,12 +28,12 @@ synth pad = sine
 // Patterns
 // -----------------------------------------------------------------------------
 
-pattern melody {
+pattern melody = {
   C4:1/4 >> E4:1/4 >> G4:1/2
   >> A4:1/4 >> G4:1/4 >> E4:1/2
 }
 
-pattern chords {
+pattern chords = {
   [C3 E3 G3]:2 >> [F3 A3 C4]:2
   >> [G3 B3 D4]:2 >> [C3 E3 G3]:2
 }

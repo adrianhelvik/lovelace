@@ -11,55 +11,55 @@ const LEAD_COLOR = random(0.9, 2.4)
 const GLASS_BITS = randomInt(7, 11)
 const GLASS_RATE = random(0.45, 0.80)
 
-pattern kick_main {
+pattern kick_main = {
   C2:1/2 >> C2:1/2 >> C2:1/4 >> C2:1/4 >> C2:1/2
 }
 
-pattern kick_lift {
+pattern kick_lift = {
   C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/4 >> C2:1/8 >> C2:1/8 >> C2:1/2
 }
 
-pattern snare_main {
+pattern snare_main = {
   C3:1 >> C3:1 >> C3:1 >> C3:1
 }
 
-pattern hats_grid {
+pattern hats_grid = {
   C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
   >> C5:1/16 >> C5:1/16 >> C5:1/16 >> C5:1/16
 }
 
-pattern hats_open {
+pattern hats_open = {
   C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
   >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8
 }
 
-pattern subline {
+pattern subline = {
   F1:1/4 >> C2:1/8 >> D#2:1/8 >> F1:1/4 >> G1:1/4
 }
 
-pattern bass_a {
+pattern bass_a = {
   F2:1/8 >> F2:1/8 >> G#2:1/8 >> C3:1/8 >> D#3:1/8 >> C3:1/8 >> G#2:1/8 >> F2:1/8
 }
 
-pattern bass_b {
+pattern bass_b = {
   F2:1/4 >> C3:1/8 >> D#3:1/8 >> F3:1/4 >> D#3:1/8 >> C3:1/8 >> G#2:1/4
 }
 
-pattern lead_phrase {
+pattern lead_phrase = {
   C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> C6:1/4 >> G#5:1/8 >> F5:1/8
 }
 
-pattern lead_reply {
+pattern lead_reply = {
   G#4:1/8 >> C5:1/8 >> D#5:1/8 >> F5:1/8 >> G#5:1/8 >> F5:1/8 >> D#5:1/8 >> C5:1/8
 }
 
-pattern pad_vox {
+pattern pad_vox = {
   [F3 G#3 C4]:2 >> [D#3 G3 A#3]:2
 }
 
-pattern glass_arp {
+pattern glass_arp = {
   F5:1/16 >> G#5:1/16 >> C6:1/16 >> D#6:1/16
   >> F6:1/16 >> D#6:1/16 >> C6:1/16 >> G#5:1/16
   >> F5:1/16 >> C6:1/16 >> D#6:1/16 >> F6:1/16
