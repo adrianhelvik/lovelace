@@ -284,6 +284,62 @@ impl SynthVoicePool {
     }
 }
 
+/// A `Processor` adapter that wraps a `SynthVoicePool` so the pool's output can
+/// flow through the signal graph as a normal node. This is the foundation that
+/// lets per-track polyphonic synths feed buses, sends, and master FX chains —
+/// previously the pool lived outside the graph entirely and its samples were
+/// summed by the engine in a separate code path (see `audio/mod.rs` per-track
+/// rendering). In Sprint α.0 this wrapper is additive: nothing in `AudioEngine`
+/// uses it yet. Later sprints migrate the per-track path onto it.
+pub struct VoicePoolNode {
+    pool: SynthVoicePool,
+}
+
+impl VoicePoolNode {
+    pub fn new(pool: SynthVoicePool) -> Self {
+        Self { pool }
+    }
+
+    pub fn pool(&self) -> &SynthVoicePool {
+        &self.pool
+    }
+
+    pub fn pool_mut(&mut self) -> &mut SynthVoicePool {
+        &mut self.pool
+    }
+
+    pub fn note_on(&mut self, pitch: u8, velocity: f64, adsr: Option<(f64, f64, f32, f64)>) {
+        self.pool.note_on(pitch, velocity, adsr);
+    }
+
+    pub fn note_off(&mut self, pitch: u8) {
+        self.pool.note_off(pitch);
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.pool.active_count()
+    }
+}
+
+impl Processor for VoicePoolNode {
+    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        let mix = self.pool.process(ctx);
+        let len = output.len().min(mix.len());
+        output[..len].copy_from_slice(&mix[..len]);
+        if len < output.len() {
+            output[len..].fill(0.0);
+        }
+    }
+
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+
+    fn reset(&mut self) {}
+
+    fn debug_name(&self) -> &'static str {
+        "VoicePool"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,6 +559,90 @@ mod tests {
         let output = pool.process(&ctx);
         let r = rms(output);
         assert!(r > 0.01, "modulated graph-extracted chain should produce output, got rms={}", r);
+    }
+
+    #[test]
+    fn voice_pool_node_matches_bare_pool_output() {
+        // Wrapping a pool as a Processor must not change its output. If this drifts,
+        // every test downstream of α.1 silently changes meaning.
+        use crate::stdlib::osc::Saw;
+
+        let template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(440.0))];
+        let mut bare = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        let wrapped_pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        let mut node = VoicePoolNode::new(wrapped_pool);
+
+        bare.note_on(69, 0.8, None);
+        node.note_on(69, 0.8, None);
+
+        let ctx = make_ctx(44100.0, 256);
+        let bare_out = bare.process(&ctx).to_vec();
+
+        let mut wrapped_out = vec![0.0f32; 256];
+        let ctx2 = make_ctx(44100.0, 256);
+        node.process(&ctx2, &[], &mut wrapped_out);
+
+        assert_eq!(
+            bare_out, wrapped_out,
+            "VoicePoolNode output must match bare SynthVoicePool output sample-for-sample"
+        );
+    }
+
+    #[test]
+    fn voice_pool_node_audio_flows_through_bus_fx_chain() {
+        // The point of Sprint α.0: a polyphonic voice pool, once wrapped as a graph
+        // node, can be wired into a bus and have its audio actually processed by the
+        // bus's effect chain. This is the missing piece behind PL-000009 for the DAW.
+        use crate::stdlib::osc::Saw;
+        use crate::stdlib::filter::Lpf;
+        use crate::audio::graph::SignalGraph;
+
+        fn render(use_bus_fx: bool) -> f32 {
+            let template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(440.0))];
+            let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+            pool.note_on(69, 0.8, None);
+            let node = VoicePoolNode::new(pool);
+
+            let mut graph = SignalGraph::new(44100.0, 256);
+            let pool_id = graph.add_node(Box::new(node));
+
+            graph.create_bus("master");
+            assert!(graph.send_to_bus(pool_id, "master"));
+
+            let output_id = if use_bus_fx {
+                let lpf_id = graph.add_node(Box::new(Lpf::new(300.0, 0.0)));
+                assert!(graph.set_bus_effects("master", lpf_id));
+                lpf_id
+            } else {
+                graph.get_bus_output("master").expect("bus exists")
+            };
+            graph.set_output(output_id);
+
+            let buffers = Box::leak(Box::new(BufferPool::new(256, 8)));
+            let mut ctx = ProcessContext {
+                sample_rate: 44100.0,
+                block_size: 256,
+                buffers,
+                time_samples: 0,
+                tempo: 120.0,
+                time_sig: (4, 4),
+                mod_sources: None,
+            };
+            let out = graph.process(&mut ctx).expect("graph has output");
+            rms(out)
+        }
+
+        let dry = render(false);
+        let filtered = render(true);
+
+        assert!(dry > 0.01, "dry bus output must produce audio, got rms={}", dry);
+        assert!(filtered > 0.0001, "filtered bus output must not be silent, got rms={}", filtered);
+        assert!(
+            filtered < dry * 0.8,
+            "bus LPF must measurably reduce energy: dry={}, filtered={}",
+            dry,
+            filtered
+        );
     }
 
     #[test]
