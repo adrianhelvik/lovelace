@@ -116,6 +116,54 @@ pub trait Processor: Send {
     }
 }
 
+/// Drive a per-frame mono processor function over a (mono-in-stereo or true
+/// mono) interleaved buffer. The caller provides a `step` closure that takes
+/// one mono dry sample and returns one mono wet sample. The helper writes
+/// that wet sample to every channel of the same frame.
+///
+/// Use this in `Processor::process` impls to gain pair-of-channels stereo
+/// support for free, without each effect having to know about `ctx.channels`.
+/// When the effect needs true per-channel state (real stereo processing), it
+/// should not use this helper and instead iterate frames itself with per-channel
+/// state.
+///
+/// Contract:
+/// - `output.len()` must be a multiple of `ctx.channels.max(1)`.
+/// - Inputs are downmixed to mono (averaged across channels) before `step`.
+/// - The same wet sample is written to every channel of each frame, producing
+///   mono-in-stereo output (L == R).
+pub fn process_per_frame<F>(
+    ctx: &ProcessContext,
+    inputs: &[&[f32]],
+    output: &mut [f32],
+    mut step: F,
+) where
+    F: FnMut(f32) -> f32,
+{
+    let channels = ctx.channels.max(1);
+    let frames = output.len() / channels;
+    let input = inputs.first().copied().unwrap_or(&[]);
+    let inv_ch = 1.0 / channels as f32;
+    for frame_idx in 0..frames {
+        let base = frame_idx * channels;
+        let dry = if input.is_empty() {
+            0.0
+        } else if channels == 1 {
+            input.get(base).copied().unwrap_or(0.0)
+        } else {
+            let mut sum = 0.0;
+            for ch in 0..channels {
+                sum += input.get(base + ch).copied().unwrap_or(0.0);
+            }
+            sum * inv_ch
+        };
+        let wet = step(dry);
+        for ch in 0..channels {
+            output[base + ch] = wet;
+        }
+    }
+}
+
 /// A node in the signal graph.
 pub struct SignalNode {
     pub id: NodeId,
