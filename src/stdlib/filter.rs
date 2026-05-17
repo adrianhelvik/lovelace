@@ -144,18 +144,34 @@ impl Processor for Lpf {
             self.update_coefficients();
         }
 
-        for (i, sample) in output.iter_mut().enumerate() {
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
             if has_modulation {
                 let mod_val = if let Some(gm) = graph_mod {
-                    gm.get(i).copied().unwrap_or(0.0) as f64
+                    let mut sum = 0.0_f64;
+                    for ch in 0..channels {
+                        sum += gm.get(base + ch).copied().unwrap_or(0.0) as f64;
+                    }
+                    sum / channels as f64
                 } else {
-                    self.mod_buffer.get(i).copied().unwrap_or(0.0) as f64
+                    self.mod_buffer.get(frame_idx).copied().unwrap_or(0.0) as f64
                 };
                 let modulated_freq = self.freq + mod_val * self.mod_depth;
                 self.update_coefficients_for_freq(modulated_freq);
             }
 
-            let x = input.get(i).copied().unwrap_or(0.0) as f64;
+            // Downmix input to mono for per-frame filter state.
+            let x = if input.is_empty() {
+                0.0_f64
+            } else {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += input.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            };
 
             let y = self.a0 * x + self.a1 * self.x1 + self.a2 * self.x2
                 - self.b1 * self.y1 - self.b2 * self.y2;
@@ -165,7 +181,10 @@ impl Processor for Lpf {
             self.y2 = self.y1;
             self.y1 = y;
 
-            *sample = y as f32;
+            let wet = y as f32;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -278,9 +297,20 @@ impl Processor for Hpf {
         }
 
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let x = input.get(i).copied().unwrap_or(0.0) as f64;
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            let x = if input.is_empty() {
+                0.0_f64
+            } else {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += input.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            };
 
             let y = self.a0 * x + self.a1 * self.x1 + self.a2 * self.x2
                 - self.b1 * self.y1 - self.b2 * self.y2;
@@ -290,7 +320,10 @@ impl Processor for Hpf {
             self.y2 = self.y1;
             self.y1 = y;
 
-            *sample = y as f32;
+            let wet = y as f32;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -391,9 +424,20 @@ impl Processor for Bpf {
         }
 
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let x = input.get(i).copied().unwrap_or(0.0) as f64;
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            let x = if input.is_empty() {
+                0.0_f64
+            } else {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += input.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            };
 
             let y = self.a0 * x + self.a1 * self.x1 + self.a2 * self.x2
                 - self.b1 * self.y1 - self.b2 * self.y2;
@@ -403,7 +447,10 @@ impl Processor for Bpf {
             self.y2 = self.y1;
             self.y1 = y;
 
-            *sample = y as f32;
+            let wet = y as f32;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -508,9 +555,21 @@ impl Processor for CombFilter {
         }
 
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            // Downmix input to mono
+            let dry = if input.is_empty() {
+                0.0_f32
+            } else {
+                let mut sum = 0.0_f32;
+                for ch in 0..channels {
+                    sum += input.get(base + ch).copied().unwrap_or(0.0);
+                }
+                sum / channels as f32
+            };
 
             let read_pos = if self.write_pos >= self.delay_samples {
                 self.write_pos - self.delay_samples
@@ -524,8 +583,10 @@ impl Processor for CombFilter {
             self.buffer[self.write_pos] = dry + filtered * self.feedback as f32;
             self.write_pos = (self.write_pos + 1) % self.buffer.len();
 
-            let wet = delayed;
-            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
+            let wet = dry * (1.0 - self.mix as f32) + delayed * self.mix as f32;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -614,9 +675,20 @@ impl Processor for Svf {
         let a3 = g * a2;
 
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let v0 = input.get(i).copied().unwrap_or(0.0) as f64;
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            let v0 = if input.is_empty() {
+                0.0_f64
+            } else {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += input.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            };
 
             let v3 = v0 - self.ic2eq;
             let v1 = a1 * self.ic1eq + a2 * v3;
@@ -632,7 +704,10 @@ impl Processor for Svf {
                 FilterMode::Notch => v0 - k * v1,
             };
 
-            *sample = out as f32;
+            let wet = out as f32;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -788,62 +863,69 @@ impl Processor for LadderFilter {
         // 4.0 is the theoretical maximum for Moog ladder, but we allow >1.0 for self-oscillation
         let k = self.resonance * 4.0;
 
-        for (i, sample) in output.iter_mut().enumerate() {
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
             // Apply cutoff modulation if present
             if has_modulation {
                 let mod_val = if let Some(gm) = graph_mod {
-                    gm.get(i).copied().unwrap_or(0.0) as f64
+                    let mut sum = 0.0_f64;
+                    for ch in 0..channels {
+                        sum += gm.get(base + ch).copied().unwrap_or(0.0) as f64;
+                    }
+                    sum / channels as f64
                 } else {
-                    self.mod_buffer.get(i).copied().unwrap_or(0.0) as f64
+                    self.mod_buffer.get(frame_idx).copied().unwrap_or(0.0) as f64
                 };
                 let modulated_freq = self.freq + mod_val * self.mod_depth;
                 self.update_coefficients(modulated_freq);
             }
 
-            let x = input.get(i).copied().unwrap_or(0.0) as f64;
+            // Downmix input to mono for the shared filter state
+            let x = if input.is_empty() {
+                0.0_f64
+            } else {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += input.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            };
 
-            // Apply input drive
             let driven = if self.drive > 0.0 {
                 Self::fast_tanh(x * (1.0 + self.drive * 4.0))
             } else {
                 x
             };
 
-            // Feedback signal from the 4th stage
             let feedback = self.delay[3];
-
-            // Input with resonance feedback
             let input_stage = driven - k * feedback;
-
-            // Process through 4 one-pole lowpass stages with tanh saturation
             let g = self.g;
             let g1 = g / (1.0 + g);
 
-            // Stage 1
             let v1 = g1 * (Self::fast_tanh(input_stage) - self.delay[0]);
             self.stage[0] = v1 + self.delay[0];
             self.delay[0] = self.stage[0] + v1;
 
-            // Stage 2
             let v2 = g1 * (Self::fast_tanh(self.stage[0]) - self.delay[1]);
             self.stage[1] = v2 + self.delay[1];
             self.delay[1] = self.stage[1] + v2;
 
-            // Stage 3
             let v3 = g1 * (Self::fast_tanh(self.stage[1]) - self.delay[2]);
             self.stage[2] = v3 + self.delay[2];
             self.delay[2] = self.stage[2] + v3;
 
-            // Stage 4
             let v4 = g1 * (Self::fast_tanh(self.stage[2]) - self.delay[3]);
             self.stage[3] = v4 + self.delay[3];
             self.delay[3] = self.stage[3] + v4;
 
-            // Output from 4th stage (24dB/octave lowpass)
             let out = self.stage[3];
-
-            // Soft limit output to prevent clipping at high resonance
-            *sample = Self::fast_tanh(out) as f32;
+            let wet = Self::fast_tanh(out) as f32;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
@@ -1024,20 +1106,35 @@ impl Processor for FormantFilter {
             self.update_coefficients(self.morph);
         }
 
-        for (i, sample) in output.iter_mut().enumerate() {
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
             if has_modulation {
                 let mod_val = if let Some(gm) = graph_mod {
-                    gm.get(i).copied().unwrap_or(0.0) as f64
+                    let mut s = 0.0_f64;
+                    for ch in 0..channels {
+                        s += gm.get(base + ch).copied().unwrap_or(0.0) as f64;
+                    }
+                    s / channels as f64
                 } else {
-                    self.mod_buffer.get(i).copied().unwrap_or(0.0) as f64
+                    self.mod_buffer.get(frame_idx).copied().unwrap_or(0.0) as f64
                 };
                 let effective_morph = (self.morph + mod_val * self.mod_depth).clamp(0.0, 1.0);
                 self.update_coefficients(effective_morph);
             }
 
-            let x = input.get(i).copied().unwrap_or(0.0) as f64;
+            let x = if input.is_empty() {
+                0.0_f64
+            } else {
+                let mut s = 0.0_f64;
+                for ch in 0..channels {
+                    s += input.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                s / channels as f64
+            };
 
-            // Process through 3 parallel bandpass filters, sum weighted outputs
             let mut sum = 0.0;
             for band in 0..3 {
                 let coeffs = &self.bands[band];
@@ -1045,7 +1142,10 @@ impl Processor for FormantFilter {
                 sum += y * self.gains[band];
             }
 
-            *sample = sum as f32;
+            let wet = sum as f32;
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
         }
     }
 
