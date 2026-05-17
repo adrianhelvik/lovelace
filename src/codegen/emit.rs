@@ -1470,7 +1470,14 @@ impl Compiler {
                 // Ratio like 1/4 = quarter note = 1 beat
                 (*num as f64 / *denom as f64) * 4.0
             }
-            _ => 1.0, // Default to 1 beat
+            // Bare integers/floats in duration position mean "this many beats",
+            // matching the runtime semantics in PatternEvaluator::value_to_beats.
+            // Before this fix, `C4:2 >> D4:2` advanced the offset only 1 beat
+            // per note while the runtime played each for 2 beats, causing
+            // sequential notes to overlap.
+            HirExpr::Int(n) => *n as f64,
+            HirExpr::Float(f) => *f,
+            _ => 1.0,
         }
     }
 

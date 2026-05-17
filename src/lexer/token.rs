@@ -82,6 +82,7 @@ pub enum FrequencyUnit {
 pub enum DurationUnit {
     Ms,
     S,
+    Beats,
     Bars,
 }
 

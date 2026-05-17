@@ -1044,6 +1044,7 @@ impl LowerCtx {
                 let dur = match unit {
                     DurationUnit::Ms => DurationLiteral::Milliseconds(*value),
                     DurationUnit::S => DurationLiteral::Seconds(*value),
+                    DurationUnit::Beats => DurationLiteral::Beats(*value),
                     DurationUnit::Bars => DurationLiteral::Bars(*value),
                 };
                 HirExpr::Duration(dur)

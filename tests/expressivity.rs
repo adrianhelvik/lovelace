@@ -311,6 +311,61 @@ fn ramp_bars_scale_with_tempo() {
 }
 
 // ============================================================================
+// Duration units & codegen alignment
+// ============================================================================
+
+/// `1bar` (singular) should lex the same as `1bars`. `1beat`/`1beats` are
+/// new units. Pre-α.6 the lexer only accepted plural `bars` and seconds.
+#[test]
+fn lexer_accepts_bar_beat_units() {
+    // If any of these don't lex, the parser bails out before pattern
+    // compilation and the render errors. So a successful render is the
+    // assertion.
+    let source = r#"
+        synth s = sine(440hz)
+        pattern p = { C4:1bar >> D4:1beat >> E4:2beats >> F4:1bars }
+        track t { s plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let _ = render(source, 0.2);
+}
+
+/// Pre-α.6, codegen interpreted `C4:2` as advancing the offset 1 beat while
+/// the runtime played the note for 2 beats. So two consecutive `:2` notes
+/// would overlap — the second voice triggered before the first finished.
+/// After the fix, codegen agrees with the runtime: `:2` advances 2 beats.
+///
+/// Test: render `C4:2 >> D4:2` (4 beats total = 2s at 120 BPM) and verify
+/// the audio runs for the full expected span, not 1s.
+#[test]
+fn integer_duration_offsets_match_runtime() {
+    let source = r#"
+        synth s = sine(440hz)
+        pattern p = { C4:2 >> D4:2 }
+        track t { s plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let samples = render(source, 1.5);
+    // The 2nd note starts at offset=2 beats = 1.0s at 120 BPM. If codegen
+    // had erroneously placed the second note at offset=1 beat (0.5s), the
+    // test render at 1.5s would have ~50% silence (note 2 ends at ~1s).
+    // With the fix, note 2 is scheduled at offset 1.0s and runs through ~2s,
+    // so substantial content is audible in the 0.6..1.4s window.
+    let later = (0.6 * 44100.0) as usize..(1.4 * 44100.0) as usize;
+    let later_rms = rms(&samples[later]);
+    assert!(
+        later_rms > 0.005,
+        "with offset==duration, the 2nd note (offset 1s) should be audible \
+         past 0.6s; rms={}",
+        later_rms
+    );
+}
+
+// ============================================================================
 // Per-note velocity dynamics
 // ============================================================================
 

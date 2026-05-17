@@ -538,6 +538,42 @@ impl<'a> Lexer<'a> {
                 unit: DurationUnit::Bars,
             });
         }
+        // Singular "bar" — must come after "bars" so we don't half-match.
+        // Guard against identifiers like "barrier".
+        if remaining.starts_with("bar")
+            && !remaining[3..].chars().next().map_or(false, |c| c.is_alphanumeric() || c == '_')
+        {
+            self.cursor.advance();
+            self.cursor.advance();
+            self.cursor.advance();
+            let value: f64 = num_str.parse().ok()?;
+            return Some(TokenKind::Duration {
+                value,
+                unit: DurationUnit::Bars,
+            });
+        }
+        if remaining.starts_with("beats") {
+            for _ in 0..5 {
+                self.cursor.advance();
+            }
+            let value: f64 = num_str.parse().ok()?;
+            return Some(TokenKind::Duration {
+                value,
+                unit: DurationUnit::Beats,
+            });
+        }
+        if remaining.starts_with("beat")
+            && !remaining[4..].chars().next().map_or(false, |c| c.is_alphanumeric() || c == '_')
+        {
+            for _ in 0..4 {
+                self.cursor.advance();
+            }
+            let value: f64 = num_str.parse().ok()?;
+            return Some(TokenKind::Duration {
+                value,
+                unit: DurationUnit::Beats,
+            });
+        }
         // 's' must come after 'ms' and 'bars' checks
         if remaining.starts_with('s') && !remaining.starts_with("sample") && !remaining.starts_with("synth") && !remaining.starts_with("section") && !remaining.starts_with("song") {
             self.cursor.advance();
