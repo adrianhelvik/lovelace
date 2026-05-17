@@ -564,6 +564,45 @@ fn fade_in_dims_early_notes() {
     );
 }
 
+/// As of α.11 codegen, `pattern X = a |> t` produces the transformed pattern
+/// at top level. Verify by declaring the fade-in pattern at decl level and
+/// playing it through a track (no inline track-level pipe).
+#[test]
+fn fade_in_works_in_pattern_decl() {
+    let faded = r#"
+        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        pattern build = raw |> fade_in(2beats)
+        synth Test = sine(440hz)
+        track t { Test plays build }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let plain = r#"
+        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        synth Test = sine(440hz)
+        track t { Test plays raw }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+
+    let faded_samples = render(faded, 2.0);
+    let plain_samples = render(plain, 2.0);
+
+    let note1 = (0.05 * 44100.0) as usize..(0.45 * 44100.0) as usize;
+    let faded_note1 = rms(&faded_samples[note1.clone()]);
+    let plain_note1 = rms(&plain_samples[note1]);
+
+    assert!(
+        plain_note1 > faded_note1 * 4.0,
+        "fade_in in pattern decl should silence note 1 \
+         (plain={:.5}, faded={:.5})",
+        plain_note1,
+        faded_note1
+    );
+}
+
 /// `|> fade_out(duration)` is the mirror: notes within `duration` of the end
 /// are dimmed. The same 4-note pattern faded out over 2 beats should leave
 /// notes 1-2 full strength and notes 3-4 dimmed/silent.

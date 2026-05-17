@@ -181,6 +181,40 @@ impl Compiler {
             }
 
             DefKind::Pattern(pat) => {
+                // Special case: pattern body is a single top-level pipeline
+                // transform (`pattern X = a |> t`). The transform doesn't
+                // fit the events-on-stack model — it needs a whole Pattern
+                // value to operate on. So we compile the inner pattern,
+                // wrap it via MakePattern, then apply the transform via the
+                // Arrow opcode (same path Track's `|>` takes at runtime).
+                if pat.elements.len() == 1 {
+                    if let HirPatternElement::Transform { pattern: inner, transform } =
+                        &pat.elements[0].node
+                    {
+                        self.expanding_patterns.insert(def.id);
+                        let mut current_offset = 0.0;
+                        let inner_count = self.compile_pattern_element(
+                            &inner.node,
+                            &mut current_offset,
+                            program,
+                            line,
+                        )?;
+                        self.expanding_patterns.remove(&def.id);
+                        self.emit_byte(OpCode::MakePattern as u8, line);
+                        self.emit_u16(inner_count as u16, line);
+
+                        self.compile_expr(&transform.node, line)?;
+                        self.emit_byte(OpCode::Arrow as u8, line);
+
+                        let name_idx = self.add_string_constant(&def.name);
+                        self.emit_byte(OpCode::DefineGlobal as u8, line);
+                        self.emit_u16(name_idx, line);
+                        self.def_slots
+                            .insert(def.id, VarLocation::Global(def.name.clone()));
+                        return Ok(());
+                    }
+                }
+
                 self.expanding_patterns.insert(def.id);
                 let event_count = self.compile_pattern(&pat, program, line)?;
                 self.expanding_patterns.remove(&def.id);
