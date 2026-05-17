@@ -381,11 +381,18 @@ impl VM {
             Ok(Value::Int(seed))
         });
 
-        // Array functions
+        // Array / pattern length.
+        // For arrays and strings: element count, returned as Int.
+        // For patterns: total duration as `Duration::Beats(n)` so it composes
+        // with anything that accepts a Duration (e.g., `ramp(.., len(verse))`
+        // ramps over exactly the pattern's playback span at the current tempo).
         self.define_native("len", 1, |_, args| match &args[0] {
             Value::Array(arr) => Ok(Value::Int(arr.len() as i64)),
             Value::String(s) => Ok(Value::Int(s.len() as i64)),
-            _ => Err(RuntimeError::new("len() requires array or string")),
+            Value::Pattern(pat) => Ok(Value::Duration(
+                crate::vm::value::DurationRepr::Beats(Self::pattern_length_beats(pat)),
+            )),
+            _ => Err(RuntimeError::new("len() requires array, string, or pattern")),
         });
 
         // Musical functions
@@ -3012,6 +3019,34 @@ impl VM {
         Ok(max_pattern_extent)
     }
 
+    /// Total duration of a pattern in beats — the largest `offset + duration`
+    /// across all its events. Used by `len(pattern)`.
+    ///
+    /// Tempo-dependent duration values (Seconds, Milliseconds) assume the
+    /// codegen-standard 120 BPM here, matching `estimate_duration_beats_from_expr`
+    /// in the compiler. For musical patterns this is rarely the case; bars
+    /// and beats are honoured exactly.
+    fn pattern_length_beats(pattern: &crate::vm::value::PatternValue) -> f64 {
+        const ASSUMED_TEMPO: f64 = 120.0;
+        const ASSUMED_TIME_SIG: (u8, u8) = (4, 4);
+        let mut max_end = 0.0_f64;
+        for event in &pattern.elements {
+            let (offset, dur_value) = match event {
+                crate::vm::value::PatternEvent::Note { offset, duration, .. } => (*offset, duration),
+                crate::vm::value::PatternEvent::Rest { offset, duration } => (*offset, duration),
+                crate::vm::value::PatternEvent::Chord { offset, duration, .. } => (*offset, duration),
+            };
+            let beats =
+                Self::duration_value_to_beats(dur_value, ASSUMED_TEMPO, ASSUMED_TIME_SIG)
+                    .unwrap_or(1.0);
+            let end = offset + beats;
+            if end > max_end {
+                max_end = end;
+            }
+        }
+        max_end
+    }
+
     fn duration_value_to_beats(value: &Value, tempo: f64, time_sig: (u8, u8)) -> Option<f64> {
         match value {
             Value::Duration(repr) => Some(repr.to_seconds(tempo, time_sig) * tempo / 60.0),
@@ -5119,6 +5154,55 @@ mod tests {
     fn test_vm_new() {
         let vm = VM::new();
         assert!(vm.stack.is_empty());
+    }
+
+    #[test]
+    fn pattern_length_sums_event_offsets() {
+        use crate::vm::value::{DurationRepr, PatternEvent, PatternValue};
+
+        // Pattern: C4:1 >> D4:2 >> r:1 — total = 4 beats.
+        let pattern = PatternValue {
+            elements: vec![
+                PatternEvent::Note {
+                    pitch: Value::Int(60),
+                    duration: Value::Int(1),
+                    velocity: 0.8,
+                    offset: 0.0,
+                },
+                PatternEvent::Note {
+                    pitch: Value::Int(62),
+                    duration: Value::Int(2),
+                    velocity: 0.8,
+                    offset: 1.0,
+                },
+                PatternEvent::Rest {
+                    duration: Value::Int(1),
+                    offset: 3.0,
+                },
+            ],
+        };
+        let len = VM::pattern_length_beats(&pattern);
+        assert!((len - 4.0).abs() < 1e-9, "expected 4 beats, got {}", len);
+
+        // Bars/ratio mix: offset 0 with 2 bars = 8 beats, ratio 1/4 at offset 8 = 9 beats.
+        let pat2 = PatternValue {
+            elements: vec![
+                PatternEvent::Note {
+                    pitch: Value::Int(60),
+                    duration: Value::Duration(DurationRepr::Bars(2.0)),
+                    velocity: 0.8,
+                    offset: 0.0,
+                },
+                PatternEvent::Note {
+                    pitch: Value::Int(60),
+                    duration: Value::Ratio { num: 1, denom: 4 },
+                    velocity: 0.8,
+                    offset: 8.0,
+                },
+            ],
+        };
+        let len2 = VM::pattern_length_beats(&pat2);
+        assert!((len2 - 9.0).abs() < 1e-9, "expected 9 beats, got {}", len2);
     }
 
     #[test]

@@ -500,6 +500,58 @@ fn ramp_ease_in_lags_linear() {
 }
 
 // ============================================================================
+// `len(pattern)` introspection
+// ============================================================================
+
+/// `len(pattern)` returns the pattern's total length in beats as a Float.
+/// We exercise it by piping the result into `ramp` as the `over` argument
+/// — the ramp completes exactly when the source pattern ends.
+///
+/// Verification: a long pattern means the ramp opens slowly, so audio is
+/// dimmer at a given probe time than for a short pattern that ramps quickly.
+#[test]
+fn len_of_pattern_can_size_a_ramp() {
+    // Long pattern: 4 bars × 4 beats = 16 beats = 8 s @ 120 BPM.
+    let long_source = r#"
+        pattern reference = { C4:1 * 16 }
+        synth Test = saw(220hz) -> lpf_mod(0hz, ramp(200hz, 4000hz, len(reference)), 1.0, 0.3)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    // Short pattern: 1 quarter note = 1 beat = 0.5 s.
+    let short_source = r#"
+        pattern reference = { C4:1 }
+        synth Test = saw(220hz) -> lpf_mod(0hz, ramp(200hz, 4000hz, len(reference)), 1.0, 0.3)
+        pattern note = { C4:1 }
+        track t { Test plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+
+    let long_samples = render(long_source, 0.5);
+    let short_samples = render(short_source, 0.5);
+
+    // Window 0.30..0.45 s. At this point:
+    //   long ramp (over 8 s):    ~5 % open → cutoff ~390 Hz, mostly closed
+    //   short ramp (over 0.5 s): ~75 % open → cutoff ~3050 Hz, mostly open
+    let window = (0.30 * 44100.0) as usize..(0.45 * 44100.0) as usize;
+    let long_peak = peak_abs(&long_samples[window.clone()]);
+    let short_peak = peak_abs(&short_samples[window]);
+
+    assert!(
+        short_peak > long_peak * 1.4,
+        "len(short_pattern) should produce a faster ramp than len(long_pattern) \
+         (long peak={:.5}, short peak={:.5})",
+        long_peak,
+        short_peak
+    );
+}
+
+// ============================================================================
 // Duration units & codegen alignment
 // ============================================================================
 
