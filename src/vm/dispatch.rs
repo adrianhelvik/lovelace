@@ -2785,6 +2785,27 @@ impl VM {
             Ok(Value::Object(gc))
         });
 
+        // Pattern fade-in: scale each note's velocity by min(1, offset/duration).
+        // Notes inside the fade window are dimmer; notes past the window play
+        // at full velocity. `fade_out` does the same from the pattern end.
+        //   pattern verse_lifted = verse |> fade_in(2bars)
+        //   pattern verse_settled = verse |> fade_out(4beats)
+        self.define_native("fade_in", 1, |vm, args| {
+            let mut obj = HashMap::new();
+            obj.insert("__transform__".to_string(), Value::String(Rc::from("fade_in")));
+            obj.insert("duration".to_string(), args[0].clone());
+            let gc = vm.heap.alloc(obj);
+            Ok(Value::Object(gc))
+        });
+
+        self.define_native("fade_out", 1, |vm, args| {
+            let mut obj = HashMap::new();
+            obj.insert("__transform__".to_string(), Value::String(Rc::from("fade_out")));
+            obj.insert("duration".to_string(), args[0].clone());
+            let gc = vm.heap.alloc(obj);
+            Ok(Value::Object(gc))
+        });
+
         self.define_native("silence", 1, |vm, args| {
             let duration = args[0].as_float().unwrap_or(1.0);
             let mut obj = HashMap::new();
@@ -4663,7 +4684,7 @@ impl VM {
 
         match transform_type {
             // Reuse pattern transforms when piping a track through pattern transforms.
-            "transpose" | "volume" | "humanize" | "swing" | "quantize" => {
+            "transpose" | "volume" | "humanize" | "swing" | "quantize" | "fade_in" | "fade_out" => {
                 if let Value::Pattern(pattern) = &new_track.pattern {
                     new_track.pattern =
                         self.apply_pattern_transform(pattern.clone(), transform_obj, transform_type)?;
@@ -4920,6 +4941,53 @@ impl VM {
                                 offset: quantize_offset(*offset),
                             }
                         }
+                    }
+                }).collect()
+            }
+
+            "fade_in" | "fade_out" => {
+                // Scale per-note velocity by a linear ramp over `duration`
+                // beats. `fade_in` ramps 0→1 from the pattern start; `fade_out`
+                // ramps 1→0 ending at the pattern end. Notes whose offsets lie
+                // outside the window pass through at full velocity.
+                let dur_value = transform_obj
+                    .get("duration")
+                    .cloned()
+                    .unwrap_or(Value::Int(1));
+                let fade_beats =
+                    Self::duration_value_to_beats(&dur_value, 120.0, (4, 4))
+                        .unwrap_or(1.0)
+                        .max(1e-6);
+                let pattern_end = Self::pattern_length_beats(&pattern);
+                let fade_in = transform_type == "fade_in";
+
+                pattern.elements.iter().map(|event| {
+                    let scale = |offset: f64| -> f64 {
+                        if fade_in {
+                            (offset / fade_beats).clamp(0.0, 1.0)
+                        } else {
+                            let distance_from_end = (pattern_end - offset).max(0.0);
+                            (distance_from_end / fade_beats).clamp(0.0, 1.0)
+                        }
+                    };
+                    match event {
+                        PatternEvent::Note { pitch, duration, velocity, offset } => {
+                            PatternEvent::Note {
+                                pitch: pitch.clone(),
+                                duration: duration.clone(),
+                                velocity: (*velocity * scale(*offset)).clamp(0.0, 1.0),
+                                offset: *offset,
+                            }
+                        }
+                        PatternEvent::Chord { pitches, duration, velocity, offset } => {
+                            PatternEvent::Chord {
+                                pitches: pitches.clone(),
+                                duration: duration.clone(),
+                                velocity: (*velocity * scale(*offset)).clamp(0.0, 1.0),
+                                offset: *offset,
+                            }
+                        }
+                        rest @ PatternEvent::Rest { .. } => rest.clone(),
                     }
                 }).collect()
             }

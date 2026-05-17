@@ -500,6 +500,114 @@ fn ramp_ease_in_lags_linear() {
 }
 
 // ============================================================================
+// Pattern fade transforms
+// ============================================================================
+
+/// `|> fade_in(duration)` scales each note's velocity by `min(1, offset/duration)`.
+/// Notes in the fade window play quieter; notes past it play full strength.
+/// We render a 4-note pattern with fade_in(2beats) and verify the early notes
+/// are quieter than the late notes.
+#[test]
+fn fade_in_dims_early_notes() {
+    // 4 quarter notes at 120 BPM = 0.5 s each. Notes at offsets 0, 1, 2, 3.
+    // With fade_in(2beats): scales = 0, 0.5, 1.0, 1.0.
+    // So note 1 is fully silent (vel=0), note 2 half, notes 3-4 full.
+    //
+    // Note: pipeline transforms inside `pattern X = a |> t` are dropped at
+    // codegen (compile_pattern_element::Transform is currently a no-op).
+    // The Transform is honoured when applied at the track level — at
+    // runtime the Arrow/Pipe opcode dispatches through apply_pattern_transform.
+    let faded = r#"
+        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        synth Test = sine(440hz)
+        track t { Test plays (raw |> fade_in(2beats)) }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let plain = r#"
+        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        synth Test = sine(440hz)
+        track t { Test plays raw }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+
+    let faded_samples = render(faded, 2.0);
+    let plain_samples = render(plain, 2.0);
+
+    // Note 1 lives in [0.0, 0.5]; under fade_in its velocity is 0, so it
+    // should be ~silent. Note 4 (offset 3 beats = 1.5 s) should be full
+    // velocity — same loudness as the plain version.
+    let note1 = (0.05 * 44100.0) as usize..(0.45 * 44100.0) as usize;
+    let note4 = (1.55 * 44100.0) as usize..(1.95 * 44100.0) as usize;
+
+    let faded_note1 = rms(&faded_samples[note1.clone()]);
+    let plain_note1 = rms(&plain_samples[note1]);
+    let faded_note4 = rms(&faded_samples[note4.clone()]);
+    let plain_note4 = rms(&plain_samples[note4]);
+
+    assert!(
+        plain_note1 > faded_note1 * 4.0,
+        "plain note 1 should be much louder than faded note 1 \
+         (plain={:.5}, faded={:.5})",
+        plain_note1,
+        faded_note1
+    );
+    // Note 4 at fade scale 1.0 should match plain to within 10 %.
+    let ratio = (faded_note4 / plain_note4).abs();
+    assert!(
+        (ratio - 1.0).abs() < 0.10,
+        "note 4 (past fade window) should match plain (faded/plain ratio={:.3})",
+        ratio
+    );
+}
+
+/// `|> fade_out(duration)` is the mirror: notes within `duration` of the end
+/// are dimmed. The same 4-note pattern faded out over 2 beats should leave
+/// notes 1-2 full strength and notes 3-4 dimmed/silent.
+#[test]
+fn fade_out_dims_late_notes() {
+    let faded = r#"
+        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        synth Test = sine(440hz)
+        track t { Test plays (raw |> fade_out(2beats)) }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let plain = r#"
+        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        synth Test = sine(440hz)
+        track t { Test plays raw }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+
+    let faded_samples = render(faded, 2.0);
+    let plain_samples = render(plain, 2.0);
+
+    // Pattern end = 4 beats. With fade_out(2beats):
+    //   note 1 (offset 0) → distance=4, scale=1.0 (full)
+    //   note 4 (offset 3) → distance=1, scale=0.5
+    //   note 4's actual scale lands at 0.5, audibly dimmer.
+    // We assert plain note4 > faded note4.
+    let note4 = (1.55 * 44100.0) as usize..(1.95 * 44100.0) as usize;
+    let plain_note4 = rms(&plain_samples[note4.clone()]);
+    let faded_note4 = rms(&faded_samples[note4]);
+
+    assert!(
+        plain_note4 > faded_note4 * 1.5,
+        "plain note 4 should be louder than faded note 4 \
+         (plain={:.5}, faded={:.5})",
+        plain_note4,
+        faded_note4
+    );
+}
+
+// ============================================================================
 // `len(pattern)` introspection
 // ============================================================================
 
