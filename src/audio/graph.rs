@@ -175,14 +175,20 @@ pub struct SignalNode {
 }
 
 impl SignalNode {
-    pub fn new(processor: Box<dyn Processor>, block_size: usize) -> Self {
+    /// Allocate a node with an output buffer sized for `channels * block_size`
+    /// interleaved samples — the pair-of-channels stereo contract documented on
+    /// `ProcessContext`. Callers passing `channels = 1` get the historical mono
+    /// behaviour; the production engine threads its `AudioConfig.channels`
+    /// through `SignalGraph::new` so every node in the graph agrees on width.
+    pub fn new(processor: Box<dyn Processor>, block_size: usize, channels: usize) -> Self {
         let rate = processor.rate();
+        let channels = channels.max(1);
         Self {
             id: NodeId::new(),
             processor,
             inputs: Vec::new(),
             rate,
-            output: vec![0.0; block_size],
+            output: vec![0.0; channels * block_size],
         }
     }
 
@@ -221,6 +227,11 @@ pub struct SignalGraph {
     output_node: Option<NodeId>,
     _sample_rate: f64,
     block_size: usize,
+    /// Channels per frame for every node's output buffer. The single source of
+    /// truth for the graph's channel count — every `SignalNode` allocates its
+    /// output as `channels * block_size`, and every `ProcessContext` driving
+    /// this graph should pass `ctx.channels = self.channels`.
+    channels: usize,
     /// Pending node replacements for hot-swap.
     pending_replacements: Vec<(NodeId, Box<dyn Processor>)>,
     /// Named mixing busses.
@@ -230,7 +241,10 @@ pub struct SignalGraph {
 }
 
 impl SignalGraph {
-    pub fn new(sample_rate: f64, block_size: usize) -> Self {
+    /// Construct a graph with a fixed channel count. Every node allocated via
+    /// `add_node` will have an output buffer sized `channels * block_size` —
+    /// see `SignalNode::new`. `channels` is clamped to a minimum of 1.
+    pub fn new(sample_rate: f64, block_size: usize, channels: usize) -> Self {
         Self {
             nodes: HashMap::new(),
             topology: Vec::new(),
@@ -238,15 +252,26 @@ impl SignalGraph {
             output_node: None,
             _sample_rate: sample_rate,
             block_size,
+            channels: channels.max(1),
             pending_replacements: Vec::new(),
             busses: HashMap::new(),
             master_levels: HashMap::new(),
         }
     }
 
+    /// Channels per frame for every node's output buffer in this graph.
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// Block size (frames per process call) for every node in this graph.
+    pub fn block_size(&self) -> usize {
+        self.block_size
+    }
+
     /// Add a node to the graph.
     pub fn add_node(&mut self, processor: Box<dyn Processor>) -> NodeId {
-        let node = SignalNode::new(processor, self.block_size);
+        let node = SignalNode::new(processor, self.block_size, self.channels);
         let id = node.id;
         self.nodes.insert(id, node);
         self.rebuild_topology();
@@ -809,14 +834,14 @@ mod tests {
 
     #[test]
     fn test_signal_graph_add_node() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let id = graph.add_node(Box::new(Constant::new(1.0)));
         assert!(graph.get_node(id).is_some());
     }
 
     #[test]
     fn test_signal_graph_connect() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let a = graph.add_node(Box::new(Constant::new(1.0)));
         let b = graph.add_node(Box::new(PassThrough));
 
@@ -828,7 +853,7 @@ mod tests {
 
     #[test]
     fn test_signal_graph_rejects_self_loop_connection() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let a = graph.add_node(Box::new(PassThrough));
 
         graph.connect(a, a);
@@ -839,7 +864,7 @@ mod tests {
 
     #[test]
     fn test_signal_graph_rejects_connection_that_creates_cycle() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let a = graph.add_node(Box::new(Constant::new(1.0)));
         let b = graph.add_node(Box::new(PassThrough));
         let c = graph.add_node(Box::new(PassThrough));
@@ -858,7 +883,7 @@ mod tests {
     #[test]
     fn test_extract_chain_follows_audio_not_modulation() {
         // Simulate lpf_mod: LFO connected first (modulation), Saw connected last (audio)
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let lfo = graph.add_node(Box::new(Constant::new(0.5))); // stand-in for LFO
         let saw = graph.add_node(Box::new(Constant::new(1.0))); // stand-in for Saw
         let filter = graph.add_node(Box::new(PassThrough));      // stand-in for Lpf
@@ -876,7 +901,7 @@ mod tests {
 
     #[test]
     fn test_clone_chain_embeds_modulation() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let lfo = graph.add_node(Box::new(Constant::new(0.5)));
         let saw = graph.add_node(Box::new(Constant::new(1.0)));
         let filter = graph.add_node(Box::new(PassThrough));
@@ -892,7 +917,7 @@ mod tests {
 
     #[test]
     fn test_topology_is_deterministic_for_independent_subgraphs() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
 
         // Two independent chains: a -> b and c -> d.
         let a = graph.add_node(Box::new(Constant::new(1.0)));
@@ -909,7 +934,7 @@ mod tests {
 
     #[test]
     fn test_topology_remains_stable_across_rebuilds() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let a = graph.add_node(Box::new(Constant::new(1.0)));
         let b = graph.add_node(Box::new(PassThrough));
         let c = graph.add_node(Box::new(Constant::new(2.0)));
@@ -931,7 +956,7 @@ mod tests {
 
     #[test]
     fn test_disconnect_refreshes_cycle_checks() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let a = graph.add_node(Box::new(Constant::new(1.0)));
         let b = graph.add_node(Box::new(PassThrough));
         let c = graph.add_node(Box::new(PassThrough));
@@ -950,7 +975,7 @@ mod tests {
 
     #[test]
     fn test_send_to_bus_deduplicates_inputs() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let src = graph.add_node(Box::new(Constant::new(1.0)));
         graph.create_bus("mix");
 
@@ -963,7 +988,7 @@ mod tests {
 
     #[test]
     fn test_set_bus_effects_replaces_old_chain_connection() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         graph.create_bus("fx");
         let fx_a = graph.add_node(Box::new(PassThrough));
         let fx_b = graph.add_node(Box::new(PassThrough));
@@ -987,7 +1012,7 @@ mod tests {
 
     #[test]
     fn test_set_bus_output_node_retargets_without_rewiring_chain() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         graph.create_bus("fx");
         let fx_chain = graph.add_node(Box::new(PassThrough));
         let post_fx = graph.add_node(Box::new(PassThrough));
@@ -1011,7 +1036,7 @@ mod tests {
 
     #[test]
     fn test_create_bus_reuses_existing_named_bus() {
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let id_a = graph.create_bus("dup");
         let count_after_first = graph.node_count();
         let id_b = graph.create_bus("dup");

@@ -137,7 +137,14 @@ impl AudioEngine {
         let block_size = config.block_size;
 
         Self {
-            graph: SignalGraph::new(config.sample_rate, config.block_size),
+            // α.3.3: the graph constructor now takes channels, but production
+            // stays mono until α.3.4 widens the engine's internal buffers
+            // (graph_output_buffer, track_buffer, effect_buffer, …) and the
+            // engine's ProcessContext literals together. Passing
+            // `config.channels` here today would silently desynchronise node
+            // buffer widths (channels*block_size) from those engine buffers
+            // (still block_size), corrupting time advancement.
+            graph: SignalGraph::new(config.sample_rate, config.block_size, 1),
             scheduler: Scheduler::new(config.sample_rate),
             voices: VoiceManager::new(config.max_voices),
             buffers,

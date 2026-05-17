@@ -515,7 +515,7 @@ mod tests {
         use crate::stdlib::filter::Lpf;
         use crate::audio::graph::SignalGraph;
 
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let saw_id = graph.add_node(Box::new(Saw::new(440.0)));
         let lpf_id = graph.add_node(Box::new(Lpf::new(800.0, 0.5)));
         graph.connect(saw_id, lpf_id);
@@ -547,7 +547,7 @@ mod tests {
         use crate::audio::graph::SignalGraph;
         use crate::audio::modulation::{Lfo, LfoShape};
 
-        let mut graph = SignalGraph::new(44100.0, 256);
+        let mut graph = SignalGraph::new(44100.0, 256, 1);
         let lfo_id = graph.add_node(Box::new(Lfo::new(4.0, LfoShape::Sine)));
         let saw_id = graph.add_node(Box::new(Saw::new(440.0)));
         let lpf_id = graph.add_node(Box::new(Lpf::new(300.0, 0.7).with_mod_depth(2000.0)));
@@ -616,7 +616,7 @@ mod tests {
             pool.note_on(69, 0.8, None);
             let node = VoicePoolNode::new(pool);
 
-            let mut graph = SignalGraph::new(44100.0, 256);
+            let mut graph = SignalGraph::new(44100.0, 256, 1);
             let pool_id = graph.add_node(Box::new(node));
 
             graph.create_bus("master");
