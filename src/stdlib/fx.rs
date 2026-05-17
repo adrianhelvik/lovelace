@@ -75,12 +75,7 @@ impl Processor for Delay {
             self.recalculate_delay();
         }
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
-
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
-            // Read from delay buffer
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let read_pos = if self.write_pos >= self.delay_samples {
                 self.write_pos - self.delay_samples
             } else {
@@ -91,13 +86,11 @@ impl Processor for Delay {
 
             // Write to delay buffer with feedback
             self.buffer[self.write_pos] = dry + delayed * self.feedback as f32;
-
-            // Advance write position
             self.write_pos = (self.write_pos + 1) % self.buffer.len();
 
             // Mix dry and wet
-            *sample = dry * (1.0 - self.mix as f32) + delayed * self.mix as f32;
-        }
+            dry * (1.0 - self.mix as f32) + delayed * self.mix as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -297,10 +290,7 @@ impl Processor for Reverb {
             self.rebuild_delay_lines();
         }
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
-
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let predelayed = self.process_predelay(dry);
 
             // Sum comb filter outputs
@@ -315,8 +305,8 @@ impl Processor for Reverb {
                 wet = self.process_allpass(j, wet);
             }
 
-            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
-        }
+            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -426,35 +416,21 @@ impl Processor for Compressor {
         let attack_coef = (-1.0 / (self.attack * self.sample_rate)).exp();
         let release_coef = (-1.0 / (self.release * self.sample_rate)).exp();
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
-
-        for (i, sample) in output.iter_mut().enumerate() {
-            let x = input.get(i).copied().unwrap_or(0.0) as f64;
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+            let x = dry as f64;
             let x_abs = x.abs();
-
-            // Envelope follower
-            let coef = if x_abs > self.envelope {
-                attack_coef
-            } else {
-                release_coef
-            };
+            let coef = if x_abs > self.envelope { attack_coef } else { release_coef };
             self.envelope = coef * self.envelope + (1.0 - coef) * x_abs;
-
-            // Convert to dB
             let env_db = Self::linear_to_db(self.envelope);
-
-            // Calculate gain reduction
             let gain_db = if env_db > self.threshold {
                 let over = env_db - self.threshold;
                 self.threshold + over / self.ratio - env_db
             } else {
                 0.0
             };
-
-            // Apply gain
             let gain = Self::db_to_linear(gain_db + self.makeup);
-            *sample = (x * gain) as f32;
-        }
+            (x * gain) as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -519,23 +495,15 @@ impl Processor for Gate {
         let attack_coef = (-1.0 / (self.attack * self.sample_rate.max(1.0))).exp();
         let release_coef = (-1.0 / (self.release * self.sample_rate.max(1.0))).exp();
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let detector = dry.abs() as f64;
             let target = if detector >= threshold { 1.0 } else { 0.0 };
-
-            let coef = if target > self.envelope {
-                attack_coef
-            } else {
-                release_coef
-            };
+            let coef = if target > self.envelope { attack_coef } else { release_coef };
             self.envelope = coef * self.envelope + (1.0 - coef) * target;
-
             let gain = self.range + (1.0 - self.range) * self.envelope;
             let wet = dry * gain as f32;
-            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
-        }
+            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -589,27 +557,20 @@ impl Drive {
 }
 
 impl Processor for Drive {
-    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let amount = self.amount as f32;
         let drive = 1.0 + amount;
         let normalize = drive.tanh().max(1e-6);
         let transparent = amount <= f32::EPSILON;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
-            // Keep amount=0 fully transparent while normalizing wet output
-            // so higher drive doesn't collapse output level unpredictably.
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let wet = if transparent {
                 dry
             } else {
                 (dry * drive).tanh() / normalize
             };
-
-            // Mix
-            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
-        }
+            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -685,16 +646,10 @@ impl Processor for Chorus {
         self.sample_rate = ctx.sample_rate;
         let phase_inc = self.rate / self.sample_rate;
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
-
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
-            // Write to buffer
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             self.buffer[self.write_pos] = dry;
             self.write_pos = (self.write_pos + 1) % self.buffer.len();
 
-            // Calculate modulated delay
             let lfo = (self.phase * 2.0 * PI).sin();
             let delay = self.modulated_delay_samples(lfo);
 
@@ -703,11 +658,9 @@ impl Processor for Chorus {
                 self.phase -= 1.0;
             }
 
-            // Read with interpolation
             let wet = self.read_interpolated(delay);
-
-            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
-        }
+            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -800,20 +753,19 @@ impl Processor for Tremolo {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate.max(1.0);
         let phase_inc = self.rate / self.sample_rate;
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let lfo = self.lfo();
             let gain = (1.0 - self.depth) + self.depth * lfo;
             let wet = dry * gain as f32;
-            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
+            let mix = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
             }
-        }
+            mix
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -913,11 +865,8 @@ impl Processor for Vibrato {
         }
 
         let phase_inc = self.rate / self.sample_rate.max(1.0);
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             self.buffer[self.write_pos] = dry;
             self.write_pos = (self.write_pos + 1) % self.buffer.len();
 
@@ -930,8 +879,8 @@ impl Processor for Vibrato {
                 self.phase -= 1.0;
             }
 
-            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
-        }
+            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1040,11 +989,8 @@ impl Processor for Doubler {
         }
 
         let phase_inc = self.rate / self.sample_rate.max(1.0);
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             self.buffer[self.write_pos] = dry;
             self.write_pos = (self.write_pos + 1) % self.buffer.len();
 
@@ -1059,8 +1005,8 @@ impl Processor for Doubler {
                 self.phase -= 1.0;
             }
 
-            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
-        }
+            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1136,27 +1082,19 @@ impl Bitcrush {
 }
 
 impl Processor for Bitcrush {
-    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
-
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let levels = (2.0_f64.powf(self.bits) - 1.0) as f32;
         let hold_period = self.rate_reduction.round().max(1.0) as usize;
         let mix = self.mix as f32;
 
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
-            // Sample rate reduction (sample-and-hold)
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             if self.sample_count == 0 {
-                // Bit depth reduction - quantize to fewer levels
                 self.sample_hold = (dry * levels).round() / levels;
             }
-
             self.sample_count = (self.sample_count + 1) % hold_period.max(1);
-
             let wet = self.sample_hold;
-            *sample = dry * (1.0 - mix) + wet * mix;
-        }
+            dry * (1.0 - mix) + wet * mix
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1220,18 +1158,11 @@ impl Saturate {
 }
 
 impl Processor for Saturate {
-    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
-
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
-            // Pre-gain based on amount
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let gained = dry * (1.0 + self.amount as f32 * 3.0);
-
             let wet = match self.mode {
                 SaturateMode::Tape => {
-                    // Tape saturation: soft, warm clipping with asymmetry
                     let x = gained;
                     if x >= 0.0 {
                         1.0 - (-x * 1.5).exp()
@@ -1240,18 +1171,13 @@ impl Processor for Saturate {
                     }
                 }
                 SaturateMode::Tube => {
-                    // Tube saturation: even harmonics, smooth
                     let x = gained;
                     x / (1.0 + x.abs()).sqrt()
                 }
-                SaturateMode::Hard => {
-                    // Hard clipping
-                    gained.clamp(-1.0, 1.0)
-                }
+                SaturateMode::Hard => gained.clamp(-1.0, 1.0),
             };
-
-            *sample = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
-        }
+            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1334,13 +1260,7 @@ impl Processor for Exciter {
         let even_bias = (color - 0.5) * (0.30 * (0.35 + amount * 0.65));
         let harmonic_gain = amount * (0.55 + 0.45 * color);
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
-
-        for (i, sample) in output.iter_mut().enumerate() {
-            let dry = input.get(i).copied().unwrap_or(0.0);
-
-            // Two cascaded one-pole highpass stages reduce low-band bleed into
-            // the nonlinear path.
+        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
             let high1 = alpha * (self.hp_y1 + dry - self.hp_x1);
             self.hp_x1 = dry;
             self.hp_y1 = high1;
@@ -1348,15 +1268,13 @@ impl Processor for Exciter {
             self.hp2_x1 = high1;
             self.hp2_y1 = high;
 
-            // Nonlinear enhancement from the high band only.
-            // `color` introduces controlled asymmetry to tilt odd/even balance.
             let drive = 1.0 + amount * 14.0;
             let shaped = (high * drive + even_bias).tanh() - even_bias.tanh();
             let harmonic = (shaped - high) * harmonic_gain;
             let wet = dry + harmonic;
 
-            *sample = dry * (1.0 - mix) + wet * mix;
-        }
+            dry * (1.0 - mix) + wet * mix
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
