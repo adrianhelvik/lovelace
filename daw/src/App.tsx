@@ -5291,6 +5291,28 @@ export default function App() {
                       cur ? { ...cur, master_fx_bypass: bypass } : cur,
                     );
                   }}
+                  onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
+                  onAppendEffectChainToTrack={(trackId, chain) => {
+                    const t = session()?.tracks.find((tt) => tt.id === trackId);
+                    if (!t) return;
+                    handleEffectsChainChange(trackId, [
+                      ...(t.effects ?? []),
+                      ...structuredClone(chain),
+                    ]);
+                  }}
+                  onToggleTrackFxBypass={(trackId) => {
+                    const next = !session()?.tracks.find((t) => t.id === trackId)?.fx_bypass;
+                    setSession((cur) =>
+                      cur
+                        ? {
+                            ...cur,
+                            tracks: cur.tracks.map((t) =>
+                              t.id === trackId ? { ...t, fx_bypass: next } : t,
+                            ),
+                          }
+                        : cur,
+                    );
+                  }}
                   onOpenMasterEffectRack={() => setEffectRackTrackId(-1)}
                   level={transport.level()}
                   trackLevel={trackMeters.level}

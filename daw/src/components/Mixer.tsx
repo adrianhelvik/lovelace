@@ -102,6 +102,14 @@ interface Props {
    *  track header uses — wired through here so the mixer's `fx N` strip
    *  badge can also offer a right-click "jump to a curve" submenu. */
   onSetTrackAutomationView: (trackId: number, key: string | undefined) => void;
+  /** Save a track's FX chain as a user preset. Same handler the track
+   *  header uses. Surfaced on the mixer strip's fx badge for parity. */
+  onSaveTrackChainAsPreset: (trackId: number) => void;
+  /** Append a saved FX-chain preset to a track. Same handler the track
+   *  header uses. */
+  onAppendEffectChainToTrack: (trackId: number, chain: EffectSpec[]) => void;
+  /** Toggle a track's `fx_bypass`. Same handler the track header uses. */
+  onToggleTrackFxBypass: (trackId: number) => void;
   /** Open the *master* effect rack (the FX chain applied post-mix). */
   onOpenMasterEffectRack: () => void;
   /** Number of active master FX, used to render the strip's FX badge. */
@@ -503,11 +511,12 @@ export default function Mixer(props: Props): JSX.Element {
                       }}
                       onClick={() => props.onOpenEffectRack(track().id)}
                       onContextMenu={(e) => {
-                        // Right-click: same automation-jump submenu the track
-                        // header's fx chip exposes (sprint 343), reachable
-                        // straight from the mixer strip. Stops propagation so
-                        // the strip's own track-level context menu doesn't
-                        // also fire.
+                        // Right-click: full four-section submenu (automation
+                        // jump, presets, bypass, open-rack) so the mixer
+                        // strip matches the track header (sprint 348) and
+                        // the master strip (sprints 345/346). Stops
+                        // propagation so the strip's own track-level
+                        // context menu doesn't also fire.
                         e.stopPropagation();
                         const items = (track().effects ?? []).flatMap((fx, ei) =>
                           Object.keys(fx.param_automation ?? {})
@@ -530,9 +539,35 @@ export default function Mixer(props: Props): JSX.Element {
                               );
                             }),
                         );
+                        const presetItems: Array<ReturnType<typeof menuItem> | typeof menuSeparator | false> = [];
+                        if (fxCount() > 0) {
+                          presetItems.push(
+                            menuItem("Save FX chain as preset…", () =>
+                              props.onSaveTrackChainAsPreset(track().id),
+                            ),
+                          );
+                        }
+                        for (const p of props.userEffectChains) {
+                          presetItems.push(
+                            menuItem(`Append "${p.name}" (${p.chain.length} fx)`, () =>
+                              props.onAppendEffectChainToTrack(track().id, p.chain),
+                            ),
+                          );
+                        }
+                        const bypassItem =
+                          fxCount() > 0
+                            ? menuItem(
+                                track().fx_bypass ? "Re-enable FX chain" : "Bypass FX chain",
+                                () => props.onToggleTrackFxBypass(track().id),
+                              )
+                            : false;
                         openContextMenu(e, [
                           ...items,
-                          items.length > 0 && menuSeparator,
+                          items.length > 0 && presetItems.length > 0 && menuSeparator,
+                          ...presetItems,
+                          (items.length > 0 || presetItems.length > 0) && bypassItem && menuSeparator,
+                          bypassItem,
+                          (items.length > 0 || presetItems.length > 0 || !!bypassItem) && menuSeparator,
                           menuItem(
                             fxCount() > 0 ? "Open effect rack…" : "Open effect rack (empty)…",
                             () => props.onOpenEffectRack(track().id),
