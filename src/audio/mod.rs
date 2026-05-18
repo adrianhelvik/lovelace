@@ -586,11 +586,22 @@ impl AudioEngine {
 
     fn handle_event(&mut self, event: ScheduledEvent) {
         match event.event {
-            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env } => {
+            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env, pan } => {
                 let track_idx = track_id.and_then(|tid| self.track_indices.get(&tid).copied());
                 let voice_node = track_idx
                     .and_then(|idx| self.tracks.get(idx))
                     .and_then(|t| t.voice_node);
+
+                // Per-event pan overrides the track's static pan when present
+                // (PL-000021 fix — sprint 369). Set the track's pan immediately
+                // so the audio rendering for this note's sustain uses the
+                // curve-sampled value. Falls back to the track's existing
+                // static pan when None.
+                if let (Some(p), Some(idx)) = (pan, track_idx) {
+                    if let Some(track) = self.tracks.get_mut(idx) {
+                        track.pan = p.clamp(-1.0, 1.0);
+                    }
+                }
 
                 if let Some(node_id) = voice_node {
                     // Route to the VoicePoolNode in the graph. Dispatch through the
@@ -678,7 +689,7 @@ impl AudioEngine {
         adsr: Option<(f64, f64, f32, f64)>,
         track_id: Option<u32>,
     ) -> VoiceId {
-        self.schedule_note_full(pitch, velocity, start_time, duration_samples, waveform, adsr, track_id, None)
+        self.schedule_note_full(pitch, velocity, start_time, duration_samples, waveform, adsr, track_id, None, None)
     }
 
     /// Schedule a note with all parameters including pitch envelope.
@@ -692,6 +703,7 @@ impl AudioEngine {
         adsr: Option<(f64, f64, f32, f64)>,
         track_id: Option<u32>,
         pitch_env: Option<(f64, f64, f64)>,
+        pan: Option<f32>,
     ) -> VoiceId {
         let voice_id = self.voices.allocate();
 
@@ -705,6 +717,7 @@ impl AudioEngine {
                 adsr,
                 track_id,
                 pitch_env,
+                pan,
             },
         });
 

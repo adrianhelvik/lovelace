@@ -365,6 +365,11 @@ pub struct PatternValue {
 }
 
 /// A single event in a pattern.
+///
+/// `pan` (sprint 369 / PL-000021) is an optional per-event stereo balance
+/// override. `None` means "use the track's static pan"; `Some(p)` overrides
+/// it with a per-event value (used by the pan pattern transform when given
+/// an automation curve so each onset hears the curve at its time).
 #[derive(Debug, Clone)]
 pub enum PatternEvent {
     Note {
@@ -372,6 +377,8 @@ pub enum PatternEvent {
         duration: Value,
         velocity: f64,
         offset: f64, // Offset in beats from pattern start
+        #[doc = "Per-event pan override (-1..1). None = use track pan."]
+        pan: Option<f64>,
     },
     Rest {
         duration: Value,
@@ -382,6 +389,7 @@ pub enum PatternEvent {
         duration: Value,
         velocity: f64,
         offset: f64,
+        pan: Option<f64>,
     },
 }
 

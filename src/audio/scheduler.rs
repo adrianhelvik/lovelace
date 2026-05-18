@@ -54,6 +54,11 @@ pub enum MusicalEvent {
         /// Optional pitch envelope (start_hz, end_hz, decay_seconds).
         /// Used for drum synthesis: kick sweeps from 150hz→40hz.
         pitch_env: Option<(f64, f64, f64)>,
+        /// Optional per-event pan override (-1..1). `None` = use the
+        /// track's static pan; `Some(p)` overrides it (PL-000021 fix,
+        /// sprint 369 — populated when the pan pattern transform was
+        /// driven by a curve so each onset has its own pan value).
+        pan: Option<f32>,
     },
     /// End a note.
     NoteOff {
@@ -167,6 +172,7 @@ impl Scheduler {
                 adsr,
                 track_id,
                 pitch_env: None,
+                pan: None,
             },
         });
 
@@ -313,6 +319,7 @@ mod tests {
                 adsr: None,
                 track_id: None,
                 pitch_env: None,
+                pan: None,
             },
         });
 

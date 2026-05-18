@@ -1786,18 +1786,13 @@ mod tests {
         );
     }
 
-    /// PL-000021: `|> pan(line { … })` doesn't distribute the audio
-    /// between L/R channels — the pan curve compiles to a `Value::Signal`
-    /// but the `pan()` native + `apply_track_transform`'s `"pan"` branch
-    /// coerce it to a scalar (the same bug pattern PL-000019 fixed for
-    /// `volume`, but pan also has a deeper architectural issue: pan is a
-    /// *track-level* property, not per-event, so even if we extract the
-    /// curve, applying it requires either per-event pan storage or
-    /// audio-rate modulation of the track's pan stage). Test stays
-    /// `#[ignore]`d until that work lands; running it locally produces
-    /// `L=R=0.169` (centred) instead of `L>R` (panned).
+    /// PL-000021 (fixed in sprint 369): `|> pan(line { … })` distributes
+    /// audio between L/R channels via per-event pan baked into pattern
+    /// events. The `pan()` native extracts the LineEnvelope's points;
+    /// the pan pattern transform evaluates per-event at each onset;
+    /// MusicalEvent::NoteOn now carries `pan: Option<f32>`; the audio
+    /// engine sets the track's per-voice pan from the per-event value.
     #[test]
-    #[ignore]
     fn pan_curve_actually_distributes_channels() {
         let make_lace = |pan_clause: &str| -> String {
             format!(

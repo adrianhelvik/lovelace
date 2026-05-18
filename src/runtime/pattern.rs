@@ -69,7 +69,7 @@ impl PatternEvaluator {
 
         for vm_event in &pattern.elements {
             match vm_event {
-                VmPatternEvent::Note { pitch, duration, velocity, offset } => {
+                VmPatternEvent::Note { pitch, duration, velocity, offset, pan } => {
                     let pitch_midi = self.value_to_pitch(pitch);
                     let duration_beats = self.value_to_beats(duration);
 
@@ -91,7 +91,7 @@ impl PatternEvaluator {
                         kind: EventKind::Rest,
                     });
                 }
-                VmPatternEvent::Chord { pitches, duration, velocity, offset } => {
+                VmPatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
                     let pitch_midis: Vec<u8> = pitches
                         .iter()
                         .map(|p| self.value_to_pitch(p))
