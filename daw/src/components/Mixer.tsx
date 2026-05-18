@@ -37,6 +37,13 @@ interface Props {
    *  strip below the volume readout (mirrors per-track strips). */
   masterPan: number;
   onChangeMasterPan: (pan: number) => void;
+  /** True when a master volume curve (`master_automation.volume`) has ≥2
+   *  breakpoints — drives the auto-dim cue on the master fader. */
+  masterVolumeAutomated: boolean;
+  /** Seed a master-volume automation curve (if absent) and open the
+   *  floating master-automation panel scoped to it. Same shape as the
+   *  per-track "automate this param" gesture. */
+  onAutomateMasterVolume: () => void;
   /** Add a fresh top-level track. Mirrors the arrangement's "+ Add track"
    *  button so the user can grow their channel-strip count without leaving
    *  the mixer view. */
@@ -693,7 +700,7 @@ export default function Mixer(props: Props): JSX.Element {
             <div class="flex justify-center">
               <Meter l={props.level.l} r={props.level.r} />
             </div>
-            <div class="flex-1 min-h-0 py-1" classList={{ "opacity-40": props.masterMuted }}>
+            <div class="flex-1 min-h-0 py-1 relative" classList={{ "opacity-40": props.masterMuted || props.masterVolumeAutomated }}>
               <VFader
                 value={props.masterVolume}
                 max={VOL_MAX}
@@ -702,16 +709,39 @@ export default function Mixer(props: Props): JSX.Element {
                 onChange={props.onChangeMasterVolume}
               />
             </div>
-            <span
-              class="text-[9px] font-mono text-center tabular"
-              classList={{
-                "text-red-300": props.masterMuted,
-                "text-(--color-text-dim)": !props.masterMuted,
-              }}
-              title={props.masterMuted ? "master output muted" : `linear ${props.masterVolume.toFixed(2)}`}
-            >
-              {props.masterMuted ? "MUTED" : linearToDb(props.masterVolume)}
-            </span>
+            <div class="flex items-center justify-center gap-1">
+              <span
+                class="text-[9px] font-mono tabular"
+                classList={{
+                  "text-red-300": props.masterMuted,
+                  "text-(--color-accent-bright)": !props.masterMuted && props.masterVolumeAutomated,
+                  "text-(--color-text-dim)": !props.masterMuted && !props.masterVolumeAutomated,
+                }}
+                title={
+                  props.masterMuted
+                    ? "master output muted"
+                    : props.masterVolumeAutomated
+                      ? "master volume automated — see the master automation panel"
+                      : `linear ${props.masterVolume.toFixed(2)}`
+                }
+              >
+                {props.masterMuted ? "MUTED" : props.masterVolumeAutomated ? "auto" : linearToDb(props.masterVolume)}
+              </span>
+              {/* ⌇ — open the master-volume automation curve in the
+                  floating master-automation panel (or seed a flat curve
+                  if none exists). Same gesture per-track sliders use. */}
+              <button
+                class="shrink-0 w-4 h-3.5 leading-none rounded text-[9px] transition-colors"
+                classList={{
+                  "bg-(--color-accent) text-[#18130a]": props.masterVolumeAutomated,
+                  "bg-(--color-panel-hi) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !props.masterVolumeAutomated,
+                }}
+                onClick={() => props.onAutomateMasterVolume()}
+                title={props.masterVolumeAutomated ? "show the master volume curve" : "automate the master volume"}
+              >
+                ⌇
+              </button>
+            </div>
             {/* Master stereo balance — folds into every track's pan
                 transform at emit. -1 fully left, 0 centre, +1 fully right. */}
             <div class="flex flex-col items-center gap-0.5">

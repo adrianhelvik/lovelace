@@ -334,6 +334,7 @@ impl<'a> Importer<'a> {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            master_automation: std::collections::HashMap::new(),
         })
     }
 
@@ -681,6 +682,7 @@ impl<'a> Importer<'a> {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            master_automation: std::collections::HashMap::new(),
         }
     }
 

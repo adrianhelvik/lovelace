@@ -69,6 +69,15 @@ pub struct Session {
     /// the limiter / glue-compressor / EQ riding the bus.
     #[serde(default)]
     pub master_fx_bypass: bool,
+    /// Master-level parameter automation curves, keyed by parameter name.
+    /// Today only `"volume"` is meaningful — when its curve has ≥2 points
+    /// the emitter folds it into each track's transforms as an extra
+    /// `|> volume(line { … })` after the per-track volume transform, so the
+    /// runtime composes them multiplicatively (PL-000019 makes the curve
+    /// path audibly real). The static `master_volume` field is preserved.
+    /// `#[serde(default)]` keeps older project files round-tripping.
+    #[serde(default)]
+    pub master_automation: std::collections::HashMap<String, Vec<AutoPoint>>,
     /// When true, the master output is muted — every track's emitted
     /// volume transform gets multiplied by 0, so the bounce is silent.
     /// The static `master_volume` slider keeps its value (so toggling
@@ -541,6 +550,13 @@ impl Session {
             }
         }
 
+        // Master volume automation: when set, emits as an extra
+        // `|> volume(line { … })` after the per-track volume transform.
+        // The static `master_volume` is *not* applied when a curve is
+        // present (the curve takes over). PL-000019 makes the runtime
+        // honour the curve audibly.
+        let master_volume_curve = self.master_automation.get("volume").filter(|pts| pts.len() >= 2);
+
         let mut section_lines: Vec<String> = Vec::new();
         for (t, lanes) in &track_lanes {
             if !track_active(t) {
@@ -549,10 +565,15 @@ impl Session {
             // Master volume (and the parent folder's volume) folds into each
             // lane's gain — scaling the sum of the lanes is the same as scaling
             // each one. `master_muted` short-circuits the bus by folding a
-            // 0 into every track's vol_scale, so the emitted lace renders
-            // silently while the static `master_volume` is preserved for
-            // when the mute is flipped back off.
-            let master_static = if self.master_muted { 0.0 } else { self.master_volume };
+            // 0 into every track's vol_scale. When a master volume curve is
+            // present, drop the static `master_volume` (curve takes over).
+            let master_static = if self.master_muted {
+                0.0
+            } else if master_volume_curve.is_some() {
+                1.0
+            } else {
+                self.master_volume
+            };
             let vol_scale = group_volume(t) * master_static;
             let eff_volume = t.volume * vol_scale;
             // An automation curve (≥2 points) overrides the static value; the
@@ -560,6 +581,13 @@ impl Session {
             let volume_transform = automation_curve_lace(t.automation.get("volume"), vol_scale, beats_per_bar)
                 .map(|env| format!(" |> volume({env})"))
                 .or_else(|| ((eff_volume - 1.0).abs() > 1e-6).then(|| format!(" |> volume({})", format_float(eff_volume))));
+            // Master volume automation as an additional |> volume(curve)
+            // — composes multiplicatively with the per-track transform
+            // above (each |> volume(N) scales velocities; chained calls
+            // multiply). PL-000019 makes the curve audibly real.
+            let master_volume_transform = master_volume_curve
+                .and_then(|pts| automation_curve_lace(Some(pts), 1.0, beats_per_bar))
+                .map(|env| format!(" |> volume({env})"));
             // Effective static pan = per-track pan + master pan (clamped at
             // the Lovelace runtime side). When the track has a pan curve,
             // we still need to bake the master pan offset into each
@@ -583,6 +611,9 @@ impl Session {
                     format!("{}:{}bars", lane_ident("t", t.id, li, lane_count), max_bars);
                 if let Some(v) = &volume_transform {
                     line.push_str(v);
+                }
+                if let Some(mv) = &master_volume_transform {
+                    line.push_str(mv);
                 }
                 if let Some(p) = &pan_transform {
                     line.push_str(p);
@@ -929,6 +960,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1110,6 +1142,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
                     id: 1,
@@ -1312,6 +1345,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1432,6 +1466,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1686,6 +1721,57 @@ mod tests {
         );
     }
 
+    /// Master volume automation: with a flat 0.25 curve in
+    /// `session.master_automation["volume"]`, every track's emit
+    /// gains an extra `|> volume(line { … })` that composes with the
+    /// per-track transform. Now that PL-000019 is fixed, the curve
+    /// actually attenuates the audio — peak should drop by ~4×.
+    #[test]
+    fn master_volume_automation_attenuates_the_bounce() {
+        let mut s = three_note_session();
+        s.tracks[0].instrument = "sine(@pitch)".into();
+        s.master_automation.insert(
+            "volume".to_string(),
+            vec![
+                AutoPoint { beat: 0.0, value: 0.25 },
+                AutoPoint { beat: 16.0, value: 0.25 },
+            ],
+        );
+
+        let lace = s.to_lace().expect("emit");
+        // Master volume curve emits as a `|> volume(line { … })` on each
+        // track. (The flat-static `master_volume = 1.0` already wouldn't
+        // emit, so the only line-envelope volume transform is the master
+        // curve.)
+        assert!(
+            lace.contains("|> volume(line {"),
+            "master volume curve should emit a line envelope: {lace}"
+        );
+
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 0.5,
+            channels: 2,
+            rng_seed: None,
+        };
+        let with_curve = render_to_samples(&lace, &cfg).expect("render with curve");
+
+        // Control: drop the curve, render again. With master_volume = 1.0
+        // (default), no volume transform appears.
+        s.master_automation.clear();
+        let dry = render_to_samples(&s.to_lace().expect("emit dry"), &cfg).expect("render dry");
+
+        let peak = |b: &[f32]| b.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        let auto_p = peak(&with_curve);
+        let dry_p = peak(&dry);
+        assert!(dry_p > 0.05, "control should be audible: {dry_p}");
+        assert!(
+            (auto_p / dry_p - 0.25).abs() < 0.05,
+            "master volume curve 0.25 should attenuate to ~0.25× of dry: auto/dry = {}",
+            auto_p / dry_p
+        );
+    }
+
     /// `master_pan` folds into every track's pan transform (additive,
     /// clamped to [-1, 1]). With a centred per-track pan and master_pan
     /// = +0.5, the emit shows `|> pan(0.5)` on each track even though
@@ -1852,6 +1938,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -1925,6 +2012,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
@@ -2738,6 +2826,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),

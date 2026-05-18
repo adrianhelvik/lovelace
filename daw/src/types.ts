@@ -192,6 +192,11 @@ export interface Session {
    *  `master_volume` is preserved (toggle is non-destructive). Mirrors
    *  `Track.muted` at the output stage. */
   master_muted?: boolean;
+  /** Master-level parameter automation curves, keyed by param name (today
+   *  only `"volume"`). When a curve has ≥2 points it overrides the static
+   *  `master_volume`; the emitter appends an extra `|> volume(line {…})`
+   *  to every track's transforms. */
+  master_automation?: Record<string, AutoPoint[]>;
 }
 
 export interface LoopRegion {
