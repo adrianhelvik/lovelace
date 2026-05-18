@@ -4847,6 +4847,12 @@ export default function App() {
           if (s) transport.toggleMetronome(s);
         }}
         onChangeMasterVolume={handleChangeMasterVolume}
+        masterMuted={session()?.master_muted ?? false}
+        onToggleMasterMute={() => {
+          setSession((cur) =>
+            cur ? { ...cur, master_muted: !cur.master_muted } : cur,
+          );
+        }}
         onChangeSwing={handleChangeSwing}
         onChangeBpm={handleChangeBpm}
         onChangeTimeSignature={handleChangeTimeSignature}

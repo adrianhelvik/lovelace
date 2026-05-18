@@ -30,6 +30,12 @@ interface Props {
   metronomeVolume: number;
   onChangeMetronomeVolume: (volume: number) => void;
   masterVolume: number;
+  /** When true, the transport surfaces a "MASTER MUTED" pill so the
+   *  silence is legible from views (arrangement / piano roll) that
+   *  don't show the mixer's master strip. Click toggles the mute back
+   *  off. */
+  masterMuted: boolean;
+  onToggleMasterMute: () => void;
   /** Global swing/shuffle amount, 0..1. */
   swing: number;
   /** Master output peak (linear) for the L/R channels. */
@@ -577,9 +583,26 @@ export default function TransportBar(props: Props): JSX.Element {
 
       <div class="ml-auto flex items-center gap-3 text-xs">
         <Meter l={props.level.l} r={props.level.r} />
+        {/* Master mute indicator — only rendered while muted, so the
+            transport bar isn't cluttered otherwise. Clickable: lets you
+            un-mute from any view without opening the mixer. */}
+        <Show when={props.masterMuted}>
+          <button
+            class="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase tracking-wider bg-red-700/60 text-red-100 border border-red-500 hover:bg-red-600/70"
+            onClick={() => props.onToggleMasterMute()}
+            title="master output is muted — click to un-mute"
+          >
+            muted
+          </button>
+        </Show>
         <div
           class="flex items-center gap-1.5 font-mono text-(--color-text-muted) tabular"
-          title={`master volume ${props.masterVolume.toFixed(2)} (double-click to reset)`}
+          classList={{ "opacity-40": props.masterMuted }}
+          title={
+            props.masterMuted
+              ? "master is muted — volume value preserved for un-mute"
+              : `master volume ${props.masterVolume.toFixed(2)} (double-click to reset)`
+          }
         >
           <span class="text-[10px] uppercase tracking-wider">Master</span>
           <input
