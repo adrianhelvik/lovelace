@@ -4903,7 +4903,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: *offset,
-                            pan: None,
+                                pan: *pan,
                             }
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
@@ -4921,7 +4921,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: *offset,
-                            pan: None,
+                                pan: *pan,
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
@@ -5084,7 +5084,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: (*velocity * level).clamp(0.0, 1.0),
                                 offset: *offset,
-                            pan: None,
+                                pan: *pan,
                             }
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
@@ -5098,7 +5098,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: (*velocity * level).clamp(0.0, 1.0),
                                 offset: *offset,
-                            pan: None,
+                                pan: *pan,
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
@@ -5129,7 +5129,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: (*velocity * (1.0 + vel_rand * velocity_jitter)).clamp(0.0, 1.0),
                                 offset: (*offset + time_rand * time_jitter).max(0.0),
-                            pan: None,
+                                pan: *pan,
                             });
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
@@ -5140,7 +5140,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: (*velocity * (1.0 + vel_rand * velocity_jitter)).clamp(0.0, 1.0),
                                 offset: (*offset + time_rand * time_jitter).max(0.0),
-                            pan: None,
+                                pan: *pan,
                             });
                         }
                         PatternEvent::Rest { duration, offset } => {
@@ -5180,7 +5180,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: apply_swing(*offset),
-                            pan: None,
+                                pan: *pan,
                             }
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
@@ -5189,7 +5189,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: apply_swing(*offset),
-                            pan: None,
+                                pan: *pan,
                             }
                         }
                         PatternEvent::Rest { duration, offset } => {
@@ -5227,7 +5227,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: quantize_offset(*offset),
-                            pan: None,
+                                pan: *pan,
                             }
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
@@ -5236,7 +5236,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: quantize_offset(*offset),
-                            pan: None,
+                                pan: *pan,
                             }
                         }
                         PatternEvent::Rest { duration, offset } => {
@@ -5281,7 +5281,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: (*velocity * scale(*offset)).clamp(0.0, 1.0),
                                 offset: *offset,
-                            pan: None,
+                                pan: *pan,
                             }
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
@@ -5290,7 +5290,7 @@ impl VM {
                                 duration: duration.clone(),
                                 velocity: (*velocity * scale(*offset)).clamp(0.0, 1.0),
                                 offset: *offset,
-                            pan: None,
+                                pan: *pan,
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
