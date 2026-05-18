@@ -271,6 +271,10 @@ export default function PianoRoll(props: Props): JSX.Element {
   >(null);
   const [hoverPitch, setHoverPitch] = createSignal<number | null>(null);
 
+  // Middle-click pan state. Mirrors Arrangement's hand-tool gesture (sprint
+  // 324). Lives outside the Drag union because it concurrently coexists with
+  // hover-pitch tracking and shouldn't block other event handlers.
+  let panStart: { x: number; y: number; sx: number; sy: number } | null = null;
   let gridRef: HTMLDivElement | undefined;
   // The note/grid layer inside the scroll viewport. The ruler is a sticky
   // sibling that occupies `RULER_HEIGHT` of flow above it, so pointer maths
@@ -547,7 +551,24 @@ export default function PianoRoll(props: Props): JSX.Element {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
+  function onPanPointerDown(e: PointerEvent) {
+    if (e.button !== 1 || !gridRef) return;
+    e.preventDefault();
+    panStart = {
+      x: e.clientX,
+      y: e.clientY,
+      sx: gridRef.scrollLeft,
+      sy: gridRef.scrollTop,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
   function onPointerMove(e: PointerEvent) {
+    if (panStart && gridRef) {
+      gridRef.scrollLeft = panStart.sx - (e.clientX - panStart.x);
+      gridRef.scrollTop = panStart.sy - (e.clientY - panStart.y);
+      return;
+    }
     const d = drag();
     if (!d) {
       setHoverPitch(eventToCell(e).pitch);
@@ -654,6 +675,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   function onPointerUp() {
     setDrag(null);
     setMarqueeRect(null);
+    panStart = null;
   }
 
   function nudgeSelected(dBeats: number, dPitch: number) {
@@ -1942,6 +1964,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         <div
           ref={gridRef}
           class="flex-1 overflow-auto relative"
+          onPointerDown={onPanPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
