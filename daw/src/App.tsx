@@ -391,12 +391,35 @@ export default function App() {
         "tauri://drag-drop",
         async (event) => {
           // Sprint 338: .mid files merge their tracks into the current
-          // session (parallel, anchored at bar 0). Wins over the wav path so
-          // a mixed multi-file drop runs MIDI imports first. Sequential
-          // await for the same nextId race reason as below.
+          // session. Sprint 339: if the drop position is over the arrangement
+          // scroll area, the imported clips' `start_bars` is offset by the
+          // bar under the cursor. Drop outside the arrangement → anchor at
+          // bar 0. Sequential await for the same nextId race reason as below.
+          const dpr0 = window.devicePixelRatio || 1;
+          const dropX = event.payload.position.x / dpr0;
+          const dropY = event.payload.position.y / dpr0;
+          const arrEl = arrangementScrollEl;
+          let dropBar = 0;
+          if (arrEl) {
+            const rect = arrEl.getBoundingClientRect();
+            const TRACK_HEADER_WIDTH_LOCAL = 200;
+            const insideArr =
+              dropX >= rect.left + TRACK_HEADER_WIDTH_LOCAL &&
+              dropX <= rect.right &&
+              dropY >= rect.top &&
+              dropY <= rect.bottom;
+            if (insideArr) {
+              const xInScroll = dropX - rect.left + arrEl.scrollLeft - TRACK_HEADER_WIDTH_LOCAL;
+              const beat = Math.max(0, xInScroll / pixelsPerBeat());
+              // Snap to the current arrangement snap grid (in bars). 0 = off.
+              const snapBars = clipSnapBars();
+              const rawBar = beat / beatsPerBar();
+              dropBar = snapBars > 0 ? Math.round(rawBar / snapBars) * snapBars : Math.floor(rawBar);
+            }
+          }
           const mids = event.payload.paths.filter((p) => /\.midi?$/i.test(p));
           for (const path of mids) {
-            await importMidiIntoSession(path);
+            await importMidiIntoSession(path, dropBar);
           }
           const wavs = event.payload.paths.filter((p) => /\.wav$/i.test(p));
           if (wavs.length === 0) return;
@@ -2743,11 +2766,12 @@ export default function App() {
     });
   }
 
-  /** Import a .mid file's tracks into the current session, anchored at
-   *  bar 0 (parallel with existing material). New track / clip ids are
-   *  renumbered so they don't collide. Skips bpm / time-signature changes —
-   *  the dropped file's tracks join the host project's tempo grid. */
-  async function importMidiIntoSession(path: string) {
+  /** Import a .mid file's tracks into the current session. New track / clip
+   *  ids are renumbered so they don't collide. `offsetBars` shifts every
+   *  imported clip's `start_bars` by that amount so a bar-aware drop lands
+   *  where the cursor was. Skips bpm / time-signature changes — the dropped
+   *  file's tracks join the host project's tempo grid. */
+  async function importMidiIntoSession(path: string, offsetBars: number = 0) {
     const { invoke } = await import("@tauri-apps/api/core");
     let imported: Session;
     try {
@@ -2773,7 +2797,11 @@ export default function App() {
         return {
           ...t,
           id: newId,
-          clips: t.clips.map((c) => ({ ...c, id: nextClipId++ })),
+          clips: t.clips.map((c) => ({
+            ...c,
+            id: nextClipId++,
+            start_bars: c.start_bars + offsetBars,
+          })),
         };
       });
       const repointed = newTracks.map((t) => ({
