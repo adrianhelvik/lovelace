@@ -40,6 +40,11 @@ export default function EffectRack(props: Props): JSX.Element {
    *  substring). Reset whenever the picker opens or closes so a fresh
    *  open always starts from the full catalog. */
   const [pickerQuery, setPickerQuery] = createSignal("");
+  /** Highlighted row in the picker — bumped by ↑/↓ on the search input,
+   *  reset to 0 whenever the query changes (the new first match becomes
+   *  the highlight). Enter commits the highlighted row, not blindly the
+   *  first match. Clamped to the current `filteredCatalog().length`. */
+  const [pickerHighlight, setPickerHighlight] = createSignal(0);
   /** Catalog matches for the current `pickerQuery()`. Empty query → full
    *  catalog. Order preserved so the curated catalog layout stays intact. */
   const filteredCatalog = () => {
@@ -71,6 +76,13 @@ export default function EffectRack(props: Props): JSX.Element {
   createEffect(() => {
     picking();
     setPickerQuery("");
+    setPickerHighlight(0);
+  });
+  // Reset the highlight when the query changes so the new first match
+  // becomes the next Enter target.
+  createEffect(() => {
+    pickerQuery();
+    setPickerHighlight(0);
   });
 
   function addEffect(kind: string) {
@@ -364,15 +376,21 @@ export default function EffectRack(props: Props): JSX.Element {
                 autofocus
                 onInput={(e) => setPickerQuery(e.currentTarget.value)}
                 onKeyDown={(e) => {
+                  const list = filteredCatalog();
                   if (e.key === "Enter") {
-                    // Enter on the search field commits the first match —
-                    // fast keyboard-only "type 'rev' + enter" workflow for
-                    // adding a known effect.
-                    const first = filteredCatalog()[0];
-                    if (first) {
+                    // Enter commits the highlighted row (defaults to the
+                    // first match when no arrows pressed yet).
+                    const target = list[pickerHighlight()] ?? list[0];
+                    if (target) {
                       e.preventDefault();
-                      addEffect(first.kind);
+                      addEffect(target.kind);
                     }
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    if (list.length > 0) setPickerHighlight((i) => Math.min(list.length - 1, i + 1));
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    if (list.length > 0) setPickerHighlight((i) => Math.max(0, i - 1));
                   }
                 }}
                 class="ml-auto bg-(--color-bg) border border-(--color-border) rounded px-2 py-0.5 text-[11px] normal-case tracking-normal w-32 focus:outline-none focus:border-(--color-accent)"
@@ -387,9 +405,14 @@ export default function EffectRack(props: Props): JSX.Element {
                   </div>
                 }
               >
-                {(def) => (
+                {(def, idx) => (
                   <button
-                    class="w-full text-left px-3 py-2 hover:bg-(--color-panel-hi) border-b border-(--color-border) last:border-b-0"
+                    class="w-full text-left px-3 py-2 border-b border-(--color-border) last:border-b-0"
+                    classList={{
+                      "bg-(--color-accent)/15": idx() === pickerHighlight(),
+                      "hover:bg-(--color-panel-hi)": idx() !== pickerHighlight(),
+                    }}
+                    onMouseEnter={() => setPickerHighlight(idx())}
                     onClick={() => addEffect(def.kind)}
                   >
                     <div class="text-sm font-semibold">{def.label}</div>
