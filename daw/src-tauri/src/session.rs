@@ -1786,6 +1786,68 @@ mod tests {
         );
     }
 
+    /// PL-000021: `|> pan(line { … })` doesn't distribute the audio
+    /// between L/R channels — the pan curve compiles to a `Value::Signal`
+    /// but the `pan()` native + `apply_track_transform`'s `"pan"` branch
+    /// coerce it to a scalar (the same bug pattern PL-000019 fixed for
+    /// `volume`, but pan also has a deeper architectural issue: pan is a
+    /// *track-level* property, not per-event, so even if we extract the
+    /// curve, applying it requires either per-event pan storage or
+    /// audio-rate modulation of the track's pan stage). Test stays
+    /// `#[ignore]`d until that work lands; running it locally produces
+    /// `L=R=0.169` (centred) instead of `L>R` (panned).
+    #[test]
+    #[ignore]
+    fn pan_curve_actually_distributes_channels() {
+        let make_lace = |pan_clause: &str| -> String {
+            format!(
+                "synth s {{ out = sine(@pitch) }}\n\
+                 pattern p = {{ A4:1/4 }}\n\
+                 track t {{ s plays p }}\n\
+                 section main {{ t:1bars |> pan({}) }}\n\
+                 song x {{ ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\
+                 play(x)\n",
+                pan_clause
+            )
+        };
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 0.5,
+            channels: 2,
+            rng_seed: None,
+        };
+        let static_left = render_to_samples(&make_lace("-1.0"), &cfg).expect("render static");
+        let curve_left = render_to_samples(
+            &make_lace("line { 0: -1.0, 1bars: -1.0 }"),
+            &cfg,
+        )
+        .expect("render curve");
+        let chan_peaks = |b: &[f32]| {
+            let mut l = 0.0_f32;
+            let mut r = 0.0_f32;
+            for (i, s) in b.iter().enumerate() {
+                if i % 2 == 0 {
+                    l = l.max(s.abs());
+                } else {
+                    r = r.max(s.abs());
+                }
+            }
+            (l, r)
+        };
+        let (sl_l, sl_r) = chan_peaks(&static_left);
+        let (cl_l, cl_r) = chan_peaks(&curve_left);
+        eprintln!("static -1: L={sl_l}, R={sl_r}");
+        eprintln!("curve -1: L={cl_l}, R={cl_r}");
+        // Static path: L >> R (pan = -1 means full left).
+        assert!(sl_l > 0.1 && sl_r < 0.05, "static pan(-1) should be left-only");
+        // If the curve path works, the same shape should hold. If
+        // PL-000021 is the issue, curve_left will look like dry (L≈R).
+        assert!(
+            cl_l > 0.1 && cl_r < 0.05,
+            "pan(line {{ -1 }}) should also be left-only — if this fails, PL-000021"
+        );
+    }
+
     /// PL-000019 regression test: `|> volume(line { 0: 0.25, 1bars: 0.25 })`
     /// must attenuate audio the same way the static `|> volume(0.25)` does.
     /// Before the fix the curve path was a silent no-op (runtime fell back
