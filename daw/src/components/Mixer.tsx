@@ -100,6 +100,10 @@ interface Props {
   onOpenMasterEffectRack: () => void;
   /** Number of active master FX, used to render the strip's FX badge. */
   masterFxCount: number;
+  /** Count of automated parameters across the master FX chain — when >0 the
+   *  master strip's FX badge appends `⌇N` so the user spots automation
+   *  density without opening the master rack. */
+  masterFxAutomationCount: number;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
   /** Pick a colour override (or undefined to fall back to the auto-colour). */
@@ -596,11 +600,14 @@ export default function Mixer(props: Props): JSX.Element {
                 onClick={() => props.onOpenMasterEffectRack()}
                 title={
                   props.masterFxCount > 0
-                    ? `master FX chain (${props.masterFxCount}) — applied post-mix`
+                    ? `master FX chain (${props.masterFxCount}) — applied post-mix${props.masterFxAutomationCount > 0 ? `, ${props.masterFxAutomationCount} param${props.masterFxAutomationCount === 1 ? "" : "s"} automated` : ""}`
                     : "open the master FX chain (limiter, EQ, compressor, …)"
                 }
               >
                 {props.masterFxCount > 0 ? `FX · ${props.masterFxCount}` : "FX"}
+                <Show when={props.masterFxAutomationCount > 0}>
+                  <span class="ml-0.5 text-(--color-accent-bright)">⌇{props.masterFxAutomationCount}</span>
+                </Show>
               </button>
               <button
                 class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-red-700/40 text-(--color-text-muted) hover:text-(--color-text)"

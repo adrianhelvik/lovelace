@@ -144,6 +144,16 @@ export default function TrackHeader(props: Props): JSX.Element {
   const pan = () => props.track.pan ?? 0.0;
   const transpose = () => props.track.transpose ?? 0;
   const fxCount = () => props.track.effects?.length ?? 0;
+  // Count of effect-param automation curves across the track's whole FX chain.
+  // Used to flag the `fx·N` chip with an extra `⌇M` so the user spots
+  // automation-density without opening the rack (mirrors sprint 340's header
+  // badge inside the rack).
+  const fxAutomationCount = () =>
+    (props.track.effects ?? []).reduce(
+      (m, fx) =>
+        m + Object.values(fx.param_automation ?? {}).filter((pts) => pts.length >= 2).length,
+      0,
+    );
 
   const collapsed = () => !!props.track.collapsed;
   /** A track is "sample-based" when its instrument expression starts with
@@ -669,11 +679,14 @@ export default function TrackHeader(props: Props): JSX.Element {
               fxCount() === 0
                 ? "effect rack"
                 : props.track.fx_bypass
-                  ? `effect rack (${fxCount()}) — BYPASSED`
-                  : `effect rack (${fxCount()})`
+                  ? `effect rack (${fxCount()}) — BYPASSED${fxAutomationCount() > 0 ? `, ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated` : ""}`
+                  : `effect rack (${fxCount()})${fxAutomationCount() > 0 ? ` — ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated` : ""}`
             }
           >
             fx{fxCount() > 0 ? `·${fxCount()}` : ""}
+            <Show when={fxAutomationCount() > 0}>
+              <span class="ml-0.5 text-(--color-accent-bright)">⌇{fxAutomationCount()}</span>
+            </Show>
           </button>
         </div>
         <div class="flex items-center gap-1.5 text-[9px] font-mono text-(--color-text-muted) tabular">

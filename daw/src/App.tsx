@@ -5242,6 +5242,11 @@ export default function App() {
                   trackColor={resolveTrackColor}
                   masterVolume={masterVolume()}
                   masterFxCount={(s().master_effects ?? []).filter((fx) => fx.enabled !== false).length}
+                  masterFxAutomationCount={(s().master_effects ?? []).reduce(
+                    (m, fx) =>
+                      m + Object.values(fx.param_automation ?? {}).filter((pts) => pts.length >= 2).length,
+                    0,
+                  )}
                   onOpenMasterEffectRack={() => setEffectRackTrackId(-1)}
                   level={transport.level()}
                   trackLevel={trackMeters.level}
