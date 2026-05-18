@@ -55,6 +55,12 @@ pub struct Session {
     /// ignores it.
     #[serde(default)]
     pub master_automation_view: Option<String>,
+    /// When true, the master FX chain is bypassed at emit time (kept in the
+    /// rack so it can be flipped back on). Mirrors per-track `fx_bypass` —
+    /// the master counterpart, useful for A/B-ing the mix with and without
+    /// the limiter / glue-compressor / EQ riding the bus.
+    #[serde(default)]
+    pub master_fx_bypass: bool,
 }
 
 /// Saved playback loop bracket. `start_beats < end_beats`; `enabled` may be
@@ -604,11 +610,14 @@ impl Session {
         // before `play(daw_session)` so the engine sees the chain at the
         // moment `play()` runs. (Lovelace β.0 / PL-000009 made this
         // actually audible.) Disabled fx are skipped.
-        let active_master_fx: Vec<&EffectSpec> = self
-            .master_effects
-            .iter()
-            .filter(|fx| fx.enabled)
-            .collect();
+        //
+        // `master_fx_bypass` shortcuts the whole chain — kept in the rack
+        // so it can be flipped back on, mirroring per-track `fx_bypass`.
+        let active_master_fx: Vec<&EffectSpec> = if self.master_fx_bypass {
+            Vec::new()
+        } else {
+            self.master_effects.iter().filter(|fx| fx.enabled).collect()
+        };
         if !active_master_fx.is_empty() {
             let chain = active_master_fx
                 .iter()
@@ -884,6 +893,7 @@ mod tests {
             master_effects: vec![],
             loop_region: None,
             master_automation_view: None,
+            master_fx_bypass: false,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1062,6 +1072,7 @@ mod tests {
             master_effects: vec![],
             loop_region: None,
             master_automation_view: None,
+            master_fx_bypass: false,
             tracks: vec![
                 Track {
                     id: 1,
@@ -1261,6 +1272,7 @@ mod tests {
             master_effects: vec![],
             loop_region: None,
             master_automation_view: None,
+            master_fx_bypass: false,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1378,6 +1390,7 @@ mod tests {
             master_effects: vec![],
             loop_region: None,
             master_automation_view: None,
+            master_fx_bypass: false,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1592,6 +1605,31 @@ mod tests {
         );
     }
 
+    /// `master_fx_bypass = true` short-circuits the whole master chain at
+    /// emit time — the `master { mix -> ... }` block disappears, so a
+    /// bypassed chain produces the same audio as no chain at all. Mirrors
+    /// per-track `fx_bypass`.
+    #[test]
+    fn master_fx_bypass_skips_the_chain_at_emit() {
+        let mut s = three_note_session();
+        s.tracks[0].instrument = "sine(@pitch)".into();
+        s.master_effects = vec![EffectSpec {
+            kind: "lpf".into(),
+            params: vec![100.0, 0.5],
+            ..Default::default()
+        }];
+
+        let active = s.to_lace().expect("emit active");
+        assert!(active.contains("master {"), "active master block expected");
+
+        s.master_fx_bypass = true;
+        let bypassed = s.to_lace().expect("emit bypassed");
+        assert!(
+            !bypassed.contains("master {"),
+            "bypassed master should drop the block: {bypassed}"
+        );
+    }
+
     /// A track whose instrument is `file("path.wav") -> adsr(...)` (the
     /// shape the DAW's "Load sample…" menu produces) must emit parseable
     /// lace and render audible audio. The piano roll's notes trigger the
@@ -1683,6 +1721,7 @@ mod tests {
             master_effects: vec![],
             loop_region: None,
             master_automation_view: None,
+            master_fx_bypass: false,
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -1753,6 +1792,7 @@ mod tests {
             master_effects: vec![],
             loop_region: None,
             master_automation_view: None,
+            master_fx_bypass: false,
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
@@ -2563,6 +2603,7 @@ mod tests {
             master_effects: vec![],
             loop_region: None,
             master_automation_view: None,
+            master_fx_bypass: false,
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),

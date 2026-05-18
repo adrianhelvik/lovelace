@@ -331,6 +331,7 @@ impl<'a> Importer<'a> {
             master_effects: vec![],
             loop_region: None,
             master_automation_view: None,
+            master_fx_bypass: false,
         })
     }
 
@@ -675,6 +676,7 @@ impl<'a> Importer<'a> {
             master_effects: vec![],
             loop_region: None,
             master_automation_view: None,
+            master_fx_bypass: false,
         }
     }
 

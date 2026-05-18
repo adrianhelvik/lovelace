@@ -5276,6 +5276,12 @@ export default function App() {
                         : cur,
                     );
                   }}
+                  masterFxBypass={s().master_fx_bypass ?? false}
+                  onSetMasterFxBypass={(bypass) => {
+                    setSession((cur) =>
+                      cur ? { ...cur, master_fx_bypass: bypass } : cur,
+                    );
+                  }}
                   onOpenMasterEffectRack={() => setEffectRackTrackId(-1)}
                   level={transport.level()}
                   trackLevel={trackMeters.level}

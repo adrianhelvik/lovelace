@@ -106,6 +106,11 @@ interface Props {
   onOpenMasterEffectRack: () => void;
   /** Number of active master FX, used to render the strip's FX badge. */
   masterFxCount: number;
+  /** When true, the master FX chain is bypassed — the strip's FX badge
+   *  shows a line-through and the context-menu toggle flips it back. */
+  masterFxBypass: boolean;
+  /** Set / clear the master FX bypass flag. */
+  onSetMasterFxBypass: (bypass: boolean) => void;
   /** Count of automated parameters across the master FX chain — when >0 the
    *  master strip's FX badge appends `⌇N` so the user spots automation
    *  density without opening the master rack. */
@@ -687,8 +692,9 @@ export default function Mixer(props: Props): JSX.Element {
               <button
                 class="text-[9px] font-mono px-1 py-0.5 rounded"
                 classList={{
-                  "bg-(--color-accent)/30 text-(--color-accent-bright)": props.masterFxCount > 0,
+                  "bg-(--color-accent)/30 text-(--color-accent-bright)": props.masterFxCount > 0 && !props.masterFxBypass,
                   "bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)": props.masterFxCount === 0,
+                  "bg-(--color-panel-hi) text-(--color-text-muted) line-through": props.masterFxCount > 0 && props.masterFxBypass,
                 }}
                 onClick={() => props.onOpenMasterEffectRack()}
                 onContextMenu={(e) => {
@@ -742,11 +748,27 @@ export default function Mixer(props: Props): JSX.Element {
                       );
                     }
                   }
+                  // Bypass toggle — surface above the "open rack" footer so
+                  // it's reachable from the same right-click without opening
+                  // the rack first. Mirrors the per-track header's "Bypass
+                  // FX chain" entry; only meaningful when the chain has ≥1
+                  // effect.
+                  const bypassItem =
+                    props.masterFxCount > 0
+                      ? menuItem(
+                          props.masterFxBypass
+                            ? "Re-enable master FX chain"
+                            : "Bypass master FX chain",
+                          () => props.onSetMasterFxBypass(!props.masterFxBypass),
+                        )
+                      : false;
                   openContextMenu(e, [
                     ...items,
                     items.length > 0 && presetItems.length > 0 && menuSeparator,
                     ...presetItems,
-                    (items.length > 0 || presetItems.length > 0) && menuSeparator,
+                    (items.length > 0 || presetItems.length > 0) && bypassItem && menuSeparator,
+                    bypassItem,
+                    (items.length > 0 || presetItems.length > 0 || !!bypassItem) && menuSeparator,
                     menuItem(
                       props.masterFxCount > 0 ? "Open master rack…" : "Open master rack (empty)…",
                       () => props.onOpenMasterEffectRack(),
@@ -755,7 +777,9 @@ export default function Mixer(props: Props): JSX.Element {
                 }}
                 title={
                   props.masterFxCount > 0
-                    ? `master FX chain (${props.masterFxCount}) — applied post-mix${props.masterFxAutomationCount > 0 ? `, ${props.masterFxAutomationCount} param${props.masterFxAutomationCount === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
+                    ? props.masterFxBypass
+                      ? `master FX chain (${props.masterFxCount}) — BYPASSED (right-click to re-enable)`
+                      : `master FX chain (${props.masterFxCount}) — applied post-mix${props.masterFxAutomationCount > 0 ? `, ${props.masterFxAutomationCount} param${props.masterFxAutomationCount === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
                     : "open the master FX chain (limiter, EQ, compressor, …)"
                 }
               >

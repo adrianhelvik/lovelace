@@ -179,6 +179,10 @@ export interface Session {
    *  `master_effects[i].param_automation[j]`. The data itself already lives
    *  on the EffectSpec — this is just the UI cue. Absent = panel closed. */
   master_automation_view?: string;
+  /** When true, the master FX chain is bypassed at emit time (kept in the
+   *  rack so it can be flipped back on). Mirrors `Track.fx_bypass`; useful
+   *  for A/B-ing the bus with and without the master limiter / EQ. */
+  master_fx_bypass?: boolean;
 }
 
 export interface LoopRegion {
