@@ -34,6 +34,11 @@ interface Props {
    *  per-pitch menu (select/mute/clear/fill across the clip). When omitted,
    *  rows behave as plain labels (browser context menu suppressed). */
   onPitchContextMenu?: (pitch: number, e: MouseEvent) => void;
+  /** Pitches that are currently sounding (the piano-roll derives this from
+   *  the playhead position + clip notes during playback). These rows get a
+   *  bright accent tint — the visual feedback every other DAW shows on the
+   *  on-screen keys while a clip is playing. */
+  playingPitches?: ReadonlySet<number>;
 }
 
 export default function PianoKeys(props: Props): JSX.Element {
@@ -56,6 +61,7 @@ export default function PianoKeys(props: Props): JSX.Element {
           const black = isBlackKey(p);
           const isC = p % 12 === 0;
           const highlighted = props.highlightedPitch === p;
+          const playing = props.playingPitches?.has(p) ?? false;
           const out = !inScale(p);
           const root = isRoot(p);
           const drumLabel = props.labelOverride?.[p];
@@ -65,21 +71,25 @@ export default function PianoKeys(props: Props): JSX.Element {
               class="flex items-center justify-end px-2 border-b border-(--color-border) text-[10px] font-mono select-none"
               onContextMenu={(e) => props.onPitchContextMenu?.(p, e)}
               classList={{
-                "bg-(--color-bg)": !black && !root && !hasDrum,
-                "bg-(--color-panel)": black && !root && !hasDrum,
-                "bg-(--color-accent)/25": root && !hasDrum,
-                "bg-(--color-accent)/15": hasDrum && !highlighted,
-                "bg-(--color-accent)/40": hasDrum && highlighted,
-                "text-(--color-text-dim)": !black && !highlighted && !root && !hasDrum,
-                "text-(--color-text-muted)": black && !highlighted && !root && !hasDrum,
-                "text-(--color-accent)": highlighted && !hasDrum,
-                "text-(--color-accent-bright)": (root && !highlighted) || hasDrum,
+                "bg-(--color-bg)": !black && !root && !hasDrum && !playing,
+                "bg-(--color-panel)": black && !root && !hasDrum && !playing,
+                "bg-(--color-accent)/25": root && !hasDrum && !playing,
+                "bg-(--color-accent)/15": hasDrum && !highlighted && !playing,
+                "bg-(--color-accent)/40": hasDrum && highlighted && !playing,
+                // Playing rows take priority on the background tint — bright
+                // accent so the sounding pitches pop against the keyboard.
+                "bg-(--color-accent-bright)": playing,
+                "text-(--color-text-dim)": !black && !highlighted && !root && !hasDrum && !playing,
+                "text-(--color-text-muted)": black && !highlighted && !root && !hasDrum && !playing,
+                "text-(--color-accent)": highlighted && !hasDrum && !playing,
+                "text-(--color-accent-bright)": (root && !highlighted) || (hasDrum && !playing),
+                "text-[#18130a]": playing, // dark text on bright background
                 "border-b-(--color-border-strong)": isC,
-                "opacity-40": out && !highlighted && !hasDrum,
+                "opacity-40": out && !highlighted && !hasDrum && !playing,
               }}
               style={{ height: `${props.rowHeight}px` }}
             >
-              <span classList={{ "font-semibold": isC || root || hasDrum }}>
+              <span classList={{ "font-semibold": isC || root || hasDrum || playing }}>
                 {drumLabel ?? midiToName(p)}
               </span>
             </div>

@@ -206,6 +206,24 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (lo === hi) return midiToName(lo);
     return `${midiToName(lo)}..${midiToName(hi)}`;
   });
+  /** Pitches that overlap the playhead right now (non-muted notes whose
+   *  [start, start+length) span contains the current beat). Empty while
+   *  paused or while the playhead is outside the clip span. The keys lane
+   *  bright-tints these rows so the user can see what's sounding. */
+  const playingPitches = createMemo<ReadonlySet<number>>(() => {
+    if (!props.isPlaying) return new Set<number>();
+    const t = props.playheadBeats;
+    if (t < -1e-6 || t > totalBeats() + 1e-6) return new Set<number>();
+    const out = new Set<number>();
+    for (const n of props.clip.notes) {
+      if (n.muted) continue;
+      if (t >= n.start_beats - 1e-6 && t < n.start_beats + n.length_beats) {
+        out.add(n.pitch);
+      }
+    }
+    return out;
+  });
+
   /** Pitches a fresh click should add: just `[snapPitch(p)]`, or the whole
    *  chord rooted there when chord mode is on. Out-of-range / duplicate
    *  pitches are dropped. */
@@ -1957,6 +1975,7 @@ export default function PianoRoll(props: Props): JSX.Element {
               inScale={scaleOn() && !props.drumView ? inScale : undefined}
               labelOverride={props.drumView ? DRUM_LANES : undefined}
               onPitchContextMenu={onPitchContextMenu}
+              playingPitches={playingPitches()}
             />
           </div>
         </div>
