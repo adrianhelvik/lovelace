@@ -4885,6 +4885,7 @@ export default function App() {
           if (s) transport.toggleMetronome(s);
         }}
         onChangeMasterVolume={handleChangeMasterVolume}
+        masterVolumeAutomated={(session()?.master_automation?.volume?.length ?? 0) >= 2}
         masterPan={session()?.master_pan ?? 0}
         onChangeMasterPan={(pan) => {
           setSession((cur) => (cur ? { ...cur, master_pan: pan } : cur));

@@ -30,6 +30,10 @@ interface Props {
   metronomeVolume: number;
   onChangeMetronomeVolume: (volume: number) => void;
   masterVolume: number;
+  /** True when a master-volume automation curve is active — the
+   *  transport's master-volume strip dims and the readout flips to
+   *  "auto" (cohesion with sprint 362's master-strip cue). */
+  masterVolumeAutomated: boolean;
   /** Master stereo balance (-1..1), mirrored from the master strip so
    *  the transport bar can show a compact pan slider next to the master
    *  volume strip. */
@@ -624,11 +628,13 @@ export default function TransportBar(props: Props): JSX.Element {
         </Show>
         <div
           class="flex items-center gap-1.5 font-mono text-(--color-text-muted) tabular"
-          classList={{ "opacity-40": props.masterMuted }}
+          classList={{ "opacity-40": props.masterMuted || props.masterVolumeAutomated }}
           title={
             props.masterMuted
               ? "master is muted — volume value preserved for un-mute"
-              : `master volume ${props.masterVolume.toFixed(2)} (double-click to reset)`
+              : props.masterVolumeAutomated
+                ? "master volume is automated — open the master automation panel to edit the curve"
+                : `master volume ${props.masterVolume.toFixed(2)} (double-click to reset)`
           }
         >
           <span class="text-[10px] uppercase tracking-wider">Master</span>
@@ -646,7 +652,12 @@ export default function TransportBar(props: Props): JSX.Element {
             }}
             class="w-24 h-1 accent-(--color-accent)"
           />
-          <span class="w-8 text-right">{props.masterVolume.toFixed(2)}</span>
+          <span
+            class="w-8 text-right"
+            classList={{ "text-(--color-accent-bright)": props.masterVolumeAutomated && !props.masterMuted }}
+          >
+            {props.masterVolumeAutomated && !props.masterMuted ? "auto" : props.masterVolume.toFixed(2)}
+          </span>
         </div>
         {/* Master pan — sprint 360. Compact slider + L42 / C / R37 readout
             mirroring the master strip's pan widget so the user can shift
