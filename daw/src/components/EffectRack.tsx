@@ -13,6 +13,15 @@ interface Props {
   /** Automate effect `effectIdx`'s param `paramIdx` — seeds a curve, opens the
    *  automation overlay on the track lane, and closes this rack. */
   onAutomateParam: (effectIdx: number, paramIdx: number) => void;
+  /** True when the whole chain is bypassed (per-track `fx_bypass` or
+   *  session `master_fx_bypass`). When set, the rack renders a banner so
+   *  it's obvious the chain you opened isn't shaping audio right now.
+   *  Optional — older call sites without bypass plumbing render without
+   *  the banner. */
+  chainBypass?: boolean;
+  /** Toggle the bypass flag from inside the rack. Optional — when absent,
+   *  the banner is read-only. */
+  onSetChainBypass?: (bypass: boolean) => void;
   onClose: () => void;
 }
 
@@ -117,6 +126,14 @@ export default function EffectRack(props: Props): JSX.Element {
           <h2 class="text-sm font-semibold">
             Effect Rack
             <span class="text-(--color-text-dim) font-normal"> · {props.trackName}</span>
+            <Show when={props.chainBypass}>
+              <span
+                class="ml-2 text-(--color-text-muted) font-normal text-[10px] uppercase tracking-wider"
+                title="the whole chain is bypassed at emit time — audio currently runs dry through this rack"
+              >
+                · bypassed
+              </span>
+            </Show>
           </h2>
           {/* Inline automation-count badge — sums every param across every
               effect in the chain that carries a ≥2-point curve. Quick read-out
@@ -136,8 +153,23 @@ export default function EffectRack(props: Props): JSX.Element {
             );
           })()}
           <Show when={props.effects.length > 0}>
+            <Show when={props.onSetChainBypass != null}>
+              <button
+                class="ml-auto chip-button hover:chip-button-hover text-[11px]"
+                classList={{ "bg-(--color-panel-hi)": !!props.chainBypass }}
+                onClick={() => props.onSetChainBypass!(!props.chainBypass)}
+                title={
+                  props.chainBypass
+                    ? "re-enable the whole chain (its effects' enabled flags are kept)"
+                    : "bypass the whole chain at emit time without disabling individual effects"
+                }
+              >
+                {props.chainBypass ? "Re-enable chain" : "Bypass chain"}
+              </button>
+            </Show>
             <button
-              class="ml-auto chip-button hover:chip-button-hover text-[11px]"
+              class="chip-button hover:chip-button-hover text-[11px]"
+              classList={{ "ml-auto": props.onSetChainBypass == null }}
               onClick={() => setAllEnabled(!anyEnabled())}
               title={anyEnabled() ? "bypass every effect in this rack" : "re-enable every effect in this rack"}
             >

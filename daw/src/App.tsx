@@ -5478,6 +5478,12 @@ export default function App() {
                         onChangeParams={handleMasterEffectsParamChange}
                         onChangeChain={handleMasterEffectsChainChange}
                         onAutomateParam={(ei, pj) => handleAutomateMasterParam(ei, pj)}
+                        chainBypass={s().master_fx_bypass ?? false}
+                        onSetChainBypass={(bypass) =>
+                          setSession((cur) =>
+                            cur ? { ...cur, master_fx_bypass: bypass } : cur,
+                          )
+                        }
                         onClose={() => setEffectRackTrackId(null)}
                       />
                     }
@@ -5493,6 +5499,20 @@ export default function App() {
                         handleEffectsChainChange((info() as { master: false; track: Track; idx: number }).track.id, fx)
                       }
                       onAutomateParam={(ei, pj) => handleAutomateParam((info() as { master: false; track: Track; idx: number }).track.id, ei, pj)}
+                      chainBypass={!!(info() as { master: false; track: Track; idx: number }).track.fx_bypass}
+                      onSetChainBypass={(bypass) => {
+                        const tid = (info() as { master: false; track: Track; idx: number }).track.id;
+                        setSession((cur) =>
+                          cur
+                            ? {
+                                ...cur,
+                                tracks: cur.tracks.map((t) =>
+                                  t.id === tid ? { ...t, fx_bypass: bypass } : t,
+                                ),
+                              }
+                            : cur,
+                        );
+                      }}
                       onClose={() => setEffectRackTrackId(null)}
                     />
                   </Show>
