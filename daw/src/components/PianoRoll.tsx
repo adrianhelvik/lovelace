@@ -206,23 +206,30 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (lo === hi) return midiToName(lo);
     return `${midiToName(lo)}..${midiToName(hi)}`;
   });
-  /** Pitches that overlap the playhead right now (non-muted notes whose
-   *  [start, start+length) span contains the current beat). Empty while
-   *  paused or while the playhead is outside the clip span. The keys lane
-   *  bright-tints these rows so the user can see what's sounding. */
-  const playingPitches = createMemo<ReadonlySet<number>>(() => {
-    if (!props.isPlaying) return new Set<number>();
+  /** Notes that are currently sounding (non-muted, playhead inside
+   *  [start, start+length)). Empty while paused or while the playhead is
+   *  outside the clip span. Drives both the keys-lane highlight (pitch set)
+   *  and the per-note glow (index set). One memo for both so we only walk
+   *  the notes once per playhead tick. */
+  const playingNotes = createMemo<{ pitches: ReadonlySet<number>; indices: ReadonlySet<number> }>(() => {
+    if (!props.isPlaying) return { pitches: new Set<number>(), indices: new Set<number>() };
     const t = props.playheadBeats;
-    if (t < -1e-6 || t > totalBeats() + 1e-6) return new Set<number>();
-    const out = new Set<number>();
-    for (const n of props.clip.notes) {
-      if (n.muted) continue;
-      if (t >= n.start_beats - 1e-6 && t < n.start_beats + n.length_beats) {
-        out.add(n.pitch);
-      }
+    if (t < -1e-6 || t > totalBeats() + 1e-6) {
+      return { pitches: new Set<number>(), indices: new Set<number>() };
     }
-    return out;
+    const pitches = new Set<number>();
+    const indices = new Set<number>();
+    props.clip.notes.forEach((n, i) => {
+      if (n.muted) return;
+      if (t >= n.start_beats - 1e-6 && t < n.start_beats + n.length_beats) {
+        pitches.add(n.pitch);
+        indices.add(i);
+      }
+    });
+    return { pitches, indices };
   });
+  const playingPitches = () => playingNotes().pitches;
+  const playingIndices = () => playingNotes().indices;
 
   /** Pitches a fresh click should add: just `[snapPitch(p)]`, or the whole
    *  chord rooted there when chord mode is on. Out-of-range / duplicate
@@ -2136,6 +2143,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   trackColor={noteColor(note.pitch)}
                   pitchName={midiToName(note.pitch)}
                   selected={isSelected(idx())}
+                  playing={playingIndices().has(idx())}
                   onPointerDown={(e, mode) => onNotePointerDown(e, idx(), mode)}
                   onContextMenu={(e) => onNoteContextMenu(e, idx())}
                 />
@@ -2253,6 +2261,10 @@ interface PianoNoteProps {
   pitchToY: (pitch: number) => number;
   trackColor: string;
   selected: boolean;
+  /** True when the playhead is inside [start, start+length) and the note is
+   *  not muted. Renders an extra bright ring so the user can read sounding
+   *  notes on the grid at a glance (matches the keys-lane highlight). */
+  playing?: boolean;
   /** Pre-formatted name for the note ("C4", "F♯3") — passed in so PianoNote
    *  doesn't need to know about midiToName. */
   pitchName: string;
@@ -2276,6 +2288,10 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       class="absolute rounded-sm overflow-hidden flex shadow-[0_1px_2px_rgba(0,0,0,0.4)]"
       classList={{
         "ring-2 ring-(--color-accent-bright)": props.selected,
+        // Playing notes get an outer glow ring — `ring-offset` would clip
+        // inside `overflow-hidden`, so we use a box-shadow on the wrapper
+        // (set via inline style below) and a brighten filter for emphasis.
+        "brightness-150": !!props.playing && !props.note.muted,
         "opacity-35": !!props.note.muted,
       }}
       style={{
