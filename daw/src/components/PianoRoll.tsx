@@ -24,7 +24,7 @@ import {
 import PianoKeys, { isBlackKey, midiToName } from "./PianoKeys";
 import Playhead from "./Playhead";
 import InlineEdit from "./InlineEdit";
-import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
+import { menuButtons, menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 
 const KEY_WIDTH = 64;
 const ROW_HEIGHT = 18;
@@ -720,6 +720,17 @@ export default function PianoRoll(props: Props): JSX.Element {
         setSelection(next);
       }),
       menuSeparator,
+      // Per-note ratchet shortcut — fast access to the popover's Chop tool
+      // without leaving the right-click flow. Splits each selected note into N
+      // equal back-to-back pieces, inheriting pitch/velocity/muted.
+      menuButtons(multi ? `Ratchet ${n} notes` : "Ratchet note", [
+        { label: "×2", title: "split each into 2", onSelect: () => ratchetNotes(sel, 2) },
+        { label: "×3", title: "split each into 3", onSelect: () => ratchetNotes(sel, 3) },
+        { label: "×4", title: "split each into 4", onSelect: () => ratchetNotes(sel, 4) },
+        { label: "×6", title: "split each into 6", onSelect: () => ratchetNotes(sel, 6) },
+        { label: "×8", title: "split each into 8", onSelect: () => ratchetNotes(sel, 8) },
+      ]),
+      menuSeparator,
       menuItem(multi ? `Delete ${n} notes` : "Delete note", () => deleteSelected(), {
         danger: true,
         hint: "⌫",
@@ -1128,13 +1139,12 @@ export default function PianoRoll(props: Props): JSX.Element {
     setSelection(survivingHeads);
   }
 
-  /** Chop: split each target note into `chopCount` equal back-to-back pieces,
-   *  keeping pitch and velocity. Useful for stutters / ratchets. Selects the
-   *  fresh pieces afterwards. */
-  function chopNotes() {
-    const n = Math.max(2, Math.min(16, Math.round(chopCount())));
-    const target = transformTargetIndices();
-    if (target.size === 0) return;
+  /** Split each note in `indices` into `n` equal back-to-back pieces, keeping
+   *  pitch / velocity / muted. Notes that would produce sub-1/256β pieces stay
+   *  intact. Selects the freshly-made pieces afterwards. */
+  function ratchetNotes(indices: Iterable<number>, n: number) {
+    const target = new Set<number>(indices);
+    if (target.size === 0 || n < 2) return;
     const kept: Note[] = [];
     const made: Note[] = [];
     props.clip.notes.forEach((note, i) => {
@@ -1154,6 +1164,13 @@ export default function PianoRoll(props: Props): JSX.Element {
     const base = kept.length;
     commitNotes([...kept, ...made]);
     setSelection(new Set<number>(made.map((_, k) => base + k)));
+  }
+
+  /** Chop: ratchet every transform target by `chopCount`. The popover-driven
+   *  variant of `ratchetNotes`. */
+  function chopNotes() {
+    const n = Math.max(2, Math.min(16, Math.round(chopCount())));
+    ratchetNotes(transformTargetIndices(), n);
   }
 
   /** Roll / note-repeat: replace each target note with a stream of pulses at a
