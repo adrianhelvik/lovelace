@@ -2871,12 +2871,42 @@ impl VM {
         });
 
         self.define_native_variadic("quantize", 1, 2, |vm, args| {
+            // Sprint 373: `quantize(grid, line { … })` extracts the strength
+            // curve. The grid stays static (curve-modulated grid is rare).
             let grid = args[0].as_float().unwrap_or(0.25).max(0.0001);
-            let strength = args[1].as_float().unwrap_or(1.0).clamp(0.0, 1.0);
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("quantize")));
             obj.insert("grid".to_string(), Value::Float(grid));
-            obj.insert("strength".to_string(), Value::Float(strength));
+            match &args[1] {
+                Value::Signal(sid) => {
+                    let mut points: Vec<Value> = Vec::new();
+                    if let Some(audio) = &vm.audio {
+                        if let Some(node) = audio.graph.get_node(crate::audio::graph::NodeId(sid.0)) {
+                            if let Some(any) = node.processor.as_any() {
+                                if let Some(env) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
+                                    for (t, v) in env.points() {
+                                        points.push(Value::Float(*t));
+                                        points.push(Value::Float(*v));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if points.is_empty() {
+                        obj.insert("strength".to_string(), Value::Float(1.0));
+                    } else {
+                        obj.insert(
+                            "strength_points".to_string(),
+                            Value::Array(vm.heap.alloc(points)),
+                        );
+                        obj.insert("strength".to_string(), Value::Float(1.0));
+                    }
+                }
+                other => {
+                    let strength = other.as_float().unwrap_or(1.0).clamp(0.0, 1.0);
+                    obj.insert("strength".to_string(), Value::Float(strength));
+                }
+            }
             let gc = vm.heap.alloc(obj);
             Ok(Value::Object(gc))
         });
@@ -5373,13 +5403,60 @@ impl VM {
                     .and_then(|v| v.as_float())
                     .unwrap_or(0.25)
                     .max(0.0001);
-                let strength = transform_obj
+                let static_strength = transform_obj
                     .get("strength")
                     .and_then(|v| v.as_float())
                     .unwrap_or(1.0)
                     .clamp(0.0, 1.0);
+                // Sprint 373: per-event strength when a curve is present.
+                let curve_points: Vec<(f64, f64)> = match transform_obj.get("strength_points") {
+                    Some(Value::Array(arr)) if arr.len() % 2 == 0 => {
+                        let mut pts = Vec::with_capacity(arr.len() / 2);
+                        for chunk in arr.chunks(2) {
+                            if let (Some(t), Some(v)) = (chunk[0].as_float(), chunk[1].as_float()) {
+                                pts.push((t, v));
+                            }
+                        }
+                        pts
+                    }
+                    _ => Vec::new(),
+                };
+                let eval_curve = |time_s: f64| -> f64 {
+                    if curve_points.is_empty() {
+                        return 1.0;
+                    }
+                    if curve_points.len() == 1 {
+                        return curve_points[0].1;
+                    }
+                    if time_s <= curve_points[0].0 {
+                        return curve_points[0].1;
+                    }
+                    if time_s >= curve_points.last().unwrap().0 {
+                        return curve_points.last().unwrap().1;
+                    }
+                    for i in 0..curve_points.len() - 1 {
+                        let (t0, v0) = curve_points[i];
+                        let (t1, v1) = curve_points[i + 1];
+                        if time_s >= t0 && time_s < t1 {
+                            let t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time_s - t0) / (t1 - t0) };
+                            return v0 + (v1 - v0) * t;
+                        }
+                    }
+                    curve_points.last().unwrap().1
+                };
+                let use_curve = !curve_points.is_empty();
+                let beats_to_seconds = if let Some(audio) = &self.audio {
+                    60.0 / audio.tempo.max(1.0)
+                } else {
+                    0.5
+                };
 
                 let quantize_offset = |offset: f64| -> f64 {
+                    let strength = if use_curve {
+                        eval_curve(offset * beats_to_seconds).clamp(0.0, 1.0)
+                    } else {
+                        static_strength
+                    };
                     let snapped = (offset / grid).round() * grid;
                     (offset + (snapped - offset) * strength).max(0.0)
                 };
