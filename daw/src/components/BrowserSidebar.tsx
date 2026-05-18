@@ -41,7 +41,14 @@ interface Props {
   /** Open the standalone Pattern Manager modal — full rename / delete UI. */
   onOpenPatternManager: () => void;
   onClose: () => void;
+  /** Current sidebar width in px (persisted by App). */
+  width: number;
+  /** Live width update during drag; App debounces persistence. */
+  onResize: (width: number) => void;
 }
+
+const MIN_BROWSER_WIDTH = 200;
+const MAX_BROWSER_WIDTH = 520;
 
 /** Persistent left-side panel listing the instrument presets by category and
  *  the effect catalog, with a text filter over both. Lightweight cousin of
@@ -154,8 +161,27 @@ export default function BrowserSidebar(props: Props): JSX.Element {
 
   const instrumentHasAnyMatch = () => allCategories().some((c) => presetsIn(c).length > 0);
 
+  function onResizePointerDown(e: PointerEvent) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = props.width;
+    const move = (ev: PointerEvent) => {
+      const next = Math.max(MIN_BROWSER_WIDTH, Math.min(MAX_BROWSER_WIDTH, startW + (ev.clientX - startX)));
+      props.onResize(next);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+
   return (
-    <aside class="shrink-0 w-[280px] flex flex-col bg-(--color-surface) border-r border-(--color-border) overflow-hidden">
+    <aside
+      class="shrink-0 relative flex flex-col bg-(--color-surface) border-r border-(--color-border) overflow-hidden"
+      style={{ width: `${props.width}px` }}
+    >
       <header class="shrink-0 flex items-center px-3 py-2 border-b border-(--color-border)">
         <h2 class="text-[11px] font-semibold tracking-wider uppercase text-(--color-text-muted)">
           Browser
@@ -163,11 +189,24 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         <button
           class="ml-auto w-5 h-5 rounded text-xs text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
           onClick={props.onClose}
-          title="hide browser"
+          title="hide browser (Shift-B)"
+          aria-label="hide browser sidebar"
         >
           ✕
         </button>
       </header>
+      {/* drag-to-resize handle sits over the right border. 6px hit-area
+          centred on the border so the cursor lands on it without precision. */}
+      <div
+        class="absolute top-0 right-[-3px] bottom-0 w-1.5 cursor-col-resize z-10 group"
+        onPointerDown={onResizePointerDown}
+        title="drag to resize the browser"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="resize browser sidebar"
+      >
+        <div class="absolute inset-y-0 left-[3px] w-px bg-transparent group-hover:bg-(--color-accent)/60 transition-colors" />
+      </div>
 
       <div class="shrink-0 flex border-b border-(--color-border)">
         <button

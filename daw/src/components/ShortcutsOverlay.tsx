@@ -182,20 +182,27 @@ export default function ShortcutsOverlay(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
       onClick={props.onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="shortcuts-title"
     >
       <div
-        class="w-[680px] max-h-[80vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        class="w-full max-w-[760px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <header class="flex items-center px-5 py-3 border-b border-(--color-border)">
-          <h2 class="text-sm font-semibold">Keyboard shortcuts</h2>
-          <button class="ml-auto chip-button hover:chip-button-hover" onClick={props.onClose}>
+        <header class="flex items-center px-5 py-3 border-b border-(--color-border) shrink-0">
+          <h2 id="shortcuts-title" class="text-sm font-semibold">Keyboard shortcuts</h2>
+          <button
+            class="ml-auto chip-button hover:chip-button-hover"
+            onClick={props.onClose}
+            aria-label="close shortcuts (Esc)"
+          >
             Close
           </button>
         </header>
-        <div class="flex-1 overflow-y-auto p-5 grid grid-cols-2 gap-x-8 gap-y-5">
+        <div class="flex-1 min-h-0 overflow-y-auto p-5 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-5">
           <For each={SECTIONS}>
             {(section) => (
               <div>

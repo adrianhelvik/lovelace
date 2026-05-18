@@ -6,6 +6,7 @@ import type { UserEffectChain } from "../effects";
 import { buildFxChipMenu } from "../fxChipMenu";
 import { CLIP_COLORS } from "./PianoRoll";
 import InlineEdit from "./InlineEdit";
+import { showToast } from "../toasts";
 
 const VOL_MAX = 1.5; // matches the track-header / master sliders
 
@@ -841,140 +842,83 @@ export default function Mixer(props: Props): JSX.Element {
                   <span class="ml-0.5 text-(--color-accent-bright)">⌇{props.masterFxAutomationCount}</span>
                 </Show>
               </button>
+              {/* Bulk actions — collapsed into a single "Actions ▾" menu so
+                  the master strip stays scannable. Organized in four sections
+                  (mute / reset / colour / layout) with section dividers and
+                  destructive hints for the colour cleanup. */}
               <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-red-700/40 text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => props.onBulkMuteAll(true)}
-                title="mute every (non-folder) track"
-              >
-                Mute all
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => props.onBulkMuteAll(false)}
-                title="unmute every (non-folder) track"
-              >
-                Unmute all
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => props.onClearAllSolos()}
-                title="clear every solo"
-              >
-                Solo off
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => props.onResetAllVolumes()}
-                title="snap every track's volume back to unity (0 dB)"
-              >
-                Reset vols
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => props.onResetAllPans()}
-                title="snap every track's pan back to centre"
-              >
-                Reset pans
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => props.onResetAllTransposes()}
-                title="clear every track's transpose (0 st)"
-              >
-                Reset trsp
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded"
-                classList={{
-                  "bg-(--color-accent)/30 text-(--color-accent-bright)": props.allFxBypassed,
-                  "bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)": !props.allFxBypassed,
+                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text) flex items-center justify-center gap-1"
+                aria-label="open the master strip bulk-actions menu"
+                onClick={(e) => {
+                  // Convert the button position into a synthetic click event
+                  // so the context menu anchors to the button (so the user
+                  // doesn't have to right-click). Positioned below the
+                  // button so it doesn't clip the strip's top edge.
+                  const r = e.currentTarget.getBoundingClientRect();
+                  const synth = new MouseEvent("contextmenu", {
+                    clientX: r.left,
+                    clientY: r.bottom + 2,
+                    bubbles: true,
+                  });
+                  openContextMenu(synth, [
+                    menuItem("Mute all tracks", () => props.onBulkMuteAll(true), {
+                      hint: "M ×N",
+                    }),
+                    menuItem("Unmute all tracks", () => props.onBulkMuteAll(false)),
+                    menuItem("Clear every solo", () => props.onClearAllSolos()),
+                    menuSeparator,
+                    menuItem("Reset all volumes (0 dB)", () => {
+                      props.onResetAllVolumes();
+                      showToast("All track volumes reset to 0 dB", "info");
+                    }),
+                    menuItem("Reset all pans (centre)", () => {
+                      props.onResetAllPans();
+                      showToast("All track pans centred", "info");
+                    }),
+                    menuItem("Reset all transposes (0 st)", () => {
+                      props.onResetAllTransposes();
+                      showToast("All track transposes cleared", "info");
+                    }),
+                    menuItem(props.allFxBypassed ? "Re-enable every FX chain" : "Bypass every FX chain", () => props.onBulkFxBypass(!props.allFxBypassed), {
+                      hint: props.allFxBypassed ? "all bypassed" : undefined,
+                    }),
+                    menuSeparator,
+                    menuItem("Auto-colour by instrument category", () => {
+                      props.onAutoColorByCategory();
+                      showToast("Tracks coloured by category", "info");
+                    }),
+                    menuItem("Clear every colour override", () => props.onClearAllColors(), {
+                      danger: true,
+                    }),
+                    menuItem("Auto-name generic tracks", () => {
+                      const n = props.onAutoNameTracks();
+                      showToast(
+                        n === 0
+                          ? "No generic track names left to update"
+                          : `Renamed ${n} track${n === 1 ? "" : "s"}`,
+                        n === 0 ? "warn" : "success",
+                      );
+                    }),
+                    menuItem("Sort tracks A → Z", () => props.onSortTracksAlpha()),
+                    menuSeparator,
+                    menuItem(props.allCollapsed ? "Expand every track" : "Collapse every track", () => props.onBulkCollapse(!props.allCollapsed)),
+                    menuItem(props.allLocked ? "Unlock every track" : "Lock every track", () => props.onBulkLock(!props.allLocked)),
+                    menuItem("Reset every track row height", () => props.onResetTrackHeights()),
+                    menuSeparator,
+                    menuItem("Delete every empty clip…", () => {
+                      const n = props.onRemoveEmptyClips();
+                      showToast(
+                        n === 0
+                          ? "No empty clips to remove"
+                          : `Removed ${n} empty clip${n === 1 ? "" : "s"}`,
+                        n === 0 ? "warn" : "success",
+                      );
+                    }, { danger: true }),
+                  ]);
                 }}
-                onClick={() => props.onBulkFxBypass(!props.allFxBypassed)}
-                title={
-                  props.allFxBypassed
-                    ? "every track's FX chain is bypassed — click to re-enable all"
-                    : "bypass every track's FX chain (A/B dry vs processed)"
-                }
+                title="bulk actions for every track (mute, reset, recolour, …)"
               >
-                {props.allFxBypassed ? "FX bypassed" : "Bypass FX"}
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => props.onAutoColorByCategory()}
-                title="colour every track by its instrument category (bass/lead/pad/…)"
-              >
-                Auto-color
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => props.onClearAllColors()}
-                title="clear every track + clip colour override (fall back to auto-colour)"
-              >
-                Clear colors
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => {
-                  const n = props.onRemoveEmptyClips();
-                  if (n === 0) alert("No empty clips to remove.");
-                }}
-                title="delete every clip in the session whose notes array is empty"
-              >
-                Tidy empty
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => props.onResetTrackHeights()}
-                title="reset every track's row height (and expand collapsed ones) — uniform layout"
-              >
-                Reset rows
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded"
-                classList={{
-                  "bg-(--color-accent)/30 text-(--color-accent-bright)": props.allCollapsed,
-                  "bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)": !props.allCollapsed,
-                }}
-                onClick={() => props.onBulkCollapse(!props.allCollapsed)}
-                title={
-                  props.allCollapsed
-                    ? "every track is collapsed — click to expand them all"
-                    : "fold every track into mini-view (arrangement overview)"
-                }
-              >
-                {props.allCollapsed ? "Expand all" : "Collapse all"}
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded"
-                classList={{
-                  "bg-(--color-accent)/30 text-(--color-accent-bright)": props.allLocked,
-                  "bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)": !props.allLocked,
-                }}
-                onClick={() => props.onBulkLock(!props.allLocked)}
-                title={
-                  props.allLocked
-                    ? "every track is locked — click to unlock them all"
-                    : "lock every track (no move / resize / new clips from the lane)"
-                }
-              >
-                {props.allLocked ? "Unlock all" : "Lock all"}
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => {
-                  const n = props.onAutoNameTracks();
-                  if (n === 0) alert("No tracks left to auto-name.");
-                }}
-                title="rename generic 'track N' tracks to match their instrument preset"
-              >
-                Auto-name
-              </button>
-              <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
-                onClick={() => props.onSortTracksAlpha()}
-                title="sort tracks alphabetically by name (folders stay above their members)"
-              >
-                Sort A–Z
+                Actions <span class="text-[8px]">▾</span>
               </button>
             </div>
           </div>

@@ -4,6 +4,7 @@ import type { UserEffectChain } from "../effects";
 import type { EffectSpec, Track } from "../types";
 import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
+import { showToast } from "../toasts";
 
 /** Quick-pick emoji icons for the track-header icon menu. Curated for music
  *  production so the picker is a one-click affair for the common cases (a
@@ -367,7 +368,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           return;
         }
         if (!/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
-          alert(`Not a valid hex colour: "${trimmed}". Expected #rrggbb (or #rgb).`);
+          showToast(`Not a valid hex colour: "${trimmed}". Expected #rrggbb`, "error");
           return;
         }
         props.onChangeColor(trimmed);
@@ -782,6 +783,7 @@ export default function TrackHeader(props: Props): JSX.Element {
               props.onChangeTranspose(transpose() - 1);
             }}
             title="transpose down a semitone"
+            aria-label="transpose down one semitone"
           >
             −
           </button>
@@ -799,6 +801,7 @@ export default function TrackHeader(props: Props): JSX.Element {
               props.onChangeTranspose(transpose() + 1);
             }}
             title="transpose up a semitone"
+            aria-label="transpose up one semitone"
           >
             +
           </button>
@@ -825,6 +828,8 @@ export default function TrackHeader(props: Props): JSX.Element {
             props.onToggleMute();
           }}
           title={props.track.muted ? "unmute" : "mute"}
+          aria-label={props.track.muted ? `unmute track ${props.track.name}` : `mute track ${props.track.name}`}
+          aria-pressed={props.track.muted}
         >
           M
         </button>
@@ -852,6 +857,14 @@ export default function TrackHeader(props: Props): JSX.Element {
                 ? "unsolo (Alt-click = solo only this)"
                 : "solo (Alt-click = solo only this)"
           }
+          aria-label={
+            props.track.solo_defeat
+              ? `track ${props.track.name} solo defeat`
+              : props.track.solo
+                ? `unsolo track ${props.track.name}`
+                : `solo track ${props.track.name}`
+          }
+          aria-pressed={props.track.solo}
         >
           {props.track.solo_defeat ? "S✕" : "S"}
         </button>
@@ -865,6 +878,7 @@ export default function TrackHeader(props: Props): JSX.Element {
             props.onMoveUp();
           }}
           title="move track up"
+          aria-label={`move track ${props.track.name} up`}
         >
           ↑
         </button>
@@ -876,6 +890,7 @@ export default function TrackHeader(props: Props): JSX.Element {
             props.onMoveDown();
           }}
           title="move track down"
+          aria-label={`move track ${props.track.name} down`}
         >
           ↓
         </button>
@@ -886,6 +901,7 @@ export default function TrackHeader(props: Props): JSX.Element {
             props.onDuplicate();
           }}
           title="duplicate track"
+          aria-label={`duplicate track ${props.track.name}`}
         >
           ⧉
         </button>
@@ -896,6 +912,7 @@ export default function TrackHeader(props: Props): JSX.Element {
             if (confirm(`Remove track "${props.track.name}"?`)) props.onRemove();
           }}
           title="remove track"
+          aria-label={`remove track ${props.track.name}`}
         >
           ×
         </button>

@@ -108,11 +108,14 @@ export default function ClipFinder(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-50 flex items-start justify-center bg-black/40 backdrop-blur-sm pt-24"
+      class="absolute inset-0 z-50 flex items-start justify-center bg-black/40 backdrop-blur-sm pt-24 px-4"
       onClick={props.onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="find clip"
     >
       <div
-        class="w-[520px] max-h-[60vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        class="w-full max-w-[560px] max-h-[60vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <input

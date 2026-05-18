@@ -28,20 +28,27 @@ export default function ProjectInfoOverlay(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
       onClick={props.onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="project-info-title"
     >
       <div
-        class="w-[520px] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        class="w-full max-w-[560px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <header class="flex items-center px-5 py-3 border-b border-(--color-border)">
-          <h2 class="text-sm font-semibold">Project info</h2>
-          <button class="ml-auto chip-button hover:chip-button-hover" onClick={props.onClose}>
+        <header class="flex items-center px-5 py-3 border-b border-(--color-border) shrink-0">
+          <h2 id="project-info-title" class="text-sm font-semibold">Project info</h2>
+          <button
+            class="ml-auto chip-button hover:chip-button-hover"
+            onClick={props.onClose}
+            aria-label="close project info (Esc)"
+          >
             Close
           </button>
         </header>
-        <div class="p-5 flex flex-col gap-3 text-xs">
+        <div class="p-5 flex flex-col gap-3 text-xs overflow-y-auto">
           <label class="flex flex-col gap-1">
             <span class="text-(--color-text-muted) text-[11px] uppercase tracking-wider">Title</span>
             <input

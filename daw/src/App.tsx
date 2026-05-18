@@ -46,8 +46,10 @@ import PatternManager from "./components/PatternManager";
 import Mixer from "./components/Mixer";
 import ContextMenuHost from "./components/ContextMenuHost";
 import BrowserSidebar from "./components/BrowserSidebar";
+import ToastHost from "./components/ToastHost";
 import { CLIP_COLORS } from "./components/PianoRoll";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
+import { showToast } from "./toasts";
 
 const DEFAULT_PIXELS_PER_BEAT = 64;
 const MIN_PIXELS_PER_BEAT = 16;
@@ -205,6 +207,8 @@ export default function App() {
   const [favorites, setFavorites] = createSignal<ReadonlySet<string>>(new Set());
   const [showMixer, setShowMixer] = createSignal(false);
   const [showBrowser, setShowBrowser] = createSignal(false);
+  /** Persisted width of the left browser sidebar (px) — drag-resizable. */
+  const [browserWidth, setBrowserWidth] = createSignal(280);
   const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
   /** Anchor for shift-range track selection (the last plain-clicked track). */
   let trackSelectAnchor: number | null = null;
@@ -495,10 +499,14 @@ export default function App() {
           pixelsPerBeat: number;
           arrangementScrollLeft: number;
           arrangementScrollTop: number;
+          browserWidth: number;
         }>;
         if (typeof ws.showMixer === "boolean") setShowMixer(ws.showMixer);
         if (typeof ws.showBrowser === "boolean") setShowBrowser(ws.showBrowser);
         if (typeof ws.followPlayhead === "boolean") setFollowPlayhead(ws.followPlayhead);
+        if (typeof ws.browserWidth === "number" && Number.isFinite(ws.browserWidth)) {
+          setBrowserWidth(Math.max(200, Math.min(520, ws.browserWidth)));
+        }
         if (typeof ws.pixelsPerBeat === "number" && Number.isFinite(ws.pixelsPerBeat)) {
           const v = Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, ws.pixelsPerBeat));
           setPixelsPerBeat(v);
@@ -533,6 +541,7 @@ export default function App() {
             pixelsPerBeat: pixelsPerBeat(),
             arrangementScrollLeft: arrangementScrollLeft(),
             arrangementScrollTop: arrangementScrollTop(),
+            browserWidth: browserWidth(),
           }),
         );
       } catch {
@@ -1215,7 +1224,7 @@ export default function App() {
 
   async function handleOpen() {
     const result = await openProject().catch((e) => {
-      alert(`Couldn't open file\n\n${String(e)}`);
+      showToast(`Couldn't open file: ${String(e)}`, "error", 6000);
       return null;
     });
     if (!result) return;
@@ -1253,7 +1262,7 @@ export default function App() {
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
     } catch (e) {
-      alert(`Couldn't open ${path}\n\n${String(e)}`);
+      showToast(`Couldn't open ${path}: ${String(e)}`, "error", 6000);
     }
   }
 
@@ -1591,7 +1600,7 @@ export default function App() {
     if (sel.length === 0) return;
     const c = sel.reduce((m, cc) => (cc.start_bars < m.start_bars ? cc : m), sel[0]!);
     if (c.notes.length === 0) {
-      window.alert("Clip has no notes — nothing to save as a pattern.");
+      showToast("Clip has no notes — nothing to save as a pattern", "warn");
       return;
     }
     const suggested = c.name && c.name.length > 0 ? c.name : "untitled pattern";
@@ -2511,7 +2520,7 @@ export default function App() {
           return;
         }
         if (!/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
-          alert(`Not a valid hex colour: "${trimmed}". Expected #rrggbb (or #rgb).`);
+          showToast(`Not a valid hex colour: "${trimmed}". Expected #rrggbb`, "error");
           return;
         }
         handleColorSelectedClips(trimmed);
@@ -4982,7 +4991,7 @@ export default function App() {
                 userPatterns={userPatterns()}
                 onApplyPattern={(p) => {
                   if (selectedClipIds().size === 0) {
-                    alert("Select one or more clips first, then apply.");
+                    showToast("Select one or more clips first, then apply", "warn");
                     return;
                   }
                   const resize = confirm(
@@ -5003,6 +5012,8 @@ export default function App() {
                 }}
                 onRemoveUserEffectChain={handleRemoveUserEffectChain}
                 onClose={() => setShowBrowser(false)}
+                width={browserWidth()}
+                onResize={setBrowserWidth}
               />
             </Show>
             <div class="flex-1 min-h-0 relative flex flex-col">
@@ -5691,7 +5702,7 @@ export default function App() {
           onRemove={(name) => setUserPatterns(removeUserPattern(name))}
           onApply={(p) => {
             if (selectedClipIds().size === 0) {
-              alert("Select one or more clips first, then apply.");
+              showToast("Select one or more clips first, then apply", "warn");
               return;
             }
             const resize = confirm(
@@ -5962,6 +5973,7 @@ export default function App() {
       </Show>
 
       <ContextMenuHost />
+      <ToastHost />
     </main>
   );
 }

@@ -26,8 +26,9 @@ export default function SessionDetails(props: Props): JSX.Element {
   return (
     <details class="bg-(--color-surface) border-t border-(--color-border) shrink-0 group">
       <summary class="cursor-pointer text-xs text-(--color-text-muted) hover:text-(--color-text) px-5 py-2 select-none flex items-center gap-2">
-        <span class="inline-block transition-transform group-open:rotate-90">▸</span>
-        details
+        <span class="inline-block transition-transform group-open:rotate-90" aria-hidden="true">▸</span>
+        <span>Inspector</span>
+        <span class="text-[10px] text-(--color-text-muted)/80 group-open:hidden">— session JSON · emitted .lace</span>
       </summary>
       <div class="px-5 pb-4 grid grid-cols-2 gap-4 text-xs">
         <section>
