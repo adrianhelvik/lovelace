@@ -136,7 +136,12 @@ type Drag =
   // Shift-drag in the velocity strip: a linear velocity ramp from the press
   // point to the cursor, applied to every note whose bar falls between them.
   | { kind: "velRamp"; stripTop: number; stripLeft: number; anchorX: number; anchorVel: number }
-  | { kind: "marquee"; x0: number; y0: number; baseSelection: ReadonlySet<number> };
+  | { kind: "marquee"; x0: number; y0: number; baseSelection: ReadonlySet<number> }
+  // Step-mode click-and-drag: traverse cells along the path. `mode` is fixed
+  // at press time — "add" if the first cell was empty, "remove" if it had
+  // notes. `touched` is the set of cell keys we've already acted on so we
+  // don't oscillate when the cursor wiggles inside one cell.
+  | { kind: "stepPaint"; mode: "add" | "remove"; touched: Set<string> };
 
 export default function PianoRoll(props: Props): JSX.Element {
   const totalBeats = () => props.clip.length_bars * props.beatsPerBar;
@@ -146,6 +151,21 @@ export default function PianoRoll(props: Props): JSX.Element {
   const snap = (beats: number) =>
     Math.max(0, Math.round(beats * gridDenom()) / gridDenom());
   const minLength = () => 1 / gridDenom();
+  /** Canonical key for a step-mode cell, used by paint-drag de-duping. */
+  const cellKey = (pitch: number, cellIdx: number) => `${pitch}:${cellIdx}`;
+  /** Which step-grid cell a beat value falls in. */
+  const beatToCellIdx = (beat: number) => Math.round(beat * gridDenom());
+  /** Indices of notes that occupy the given step-grid cell (start_beats equal
+   *  to the cell's left edge within half a cell — covers fp drift). */
+  function noteIndicesAtCell(pitch: number, cellIdx: number): number[] {
+    const cellBeat = cellIdx / gridDenom();
+    const eps = 1 / (gridDenom() * 2);
+    const out: number[] = [];
+    props.clip.notes.forEach((n, i) => {
+      if (n.pitch === pitch && Math.abs(n.start_beats - cellBeat) < eps) out.push(i);
+    });
+    return out;
+  }
 
   const scale = createMemo(() => scaleByName(props.scaleName));
   const scaleOn = () => scaleIsActive(scale());
@@ -378,7 +398,15 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes([...props.clip.notes, ...added]);
     const newIndices = added.map((_, k) => base + k);
     setSelection(new Set<number>(newIndices));
-    if (stepMode()) return; // no resize drag — the cell is the note
+    if (stepMode()) {
+      // Drag from an empty cell paints further cells along the path.
+      const touched = new Set<string>();
+      const cellIdx = beatToCellIdx(startBeats);
+      for (const p of pitches) touched.add(cellKey(p, cellIdx));
+      setDrag({ kind: "stepPaint", mode: "add", touched });
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      return;
+    }
     setDrag({
       kind: "resize",
       noteIndices: newIndices,
@@ -477,8 +505,16 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (mode === "move" && stepMode()) {
       // Step mode: clicking a note removes it (the toggle-off half of step
       // editing). The resize handle still works for lengthening a step.
+      // Dragging continues into paint-remove mode.
+      const removed = props.clip.notes[idx];
       commitNotes(props.clip.notes.filter((_, i) => i !== idx));
       clearSelection();
+      if (removed) {
+        const touched = new Set<string>();
+        touched.add(cellKey(removed.pitch, beatToCellIdx(removed.start_beats)));
+        setDrag({ kind: "stepPaint", mode: "remove", touched });
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      }
       return;
     }
     // Plain click on an unselected note selects only it; clicking a note that's
@@ -580,6 +616,38 @@ export default function PianoRoll(props: Props): JSX.Element {
         if (intersects) next.add(i);
       });
       setSelection(next);
+    } else if (d.kind === "stepPaint") {
+      const { beat, pitch } = eventToCell(e);
+      const cellIdx = beatToCellIdx(snap(beat));
+      const pitches = stampPitches(pitch);
+      if (pitches.length === 0) return;
+      const cellBeat = cellIdx / gridDenom();
+      const length = 1 / gridDenom();
+      let notes = props.clip.notes;
+      let changed = false;
+      for (const p of pitches) {
+        const key = cellKey(p, cellIdx);
+        if (d.touched.has(key)) continue;
+        d.touched.add(key);
+        const existing = noteIndicesAtCell(p, cellIdx);
+        if (d.mode === "add") {
+          if (existing.length > 0) continue;
+          notes = [
+            ...notes,
+            { pitch: p, start_beats: cellBeat, length_beats: length, velocity: 0.8 },
+          ];
+          changed = true;
+        } else {
+          if (existing.length === 0) continue;
+          const drop = new Set(existing);
+          notes = notes.filter((_, i) => !drop.has(i));
+          changed = true;
+        }
+      }
+      if (changed) {
+        commitNotes(notes);
+        clearSelection();
+      }
     }
   }
 
