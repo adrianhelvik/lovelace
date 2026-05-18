@@ -1261,6 +1261,47 @@ export default function App() {
   /** Bounce a single track's stem to a user-chosen WAV. Same isolation logic
    *  as `export_stems` (mute/solo cleared, group_id stripped), but only for
    *  this one track and via a save-dialog so the user names the file. */
+  /** Export a single clip's notes to a Standard MIDI File. Builds a clip-only
+   *  session (track + bpm + time-sig kept; clip re-anchored to bar 0 so the
+   *  exported file starts cleanly) and routes through the existing
+   *  `export_midi` Tauri command. Matches Ableton's "Export Clip as MIDI". */
+  async function handleExportClipMidi(clipId: number) {
+    const s = session();
+    if (!s) return;
+    const info = findClipAndTrackIndex(s, clipId);
+    if (!info) return;
+    const trackSrc = s.tracks[info.trackIdx]!;
+    const isolated: Session = {
+      ...s,
+      tracks: [
+        {
+          ...trackSrc,
+          muted: false,
+          solo: false,
+          group_id: undefined,
+          clips: [{ ...info.clip, start_bars: 0 }],
+        },
+      ],
+      master_effects: [],
+      loop_region: undefined,
+    };
+    setBounceStatus("exporting…");
+    try {
+      const result = await exportMidi(isolated);
+      if (result) {
+        const slash = result.path.lastIndexOf("/");
+        const name = slash >= 0 ? result.path.slice(slash + 1) : result.path;
+        setBounceStatus(`exported ${name}`);
+        setTimeout(() => setBounceStatus(null), 4000);
+      } else {
+        setBounceStatus(null);
+      }
+    } catch (e) {
+      setBounceStatus(`error: ${e}`);
+      setTimeout(() => setBounceStatus(null), 6000);
+    }
+  }
+
   async function handleBounceTrack(trackId: number) {
     const s = session();
     if (!s) return;
@@ -2586,6 +2627,11 @@ export default function App() {
         multi ? `Send ${n} clips to a new track` : "Send to a new track",
         () => handleSendClipsToNewTrack(),
         { hint: "copies channel strip" },
+      ),
+      !multi && menuItem(
+        "Export clip to MIDI…",
+        () => handleExportClipMidi(clipId),
+        { hint: "→ .mid" },
       ),
       menuItem(multi ? `Reset ${n} clips` : "Reset clip", () => handleResetSelectedClips(), {
         hint: "clears gain/transpose/fades/color/name",
