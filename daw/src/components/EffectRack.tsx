@@ -123,6 +123,25 @@ export default function EffectRack(props: Props): JSX.Element {
     props.onChangeChain(props.effects.filter((_, i) => i !== idx));
   }
 
+  /** Reset every param on the effect at `idx` back to the factory defaults
+   *  from the catalog (a fresh `createDefaultEffect(kind)`). The effect's
+   *  `enabled` flag and `param_automation` curves are preserved — only the
+   *  static slider values change. Matches the per-param double-click reset
+   *  but in one shot for the whole effect. Routed through `onChangeChain`
+   *  so it's its own undo step (the chain didn't change shape but the
+   *  param vector did, and treating it like a chain change keeps the undo
+   *  granularity readable). */
+  function resetEffect(idx: number) {
+    const old = props.effects[idx];
+    if (!old) return;
+    const fresh = createDefaultEffect(old.kind);
+    if (fresh.params.length !== old.params.length) return;
+    const next = props.effects.map((fx, i) =>
+      i === idx ? { ...fx, params: fresh.params } : fx,
+    );
+    props.onChangeChain(next);
+  }
+
   const isEnabled = (fx: EffectSpec) => fx.enabled !== false;
 
   function toggleEnabled(idx: number) {
@@ -302,6 +321,13 @@ export default function EffectRack(props: Props): JSX.Element {
                           title="replace this effect with a different kind"
                         >
                           ⇄
+                        </button>
+                        <button
+                          class="chip-button text-[10px] px-1.5"
+                          onClick={() => resetEffect(idx())}
+                          title="reset all params to factory defaults (keeps automation curves)"
+                        >
+                          ↺
                         </button>
                         <button
                           class="chip-button text-[10px] px-1.5 hover:bg-red-900/50 hover:text-red-200"
