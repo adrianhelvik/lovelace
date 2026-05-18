@@ -119,6 +119,11 @@ interface Props {
   masterFxBypass: boolean;
   /** Set / clear the master FX bypass flag. */
   onSetMasterFxBypass: (bypass: boolean) => void;
+  /** When true, the master output is muted — the strip's M button lights
+   *  up and the volume readout flips to a muted state. */
+  masterMuted: boolean;
+  /** Toggle the master output mute. */
+  onToggleMasterMute: () => void;
   /** Count of automated parameters across the master FX chain — when >0 the
    *  master strip's FX badge appends `⌇N` so the user spots automation
    *  density without opening the master rack. */
@@ -661,13 +666,30 @@ export default function Mixer(props: Props): JSX.Element {
 
           {/* master strip */}
           <div class="w-[96px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 bg-(--color-panel) rounded ml-2 border border-(--color-border)">
-            <span class="text-[10px] font-semibold uppercase tracking-wider text-(--color-text)">
-              Master
-            </span>
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[10px] font-semibold uppercase tracking-wider text-(--color-text)">
+                Master
+              </span>
+              {/* Master mute — one-click silence the output without losing
+                  the fader position. Mirrors a track strip's M button at
+                  the bus stage; the volume readout below switches to
+                  "muted" when active so the silence cause is obvious. */}
+              <button
+                class="text-[9px] font-mono leading-none rounded px-1 h-4 border transition-colors"
+                classList={{
+                  "bg-red-700/60 text-red-100 border-red-500": props.masterMuted,
+                  "bg-(--color-panel-hi) text-(--color-text-muted) border-(--color-border) hover:text-(--color-text)": !props.masterMuted,
+                }}
+                onClick={() => props.onToggleMasterMute()}
+                title={props.masterMuted ? "un-mute master output" : "mute master output"}
+              >
+                M
+              </button>
+            </div>
             <div class="flex justify-center">
               <Meter l={props.level.l} r={props.level.r} />
             </div>
-            <div class="flex-1 min-h-0 py-1">
+            <div class="flex-1 min-h-0 py-1" classList={{ "opacity-40": props.masterMuted }}>
               <VFader
                 value={props.masterVolume}
                 max={VOL_MAX}
@@ -677,10 +699,14 @@ export default function Mixer(props: Props): JSX.Element {
               />
             </div>
             <span
-              class="text-[9px] font-mono text-center text-(--color-text-dim) tabular"
-              title={`linear ${props.masterVolume.toFixed(2)}`}
+              class="text-[9px] font-mono text-center tabular"
+              classList={{
+                "text-red-300": props.masterMuted,
+                "text-(--color-text-dim)": !props.masterMuted,
+              }}
+              title={props.masterMuted ? "master output muted" : `linear ${props.masterVolume.toFixed(2)}`}
             >
-              {linearToDb(props.masterVolume)}
+              {props.masterMuted ? "MUTED" : linearToDb(props.masterVolume)}
             </span>
             <div class="flex flex-col gap-0.5 mt-1 pt-1 border-t border-(--color-border)">
               <button

@@ -5291,6 +5291,12 @@ export default function App() {
                       cur ? { ...cur, master_fx_bypass: bypass } : cur,
                     );
                   }}
+                  masterMuted={s().master_muted ?? false}
+                  onToggleMasterMute={() => {
+                    setSession((cur) =>
+                      cur ? { ...cur, master_muted: !cur.master_muted } : cur,
+                    );
+                  }}
                   onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
                   onAppendEffectChainToTrack={(trackId, chain) => {
                     const t = session()?.tracks.find((tt) => tt.id === trackId);

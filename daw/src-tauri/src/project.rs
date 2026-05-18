@@ -86,6 +86,7 @@ pub fn default_session() -> Session {
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
+            master_muted: false,
         tracks: vec![Track {
             id: 1,
             name: "lead".into(),

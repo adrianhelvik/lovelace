@@ -183,6 +183,11 @@ export interface Session {
    *  rack so it can be flipped back on). Mirrors `Track.fx_bypass`; useful
    *  for A/B-ing the bus with and without the master limiter / EQ. */
   master_fx_bypass?: boolean;
+  /** When true, the master output is muted — emit folds 0 into every
+   *  track's volume scale so the bounce is silent. The static
+   *  `master_volume` is preserved (toggle is non-destructive). Mirrors
+   *  `Track.muted` at the output stage. */
+  master_muted?: boolean;
 }
 
 export interface LoopRegion {

@@ -332,6 +332,7 @@ impl<'a> Importer<'a> {
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
+            master_muted: false,
         })
     }
 
@@ -677,6 +678,7 @@ impl<'a> Importer<'a> {
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
+            master_muted: false,
         }
     }
 

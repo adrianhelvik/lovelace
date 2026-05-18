@@ -61,6 +61,13 @@ pub struct Session {
     /// the limiter / glue-compressor / EQ riding the bus.
     #[serde(default)]
     pub master_fx_bypass: bool,
+    /// When true, the master output is muted — every track's emitted
+    /// volume transform gets multiplied by 0, so the bounce is silent.
+    /// The static `master_volume` slider keeps its value (so toggling
+    /// the mute back off restores the previous mix). Mirrors per-track
+    /// `Track.muted` but at the master / output stage.
+    #[serde(default)]
+    pub master_muted: bool,
 }
 
 /// Saved playback loop bracket. `start_beats < end_beats`; `enabled` may be
@@ -533,8 +540,12 @@ impl Session {
             }
             // Master volume (and the parent folder's volume) folds into each
             // lane's gain — scaling the sum of the lanes is the same as scaling
-            // each one.
-            let vol_scale = group_volume(t) * self.master_volume;
+            // each one. `master_muted` short-circuits the bus by folding a
+            // 0 into every track's vol_scale, so the emitted lace renders
+            // silently while the static `master_volume` is preserved for
+            // when the mute is flipped back off.
+            let master_static = if self.master_muted { 0.0 } else { self.master_volume };
+            let vol_scale = group_volume(t) * master_static;
             let eff_volume = t.volume * vol_scale;
             // An automation curve (≥2 points) overrides the static value; the
             // breakpoints are scaled by the same fold-in factor.
@@ -894,6 +905,7 @@ mod tests {
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
+            master_muted: false,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1073,6 +1085,7 @@ mod tests {
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
+            master_muted: false,
             tracks: vec![
                 Track {
                     id: 1,
@@ -1273,6 +1286,7 @@ mod tests {
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
+            master_muted: false,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1391,6 +1405,7 @@ mod tests {
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
+            master_muted: false,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1605,6 +1620,29 @@ mod tests {
         );
     }
 
+    /// `master_muted = true` silences the bounce by folding 0 into every
+    /// track's volume scale. The static `master_volume` slider is
+    /// preserved (so the toggle is non-destructive).
+    #[test]
+    fn master_muted_silences_the_bounce() {
+        let mut s = three_note_session();
+        s.tracks[0].instrument = "sine(@pitch)".into();
+        s.master_volume = 0.7;
+        s.master_muted = true;
+
+        let lace = s.to_lace().expect("emit");
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 0.5,
+            channels: 2,
+            rng_seed: None,
+        };
+        let muted = render_to_samples(&lace, &cfg).expect("render muted");
+        let peak = muted.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak < 1e-4, "master_muted should silence the bounce: peak={peak}");
+        assert_eq!(s.master_volume, 0.7, "static master_volume should be preserved");
+    }
+
     /// `master_fx_bypass = true` short-circuits the whole master chain at
     /// emit time — the `master { mix -> ... }` block disappears, so a
     /// bypassed chain produces the same audio as no chain at all. Mirrors
@@ -1722,6 +1760,7 @@ mod tests {
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
+            master_muted: false,
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -1793,6 +1832,7 @@ mod tests {
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
+            master_muted: false,
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
@@ -2604,6 +2644,7 @@ mod tests {
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
+            master_muted: false,
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),
