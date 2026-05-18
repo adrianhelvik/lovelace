@@ -2733,11 +2733,41 @@ impl VM {
         // Pattern transform functions (return closures that transform patterns)
         // We store the transform data in an Object that can be applied via Pipe
         self.define_native("transpose", 1, |vm, args| {
-            let semitones = args[0].as_int().unwrap_or(0);
-            // Create an object that represents the transform
+            // Sprint 371: `transpose(line { … })` — extract the curve's
+            // breakpoints (sample-rate-independent values, treated as
+            // float semitones) the same way volume() / pan() do.
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("transpose")));
-            obj.insert("semitones".to_string(), Value::Int(semitones));
+            match &args[0] {
+                Value::Signal(sid) => {
+                    let mut points: Vec<Value> = Vec::new();
+                    if let Some(audio) = &vm.audio {
+                        if let Some(node) = audio.graph.get_node(crate::audio::graph::NodeId(sid.0)) {
+                            if let Some(any) = node.processor.as_any() {
+                                if let Some(env) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
+                                    for (t, v) in env.points() {
+                                        points.push(Value::Float(*t));
+                                        points.push(Value::Float(*v));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if points.is_empty() {
+                        obj.insert("semitones".to_string(), Value::Int(0));
+                    } else {
+                        obj.insert(
+                            "semitones_points".to_string(),
+                            Value::Array(vm.heap.alloc(points)),
+                        );
+                        obj.insert("semitones".to_string(), Value::Int(0));
+                    }
+                }
+                other => {
+                    let semitones = other.as_int().unwrap_or(0);
+                    obj.insert("semitones".to_string(), Value::Int(semitones));
+                }
+            }
             let gc = vm.heap.alloc(obj);
             Ok(Value::Object(gc))
         });
@@ -4883,17 +4913,68 @@ impl VM {
     ) -> Result<Value, RuntimeError> {
         let new_elements: Vec<PatternEvent> = match transform_type {
             "transpose" => {
-                let semitones = transform_obj
+                // Sprint 371: when the user wrote `transpose(line { … })`,
+                // evaluate the curve at each event's onset and use that
+                // float as the per-event semitone offset (rounded). Static
+                // path still uses `semitones` as before.
+                let static_semitones = transform_obj
                     .get("semitones")
                     .and_then(|v| v.as_int())
-                    .unwrap_or(0) as i8;
+                    .unwrap_or(0) as i16;
+
+                let curve_points: Vec<(f64, f64)> = match transform_obj.get("semitones_points") {
+                    Some(Value::Array(arr)) if arr.len() % 2 == 0 => {
+                        let mut pts = Vec::with_capacity(arr.len() / 2);
+                        for chunk in arr.chunks(2) {
+                            if let (Some(t), Some(v)) = (chunk[0].as_float(), chunk[1].as_float()) {
+                                pts.push((t, v));
+                            }
+                        }
+                        pts
+                    }
+                    _ => Vec::new(),
+                };
+                let eval_curve = |time_s: f64| -> f64 {
+                    if curve_points.is_empty() {
+                        return 0.0;
+                    }
+                    if curve_points.len() == 1 {
+                        return curve_points[0].1;
+                    }
+                    if time_s <= curve_points[0].0 {
+                        return curve_points[0].1;
+                    }
+                    if time_s >= curve_points.last().unwrap().0 {
+                        return curve_points.last().unwrap().1;
+                    }
+                    for i in 0..curve_points.len() - 1 {
+                        let (t0, v0) = curve_points[i];
+                        let (t1, v1) = curve_points[i + 1];
+                        if time_s >= t0 && time_s < t1 {
+                            let t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time_s - t0) / (t1 - t0) };
+                            return v0 + (v1 - v0) * t;
+                        }
+                    }
+                    curve_points.last().unwrap().1
+                };
+                let use_curve = !curve_points.is_empty();
+                let beats_to_seconds = if let Some(audio) = &self.audio {
+                    60.0 / audio.tempo.max(1.0)
+                } else {
+                    0.5
+                };
 
                 pattern.elements.iter().map(|event| {
                     match event {
                         PatternEvent::Note { pitch, duration, velocity, offset, pan } => {
+                            let semis = if use_curve {
+                                eval_curve(*offset * beats_to_seconds).round() as i16
+                            } else {
+                                static_semitones
+                            };
                             let new_pitch = match pitch {
                                 Value::Pitch { midi, cents } => Value::Pitch {
-                                    midi: (*midi as i16 + semitones as i16).clamp(0, 127) as u8,
+                                    midi: (*midi as i16 + semis).clamp(0, 127) as u8,
                                     cents: *cents,
                                 },
                                 other => other.clone(),
@@ -4907,10 +4988,15 @@ impl VM {
                             }
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
+                            let semis = if use_curve {
+                                eval_curve(*offset * beats_to_seconds).round() as i16
+                            } else {
+                                static_semitones
+                            };
                             let new_pitches: Vec<Value> = pitches.iter().map(|p| {
                                 match p {
                                     Value::Pitch { midi, cents } => Value::Pitch {
-                                        midi: (*midi as i16 + semitones as i16).clamp(0, 127) as u8,
+                                        midi: (*midi as i16 + semis).clamp(0, 127) as u8,
                                         cents: *cents,
                                     },
                                     other => other.clone(),
