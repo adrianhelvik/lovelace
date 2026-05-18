@@ -30,6 +30,11 @@ interface Props {
   metronomeVolume: number;
   onChangeMetronomeVolume: (volume: number) => void;
   masterVolume: number;
+  /** Master stereo balance (-1..1), mirrored from the master strip so
+   *  the transport bar can show a compact pan slider next to the master
+   *  volume strip. */
+  masterPan: number;
+  onChangeMasterPan: (pan: number) => void;
   /** When true, the transport surfaces a "MASTER MUTED" pill so the
    *  silence is legible from views (arrangement / piano roll) that
    *  don't show the mixer's master strip. Click toggles the mute back
@@ -642,6 +647,35 @@ export default function TransportBar(props: Props): JSX.Element {
             class="w-24 h-1 accent-(--color-accent)"
           />
           <span class="w-8 text-right">{props.masterVolume.toFixed(2)}</span>
+        </div>
+        {/* Master pan — sprint 360. Compact slider + L42 / C / R37 readout
+            mirroring the master strip's pan widget so the user can shift
+            the bus balance from any view. */}
+        <div
+          class="flex items-center gap-1.5 font-mono text-(--color-text-muted) tabular"
+          classList={{ "opacity-40": props.masterMuted }}
+          title={`master pan ${props.masterPan.toFixed(2)} (double-click or right-click to centre)`}
+        >
+          <span class="text-[10px] uppercase tracking-wider">Pan</span>
+          <input
+            type="range"
+            min="-1"
+            max="1"
+            step="0.01"
+            value={props.masterPan}
+            onInput={(e) => props.onChangeMasterPan(Number(e.currentTarget.value))}
+            onDblClick={() => props.onChangeMasterPan(0)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              props.onChangeMasterPan(0);
+            }}
+            class="w-16 h-1 accent-(--color-accent)"
+          />
+          <span class="w-7 text-right">
+            {props.masterPan === 0
+              ? "C"
+              : (props.masterPan < 0 ? "L" : "R") + Math.abs(props.masterPan * 100).toFixed(0)}
+          </span>
         </div>
         <span class="w-px h-4 bg-(--color-border)" />
         <Show when={isPlaying()}>

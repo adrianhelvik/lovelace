@@ -4847,6 +4847,10 @@ export default function App() {
           if (s) transport.toggleMetronome(s);
         }}
         onChangeMasterVolume={handleChangeMasterVolume}
+        masterPan={session()?.master_pan ?? 0}
+        onChangeMasterPan={(pan) => {
+          setSession((cur) => (cur ? { ...cur, master_pan: pan } : cur));
+        }}
         masterMuted={session()?.master_muted ?? false}
         onToggleMasterMute={() => {
           setSession((cur) =>
