@@ -5303,6 +5303,12 @@ export default function App() {
                       cur ? { ...cur, master_muted: !cur.master_muted } : cur,
                     );
                   }}
+                  masterPan={s().master_pan ?? 0}
+                  onChangeMasterPan={(pan) => {
+                    setSession((cur) =>
+                      cur ? { ...cur, master_pan: pan } : cur,
+                    );
+                  }}
                   onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
                   onAppendEffectChainToTrack={(trackId, chain) => {
                     const t = session()?.tracks.find((tt) => tt.id === trackId);

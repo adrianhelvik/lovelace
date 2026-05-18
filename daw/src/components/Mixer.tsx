@@ -33,6 +33,10 @@ interface Props {
   onToggleMute: (trackId: number) => void;
   onToggleSolo: (trackId: number, exclusive?: boolean) => void;
   onChangeMasterVolume: (volume: number) => void;
+  /** Current master pan (-1..1) and its setter. Surfaced on the master
+   *  strip below the volume readout (mirrors per-track strips). */
+  masterPan: number;
+  onChangeMasterPan: (pan: number) => void;
   /** Add a fresh top-level track. Mirrors the arrangement's "+ Add track"
    *  button so the user can grow their channel-strip count without leaving
    *  the mixer view. */
@@ -708,6 +712,30 @@ export default function Mixer(props: Props): JSX.Element {
             >
               {props.masterMuted ? "MUTED" : linearToDb(props.masterVolume)}
             </span>
+            {/* Master stereo balance — folds into every track's pan
+                transform at emit. -1 fully left, 0 centre, +1 fully right. */}
+            <div class="flex flex-col items-center gap-0.5">
+              <input
+                type="range"
+                min="-1"
+                max="1"
+                step="0.01"
+                value={props.masterPan}
+                onInput={(e) => props.onChangeMasterPan(Number(e.currentTarget.value))}
+                onDblClick={() => props.onChangeMasterPan(0)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  props.onChangeMasterPan(0);
+                }}
+                class="w-full h-1 accent-(--color-accent)"
+                title={`master pan ${props.masterPan.toFixed(2)} (double-click or right-click to centre)`}
+              />
+              <span class="text-[9px] font-mono text-(--color-text-muted) tabular">
+                {props.masterPan === 0
+                  ? "C"
+                  : (props.masterPan < 0 ? "L" : "R") + Math.abs(props.masterPan * 100).toFixed(0)}
+              </span>
+            </div>
             <div class="flex flex-col gap-0.5 mt-1 pt-1 border-t border-(--color-border)">
               <button
                 class="text-[9px] font-mono px-1 py-0.5 rounded"

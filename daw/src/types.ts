@@ -150,6 +150,10 @@ export interface Session {
   tracks: Track[];
   /** Master output gain applied on top of each track's volume. 1.0 = unity. */
   master_volume?: number;
+  /** Master stereo balance applied on top of each track's pan.
+   *  -1 = full L, 0 = centre, +1 = full R. Folded additively into every
+   *  track's `|> pan(…)` transform; the runtime clamps the sum to [-1, 1]. */
+  master_pan?: number;
   /** Global swing/shuffle (0 = straight … 1 = max) — delays off-beat 8ths. */
   swing?: number;
   /** Named timeline positions (locators). */

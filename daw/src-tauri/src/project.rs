@@ -76,6 +76,7 @@ pub fn default_session() -> Session {
         bpm: 120.0,
         time_signature: (4, 4),
         master_volume: 1.0,
+            master_pan: 0.0,
         swing: 0.0,
         markers: vec![],
         title: None,

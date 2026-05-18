@@ -9,6 +9,14 @@ pub struct Session {
     /// 1.0 = unity. Default 1.0 (also fills in for older project files).
     #[serde(default = "default_volume")]
     pub master_volume: f64,
+    /// Master stereo balance applied on top of each track's own pan.
+    /// -1.0 = full left, 0.0 = centre, 1.0 = full right. Default 0
+    /// (centre). Folded into every track's emitted `|> pan(…)`
+    /// transform — Lovelace's `|> pan(N)` composes additively, so the
+    /// master pan shifts every track's L/R balance by the same
+    /// amount (clamped to [-1, 1] at the runtime side).
+    #[serde(default)]
+    pub master_pan: f64,
     /// Global swing/shuffle amount (0 = straight, 1 = max). Applied at emit
     /// time as a `|> swing(amount)` transform on every (non-metronome) track,
     /// which delays off-beat eighth-note starts. Default 0.
@@ -552,9 +560,23 @@ impl Session {
             let volume_transform = automation_curve_lace(t.automation.get("volume"), vol_scale, beats_per_bar)
                 .map(|env| format!(" |> volume({env})"))
                 .or_else(|| ((eff_volume - 1.0).abs() > 1e-6).then(|| format!(" |> volume({})", format_float(eff_volume))));
-            let pan_transform = automation_curve_lace(t.automation.get("pan"), 1.0, beats_per_bar)
-                .map(|env| format!(" |> pan({env})"))
-                .or_else(|| (t.pan.abs() > 1e-6).then(|| format!(" |> pan({})", format_float(t.pan))));
+            // Effective static pan = per-track pan + master pan (clamped at
+            // the Lovelace runtime side). When the track has a pan curve,
+            // we still need to bake the master pan offset into each
+            // breakpoint so the runtime sees a single envelope.
+            let pan_offset = self.master_pan;
+            let pan_transform = if let Some(pts) = t.automation.get("pan").filter(|v| v.len() >= 2) {
+                // Fold the master pan into every breakpoint (additive).
+                let shifted: Vec<AutoPoint> = pts
+                    .iter()
+                    .map(|p| AutoPoint { beat: p.beat, value: (p.value + pan_offset).clamp(-1.0, 1.0) })
+                    .collect();
+                automation_curve_lace(Some(&shifted), 1.0, beats_per_bar)
+                    .map(|env| format!(" |> pan({env})"))
+            } else {
+                let eff_pan = (t.pan + pan_offset).clamp(-1.0, 1.0);
+                (eff_pan.abs() > 1e-6).then(|| format!(" |> pan({})", format_float(eff_pan)))
+            };
             let lane_count = lanes.len();
             for li in 0..lane_count {
                 let mut line =
@@ -895,6 +917,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            master_pan: 0.0,
             swing: 0.0,
             markers: vec![],
             title: None,
@@ -1075,6 +1098,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            master_pan: 0.0,
             swing: 0.0,
             markers: vec![],
             title: None,
@@ -1276,6 +1300,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            master_pan: 0.0,
             swing: 0.0,
             markers: vec![],
             title: None,
@@ -1395,6 +1420,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            master_pan: 0.0,
             swing: 0.0,
             markers: vec![],
             title: None,
@@ -1620,6 +1646,30 @@ mod tests {
         );
     }
 
+    /// `master_pan` folds into every track's pan transform (additive,
+    /// clamped to [-1, 1]). With a centred per-track pan and master_pan
+    /// = +0.5, the emit shows `|> pan(0.5)` on each track even though
+    /// `t.pan` is unchanged.
+    #[test]
+    fn master_pan_folds_into_every_track_pan() {
+        let mut s = three_note_session();
+        s.tracks[0].instrument = "sine(@pitch)".into();
+        s.tracks[0].pan = 0.0;
+        s.master_pan = 0.5;
+        let lace = s.to_lace().expect("emit");
+        assert!(
+            lace.contains("|> pan(0.5)"),
+            "master_pan should produce per-track pan(0.5): {lace}"
+        );
+
+        s.master_pan = 0.0;
+        let lace0 = s.to_lace().expect("emit");
+        assert!(
+            !lace0.contains("|> pan("),
+            "master_pan=0 + track.pan=0 should not emit pan transform: {lace0}"
+        );
+    }
+
     /// `master_muted = true` silences the bounce by folding 0 into every
     /// track's volume scale. The static `master_volume` slider is
     /// preserved (so the toggle is non-destructive).
@@ -1750,6 +1800,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            master_pan: 0.0,
             swing: 0.0,
             markers: vec![],
             title: None,
@@ -1822,6 +1873,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            master_pan: 0.0,
             swing: 0.0,
             markers: vec![],
             title: None,
@@ -2634,6 +2686,7 @@ mod tests {
             bpm: 120.0,
             time_signature: (4, 4),
             master_volume: 1.0,
+            master_pan: 0.0,
             swing: 0.0,
             markers: vec![],
             title: None,
