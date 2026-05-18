@@ -134,6 +134,18 @@ export default function TrackHeader(props: Props): JSX.Element {
   const fxCount = () => props.track.effects?.length ?? 0;
 
   const collapsed = () => !!props.track.collapsed;
+  /** A track is "sample-based" when its instrument expression starts with
+   *  `file(` — the shape produced by 'Load sample…'. The header swaps the
+   *  generic '♪' chip for a 🎵 badge and the menu offers 'Replace sample…'
+   *  instead of 'Load sample…'. */
+  const sampleFilename = () => {
+    const m = props.track.instrument.match(/^\s*file\s*\(\s*"((?:[^"\\]|\\.)+)"/);
+    if (!m) return null;
+    const path = m[1]!.replace(/\\(.)/g, "$1");
+    const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    return slash >= 0 ? path.slice(slash + 1) : path;
+  };
+  const isSampleInstrument = () => sampleFilename() !== null;
   // A param is "automated" once its curve has ≥2 points — the emitter then uses
   // the curve instead of the static slider value, so the slider is shown dim.
   const volAutomated = () => (props.track.automation?.volume?.length ?? 0) >= 2;
@@ -232,7 +244,11 @@ export default function TrackHeader(props: Props): JSX.Element {
     const clipCount = props.track.clips.length;
     openContextMenu(e, [
       menuItem("Browse instruments…", () => props.onOpenLibrary()),
-      !multi && menuItem("Load sample…", () => props.onLoadSample(), { hint: "WAV" }),
+      !multi && menuItem(
+        isSampleInstrument() ? "Replace sample…" : "Load sample…",
+        () => props.onLoadSample(),
+        { hint: isSampleInstrument() ? (sampleFilename() ?? "WAV") : "WAV" },
+      ),
       !multi && menuItem("Save instrument as preset…", () => props.onSaveAsPreset()),
       !multi && clipCount > 0 && menuItem(
         clipCount === 1 ? "Select 1 clip on this track" : `Select ${clipCount} clips on this track`,
@@ -541,6 +557,14 @@ export default function TrackHeader(props: Props): JSX.Element {
               title={`track delay: ${(((props.track.delay_beats ?? 0) / props.bpm) * 60_000).toFixed(0)} ms`}
             >
               ⏰
+            </span>
+          </Show>
+          <Show when={isSampleInstrument()}>
+            <span
+              class="shrink-0 text-[10px] text-(--color-text-muted)"
+              title={`sample: ${sampleFilename()}`}
+            >
+              🎵
             </span>
           </Show>
           <Show when={props.track.locked}>
