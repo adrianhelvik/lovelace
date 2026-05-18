@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import type { EffectSpec } from "../types";
 import { EFFECT_CATALOG, createDefaultEffect, effectDef } from "../effects";
 
@@ -35,6 +35,23 @@ export default function EffectRack(props: Props): JSX.Element {
    *  *replace* mode for that slot (the chosen effect kind replaces the one
    *  at this index instead of appending). `"append"` = classic append mode. */
   const [picking, setPicking] = createSignal<null | "append" | number>(null);
+  /** Search query for the picker's effect list — narrows the catalog by
+   *  matching the effect's kind / label / description (case-insensitive,
+   *  substring). Reset whenever the picker opens or closes so a fresh
+   *  open always starts from the full catalog. */
+  const [pickerQuery, setPickerQuery] = createSignal("");
+  /** Catalog matches for the current `pickerQuery()`. Empty query → full
+   *  catalog. Order preserved so the curated catalog layout stays intact. */
+  const filteredCatalog = () => {
+    const q = pickerQuery().trim().toLowerCase();
+    if (q === "") return EFFECT_CATALOG;
+    return EFFECT_CATALOG.filter(
+      (def) =>
+        def.kind.toLowerCase().includes(q) ||
+        def.label.toLowerCase().includes(q) ||
+        (def.description?.toLowerCase().includes(q) ?? false),
+    );
+  };
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
@@ -46,6 +63,14 @@ export default function EffectRack(props: Props): JSX.Element {
   onMount(() => {
     window.addEventListener("keydown", onKeyDown);
     onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  });
+
+  // Reset the search query whenever the picker opens or closes — a fresh
+  // open always starts from the full catalog rather than the previous
+  // session's leftover query.
+  createEffect(() => {
+    picking();
+    setPickerQuery("");
   });
 
   function addEffect(kind: string) {
@@ -326,13 +351,42 @@ export default function EffectRack(props: Props): JSX.Element {
             gets clipped by the modal's rounded/overflow-hidden frame). */}
         <Show when={picking() != null}>
           <div class="absolute inset-x-3 top-14 bottom-[3.75rem] z-20 flex flex-col bg-(--color-surface) border border-(--color-border-strong) rounded shadow-2xl overflow-hidden">
-            <div class="px-3 py-2 border-b border-(--color-border) text-[11px] uppercase tracking-wider text-(--color-text-muted) shrink-0">
-              {typeof picking() === "number"
-                ? `Replace slot ${(picking() as number) + 1} with…`
-                : "Add an effect"}
+            <div class="px-3 py-2 border-b border-(--color-border) text-[11px] uppercase tracking-wider text-(--color-text-muted) shrink-0 flex items-center gap-2">
+              <span>
+                {typeof picking() === "number"
+                  ? `Replace slot ${(picking() as number) + 1} with…`
+                  : "Add an effect"}
+              </span>
+              <input
+                type="text"
+                value={pickerQuery()}
+                placeholder="Filter…"
+                autofocus
+                onInput={(e) => setPickerQuery(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    // Enter on the search field commits the first match —
+                    // fast keyboard-only "type 'rev' + enter" workflow for
+                    // adding a known effect.
+                    const first = filteredCatalog()[0];
+                    if (first) {
+                      e.preventDefault();
+                      addEffect(first.kind);
+                    }
+                  }
+                }}
+                class="ml-auto bg-(--color-bg) border border-(--color-border) rounded px-2 py-0.5 text-[11px] normal-case tracking-normal w-32 focus:outline-none focus:border-(--color-accent)"
+              />
             </div>
             <div class="flex-1 overflow-y-auto">
-              <For each={EFFECT_CATALOG}>
+              <For
+                each={filteredCatalog()}
+                fallback={
+                  <div class="px-3 py-6 text-center text-[12px] text-(--color-text-muted)">
+                    No effects match "{pickerQuery()}".
+                  </div>
+                }
+              >
                 {(def) => (
                   <button
                     class="w-full text-left px-3 py-2 hover:bg-(--color-panel-hi) border-b border-(--color-border) last:border-b-0"
