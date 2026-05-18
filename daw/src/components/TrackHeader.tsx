@@ -2,7 +2,15 @@ import { Show, createSignal, type JSX } from "solid-js";
 import type { MenuItem } from "../contextMenu";
 import type { Track } from "../types";
 import InlineEdit from "./InlineEdit";
-import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
+import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
+
+/** Quick-pick emoji icons for the track-header icon menu. Curated for music
+ *  production so the picker is a one-click affair for the common cases (a
+ *  drum kit, a synth lead, a vocal take, …) without a prompt round-trip.
+ *  A custom "Aa" entry still falls back to the prompt for off-list icons. */
+const ICON_QUICK_PICKS = [
+  "🎹", "🎸", "🪕", "🎻", "🎺", "🎷", "🥁", "🎵", "🎤", "🔊", "🎶", "🎛",
+] as const;
 import { CLIP_COLORS } from "./PianoRoll";
 import { effectDef } from "../effects";
 import { MeterBarV, linearToDb } from "./Meter";
@@ -422,16 +430,29 @@ export default function TrackHeader(props: Props): JSX.Element {
         },
         { hint: props.track.notes && props.track.notes.length > 0 ? `📝 ${props.track.notes.slice(0, 24)}${props.track.notes.length > 24 ? "…" : ""}` : undefined },
       ),
-      !multi && menuItem(
-        props.track.icon && props.track.icon.length > 0 ? "Icon… (change)" : "Icon…",
-        () => {
-          const next = window.prompt(
-            `Track icon for "${props.track.name}" (emoji or 1–2 chars; empty to clear)`,
-            props.track.icon ?? "",
-          );
-          if (next == null) return;
-          props.onChangeIcon(next.trim() || undefined);
-        },
+      // Icon picker: a quick-pick row of common production icons + a custom
+      // prompt fallback. Clicking the current icon clears it (toggle).
+      !multi && menuButtons(
+        "Icon",
+        [
+          ...ICON_QUICK_PICKS.map((emoji) => ({
+            label: emoji,
+            title: props.track.icon === emoji ? "current — click to clear" : `set ${emoji}`,
+            onSelect: () => props.onChangeIcon(props.track.icon === emoji ? undefined : emoji),
+          })),
+          {
+            label: "Aa",
+            title: "custom 1–2 character icon (emoji or letters)",
+            onSelect: () => {
+              const next = window.prompt(
+                `Track icon for "${props.track.name}" (emoji or 1–2 chars; empty to clear)`,
+                props.track.icon ?? "",
+              );
+              if (next == null) return;
+              props.onChangeIcon(next.trim() || undefined);
+            },
+          },
+        ],
         { hint: props.track.icon && props.track.icon.length > 0 ? props.track.icon : undefined },
       ),
       menuItem(multi ? `Reset ${n} tracks` : "Reset track", () => props.onResetTrack()),
