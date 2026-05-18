@@ -161,6 +161,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Effect rack ↑ / ↓ / ✕", "Reorder · remove an effect"],
       ["Apply to ▾ (sidebar)", "Which track the next sidebar pick lands on"],
       ["drag tile → track header", "Apply instrument / append effect to that track"],
+      ["drag mixer strip name", "Reorder the strip — an accent line shows the drop position"],
     ],
   },
 ];

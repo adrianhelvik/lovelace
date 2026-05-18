@@ -1,4 +1,4 @@
-import { Index, Show, type JSX } from "solid-js";
+import { Index, Show, createSignal, type JSX } from "solid-js";
 import type { Track } from "../types";
 import Meter, { MeterBarV, linearToDb } from "./Meter";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
@@ -110,6 +110,10 @@ interface Props {
    *  order. Same handler the arrangement's "Move up / down" uses, just
    *  oriented for the mixer's horizontal layout. */
   onMoveTrack: (trackId: number, delta: -1 | 1) => void;
+  /** Drag-and-drop reorder: move a track to an absolute index in the list.
+   *  `toIndex` uses drop-before semantics on the pre-removal array, matching
+   *  the App-side `handleMoveTrackTo`. */
+  onMoveTrackTo: (trackId: number, toIndex: number) => void;
   onClose: () => void;
 }
 
@@ -201,6 +205,13 @@ function StripButton(props: {
 }
 
 export default function Mixer(props: Props): JSX.Element {
+  // Drag-and-drop reorder state. `dragSourceId` is the track id of the strip
+  // being dragged; `dropIndex` is the slot it'd drop into (using pre-removal
+  // drop-before semantics — matches `handleMoveTrackTo`). Both cleared on
+  // dragend / dragleave / successful drop.
+  const [dragSourceId, setDragSourceId] = createSignal<number | null>(null);
+  const [dropIndex, setDropIndex] = createSignal<number | null>(null);
+
   /** The folder track for a given member track's `group_id`, if it resolves. */
   const groupFor = (t: Track): Track | undefined =>
     t.group_id == null ? undefined : props.tracks.find((g) => g.is_group && g.id === t.group_id);
@@ -258,7 +269,33 @@ export default function Mixer(props: Props): JSX.Element {
       </header>
 
       <div class="flex-1 min-h-0 flex overflow-x-auto overflow-y-hidden">
-        <div class="flex gap-px p-3">
+        <div
+          class="flex gap-px p-3 relative"
+          onDragOver={(e) => {
+            // Bubbled-up dragover from a strip that hasn't set its own
+            // dropIndex yet — fall through. Required to make the drop event
+            // fire at all (without preventDefault, the browser rejects the
+            // drop target). The per-strip handler still narrows the index.
+            if (dragSourceId() != null) e.preventDefault();
+          }}
+          onDragLeave={(e) => {
+            // Leaving the entire strip row clears the indicator. Browser
+            // fires dragleave for every internal element transition too;
+            // the relatedTarget check filters those out.
+            if (!e.relatedTarget || !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) {
+              setDropIndex(null);
+            }
+          }}
+          onDrop={(e) => {
+            const srcId = dragSourceId();
+            const di = dropIndex();
+            setDragSourceId(null);
+            setDropIndex(null);
+            if (srcId == null || di == null) return;
+            e.preventDefault();
+            props.onMoveTrackTo(srcId, di);
+          }}
+        >
           {/* `Index` (keyed by position, not reference) so a strip's DOM
               survives a session update mid-drag — the custom fader's pointer
               capture would break if the element were re-created. */}
@@ -292,14 +329,16 @@ export default function Mixer(props: Props): JSX.Element {
                 }
                 return null;
               };
+              const isBeingDragged = () => dragSourceId() === track().id;
               return (
                 <div
-                  class="w-[88px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 rounded transition-shadow"
+                  class="w-[88px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 rounded transition-shadow relative"
                   classList={{
-                    "opacity-50": muted(),
+                    "opacity-50": muted() && !isBeingDragged(),
+                    "opacity-30": isBeingDragged(),
                     "bg-(--color-panel-hi)": isGroup(),
                     "bg-(--color-surface)": !isGroup(),
-                    "ring-1 ring-(--color-accent)": isSelected(),
+                    "ring-1 ring-(--color-accent)": isSelected() && !isBeingDragged(),
                   }}
                   style={
                     isGroup()
@@ -308,6 +347,14 @@ export default function Mixer(props: Props): JSX.Element {
                         ? { "box-shadow": `inset 3px 0 0 ${parent()!.color ?? "var(--color-text-muted)"}` }
                         : undefined
                   }
+                  onDragOver={(e) => {
+                    if (dragSourceId() == null) return;
+                    e.preventDefault();
+                    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                    // Left half → drop *before* this strip; right half → after.
+                    const leftHalf = e.clientX - rect.left < rect.width / 2;
+                    setDropIndex(leftHalf ? i : i + 1);
+                  }}
                   onContextMenu={(e) =>
                     openContextMenu(
                       e,
@@ -345,6 +392,25 @@ export default function Mixer(props: Props): JSX.Element {
                 >
                   <div
                     class="flex items-center gap-1 cursor-pointer"
+                    // The name row doubles as the drag handle for reorder.
+                    // `draggable` on the wrapper would let the fader / mute
+                    // / solo buttons start drags, which feels wrong. Limiting
+                    // to the name row matches the Ableton / Bitwig convention.
+                    draggable
+                    onDragStart={(e) => {
+                      // Don't start a drag from the inline rename field.
+                      if ((e.target as HTMLElement).closest("input")) {
+                        e.preventDefault();
+                        return;
+                      }
+                      e.dataTransfer?.setData("text/plain", String(track().id));
+                      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                      setDragSourceId(track().id);
+                    }}
+                    onDragEnd={() => {
+                      setDragSourceId(null);
+                      setDropIndex(null);
+                    }}
                     onClick={(e) => {
                       // Don't hijack double-click-to-rename: only handle a
                       // bare click. InlineEdit owns clicks on the name span
@@ -352,7 +418,7 @@ export default function Mixer(props: Props): JSX.Element {
                       if ((e.target as HTMLElement).closest("input")) return;
                       props.onSelectTrack(track().id, e.shiftKey, e.ctrlKey || e.metaKey);
                     }}
-                    title="click to select this track (Shift = additive, ⌘/Ctrl = toggle)"
+                    title="click to select · drag to reorder (Shift = additive, ⌘/Ctrl = toggle)"
                   >
                     <Show
                       when={isGroup()}
@@ -474,6 +540,17 @@ export default function Mixer(props: Props): JSX.Element {
               );
             }}
           </Index>
+
+          {/* Drop indicator — an accent vertical bar between strips at
+              dropIndex. Strip width = 88px + gap-px (1px). Container has
+              p-3 (12px) padding, so the first strip's left edge is at 12px.
+              Indicator slot N sits at 12 + N*89 - 0.5 (centred on the gap). */}
+          <Show when={dragSourceId() != null && dropIndex() != null}>
+            <div
+              class="absolute top-1 bottom-1 w-0.5 bg-(--color-accent-bright) rounded-full pointer-events-none"
+              style={{ left: `${12 + dropIndex()! * 89 - 1}px` }}
+            />
+          </Show>
 
           {/* + add-track column: a thin "+" button between the last strip and
               the master strip, so growing the session doesn't need a trip

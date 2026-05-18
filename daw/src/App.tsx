@@ -2795,6 +2795,27 @@ export default function App() {
     });
   }
 
+  /** Move `trackId` to `toIndex` in the track list. `toIndex` is the slot the
+   *  track should occupy *after* removal — i.e. drop-before-position
+   *  semantics. A drag-and-drop reorder feeds this from the mixer; the
+   *  arrangement still uses `handleMoveTrack(delta)` for arrow nudges. */
+  function handleMoveTrackTo(trackId: number, toIndex: number) {
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const i = s.tracks.findIndex((t) => t.id === trackId);
+      if (i < 0) return s;
+      const arr = [...s.tracks];
+      const [moved] = arr.splice(i, 1);
+      if (!moved) return s;
+      // toIndex is interpreted on the pre-splice array; after the splice,
+      // if we removed from before the target, the target slot shifts left.
+      const adjusted = Math.max(0, Math.min(arr.length, i < toIndex ? toIndex - 1 : toIndex));
+      arr.splice(adjusted, 0, moved);
+      return { ...s, tracks: arr };
+    });
+  }
+
   /** Duplicate one or more tracks. The copies are inserted as a block right
    *  after the last source track, in source order, and become the selection.
    *  `includeClips` defaults to true; pass false for "as template" (the
@@ -5162,6 +5183,7 @@ export default function App() {
                   onChangeColor={handleChangeTrackColor}
                   onUngroup={handleUngroupGroup}
                   onMoveTrack={handleMoveTrack}
+                  onMoveTrackTo={handleMoveTrackTo}
                   onClose={() => setShowMixer(false)}
                 />
               </Show>
