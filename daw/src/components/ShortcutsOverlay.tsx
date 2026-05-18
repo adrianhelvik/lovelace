@@ -162,6 +162,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Apply to ▾ (sidebar)", "Which track the next sidebar pick lands on"],
       ["drag tile → track header", "Apply instrument / append effect to that track"],
       ["drag mixer strip name", "Reorder the strip — an accent line shows the drop position"],
+      ["drop .wav from OS", "Adds a sample track per dropped file (named after the file)"],
     ],
   },
 ];

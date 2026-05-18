@@ -376,6 +376,31 @@ export default function App() {
     setPixelsPerBeat(Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, wanted)));
   }
 
+  // OS-level file drop: dragging .wav files from Finder / Explorer onto the
+  // window adds a sample track per dropped file. The Tauri 2 drag-drop event
+  // delivers absolute paths, so we route straight into the existing
+  // `addSampleTrackFromPath` helper. Non-WAV files are ignored — we don't
+  // know what to do with them yet (a future sprint could open .mid files
+  // similarly).
+  onMount(async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await listen<{ paths: string[] }>("tauri://drag-drop", async (event) => {
+        const wavs = event.payload.paths.filter((p) => /\.wav$/i.test(p));
+        for (const path of wavs) {
+          // Sequential await — each `setSession` reads the previous state, so
+          // a Promise.all here would race on nextId() and produce duplicate ids.
+          await addSampleTrackFromPath(path);
+        }
+      });
+    } catch {
+      // Running outside Tauri (e.g. dev-browser smoke test) — silently skip
+      // the OS-drop integration. The existing "Load sample…" picker still works.
+    }
+    onCleanup(() => unlisten?.());
+  });
+
   onMount(async () => {
     history.resetSession(await newProject());
     const initialRecents = await getRecents();
@@ -2683,15 +2708,14 @@ export default function App() {
     });
   }
 
-  /** Pick a WAV file and append a new track preloaded with it as a one-shot
-   *  sample instrument. The track is named after the file's basename, and
-   *  the first clip is pre-sized + pre-filled with a single C4 trigger
-   *  note that spans the sample's natural duration (so playback covers
-   *  the whole take without the user touching the piano roll). Falls back
-   *  to a 1-bar empty clip if the WAV's duration can't be read. */
-  async function handleAddSampleTrack() {
-    const path = await pickSampleFile();
-    if (!path) return;
+  /** Append a new sample-instrument track preloaded with `path`. The track is
+   *  named after the file's basename, and the first clip is pre-sized +
+   *  pre-filled with a single C4 trigger note that spans the sample's
+   *  natural duration (so playback covers the whole take without the user
+   *  touching the piano roll). Falls back to a 1-bar empty clip if the WAV's
+   *  duration can't be read. Used by both the "Add sample track…" picker and
+   *  the OS file-drop handler. */
+  async function addSampleTrackFromPath(path: string) {
     const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     const expr = `file("${escaped}") -> adsr(0.0, 0.0, 1.0, 0.1)`;
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
@@ -2721,6 +2745,13 @@ export default function App() {
       return { ...s, tracks: [...s.tracks, track] };
     });
     if (newTrackId != null) void maybeFetchPeaks(newTrackId, expr);
+  }
+
+  /** Pick a WAV file via the OS dialog and add it as a sample track. */
+  async function handleAddSampleTrack() {
+    const path = await pickSampleFile();
+    if (!path) return;
+    await addSampleTrackFromPath(path);
   }
 
   /** Insert a fresh default track immediately above or below an existing one,
