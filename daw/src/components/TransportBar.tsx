@@ -39,6 +39,9 @@ interface Props {
    *  volume strip. */
   masterPan: number;
   onChangeMasterPan: (pan: number) => void;
+  /** True when a master-pan automation curve is active — same cohesion
+   *  treatment as `masterVolumeAutomated`. */
+  masterPanAutomated: boolean;
   /** When true, the transport surfaces a "MASTER MUTED" pill so the
    *  silence is legible from views (arrangement / piano roll) that
    *  don't show the mixer's master strip. Click toggles the mute back
@@ -661,11 +664,16 @@ export default function TransportBar(props: Props): JSX.Element {
         </div>
         {/* Master pan — sprint 360. Compact slider + L42 / C / R37 readout
             mirroring the master strip's pan widget so the user can shift
-            the bus balance from any view. */}
+            the bus balance from any view. Auto-dims when an automation
+            curve overrides the static value (sprint 365 cohesion). */}
         <div
           class="flex items-center gap-1.5 font-mono text-(--color-text-muted) tabular"
-          classList={{ "opacity-40": props.masterMuted }}
-          title={`master pan ${props.masterPan.toFixed(2)} (double-click or right-click to centre)`}
+          classList={{ "opacity-40": props.masterMuted || props.masterPanAutomated }}
+          title={
+            props.masterPanAutomated
+              ? "master pan is automated — open the master automation panel to edit the curve"
+              : `master pan ${props.masterPan.toFixed(2)} (double-click or right-click to centre)`
+          }
         >
           <span class="text-[10px] uppercase tracking-wider">Pan</span>
           <input
@@ -682,10 +690,15 @@ export default function TransportBar(props: Props): JSX.Element {
             }}
             class="w-16 h-1 accent-(--color-accent)"
           />
-          <span class="w-7 text-right">
-            {props.masterPan === 0
-              ? "C"
-              : (props.masterPan < 0 ? "L" : "R") + Math.abs(props.masterPan * 100).toFixed(0)}
+          <span
+            class="w-7 text-right"
+            classList={{ "text-(--color-accent-bright)": props.masterPanAutomated && !props.masterMuted }}
+          >
+            {props.masterPanAutomated && !props.masterMuted
+              ? "auto"
+              : props.masterPan === 0
+                ? "C"
+                : (props.masterPan < 0 ? "L" : "R") + Math.abs(props.masterPan * 100).toFixed(0)}
           </span>
         </div>
         <span class="w-px h-4 bg-(--color-border)" />

@@ -4924,6 +4924,7 @@ export default function App() {
         onChangeMasterPan={(pan) => {
           setSession((cur) => (cur ? { ...cur, master_pan: pan } : cur));
         }}
+        masterPanAutomated={(session()?.master_automation?.pan?.length ?? 0) >= 2}
         masterMuted={session()?.master_muted ?? false}
         onToggleMasterMute={() => {
           setSession((cur) =>
