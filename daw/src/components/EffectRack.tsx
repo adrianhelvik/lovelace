@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import type { EffectSpec } from "../types";
-import { EFFECT_CATALOG, createDefaultEffect, effectDef } from "../effects";
+import { EFFECT_CATALOG, createDefaultEffect, effectDef, loadFxFavorites, toggleFxFavorite } from "../effects";
 
 interface Props {
   trackName: string;
@@ -45,11 +45,24 @@ export default function EffectRack(props: Props): JSX.Element {
    *  the highlight). Enter commits the highlighted row, not blindly the
    *  first match. Clamped to the current `filteredCatalog().length`. */
   const [pickerHighlight, setPickerHighlight] = createSignal(0);
+  /** Starred favorite effect kinds, persisted to localStorage. When no
+   *  filter is active these float to the top of the picker so the user's
+   *  3-4 most-reached-for effects are one-click away. */
+  const [fxFavorites, setFxFavorites] = createSignal<ReadonlySet<string>>(loadFxFavorites());
   /** Catalog matches for the current `pickerQuery()`. Empty query → full
-   *  catalog. Order preserved so the curated catalog layout stays intact. */
+   *  catalog with favorites floated to the top (preserving catalog order
+   *  among favorites and among non-favorites). Filtered queries keep the
+   *  catalog order strict so the user can read positionally. */
   const filteredCatalog = () => {
     const q = pickerQuery().trim().toLowerCase();
-    if (q === "") return EFFECT_CATALOG;
+    if (q === "") {
+      const favs = fxFavorites();
+      if (favs.size === 0) return EFFECT_CATALOG;
+      return [
+        ...EFFECT_CATALOG.filter((def) => favs.has(def.kind)),
+        ...EFFECT_CATALOG.filter((def) => !favs.has(def.kind)),
+      ];
+    }
     return EFFECT_CATALOG.filter(
       (def) =>
         def.kind.toLowerCase().includes(q) ||
@@ -428,10 +441,11 @@ export default function EffectRack(props: Props): JSX.Element {
                       btnEl.scrollIntoView({ block: "nearest" });
                     }
                   });
+                  const isFav = () => fxFavorites().has(def.kind);
                   return (
                     <button
                       ref={(el) => (btnEl = el)}
-                      class="w-full text-left px-3 py-2 border-b border-(--color-border) last:border-b-0"
+                      class="w-full text-left px-3 py-2 border-b border-(--color-border) last:border-b-0 flex items-center gap-2"
                       classList={{
                         "bg-(--color-accent)/15": idx() === pickerHighlight(),
                         "hover:bg-(--color-panel-hi)": idx() !== pickerHighlight(),
@@ -439,8 +453,26 @@ export default function EffectRack(props: Props): JSX.Element {
                       onMouseEnter={() => setPickerHighlight(idx())}
                       onClick={() => addEffect(def.kind)}
                     >
-                      <div class="text-sm font-semibold">{def.label}</div>
-                      <div class="text-[11px] text-(--color-text-dim)">{def.description}</div>
+                      <span
+                        role="button"
+                        tabindex={-1}
+                        class="shrink-0 text-[14px] leading-none w-4 text-center cursor-pointer"
+                        classList={{
+                          "text-(--color-accent-bright)": isFav(),
+                          "text-(--color-text-muted) hover:text-(--color-accent)": !isFav(),
+                        }}
+                        title={isFav() ? "unstar — remove from favorites" : "star — pin to the top of the picker"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFxFavorites((cur) => toggleFxFavorite(cur, def.kind));
+                        }}
+                      >
+                        {isFav() ? "★" : "☆"}
+                      </span>
+                      <div class="flex-1 min-w-0">
+                        <div class="text-sm font-semibold">{def.label}</div>
+                        <div class="text-[11px] text-(--color-text-dim)">{def.description}</div>
+                      </div>
                     </button>
                   );
                 }}

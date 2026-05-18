@@ -327,3 +327,37 @@ export function removeUserEffectChain(name: string): UserEffectChain[] {
   saveUserEffectChains(next);
   return next;
 }
+
+// Favorite effect kinds — starred entries get sorted to the top of the
+// EffectRack's "Add effect" picker when no filter is active. Persisted to
+// localStorage in the same key namespace as the instrument-preset
+// favorites. Each entry is an `effectDef().kind` ("reverb", "lpf", …).
+const FX_FAVORITES_KEY = "lovelace-daw:fx-favorites:v1";
+
+export function loadFxFavorites(): ReadonlySet<string> {
+  try {
+    const raw = window.localStorage?.getItem(FX_FAVORITES_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((s): s is string => typeof s === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveFxFavorites(favs: ReadonlySet<string>): void {
+  try {
+    window.localStorage?.setItem(FX_FAVORITES_KEY, JSON.stringify([...favs]));
+  } catch {
+    // Quota / unavailable — silent.
+  }
+}
+
+export function toggleFxFavorite(current: ReadonlySet<string>, kind: string): Set<string> {
+  const next = new Set(current);
+  if (next.has(kind)) next.delete(kind);
+  else next.add(kind);
+  saveFxFavorites(next);
+  return next;
+}
