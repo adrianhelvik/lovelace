@@ -3,6 +3,7 @@ import type { EffectSpec, Track } from "../types";
 import Meter, { MeterBarV, linearToDb } from "./Meter";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { effectDef } from "../effects";
+import type { UserEffectChain } from "../effects";
 import { CLIP_COLORS } from "./PianoRoll";
 import InlineEdit from "./InlineEdit";
 
@@ -120,6 +121,16 @@ interface Props {
   /** Set / clear the master-automation-view (mirrors `master_automation_view`
    *  on the session). Pass `undefined` to close the panel. */
   onSetMasterAutomationView: (key: string | undefined) => void;
+  /** User-defined effect-chain presets (the same library per-track surfaces
+   *  use). Surfaced from the master FX button's context menu so a saved
+   *  limiter/EQ/compressor chain can be applied to master too. */
+  userEffectChains: UserEffectChain[];
+  /** Save the current master FX chain as a named preset. Prompted name +
+   *  persistence are handled by the App's existing user-preset machinery. */
+  onSaveMasterChainAsPreset: () => void;
+  /** Append a user FX-chain preset to the *master* rack — the master
+   *  counterpart of the existing per-track `onAppendEffectChain`. */
+  onAppendMasterEffectChain: (chain: EffectSpec[]) => void;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
   /** Pick a colour override (or undefined to fall back to the auto-colour). */
@@ -707,9 +718,35 @@ export default function Mixer(props: Props): JSX.Element {
                         );
                       }),
                   );
+                  // Preset entries — save current chain (when non-empty),
+                  // then a flat list of saved presets to append. Mirrors the
+                  // track-header's "Save FX chain as preset…" + browser
+                  // sidebar's preset apply, but reachable from the master
+                  // button itself.
+                  const presets = props.userEffectChains;
+                  const presetItems: Array<ReturnType<typeof menuItem> | typeof menuSeparator | false> = [];
+                  if (props.masterFxCount > 0) {
+                    presetItems.push(
+                      menuItem("Save master FX chain as preset…", () =>
+                        props.onSaveMasterChainAsPreset(),
+                      ),
+                    );
+                  }
+                  if (presets.length > 0) {
+                    for (const p of presets) {
+                      const n = p.chain.length;
+                      presetItems.push(
+                        menuItem(`Append "${p.name}" (${n} fx)`, () =>
+                          props.onAppendMasterEffectChain(p.chain),
+                        ),
+                      );
+                    }
+                  }
                   openContextMenu(e, [
                     ...items,
-                    items.length > 0 && menuSeparator,
+                    items.length > 0 && presetItems.length > 0 && menuSeparator,
+                    ...presetItems,
+                    (items.length > 0 || presetItems.length > 0) && menuSeparator,
                     menuItem(
                       props.masterFxCount > 0 ? "Open master rack…" : "Open master rack (empty)…",
                       () => props.onOpenMasterEffectRack(),

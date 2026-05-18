@@ -5255,6 +5255,27 @@ export default function App() {
                     )
                   }
                   onSetTrackAutomationView={handleSetAutomationView}
+                  userEffectChains={userEffectChains()}
+                  onSaveMasterChainAsPreset={() => {
+                    const fx = session()?.master_effects ?? [];
+                    if (fx.length === 0) return;
+                    const name = window.prompt("Save master FX chain as…", "Master chain");
+                    if (name == null || name.trim() === "") return;
+                    setUserEffectChains(addUserEffectChain(name, fx, ""));
+                  }}
+                  onAppendMasterEffectChain={(chain) => {
+                    setSession((cur) =>
+                      cur
+                        ? {
+                            ...cur,
+                            master_effects: [
+                              ...(cur.master_effects ?? []),
+                              ...structuredClone(chain),
+                            ],
+                          }
+                        : cur,
+                    );
+                  }}
                   onOpenMasterEffectRack={() => setEffectRackTrackId(-1)}
                   level={transport.level()}
                   trackLevel={trackMeters.level}
