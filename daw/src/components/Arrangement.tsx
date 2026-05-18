@@ -269,6 +269,30 @@ export default function Arrangement(props: Props): JSX.Element {
     props.onZoomBy(factor);
   }
 
+  // Middle-click drag panning — the "hand tool" gesture FL Studio / Bitwig /
+  // Reaper all share. The pointer locks to the down-position and drag motion
+  // counter-scrolls the viewport so the content tracks the cursor.
+  let panStart: { x: number; y: number; sx: number; sy: number } | null = null;
+  function onPanPointerDown(e: PointerEvent) {
+    if (e.button !== 1 || !scrollEl) return;
+    e.preventDefault();
+    panStart = {
+      x: e.clientX,
+      y: e.clientY,
+      sx: scrollEl.scrollLeft,
+      sy: scrollEl.scrollTop,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+  function onPanPointerMove(e: PointerEvent) {
+    if (!panStart || !scrollEl) return;
+    scrollEl.scrollLeft = panStart.sx - (e.clientX - panStart.x);
+    scrollEl.scrollTop = panStart.sy - (e.clientY - panStart.y);
+  }
+  function onPanPointerUp() {
+    panStart = null;
+  }
+
   return (
     <section class="flex-1 min-h-0 flex flex-col overflow-hidden bg-(--color-bg)">
       {/* Outer scroll container — horizontal + vertical scroll for the whole arrangement */}
@@ -279,6 +303,10 @@ export default function Arrangement(props: Props): JSX.Element {
         }}
         class="flex-1 overflow-auto relative"
         onWheel={onWheel}
+        onPointerDown={onPanPointerDown}
+        onPointerMove={onPanPointerMove}
+        onPointerUp={onPanPointerUp}
+        onPointerCancel={onPanPointerUp}
       >
         <div class="flex sticky top-0 z-30 bg-(--color-surface) border-b border-(--color-border)">
           {/* Top-left corner above track headers — holds the snap selector */}
