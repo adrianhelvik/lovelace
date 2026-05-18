@@ -222,7 +222,7 @@ export default function TransportBar(props: Props): JSX.Element {
   };
 
   return (
-    <section class="flex items-center gap-3 px-5 py-2 bg-(--color-surface) border-b border-(--color-border) shrink-0">
+    <section class="flex items-center gap-3 px-5 py-2 bg-(--color-surface) border-b border-(--color-border) shrink-0 overflow-x-auto">
       <div class="flex items-center gap-1.5">
         <button
           class="transport-button"
@@ -283,11 +283,11 @@ export default function TransportBar(props: Props): JSX.Element {
             const setSong = () => {
               if (props.totalBeats > 0) props.onSetLoop(0, props.totalBeats);
             };
-            const chip = "px-1 py-1 ml-0.5 rounded text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) leading-none font-mono uppercase tracking-wider";
+            const chip = "px-1.5 py-1 ml-0.5 rounded text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) leading-none font-mono uppercase tracking-wider border border-(--color-border)/40 hover:border-(--color-border)";
             return (
               <>
-                <button class={chip} onClick={setBar} title="set loop to the current bar (playhead's bar)">Bar</button>
-                <button class={chip} onClick={setSong} title="set loop to the whole song">Song</button>
+                <button class={chip} onClick={setBar} title="set loop to the current bar (playhead's bar)" aria-label="set loop to current bar">Bar</button>
+                <button class={chip} onClick={setSong} title="set loop to the whole song" aria-label="set loop to whole song">Song</button>
               </>
             );
           })()}
@@ -303,23 +303,21 @@ export default function TransportBar(props: Props): JSX.Element {
               const btn = "px-1 py-1 ml-0.5 rounded text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) leading-none font-mono";
               return (
                 <>
-                  <button class={btn} onClick={() => nudge(-1)} title="move the loop region back one bar">⟨</button>
-                  <button class={btn} onClick={() => nudge(1)} title="move the loop region forward one bar">⟩</button>
-                  <button class={btn} onClick={() => props.onSetLoop(r()[0], r()[0] + Math.max(0.25, len() / 2))} title="halve the loop region's length">÷2</button>
-                  <button class={btn} onClick={() => props.onSetLoop(r()[0], r()[1] + len())} title="double the loop region's length">×2</button>
+                  <button class={btn} onClick={() => nudge(-1)} title="move the loop region back one bar" aria-label="nudge loop back one bar">⟨</button>
+                  <button class={btn} onClick={() => nudge(1)} title="move the loop region forward one bar" aria-label="nudge loop forward one bar">⟩</button>
+                  <button class={btn} onClick={() => props.onSetLoop(r()[0], r()[0] + Math.max(0.25, len() / 2))} title="halve the loop region's length" aria-label="halve loop length">÷2</button>
+                  <button class={btn} onClick={() => props.onSetLoop(r()[0], r()[1] + len())} title="double the loop region's length" aria-label="double loop length">×2</button>
                   <button
                     class={btn}
                     onClick={() => {
-                      // Snap both ends to the nearest whole bar — round-down
-                      // start, round-up end (so the region never shrinks below
-                      // a bar).
                       const snapStart = Math.floor(r()[0] / bpb()) * bpb();
                       const snapEnd = Math.max(snapStart + bpb(), Math.ceil(r()[1] / bpb()) * bpb());
                       props.onSetLoop(snapStart, snapEnd);
                     }}
                     title="snap loop edges to the nearest bar boundary"
+                    aria-label="snap loop region to bar boundaries"
                   >⌖</button>
-                  <button class={btn} onClick={props.onClearLoop} title="clear the loop region">✕</button>
+                  <button class={btn} onClick={props.onClearLoop} title="clear the loop region" aria-label="clear loop region">✕</button>
                   <span
                     class="px-1 ml-1 text-[10px] text-(--color-text-muted) font-mono tabular leading-none"
                     title="length of the loop region"
@@ -539,6 +537,7 @@ export default function TransportBar(props: Props): JSX.Element {
               props.onChangeBpm(Math.max(20, Math.min(300, props.bpm - step)));
             }}
             title="−1 (shift = −5)"
+            aria-label="decrease BPM"
           >
             −
           </button>
@@ -549,6 +548,7 @@ export default function TransportBar(props: Props): JSX.Element {
               props.onChangeBpm(Math.max(20, Math.min(300, props.bpm + step)));
             }}
             title="+1 (shift = +5)"
+            aria-label="increase BPM"
           >
             +
           </button>

@@ -1,4 +1,4 @@
-import { For, Show, type JSX } from "solid-js";
+import { For, Show, onCleanup, onMount, type JSX } from "solid-js";
 import type { UserPattern } from "../patterns";
 
 interface Props {
@@ -26,23 +26,38 @@ function timeAgo(ts: number): string {
 /** A modal listing every saved user pattern with rename / delete / apply
  *  actions. Backed by the same store the inline clip-menu items use. */
 export default function PatternManager(props: Props): JSX.Element {
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      props.onClose();
+    }
+  }
+  onMount(() => {
+    window.addEventListener("keydown", onKeyDown);
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  });
+
   return (
     <div
-      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
       onClick={props.onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="pattern-manager-title"
     >
       <div
-        class="w-[560px] max-h-[70vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        class="w-full max-w-[600px] max-h-[80vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <header class="flex items-center px-5 py-3 border-b border-(--color-border)">
-          <h2 class="text-sm font-semibold">User patterns</h2>
+        <header class="flex items-center px-5 py-3 border-b border-(--color-border) shrink-0">
+          <h2 id="pattern-manager-title" class="text-sm font-semibold">User patterns</h2>
           <span class="ml-2 text-xs text-(--color-text-muted) font-mono">
             {props.patterns.length} saved
           </span>
           <button
             class="ml-auto chip-button hover:chip-button-hover"
             onClick={props.onClose}
+            aria-label="close patterns (Esc)"
           >
             Close
           </button>

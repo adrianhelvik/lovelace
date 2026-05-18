@@ -1,4 +1,5 @@
 import { Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 
 interface Props {
   projectName: string;
@@ -51,7 +52,7 @@ export default function Header(props: Props): JSX.Element {
   });
 
   return (
-    <header class="flex items-center gap-3 px-5 py-2.5 bg-(--color-surface) border-b border-(--color-border) shrink-0">
+    <header class="flex items-center gap-3 px-5 py-2.5 bg-(--color-surface) border-b border-(--color-border) shrink-0 flex-wrap">
       <div class="flex items-center gap-2">
         <span class="inline-block w-2 h-2 rounded-full bg-(--color-accent)" />
         <h1 class="text-sm font-semibold tracking-tight">Lovelace DAW</h1>
@@ -112,33 +113,39 @@ export default function Header(props: Props): JSX.Element {
             </Show>
           </div>
         </Show>
-        <button class="chip-button hover:chip-button-hover" onClick={props.onSave}>
+        <button
+          class="chip-button hover:chip-button-hover"
+          onClick={props.onSave}
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              menuItem("Save", props.onSave, { hint: "⌘S" }),
+              menuItem("Save as…", props.onSaveAs, { hint: "⌘⇧S" }),
+            ]);
+          }}
+          title="save (right-click for Save As…)"
+        >
           Save
         </button>
-        <button class="chip-button hover:chip-button-hover" onClick={props.onSaveAs}>
-          Save As…
-        </button>
-        <span class="w-px h-4 bg-(--color-border) mx-1" />
         <button
-          class="chip-button hover:chip-button-hover"
-          onClick={props.onBounce}
-          title="render the song (or the loop region) to a .wav file"
+          class="chip-button hover:chip-button-hover flex items-center gap-1"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            const synth = new MouseEvent("contextmenu", {
+              clientX: r.left,
+              clientY: r.bottom + 2,
+              bubbles: true,
+            });
+            openContextMenu(synth, [
+              menuItem("Bounce to WAV…", props.onBounce, { hint: "⌘B" }),
+              menuItem("Export stems (per-track WAV)…", props.onExportStems),
+              menuSeparator,
+              menuItem("Export MIDI (.mid)…", props.onExportMidi),
+            ]);
+          }}
+          title="export the session"
+          aria-label="export menu"
         >
-          Bounce…
-        </button>
-        <button
-          class="chip-button hover:chip-button-hover"
-          onClick={props.onExportStems}
-          title="render each track to its own .wav (stems) in a folder"
-        >
-          Stems…
-        </button>
-        <button
-          class="chip-button hover:chip-button-hover"
-          onClick={props.onExportMidi}
-          title="export to a Standard MIDI File (.mid)"
-        >
-          MIDI…
+          Export <span class="text-[9px]">▾</span>
         </button>
         <span class="w-px h-4 bg-(--color-border) mx-1" />
         <button
@@ -161,6 +168,7 @@ export default function Header(props: Props): JSX.Element {
           class="chip-button hover:chip-button-hover w-7"
           onClick={props.onShowShortcuts}
           title="keyboard shortcuts (?)"
+          aria-label="show keyboard shortcuts"
         >
           ?
         </button>

@@ -40,19 +40,22 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      class="absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
       onClick={props.onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="instrument-library-title"
     >
       <div
-        class="w-[640px] max-h-[80vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        class="w-full max-w-[720px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border)">
+        <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border) shrink-0">
           <span
             class="inline-block w-2 h-2 rounded-full"
             style={{ "background-color": props.trackColor }}
           />
-          <h2 class="text-sm font-semibold">
+          <h2 id="instrument-library-title" class="text-sm font-semibold">
             Instrument Library
             <span class="text-(--color-text-dim) font-normal">
               {" "}
@@ -62,6 +65,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           <button
             class="ml-auto chip-button hover:chip-button-hover"
             onClick={props.onClose}
+            aria-label="close instrument library (Esc)"
           >
             Close
           </button>

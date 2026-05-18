@@ -566,12 +566,28 @@ export default function Arrangement(props: Props): JSX.Element {
             + Add track
           </button>
           <div
-            class="bg-(--color-bg) shrink-0"
+            class="bg-(--color-bg) shrink-0 relative"
             style={{
               width: `${totalBars() * beatsPerBar() * props.pixelsPerBeat}px`,
               height: `${TRACK_HEIGHT}px`,
             }}
-          />
+          >
+            {/* First-run empty-state hint — only shown when the session has
+                no tracks. Surfaces the three most useful shortcuts so the
+                user doesn't bounce off a blank canvas. */}
+            <Show when={props.session.tracks.length === 0}>
+              <div class="absolute inset-0 flex items-center pointer-events-none">
+                <div class="ml-6 text-xs text-(--color-text-muted) leading-relaxed">
+                  <div class="text-(--color-text-dim) mb-1 text-sm">No tracks yet — start here</div>
+                  <div class="font-mono text-[11px]">
+                    <span class="text-(--color-text)">+ Add track</span> at left ·
+                    drop a <span class="text-(--color-text)">.wav</span> on the workspace ·
+                    press <span class="text-(--color-text)">?</span> for shortcuts
+                  </div>
+                </div>
+              </div>
+            </Show>
+          </div>
         </div>
 
         {/* Loop region band over the lanes (below the ruler, which draws its own bracket) */}
