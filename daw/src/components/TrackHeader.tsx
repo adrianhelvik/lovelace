@@ -497,6 +497,11 @@ export default function TrackHeader(props: Props): JSX.Element {
   return (
     <div
       class="relative flex items-stretch gap-2 border-b border-(--color-border) shrink-0 sticky left-0 z-10 group"
+      // `data-track-id` lets the App-level OS file-drop handler (sprint 334)
+      // walk up from `document.elementFromPoint` and figure out which track
+      // a .wav was dropped on. Sprint 337 uses this to replace a sample
+      // track's source file rather than always appending a new track.
+      data-track-id={props.track.id}
       classList={{
         "bg-(--color-panel-hi)": props.selected,
         "bg-(--color-surface)": !props.selected && dragOverKind() == null,

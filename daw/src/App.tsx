@@ -387,14 +387,40 @@ export default function App() {
     const { listen } = await import("@tauri-apps/api/event");
     let unlisten: (() => void) | null = null;
     try {
-      unlisten = await listen<{ paths: string[] }>("tauri://drag-drop", async (event) => {
-        const wavs = event.payload.paths.filter((p) => /\.wav$/i.test(p));
-        for (const path of wavs) {
-          // Sequential await — each `setSession` reads the previous state, so
-          // a Promise.all here would race on nextId() and produce duplicate ids.
-          await addSampleTrackFromPath(path);
-        }
-      });
+      unlisten = await listen<{ paths: string[]; position: { x: number; y: number } }>(
+        "tauri://drag-drop",
+        async (event) => {
+          const wavs = event.payload.paths.filter((p) => /\.wav$/i.test(p));
+          if (wavs.length === 0) return;
+          // Target-aware drop: walk up from the drop point to a TrackHeader
+          // (carries `data-track-id`). If found AND that track is already a
+          // sample-instrument, replace its file. Otherwise (or for additional
+          // dropped files) append a new sample track. `position` is in
+          // physical pixels — divide by devicePixelRatio for CSS-pixel maths.
+          const dpr = window.devicePixelRatio || 1;
+          const cssX = event.payload.position.x / dpr;
+          const cssY = event.payload.position.y / dpr;
+          const el = document.elementFromPoint(cssX, cssY) as HTMLElement | null;
+          const headerEl = el?.closest("[data-track-id]") as HTMLElement | null;
+          const targetTrackId = headerEl ? Number(headerEl.dataset.trackId) : null;
+          const s = session();
+          const targetTrack = targetTrackId != null
+            ? s?.tracks.find((t) => t.id === targetTrackId)
+            : undefined;
+          const replaceTarget = targetTrack && /^file\(/.test(targetTrack.instrument);
+          // First file lands on the target if it's a replace candidate; the
+          // rest always append. Sequential await — each `setSession` reads the
+          // previous state, so a Promise.all would race on `nextId`.
+          for (let i = 0; i < wavs.length; i++) {
+            const path = wavs[i]!;
+            if (i === 0 && replaceTarget && targetTrackId != null) {
+              replaceTrackSample(targetTrackId, path);
+            } else {
+              await addSampleTrackFromPath(path);
+            }
+          }
+        },
+      );
     } catch {
       // Running outside Tauri (e.g. dev-browser smoke test) — silently skip
       // the OS-drop integration. The existing "Load sample…" picker still works.
@@ -2940,9 +2966,10 @@ export default function App() {
    *  If the track still has its generic name (`track <N>`), rename it to
    *  the sample's basename so the arrangement reads naturally. A custom
    *  name is left alone. */
-  async function handleLoadSampleAsInstrument(trackId: number) {
-    const path = await pickSampleFile();
-    if (!path) return;
+  /** Replace `trackId`'s instrument with a sample-instrument pointing at
+   *  `path`. The track name updates only if it still looks generic
+   *  (`track N`), preserving user-chosen names. */
+  function replaceTrackSample(trackId: number, path: string) {
     const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     const expr = `file("${escaped}") -> adsr(0.0, 0.0, 1.0, 0.1)`;
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
@@ -2965,6 +2992,12 @@ export default function App() {
         : s,
     );
     void maybeFetchPeaks(trackId, expr);
+  }
+
+  async function handleLoadSampleAsInstrument(trackId: number) {
+    const path = await pickSampleFile();
+    if (!path) return;
+    replaceTrackSample(trackId, path);
   }
 
   /** Replace the session's master FX chain. Param tweaks coalesce in the
