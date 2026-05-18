@@ -2832,10 +2832,40 @@ impl VM {
         });
 
         self.define_native("swing", 1, |vm, args| {
-            let amount = args[0].as_float().unwrap_or(0.0).clamp(0.0, 1.0);
+            // Sprint 372: `swing(line { … })` extracts the curve's
+            // breakpoints the same way volume / pan / transpose do.
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("swing")));
-            obj.insert("amount".to_string(), Value::Float(amount));
+            match &args[0] {
+                Value::Signal(sid) => {
+                    let mut points: Vec<Value> = Vec::new();
+                    if let Some(audio) = &vm.audio {
+                        if let Some(node) = audio.graph.get_node(crate::audio::graph::NodeId(sid.0)) {
+                            if let Some(any) = node.processor.as_any() {
+                                if let Some(env) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
+                                    for (t, v) in env.points() {
+                                        points.push(Value::Float(*t));
+                                        points.push(Value::Float(*v));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if points.is_empty() {
+                        obj.insert("amount".to_string(), Value::Float(0.0));
+                    } else {
+                        obj.insert(
+                            "amount_points".to_string(),
+                            Value::Array(vm.heap.alloc(points)),
+                        );
+                        obj.insert("amount".to_string(), Value::Float(0.0));
+                    }
+                }
+                other => {
+                    let amount = other.as_float().unwrap_or(0.0).clamp(0.0, 1.0);
+                    obj.insert("amount".to_string(), Value::Float(amount));
+                }
+            }
             let gc = vm.heap.alloc(obj);
             Ok(Value::Object(gc))
         });
@@ -5241,14 +5271,63 @@ impl VM {
             }
 
             "swing" => {
-                let amount = transform_obj
+                // Sprint 372: `swing(line { … })` — per-event swing amount
+                // sampled from the curve at each note's onset. The static
+                // path still reads `amount` as before.
+                let static_amount = transform_obj
                     .get("amount")
                     .and_then(|v| v.as_float())
                     .unwrap_or(0.0)
                     .clamp(0.0, 1.0);
-                let swing_delay = amount * 0.25;
+                let curve_points: Vec<(f64, f64)> = match transform_obj.get("amount_points") {
+                    Some(Value::Array(arr)) if arr.len() % 2 == 0 => {
+                        let mut pts = Vec::with_capacity(arr.len() / 2);
+                        for chunk in arr.chunks(2) {
+                            if let (Some(t), Some(v)) = (chunk[0].as_float(), chunk[1].as_float()) {
+                                pts.push((t, v));
+                            }
+                        }
+                        pts
+                    }
+                    _ => Vec::new(),
+                };
+                let eval_curve = |time_s: f64| -> f64 {
+                    if curve_points.is_empty() {
+                        return 0.0;
+                    }
+                    if curve_points.len() == 1 {
+                        return curve_points[0].1;
+                    }
+                    if time_s <= curve_points[0].0 {
+                        return curve_points[0].1;
+                    }
+                    if time_s >= curve_points.last().unwrap().0 {
+                        return curve_points.last().unwrap().1;
+                    }
+                    for i in 0..curve_points.len() - 1 {
+                        let (t0, v0) = curve_points[i];
+                        let (t1, v1) = curve_points[i + 1];
+                        if time_s >= t0 && time_s < t1 {
+                            let t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time_s - t0) / (t1 - t0) };
+                            return v0 + (v1 - v0) * t;
+                        }
+                    }
+                    curve_points.last().unwrap().1
+                };
+                let use_curve = !curve_points.is_empty();
+                let beats_to_seconds = if let Some(audio) = &self.audio {
+                    60.0 / audio.tempo.max(1.0)
+                } else {
+                    0.5
+                };
 
                 let apply_swing = |offset: f64| -> f64 {
+                    let amount = if use_curve {
+                        eval_curve(offset * beats_to_seconds).clamp(0.0, 1.0)
+                    } else {
+                        static_amount
+                    };
+                    let swing_delay = amount * 0.25;
                     let eighth = offset * 2.0;
                     let nearest = eighth.round();
                     if (eighth - nearest).abs() < 1e-6 && (nearest as i64).rem_euclid(2) == 1 {
