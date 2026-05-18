@@ -257,6 +257,28 @@ export default function TransportBar(props: Props): JSX.Element {
           >
             {loopLabel()}
           </button>
+          {/* Quick-set the loop region to common spans without dragging
+              on the ruler. Always available — the buttons replace any
+              existing loop region. "Bar" snaps to the playhead's current
+              bar; "Song" spans the whole session. */}
+          {(() => {
+            const bpb = () => props.beatsPerBar;
+            const setBar = () => {
+              const cur = props.positionBeats;
+              const startBeat = Math.floor(cur / bpb()) * bpb();
+              props.onSetLoop(startBeat, startBeat + bpb());
+            };
+            const setSong = () => {
+              if (props.totalBeats > 0) props.onSetLoop(0, props.totalBeats);
+            };
+            const chip = "px-1 py-1 ml-0.5 rounded text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) leading-none font-mono uppercase tracking-wider";
+            return (
+              <>
+                <button class={chip} onClick={setBar} title="set loop to the current bar (playhead's bar)">Bar</button>
+                <button class={chip} onClick={setSong} title="set loop to the whole song">Song</button>
+              </>
+            );
+          })()}
           <Show when={props.loopRegion != null}>
             {(_r) => {
               const r = () => props.loopRegion!;
