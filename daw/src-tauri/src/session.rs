@@ -1681,6 +1681,51 @@ mod tests {
         );
     }
 
+    /// PL-000020 regression test: `1bars` time literal inside `line { … }`
+    /// must resolve to "1 bar = 2 seconds at 120 BPM", not to time 0.
+    /// Before the fix, `MakeLineEnvelope`'s `as_float().unwrap_or(0.0)`
+    /// collapsed Duration time values to 0, so a `line { 0: 1.0, 1bars: 0.0 }`
+    /// had both breakpoints at time 0 and the curve was constant at the
+    /// last value (0.0). We verify the breakpoint *spreads* in time by
+    /// asserting a note onset at beat 2 (mid-curve) reads a value
+    /// noticeably below the dry signal but above silence — proving the
+    /// curve has real geometry.
+    #[test]
+    fn line_envelope_handles_bars_time_literal() {
+        // Pattern: A4 at offset 2 beats (half a bar). With curve
+        // `line { 0: 1.0, 1bars: 0.0 }`, the runtime evaluates at
+        // offset_seconds = 2 * 60/120 = 1.0s = 0.5 bars → value 0.5.
+        // Without the fix, both breakpoints are at time 0 → curve is
+        // constant 0.0 → silent output.
+        let lace = "synth s { out = sine(@pitch) }\n\
+            pattern p = { r:2 >> A4:1/4 }\n\
+            track t { s plays p }\n\
+            section main { t:1bars |> volume(line { 0: 1.0, 1bars: 0.0 }) }\n\
+            song x { ctx tempo = 120\n  ctx time = 4/4\n  structure { main }\n}\n\
+            play(x)\n";
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 1.5,
+            channels: 2,
+            rng_seed: None,
+        };
+        let with_ramp = render_to_samples(lace, &cfg).expect("render with ramp");
+        let dry_lace = lace.replace("line { 0: 1.0, 1bars: 0.0 }", "1.0");
+        let dry = render_to_samples(&dry_lace, &cfg).expect("render dry");
+        let peak = |b: &[f32]| b.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        let ramp_p = peak(&with_ramp);
+        let dry_p = peak(&dry);
+        assert!(dry_p > 0.05, "dry should be audible: {dry_p}");
+        // At offset 2 beats = 0.5 bars, the curve should read ~0.5, so the
+        // attenuated peak should be roughly half of dry. Wider tolerance
+        // because synth attack / decay also shape the peak.
+        assert!(ramp_p > dry_p * 0.2, "ramp should be audible (curve at 0.5 bars): {ramp_p}");
+        assert!(
+            ramp_p < dry_p * 0.85,
+            "ramp at 0.5 bars should be attenuated below dry: ramp_p={ramp_p}, dry_p={dry_p}"
+        );
+    }
+
     /// PL-000019 regression test: `|> volume(line { 0: 0.25, 1bars: 0.25 })`
     /// must attenuate audio the same way the static `|> volume(0.25)` does.
     /// Before the fix the curve path was a silent no-op (runtime fell back

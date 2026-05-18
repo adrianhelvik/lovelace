@@ -4545,11 +4545,26 @@ impl VM {
                     let point_count = chunk.read_u16(frame.ip) as usize;
                     frame.ip += 2;
 
+                    // PL-000020 fix: line envelope time literals like
+                    // `1bars` / `1/4` arrive as Value::Duration. Use the
+                    // engine's tempo + time_sig to convert Duration → seconds
+                    // when `as_float` doesn't cover the value (Float / Int
+                    // values still pass through unchanged).
+                    let (tempo, time_sig) = if let Some(audio) = &self.audio {
+                        (audio.tempo, audio.time_sig)
+                    } else {
+                        (120.0_f64, (4_u8, 4_u8))
+                    };
                     // Pop 2*N values (time, value pairs) in reverse
                     let mut pairs = Vec::with_capacity(point_count);
                     for _ in 0..point_count {
-                        let value = self.stack.pop().as_float().unwrap_or(0.0);
-                        let time = self.stack.pop().as_float().unwrap_or(0.0);
+                        let v_val = self.stack.pop();
+                        let t_val = self.stack.pop();
+                        let value = v_val.as_float().unwrap_or(0.0);
+                        let time = t_val
+                            .as_float()
+                            .or_else(|| t_val.duration_to_seconds(tempo, time_sig))
+                            .unwrap_or(0.0);
                         pairs.push((time, value));
                     }
                     pairs.reverse();
