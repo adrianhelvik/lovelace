@@ -361,3 +361,32 @@ export function toggleFxFavorite(current: ReadonlySet<string>, kind: string): Se
   saveFxFavorites(next);
   return next;
 }
+
+// Most-recently-added effect kinds. The EffectRack pushes each `addEffect`
+// onto this list (deduped, capped at 8) so a "Recent" header in the picker
+// surfaces the user's last few choices when no filter / favorites pin them.
+const FX_RECENT_KEY = "lovelace-daw:fx-recent:v1";
+const FX_RECENT_CAP = 8;
+
+export function loadFxRecent(): ReadonlyArray<string> {
+  try {
+    const raw = window.localStorage?.getItem(FX_RECENT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((s): s is string => typeof s === "string");
+  } catch {
+    return [];
+  }
+}
+
+export function pushFxRecent(current: ReadonlyArray<string>, kind: string): string[] {
+  const filtered = current.filter((k) => k !== kind);
+  const next = [kind, ...filtered].slice(0, FX_RECENT_CAP);
+  try {
+    window.localStorage?.setItem(FX_RECENT_KEY, JSON.stringify(next));
+  } catch {
+    // quota / unavailable — silent
+  }
+  return next;
+}

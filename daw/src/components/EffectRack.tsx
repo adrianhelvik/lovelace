@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import type { EffectSpec } from "../types";
-import { EFFECT_CATALOG, createDefaultEffect, effectDef, loadFxFavorites, toggleFxFavorite } from "../effects";
+import { EFFECT_CATALOG, createDefaultEffect, effectDef, loadFxFavorites, loadFxRecent, pushFxRecent, toggleFxFavorite } from "../effects";
 
 interface Props {
   trackName: string;
@@ -49,18 +49,27 @@ export default function EffectRack(props: Props): JSX.Element {
    *  filter is active these float to the top of the picker so the user's
    *  3-4 most-reached-for effects are one-click away. */
   const [fxFavorites, setFxFavorites] = createSignal<ReadonlySet<string>>(loadFxFavorites());
-  /** Catalog matches for the current `pickerQuery()`. Empty query → full
-   *  catalog with favorites floated to the top (preserving catalog order
-   *  among favorites and among non-favorites). Filtered queries keep the
+  /** Most-recently-added effect kinds (capped at 8). Pushed on every
+   *  `addEffect`; floats just below favorites in the no-filter picker so
+   *  the previous effect is one click away. */
+  const [fxRecent, setFxRecent] = createSignal<ReadonlyArray<string>>(loadFxRecent());
+  /** Catalog matches for the current `pickerQuery()`. Empty query →
+   *  favorites first, then recently-added (de-duped vs favorites), then
+   *  the rest of the catalog in curated order. Filtered queries keep the
    *  catalog order strict so the user can read positionally. */
   const filteredCatalog = () => {
     const q = pickerQuery().trim().toLowerCase();
     if (q === "") {
       const favs = fxFavorites();
-      if (favs.size === 0) return EFFECT_CATALOG;
+      const recentKinds = fxRecent().filter((k) => !favs.has(k));
+      const recentDefs = recentKinds
+        .map((k) => EFFECT_CATALOG.find((d) => d.kind === k))
+        .filter((d): d is (typeof EFFECT_CATALOG)[number] => d != null);
+      const recentSet = new Set(recentKinds);
       return [
         ...EFFECT_CATALOG.filter((def) => favs.has(def.kind)),
-        ...EFFECT_CATALOG.filter((def) => !favs.has(def.kind)),
+        ...recentDefs,
+        ...EFFECT_CATALOG.filter((def) => !favs.has(def.kind) && !recentSet.has(def.kind)),
       ];
     }
     return EFFECT_CATALOG.filter(
@@ -116,6 +125,9 @@ export default function EffectRack(props: Props): JSX.Element {
     } else {
       props.onChangeChain([...props.effects, createDefaultEffect(kind)]);
     }
+    // Record this kind in the most-recently-added list so the next picker
+    // open floats it near the top (below favorites). Sprint 368.
+    setFxRecent((cur) => pushFxRecent(cur, kind));
     setPicking(null);
   }
 
