@@ -47,6 +47,14 @@ pub struct Session {
     /// playback / UX cue, not part of the audible song.
     #[serde(default)]
     pub loop_region: Option<LoopRegion>,
+    /// Which master FX param curve is shown in the master-automation panel —
+    /// mirrors `Track.automation_view`. Format: `"fx:<i>:<j>"` indexing into
+    /// `master_effects[i].param_automation[j]`. The curve data itself lives
+    /// on the EffectSpec; this field is a UI cue and is persisted so the
+    /// panel stays open across reloads. Absent = panel closed. Emitter
+    /// ignores it.
+    #[serde(default)]
+    pub master_automation_view: Option<String>,
 }
 
 /// Saved playback loop bracket. `start_beats < end_beats`; `enabled` may be
@@ -875,6 +883,7 @@ mod tests {
             metronome_volume: 0.5,
             master_effects: vec![],
             loop_region: None,
+            master_automation_view: None,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1052,6 +1061,7 @@ mod tests {
             metronome_volume: 0.5,
             master_effects: vec![],
             loop_region: None,
+            master_automation_view: None,
             tracks: vec![
                 Track {
                     id: 1,
@@ -1250,6 +1260,7 @@ mod tests {
             metronome_volume: 0.5,
             master_effects: vec![],
             loop_region: None,
+            master_automation_view: None,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1366,6 +1377,7 @@ mod tests {
             metronome_volume: 0.5,
             master_effects: vec![],
             loop_region: None,
+            master_automation_view: None,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1670,6 +1682,7 @@ mod tests {
             metronome_volume: 0.5,
             master_effects: vec![],
             loop_region: None,
+            master_automation_view: None,
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -1739,6 +1752,7 @@ mod tests {
             metronome_volume: 0.5,
             master_effects: vec![],
             loop_region: None,
+            master_automation_view: None,
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
@@ -2548,6 +2562,7 @@ mod tests {
             metronome_volume: 0.5,
             master_effects: vec![],
             loop_region: None,
+            master_automation_view: None,
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),

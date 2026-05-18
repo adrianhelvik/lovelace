@@ -440,6 +440,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
         metronome_volume: 0.5,
             master_effects: vec![],
             loop_region: None,
+            master_automation_view: None,
         tracks: session_tracks,
     })
 }
@@ -544,6 +545,7 @@ mod tests {
             metronome_volume: 0.5,
             master_effects: vec![],
             loop_region: None,
+            master_automation_view: None,
             tracks: vec![
                 Track {
                     id: 1,
@@ -680,6 +682,7 @@ mod tests {
             metronome_volume: 0.5,
             master_effects: vec![],
             loop_region: None,
+            master_automation_view: None,
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -768,6 +771,7 @@ mod tests {
             metronome_volume: 0.5,
             master_effects: vec![],
             loop_region: None,
+            master_automation_view: None,
             tracks: vec![],
         };
         let smf = session_to_smf(&session);

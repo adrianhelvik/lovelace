@@ -39,6 +39,7 @@ import PianoRoll from "./components/PianoRoll";
 import InstrumentLibrary from "./components/InstrumentLibrary";
 import EffectRack from "./components/EffectRack";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
+import AutomationOverlay from "./components/AutomationOverlay";
 import ProjectInfoOverlay from "./components/ProjectInfoOverlay";
 import ClipFinder from "./components/ClipFinder";
 import PatternManager from "./components/PatternManager";
@@ -3681,6 +3682,61 @@ export default function App() {
     setEffectRackTrackId(null);
   }
 
+  /** Start automating a master FX parameter — same shape as the per-track
+   *  `handleAutomateParam` but writes into `session.master_effects[i]` and
+   *  sets `session.master_automation_view` for the floating panel to pick up.
+   *  Lovelace β.0 already runs `EffectSpec.param_automation` for master FX
+   *  emit-side (sprint 315 reused the EffectSpec to_call), so this curve is
+   *  audible the moment two points exist. */
+  function handleAutomateMasterParam(effectIdx: number, paramIdx: number) {
+    history.beginTransaction();
+    const s = session();
+    if (!s) return;
+    const fx = s.master_effects?.[effectIdx];
+    if (!fx) return;
+    const seed = fx.params[paramIdx] ?? 0;
+    const end = Math.max(beatsPerBar(), sessionLengthBeats(s));
+    const already = (fx.param_automation?.[paramIdx]?.length ?? 0) >= 2;
+    setSession((cur) => {
+      if (!cur) return cur;
+      const next = (cur.master_effects ?? []).map((e, i) => {
+        if (i !== effectIdx || already) return e;
+        const pa: Record<number, AutoPoint[]> = { ...(e.param_automation ?? {}) };
+        pa[paramIdx] = [{ beat: 0, value: seed }, { beat: end, value: seed }];
+        return { ...e, param_automation: pa };
+      });
+      return { ...cur, master_effects: next, master_automation_view: `fx:${effectIdx}:${paramIdx}` };
+    });
+    setEffectRackTrackId(null);
+  }
+
+  /** Replace the master FX curve at the current `master_automation_view`. */
+  function handleSetMasterCurve(points: AutoPoint[]) {
+    const s = session();
+    if (!s?.master_automation_view) return;
+    const m = /^fx:(\d+):(\d+)$/.exec(s.master_automation_view);
+    if (!m) return;
+    const effectIdx = Number(m[1]);
+    const paramIdx = Number(m[2]);
+    setSession((cur) => {
+      if (!cur) return cur;
+      const next = (cur.master_effects ?? []).map((e, i) => {
+        if (i !== effectIdx) return e;
+        const pa: Record<number, AutoPoint[]> = { ...(e.param_automation ?? {}) };
+        pa[paramIdx] = points;
+        return { ...e, param_automation: pa };
+      });
+      return { ...cur, master_effects: next };
+    });
+  }
+
+  /** Close the master-automation panel (clears `master_automation_view`; the
+   *  curve data stays so re-opening continues editing). */
+  function handleCloseMasterAutomation() {
+    history.beginTransaction();
+    setSession((s) => (s ? { ...s, master_automation_view: undefined } : s));
+  }
+
   /** Show / hide an automation overlay on a track's lane (cosmetic). */
   function handleSetAutomationView(trackId: number, param: string | undefined) {
     history.beginTransaction();
@@ -5271,11 +5327,7 @@ export default function App() {
                         effects={s().master_effects ?? []}
                         onChangeParams={handleMasterEffectsParamChange}
                         onChangeChain={handleMasterEffectsChainChange}
-                        onAutomateParam={() => {
-                          // Master FX param automation isn't wired yet —
-                          // the curve framework is keyed by trackId. No-op
-                          // until a master-level automation slot lands.
-                        }}
+                        onAutomateParam={(ei, pj) => handleAutomateMasterParam(ei, pj)}
                         onClose={() => setEffectRackTrackId(null)}
                       />
                     }
@@ -5371,6 +5423,66 @@ export default function App() {
             });
           }}
         />
+      </Show>
+      {/* Master automation panel — a floating curve editor scoped to a master
+          FX param. Opened from the master EffectRack's ⌇ button; the engine
+          already runs master FX `param_automation` (sprint 315 / β.0) so the
+          curve is audible the moment it has two points. The panel sits above
+          the status footer; the close X clears `master_automation_view`. */}
+      <Show when={session()?.master_automation_view && (session()?.master_effects?.length ?? 0) > 0}>
+        {(() => {
+          const s = session();
+          if (!s?.master_automation_view) return null;
+          const m = /^fx:(\d+):(\d+)$/.exec(s.master_automation_view);
+          if (!m) return null;
+          const effectIdx = Number(m[1]);
+          const paramIdx = Number(m[2]);
+          const fx = s.master_effects?.[effectIdx];
+          if (!fx) return null;
+          const def = effectDef(fx.kind);
+          const pdef = def?.params[paramIdx];
+          if (!pdef) return null;
+          const fmt = (v: number) =>
+            `${pdef.step >= 1 ? v.toFixed(0) : v.toFixed(2)}${pdef.unit ? ` ${pdef.unit}` : ""}`;
+          const points = fx.param_automation?.[paramIdx] ?? [];
+          const songLen = Math.max(beatsPerBar(), sessionLengthBeats(s));
+          const pp = pixelsPerBeat();
+          // Panel width hugs the song span up to 800px; height fixed at 96px
+          // for the curve area plus a slim header.
+          const w = Math.min(800, Math.max(360, songLen * pp + 24));
+          return (
+            <div class="fixed left-1/2 -translate-x-1/2 bottom-8 z-40 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-2xl p-2 flex flex-col gap-1" style={{ width: `${w}px` }}>
+              <div class="flex items-center gap-2 px-1">
+                <span class="text-[10px] uppercase tracking-wider text-(--color-accent-bright) font-mono">
+                  Master automation
+                </span>
+                <span class="text-[10px] text-(--color-text-dim) font-mono">
+                  {def?.label ?? fx.kind} · {pdef.name}
+                </span>
+                <button
+                  class="ml-auto chip-button hover:chip-button-hover text-[10px]"
+                  onClick={handleCloseMasterAutomation}
+                  title="close the master automation panel (curve data stays)"
+                >
+                  ✕
+                </button>
+              </div>
+              <div class="relative" style={{ height: "96px", width: `${Math.max(0, w - 16)}px` }}>
+                <AutomationOverlay
+                  range={{ lo: pdef.min, hi: pdef.max, label: pdef.name, fmt }}
+                  points={points}
+                  staticValue={fx.params[paramIdx] ?? pdef.default}
+                  songBeats={songLen}
+                  pixelsPerBeat={Math.max(8, (w - 16) / Math.max(1, songLen))}
+                  height={96}
+                  trackColor="var(--color-accent)"
+                  onChange={handleSetMasterCurve}
+                  onClose={handleCloseMasterAutomation}
+                />
+              </div>
+            </div>
+          );
+        })()}
       </Show>
       <Show when={session()}>
         {(s) => {

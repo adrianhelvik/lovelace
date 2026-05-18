@@ -174,6 +174,11 @@ export interface Session {
    *  project restores its loop. Absent means no loop on load. The emitter
    *  ignores it — it's a playback / UX cue, not part of the song. */
   loop_region?: LoopRegion;
+  /** Which master FX param curve is shown in the master-automation panel.
+   *  Format mirrors `Track.automation_view`: `"fx:<i>:<j>"` keys into
+   *  `master_effects[i].param_automation[j]`. The data itself already lives
+   *  on the EffectSpec — this is just the UI cue. Absent = panel closed. */
+  master_automation_view?: string;
 }
 
 export interface LoopRegion {
