@@ -4741,6 +4741,10 @@ export default function App() {
                   const next = !session()?.tracks.find((t) => t.id === trackId)?.fx_bypass;
                   patchTracks(targetTrackIds(trackId), () => ({ fx_bypass: next }));
                 }}
+                onToggleDrumView={(trackId) => {
+                  const next = !session()?.tracks.find((t) => t.id === trackId)?.drum_view;
+                  patchTracks(targetTrackIds(trackId), () => ({ drum_view: next }));
+                }}
                 onSelectAllClipsOnTrack={(trackId) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);
                   if (!t) return;

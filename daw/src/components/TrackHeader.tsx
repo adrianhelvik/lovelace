@@ -53,6 +53,10 @@ interface Props {
   onResize: (newHeight: number) => void;
   /** Toggle the edit-lock (`track.locked`). */
   onToggleLock: () => void;
+  /** Toggle the drum-view flag (`track.drum_view`). Cosmetic — relabels the
+   *  piano-roll rows with GM kit names and auto-enables step mode when the
+   *  user opens a clip on this track. */
+  onToggleDrumView: () => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDuplicate: () => void;
@@ -307,6 +311,12 @@ export default function TrackHeader(props: Props): JSX.Element {
         () => props.onToggleLock(),
       ),
       menuItem(
+        multi
+          ? (props.track.drum_view ? `Plain piano roll for ${n} tracks` : `Drum view for ${n} tracks`)
+          : (props.track.drum_view ? "Use plain piano roll" : "Use drum view (GM kit labels)"),
+        () => props.onToggleDrumView(),
+      ),
+      menuItem(
         multi ? (props.track.solo_defeat ? `Stop solo-defeating ${n} tracks` : `Solo-defeat ${n} tracks`)
               : (props.track.solo_defeat ? "Stop solo-defeating" : "Solo defeat (always audible)"),
         () => props.onToggleSoloDefeat(),
@@ -533,6 +543,18 @@ export default function TrackHeader(props: Props): JSX.Element {
               title={`track icon — click to change\n${props.track.icon}`}
             >
               {props.track.icon}
+            </button>
+          </Show>
+          <Show when={props.track.drum_view && !(props.track.icon && props.track.icon.length > 0)}>
+            <button
+              class="shrink-0 text-[12px] leading-none hover:opacity-70"
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onToggleDrumView();
+              }}
+              title="drum view on — click to switch back to the plain piano roll"
+            >
+              🥁
             </button>
           </Show>
           <span class="flex-1 min-w-0">

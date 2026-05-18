@@ -137,6 +137,8 @@ interface Props {
   onToggleSoloDefeat: (trackId: number) => void;
   /** Toggle a track's fx_bypass flag. */
   onToggleFxBypass: (trackId: number) => void;
+  /** Toggle a track's drum_view flag (per-track piano-roll cosmetic). */
+  onToggleDrumView: (trackId: number) => void;
   /** Replace the clip selection with every clip on `trackId`. */
   onSelectAllClipsOnTrack: (trackId: number) => void;
   /** Unmute every clip on `trackId` in one undo step. */
@@ -425,6 +427,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onResetTrack={() => props.onResetTrack(track.id)}
                         onToggleSoloDefeat={() => props.onToggleSoloDefeat(track.id)}
                         onToggleFxBypass={() => props.onToggleFxBypass(track.id)}
+                        onToggleDrumView={() => props.onToggleDrumView(track.id)}
                         onSelectAllClipsOnTrack={() => props.onSelectAllClipsOnTrack(track.id)}
                         mutedClipCount={track.clips.filter((c) => !!c.muted).length}
                         onUnmuteAllClipsOnTrack={() => props.onUnmuteAllClipsOnTrack(track.id)}
