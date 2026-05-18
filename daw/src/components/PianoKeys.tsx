@@ -30,6 +30,10 @@ interface Props {
    *  pitches and tints the row to mark it as a "named lane" (used by the drum
    *  view to show "Kick", "Snare", … instead of "C2", "D2", …). */
   labelOverride?: Record<number, string>;
+  /** Right-click handler for a pitch row. The piano-roll wires this to open a
+   *  per-pitch menu (select/mute/clear/fill across the clip). When omitted,
+   *  rows behave as plain labels (browser context menu suppressed). */
+  onPitchContextMenu?: (pitch: number, e: MouseEvent) => void;
 }
 
 export default function PianoKeys(props: Props): JSX.Element {
@@ -59,6 +63,7 @@ export default function PianoKeys(props: Props): JSX.Element {
           return (
             <div
               class="flex items-center justify-end px-2 border-b border-(--color-border) text-[10px] font-mono select-none"
+              onContextMenu={(e) => props.onPitchContextMenu?.(p, e)}
               classList={{
                 "bg-(--color-bg)": !black && !root && !hasDrum,
                 "bg-(--color-panel)": black && !root && !hasDrum,

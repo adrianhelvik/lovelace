@@ -738,6 +738,88 @@ export default function PianoRoll(props: Props): JSX.Element {
     ]);
   }
 
+  /** Indices of every note (muted or not) on `pitch` in the current clip. */
+  function noteIndicesOnPitch(pitch: number): number[] {
+    const out: number[] = [];
+    props.clip.notes.forEach((n, i) => {
+      if (n.pitch === pitch) out.push(i);
+    });
+    return out;
+  }
+
+  /** Stamp evenly-spaced notes on `pitch` across the whole clip span at
+   *  `rateBeats` intervals. Existing cells on this pitch are kept — we never
+   *  clobber a user-placed note, only fill the gaps. Each fill note's length
+   *  is `rateBeats` (so the row looks like a continuous gate). */
+  function fillRow(pitch: number, rateBeats: number) {
+    const span = totalBeats();
+    if (rateBeats <= 0 || span <= 0) return;
+    const epsilon = rateBeats / 2;
+    const existing = noteIndicesOnPitch(pitch)
+      .map((i) => props.clip.notes[i]!.start_beats)
+      .sort((a, b) => a - b);
+    const occupied = (beat: number) =>
+      existing.some((s) => Math.abs(s - beat) < epsilon);
+    const made: Note[] = [];
+    for (let beat = 0; beat + 1e-6 < span; beat += rateBeats) {
+      if (occupied(beat)) continue;
+      made.push({
+        pitch,
+        start_beats: beat,
+        length_beats: Math.min(rateBeats, span - beat),
+        velocity: 0.8,
+      });
+    }
+    if (made.length === 0) return;
+    const base = props.clip.notes.length;
+    commitNotes([...props.clip.notes, ...made]);
+    setSelection(new Set<number>(made.map((_, k) => base + k)));
+  }
+
+  /** Right-click on a pitch row (the piano-keys lane): per-pitch shortcuts.
+   *  In drum view the row labels are kit names, but the same ops apply —
+   *  "clear all kicks", "fill snares every 1/4", etc. */
+  function onPitchContextMenu(pitch: number, e: MouseEvent) {
+    const onPitch = noteIndicesOnPitch(pitch);
+    const count = onPitch.length;
+    const anyUnmuted = onPitch.some((i) => !props.clip.notes[i]!.muted);
+    const label =
+      props.drumView && DRUM_LANES[pitch]
+        ? `${DRUM_LANES[pitch]} (${midiToName(pitch)})`
+        : midiToName(pitch);
+    openContextMenu(e, [
+      menuItem(`${label} — ${count} ${count === 1 ? "note" : "notes"}`, () => {}, {
+        disabled: true,
+      }),
+      menuSeparator,
+      count > 0 &&
+        menuItem("Select all on this pitch", () => setSelection(new Set<number>(onPitch))),
+      count > 0 &&
+        menuItem(
+          anyUnmuted ? "Mute all on this pitch" : "Unmute all on this pitch",
+          () => setNotesMuted(onPitch, anyUnmuted),
+        ),
+      menuSeparator,
+      menuButtons("Fill row", [
+        { label: "1/4", title: "every quarter note", onSelect: () => fillRow(pitch, 1) },
+        { label: "1/8", title: "every eighth note", onSelect: () => fillRow(pitch, 0.5) },
+        { label: "1/16", title: "every sixteenth note", onSelect: () => fillRow(pitch, 0.25) },
+        { label: "1/32", title: "every thirty-second note", onSelect: () => fillRow(pitch, 0.125) },
+      ]),
+      menuSeparator,
+      count > 0 &&
+        menuItem(
+          `Clear ${count} ${count === 1 ? "note" : "notes"} on this pitch`,
+          () => {
+            const drop = new Set(onPitch);
+            commitNotes(props.clip.notes.filter((_, i) => !drop.has(i)));
+            clearSelection();
+          },
+          { danger: true },
+        ),
+    ]);
+  }
+
   function copySelected() {
     const sel = selection();
     if (sel.size === 0) return;
@@ -1852,6 +1934,7 @@ export default function PianoRoll(props: Props): JSX.Element {
               scaleRootPc={scaleOn() && !props.drumView ? props.scaleRootPc : null}
               inScale={scaleOn() && !props.drumView ? inScale : undefined}
               labelOverride={props.drumView ? DRUM_LANES : undefined}
+              onPitchContextMenu={onPitchContextMenu}
             />
           </div>
         </div>
