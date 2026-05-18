@@ -593,6 +593,7 @@ export default function TrackHeader(props: Props): JSX.Element {
               placeholder="instrument expr"
               monospace
               fullWidth
+              displayLabel={isSampleInstrument() ? `🎵 ${sampleFilename()}` : undefined}
             />
           </span>
           <button

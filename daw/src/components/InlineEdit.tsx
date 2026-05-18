@@ -7,6 +7,11 @@ interface Props {
   placeholder?: string;
   monospace?: boolean;
   fullWidth?: boolean;
+  /** When set, render this instead of `value` while not editing. Useful for
+   *  long expressions where the editable string is verbose but a short
+   *  label reads better (e.g. `🎵 vocals.wav` for a `file(...) -> adsr(...)`
+   *  instrument). Editing still operates on `value`. */
+  displayLabel?: string;
 }
 
 export default function InlineEdit(props: Props): JSX.Element {
@@ -36,7 +41,7 @@ export default function InlineEdit(props: Props): JSX.Element {
           }}
           title="click to edit"
         >
-          {props.value || (
+          {(props.displayLabel ?? props.value) || (
             <span class="text-(--color-text-muted)">{props.placeholder}</span>
           )}
         </span>
