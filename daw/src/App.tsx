@@ -2703,13 +2703,35 @@ export default function App() {
   /** Prompt for a WAV file and set this track's instrument to a one-shot
    *  sample player. Lovelace's `file(path)` builtin re-pitches the sample
    *  per note pitch, so the piano roll plays the sample like a synth. The
-   *  trailing `adsr` gives note-off a graceful release tail. */
+   *  trailing `adsr` gives note-off a graceful release tail.
+   *
+   *  If the track still has its generic name (`track <N>`), rename it to
+   *  the sample's basename so the arrangement reads naturally. A custom
+   *  name is left alone. */
   async function handleLoadSampleAsInstrument(trackId: number) {
     const path = await pickSampleFile();
     if (!path) return;
     const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     const expr = `file("${escaped}") -> adsr(0.0, 0.0, 1.0, 0.1)`;
-    handleChangeInstrument(trackId, expr);
+    const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    const base = (slash >= 0 ? path.slice(slash + 1) : path).replace(/\.[^.]+$/, "");
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId
+                ? {
+                    ...t,
+                    instrument: expr,
+                    name: /^track\s+\d+$/i.test(t.name) ? base : t.name,
+                  }
+                : t,
+            ),
+          }
+        : s,
+    );
   }
 
   function setTrackEffects(trackId: number, effects: EffectSpec[]) {
