@@ -4880,6 +4880,29 @@ export default function App() {
                       const i = sorted.findIndex((c) => c.id === info().clip.id);
                       return i >= 0 && i + 1 < sorted.length;
                     })()}
+                    drumView={(() => {
+                      const s2 = session();
+                      if (!s2) return false;
+                      return !!s2.tracks[info().trackIdx]?.drum_view;
+                    })()}
+                    onChangeDrumView={(next) => {
+                      const trackId = (() => {
+                        const s2 = session();
+                        return s2?.tracks[info().trackIdx]?.id;
+                      })();
+                      if (trackId == null) return;
+                      history.beginTransaction();
+                      setSession((cur) =>
+                        cur
+                          ? {
+                              ...cur,
+                              tracks: cur.tracks.map((t) =>
+                                t.id === trackId ? { ...t, drum_view: next } : t,
+                              ),
+                            }
+                          : cur,
+                      );
+                    }}
                   />
                 )}
               </Show>

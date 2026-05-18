@@ -36,6 +36,29 @@ const MIN_PITCH = 36; // C2
 const MAX_PITCH = 96; // C7
 const DEFAULT_NOTE_LENGTH = 1; // 1 beat = quarter note
 
+/** GM percussion-channel mapping for the "drum view" lane labels. Pitches are
+ *  the standard MIDI drum kit (channel 10): kick at 36, snare at 38, hats at
+ *  42 / 46, toms at 45 / 47 / 50, crash at 49, ride at 51. Drum mode tints
+ *  these rows in the piano keys and dims everything else in the grid — the
+ *  underlying notes array still stores plain MIDI pitches, so the emitter and
+ *  MIDI export are unchanged. */
+export const DRUM_LANES: Record<number, string> = {
+  36: "Kick",
+  38: "Snare",
+  39: "Clap",
+  42: "ClHat",
+  44: "PdHat",
+  45: "LoTom",
+  46: "OpHat",
+  47: "MidTom",
+  49: "Crash",
+  50: "HiTom",
+  51: "Ride",
+};
+/** Pitch that the drum view auto-scrolls into view when activated (the kick).
+ *  Centring on the kick keeps the snare / hat lanes visible just above. */
+const DRUM_FOCUS_PITCH = 38;
+
 /** Preset clip colours (a clip can override its track colour). */
 export const CLIP_COLORS = [
   "#e0686e", "#d99a5e", "#dcc06b", "#8fc06b",
@@ -89,6 +112,12 @@ interface Props {
    *  (drives the disabled state on the ◀ / ▶ buttons). */
   hasPrevClip?: boolean;
   hasNextClip?: boolean;
+  /** When true, the piano roll opens in "drum view" — GM kit lane labels on
+   *  the piano keys, non-kit rows dimmed, step mode auto-enabled, scrolled
+   *  onto the kit. Persisted per-track. */
+  drumView?: boolean;
+  /** Toggle the persisted per-track `drum_view` flag. */
+  onChangeDrumView?: (next: boolean) => void;
 }
 
 type Drag =
@@ -229,12 +258,16 @@ export default function PianoRoll(props: Props): JSX.Element {
   let gridContentRef: HTMLDivElement | undefined;
   let keysScrollRef: HTMLDivElement | undefined;
 
-  // Center the view on the existing notes' pitch range on first mount
+  // Center the view on the existing notes' pitch range on first mount. In
+  // drum view we land on the kick / snare rows instead — that's where new
+  // hits land and where the eye expects to be.
   onMount(() => {
     requestAnimationFrame(() => {
       if (!gridRef) return;
       const notes = props.clip.notes;
-      const center = notes.length
+      const center = props.drumView
+        ? DRUM_FOCUS_PITCH
+        : notes.length
         ? notes.reduce((sum, n) => sum + n.pitch, 0) / notes.length
         : 60;
       const targetY = pitchToY(Math.round(center));
@@ -242,6 +275,29 @@ export default function PianoRoll(props: Props): JSX.Element {
       gridRef.scrollTop = Math.max(0, targetY - viewportH / 2 + ROW_HEIGHT / 2);
       if (keysScrollRef) keysScrollRef.scrollTop = gridRef.scrollTop;
     });
+  });
+
+  // Drum view auto-enables step mode (drum-grid UX) — flip stepMode on when
+  // the view turns on, but only on transitions (don't fight the user if they
+  // turn step mode off while drum view is on).
+  createEffect((prev: boolean | undefined) => {
+    const dv = !!props.drumView;
+    if (dv && !prev) setStepMode(true);
+    return dv;
+  });
+  // When drum view toggles on, scroll the kick/snare rows into the middle.
+  createEffect((prev: boolean | undefined) => {
+    const dv = !!props.drumView;
+    if (dv && !prev && gridRef) {
+      requestAnimationFrame(() => {
+        if (!gridRef) return;
+        const targetY = pitchToY(DRUM_FOCUS_PITCH);
+        const viewportH = gridRef.clientHeight;
+        gridRef.scrollTop = Math.max(0, targetY - viewportH / 2 + ROW_HEIGHT / 2);
+        if (keysScrollRef) keysScrollRef.scrollTop = gridRef.scrollTop;
+      });
+    }
+    return dv;
   });
 
   // Auto-follow the playhead while playing: page-flip the horizontal scroll
@@ -1428,6 +1484,22 @@ export default function PianoRoll(props: Props): JSX.Element {
           >
             Step
           </button>
+          <Show when={props.onChangeDrumView}>
+            <button
+              class="chip-button hover:chip-button-hover px-2"
+              classList={{
+                "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": !!props.drumView,
+              }}
+              onClick={() => props.onChangeDrumView?.(!props.drumView)}
+              title={
+                props.drumView
+                  ? "drum view on — kit-lane labels (Kick / Snare / …), non-kit rows dimmed, step mode auto-enabled"
+                  : "drum view — lay down beats on labelled GM-kit rows (kick, snare, hats, toms)"
+              }
+            >
+              Drum
+            </button>
+          </Show>
           <button
             class="chip-button hover:chip-button-hover px-2"
             classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": pcColors() }}
@@ -1692,8 +1764,9 @@ export default function PianoRoll(props: Props): JSX.Element {
               rowHeight={ROW_HEIGHT}
               width={KEY_WIDTH}
               highlightedPitch={hoverPitch()}
-              scaleRootPc={scaleOn() ? props.scaleRootPc : null}
-              inScale={scaleOn() ? inScale : undefined}
+              scaleRootPc={scaleOn() && !props.drumView ? props.scaleRootPc : null}
+              inScale={scaleOn() && !props.drumView ? inScale : undefined}
+              labelOverride={props.drumView ? DRUM_LANES : undefined}
             />
           </div>
         </div>
@@ -1748,23 +1821,30 @@ export default function PianoRoll(props: Props): JSX.Element {
           >
             {/* Pitch row striping. With a scale active: in-scale rows get a
                 faint lift, the root row an accent tint, out-of-scale rows
-                recede. Chromatic: just the usual black-key tint. The
-                classList entries below call signals so they stay reactive
-                when the scale picker changes. */}
+                recede. Chromatic: just the usual black-key tint. In drum
+                view, kit-pitch rows get the accent tint and everything else
+                is dimmed — the scale/key tinting steps aside. The classList
+                entries call signals so they stay reactive when toggled. */}
             <For each={Array.from({ length: MAX_PITCH - MIN_PITCH + 1 }, (_, i) => i)}>
               {(row) => {
                 const pitch = rowToPitch(row);
                 const isC = pitch % 12 === 0;
                 const isPitchClass = (pc: number) => ((pitch % 12) + 12) % 12 === pc;
+                const isDrumLane = !!props.drumView && pitch in DRUM_LANES;
+                const isDrumNonLane = !!props.drumView && !(pitch in DRUM_LANES);
                 return (
                   <div
                     class="absolute left-0 right-0 pointer-events-none"
                     classList={{
-                      "bg-(--color-accent)/[0.1]": scaleOn() && isPitchClass(props.scaleRootPc),
+                      "bg-(--color-accent)/[0.1]":
+                        !props.drumView && scaleOn() && isPitchClass(props.scaleRootPc),
                       "bg-white/[0.04]":
-                        scaleOn() && inScale(pitch) && !isPitchClass(props.scaleRootPc),
-                      "bg-black/40": scaleOn() && !inScale(pitch),
-                      "bg-white/[0.018]": !scaleOn() && isBlackKey(pitch),
+                        !props.drumView && scaleOn() && inScale(pitch) && !isPitchClass(props.scaleRootPc),
+                      "bg-black/40":
+                        (!props.drumView && scaleOn() && !inScale(pitch)) || isDrumNonLane,
+                      "bg-white/[0.018]":
+                        !props.drumView && !scaleOn() && isBlackKey(pitch),
+                      "bg-(--color-accent)/[0.12]": isDrumLane,
                       "border-b border-(--color-border)/60": isC,
                       "border-b border-(--color-border)/15": !isC,
                     }}

@@ -147,6 +147,13 @@ pub struct Track {
     /// loading unchanged.
     #[serde(default)]
     pub icon: Option<String>,
+    /// When true, this track's clips open in the piano roll's *drum view* by
+    /// default: rows are labeled with GM drum-kit names (Kick, Snare, …), the
+    /// kit rows are visually centred, and step mode is auto-enabled. Cosmetic
+    /// — playback / emit / MIDI export are unaffected (notes are still notes).
+    /// `#[serde(default)]` keeps older project files loading unchanged.
+    #[serde(default)]
+    pub drum_view: bool,
 }
 
 /// One breakpoint of a parameter-automation curve. `beat` is the absolute
@@ -871,6 +878,7 @@ mod tests {
                 solo_defeat: false,
                 fx_bypass: false,
                 icon: None,
+                drum_view: false,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -976,6 +984,20 @@ mod tests {
         assert!(result.ast.is_some());
     }
 
+    /// `drum_view` is a cosmetic-only flag — it shapes the piano-roll editor's
+    /// initial state but has nothing to say to the emitter. Setting it must
+    /// not change a byte of the emitted `.lace`. This pins the contract so a
+    /// future refactor can't accidentally couple the editor's view to the
+    /// program's audible output.
+    #[test]
+    fn drum_view_does_not_affect_emit() {
+        let mut session = three_note_session();
+        let plain = session.to_lace().expect("emit must succeed");
+        session.tracks[0].drum_view = true;
+        let with_drum = session.to_lace().expect("emit must succeed");
+        assert_eq!(plain, with_drum, "drum_view leaked into emitted .lace");
+    }
+
     #[test]
     fn renders_audible_output() {
         let session = three_note_session();
@@ -1033,6 +1055,7 @@ mod tests {
                     solo_defeat: false,
                     fx_bypass: false,
                     icon: None,
+                    drum_view: false,
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -1079,6 +1102,7 @@ mod tests {
                     solo_defeat: false,
                     fx_bypass: false,
                     icon: None,
+                    drum_view: false,
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -1227,6 +1251,7 @@ mod tests {
                 solo_defeat: false,
                 fx_bypass: false,
                 icon: None,
+                drum_view: false,
                 notes: None,
                 color: None,
                 clips: vec![
@@ -1341,6 +1366,7 @@ mod tests {
                 solo_defeat: false,
                 fx_bypass: false,
                 icon: None,
+                drum_view: false,
                 notes: None,
                 color: None,
                 clips: vec![
@@ -1643,6 +1669,7 @@ mod tests {
                 solo_defeat: false,
                 fx_bypass: false,
                 icon: None,
+                drum_view: false,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -1710,6 +1737,7 @@ mod tests {
                 solo_defeat: false,
                 fx_bypass: false,
                 icon: None,
+                drum_view: false,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -2517,6 +2545,7 @@ mod tests {
                 solo_defeat: false,
                 fx_bypass: false,
                 icon: None,
+                drum_view: false,
                 notes: None,
                 color: None,
                 clips: vec![],

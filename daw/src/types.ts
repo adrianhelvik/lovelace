@@ -119,6 +119,11 @@ export interface Track {
    *  track name in the arrangement / mixer. Cosmetic; emit / MIDI export
    *  ignore it. */
   icon?: string;
+  /** When true, this track's clips open in the piano roll's *drum view* by
+   *  default: rows are labeled with GM drum-kit names, the kit rows are
+   *  visually centred, and step mode auto-enables. Cosmetic — playback /
+   *  emit / MIDI export unaffected. */
+  drum_view?: boolean;
 }
 
 /** One breakpoint of a parameter-automation curve. `beat` is the absolute

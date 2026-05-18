@@ -26,6 +26,10 @@ interface Props {
   /** Returns true if a MIDI pitch is in the active scale. When omitted every
    *  pitch is treated as in-scale. */
   inScale?: (midi: number) => boolean;
+  /** Custom label per MIDI pitch — overrides the note-name display for matching
+   *  pitches and tints the row to mark it as a "named lane" (used by the drum
+   *  view to show "Kick", "Snare", … instead of "C2", "D2", …). */
+  labelOverride?: Record<number, string>;
 }
 
 export default function PianoKeys(props: Props): JSX.Element {
@@ -50,23 +54,29 @@ export default function PianoKeys(props: Props): JSX.Element {
           const highlighted = props.highlightedPitch === p;
           const out = !inScale(p);
           const root = isRoot(p);
+          const drumLabel = props.labelOverride?.[p];
+          const hasDrum = drumLabel != null;
           return (
             <div
               class="flex items-center justify-end px-2 border-b border-(--color-border) text-[10px] font-mono select-none"
               classList={{
-                "bg-(--color-bg)": !black && !root,
-                "bg-(--color-panel)": black && !root,
-                "bg-(--color-accent)/25": root,
-                "text-(--color-text-dim)": !black && !highlighted && !root,
-                "text-(--color-text-muted)": black && !highlighted && !root,
-                "text-(--color-accent)": highlighted,
-                "text-(--color-accent-bright)": root && !highlighted,
+                "bg-(--color-bg)": !black && !root && !hasDrum,
+                "bg-(--color-panel)": black && !root && !hasDrum,
+                "bg-(--color-accent)/25": root && !hasDrum,
+                "bg-(--color-accent)/15": hasDrum && !highlighted,
+                "bg-(--color-accent)/40": hasDrum && highlighted,
+                "text-(--color-text-dim)": !black && !highlighted && !root && !hasDrum,
+                "text-(--color-text-muted)": black && !highlighted && !root && !hasDrum,
+                "text-(--color-accent)": highlighted && !hasDrum,
+                "text-(--color-accent-bright)": (root && !highlighted) || hasDrum,
                 "border-b-(--color-border-strong)": isC,
-                "opacity-40": out && !highlighted,
+                "opacity-40": out && !highlighted && !hasDrum,
               }}
               style={{ height: `${props.rowHeight}px` }}
             >
-              <span classList={{ "font-semibold": isC || root }}>{midiToName(p)}</span>
+              <span classList={{ "font-semibold": isC || root || hasDrum }}>
+                {drumLabel ?? midiToName(p)}
+              </span>
             </div>
           );
         }}

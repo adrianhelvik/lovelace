@@ -104,6 +104,7 @@ pub fn default_session() -> Session {
             solo_defeat: false,
             fx_bypass: false,
             icon: None,
+            drum_view: false,
                 notes: None,
             color: None,
             clips: vec![Clip {
@@ -218,6 +219,39 @@ mod tests {
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
         assert_eq!(loaded.session.master_volume, 1.0);
+    }
+
+    #[test]
+    fn track_drum_view_round_trips_and_defaults_false() {
+        // 1) Setting it persists.
+        let mut session = default_session();
+        session.tracks[0].drum_view = true;
+        let path = unique_path();
+        ProjectFile::new(session).save(&path).unwrap();
+        let loaded = ProjectFile::load(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert!(loaded.session.tracks[0].drum_view);
+
+        // 2) A project file from before this field existed (no `drum_view`
+        //    key on the track) loads with `false` thanks to `#[serde(default)]`.
+        let raw = serde_json::json!({
+            "version": 1,
+            "session": {
+                "bpm": 120.0,
+                "time_signature": [4, 4],
+                "tracks": [{
+                    "id": 1,
+                    "name": "old",
+                    "instrument": "sine(@pitch)",
+                    "clips": [],
+                }],
+            },
+        });
+        let path = unique_path();
+        std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
+        let loaded = ProjectFile::load(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert!(!loaded.session.tracks[0].drum_view);
     }
 
     #[test]

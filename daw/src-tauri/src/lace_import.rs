@@ -369,6 +369,7 @@ impl<'a> Importer<'a> {
             fx_bypass: false,
             notes: None,
             icon: None,
+            drum_view: false,
         }
     }
 
