@@ -1454,6 +1454,57 @@ mod tests {
         assert_eq!(lanes[1], vec![(1.0, 2.0, 64, 0.8)]);
     }
 
+    /// A track whose instrument is `file("path.wav") -> adsr(...)` (the
+    /// shape the DAW's "Load sample…" menu produces) must emit parseable
+    /// lace and render audible audio. The piano roll's notes trigger the
+    /// sample as one-shot voices, with pitch driven by note pitch — which
+    /// makes the existing synth-style emit path work unchanged.
+    #[test]
+    fn sample_instrument_emits_parseable_lace_and_renders() {
+        // Write a tiny mono WAV (440Hz sine, 1s) the test owns.
+        let wav_path = std::env::temp_dir().join("lovelace_daw_sample_instrument_test.wav");
+        let sample_rate = 44_100u32;
+        let samples: Vec<f32> = (0..sample_rate as usize)
+            .map(|i| {
+                let t = i as f32 / sample_rate as f32;
+                (t * 440.0 * std::f32::consts::TAU).sin() * 0.5
+            })
+            .collect();
+        lovelace::write_wav(&wav_path, &samples, sample_rate, 1).expect("write wav");
+
+        let path_str = wav_path.to_string_lossy().to_string();
+        // Same shape as App.tsx's handleLoadSampleAsInstrument.
+        let escaped = path_str.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut session = three_note_session();
+        session.tracks[0].instrument = format!(
+            "file(\"{}\") -> adsr(0.0, 0.0, 1.0, 0.1)",
+            escaped
+        );
+
+        let lace = session.to_lace().expect("emit");
+        let parsed = Parser::parse(&lace);
+        assert!(
+            parsed.errors.is_empty(),
+            "sample-instrument lace must parse: {:#?}\n{lace}",
+            parsed.errors
+        );
+
+        let samples_out = render_to_samples(
+            &lace,
+            &RenderConfig {
+                sample_rate: 44100.0,
+                duration_seconds: 1.0,
+                channels: 2,
+                rng_seed: None,
+            },
+        )
+        .expect("render");
+        let peak = samples_out.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 0.01, "sample instrument rendered silence: peak {peak}");
+
+        let _ = std::fs::remove_file(&wav_path);
+    }
+
     #[test]
     fn non_default_velocity_emits_attribute_and_parses() {
         let mut session = three_note_session();

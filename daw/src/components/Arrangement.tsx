@@ -75,6 +75,7 @@ interface Props {
   onToggleMute: (trackId: number) => void;
   onToggleSolo: (trackId: number) => void;
   onOpenLibrary: (trackId: number) => void;
+  onLoadSample: (trackId: number) => void;
   onOpenEffectRack: (trackId: number) => void;
   onChangeVolume: (trackId: number, volume: number) => void;
   onChangePan: (trackId: number, pan: number) => void;
@@ -386,6 +387,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onToggleMute={() => props.onToggleMute(track.id)}
                         onToggleSolo={() => props.onToggleSolo(track.id)}
                         onOpenLibrary={() => props.onOpenLibrary(track.id)}
+                        onLoadSample={() => props.onLoadSample(track.id)}
                         onOpenEffectRack={() => props.onOpenEffectRack(track.id)}
                         onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
                         onChangePan={(p) => props.onChangePan(track.id, p)}

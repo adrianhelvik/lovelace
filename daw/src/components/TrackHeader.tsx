@@ -38,6 +38,9 @@ interface Props {
   /** Toggle the fx_bypass flag (whole FX chain off at emit). */
   onToggleFxBypass: () => void;
   onOpenLibrary: () => void;
+  /** Open a file dialog and replace the track's instrument with a one-shot
+   *  sample player (`file("path") -> adsr(...)`). */
+  onLoadSample: () => void;
   onOpenEffectRack: () => void;
   onChangeVolume: (next: number) => void;
   onChangePan: (next: number) => void;
@@ -229,6 +232,7 @@ export default function TrackHeader(props: Props): JSX.Element {
     const clipCount = props.track.clips.length;
     openContextMenu(e, [
       menuItem("Browse instruments…", () => props.onOpenLibrary()),
+      !multi && menuItem("Load sample…", () => props.onLoadSample(), { hint: "WAV" }),
       !multi && menuItem("Save instrument as preset…", () => props.onSaveAsPreset()),
       !multi && clipCount > 0 && menuItem(
         clipCount === 1 ? "Select 1 clip on this track" : `Select ${clipCount} clips on this track`,

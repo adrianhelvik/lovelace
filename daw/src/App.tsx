@@ -23,6 +23,7 @@ import {
   newProject,
   openProject,
   openProjectAt,
+  pickSampleFile,
   pushRecent,
   saveProjectAs,
   saveProjectTo,
@@ -2699,6 +2700,18 @@ export default function App() {
     );
   }
 
+  /** Prompt for a WAV file and set this track's instrument to a one-shot
+   *  sample player. Lovelace's `file(path)` builtin re-pitches the sample
+   *  per note pitch, so the piano roll plays the sample like a synth. The
+   *  trailing `adsr` gives note-off a graceful release tail. */
+  async function handleLoadSampleAsInstrument(trackId: number) {
+    const path = await pickSampleFile();
+    if (!path) return;
+    const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const expr = `file("${escaped}") -> adsr(0.0, 0.0, 1.0, 0.1)`;
+    handleChangeInstrument(trackId, expr);
+  }
+
   function setTrackEffects(trackId: number, effects: EffectSpec[]) {
     setSession((s) =>
       s
@@ -4520,6 +4533,7 @@ export default function App() {
                 onToggleMute={handleToggleMute}
                 onToggleSolo={handleToggleSolo}
                 onOpenLibrary={(trackId) => setLibraryTrackId(trackId)}
+                onLoadSample={handleLoadSampleAsInstrument}
                 onOpenEffectRack={(trackId) => setEffectRackTrackId(trackId)}
                 onChangeVolume={handleChangeVolume}
                 onChangePan={handleChangePan}

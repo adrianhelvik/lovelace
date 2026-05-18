@@ -122,6 +122,18 @@ export async function bounceToWav(
   return { path };
 }
 
+/** Open the file dialog for picking a sample (.wav) to use as an instrument.
+ *  Returns the absolute path, or `null` if the dialog was cancelled. */
+export async function pickSampleFile(): Promise<string | null> {
+  const result = await openDialog({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "WAV Audio", extensions: ["wav"] }],
+  });
+  if (!result || typeof result !== "string") return null;
+  return result;
+}
+
 /** Render each (non-folder) track to its own WAV in a folder the user picks.
  *  Returns the written paths, or `null` if the dialog was cancelled. */
 export async function exportStems(
