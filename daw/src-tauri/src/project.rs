@@ -83,6 +83,7 @@ pub fn default_session() -> Session {
         notes: None,
         metronome_volume: 0.5,
             master_effects: vec![],
+            loop_region: None,
         tracks: vec![Track {
             id: 1,
             name: "lead".into(),
@@ -219,6 +220,56 @@ mod tests {
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
         assert_eq!(loaded.session.master_volume, 1.0);
+    }
+
+    #[test]
+    fn session_loop_region_round_trips_and_defaults_none() {
+        use crate::session::LoopRegion;
+        let mut session = default_session();
+        session.loop_region = Some(LoopRegion {
+            start_beats: 4.0,
+            end_beats: 16.0,
+            enabled: true,
+        });
+        let path = unique_path();
+        ProjectFile::new(session).save(&path).unwrap();
+        let loaded = ProjectFile::load(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        let lr = loaded.session.loop_region.expect("region must persist");
+        assert!((lr.start_beats - 4.0).abs() < 1e-9);
+        assert!((lr.end_beats - 16.0).abs() < 1e-9);
+        assert!(lr.enabled);
+
+        // A disabled-but-set region also round-trips (you can dim a loop
+        // without forgetting it).
+        let mut session = default_session();
+        session.loop_region = Some(LoopRegion {
+            start_beats: 0.0,
+            end_beats: 8.0,
+            enabled: false,
+        });
+        let path = unique_path();
+        ProjectFile::new(session).save(&path).unwrap();
+        let loaded = ProjectFile::load(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        let lr = loaded.session.loop_region.expect("region must persist");
+        assert!(!lr.enabled);
+
+        // Older project files that predate the field deserialize cleanly
+        // with the loop absent.
+        let raw = serde_json::json!({
+            "version": 1,
+            "session": {
+                "bpm": 120.0,
+                "time_signature": [4, 4],
+                "tracks": [],
+            },
+        });
+        let path = unique_path();
+        std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
+        let loaded = ProjectFile::load(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert!(loaded.session.loop_region.is_none());
     }
 
     #[test]

@@ -40,6 +40,23 @@ pub struct Session {
     /// limiter / compressor / EQ here actually shapes the bounce.
     #[serde(default)]
     pub master_effects: Vec<EffectSpec>,
+    /// Persisted loop region — sprint 15 introduced a transport-only loop
+    /// bracket on the ruler; sprint 319 wired it into the project file so a
+    /// saved project re-opens at the same loop. `None` (or absent in older
+    /// project files) means no loop on load. Emitter ignores it — it's a
+    /// playback / UX cue, not part of the audible song.
+    #[serde(default)]
+    pub loop_region: Option<LoopRegion>,
+}
+
+/// Saved playback loop bracket. `start_beats < end_beats`; `enabled` may be
+/// false even when the bracket is non-empty (the user has dimmed the loop
+/// but kept the region around for later re-enable).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+pub struct LoopRegion {
+    pub start_beats: f64,
+    pub end_beats: f64,
+    pub enabled: bool,
 }
 
 fn default_metronome_volume() -> f64 {
@@ -857,6 +874,7 @@ mod tests {
             notes: None,
             metronome_volume: 0.5,
             master_effects: vec![],
+            loop_region: None,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1033,6 +1051,7 @@ mod tests {
             notes: None,
             metronome_volume: 0.5,
             master_effects: vec![],
+            loop_region: None,
             tracks: vec![
                 Track {
                     id: 1,
@@ -1230,6 +1249,7 @@ mod tests {
             notes: None,
             metronome_volume: 0.5,
             master_effects: vec![],
+            loop_region: None,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1345,6 +1365,7 @@ mod tests {
             notes: None,
             metronome_volume: 0.5,
             master_effects: vec![],
+            loop_region: None,
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1648,6 +1669,7 @@ mod tests {
             notes: None,
             metronome_volume: 0.5,
             master_effects: vec![],
+            loop_region: None,
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -1716,6 +1738,7 @@ mod tests {
             notes: None,
             metronome_volume: 0.5,
             master_effects: vec![],
+            loop_region: None,
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
@@ -2524,6 +2547,7 @@ mod tests {
             notes: None,
             metronome_volume: 0.5,
             master_effects: vec![],
+            loop_region: None,
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),

@@ -322,6 +322,42 @@ export default function App() {
     });
   }
 
+  /** Push the session's persisted loop region to the transport, or clear the
+   *  transport's loop when the session has none. Used on every project load
+   *  path (`new` / `open` / `open-recent` / startup re-open). The transport's
+   *  `setLoopRegion` always enables the loop; if the saved region was disabled
+   *  we follow up with `toggleLoop` to land at the saved enabled flag. */
+  async function restoreLoopFromSession(s: Session) {
+    const lr = s.loop_region;
+    if (lr && lr.end_beats > lr.start_beats) {
+      await transport.setLoopRegion(lr.start_beats, lr.end_beats, s.bpm);
+      if (!lr.enabled) await transport.toggleLoop(s.bpm);
+    } else {
+      await transport.clearLoop(s.bpm);
+    }
+  }
+
+  /** Snapshot the transport's current loop bracket back into a `Session` for
+   *  saving. Returns the session unchanged when the loop is identical to
+   *  what's already on it (so the file's modification time doesn't churn on
+   *  save when nothing about the loop changed). */
+  function sessionWithLoopRegion(s: Session): Session {
+    const region = transport.loopRegion();
+    const next: import("./types").LoopRegion | undefined =
+      region != null
+        ? { start_beats: region[0], end_beats: region[1], enabled: transport.loopEnabled() }
+        : undefined;
+    const cur = s.loop_region;
+    const same =
+      (cur == null && next == null) ||
+      (cur != null &&
+        next != null &&
+        Math.abs(cur.start_beats - next.start_beats) < 1e-9 &&
+        Math.abs(cur.end_beats - next.end_beats) < 1e-9 &&
+        cur.enabled === next.enabled);
+    return same ? s : { ...s, loop_region: next };
+  }
+
   /** Zoom horizontally so the whole arranged content (bar 0 → last clip end +
    *  ~1 bar of breathing room) fits in the arrangement viewport, accounting
    *  for the sticky track-header column. Idempotent; no-op if there are no
@@ -358,6 +394,7 @@ export default function App() {
         const result = await openProjectAt(path);
         history.resetSession(result.session);
         setProjectPath(result.path);
+        await restoreLoopFromSession(result.session);
       } catch {
         // Stale / missing file — leave the default and let the user re-pick.
       }
@@ -427,9 +464,10 @@ export default function App() {
     const AUTOSAVE_MS = 60_000; // 1 minute
     const autosaveTimer = window.setInterval(async () => {
       if (!history.isDirty()) return;
-      const s = session();
+      const cur = session();
       const path = projectPath();
-      if (!s || !path) return;
+      if (!cur || !path) return;
+      const s = sessionWithLoopRegion(cur);
       try {
         await saveProjectTo(s, path);
         history.markSaved(s);
@@ -1080,7 +1118,8 @@ export default function App() {
 
   async function handleNew() {
     if (!confirmDiscard("Start a new project")) return;
-    history.resetSession(await newProject());
+    const fresh = await newProject();
+    history.resetSession(fresh);
     setProjectPath(null);
     setEmitted("");
     clearClipSelection();
@@ -1088,7 +1127,7 @@ export default function App() {
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
     await transport.stop();
-    await transport.clearLoop(bpm());
+    await restoreLoopFromSession(fresh);
   }
 
   async function handleOpen() {
@@ -1106,7 +1145,7 @@ export default function App() {
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
     await transport.stop();
-    await transport.clearLoop(bpm());
+    await restoreLoopFromSession(result.session);
     if (result.path) {
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
@@ -1127,7 +1166,7 @@ export default function App() {
       setLibraryTrackId(null);
       setEffectRackTrackId(null);
       await transport.stop();
-      await transport.clearLoop(bpm());
+      await restoreLoopFromSession(result.session);
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
     } catch (e) {
@@ -1136,8 +1175,12 @@ export default function App() {
   }
 
   async function handleSave() {
-    const s = session();
-    if (!s) return;
+    const cur = session();
+    if (!cur) return;
+    // Fold the transport's current loop bracket into the snapshot we write
+    // to disk (sprint 319 — was previously a transport-only signal that
+    // got dropped on save).
+    const s = sessionWithLoopRegion(cur);
     const path = projectPath();
     if (path) {
       await saveProjectTo(s, path);
@@ -1156,8 +1199,9 @@ export default function App() {
   }
 
   async function handleSaveAs() {
-    const s = session();
-    if (!s) return;
+    const cur = session();
+    if (!cur) return;
+    const s = sessionWithLoopRegion(cur);
     const result = await saveProjectAs(s);
     if (result) {
       setProjectPath(result.path);

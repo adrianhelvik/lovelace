@@ -329,6 +329,7 @@ impl<'a> Importer<'a> {
             notes: None,
             metronome_volume: 0.5,
             master_effects: vec![],
+            loop_region: None,
         })
     }
 
@@ -671,6 +672,7 @@ impl<'a> Importer<'a> {
             notes: None,
             metronome_volume: 0.5,
             master_effects: vec![],
+            loop_region: None,
         }
     }
 

@@ -169,6 +169,17 @@ export interface Session {
    *  both stereo channels, so a limiter / EQ here actually shapes the
    *  bounce. */
   master_effects?: EffectSpec[];
+  /** Persisted playback loop region. Sprint 15 kept this as transport-only
+   *  state; sprint 319 saves it into the project file so a re-opened
+   *  project restores its loop. Absent means no loop on load. The emitter
+   *  ignores it — it's a playback / UX cue, not part of the song. */
+  loop_region?: LoopRegion;
+}
+
+export interface LoopRegion {
+  start_beats: number;
+  end_beats: number;
+  enabled: boolean;
 }
 
 export type PlayState = "stopped" | "paused" | "playing";
