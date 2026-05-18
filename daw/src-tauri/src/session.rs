@@ -462,7 +462,7 @@ impl Session {
             let lane_count = lanes.len();
             for (li, lane) in lanes.iter().enumerate() {
                 buf.push_str(&format!(
-                    "pattern {} {{\n  {}\n}}\n\n",
+                    "pattern {} = {{\n  {}\n}}\n\n",
                     lane_ident("p", t.id, li, lane_count),
                     lane_pattern_body(lane, total_song_beats)?
                 ));
@@ -522,7 +522,7 @@ impl Session {
         if metronome {
             buf.push_str(&format!(
                 "synth s_metro {{\n  out = sine(@pitch) -> adsr(0.001, 0.03, 0.0, 0.02)\n}}\n\n\
-                 pattern p_metro {{\n  {}\n}}\n\n\
+                 pattern p_metro = {{\n  {}\n}}\n\n\
                  track t_metro {{\n  s_metro plays p_metro\n}}\n\n",
                 metronome_pattern_body(total_song_beats as u32, beats_per_bar as u32)
             ));
@@ -539,7 +539,7 @@ impl Session {
         let section_body = if section_lines.is_empty() {
             buf.push_str(&format!(
                 "synth s_silent {{\n  out = sine(@pitch)\n}}\n\n\
-                 pattern p_silent {{\n  r:{}bars\n}}\n\n\
+                 pattern p_silent = {{\n  r:{}bars\n}}\n\n\
                  track t_silent {{\n  s_silent plays p_silent\n}}\n\n",
                 max_bars
             ));
@@ -1437,7 +1437,7 @@ mod tests {
         let session = three_note_session();
         let lace = session.to_lace().expect("emit");
         assert!(lace.contains("track t_1 {"), "lace:\n{lace}");
-        assert!(lace.contains("pattern p_1 {"), "lace:\n{lace}");
+        assert!(lace.contains("pattern p_1 = {"), "lace:\n{lace}");
         assert!(!lace.contains("t_1_0"), "single-lane track must not be suffixed: {lace}");
     }
 
@@ -1659,7 +1659,7 @@ mod tests {
         let make_lace = |gain_factor: f64| -> String {
             format!(
                 "synth s {{ out = sine(@pitch) }}\n\
-                 pattern p {{ A4:1/4 }}\n\
+                 pattern p = {{ A4:1/4 }}\n\
                  track t {{ s plays p }}\n\
                  section main {{ t:1bars |> volume({}) }}\n\
                  song x {{ ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\
@@ -1694,7 +1694,7 @@ mod tests {
         let make_lace = |pan: f64| -> String {
             format!(
                 "synth s {{ out = sine(@pitch) }}\n\
-                 pattern p {{ A4:1/4 }}\n\
+                 pattern p = {{ A4:1/4 }}\n\
                  track t {{ s plays p }}\n\
                  section main {{ t:1bars |> pan({}) }}\n\
                  song x {{ ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\
