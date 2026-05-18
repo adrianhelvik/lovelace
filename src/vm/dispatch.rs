@@ -4965,6 +4965,65 @@ impl VM {
     /// - `humanize(time, velocity)`: Add random timing/velocity variation
     /// - `swing(amount)`: Delay off-beat eighth-note starts
     /// - `quantize(grid, strength)`: Move starts toward a timing grid
+    /// Extract `(time_seconds, value)` breakpoints from a transform-object
+    /// field that the corresponding native may have populated with a
+    /// curve (sprint 374 DRY helper for the curve-audibility sweep).
+    /// Returns an empty Vec when the field is absent or malformed —
+    /// callers should fall back to a static value in that case.
+    fn extract_curve_points(transform_obj: &HashMap<String, Value>, key: &str) -> Vec<(f64, f64)> {
+        match transform_obj.get(key) {
+            Some(Value::Array(arr)) if arr.len() % 2 == 0 => {
+                let mut pts = Vec::with_capacity(arr.len() / 2);
+                for chunk in arr.chunks(2) {
+                    if let (Some(t), Some(v)) = (chunk[0].as_float(), chunk[1].as_float()) {
+                        pts.push((t, v));
+                    }
+                }
+                pts
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Piecewise-linear evaluation of a `(time_seconds, value)` breakpoint
+    /// list at an arbitrary time. Holds the first value before the first
+    /// point and the last value after the last (matches the runtime's
+    /// `LineEnvelope::interpolate` semantics).
+    fn eval_curve_points(points: &[(f64, f64)], time_s: f64, default: f64) -> f64 {
+        if points.is_empty() {
+            return default;
+        }
+        if points.len() == 1 {
+            return points[0].1;
+        }
+        if time_s <= points[0].0 {
+            return points[0].1;
+        }
+        if time_s >= points.last().unwrap().0 {
+            return points.last().unwrap().1;
+        }
+        for i in 0..points.len() - 1 {
+            let (t0, v0) = points[i];
+            let (t1, v1) = points[i + 1];
+            if time_s >= t0 && time_s < t1 {
+                let t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time_s - t0) / (t1 - t0) };
+                return v0 + (v1 - v0) * t;
+            }
+        }
+        points.last().unwrap().1
+    }
+
+    /// Beat→seconds conversion factor at the engine's current tempo (or
+    /// 0.5 when no engine — 120 BPM equivalent). Used to convert pattern
+    /// `offset` beats to the time domain LineEnvelope points live in.
+    fn beats_to_seconds_factor(&self) -> f64 {
+        if let Some(audio) = &self.audio {
+            60.0 / audio.tempo.max(1.0)
+        } else {
+            0.5
+        }
+    }
+
     fn apply_pattern_transform(
         &mut self,
         pattern: Gc<PatternValue>,
@@ -4973,56 +5032,17 @@ impl VM {
     ) -> Result<Value, RuntimeError> {
         let new_elements: Vec<PatternEvent> = match transform_type {
             "transpose" => {
-                // Sprint 371: when the user wrote `transpose(line { … })`,
-                // evaluate the curve at each event's onset and use that
-                // float as the per-event semitone offset (rounded). Static
-                // path still uses `semitones` as before.
+                // Sprint 371 (refactored sprint 374): use shared curve
+                // helpers. Per-event semitone offset is the curve's value
+                // at this event's onset, rounded to the nearest integer.
                 let static_semitones = transform_obj
                     .get("semitones")
                     .and_then(|v| v.as_int())
                     .unwrap_or(0) as i16;
-
-                let curve_points: Vec<(f64, f64)> = match transform_obj.get("semitones_points") {
-                    Some(Value::Array(arr)) if arr.len() % 2 == 0 => {
-                        let mut pts = Vec::with_capacity(arr.len() / 2);
-                        for chunk in arr.chunks(2) {
-                            if let (Some(t), Some(v)) = (chunk[0].as_float(), chunk[1].as_float()) {
-                                pts.push((t, v));
-                            }
-                        }
-                        pts
-                    }
-                    _ => Vec::new(),
-                };
-                let eval_curve = |time_s: f64| -> f64 {
-                    if curve_points.is_empty() {
-                        return 0.0;
-                    }
-                    if curve_points.len() == 1 {
-                        return curve_points[0].1;
-                    }
-                    if time_s <= curve_points[0].0 {
-                        return curve_points[0].1;
-                    }
-                    if time_s >= curve_points.last().unwrap().0 {
-                        return curve_points.last().unwrap().1;
-                    }
-                    for i in 0..curve_points.len() - 1 {
-                        let (t0, v0) = curve_points[i];
-                        let (t1, v1) = curve_points[i + 1];
-                        if time_s >= t0 && time_s < t1 {
-                            let t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time_s - t0) / (t1 - t0) };
-                            return v0 + (v1 - v0) * t;
-                        }
-                    }
-                    curve_points.last().unwrap().1
-                };
+                let curve_points = Self::extract_curve_points(transform_obj, "semitones_points");
                 let use_curve = !curve_points.is_empty();
-                let beats_to_seconds = if let Some(audio) = &self.audio {
-                    60.0 / audio.tempo.max(1.0)
-                } else {
-                    0.5
-                };
+                let beats_to_seconds = self.beats_to_seconds_factor();
+                let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 0.0);
 
                 pattern.elements.iter().map(|event| {
                     match event {
@@ -5084,46 +5104,9 @@ impl VM {
                 // voice with its own pan position. The static path is
                 // handled at the track-transform level (sets
                 // `new_track.pan` directly).
-                let pan_points: Vec<(f64, f64)> = match transform_obj.get("position_points") {
-                    Some(Value::Array(arr)) if arr.len() % 2 == 0 => {
-                        let mut pts = Vec::with_capacity(arr.len() / 2);
-                        for chunk in arr.chunks(2) {
-                            if let (Some(t), Some(v)) = (chunk[0].as_float(), chunk[1].as_float()) {
-                                pts.push((t, v));
-                            }
-                        }
-                        pts
-                    }
-                    _ => Vec::new(),
-                };
-                let eval_curve = |time_s: f64| -> f64 {
-                    if pan_points.is_empty() {
-                        return 0.0;
-                    }
-                    if pan_points.len() == 1 {
-                        return pan_points[0].1;
-                    }
-                    if time_s <= pan_points[0].0 {
-                        return pan_points[0].1;
-                    }
-                    if time_s >= pan_points.last().unwrap().0 {
-                        return pan_points.last().unwrap().1;
-                    }
-                    for i in 0..pan_points.len() - 1 {
-                        let (t0, v0) = pan_points[i];
-                        let (t1, v1) = pan_points[i + 1];
-                        if time_s >= t0 && time_s < t1 {
-                            let t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time_s - t0) / (t1 - t0) };
-                            return v0 + (v1 - v0) * t;
-                        }
-                    }
-                    pan_points.last().unwrap().1
-                };
-                let beats_to_seconds = if let Some(audio) = &self.audio {
-                    60.0 / audio.tempo.max(1.0)
-                } else {
-                    0.5
-                };
+                let pan_points = Self::extract_curve_points(transform_obj, "position_points");
+                let beats_to_seconds = self.beats_to_seconds_factor();
+                let eval_curve = |time_s: f64| Self::eval_curve_points(&pan_points, time_s, 0.0);
                 pattern.elements.iter().map(|event| {
                     match event {
                         PatternEvent::Note { pitch, duration, velocity, offset, pan: _ } => {
@@ -5165,57 +5148,10 @@ impl VM {
                     .and_then(|v| v.as_float())
                     .unwrap_or(1.0);
 
-                // Decode the (time_seconds, value) breakpoint pairs out of
-                // the Array we stashed in the volume native.
-                let curve_points: Vec<(f64, f64)> = match transform_obj.get("level_points") {
-                    Some(Value::Array(arr)) if arr.len() % 2 == 0 => {
-                        let mut pts = Vec::with_capacity(arr.len() / 2);
-                        for chunk in arr.chunks(2) {
-                            if let (Some(t), Some(v)) = (chunk[0].as_float(), chunk[1].as_float()) {
-                                pts.push((t, v));
-                            }
-                        }
-                        pts
-                    }
-                    _ => Vec::new(),
-                };
-
-                // `eval_curve(time_seconds)` — piecewise linear interpolation
-                // matching `LineEnvelope::interpolate`. Used per-event so the
-                // velocity baked in here reflects the curve at that instant.
-                let eval_curve = |time_s: f64| -> f64 {
-                    if curve_points.is_empty() {
-                        return 1.0;
-                    }
-                    if curve_points.len() == 1 {
-                        return curve_points[0].1;
-                    }
-                    if time_s <= curve_points[0].0 {
-                        return curve_points[0].1;
-                    }
-                    if time_s >= curve_points.last().unwrap().0 {
-                        return curve_points.last().unwrap().1;
-                    }
-                    for i in 0..curve_points.len() - 1 {
-                        let (t0, v0) = curve_points[i];
-                        let (t1, v1) = curve_points[i + 1];
-                        if time_s >= t0 && time_s < t1 {
-                            let t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time_s - t0) / (t1 - t0) };
-                            return v0 + (v1 - v0) * t;
-                        }
-                    }
-                    curve_points.last().unwrap().1
-                };
-
+                let curve_points = Self::extract_curve_points(transform_obj, "level_points");
                 let use_curve = !curve_points.is_empty();
-                // The pattern offset is in beats; LineEnvelope points are
-                // in seconds. Convert via the engine's tempo (default 120
-                // if no audio context — shouldn't happen at playback time).
-                let beats_to_seconds = if let Some(audio) = &self.audio {
-                    60.0 / audio.tempo.max(1.0)
-                } else {
-                    0.5
-                };
+                let beats_to_seconds = self.beats_to_seconds_factor();
+                let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 1.0);
 
                 pattern.elements.iter().map(|event| {
                     match event {
@@ -5309,47 +5245,10 @@ impl VM {
                     .and_then(|v| v.as_float())
                     .unwrap_or(0.0)
                     .clamp(0.0, 1.0);
-                let curve_points: Vec<(f64, f64)> = match transform_obj.get("amount_points") {
-                    Some(Value::Array(arr)) if arr.len() % 2 == 0 => {
-                        let mut pts = Vec::with_capacity(arr.len() / 2);
-                        for chunk in arr.chunks(2) {
-                            if let (Some(t), Some(v)) = (chunk[0].as_float(), chunk[1].as_float()) {
-                                pts.push((t, v));
-                            }
-                        }
-                        pts
-                    }
-                    _ => Vec::new(),
-                };
-                let eval_curve = |time_s: f64| -> f64 {
-                    if curve_points.is_empty() {
-                        return 0.0;
-                    }
-                    if curve_points.len() == 1 {
-                        return curve_points[0].1;
-                    }
-                    if time_s <= curve_points[0].0 {
-                        return curve_points[0].1;
-                    }
-                    if time_s >= curve_points.last().unwrap().0 {
-                        return curve_points.last().unwrap().1;
-                    }
-                    for i in 0..curve_points.len() - 1 {
-                        let (t0, v0) = curve_points[i];
-                        let (t1, v1) = curve_points[i + 1];
-                        if time_s >= t0 && time_s < t1 {
-                            let t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time_s - t0) / (t1 - t0) };
-                            return v0 + (v1 - v0) * t;
-                        }
-                    }
-                    curve_points.last().unwrap().1
-                };
+                let curve_points = Self::extract_curve_points(transform_obj, "amount_points");
                 let use_curve = !curve_points.is_empty();
-                let beats_to_seconds = if let Some(audio) = &self.audio {
-                    60.0 / audio.tempo.max(1.0)
-                } else {
-                    0.5
-                };
+                let beats_to_seconds = self.beats_to_seconds_factor();
+                let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 0.0);
 
                 let apply_swing = |offset: f64| -> f64 {
                     let amount = if use_curve {
@@ -5409,47 +5308,10 @@ impl VM {
                     .unwrap_or(1.0)
                     .clamp(0.0, 1.0);
                 // Sprint 373: per-event strength when a curve is present.
-                let curve_points: Vec<(f64, f64)> = match transform_obj.get("strength_points") {
-                    Some(Value::Array(arr)) if arr.len() % 2 == 0 => {
-                        let mut pts = Vec::with_capacity(arr.len() / 2);
-                        for chunk in arr.chunks(2) {
-                            if let (Some(t), Some(v)) = (chunk[0].as_float(), chunk[1].as_float()) {
-                                pts.push((t, v));
-                            }
-                        }
-                        pts
-                    }
-                    _ => Vec::new(),
-                };
-                let eval_curve = |time_s: f64| -> f64 {
-                    if curve_points.is_empty() {
-                        return 1.0;
-                    }
-                    if curve_points.len() == 1 {
-                        return curve_points[0].1;
-                    }
-                    if time_s <= curve_points[0].0 {
-                        return curve_points[0].1;
-                    }
-                    if time_s >= curve_points.last().unwrap().0 {
-                        return curve_points.last().unwrap().1;
-                    }
-                    for i in 0..curve_points.len() - 1 {
-                        let (t0, v0) = curve_points[i];
-                        let (t1, v1) = curve_points[i + 1];
-                        if time_s >= t0 && time_s < t1 {
-                            let t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time_s - t0) / (t1 - t0) };
-                            return v0 + (v1 - v0) * t;
-                        }
-                    }
-                    curve_points.last().unwrap().1
-                };
+                let curve_points = Self::extract_curve_points(transform_obj, "strength_points");
                 let use_curve = !curve_points.is_empty();
-                let beats_to_seconds = if let Some(audio) = &self.audio {
-                    60.0 / audio.tempo.max(1.0)
-                } else {
-                    0.5
-                };
+                let beats_to_seconds = self.beats_to_seconds_factor();
+                let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 1.0);
 
                 let quantize_offset = |offset: f64| -> f64 {
                     let strength = if use_curve {
