@@ -97,6 +97,10 @@ interface Props {
    *  members (so groups remain contiguous and named in alphabetical order). */
   onSortTracksAlpha: () => void;
   onOpenEffectRack: (trackId: number) => void;
+  /** Set / clear the visible automation curve on a track. Same handler the
+   *  track header uses — wired through here so the mixer's `fx N` strip
+   *  badge can also offer a right-click "jump to a curve" submenu. */
+  onSetTrackAutomationView: (trackId: number, key: string | undefined) => void;
   /** Open the *master* effect rack (the FX chain applied post-mix). */
   onOpenMasterEffectRack: () => void;
   /** Number of active master FX, used to render the strip's FX badge. */
@@ -320,6 +324,13 @@ export default function Mixer(props: Props): JSX.Element {
               const vol = () => track().volume ?? 1.0;
               const pan = () => track().pan ?? 0;
               const fxCount = () => (track().effects ?? []).filter((e) => e.enabled !== false).length;
+              const fxAutomationCount = () =>
+                (track().effects ?? []).reduce(
+                  (m, fx) =>
+                    m + Object.values(fx.param_automation ?? {}).filter((pts) => pts.length >= 2).length,
+                  0,
+                );
+              const panAutomated = () => (track().automation?.pan?.length ?? 0) >= 2;
               const isGroup = () => !!track().is_group;
               const parent = () => groupFor(track());
               // Dim when this strip won't be heard: its own mute/solo plus, for a
@@ -475,12 +486,59 @@ export default function Mixer(props: Props): JSX.Element {
                         "bg-(--color-panel) text-(--color-text-muted) line-through hover:bg-(--color-panel-hi)": fxCount() > 0 && !!track().fx_bypass,
                       }}
                       onClick={() => props.onOpenEffectRack(track().id)}
-                      title={track().fx_bypass ? `fx chain bypassed (${fxCount()} effects)` : "open the effect rack"}
+                      onContextMenu={(e) => {
+                        // Right-click: same automation-jump submenu the track
+                        // header's fx chip exposes (sprint 343), reachable
+                        // straight from the mixer strip. Stops propagation so
+                        // the strip's own track-level context menu doesn't
+                        // also fire.
+                        e.stopPropagation();
+                        const items = (track().effects ?? []).flatMap((fx, ei) =>
+                          Object.keys(fx.param_automation ?? {})
+                            .map(Number)
+                            .filter((pj) => (fx.param_automation?.[pj]?.length ?? 0) >= 2)
+                            .sort((a, b) => a - b)
+                            .map((pj) => {
+                              const key = `fx:${ei}:${pj}`;
+                              const def = effectDef(fx.kind);
+                              const name = `${def?.label ?? fx.kind} · ${def?.params[pj]?.name ?? `arg ${pj + 1}`}`;
+                              return menuItem(
+                                track().automation_view === key
+                                  ? `Hide ${name} automation`
+                                  : `Show ${name} automation`,
+                                () =>
+                                  props.onSetTrackAutomationView(
+                                    track().id,
+                                    track().automation_view === key ? undefined : key,
+                                  ),
+                              );
+                            }),
+                        );
+                        openContextMenu(e, [
+                          ...items,
+                          items.length > 0 && menuSeparator,
+                          menuItem(
+                            fxCount() > 0 ? "Open effect rack…" : "Open effect rack (empty)…",
+                            () => props.onOpenEffectRack(track().id),
+                          ),
+                        ]);
+                      }}
+                      title={
+                        track().fx_bypass
+                          ? `fx chain bypassed (${fxCount()} effects)${fxAutomationCount() > 0 ? `, ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
+                          : fxAutomationCount() > 0
+                            ? `effect rack (${fxCount()}) — ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)`
+                            : "open the effect rack"
+                      }
                     >
                       fx {fxCount()}
+                      <Show when={fxAutomationCount() > 0}>
+                        <span class="ml-0.5 text-(--color-accent-bright)">⌇{fxAutomationCount()}</span>
+                      </Show>
                     </button>
 
-                    {/* pan */}
+                    {/* pan — dims when an automation curve overrides the
+                        slider (mirrors the volume fader's auto-dim) */}
                     <div class="flex flex-col items-center gap-0.5">
                       <input
                         type="range"
@@ -495,10 +553,22 @@ export default function Mixer(props: Props): JSX.Element {
                           props.onChangePan(track().id, 0);
                         }}
                         class="w-full h-1 accent-(--color-accent)"
-                        title={`pan ${pan().toFixed(2)} (double-click or right-click to centre)`}
+                        classList={{ "opacity-40": panAutomated() }}
+                        title={
+                          panAutomated()
+                            ? "automated — edit the curve on the lane"
+                            : `pan ${pan().toFixed(2)} (double-click or right-click to centre)`
+                        }
                       />
-                      <span class="text-[9px] font-mono text-(--color-text-muted) tabular">
-                        {pan() === 0 ? "C" : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
+                      <span
+                        class="text-[9px] font-mono text-(--color-text-muted) tabular"
+                        classList={{ "text-(--color-accent-bright)": panAutomated() }}
+                      >
+                        {panAutomated()
+                          ? "auto"
+                          : pan() === 0
+                            ? "C"
+                            : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
                       </span>
                     </div>
                   </Show>

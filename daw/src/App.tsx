@@ -5254,6 +5254,7 @@ export default function App() {
                       cur ? { ...cur, master_automation_view: key } : cur,
                     )
                   }
+                  onSetTrackAutomationView={handleSetAutomationView}
                   onOpenMasterEffectRack={() => setEffectRackTrackId(-1)}
                   level={transport.level()}
                   trackLevel={trackMeters.level}
