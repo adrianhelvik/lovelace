@@ -390,6 +390,14 @@ export default function App() {
       unlisten = await listen<{ paths: string[]; position: { x: number; y: number } }>(
         "tauri://drag-drop",
         async (event) => {
+          // Sprint 338: .mid files merge their tracks into the current
+          // session (parallel, anchored at bar 0). Wins over the wav path so
+          // a mixed multi-file drop runs MIDI imports first. Sequential
+          // await for the same nextId race reason as below.
+          const mids = event.payload.paths.filter((p) => /\.midi?$/i.test(p));
+          for (const path of mids) {
+            await importMidiIntoSession(path);
+          }
           const wavs = event.payload.paths.filter((p) => /\.wav$/i.test(p));
           if (wavs.length === 0) return;
           // Target-aware drop: walk up from the drop point to a TrackHeader
@@ -2732,6 +2740,47 @@ export default function App() {
         ],
       };
       return { ...s, tracks: [...s.tracks, track] };
+    });
+  }
+
+  /** Import a .mid file's tracks into the current session, anchored at
+   *  bar 0 (parallel with existing material). New track / clip ids are
+   *  renumbered so they don't collide. Skips bpm / time-signature changes —
+   *  the dropped file's tracks join the host project's tempo grid. */
+  async function importMidiIntoSession(path: string) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    let imported: Session;
+    try {
+      imported = await invoke<Session>("import_midi", { path });
+    } catch (e) {
+      setBounceStatus(`midi import failed: ${e}`);
+      setTimeout(() => setBounceStatus(null), 5000);
+      return;
+    }
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      // Renumber the imported track / clip ids against the current session.
+      let nextTrackId = nextId(s.tracks.map((t) => t.id));
+      let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+      // Re-map old group_id → new id, so folder relationships in the dropped
+      // file survive (.mid roundtrips don't carry folders, but keep this
+      // forward-compatible).
+      const idRemap = new Map<number, number>();
+      const newTracks = imported.tracks.map((t) => {
+        const newId = nextTrackId++;
+        idRemap.set(t.id, newId);
+        return {
+          ...t,
+          id: newId,
+          clips: t.clips.map((c) => ({ ...c, id: nextClipId++ })),
+        };
+      });
+      const repointed = newTracks.map((t) => ({
+        ...t,
+        group_id: t.group_id != null ? idRemap.get(t.group_id) : undefined,
+      }));
+      return { ...s, tracks: [...s.tracks, ...repointed] };
     });
   }
 
