@@ -446,10 +446,14 @@ impl Compiler {
                 // Emit MakeMaster opcode
                 self.emit_byte(OpCode::MakeMaster as u8, line);
 
-                // If there are effects, compile and apply them
+                // If there are effects, compile and apply them. After the
+                // Arrow chain leaves the FX-chain tail Signal on the stack,
+                // RegisterMasterFX clones the chain into the engine's owned
+                // post-mix master FX list (PL-000009 plumbing).
                 if let Some(effects) = &master.effects {
                     self.compile_expr(&effects.node, effects.span.start.line)?;
                     self.emit_byte(OpCode::Arrow as u8, line);
+                    self.emit_byte(OpCode::RegisterMasterFX as u8, line);
                 }
 
                 // Define as global (anonymous master)

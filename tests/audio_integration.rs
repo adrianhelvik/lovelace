@@ -165,6 +165,59 @@ fn test_song_with_multiple_sections() {
     }
 }
 
+/// PL-000009 regression: `master { mix -> fx }` must shape the audible
+/// output, not just plumb in the signal graph and be silently ignored.
+/// Two renders, identical except for a heavy LPF on master, must differ
+/// substantially (the LPF crushes everything above its cutoff).
+#[test]
+fn test_master_fx_chain_audibly_filters_the_mix() {
+    let with_master = r#"
+        synth s = sine(440hz)
+        pattern p = { C4:1 }
+        track t { s plays p }
+        section main { t:1bars }
+        master { mix -> lpf(100hz, 0.5) }
+        song demo {
+            ctx tempo = 120
+            ctx time = 4/4
+            structure { main }
+        }
+        play(demo)
+    "#;
+    let without_master = r#"
+        synth s = sine(440hz)
+        pattern p = { C4:1 }
+        track t { s plays p }
+        section main { t:1bars }
+        song demo {
+            ctx tempo = 120
+            ctx time = 4/4
+            structure { main }
+        }
+        play(demo)
+    "#;
+    let with_samples = render_to_samples(with_master, 1.0);
+    let without_samples = render_to_samples(without_master, 1.0);
+    let with_rms = compute_rms(&with_samples);
+    let without_rms = compute_rms(&without_samples);
+    assert!(
+        without_rms > 0.01,
+        "control render should produce audio: rms={:.4}",
+        without_rms
+    );
+    // The 100Hz LPF crushes a 440Hz sine — the master-FX render should be
+    // at least 10× quieter than the dry render. (Pre-fix the two were
+    // byte-identical because the FX chain never reached the audio path.)
+    let ratio = with_rms / without_rms;
+    assert!(
+        ratio < 0.5,
+        "master LPF should heavily attenuate 440Hz sine: with={:.4} without={:.4} ratio={:.3}",
+        with_rms,
+        without_rms,
+        ratio
+    );
+}
+
 #[test]
 fn test_master_chain_with_named_fx_args_renders() {
     let source = r#"

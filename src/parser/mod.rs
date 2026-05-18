@@ -1457,8 +1457,13 @@ impl<'a> Parser<'a> {
 
         self.expect(&TokenKind::LBrace)?;
 
-        // Parse mix [...]
-        let mix = self.parse_expr()?;
+        // Parse mix [...] — stop before any `->` so the FX chain isn't
+        // greedily absorbed into the mix expression. Matches how
+        // `parse_track_decl` parses `instrument plays pattern` then peeks
+        // for the FX arrow separately.
+        let mix = self.parse_expr_with_precedence(
+            crate::parser::expr::Precedence::Sequence,
+        )?;
 
         // Optional effects chain
         let effects = if self.check(&TokenKind::Arrow) {

@@ -120,6 +120,12 @@ pub enum OpCode {
     // Sidechain/Master
     MakeDuck = 160,
     MakeMaster = 161,
+    /// Pop the tail Signal of a master FX chain off the stack and copy the
+    /// chain's processors into `audio.master_effects` (so the engine can
+    /// apply them post-mix in `process()`). Emitted by codegen at the end
+    /// of a `master { mix -> fx... }` block when `effects` is non-None.
+    /// PL-000009 plumbing.
+    RegisterMasterFX = 162,
 
     // Context
     SetContext = 170,
@@ -200,6 +206,7 @@ impl TryFrom<u8> for OpCode {
             150 => Ok(OpCode::MakeModulatedParam),
             160 => Ok(OpCode::MakeDuck),
             161 => Ok(OpCode::MakeMaster),
+            162 => Ok(OpCode::RegisterMasterFX),
             170 => Ok(OpCode::SetContext),
             _ => Err(byte),
         }
@@ -4431,6 +4438,43 @@ impl VM {
 
                     // If ducking could not be applied, pass target through unchanged.
                     self.stack.push(target);
+                }
+
+                OpCode::RegisterMasterFX => {
+                    // Pop the FX chain tail (Signal) and clone its
+                    // processors into the engine's owned `master_effects`
+                    // chain so they run post-mix in AudioEngine::process().
+                    // PL-000009 plumbing — closes the gap where
+                    // `master { mix -> fx }` previously parsed/connected in
+                    // the graph but never reached audible output.
+                    let tail = self.stack.pop();
+                    let tail_signal = match &tail {
+                        Value::Signal(s) => *s,
+                        other => {
+                            return Err(RuntimeError::new(format!(
+                                "RegisterMasterFX expects Signal tail, got {}",
+                                other.type_name()
+                            )));
+                        }
+                    };
+                    let audio = self
+                        .audio
+                        .as_mut()
+                        .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+                    use crate::audio::NodeId;
+                    let chain = audio.graph.extract_chain(NodeId(tail_signal.0));
+                    let mut processors: Vec<Box<dyn crate::audio::Processor>> = Vec::new();
+                    for &node_id in &chain {
+                        if let Some(node) = audio.graph.get_node(node_id) {
+                            if let Some(cloned) = node.processor.clone_processor() {
+                                processors.push(cloned);
+                            }
+                        }
+                    }
+                    audio.set_master_effects(processors);
+                    // Preserve stack discipline — chained pipelines may
+                    // expect a value here; push the tail back.
+                    self.stack.push(tail);
                 }
 
                 OpCode::MakeMaster => {

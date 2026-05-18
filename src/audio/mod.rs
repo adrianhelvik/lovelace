@@ -127,6 +127,18 @@ pub struct AudioEngine {
     pub mod_registry: ModulationRegistry,
     /// Explicit master output node (set by play()).
     pub master_output: Option<graph::NodeId>,
+    /// Owned master FX chain — applied post-mix, after `track_mix_*_buffer`
+    /// has been summed. Lives outside the graph (the graph nodes that
+    /// originated this chain are cloned, identical to how `track.effects`
+    /// owns per-track FX). Empty when the user defined no `master { … -> fx }`
+    /// block. Each Processor sees `channels: 1` and is invoked once for L
+    /// and once for R per block — linear FX (EQ, filter, comp, reverb)
+    /// behave correctly; stereo-aware FX (mid/side, wideners) get the
+    /// per-channel approximation, which mirrors how per-track FX work today.
+    pub master_effects: Vec<Box<dyn graph::Processor>>,
+    /// Reusable mono buffer the per-channel master FX chain processes
+    /// into / out of.
+    master_effect_buffer: Vec<f32>,
     /// Song duration in samples (computed from scheduled events).
     pub song_duration_samples: Option<u64>,
 }
@@ -169,7 +181,62 @@ impl AudioEngine {
             track_indices: HashMap::new(),
             mod_registry: ModulationRegistry::new(),
             master_output: None,
+            master_effects: Vec::new(),
+            master_effect_buffer: vec![0.0; block_size],
             song_duration_samples: None,
+        }
+    }
+
+    /// Replace the master FX chain with `processors`. Called from
+    /// `OpCode::RegisterMasterFX` after the codegen for a `master { … -> fx }`
+    /// block. The processors are owned (already cloned from graph nodes) so
+    /// the engine can call them outside the graph's topological process pass.
+    pub fn set_master_effects(&mut self, processors: Vec<Box<dyn graph::Processor>>) {
+        self.master_effects = processors;
+    }
+
+    /// Apply the master FX chain to a single mono channel buffer in place.
+    /// No-op when the chain is empty. Each processor sees `channels: 1`.
+    fn apply_master_effects(
+        master_effects: &mut [Box<dyn graph::Processor>],
+        master_effect_buffer: &mut Vec<f32>,
+        buffer: &mut [f32],
+        sample_rate: f64,
+        time_samples: u64,
+        tempo: f64,
+        time_sig: (u8, u8),
+        buffers: &mut BufferPool,
+        mod_sources: Option<&HashMap<String, Vec<f32>>>,
+    ) {
+        if master_effects.is_empty() {
+            return;
+        }
+        let block_size = buffer.len();
+        master_effect_buffer.resize(block_size, 0.0);
+        let ctx = graph::ProcessContext {
+            sample_rate,
+            block_size,
+            channels: 1,
+            buffers,
+            time_samples,
+            tempo,
+            time_sig,
+            mod_sources,
+        };
+        let mut src_is_buffer = true;
+        for proc in master_effects.iter_mut() {
+            if src_is_buffer {
+                let inputs: &[&[f32]] = &[buffer];
+                proc.process(&ctx, inputs, master_effect_buffer);
+            } else {
+                let inputs: &[&[f32]] = &[master_effect_buffer];
+                proc.process(&ctx, inputs, buffer);
+            }
+            src_is_buffer = !src_is_buffer;
+        }
+        // If the final output ended up in master_effect_buffer, copy once back.
+        if !src_is_buffer {
+            buffer.copy_from_slice(master_effect_buffer);
         }
     }
 
@@ -399,6 +466,75 @@ impl AudioEngine {
             self.apply_effects(&mut untracked_buffer);
         }
         self.untracked_buffer = untracked_buffer;
+
+        // Master FX chain — applied to the pre-output mix, post per-track
+        // panning and untracked-voice summing. Runs on each channel buffer
+        // independently with `channels: 1`, matching how per-track FX work.
+        if !self.master_effects.is_empty() {
+            // Pre-sum the untracked voices into the same mix the listener
+            // will hear, so master FX sees the full pre-output signal.
+            if stereo_output {
+                let mut left = std::mem::take(&mut self.track_mix_left_buffer);
+                let mut right = std::mem::take(&mut self.track_mix_right_buffer);
+                // Bake graph + untracked into L/R *before* the master FX so
+                // the chain processes the same signal that would have hit
+                // the speakers. (Per-track buffers already have vol/pan.)
+                for i in 0..block_size.min(left.len()).min(right.len()) {
+                    let g = self.graph_output_buffer[i];
+                    let u = self.untracked_buffer[i];
+                    left[i] += g + u;
+                    right[i] += g + u;
+                }
+                Self::apply_master_effects(
+                    &mut self.master_effects,
+                    &mut self.master_effect_buffer,
+                    &mut left,
+                    sample_rate,
+                    self.time_samples,
+                    self.tempo,
+                    self.time_sig,
+                    &mut self.buffers,
+                    None,
+                );
+                Self::apply_master_effects(
+                    &mut self.master_effects,
+                    &mut self.master_effect_buffer,
+                    &mut right,
+                    sample_rate,
+                    self.time_samples,
+                    self.tempo,
+                    self.time_sig,
+                    &mut self.buffers,
+                    None,
+                );
+                // After master FX, the L/R buffers ARE the final mix —
+                // zero the other contributors so the output-assembly loop
+                // below doesn't double-sum.
+                self.track_mix_left_buffer = left;
+                self.track_mix_right_buffer = right;
+                self.graph_output_buffer.fill(0.0);
+                self.untracked_buffer.fill(0.0);
+            } else {
+                let mut mono = std::mem::take(&mut self.track_mix_buffer);
+                for i in 0..block_size.min(mono.len()) {
+                    mono[i] += self.graph_output_buffer[i] + self.untracked_buffer[i];
+                }
+                Self::apply_master_effects(
+                    &mut self.master_effects,
+                    &mut self.master_effect_buffer,
+                    &mut mono,
+                    sample_rate,
+                    self.time_samples,
+                    self.tempo,
+                    self.time_sig,
+                    &mut self.buffers,
+                    None,
+                );
+                self.track_mix_buffer = mono;
+                self.graph_output_buffer.fill(0.0);
+                self.untracked_buffer.fill(0.0);
+            }
+        }
 
         // Copy to output (interleaved channels)
         if channels == 0 {
