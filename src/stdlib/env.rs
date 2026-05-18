@@ -614,6 +614,20 @@ impl LineEnvelope {
         }
     }
 
+    /// Read-only access to the (time_seconds, value) breakpoints — used by
+    /// `|> volume(line { … })` to evaluate the curve at each note's onset
+    /// time outside the audio loop (the bug PL-000019 fix).
+    pub fn points(&self) -> &[(f64, f64)] {
+        &self.points
+    }
+
+    /// Public version of `interpolate` so callers outside the audio loop
+    /// (e.g. the volume pattern transform) can read the curve value at
+    /// arbitrary time without sample-rate dependence.
+    pub fn value_at(&self, time_seconds: f64) -> f64 {
+        self.interpolate(time_seconds)
+    }
+
     fn interpolate(&self, time: f64) -> f64 {
         if self.points.is_empty() {
             return 0.0;
@@ -674,6 +688,10 @@ impl Processor for LineEnvelope {
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         Some(Box::new(LineEnvelope::new(self.points.clone())))
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
     }
 }
 

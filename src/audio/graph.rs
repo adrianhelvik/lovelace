@@ -70,6 +70,15 @@ pub trait Processor: Send {
     /// Process audio.
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]);
 
+    /// Optional downcast to a concrete type for runtime introspection — used
+    /// by callers that need to read processor-specific state without going
+    /// through the audio loop (e.g. `LineEnvelope::points()` for the
+    /// `|> volume(line { … })` curve-evaluation path; see PL-000019).
+    /// Default: not downcastable.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     /// Set a parameter by name.
     fn set_param(&mut self, name: &str, value: f32);
 

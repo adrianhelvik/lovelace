@@ -1646,6 +1646,46 @@ mod tests {
         );
     }
 
+    /// PL-000019 regression test: `|> volume(line { 0: 0.25, 1bars: 0.25 })`
+    /// must attenuate audio the same way the static `|> volume(0.25)` does.
+    /// Before the fix the curve path was a silent no-op (runtime fell back
+    /// to 1.0 because the level was a Signal, not a Float).
+    #[test]
+    fn volume_curve_attenuates_like_static_volume() {
+        let make_lace = |volume_clause: &str| -> String {
+            format!(
+                "synth s {{ out = sine(@pitch) }}\n\
+                 pattern p = {{ A4:1/4 }}\n\
+                 track t {{ s plays p }}\n\
+                 section main {{ t:1bars |> volume({}) }}\n\
+                 song x {{ ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\
+                 play(x)\n",
+                volume_clause
+            )
+        };
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 0.5,
+            channels: 2,
+            rng_seed: None,
+        };
+        let dry = render_to_samples(&make_lace("1.0"), &cfg).expect("render dry");
+        let curve = render_to_samples(
+            &make_lace("line { 0: 0.25, 1bars: 0.25 }"),
+            &cfg,
+        )
+        .expect("render curve");
+        let peak = |b: &[f32]| b.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        let dry_p = peak(&dry);
+        let curve_p = peak(&curve);
+        assert!(dry_p > 0.05, "dry should be audible: {dry_p}");
+        assert!(
+            (curve_p / dry_p - 0.25).abs() < 0.05,
+            "PL-000019: volume(curve) must attenuate (ratio expected ~0.25, got {})",
+            curve_p / dry_p
+        );
+    }
+
     /// `master_pan` folds into every track's pan transform (additive,
     /// clamped to [-1, 1]). With a centred per-track pan and master_pan
     /// = +0.5, the emit shows `|> pan(0.5)` on each track even though
