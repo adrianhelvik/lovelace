@@ -7,6 +7,7 @@ import TrackHeader from "./TrackHeader";
 import GroupHeader from "./GroupHeader";
 import TrackLane from "./TrackLane";
 import Playhead from "./Playhead";
+import { menuItem, openContextMenu } from "../contextMenu";
 
 const TRACK_COLORS = [
   "var(--color-track-1)",
@@ -70,6 +71,8 @@ interface Props {
   onMoveMarker: (id: number, bar: number) => void;
   onChangeMarkerColor: (id: number, color: string | undefined) => void;
   onAddTrack: () => void;
+  /** Append a new track preloaded with a sample (file picker). */
+  onAddSampleTrack: () => void;
   onRenameTrack: (trackId: number, name: string) => void;
   onChangeInstrument: (trackId: number, instrument: string) => void;
   onToggleMute: (trackId: number) => void;
@@ -506,7 +509,14 @@ export default function Arrangement(props: Props): JSX.Element {
             class="shrink-0 sticky left-0 z-10 bg-(--color-surface) border-r border-(--color-border) flex items-center justify-center text-xs text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi) cursor-pointer transition-colors"
             style={{ width: `${TRACK_HEADER_WIDTH}px`, height: `${TRACK_HEIGHT}px` }}
             onClick={props.onAddTrack}
-            title="add track"
+            onContextMenu={(e) => {
+              e.preventDefault();
+              openContextMenu(e, [
+                menuItem("Add empty track", () => props.onAddTrack(), { hint: "left-click" }),
+                menuItem("Add sample track…", () => props.onAddSampleTrack(), { hint: "WAV" }),
+              ]);
+            }}
+            title="left-click to add empty track; right-click for options"
           >
             + Add track
           </button>

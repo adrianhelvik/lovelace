@@ -2544,6 +2544,30 @@ export default function App() {
     });
   }
 
+  /** Pick a WAV file and append a new track preloaded with it as a one-shot
+   *  sample instrument. The track is named after the file's basename. */
+  async function handleAddSampleTrack() {
+    const path = await pickSampleFile();
+    if (!path) return;
+    const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const expr = `file("${escaped}") -> adsr(0.0, 0.0, 1.0, 0.1)`;
+    const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    const base = (slash >= 0 ? path.slice(slash + 1) : path).replace(/\.[^.]+$/, "");
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const trackId = nextId(s.tracks.map((t) => t.id));
+      const clipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+      const track: Track = {
+        id: trackId,
+        name: base || `track ${trackId}`,
+        instrument: expr,
+        clips: [{ id: clipId, start_bars: 0, length_bars: 1, notes: [] }],
+      };
+      return { ...s, tracks: [...s.tracks, track] };
+    });
+  }
+
   /** Insert a fresh default track immediately above or below an existing one,
    *  inheriting the neighbour's `group_id` so the new track joins the same
    *  folder. The instrument is picked from DEFAULT_INSTRUMENTS modulo the
@@ -4550,6 +4574,7 @@ export default function App() {
                 onMoveMarker={handleMoveMarker}
                 onChangeMarkerColor={handleChangeMarkerColor}
                 onAddTrack={handleAddTrack}
+                onAddSampleTrack={handleAddSampleTrack}
                 onRenameTrack={handleRenameTrack}
                 onChangeInstrument={handleChangeInstrument}
                 onToggleMute={handleToggleMute}
