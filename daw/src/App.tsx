@@ -912,6 +912,17 @@ export default function App() {
           e.preventDefault();
           zoomToSelection();
         }
+      } else if (mod && e.shiftKey && (e.key === "m" || e.key === "M")) {
+        // Cmd/Ctrl-Shift-M — toggle the master mute (sprint 367). Plain M is
+        // context-sensitive (clip/track mute), Shift-M toggles the mixer
+        // overlay; Cmd-Shift-M is the "all-the-way silence" master mute
+        // chord, reachable from any view.
+        if (editingClipId() == null) {
+          e.preventDefault();
+          setSession((cur) =>
+            cur ? { ...cur, master_muted: !cur.master_muted } : cur,
+          );
+        }
       } else if (!mod && e.shiftKey && (e.key === "m" || e.key === "M")) {
         // Shift-M — unconditionally toggle the mixer overlay. Plain M is
         // context-sensitive (mutes clips / tracks when there's a selection),
