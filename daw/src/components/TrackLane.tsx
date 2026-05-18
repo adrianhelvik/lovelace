@@ -81,6 +81,10 @@ interface Props {
    *  value light up with an accent ring while playing. `null` hides the
    *  highlight (transport stopped). */
   playheadBars: number | null;
+  /** Optional peak envelope for this track's sample (when its instrument is
+   *  a `file("…")` chain). When set, every clip on this lane renders its
+   *  body as a waveform thumbnail instead of MIDI-note rectangles. */
+  samplePeaks?: number[];
 }
 
 export default function TrackLane(props: Props): JSX.Element {
@@ -191,6 +195,7 @@ export default function TrackLane(props: Props): JSX.Element {
                 onResize={props.onResizeClip}
                 onResizeLeft={props.onResizeClipLeft}
                 onDropPattern={props.onDropPattern}
+                samplePeaks={props.samplePeaks}
               />
             </div>
           );

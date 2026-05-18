@@ -26,6 +26,7 @@ import {
   pickSampleFile,
   pushRecent,
   readWavDuration,
+  readWavPeaks,
   saveProjectAs,
   saveProjectTo,
 } from "./project";
@@ -134,6 +135,53 @@ export default function App() {
   const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
+
+  /** Cached waveform thumbnails per track id, keyed by the file path so a
+   *  re-pick refetches. Populated on session load + after every sample
+   *  load. The Arrangement reads this to draw waveform bars on sample
+   *  clips. Lives in memory only — re-derives from track instruments on
+   *  next session load. */
+  const SAMPLE_PEAKS_BUCKETS = 200;
+  const [samplePeaks, setSamplePeaks] = createSignal<Record<number, { path: string; peaks: number[] }>>({});
+  /** Get the cached peaks for a track id, or `undefined`. */
+  const samplePeaksFor = (trackId: number): number[] | undefined =>
+    samplePeaks()[trackId]?.peaks;
+  /** Read a track's `file("path")` from its instrument expression. */
+  function samplePathFromInstrument(expr: string): string | null {
+    const m = expr.match(/^\s*file\s*\(\s*"((?:[^"\\]|\\.)+)"/);
+    if (!m) return null;
+    return m[1]!.replace(/\\(.)/g, "$1");
+  }
+  /** When the session changes, re-derive which tracks are sample-based
+   *  and fetch their peaks. New tracks (just loaded a sample) hit the
+   *  cache miss path; tracks that changed instrument may lose their
+   *  entry. Runs whenever `session().tracks` changes. */
+  createEffect(() => {
+    const s = session();
+    if (!s) return;
+    for (const t of s.tracks) {
+      void maybeFetchPeaks(t.id, t.instrument);
+    }
+  });
+
+  /** Kick off a peaks fetch for `trackId` if its instrument references a
+   *  file we don't have cached. Silently no-ops on failure. */
+  async function maybeFetchPeaks(trackId: number, instrument: string) {
+    const path = samplePathFromInstrument(instrument);
+    if (!path) {
+      setSamplePeaks((cur) => {
+        if (!(trackId in cur)) return cur;
+        const next = { ...cur };
+        delete next[trackId];
+        return next;
+      });
+      return;
+    }
+    if (samplePeaks()[trackId]?.path === path) return;
+    const peaks = await readWavPeaks(path, SAMPLE_PEAKS_BUCKETS);
+    if (!peaks) return;
+    setSamplePeaks((cur) => ({ ...cur, [trackId]: { path, peaks } }));
+  }
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
   const [showClipFinder, setShowClipFinder] = createSignal(false);
@@ -2560,6 +2608,7 @@ export default function App() {
     const base = (slash >= 0 ? path.slice(slash + 1) : path).replace(/\.[^.]+$/, "");
     const durSeconds = await readWavDuration(path);
     history.beginTransaction();
+    let newTrackId: number | null = null;
     setSession((s) => {
       if (!s) return s;
       const beatsPerBar = s.time_signature[0];
@@ -2571,6 +2620,7 @@ export default function App() {
         notes = [{ pitch: 60, start_beats: 0, length_beats: durBeats, velocity: 0.8 }];
       }
       const trackId = nextId(s.tracks.map((t) => t.id));
+      newTrackId = trackId;
       const clipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
       const track: Track = {
         id: trackId,
@@ -2580,6 +2630,7 @@ export default function App() {
       };
       return { ...s, tracks: [...s.tracks, track] };
     });
+    if (newTrackId != null) void maybeFetchPeaks(newTrackId, expr);
   }
 
   /** Insert a fresh default track immediately above or below an existing one,
@@ -2770,6 +2821,7 @@ export default function App() {
           }
         : s,
     );
+    void maybeFetchPeaks(trackId, expr);
   }
 
   /** Replace the session's master FX chain. Param tweaks coalesce in the
@@ -4546,6 +4598,7 @@ export default function App() {
             <div class="flex-1 min-h-0 relative flex flex-col">
               <Arrangement
                 session={s()}
+                samplePeaks={samplePeaksFor}
                 registerScrollEl={(el) => {
                   arrangementScrollEl = el ?? undefined;
                   if (!el) return;

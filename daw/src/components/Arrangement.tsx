@@ -151,6 +151,10 @@ interface Props {
   onChangeTrackIcon: (trackId: number, icon: string | undefined) => void;
   /** Browser-sidebar dropped a pattern JSON on a clip in the arrangement. */
   onDropPattern: (clipId: number, patternJson: string) => void;
+  /** Optional accessor returning a peak envelope for the given track's
+   *  sample (for `file("…")` instruments). Returns `undefined` for
+   *  non-sample tracks. */
+  samplePeaks?: (trackId: number) => number[] | undefined;
   /** Tempo in BPM — passed through so the track context menu can render the
    *  per-track delay value as ms. */
   bpm: number;
@@ -463,6 +467,7 @@ export default function Arrangement(props: Props): JSX.Element {
                             ? props.positionBeats / beatsPerBar()
                             : null
                         }
+                        samplePeaks={props.samplePeaks?.(track.id)}
                       />
                     </>
                   }

@@ -59,6 +59,12 @@ interface Props {
    *  clip glows with an accent ring so the user can see which clip is
    *  actually sounding right now. Cosmetic. */
   live?: boolean;
+  /** Per-bucket peak envelope (0..1) when the parent track is a sample
+   *  instrument. When set, Clip renders a waveform thumbnail in place of
+   *  the note-preview rectangles (matches Ableton/Bitwig sample-clip
+   *  display). Length doesn't have to match anything — it's stretched to
+   *  fit the clip width. */
+  samplePeaks?: number[];
 }
 
 type DragState =
@@ -447,40 +453,66 @@ export default function Clip(props: Props): JSX.Element {
         M
       </button>
       <div class="absolute inset-x-1 bottom-1 top-5 pointer-events-none">
-        <svg
-          class="w-full h-full block"
-          viewBox={`0 0 ${totalBeats()} ${noteRange().max - noteRange().min + 1}`}
-          preserveAspectRatio="none"
+        <Show
+          when={props.samplePeaks && props.samplePeaks.length > 0}
+          fallback={
+            <svg
+              class="w-full h-full block"
+              viewBox={`0 0 ${totalBeats()} ${noteRange().max - noteRange().min + 1}`}
+              preserveAspectRatio="none"
+            >
+              <For each={loopBoundaries()}>
+                {(b) => (
+                  <line
+                    x1={b}
+                    y1={0}
+                    x2={b}
+                    y2={noteRange().max - noteRange().min + 1}
+                    stroke="rgba(255,255,255,0.35)"
+                    stroke-width="0.06"
+                    stroke-dasharray="0.3 0.2"
+                  />
+                )}
+              </For>
+              <For each={previewNotes()}>
+                {(note) => {
+                  const y = noteRange().max - note.pitch;
+                  return (
+                    <rect
+                      x={note.start_beats}
+                      y={y}
+                      width={note.length_beats}
+                      height={0.9}
+                      fill={`rgba(255,255,255,${0.3 + 0.6 * note.velocity})`}
+                      rx="0.04"
+                    />
+                  );
+                }}
+              </For>
+            </svg>
+          }
         >
-          <For each={loopBoundaries()}>
-            {(b) => (
-              <line
-                x1={b}
-                y1={0}
-                x2={b}
-                y2={noteRange().max - noteRange().min + 1}
-                stroke="rgba(255,255,255,0.35)"
-                stroke-width="0.06"
-                stroke-dasharray="0.3 0.2"
-              />
-            )}
-          </For>
-          <For each={previewNotes()}>
-            {(note) => {
-              const y = noteRange().max - note.pitch;
-              return (
+          {/* Sample waveform thumbnail — symmetric vertical bars per peak
+              bucket. Matches the convention Ableton / Bitwig / FL Studio
+              use for audio clips. */}
+          <svg
+            class="w-full h-full block"
+            viewBox={`0 0 ${props.samplePeaks!.length} 2`}
+            preserveAspectRatio="none"
+          >
+            <For each={props.samplePeaks!}>
+              {(p, i) => (
                 <rect
-                  x={note.start_beats}
-                  y={y}
-                  width={note.length_beats}
-                  height={0.9}
-                  fill={`rgba(255,255,255,${0.3 + 0.6 * note.velocity})`}
-                  rx="0.04"
+                  x={i()}
+                  y={1 - p}
+                  width={1}
+                  height={Math.max(0.02, p * 2)}
+                  fill="rgba(255,255,255,0.55)"
                 />
-              );
-            }}
-          </For>
-        </svg>
+              )}
+            </For>
+          </svg>
+        </Show>
       </div>
       {/* Edge resize handles (hidden on locked tracks). Left edge trims/extends
           from the start; right edge changes the length. */}

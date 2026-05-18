@@ -145,6 +145,20 @@ export async function readWavDuration(path: string): Promise<number | null> {
   }
 }
 
+/** Read a WAV's peak envelope at `path`, downsampled to `buckets` points.
+ *  Each value is the per-bucket absolute-max amplitude, clamped to [0, 1].
+ *  Returns `null` on any error (callers fall back to no waveform). */
+export async function readWavPeaks(
+  path: string,
+  buckets: number,
+): Promise<number[] | null> {
+  try {
+    return await invoke<number[]>("read_wav_peaks", { path, buckets });
+  } catch (_) {
+    return null;
+  }
+}
+
 /** Render each (non-folder) track to its own WAV in a folder the user picks.
  *  Returns the written paths, or `null` if the dialog was cancelled. */
 export async function exportStems(

@@ -55,6 +55,43 @@ fn read_wav_duration(path: String) -> Result<f64, String> {
     Ok(sample.length_samples as f64 / sample.sample_rate as f64)
 }
 
+/// Read a WAV and return a peak envelope downsampled to `buckets` points.
+/// Each value is the per-bucket absolute-max amplitude, clamped to [0, 1].
+/// Used by the DAW's arrangement to render a waveform thumbnail on sample
+/// clips. `buckets` is clamped to [16, 1024] to bound cost.
+#[tauri::command]
+fn read_wav_peaks(path: String, buckets: u32) -> Result<Vec<f32>, String> {
+    let sample = lovelace::audio::sample::SampleData::load_wav(std::path::Path::new(&path))
+        .map_err(|e| format!("failed to read WAV: {e}"))?;
+    let n = (buckets.clamp(16, 1024)) as usize;
+    if sample.length_samples == 0 || sample.buffer.is_empty() {
+        return Ok(vec![0.0; n]);
+    }
+    let channels = sample.channels.max(1) as usize;
+    let frames = sample.length_samples;
+    let mut peaks = vec![0.0f32; n];
+    for (i, peak) in peaks.iter_mut().enumerate() {
+        // Frame range for this bucket.
+        let start = (i * frames) / n;
+        let end = (((i + 1) * frames) / n).max(start + 1).min(frames);
+        let mut m = 0.0_f32;
+        for f in start..end {
+            // Mono-mix across channels (mean) — matches Sampler::process.
+            let mut sum = 0.0_f32;
+            for c in 0..channels {
+                let idx = f * channels + c;
+                if let Some(&s) = sample.buffer.get(idx) {
+                    sum += s;
+                }
+            }
+            let mono = sum / channels as f32;
+            m = m.max(mono.abs());
+        }
+        *peak = m.min(1.0);
+    }
+    Ok(peaks)
+}
+
 /// (Re-)render the session and start playback. Always renders fresh so edits
 /// take effect immediately; the engine resumes from the current playhead
 /// position (clamped to the new buffer), so pause→edit→play continues in
@@ -408,6 +445,7 @@ pub fn run() {
             open_project,
             project_extension,
             read_wav_duration,
+            read_wav_peaks,
             transport_play,
             transport_resume,
             transport_pause,
