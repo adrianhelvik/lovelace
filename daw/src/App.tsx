@@ -5115,6 +5115,7 @@ export default function App() {
                   }}
                   onChangeColor={handleChangeTrackColor}
                   onUngroup={handleUngroupGroup}
+                  onMoveTrack={handleMoveTrack}
                   onClose={() => setShowMixer(false)}
                 />
               </Show>

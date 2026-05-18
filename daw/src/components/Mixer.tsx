@@ -106,6 +106,10 @@ interface Props {
   onChangeColor: (trackId: number, color: string | undefined) => void;
   /** Dissolve a group/folder track (members become top-level). */
   onUngroup: (groupId: number) => void;
+  /** Move a strip one slot left (-1) or right (+1) in the mixer / arrangement
+   *  order. Same handler the arrangement's "Move up / down" uses, just
+   *  oriented for the mixer's horizontal layout. */
+  onMoveTrack: (trackId: number, delta: -1 | 1) => void;
   onClose: () => void;
 }
 
@@ -314,6 +318,9 @@ export default function Mixer(props: Props): JSX.Element {
                             menuSeparator,
                             menuSwatches("Colour", CLIP_COLORS, track().color, (c) => props.onChangeColor(track().id, c), { clearLabel: "Auto colour" }),
                             menuSeparator,
+                            menuItem("Move left", () => props.onMoveTrack(track().id, -1), { disabled: i === 0 }),
+                            menuItem("Move right", () => props.onMoveTrack(track().id, 1), { disabled: i === props.tracks.length - 1 }),
+                            menuSeparator,
                             menuItem("Ungroup", () => props.onUngroup(track().id)),
                           ]
                         : [
@@ -329,6 +336,9 @@ export default function Mixer(props: Props): JSX.Element {
                             menuItem(track().solo ? "Unsolo" : "Solo", () => props.onToggleSolo(track().id)),
                             menuSeparator,
                             menuSwatches("Colour", CLIP_COLORS, track().color, (c) => props.onChangeColor(track().id, c), { clearLabel: "Auto colour" }),
+                            menuSeparator,
+                            menuItem("Move left", () => props.onMoveTrack(track().id, -1), { disabled: i === 0 }),
+                            menuItem("Move right", () => props.onMoveTrack(track().id, 1), { disabled: i === props.tracks.length - 1 }),
                           ],
                     )
                   }
