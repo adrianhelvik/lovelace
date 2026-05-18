@@ -2,8 +2,8 @@ import { Index, Show, createSignal, type JSX } from "solid-js";
 import type { EffectSpec, Track } from "../types";
 import Meter, { MeterBarV, linearToDb } from "./Meter";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
-import { effectDef } from "../effects";
 import type { UserEffectChain } from "../effects";
+import { buildFxChipMenu } from "../fxChipMenu";
 import { CLIP_COLORS } from "./PianoRoll";
 import InlineEdit from "./InlineEdit";
 
@@ -511,68 +511,27 @@ export default function Mixer(props: Props): JSX.Element {
                       }}
                       onClick={() => props.onOpenEffectRack(track().id)}
                       onContextMenu={(e) => {
-                        // Right-click: full four-section submenu (automation
-                        // jump, presets, bypass, open-rack) so the mixer
-                        // strip matches the track header (sprint 348) and
-                        // the master strip (sprints 345/346). Stops
+                        // Right-click: shared four-section submenu. Stops
                         // propagation so the strip's own track-level
                         // context menu doesn't also fire.
                         e.stopPropagation();
-                        const items = (track().effects ?? []).flatMap((fx, ei) =>
-                          Object.keys(fx.param_automation ?? {})
-                            .map(Number)
-                            .filter((pj) => (fx.param_automation?.[pj]?.length ?? 0) >= 2)
-                            .sort((a, b) => a - b)
-                            .map((pj) => {
-                              const key = `fx:${ei}:${pj}`;
-                              const def = effectDef(fx.kind);
-                              const name = `${def?.label ?? fx.kind} · ${def?.params[pj]?.name ?? `arg ${pj + 1}`}`;
-                              return menuItem(
-                                track().automation_view === key
-                                  ? `Hide ${name} automation`
-                                  : `Show ${name} automation`,
-                                () =>
-                                  props.onSetTrackAutomationView(
-                                    track().id,
-                                    track().automation_view === key ? undefined : key,
-                                  ),
-                              );
-                            }),
+                        const tid = track().id;
+                        openContextMenu(
+                          e,
+                          buildFxChipMenu({
+                            effects: track().effects ?? [],
+                            automationView: track().automation_view,
+                            onSetAutomationView: (key) =>
+                              props.onSetTrackAutomationView(tid, key),
+                            userEffectChains: props.userEffectChains,
+                            onSaveChainAsPreset: () => props.onSaveTrackChainAsPreset(tid),
+                            onAppendEffectChain: (chain) =>
+                              props.onAppendEffectChainToTrack(tid, chain),
+                            bypass: !!track().fx_bypass,
+                            onToggleBypass: () => props.onToggleTrackFxBypass(tid),
+                            onOpenRack: () => props.onOpenEffectRack(tid),
+                          }),
                         );
-                        const presetItems: Array<ReturnType<typeof menuItem> | typeof menuSeparator | false> = [];
-                        if (fxCount() > 0) {
-                          presetItems.push(
-                            menuItem("Save FX chain as preset…", () =>
-                              props.onSaveTrackChainAsPreset(track().id),
-                            ),
-                          );
-                        }
-                        for (const p of props.userEffectChains) {
-                          presetItems.push(
-                            menuItem(`Append "${p.name}" (${p.chain.length} fx)`, () =>
-                              props.onAppendEffectChainToTrack(track().id, p.chain),
-                            ),
-                          );
-                        }
-                        const bypassItem =
-                          fxCount() > 0
-                            ? menuItem(
-                                track().fx_bypass ? "Re-enable FX chain" : "Bypass FX chain",
-                                () => props.onToggleTrackFxBypass(track().id),
-                              )
-                            : false;
-                        openContextMenu(e, [
-                          ...items,
-                          items.length > 0 && presetItems.length > 0 && menuSeparator,
-                          ...presetItems,
-                          (items.length > 0 || presetItems.length > 0) && bypassItem && menuSeparator,
-                          bypassItem,
-                          (items.length > 0 || presetItems.length > 0 || !!bypassItem) && menuSeparator,
-                          menuItem(
-                            fxCount() > 0 ? "Open effect rack…" : "Open effect rack (empty)…",
-                            () => props.onOpenEffectRack(track().id),
-                          ),
-                        ]);
                       }}
                       title={
                         track().fx_bypass
@@ -733,82 +692,23 @@ export default function Mixer(props: Props): JSX.Element {
                 }}
                 onClick={() => props.onOpenMasterEffectRack()}
                 onContextMenu={(e) => {
-                  // Right-click: list every automated master FX param so the
-                  // user can jump straight to one curve's floating panel
-                  // without opening the rack. Mirrors the per-track header's
-                  // automation submenu pattern. Falls back to "open the
-                  // master rack" when no master FX exist or none are
-                  // automated, so the gesture is never a dead-end.
-                  const items = props.masterEffects.flatMap((fx, ei) =>
-                    Object.keys(fx.param_automation ?? {})
-                      .map(Number)
-                      .filter((pj) => (fx.param_automation?.[pj]?.length ?? 0) >= 2)
-                      .sort((a, b) => a - b)
-                      .map((pj) => {
-                        const key = `fx:${ei}:${pj}`;
-                        const def = effectDef(fx.kind);
-                        const name = `${def?.label ?? fx.kind} · ${def?.params[pj]?.name ?? `arg ${pj + 1}`}`;
-                        return menuItem(
-                          props.masterAutomationView === key
-                            ? `Hide ${name} automation`
-                            : `Show ${name} automation`,
-                          () =>
-                            props.onSetMasterAutomationView(
-                              props.masterAutomationView === key ? undefined : key,
-                            ),
-                        );
-                      }),
+                  // Right-click: shared four-section submenu (automation
+                  // jump → preset save/append → bypass → open rack).
+                  openContextMenu(
+                    e,
+                    buildFxChipMenu({
+                      effects: props.masterEffects,
+                      automationView: props.masterAutomationView,
+                      onSetAutomationView: props.onSetMasterAutomationView,
+                      isMaster: true,
+                      userEffectChains: props.userEffectChains,
+                      onSaveChainAsPreset: props.onSaveMasterChainAsPreset,
+                      onAppendEffectChain: props.onAppendMasterEffectChain,
+                      bypass: props.masterFxBypass,
+                      onToggleBypass: () => props.onSetMasterFxBypass(!props.masterFxBypass),
+                      onOpenRack: props.onOpenMasterEffectRack,
+                    }),
                   );
-                  // Preset entries — save current chain (when non-empty),
-                  // then a flat list of saved presets to append. Mirrors the
-                  // track-header's "Save FX chain as preset…" + browser
-                  // sidebar's preset apply, but reachable from the master
-                  // button itself.
-                  const presets = props.userEffectChains;
-                  const presetItems: Array<ReturnType<typeof menuItem> | typeof menuSeparator | false> = [];
-                  if (props.masterFxCount > 0) {
-                    presetItems.push(
-                      menuItem("Save master FX chain as preset…", () =>
-                        props.onSaveMasterChainAsPreset(),
-                      ),
-                    );
-                  }
-                  if (presets.length > 0) {
-                    for (const p of presets) {
-                      const n = p.chain.length;
-                      presetItems.push(
-                        menuItem(`Append "${p.name}" (${n} fx)`, () =>
-                          props.onAppendMasterEffectChain(p.chain),
-                        ),
-                      );
-                    }
-                  }
-                  // Bypass toggle — surface above the "open rack" footer so
-                  // it's reachable from the same right-click without opening
-                  // the rack first. Mirrors the per-track header's "Bypass
-                  // FX chain" entry; only meaningful when the chain has ≥1
-                  // effect.
-                  const bypassItem =
-                    props.masterFxCount > 0
-                      ? menuItem(
-                          props.masterFxBypass
-                            ? "Re-enable master FX chain"
-                            : "Bypass master FX chain",
-                          () => props.onSetMasterFxBypass(!props.masterFxBypass),
-                        )
-                      : false;
-                  openContextMenu(e, [
-                    ...items,
-                    items.length > 0 && presetItems.length > 0 && menuSeparator,
-                    ...presetItems,
-                    (items.length > 0 || presetItems.length > 0) && bypassItem && menuSeparator,
-                    bypassItem,
-                    (items.length > 0 || presetItems.length > 0 || !!bypassItem) && menuSeparator,
-                    menuItem(
-                      props.masterFxCount > 0 ? "Open master rack…" : "Open master rack (empty)…",
-                      () => props.onOpenMasterEffectRack(),
-                    ),
-                  ]);
                 }}
                 title={
                   props.masterFxCount > 0
