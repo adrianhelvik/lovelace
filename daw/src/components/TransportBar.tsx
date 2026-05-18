@@ -283,11 +283,11 @@ export default function TransportBar(props: Props): JSX.Element {
             const setSong = () => {
               if (props.totalBeats > 0) props.onSetLoop(0, props.totalBeats);
             };
-            const chip = "px-1 py-1 ml-0.5 rounded text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) leading-none font-mono uppercase tracking-wider";
+            const chip = "px-1.5 py-1 ml-0.5 rounded text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) leading-none font-mono uppercase tracking-wider border border-(--color-border)/40 hover:border-(--color-border)";
             return (
               <>
-                <button class={chip} onClick={setBar} title="set loop to the current bar (playhead's bar)">Bar</button>
-                <button class={chip} onClick={setSong} title="set loop to the whole song">Song</button>
+                <button class={chip} onClick={setBar} title="set loop to the current bar (playhead's bar)" aria-label="set loop to current bar">Bar</button>
+                <button class={chip} onClick={setSong} title="set loop to the whole song" aria-label="set loop to whole song">Song</button>
               </>
             );
           })()}
