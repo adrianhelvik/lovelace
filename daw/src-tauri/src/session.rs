@@ -678,7 +678,13 @@ impl Session {
                 if let Some(p) = &pan_transform {
                     line.push_str(p);
                 }
-                if t.transpose != 0 {
+                // Track transpose: a `transpose` automation curve (sprint
+                // 375) takes precedence over the static `transpose`. The
+                // runtime (sprint 371) reads the curve per-event and
+                // applies the rounded semitone offset.
+                if let Some(env) = automation_curve_lace(t.automation.get("transpose"), 1.0, beats_per_bar) {
+                    line.push_str(&format!(" |> transpose({env})"));
+                } else if t.transpose != 0 {
                     line.push_str(&format!(" |> transpose({})", t.transpose));
                 }
                 if self.swing > 1e-6 {
@@ -1783,6 +1789,32 @@ mod tests {
         assert!(
             ramp_p < dry_p * 0.85,
             "ramp at 0.5 bars should be attenuated below dry: ramp_p={ramp_p}, dry_p={dry_p}"
+        );
+    }
+
+    /// Sprint 375: a transpose curve in `track.automation.transpose`
+    /// emits as `|> transpose(line { … })` (overrides the static
+    /// `track.transpose` field). The runtime path from sprint 371
+    /// already evaluates the curve per-event.
+    #[test]
+    fn track_transpose_curve_emits_line_envelope() {
+        let mut s = three_note_session();
+        s.tracks[0].instrument = "sine(@pitch)".into();
+        s.tracks[0].transpose = 5; // should be ignored when curve present
+        s.tracks[0]
+            .automation
+            .insert("transpose".to_string(), vec![
+                AutoPoint { beat: 0.0, value: 0.0 },
+                AutoPoint { beat: 8.0, value: 12.0 },
+            ]);
+        let lace = s.to_lace().expect("emit");
+        assert!(
+            lace.contains("|> transpose(line {"),
+            "transpose curve should emit a line envelope: {lace}"
+        );
+        assert!(
+            !lace.contains("|> transpose(5)"),
+            "static transpose should be overridden: {lace}"
         );
     }
 
