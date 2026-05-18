@@ -1,7 +1,8 @@
 import { Index, Show, createSignal, type JSX } from "solid-js";
-import type { Track } from "../types";
+import type { EffectSpec, Track } from "../types";
 import Meter, { MeterBarV, linearToDb } from "./Meter";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
+import { effectDef } from "../effects";
 import { CLIP_COLORS } from "./PianoRoll";
 import InlineEdit from "./InlineEdit";
 
@@ -104,6 +105,17 @@ interface Props {
    *  master strip's FX badge appends `⌇N` so the user spots automation
    *  density without opening the master rack. */
   masterFxAutomationCount: number;
+  /** Full master FX chain. Used to build the right-click submenu on the
+   *  FX button: one "Show / Hide {fx} · {param} automation" entry per
+   *  automated master param. */
+  masterEffects: EffectSpec[];
+  /** Current master-automation-view key (`fx:i:j`), if a master curve is
+   *  visible in the floating panel. The submenu uses this to flip
+   *  the entry between "Show…" and "Hide…". */
+  masterAutomationView: string | undefined;
+  /** Set / clear the master-automation-view (mirrors `master_automation_view`
+   *  on the session). Pass `undefined` to close the panel. */
+  onSetMasterAutomationView: (key: string | undefined) => void;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
   /** Pick a colour override (or undefined to fall back to the auto-colour). */
@@ -598,9 +610,45 @@ export default function Mixer(props: Props): JSX.Element {
                   "bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)": props.masterFxCount === 0,
                 }}
                 onClick={() => props.onOpenMasterEffectRack()}
+                onContextMenu={(e) => {
+                  // Right-click: list every automated master FX param so the
+                  // user can jump straight to one curve's floating panel
+                  // without opening the rack. Mirrors the per-track header's
+                  // automation submenu pattern. Falls back to "open the
+                  // master rack" when no master FX exist or none are
+                  // automated, so the gesture is never a dead-end.
+                  const items = props.masterEffects.flatMap((fx, ei) =>
+                    Object.keys(fx.param_automation ?? {})
+                      .map(Number)
+                      .filter((pj) => (fx.param_automation?.[pj]?.length ?? 0) >= 2)
+                      .sort((a, b) => a - b)
+                      .map((pj) => {
+                        const key = `fx:${ei}:${pj}`;
+                        const def = effectDef(fx.kind);
+                        const name = `${def?.label ?? fx.kind} · ${def?.params[pj]?.name ?? `arg ${pj + 1}`}`;
+                        return menuItem(
+                          props.masterAutomationView === key
+                            ? `Hide ${name} automation`
+                            : `Show ${name} automation`,
+                          () =>
+                            props.onSetMasterAutomationView(
+                              props.masterAutomationView === key ? undefined : key,
+                            ),
+                        );
+                      }),
+                  );
+                  openContextMenu(e, [
+                    ...items,
+                    items.length > 0 && menuSeparator,
+                    menuItem(
+                      props.masterFxCount > 0 ? "Open master rack…" : "Open master rack (empty)…",
+                      () => props.onOpenMasterEffectRack(),
+                    ),
+                  ]);
+                }}
                 title={
                   props.masterFxCount > 0
-                    ? `master FX chain (${props.masterFxCount}) — applied post-mix${props.masterFxAutomationCount > 0 ? `, ${props.masterFxAutomationCount} param${props.masterFxAutomationCount === 1 ? "" : "s"} automated` : ""}`
+                    ? `master FX chain (${props.masterFxCount}) — applied post-mix${props.masterFxAutomationCount > 0 ? `, ${props.masterFxAutomationCount} param${props.masterFxAutomationCount === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
                     : "open the master FX chain (limiter, EQ, compressor, …)"
                 }
               >

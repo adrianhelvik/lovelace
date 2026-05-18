@@ -5247,6 +5247,13 @@ export default function App() {
                       m + Object.values(fx.param_automation ?? {}).filter((pts) => pts.length >= 2).length,
                     0,
                   )}
+                  masterEffects={s().master_effects ?? []}
+                  masterAutomationView={s().master_automation_view}
+                  onSetMasterAutomationView={(key) =>
+                    setSession((cur) =>
+                      cur ? { ...cur, master_automation_view: key } : cur,
+                    )
+                  }
                   onOpenMasterEffectRack={() => setEffectRackTrackId(-1)}
                   level={transport.level()}
                   trackLevel={trackMeters.level}
