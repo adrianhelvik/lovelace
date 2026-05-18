@@ -369,6 +369,17 @@ export default function EffectRack(props: Props): JSX.Element {
                   ? `Replace slot ${(picking() as number) + 1} with…`
                   : "Add an effect"}
               </span>
+              {/* Match-count chip — only shown when the user is actively
+                  filtering. Gives a quick read on "did my query narrow
+                  enough to find what I want" before reading the list. */}
+              <Show when={pickerQuery().trim() !== ""}>
+                <span
+                  class="text-(--color-text-dim) normal-case tracking-normal text-[10px]"
+                  title={`${filteredCatalog().length} match${filteredCatalog().length === 1 ? "" : "es"} of ${EFFECT_CATALOG.length}`}
+                >
+                  {filteredCatalog().length}/{EFFECT_CATALOG.length}
+                </span>
+              </Show>
               <input
                 type="text"
                 value={pickerQuery()}
@@ -405,20 +416,34 @@ export default function EffectRack(props: Props): JSX.Element {
                   </div>
                 }
               >
-                {(def, idx) => (
-                  <button
-                    class="w-full text-left px-3 py-2 border-b border-(--color-border) last:border-b-0"
-                    classList={{
-                      "bg-(--color-accent)/15": idx() === pickerHighlight(),
-                      "hover:bg-(--color-panel-hi)": idx() !== pickerHighlight(),
-                    }}
-                    onMouseEnter={() => setPickerHighlight(idx())}
-                    onClick={() => addEffect(def.kind)}
-                  >
-                    <div class="text-sm font-semibold">{def.label}</div>
-                    <div class="text-[11px] text-(--color-text-dim)">{def.description}</div>
-                  </button>
-                )}
+                {(def, idx) => {
+                  let btnEl: HTMLButtonElement | undefined;
+                  // Pull the highlighted row into view when arrow keys
+                  // push it out of the picker's scroll window. Mouse
+                  // hover also nudges the highlight, but `scrollIntoView`
+                  // is a no-op when the row is already visible, so this
+                  // doesn't tug the view around on hover.
+                  createEffect(() => {
+                    if (idx() === pickerHighlight() && btnEl) {
+                      btnEl.scrollIntoView({ block: "nearest" });
+                    }
+                  });
+                  return (
+                    <button
+                      ref={(el) => (btnEl = el)}
+                      class="w-full text-left px-3 py-2 border-b border-(--color-border) last:border-b-0"
+                      classList={{
+                        "bg-(--color-accent)/15": idx() === pickerHighlight(),
+                        "hover:bg-(--color-panel-hi)": idx() !== pickerHighlight(),
+                      }}
+                      onMouseEnter={() => setPickerHighlight(idx())}
+                      onClick={() => addEffect(def.kind)}
+                    >
+                      <div class="text-sm font-semibold">{def.label}</div>
+                      <div class="text-[11px] text-(--color-text-dim)">{def.description}</div>
+                    </button>
+                  );
+                }}
               </For>
             </div>
           </div>
