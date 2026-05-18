@@ -3958,18 +3958,36 @@ export default function App() {
   }
 
   function handleResizeClip(clipId: number, newLengthBars: number) {
-    setSession((s) =>
-      s
+    const s = session();
+    if (!s) return;
+    const info = findClipAndTrackIndex(s, clipId);
+    if (!info) return;
+    const baseLen = info.clip.length_bars;
+    const delta = newLengthBars - baseLen;
+    // Fan the delta out across a multi-selection that includes the dragged
+    // clip — preserves relative clip lengths, matching Ableton / Bitwig's
+    // group-resize. Solo selection (or a resize on an unselected clip) keeps
+    // the original behaviour. Clamp every clip to ≥ 0.25 bars individually.
+    const ids = selectedClipIds();
+    const fanOut = ids.has(clipId) && ids.size > 1;
+    setSession((s2) =>
+      s2
         ? {
-            ...s,
-            tracks: s.tracks.map((t) => ({
+            ...s2,
+            tracks: s2.tracks.map((t) => ({
               ...t,
-              clips: t.clips.map((c) =>
-                c.id === clipId ? { ...c, length_bars: newLengthBars } : c,
-              ),
+              clips: t.clips.map((c) => {
+                if (fanOut && ids.has(c.id)) {
+                  return { ...c, length_bars: Math.max(0.25, c.length_bars + delta) };
+                }
+                if (c.id === clipId) {
+                  return { ...c, length_bars: Math.max(0.25, newLengthBars) };
+                }
+                return c;
+              }),
             })),
           }
-        : s,
+        : s2,
     );
   }
 
