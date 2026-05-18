@@ -118,6 +118,23 @@ export default function EffectRack(props: Props): JSX.Element {
             Effect Rack
             <span class="text-(--color-text-dim) font-normal"> · {props.trackName}</span>
           </h2>
+          {/* Inline automation-count badge — sums every param across every
+              effect in the chain that carries a ≥2-point curve. Quick read-out
+              of "how much automation lives here" without scrolling. */}
+          {(() => {
+            const total = () => props.effects.reduce((m, fx) =>
+              m + Object.values(fx.param_automation ?? {}).filter((pts) => pts.length >= 2).length, 0);
+            return (
+              <Show when={total() > 0}>
+                <span
+                  class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-(--color-accent)/20 text-(--color-accent-bright) border border-(--color-accent)/40"
+                  title={`${total()} param${total() === 1 ? "" : "s"} automated across this rack`}
+                >
+                  ⌇ {total()}
+                </span>
+              </Show>
+            );
+          })()}
           <Show when={props.effects.length > 0}>
             <button
               class="ml-auto chip-button hover:chip-button-hover text-[11px]"
