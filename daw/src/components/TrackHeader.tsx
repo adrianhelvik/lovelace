@@ -1,6 +1,6 @@
 import { Show, createSignal, type JSX } from "solid-js";
 import type { MenuItem } from "../contextMenu";
-import type { Track } from "../types";
+import type { EffectSpec, Track } from "../types";
 import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 
@@ -110,6 +110,13 @@ interface Props {
   onSaveAsPreset: () => void;
   /** Save this track's full FX chain as a User effect-chain preset. */
   onSaveChainAsPreset: () => void;
+  /** Available user FX-chain presets (the same library the browser sidebar
+   *  shows). Surfaced in the fx-chip right-click so a saved chain can be
+   *  appended to this track without leaving the arrangement view. */
+  userEffectChains: ReadonlyArray<{ name: string; chain: EffectSpec[] }>;
+  /** Append a user FX-chain preset to this track's chain. Same handler the
+   *  browser sidebar's preset list calls. */
+  onAppendEffectChain: (chain: EffectSpec[]) => void;
   /** Reset volume/pan/transpose/delay/effects/automation to defaults. Fans out
    *  to the selection at the App layer. */
   onResetTrack: () => void;
@@ -677,9 +684,10 @@ export default function TrackHeader(props: Props): JSX.Element {
             }}
             onContextMenu={(e) => {
               // Right-click: jump to any automated FX-param curve directly,
-              // without opening the rack. Mirrors sprint 342's master FX
-              // submenu. Falls through to "Open effect rack…" when no FX
-              // automation exists, so the gesture is never a dead-end.
+              // without opening the rack — and (sprint 348) save/append
+              // chain presets + toggle the whole-chain bypass. Same shape as
+              // the master strip's submenu (sprints 342/345/346), so the
+              // two surfaces stay consistent.
               e.stopPropagation();
               const items = (props.track.effects ?? []).flatMap((fx, ei) =>
                 Object.keys(fx.param_automation ?? {})
@@ -699,9 +707,33 @@ export default function TrackHeader(props: Props): JSX.Element {
                     );
                   }),
               );
+              const presets = props.userEffectChains;
+              const presetItems: Array<MenuItem | typeof menuSeparator | false> = [];
+              if (fxCount() > 0) {
+                presetItems.push(
+                  menuItem("Save FX chain as preset…", () => props.onSaveChainAsPreset()),
+                );
+              }
+              for (const p of presets) {
+                const n = p.chain.length;
+                presetItems.push(
+                  menuItem(`Append "${p.name}" (${n} fx)`, () => props.onAppendEffectChain(p.chain)),
+                );
+              }
+              const bypassItem =
+                fxCount() > 0
+                  ? menuItem(
+                      props.track.fx_bypass ? "Re-enable FX chain" : "Bypass FX chain",
+                      () => props.onToggleFxBypass(),
+                    )
+                  : false;
               openContextMenu(e, [
                 ...items,
-                items.length > 0 && menuSeparator,
+                items.length > 0 && presetItems.length > 0 && menuSeparator,
+                ...presetItems,
+                (items.length > 0 || presetItems.length > 0) && bypassItem && menuSeparator,
+                bypassItem,
+                (items.length > 0 || presetItems.length > 0 || !!bypassItem) && menuSeparator,
                 menuItem(
                   fxCount() > 0 ? "Open effect rack…" : "Open effect rack (empty)…",
                   () => props.onOpenEffectRack(),

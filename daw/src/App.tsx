@@ -5058,6 +5058,15 @@ export default function App() {
                 onDropInstrument={handleChangeInstrument}
                 onSaveTrackInstrumentAsPreset={handleSaveTrackInstrumentAsPreset}
                 onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
+                userEffectChains={userEffectChains()}
+                onAppendEffectChain={(trackId, chain) => {
+                  const t = session()?.tracks.find((tt) => tt.id === trackId);
+                  if (!t) return;
+                  handleEffectsChainChange(trackId, [
+                    ...(t.effects ?? []),
+                    ...structuredClone(chain),
+                  ]);
+                }}
                 onResetTrack={handleResetTrack}
                 onToggleSoloDefeat={(trackId) => {
                   const next = !session()?.tracks.find((t) => t.id === trackId)?.solo_defeat;

@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, type JSX } from "solid-js";
-import type { AutoPoint, Marker, Session, Track } from "../types";
+import type { AutoPoint, EffectSpec, Marker, Session, Track } from "../types";
 import { sessionLengthBeats } from "../types";
 import { SNAP_OPTIONS } from "../snap";
 import Ruler from "./Ruler";
@@ -131,6 +131,13 @@ interface Props {
   onSaveTrackInstrumentAsPreset: (trackId: number) => void;
   /** Save a track's full FX chain as a user effect-chain preset. */
   onSaveTrackChainAsPreset: (trackId: number) => void;
+  /** User FX-chain preset library (the same one BrowserSidebar lists).
+   *  Surfaced in the per-track fx-chip right-click submenu so a saved
+   *  chain can be appended without opening the sidebar. */
+  userEffectChains: ReadonlyArray<{ name: string; chain: EffectSpec[] }>;
+  /** Append a user FX-chain preset to a track. Same handler the browser
+   *  sidebar's "apply preset" gesture calls. */
+  onAppendEffectChain: (trackId: number, chain: EffectSpec[]) => void;
   /** Reset volume/pan/transpose/delay/effects/automation to defaults. */
   onResetTrack: (trackId: number) => void;
   /** Toggle a track's solo_defeat flag. */
@@ -452,6 +459,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         onDropEffectChain={(json) => props.onDropEffectChain(track.id, json)}
                         onSaveAsPreset={() => props.onSaveTrackInstrumentAsPreset(track.id)}
                         onSaveChainAsPreset={() => props.onSaveTrackChainAsPreset(track.id)}
+                        userEffectChains={props.userEffectChains}
+                        onAppendEffectChain={(chain) => props.onAppendEffectChain(track.id, chain)}
                         onResetTrack={() => props.onResetTrack(track.id)}
                         onToggleSoloDefeat={() => props.onToggleSoloDefeat(track.id)}
                         onToggleFxBypass={() => props.onToggleFxBypass(track.id)}
