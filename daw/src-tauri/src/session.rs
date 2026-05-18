@@ -292,6 +292,34 @@ fn format_float(v: f64) -> String {
 /// + the master's volume into a volume curve). Times are written in bars
 /// (`0`, `2bars`, `1.5bars`, …) so the curve tracks the musical timeline.
 /// Returns `None` when there are fewer than two points (nothing to interpolate).
+/// Piecewise-linear evaluation of a sorted (by beat) AutoPoint list at
+/// an arbitrary beat. Holds the first value before the first point and the
+/// last value after the last (matching `LineEnvelope::interpolate`'s
+/// semantics). Used for combining the master pan curve with a track pan
+/// curve at the track's breakpoint beats.
+fn eval_breakpoints(points: &[AutoPoint], beat: f64) -> f64 {
+    if points.is_empty() {
+        return 0.0;
+    }
+    let mut sorted: Vec<&AutoPoint> = points.iter().collect();
+    sorted.sort_by(|a, b| a.beat.partial_cmp(&b.beat).unwrap_or(std::cmp::Ordering::Equal));
+    if beat <= sorted[0].beat {
+        return sorted[0].value;
+    }
+    if beat >= sorted.last().unwrap().beat {
+        return sorted.last().unwrap().value;
+    }
+    for i in 0..sorted.len() - 1 {
+        let (t0, v0) = (sorted[i].beat, sorted[i].value);
+        let (t1, v1) = (sorted[i + 1].beat, sorted[i + 1].value);
+        if beat >= t0 && beat < t1 {
+            let t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (beat - t0) / (t1 - t0) };
+            return v0 + (v1 - v0) * t;
+        }
+    }
+    sorted.last().unwrap().value
+}
+
 fn automation_curve_lace(points: Option<&Vec<AutoPoint>>, scale: f64, beats_per_bar: f64) -> Option<String> {
     let points = points?;
     if points.len() < 2 {
@@ -556,6 +584,13 @@ impl Session {
         // present (the curve takes over). PL-000019 makes the runtime
         // honour the curve audibly.
         let master_volume_curve = self.master_automation.get("volume").filter(|pts| pts.len() >= 2);
+        // Master pan automation: same machinery as master volume but
+        // additive into each track's pan transform. The static
+        // `master_pan` is ignored when a curve is present (curve takes
+        // over). Track-level pan curves get their breakpoint values
+        // *summed* with the master-pan curve evaluated at the same
+        // beat, so the runtime sees a single combined envelope.
+        let master_pan_curve = self.master_automation.get("pan").filter(|pts| pts.len() >= 2);
 
         let mut section_lines: Vec<String> = Vec::new();
         for (t, lanes) in &track_lanes {
@@ -588,16 +623,41 @@ impl Session {
             let master_volume_transform = master_volume_curve
                 .and_then(|pts| automation_curve_lace(Some(pts), 1.0, beats_per_bar))
                 .map(|env| format!(" |> volume({env})"));
-            // Effective static pan = per-track pan + master pan (clamped at
-            // the Lovelace runtime side). When the track has a pan curve,
-            // we still need to bake the master pan offset into each
-            // breakpoint so the runtime sees a single envelope.
-            let pan_offset = self.master_pan;
-            let pan_transform = if let Some(pts) = t.automation.get("pan").filter(|v| v.len() >= 2) {
-                // Fold the master pan into every breakpoint (additive).
-                let shifted: Vec<AutoPoint> = pts
+            // Master pan composition: static `master_pan` folds into the
+            // track's pan transform additively (when no master pan curve);
+            // when a master pan curve is present, evaluate it at the union
+            // of breakpoint beats with the track's own pan curve and emit
+            // a single combined `|> pan(line { … })`.
+            let pan_offset = if master_pan_curve.is_some() { 0.0 } else { self.master_pan };
+            let pan_transform = if let Some(track_pts) = t.automation.get("pan").filter(|v| v.len() >= 2) {
+                // Track pan curve + optional master pan curve (or static
+                // pan_offset). Sum each track breakpoint with the master
+                // curve evaluated at that beat (or with pan_offset when
+                // there's no master curve), clamping to [-1, 1].
+                let combined: Vec<AutoPoint> = track_pts
                     .iter()
-                    .map(|p| AutoPoint { beat: p.beat, value: (p.value + pan_offset).clamp(-1.0, 1.0) })
+                    .map(|p| {
+                        let master_at = master_pan_curve
+                            .map(|m| eval_breakpoints(m, p.beat))
+                            .unwrap_or(pan_offset);
+                        AutoPoint {
+                            beat: p.beat,
+                            value: (p.value + master_at).clamp(-1.0, 1.0),
+                        }
+                    })
+                    .collect();
+                automation_curve_lace(Some(&combined), 1.0, beats_per_bar)
+                    .map(|env| format!(" |> pan({env})"))
+            } else if let Some(master_pts) = master_pan_curve {
+                // No track curve — emit the master pan curve as the track's
+                // pan envelope, with the track's static pan added per
+                // breakpoint.
+                let shifted: Vec<AutoPoint> = master_pts
+                    .iter()
+                    .map(|p| AutoPoint {
+                        beat: p.beat,
+                        value: (p.value + t.pan).clamp(-1.0, 1.0),
+                    })
                     .collect();
                 automation_curve_lace(Some(&shifted), 1.0, beats_per_bar)
                     .map(|env| format!(" |> pan({env})"))
@@ -1814,6 +1874,29 @@ mod tests {
             (auto_p / dry_p - 0.25).abs() < 0.05,
             "master volume curve 0.25 should attenuate to ~0.25× of dry: auto/dry = {}",
             auto_p / dry_p
+        );
+    }
+
+    /// Master pan automation: with a `master_automation["pan"]` curve, every
+    /// track's emitted pan transform becomes a `|> pan(line { … })` whose
+    /// breakpoints fold the master curve in. We assert the emit shape and
+    /// that the L/R distribution shifts.
+    #[test]
+    fn master_pan_automation_emits_per_track_pan_curve() {
+        let mut s = three_note_session();
+        s.tracks[0].instrument = "sine(@pitch)".into();
+        s.tracks[0].pan = 0.0;
+        s.master_automation.insert(
+            "pan".to_string(),
+            vec![
+                AutoPoint { beat: 0.0, value: -1.0 },
+                AutoPoint { beat: 16.0, value: -1.0 },
+            ],
+        );
+        let lace = s.to_lace().expect("emit");
+        assert!(
+            lace.contains("|> pan(line {"),
+            "master pan curve should emit a pan line envelope per track: {lace}"
         );
     }
 

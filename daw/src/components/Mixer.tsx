@@ -37,6 +37,13 @@ interface Props {
    *  strip below the volume readout (mirrors per-track strips). */
   masterPan: number;
   onChangeMasterPan: (pan: number) => void;
+  /** True when a master pan curve (`master_automation.pan`) has ≥2
+   *  breakpoints — drives the auto-dim cue on the master pan slider. */
+  masterPanAutomated: boolean;
+  /** Seed a master-pan automation curve (if absent) and open the
+   *  floating master-automation panel scoped to it. Mirrors
+   *  `onAutomateMasterVolume`. */
+  onAutomateMasterPan: () => void;
   /** True when a master volume curve (`master_automation.volume`) has ≥2
    *  breakpoints — drives the auto-dim cue on the master fader. */
   masterVolumeAutomated: boolean;
@@ -743,7 +750,8 @@ export default function Mixer(props: Props): JSX.Element {
               </button>
             </div>
             {/* Master stereo balance — folds into every track's pan
-                transform at emit. -1 fully left, 0 centre, +1 fully right. */}
+                transform at emit. -1 fully left, 0 centre, +1 fully right.
+                Dims when an automation curve overrides the static value. */}
             <div class="flex flex-col items-center gap-0.5">
               <input
                 type="range"
@@ -758,13 +766,39 @@ export default function Mixer(props: Props): JSX.Element {
                   props.onChangeMasterPan(0);
                 }}
                 class="w-full h-1 accent-(--color-accent)"
-                title={`master pan ${props.masterPan.toFixed(2)} (double-click or right-click to centre)`}
+                classList={{ "opacity-40": props.masterPanAutomated }}
+                title={
+                  props.masterPanAutomated
+                    ? "master pan is automated — edit the curve in the master automation panel"
+                    : `master pan ${props.masterPan.toFixed(2)} (double-click or right-click to centre)`
+                }
               />
-              <span class="text-[9px] font-mono text-(--color-text-muted) tabular">
-                {props.masterPan === 0
-                  ? "C"
-                  : (props.masterPan < 0 ? "L" : "R") + Math.abs(props.masterPan * 100).toFixed(0)}
-              </span>
+              <div class="flex items-center justify-center gap-1">
+                <span
+                  class="text-[9px] font-mono tabular"
+                  classList={{
+                    "text-(--color-accent-bright)": props.masterPanAutomated,
+                    "text-(--color-text-muted)": !props.masterPanAutomated,
+                  }}
+                >
+                  {props.masterPanAutomated
+                    ? "auto"
+                    : props.masterPan === 0
+                      ? "C"
+                      : (props.masterPan < 0 ? "L" : "R") + Math.abs(props.masterPan * 100).toFixed(0)}
+                </span>
+                <button
+                  class="shrink-0 w-4 h-3.5 leading-none rounded text-[9px] transition-colors"
+                  classList={{
+                    "bg-(--color-accent) text-[#18130a]": props.masterPanAutomated,
+                    "bg-(--color-panel-hi) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !props.masterPanAutomated,
+                  }}
+                  onClick={() => props.onAutomateMasterPan()}
+                  title={props.masterPanAutomated ? "show the master pan curve" : "automate the master pan"}
+                >
+                  ⌇
+                </button>
+              </div>
             </div>
             <div class="flex flex-col gap-0.5 mt-1 pt-1 border-t border-(--color-border)">
               <button

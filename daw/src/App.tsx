@@ -3878,6 +3878,40 @@ export default function App() {
     );
   }
 
+  /** Master pan curve seed (mirror of `handleAutomateMasterVolume` but for
+   *  the pan param). Seeds a flat 2-point curve at the current static
+   *  `master_pan` (defaulting to 0). */
+  function handleAutomateMasterPan() {
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const cur = s.master_automation?.pan ?? [];
+      const next: AutoPoint[] =
+        cur.length >= 2
+          ? cur
+          : [
+              { beat: 0, value: s.master_pan ?? 0 },
+              { beat: Math.max(8, sessionLengthBeats(s)), value: s.master_pan ?? 0 },
+            ];
+      return {
+        ...s,
+        master_automation: { ...(s.master_automation ?? {}), pan: next },
+        master_automation_view: "pan",
+      };
+    });
+  }
+
+  function handleSetMasterPanCurve(points: AutoPoint[]) {
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            master_automation: { ...(s.master_automation ?? {}), pan: points },
+          }
+        : s,
+    );
+  }
+
   /** Close the master-automation panel (clears `master_automation_view`; the
    *  curve data stays so re-opening continues editing). */
   function handleCloseMasterAutomation() {
@@ -5354,6 +5388,8 @@ export default function App() {
                   }}
                   masterVolumeAutomated={(s().master_automation?.volume?.length ?? 0) >= 2}
                   onAutomateMasterVolume={handleAutomateMasterVolume}
+                  masterPanAutomated={(s().master_automation?.pan?.length ?? 0) >= 2}
+                  onAutomateMasterPan={handleAutomateMasterPan}
                   onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
                   onAppendEffectChainToTrack={(trackId, chain) => {
                     const t = session()?.tracks.find((tt) => tt.id === trackId);
@@ -5693,11 +5729,14 @@ export default function App() {
           already runs master FX `param_automation` (sprint 315 / β.0) so the
           curve is audible the moment it has two points. The panel sits above
           the status footer; the close X clears `master_automation_view`. */}
-      <Show when={session()?.master_automation_view && session()?.master_automation_view === "volume"}>
+<Show when={session()?.master_automation_view === "volume" || session()?.master_automation_view === "pan"}>
         {(() => {
           const s = session();
           if (!s) return null;
-          const points = s.master_automation?.volume ?? [];
+          const isPan = s.master_automation_view === "pan";
+          const points = isPan
+            ? (s.master_automation?.pan ?? [])
+            : (s.master_automation?.volume ?? []);
           const songLen = Math.max(beatsPerBar(), sessionLengthBeats(s));
           const pp = pixelsPerBeat();
           const w = Math.min(800, Math.max(360, songLen * pp + 24));
@@ -5709,7 +5748,7 @@ export default function App() {
                   Master automation
                 </span>
                 <span class="text-[10px] text-(--color-text-dim) font-mono">
-                  volume
+                  {isPan ? "pan" : "volume"}
                 </span>
                 <button
                   class="ml-auto chip-button hover:chip-button-hover text-[10px]"
@@ -5721,14 +5760,14 @@ export default function App() {
               </div>
               <div class="relative" style={{ height: "96px", width: `${Math.max(0, w - 16)}px` }}>
                 <AutomationOverlay
-                  range={{ lo: 0, hi: 1.5, label: "volume", fmt }}
+                  range={isPan ? { lo: -1, hi: 1, label: "pan", fmt } : { lo: 0, hi: 1.5, label: "volume", fmt }}
                   points={points}
-                  staticValue={s.master_volume ?? 1.0}
+                  staticValue={isPan ? (s.master_pan ?? 0) : (s.master_volume ?? 1.0)}
                   songBeats={songLen}
                   pixelsPerBeat={Math.max(8, (w - 16) / Math.max(1, songLen))}
                   height={96}
                   trackColor="var(--color-accent)"
-                  onChange={handleSetMasterVolumeCurve}
+                  onChange={isPan ? handleSetMasterPanCurve : handleSetMasterVolumeCurve}
                   onClose={handleCloseMasterAutomation}
                 />
               </div>
