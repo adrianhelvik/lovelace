@@ -675,12 +675,45 @@ export default function TrackHeader(props: Props): JSX.Element {
               e.stopPropagation();
               props.onOpenEffectRack();
             }}
+            onContextMenu={(e) => {
+              // Right-click: jump to any automated FX-param curve directly,
+              // without opening the rack. Mirrors sprint 342's master FX
+              // submenu. Falls through to "Open effect rack…" when no FX
+              // automation exists, so the gesture is never a dead-end.
+              e.stopPropagation();
+              const items = (props.track.effects ?? []).flatMap((fx, ei) =>
+                Object.keys(fx.param_automation ?? {})
+                  .map(Number)
+                  .filter((pj) => (fx.param_automation?.[pj]?.length ?? 0) >= 2)
+                  .sort((a, b) => a - b)
+                  .map((pj) => {
+                    const key = `fx:${ei}:${pj}`;
+                    const def = effectDef(fx.kind);
+                    const name = `${def?.label ?? fx.kind} · ${def?.params[pj]?.name ?? `arg ${pj + 1}`}`;
+                    return menuItem(
+                      props.automationView === key
+                        ? `Hide ${name} automation`
+                        : `Show ${name} automation`,
+                      () =>
+                        props.onSetAutomationView(props.automationView === key ? undefined : key),
+                    );
+                  }),
+              );
+              openContextMenu(e, [
+                ...items,
+                items.length > 0 && menuSeparator,
+                menuItem(
+                  fxCount() > 0 ? "Open effect rack…" : "Open effect rack (empty)…",
+                  () => props.onOpenEffectRack(),
+                ),
+              ]);
+            }}
             title={
               fxCount() === 0
                 ? "effect rack"
                 : props.track.fx_bypass
-                  ? `effect rack (${fxCount()}) — BYPASSED${fxAutomationCount() > 0 ? `, ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated` : ""}`
-                  : `effect rack (${fxCount()})${fxAutomationCount() > 0 ? ` — ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated` : ""}`
+                  ? `effect rack (${fxCount()}) — BYPASSED${fxAutomationCount() > 0 ? `, ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
+                  : `effect rack (${fxCount()})${fxAutomationCount() > 0 ? ` — ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
             }
           >
             fx{fxCount() > 0 ? `·${fxCount()}` : ""}
