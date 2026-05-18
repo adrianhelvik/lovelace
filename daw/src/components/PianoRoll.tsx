@@ -1460,6 +1460,18 @@ export default function PianoRoll(props: Props): JSX.Element {
       setShowGhosts((v) => !v);
       return;
     }
+    if (!mod && /^[0-9]$/.test(e.key) && selection().size > 0) {
+      // 1..9 → 10..90% velocity; 0 → 100%. Matches Ableton / FL Studio.
+      // Only fires with a real selection so stray digit presses don't
+      // flatten every velocity in the clip. The arrangement-level marker-
+      // jump shortcut (sprint 77) uses the same digits but only fires
+      // when no clip is open, so the two don't collide.
+      e.preventDefault();
+      const v = e.key === "0" ? 1.0 : Number(e.key) / 10;
+      const sel = selection();
+      commitNotes(props.clip.notes.map((n, i) => (sel.has(i) ? { ...n, velocity: v } : n)));
+      return;
+    }
     if (selection().size === 0) return;
     const step = 1 / gridDenom();
     if (e.key === "ArrowLeft") {
