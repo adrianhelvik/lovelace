@@ -785,6 +785,28 @@ export default function PianoRoll(props: Props): JSX.Element {
     ]);
   }
 
+  /** Alt+wheel on a note nudges its velocity in 0.05 steps (fine adjust),
+   *  Shift+Alt+wheel does 0.10 (coarse). A multi-selection that contains the
+   *  scrolled note fans the same delta out to every selected note so a
+   *  group's relative dynamics survive (additive clamp to 0..1).
+   *  Plain wheel (no Alt) falls through so the page still scrolls. */
+  function onNoteWheel(e: WheelEvent, idx: number) {
+    if (!e.altKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const coarse = e.shiftKey;
+    const stepBase = coarse ? 0.10 : 0.05;
+    const delta = e.deltaY < 0 ? stepBase : -stepBase;
+    const want = isSelected(idx) && selection().size > 1 ? selection() : new Set<number>([idx]);
+    commitNotes(
+      props.clip.notes.map((n, i) =>
+        want.has(i)
+          ? { ...n, velocity: Math.max(0, Math.min(1, n.velocity + delta)) }
+          : n,
+      ),
+    );
+  }
+
   /** Indices of every note (muted or not) on `pitch` in the current clip. */
   function noteIndicesOnPitch(pitch: number): number[] {
     const out: number[] = [];
@@ -2158,6 +2180,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   playing={playingIndices().has(idx())}
                   onPointerDown={(e, mode) => onNotePointerDown(e, idx(), mode)}
                   onContextMenu={(e) => onNoteContextMenu(e, idx())}
+                  onWheel={(e) => onNoteWheel(e, idx())}
                 />
               )}
             </For>
@@ -2282,6 +2305,9 @@ interface PianoNoteProps {
   pitchName: string;
   onPointerDown: (e: PointerEvent, mode: "move" | "resize") => void;
   onContextMenu: (e: MouseEvent) => void;
+  /** Wheel-event fan-out — PianoRoll uses Alt+wheel for per-note velocity
+   *  fine-adjust. Skipped when undefined so plain-wheel scroll still works. */
+  onWheel?: (e: WheelEvent) => void;
 }
 
 function PianoNote(props: PianoNoteProps): JSX.Element {
@@ -2323,6 +2349,7 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       }
       onPointerDown={(e) => props.onPointerDown(e, "move")}
       onContextMenu={(e) => props.onContextMenu(e)}
+      onWheel={(e) => props.onWheel?.(e)}
     >
       <div class="flex-1 bg-gradient-to-b from-white/15 to-black/20 pointer-events-none" />
       <div

@@ -117,6 +117,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Backspace / Delete", "Delete selection"],
       ["M", "Mute / un-mute the note selection (toggles)"],
       ["1 … 9  ·  0", "Set selection velocity — 1=10%, 5=50%, 9=90%, 0=100%"],
+      ["Alt-wheel on a note", "Fine-adjust velocity ±5% (Shift = ±10%; fans across a multi-selection)"],
       ["Q", "Quantize the selection (or all notes when nothing's selected)"],
       ["H", "Toggle ghost notes (faint other-clips overlay)"],
       ["Tab / Shift-Tab", "Step to the next / previous clip on this track without leaving the piano roll"],
