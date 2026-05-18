@@ -134,6 +134,17 @@ export async function pickSampleFile(): Promise<string | null> {
   return result;
 }
 
+/** Read the WAV header at `path` and return its duration in seconds.
+ *  Returns `null` on any error (bad path, unsupported format) — callers
+ *  should treat that as "duration unknown" rather than re-throwing. */
+export async function readWavDuration(path: string): Promise<number | null> {
+  try {
+    return await invoke<number>("read_wav_duration", { path });
+  } catch (_) {
+    return null;
+  }
+}
+
 /** Render each (non-folder) track to its own WAV in a folder the user picks.
  *  Returns the written paths, or `null` if the dialog was cancelled. */
 export async function exportStems(

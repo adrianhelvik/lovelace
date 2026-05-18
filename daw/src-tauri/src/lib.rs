@@ -40,6 +40,21 @@ fn project_extension() -> &'static str {
     PROJECT_EXTENSION
 }
 
+/// Read a WAV's header and return its duration in seconds. Used by the
+/// frontend's 'Load sample…' flow to size the freshly-loaded clip to
+/// match the file's natural length. Returns an error string on bad path
+/// / unsupported format — the frontend silently falls back to the
+/// default clip length on failure.
+#[tauri::command]
+fn read_wav_duration(path: String) -> Result<f64, String> {
+    let sample = lovelace::audio::sample::SampleData::load_wav(std::path::Path::new(&path))
+        .map_err(|e| format!("failed to read WAV: {e}"))?;
+    if sample.sample_rate == 0 {
+        return Err("WAV has zero sample rate".to_string());
+    }
+    Ok(sample.length_samples as f64 / sample.sample_rate as f64)
+}
+
 /// (Re-)render the session and start playback. Always renders fresh so edits
 /// take effect immediately; the engine resumes from the current playhead
 /// position (clamped to the new buffer), so pause→edit→play continues in
@@ -392,6 +407,7 @@ pub fn run() {
             save_project,
             open_project,
             project_extension,
+            read_wav_duration,
             transport_play,
             transport_resume,
             transport_pause,

@@ -25,6 +25,7 @@ import {
   openProjectAt,
   pickSampleFile,
   pushRecent,
+  readWavDuration,
   saveProjectAs,
   saveProjectTo,
 } from "./project";
@@ -2545,7 +2546,11 @@ export default function App() {
   }
 
   /** Pick a WAV file and append a new track preloaded with it as a one-shot
-   *  sample instrument. The track is named after the file's basename. */
+   *  sample instrument. The track is named after the file's basename, and
+   *  the first clip is pre-sized + pre-filled with a single C4 trigger
+   *  note that spans the sample's natural duration (so playback covers
+   *  the whole take without the user touching the piano roll). Falls back
+   *  to a 1-bar empty clip if the WAV's duration can't be read. */
   async function handleAddSampleTrack() {
     const path = await pickSampleFile();
     if (!path) return;
@@ -2553,16 +2558,25 @@ export default function App() {
     const expr = `file("${escaped}") -> adsr(0.0, 0.0, 1.0, 0.1)`;
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     const base = (slash >= 0 ? path.slice(slash + 1) : path).replace(/\.[^.]+$/, "");
+    const durSeconds = await readWavDuration(path);
     history.beginTransaction();
     setSession((s) => {
       if (!s) return s;
+      const beatsPerBar = s.time_signature[0];
+      let lengthBars = 1;
+      let notes: import("./types").Note[] = [];
+      if (durSeconds != null && durSeconds > 0) {
+        const durBeats = durSeconds * (s.bpm / 60);
+        lengthBars = Math.max(1, Math.ceil(durBeats / beatsPerBar));
+        notes = [{ pitch: 60, start_beats: 0, length_beats: durBeats, velocity: 0.8 }];
+      }
       const trackId = nextId(s.tracks.map((t) => t.id));
       const clipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
       const track: Track = {
         id: trackId,
         name: base || `track ${trackId}`,
         instrument: expr,
-        clips: [{ id: clipId, start_bars: 0, length_bars: 1, notes: [] }],
+        clips: [{ id: clipId, start_bars: 0, length_bars: lengthBars, notes }],
       };
       return { ...s, tracks: [...s.tracks, track] };
     });
