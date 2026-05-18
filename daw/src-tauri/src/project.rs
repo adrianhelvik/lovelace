@@ -82,6 +82,7 @@ pub fn default_session() -> Session {
         author: None,
         notes: None,
         metronome_volume: 0.5,
+            master_effects: vec![],
         tracks: vec![Track {
             id: 1,
             name: "lead".into(),

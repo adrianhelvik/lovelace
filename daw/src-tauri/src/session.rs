@@ -33,6 +33,13 @@ pub struct Session {
     /// renders the click silent; 1.0 = the same level as a track at unity.
     #[serde(default = "default_metronome_volume")]
     pub metronome_volume: f64,
+    /// Master FX chain — applied to the final summed mix, post per-track
+    /// FX and pan/volume. Emitted as `master { mix -> fx1 -> fx2 -> ... }`
+    /// at the end of the lace program when non-empty. Lovelace β.0
+    /// (PL-000009) wired this through to the audible output, so a
+    /// limiter / compressor / EQ here actually shapes the bounce.
+    #[serde(default)]
+    pub master_effects: Vec<EffectSpec>,
 }
 
 fn default_metronome_volume() -> f64 {
@@ -560,6 +567,25 @@ impl Session {
             self.time_signature.0, self.time_signature.1
         ));
         buf.push_str("  structure { main }\n}\n\n");
+
+        // Master FX rack — `master { mix -> fx1 -> fx2 -> ... }`. Emitted
+        // before `play(daw_session)` so the engine sees the chain at the
+        // moment `play()` runs. (Lovelace β.0 / PL-000009 made this
+        // actually audible.) Disabled fx are skipped.
+        let active_master_fx: Vec<&EffectSpec> = self
+            .master_effects
+            .iter()
+            .filter(|fx| fx.enabled)
+            .collect();
+        if !active_master_fx.is_empty() {
+            let chain = active_master_fx
+                .iter()
+                .map(|fx| fx.to_call(beats_per_bar))
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            buf.push_str(&format!("master {{ mix -> {} }}\n\n", chain));
+        }
+
         buf.push_str("play(daw_session)\n");
 
         Ok(buf)
@@ -823,6 +849,7 @@ mod tests {
             author: None,
             notes: None,
             metronome_volume: 0.5,
+            master_effects: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -983,6 +1010,7 @@ mod tests {
             author: None,
             notes: None,
             metronome_volume: 0.5,
+            master_effects: vec![],
             tracks: vec![
                 Track {
                     id: 1,
@@ -1177,6 +1205,7 @@ mod tests {
             author: None,
             notes: None,
             metronome_volume: 0.5,
+            master_effects: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1290,6 +1319,7 @@ mod tests {
             author: None,
             notes: None,
             metronome_volume: 0.5,
+            master_effects: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
@@ -1454,6 +1484,55 @@ mod tests {
         assert_eq!(lanes[1], vec![(1.0, 2.0, 64, 0.8)]);
     }
 
+    /// Master FX rack — when the session has `master_effects`, the emitter
+    /// must produce a `master { mix -> fx1 -> ... }` block that Lovelace
+    /// β.0's PL-000009 fix actually applies to the audible mix. Render
+    /// with a 100Hz LPF on master vs no master FX; the LPF-rendered output
+    /// must be substantially quieter (the test signal is a 440Hz sine, so
+    /// the LPF crushes it).
+    #[test]
+    fn master_effects_emit_and_audibly_filter_the_mix() {
+        let mut with_lpf = three_note_session();
+        with_lpf.tracks[0].instrument = "sine(@pitch)".into();
+        with_lpf.master_effects = vec![EffectSpec {
+            kind: "lpf".into(),
+            params: vec![100.0, 0.5],
+            ..Default::default()
+        }];
+
+        let lace = with_lpf.to_lace().expect("emit");
+        assert!(
+            lace.contains("master {") && lace.contains("mix -> lpf("),
+            "master block missing: {lace}"
+        );
+
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 1.5,
+            channels: 2,
+            rng_seed: None,
+        };
+        let with_samples = render_to_samples(&lace, &cfg).expect("render with master");
+
+        let dry = {
+            let mut s = with_lpf.clone();
+            s.master_effects.clear();
+            render_to_samples(&s.to_lace().expect("emit"), &cfg).expect("render dry")
+        };
+
+        let rms = |buf: &[f32]| {
+            let s2: f64 = buf.iter().map(|x| (*x as f64).powi(2)).sum();
+            (s2 / buf.len().max(1) as f64).sqrt()
+        };
+        let with_rms = rms(&with_samples);
+        let dry_rms = rms(&dry);
+        assert!(dry_rms > 0.01, "control should be audible: rms={dry_rms}");
+        assert!(
+            with_rms < dry_rms * 0.5,
+            "master LPF should attenuate the mix: with={with_rms:.4} dry={dry_rms:.4}"
+        );
+    }
+
     /// A track whose instrument is `file("path.wav") -> adsr(...)` (the
     /// shape the DAW's "Load sample…" menu produces) must emit parseable
     /// lace and render audible audio. The piano roll's notes trigger the
@@ -1542,6 +1621,7 @@ mod tests {
             author: None,
             notes: None,
             metronome_volume: 0.5,
+            master_effects: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
@@ -1608,6 +1688,7 @@ mod tests {
             author: None,
             notes: None,
             metronome_volume: 0.5,
+            master_effects: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
@@ -2414,6 +2495,7 @@ mod tests {
             author: None,
             notes: None,
             metronome_volume: 0.5,
+            master_effects: vec![],
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),

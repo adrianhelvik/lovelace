@@ -158,6 +158,12 @@ export interface Session {
   /** Linear gain for the metronome track during playback (0..1.5; default
    *  0.5). Persisted so projects with delicate mixes can mute / loud the click. */
   metronome_volume?: number;
+  /** Master FX rack — applied to the final summed mix, post per-track FX
+   *  and pan/volume. Emitted as `master { mix -> fx1 -> fx2 -> ... }`. The
+   *  audio engine (Lovelace β.0 / PL-000009) runs the chain post-mix on
+   *  both stereo channels, so a limiter / EQ here actually shapes the
+   *  bounce. */
+  master_effects?: EffectSpec[];
 }
 
 export type PlayState = "stopped" | "paused" | "playing";

@@ -96,6 +96,10 @@ interface Props {
    *  members (so groups remain contiguous and named in alphabetical order). */
   onSortTracksAlpha: () => void;
   onOpenEffectRack: (trackId: number) => void;
+  /** Open the *master* effect rack (the FX chain applied post-mix). */
+  onOpenMasterEffectRack: () => void;
+  /** Number of active master FX, used to render the strip's FX badge. */
+  masterFxCount: number;
   /** Open the per-track instrument library (modal). */
   onOpenLibrary: (trackId: number) => void;
   /** Pick a colour override (or undefined to fall back to the auto-colour). */
@@ -496,6 +500,21 @@ export default function Mixer(props: Props): JSX.Element {
               {linearToDb(props.masterVolume)}
             </span>
             <div class="flex flex-col gap-0.5 mt-1 pt-1 border-t border-(--color-border)">
+              <button
+                class="text-[9px] font-mono px-1 py-0.5 rounded"
+                classList={{
+                  "bg-(--color-accent)/30 text-(--color-accent-bright)": props.masterFxCount > 0,
+                  "bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)": props.masterFxCount === 0,
+                }}
+                onClick={() => props.onOpenMasterEffectRack()}
+                title={
+                  props.masterFxCount > 0
+                    ? `master FX chain (${props.masterFxCount}) — applied post-mix`
+                    : "open the master FX chain (limiter, EQ, compressor, …)"
+                }
+              >
+                {props.masterFxCount > 0 ? `FX · ${props.masterFxCount}` : "FX"}
+              </button>
               <button
                 class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) hover:bg-red-700/40 text-(--color-text-muted) hover:text-(--color-text)"
                 onClick={() => props.onBulkMuteAll(true)}

@@ -2772,6 +2772,17 @@ export default function App() {
     );
   }
 
+  /** Replace the session's master FX chain. Param tweaks coalesce in the
+   *  current undo step (same shape as per-track FX param edits). */
+  function handleMasterEffectsParamChange(effects: EffectSpec[]) {
+    setSession((s) => (s ? { ...s, master_effects: effects } : s));
+  }
+  /** Master FX add / remove / reorder gets its own undo step. */
+  function handleMasterEffectsChainChange(effects: EffectSpec[]) {
+    history.beginTransaction();
+    setSession((s) => (s ? { ...s, master_effects: effects } : s));
+  }
+
   function setTrackEffects(trackId: number, effects: EffectSpec[]) {
     setSession((s) =>
       s
@@ -4824,6 +4835,8 @@ export default function App() {
                   tracks={s().tracks}
                   trackColor={resolveTrackColor}
                   masterVolume={masterVolume()}
+                  masterFxCount={(s().master_effects ?? []).filter((fx) => fx.enabled !== false).length}
+                  onOpenMasterEffectRack={() => setEffectRackTrackId(-1)}
                   level={transport.level()}
                   trackLevel={trackMeters.level}
                   anySolo={s().tracks.some((t) => t.solo)}
@@ -5002,23 +5015,43 @@ export default function App() {
               <Show when={(() => {
                 const id = effectRackTrackId();
                 if (id == null) return null;
+                if (id === -1) return { master: true as const };
                 const t = s().tracks.find((t) => t.id === id);
-                return t ? { track: t, idx: s().tracks.indexOf(t) } : null;
+                return t ? { master: false as const, track: t, idx: s().tracks.indexOf(t) } : null;
               })()}>
                 {(info) => (
-                  <EffectRack
-                    trackName={info().track.name}
-                    trackColor={resolveTrackColor(info().idx)}
-                    effects={info().track.effects ?? []}
-                    onChangeParams={(fx) =>
-                      handleEffectsParamChange(info().track.id, fx)
+                  <Show
+                    when={!info().master}
+                    fallback={
+                      <EffectRack
+                        trackName="Master"
+                        trackColor="var(--color-accent)"
+                        effects={s().master_effects ?? []}
+                        onChangeParams={handleMasterEffectsParamChange}
+                        onChangeChain={handleMasterEffectsChainChange}
+                        onAutomateParam={() => {
+                          // Master FX param automation isn't wired yet —
+                          // the curve framework is keyed by trackId. No-op
+                          // until a master-level automation slot lands.
+                        }}
+                        onClose={() => setEffectRackTrackId(null)}
+                      />
                     }
-                    onChangeChain={(fx) =>
-                      handleEffectsChainChange(info().track.id, fx)
-                    }
-                    onAutomateParam={(ei, pj) => handleAutomateParam(info().track.id, ei, pj)}
-                    onClose={() => setEffectRackTrackId(null)}
-                  />
+                  >
+                    <EffectRack
+                      trackName={(info() as { master: false; track: Track; idx: number }).track.name}
+                      trackColor={resolveTrackColor((info() as { master: false; track: Track; idx: number }).idx)}
+                      effects={(info() as { master: false; track: Track; idx: number }).track.effects ?? []}
+                      onChangeParams={(fx) =>
+                        handleEffectsParamChange((info() as { master: false; track: Track; idx: number }).track.id, fx)
+                      }
+                      onChangeChain={(fx) =>
+                        handleEffectsChainChange((info() as { master: false; track: Track; idx: number }).track.id, fx)
+                      }
+                      onAutomateParam={(ei, pj) => handleAutomateParam((info() as { master: false; track: Track; idx: number }).track.id, ei, pj)}
+                      onClose={() => setEffectRackTrackId(null)}
+                    />
+                  </Show>
                 )}
               </Show>
             </div>
