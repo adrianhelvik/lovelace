@@ -4149,18 +4149,19 @@ export default function App() {
             keep.push(shifted);
             continue;
           }
-          // Cross-track move: find a non-folder destination in the desired
-          // direction starting from srcIdx + trackDelta. If none, stay put.
+          // Cross-track move: find an eligible destination (not a group
+          // header, not locked) in the desired direction starting from
+          // srcIdx + trackDelta. If none found, keep the clip on its
+          // source track.
           let destIdx = Math.max(0, Math.min(tracks.length - 1, srcIdx + trackDelta));
           const step = trackDelta > 0 ? 1 : -1;
-          while (
-            destIdx >= 0 &&
-            destIdx < tracks.length &&
-            tracks[destIdx]!.is_group
-          ) {
+          const ineligible = (i: number) =>
+            i < 0 || i >= tracks.length || tracks[i]!.is_group || !!tracks[i]!.locked;
+          while (ineligible(destIdx)) {
+            if (destIdx < 0 || destIdx >= tracks.length) break;
             destIdx += step;
           }
-          if (destIdx < 0 || destIdx >= tracks.length || tracks[destIdx]!.is_group) {
+          if (ineligible(destIdx)) {
             keep.push(shifted);
             continue;
           }
@@ -4646,6 +4647,9 @@ export default function App() {
     const newIds: number[] = [];
     for (const it of buf) {
       const ti = Math.min(it.trackIndex, s.tracks.length - 1);
+      // Skip destinations the user can't drop clips on (group headers
+      // emit no audio, locked tracks pin their lane content).
+      if (s.tracks[ti]!.is_group || s.tracks[ti]!.locked) continue;
       const copy: Clip = {
         ...it.clip,
         id: nextClipId++,
@@ -4654,6 +4658,7 @@ export default function App() {
       newIds.push(copy.id);
       additions.set(ti, [...(additions.get(ti) ?? []), copy]);
     }
+    if (additions.size === 0) return;
     history.beginTransaction();
     setSession((cur) =>
       cur
@@ -4677,6 +4682,9 @@ export default function App() {
     if (!buf || buf.length === 0 || !s || s.tracks.length === 0) return;
     const baseTrackIdx = s.tracks.findIndex((t) => t.id === targetTrackId);
     if (baseTrackIdx < 0) return;
+    // Refuse the paste outright when the user clicked a track that can't
+    // receive clips — silently shifting to a sibling would be surprising.
+    if (s.tracks[baseTrackIdx]!.is_group || s.tracks[baseTrackIdx]!.locked) return;
     const minBar = Math.min(...buf.map((it) => it.clip.start_bars));
     const minTi = Math.min(...buf.map((it) => it.trackIndex));
     let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
@@ -4684,6 +4692,10 @@ export default function App() {
     const newIds: number[] = [];
     for (const it of buf) {
       const ti = Math.max(0, Math.min(s.tracks.length - 1, baseTrackIdx + (it.trackIndex - minTi)));
+      // Skip per-clip offsets that fall on a group / locked track —
+      // dropping the rest still gets the user most of the paste they
+      // expected (vs. failing the whole batch on one ineligible row).
+      if (s.tracks[ti]!.is_group || s.tracks[ti]!.locked) continue;
       const copy: Clip = {
         ...it.clip,
         id: nextClipId++,
@@ -4692,6 +4704,7 @@ export default function App() {
       newIds.push(copy.id);
       additions.set(ti, [...(additions.get(ti) ?? []), copy]);
     }
+    if (additions.size === 0) return;
     history.beginTransaction();
     setSession((cur) =>
       cur

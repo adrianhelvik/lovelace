@@ -2733,88 +2733,52 @@ impl VM {
         // Pattern transform functions (return closures that transform patterns)
         // We store the transform data in an Object that can be applied via Pipe
         self.define_native("transpose", 1, |vm, args| {
-            // Sprint 371: `transpose(line { … })` — extract the curve's
-            // breakpoints (sample-rate-independent values, treated as
-            // float semitones) the same way volume() / pan() do.
+            // Sprint 371: `transpose(line { … })` / `transpose(curve { … })`
+            // — extract the curve's breakpoints (sample-rate-independent
+            // values, treated as float semitones) via the shared helper.
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("transpose")));
-            match &args[0] {
-                Value::Signal(sid) => {
-                    let mut points: Vec<Value> = Vec::new();
-                    if let Some(audio) = &vm.audio {
-                        if let Some(node) = audio.graph.get_node(crate::audio::graph::NodeId(sid.0)) {
-                            if let Some(any) = node.processor.as_any() {
-                                if let Some(env) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
-                                    for (t, v) in env.points() {
-                                        points.push(Value::Float(*t));
-                                        points.push(Value::Float(*v));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if points.is_empty() {
-                        obj.insert("semitones".to_string(), Value::Int(0));
-                    } else {
-                        obj.insert(
-                            "semitones_points".to_string(),
-                            Value::Array(vm.heap.alloc(points)),
-                        );
-                        obj.insert("semitones".to_string(), Value::Int(0));
-                    }
+            if let Some(pts) = vm.extract_envelope_points(&args[0]) {
+                let mut points: Vec<Value> = Vec::with_capacity(pts.len() * 2);
+                for (t, v) in &pts {
+                    points.push(Value::Float(*t));
+                    points.push(Value::Float(*v));
                 }
-                other => {
-                    let semitones = other.as_int().unwrap_or(0);
-                    obj.insert("semitones".to_string(), Value::Int(semitones));
-                }
+                obj.insert(
+                    "semitones_points".to_string(),
+                    Value::Array(vm.heap.alloc(points)),
+                );
+                obj.insert("semitones".to_string(), Value::Int(0));
+            } else {
+                let semitones = args[0].as_int().unwrap_or(0);
+                obj.insert("semitones".to_string(), Value::Int(semitones));
             }
             let gc = vm.heap.alloc(obj);
             Ok(Value::Object(gc))
         });
 
         self.define_native("volume", 1, |vm, args| {
-            // Create an object that represents the transform.
+            // PL-000019: when the level is a Signal (`volume(line { … })`
+            // or `volume(curve { … })`), stash the breakpoints on the
+            // transform object so `apply_pattern_transform` can evaluate
+            // them per note-onset. Static path keeps the `level` field
+            // for consumers that don't read curves.
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("volume")));
-            // When the level is a `Value::Signal` (i.e. the user wrote
-            // `volume(line { … })`), extract the LineEnvelope's
-            // breakpoints from the audio graph and store them on the
-            // transform object as `level_points`. The pattern transform
-            // then evaluates the curve at each note's onset time. Fixes
-            // PL-000019. When the level is a Float (the static path),
-            // fall back to the existing `level` field.
-            match &args[0] {
-                Value::Signal(sid) => {
-                    let mut points: Vec<Value> = Vec::new();
-                    if let Some(audio) = &vm.audio {
-                        if let Some(node) = audio.graph.get_node(crate::audio::graph::NodeId(sid.0)) {
-                            if let Some(any) = node.processor.as_any() {
-                                if let Some(env) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
-                                    for (t, v) in env.points() {
-                                        points.push(Value::Float(*t));
-                                        points.push(Value::Float(*v));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if points.is_empty() {
-                        // No-curve fallback: behave as if level was 1.0.
-                        obj.insert("level".to_string(), Value::Float(1.0));
-                    } else {
-                        obj.insert(
-                            "level_points".to_string(),
-                            Value::Array(vm.heap.alloc(points)),
-                        );
-                        // Keep a fallback static level too so consumers
-                        // that don't know about curves still see *something*.
-                        obj.insert("level".to_string(), Value::Float(1.0));
-                    }
+            if let Some(pts) = vm.extract_envelope_points(&args[0]) {
+                let mut points: Vec<Value> = Vec::with_capacity(pts.len() * 2);
+                for (t, v) in &pts {
+                    points.push(Value::Float(*t));
+                    points.push(Value::Float(*v));
                 }
-                other => {
-                    let level = other.as_float().unwrap_or(1.0);
-                    obj.insert("level".to_string(), Value::Float(level));
-                }
+                obj.insert(
+                    "level_points".to_string(),
+                    Value::Array(vm.heap.alloc(points)),
+                );
+                obj.insert("level".to_string(), Value::Float(1.0));
+            } else {
+                let level = args[0].as_float().unwrap_or(1.0);
+                obj.insert("level".to_string(), Value::Float(level));
             }
             let gc = vm.heap.alloc(obj);
             Ok(Value::Object(gc))
@@ -2832,123 +2796,78 @@ impl VM {
         });
 
         self.define_native("swing", 1, |vm, args| {
-            // Sprint 372: `swing(line { … })` extracts the curve's
-            // breakpoints the same way volume / pan / transpose do.
+            // Sprint 372: `swing(line { … })` / `swing(curve { … })`
+            // extracts the curve's breakpoints via the shared helper.
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("swing")));
-            match &args[0] {
-                Value::Signal(sid) => {
-                    let mut points: Vec<Value> = Vec::new();
-                    if let Some(audio) = &vm.audio {
-                        if let Some(node) = audio.graph.get_node(crate::audio::graph::NodeId(sid.0)) {
-                            if let Some(any) = node.processor.as_any() {
-                                if let Some(env) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
-                                    for (t, v) in env.points() {
-                                        points.push(Value::Float(*t));
-                                        points.push(Value::Float(*v));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if points.is_empty() {
-                        obj.insert("amount".to_string(), Value::Float(0.0));
-                    } else {
-                        obj.insert(
-                            "amount_points".to_string(),
-                            Value::Array(vm.heap.alloc(points)),
-                        );
-                        obj.insert("amount".to_string(), Value::Float(0.0));
-                    }
+            if let Some(pts) = vm.extract_envelope_points(&args[0]) {
+                let mut points: Vec<Value> = Vec::with_capacity(pts.len() * 2);
+                for (t, v) in &pts {
+                    points.push(Value::Float(*t));
+                    points.push(Value::Float(*v));
                 }
-                other => {
-                    let amount = other.as_float().unwrap_or(0.0).clamp(0.0, 1.0);
-                    obj.insert("amount".to_string(), Value::Float(amount));
-                }
+                obj.insert(
+                    "amount_points".to_string(),
+                    Value::Array(vm.heap.alloc(points)),
+                );
+                obj.insert("amount".to_string(), Value::Float(0.0));
+            } else {
+                let amount = args[0].as_float().unwrap_or(0.0).clamp(0.0, 1.0);
+                obj.insert("amount".to_string(), Value::Float(amount));
             }
             let gc = vm.heap.alloc(obj);
             Ok(Value::Object(gc))
         });
 
         self.define_native_variadic("quantize", 1, 2, |vm, args| {
-            // Sprint 373: `quantize(grid, line { … })` extracts the strength
-            // curve. The grid stays static (curve-modulated grid is rare).
+            // Sprint 373: `quantize(grid, line { … })` / `quantize(grid,
+            // curve { … })` extracts the strength curve via the shared
+            // helper. Grid stays static (curve-modulated grid is rare).
             let grid = args[0].as_float().unwrap_or(0.25).max(0.0001);
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("quantize")));
             obj.insert("grid".to_string(), Value::Float(grid));
-            match &args[1] {
-                Value::Signal(sid) => {
-                    let mut points: Vec<Value> = Vec::new();
-                    if let Some(audio) = &vm.audio {
-                        if let Some(node) = audio.graph.get_node(crate::audio::graph::NodeId(sid.0)) {
-                            if let Some(any) = node.processor.as_any() {
-                                if let Some(env) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
-                                    for (t, v) in env.points() {
-                                        points.push(Value::Float(*t));
-                                        points.push(Value::Float(*v));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if points.is_empty() {
-                        obj.insert("strength".to_string(), Value::Float(1.0));
-                    } else {
-                        obj.insert(
-                            "strength_points".to_string(),
-                            Value::Array(vm.heap.alloc(points)),
-                        );
-                        obj.insert("strength".to_string(), Value::Float(1.0));
-                    }
+            if let Some(pts) = vm.extract_envelope_points(&args[1]) {
+                let mut points: Vec<Value> = Vec::with_capacity(pts.len() * 2);
+                for (t, v) in &pts {
+                    points.push(Value::Float(*t));
+                    points.push(Value::Float(*v));
                 }
-                other => {
-                    let strength = other.as_float().unwrap_or(1.0).clamp(0.0, 1.0);
-                    obj.insert("strength".to_string(), Value::Float(strength));
-                }
+                obj.insert(
+                    "strength_points".to_string(),
+                    Value::Array(vm.heap.alloc(points)),
+                );
+                obj.insert("strength".to_string(), Value::Float(1.0));
+            } else {
+                let strength = args[1].as_float().unwrap_or(1.0).clamp(0.0, 1.0);
+                obj.insert("strength".to_string(), Value::Float(strength));
             }
             let gc = vm.heap.alloc(obj);
             Ok(Value::Object(gc))
         });
 
         self.define_native("pan", 1, |vm, args| {
-            // PL-000021 fix: detect a Signal arg (i.e. `pan(line { … })`)
-            // and stash the LineEnvelope's points on the transform object
-            // as `position_points`. The pan pattern transform reads them
-            // and bakes per-event pan from the curve at each onset. Same
-            // shape as the volume native (PL-000019 fix).
+            // PL-000021 fix: detect a Signal arg (`pan(line { … })` or
+            // `pan(curve { … })`) and stash the envelope's points on the
+            // transform object as `position_points`. The pan pattern
+            // transform reads them and bakes per-event pan from the curve
+            // at each onset. Same shape as the volume native.
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("pan")));
-            match &args[0] {
-                Value::Signal(sid) => {
-                    let mut points: Vec<Value> = Vec::new();
-                    if let Some(audio) = &vm.audio {
-                        if let Some(node) = audio.graph.get_node(crate::audio::graph::NodeId(sid.0)) {
-                            if let Some(any) = node.processor.as_any() {
-                                if let Some(env) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
-                                    for (t, v) in env.points() {
-                                        points.push(Value::Float(*t));
-                                        points.push(Value::Float(*v));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if points.is_empty() {
-                        obj.insert("position".to_string(), Value::Float(0.0));
-                    } else {
-                        obj.insert(
-                            "position_points".to_string(),
-                            Value::Array(vm.heap.alloc(points)),
-                        );
-                        // Static fallback for consumers that don't read the curve.
-                        obj.insert("position".to_string(), Value::Float(0.0));
-                    }
+            if let Some(pts) = vm.extract_envelope_points(&args[0]) {
+                let mut points: Vec<Value> = Vec::with_capacity(pts.len() * 2);
+                for (t, v) in &pts {
+                    points.push(Value::Float(*t));
+                    points.push(Value::Float(*v));
                 }
-                other => {
-                    let position = other.as_float().unwrap_or(0.0).clamp(-1.0, 1.0);
-                    obj.insert("position".to_string(), Value::Float(position));
-                }
+                obj.insert(
+                    "position_points".to_string(),
+                    Value::Array(vm.heap.alloc(points)),
+                );
+                obj.insert("position".to_string(), Value::Float(0.0));
+            } else {
+                let position = args[0].as_float().unwrap_or(0.0).clamp(-1.0, 1.0);
+                obj.insert("position".to_string(), Value::Float(position));
             }
             let gc = vm.heap.alloc(obj);
             Ok(Value::Object(gc))
@@ -5011,6 +4930,31 @@ impl VM {
             }
         }
         points.last().unwrap().1
+    }
+
+    /// Extract `(time_seconds, value)` breakpoints from a `Value::Signal`
+    /// that the parser produced for a `line { … }` or `curve(easing) { … }`
+    /// argument. Used by the pattern-transform natives (volume / pan /
+    /// transpose / swing / quantize) — both envelope types share the same
+    /// breakpoint shape, only `CurveEnvelope` adds an easing curve for the
+    /// audio-rate evaluator. Returns `None` when the value isn't a Signal
+    /// or doesn't point at a known envelope node, so callers can fall
+    /// back to a static value.
+    fn extract_envelope_points(&self, value: &Value) -> Option<Vec<(f64, f64)>> {
+        let sid = match value {
+            Value::Signal(sid) => *sid,
+            _ => return None,
+        };
+        let audio = self.audio.as_ref()?;
+        let node = audio.graph.get_node(crate::audio::graph::NodeId(sid.0))?;
+        let any = node.processor.as_any()?;
+        if let Some(env) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
+            return Some(env.points().to_vec());
+        }
+        if let Some(env) = any.downcast_ref::<crate::stdlib::env::CurveEnvelope>() {
+            return Some(env.points().to_vec());
+        }
+        None
     }
 
     /// Beat→seconds conversion factor at the engine's current tempo (or

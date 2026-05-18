@@ -218,6 +218,103 @@ fn test_master_fx_chain_audibly_filters_the_mix() {
     );
 }
 
+/// Stateful master FX (delay, reverb, comp) must keep independent state per
+/// channel — running the same `master_effects` chain twice (once for L, once
+/// for R) within a single block leaks L's delay-line state into R, so a hard-
+/// left-panned source produces a phantom delayed copy in the right channel.
+/// Sprint 376 fixes this by cloning the chain for R at `set_master_effects`.
+#[test]
+fn test_master_fx_stateful_chain_isolates_left_from_right() {
+    use lovelace::{render_to_samples, RenderConfig};
+    // Single short note, panned hard left, with a 0.25s master delay (mix
+    // 1.0, no feedback). Output peak in L should be substantial (dry + one
+    // delay tap); R should stay near silent (no signal ever enters R).
+    let source = r#"
+        synth s = sine(440hz)
+        pattern p = { C4:1 }
+        track t { s plays p }
+        section main { t:2bars |> pan(-1.0) }
+        master { mix -> delay(0.25, 0.0, 1.0) }
+        song demo {
+            ctx tempo = 120
+            ctx time = 4/4
+            structure { main }
+        }
+        play(demo)
+    "#;
+    let cfg = RenderConfig {
+        sample_rate: 44100.0,
+        duration_seconds: 2.0,
+        channels: 2,
+        rng_seed: None,
+    };
+    let samples = render_to_samples(source, &cfg).expect("render");
+    let l: Vec<f32> = samples.iter().step_by(2).copied().collect();
+    let r: Vec<f32> = samples.iter().skip(1).step_by(2).copied().collect();
+    let peak = |b: &[f32]| b.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    let l_p = peak(&l);
+    let r_p = peak(&r);
+    assert!(l_p > 0.05, "L should have audible content: l_peak={l_p}");
+    // Pre-fix R picked up L's delay tap via the shared chain state; post-
+    // fix R should stay near silent (some bleed under -40dB is acceptable
+    // — the threshold catches the order-of-magnitude leak the bug caused).
+    assert!(
+        r_p < l_p * 0.1,
+        "master delay must not leak L's signal into R: l_peak={l_p} r_peak={r_p} ratio={}",
+        r_p / l_p
+    );
+}
+
+/// `curve(easing) { … }` envelopes must work the same as `line { … }` in
+/// volume / pan / transpose / swing / quantize transforms. Sprint 376
+/// fixes a silent fallthrough: each native used to downcast only to
+/// `LineEnvelope`, so a `volume(curve { … })` quietly stayed at the
+/// default 1.0. Mirrors `volume_curve_attenuates_like_static_volume` in
+/// the DAW session tests, but exercises the `curve` syntax path.
+#[test]
+fn test_curve_envelope_works_in_volume_transform() {
+    use lovelace::{render_to_samples, RenderConfig};
+    let make = |level_clause: &str| -> String {
+        format!(
+            "synth s = sine(440hz)\n\
+             pattern p = {{ C4:1 }}\n\
+             track t {{ s plays p }}\n\
+             section main {{ t:1bars |> volume({level_clause}) }}\n\
+             song x {{ ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\
+             play(x)\n"
+        )
+    };
+    let cfg = RenderConfig {
+        sample_rate: 44100.0,
+        duration_seconds: 0.5,
+        channels: 2,
+        rng_seed: None,
+    };
+    let dry = render_to_samples(&make("1.0"), &cfg).expect("dry");
+    let line = render_to_samples(&make("line { 0: 0.25, 1bars: 0.25 }"), &cfg).expect("line");
+    let curve = render_to_samples(
+        &make("curve(\"linear\") { 0: 0.25, 1bars: 0.25 }"),
+        &cfg,
+    )
+    .expect("curve");
+    let peak = |b: &[f32]| b.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    let dry_p = peak(&dry);
+    let line_p = peak(&line);
+    let curve_p = peak(&curve);
+    assert!(dry_p > 0.05, "dry should be audible: {dry_p}");
+    // Pre-fix, the curve render matched dry (silent fallthrough to level=1.0).
+    // Post-fix it should match the line render (both at ~0.25× dry peak).
+    assert!(
+        (curve_p / dry_p - 0.25).abs() < 0.05,
+        "curve {{ }} envelope must attenuate like line {{ }} — curve_peak/dry_peak={} (expected ~0.25)",
+        curve_p / dry_p
+    );
+    assert!(
+        (curve_p - line_p).abs() < line_p * 0.1,
+        "curve {{ }} and line {{ }} envelopes should match within 10%: line={line_p} curve={curve_p}"
+    );
+}
+
 #[test]
 fn test_master_chain_with_named_fx_args_renders() {
     let source = r#"

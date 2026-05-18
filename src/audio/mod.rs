@@ -127,15 +127,21 @@ pub struct AudioEngine {
     pub mod_registry: ModulationRegistry,
     /// Explicit master output node (set by play()).
     pub master_output: Option<graph::NodeId>,
-    /// Owned master FX chain — applied post-mix, after `track_mix_*_buffer`
-    /// has been summed. Lives outside the graph (the graph nodes that
-    /// originated this chain are cloned, identical to how `track.effects`
-    /// owns per-track FX). Empty when the user defined no `master { … -> fx }`
-    /// block. Each Processor sees `channels: 1` and is invoked once for L
-    /// and once for R per block — linear FX (EQ, filter, comp, reverb)
-    /// behave correctly; stereo-aware FX (mid/side, wideners) get the
-    /// per-channel approximation, which mirrors how per-track FX work today.
+    /// Owned master FX chain applied to the LEFT channel post-mix. Lives
+    /// outside the graph (the graph nodes that originated this chain are
+    /// cloned, identical to how `track.effects` owns per-track FX). Empty
+    /// when the user defined no `master { … -> fx }` block. Each Processor
+    /// sees `channels: 1`. Stereo-aware FX (mid/side, wideners) get a
+    /// per-channel approximation, matching how per-track FX work today.
     pub master_effects: Vec<Box<dyn graph::Processor>>,
+    /// Parallel chain for the RIGHT channel, cloned from `master_effects`
+    /// at `set_master_effects()` so stateful processors (delay, reverb,
+    /// compressors) don't share internal state across channels — running
+    /// one chain twice (once per channel) leaks L's delay-line / envelope
+    /// state into R. Empty when cloning failed for any FX in the chain;
+    /// in that case the engine falls back to sharing `master_effects`
+    /// across both channels (matches pre-fix behaviour).
+    master_effects_right: Vec<Box<dyn graph::Processor>>,
     /// Reusable mono buffer the per-channel master FX chain processes
     /// into / out of.
     master_effect_buffer: Vec<f32>,
@@ -182,6 +188,7 @@ impl AudioEngine {
             mod_registry: ModulationRegistry::new(),
             master_output: None,
             master_effects: Vec::new(),
+            master_effects_right: Vec::new(),
             master_effect_buffer: vec![0.0; block_size],
             song_duration_samples: None,
         }
@@ -191,7 +198,19 @@ impl AudioEngine {
     /// `OpCode::RegisterMasterFX` after the codegen for a `master { … -> fx }`
     /// block. The processors are owned (already cloned from graph nodes) so
     /// the engine can call them outside the graph's topological process pass.
+    ///
+    /// Also clones a parallel chain for the right channel so stateful FX
+    /// (delay, reverb, compressor) maintain independent state per channel —
+    /// without this, running one chain twice (L then R) leaks state across.
+    /// If any Processor in the chain doesn't support `clone_processor` the
+    /// right chain is left empty and the engine falls back to sharing the
+    /// single chain across both channels.
     pub fn set_master_effects(&mut self, processors: Vec<Box<dyn graph::Processor>>) {
+        self.master_effects_right = processors
+            .iter()
+            .map(|p| p.clone_processor())
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
         self.master_effects = processors;
     }
 
@@ -496,8 +515,17 @@ impl AudioEngine {
                     &mut self.buffers,
                     None,
                 );
+                // Use the cloned right-channel chain when available so
+                // stateful FX keep independent state per channel. Falls
+                // back to the L chain (the pre-fix behaviour) when a
+                // processor in the chain couldn't be cloned.
+                let right_chain = if self.master_effects_right.is_empty() {
+                    &mut self.master_effects
+                } else {
+                    &mut self.master_effects_right
+                };
                 Self::apply_master_effects(
-                    &mut self.master_effects,
+                    right_chain,
                     &mut self.master_effect_buffer,
                     &mut right,
                     sample_rate,

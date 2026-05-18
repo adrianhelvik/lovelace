@@ -715,6 +715,23 @@ impl CurveEnvelope {
         }
     }
 
+    /// Read-only access to the (time_seconds, value) breakpoints — mirrors
+    /// `LineEnvelope::points()`. Used by the pattern-transform branches in
+    /// dispatch.rs (`volume` / `pan` / `transpose` / `swing` / `quantize`)
+    /// so a `curve { … }` envelope can be evaluated at each event's onset
+    /// time, same as `line { … }`. Without this accessor a `|> volume(curve
+    /// (exponential) { … })` would silently fall back to 1.0.
+    pub fn points(&self) -> &[(f64, f64)] {
+        &self.points
+    }
+
+    /// Public version of `interpolate` for callers outside the audio loop
+    /// (the pattern transforms — mirrors `LineEnvelope::value_at`). Uses
+    /// the same eased interpolation `process()` does internally.
+    pub fn value_at(&self, time_seconds: f64) -> f64 {
+        self.interpolate(time_seconds)
+    }
+
     fn interpolate(&self, time: f64) -> f64 {
         if self.points.is_empty() {
             return 0.0;
@@ -797,6 +814,10 @@ impl Processor for CurveEnvelope {
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         Some(Box::new(CurveEnvelope::new(self.points.clone(), self.easing)))
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
     }
 }
 
