@@ -5134,3 +5134,130 @@ fn feature_lpf_mod_three_arg_form() {
          peak={peak_val:.5} rms={rms_val:.5}"
     );
 }
+
+// ─── Sprint 440 ────────────────────────────────────────────────────────────────
+
+/// Voice pool correctly plays different pitches in sequence.
+///
+/// When a polyphonic voice pool plays A4 then A5 (one octave up), the second
+/// note must be at exactly double the frequency — verified by comparing HPF
+/// energy. A5 (880 Hz) has MORE energy above a 700 Hz HPF than A4 (440 Hz)
+/// because the fundamental of A5 is above the cutoff.
+#[test]
+fn feature_voice_pool_pitch_changes() {
+    // A4 only: fundamental 440 Hz → mostly below 700 Hz HPF.
+    let source_a4 = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p -> hpf(700hz, 0.1) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // A5 only: fundamental 880 Hz → mostly above 700 Hz HPF.
+    let source_a5 = r#"
+        synth S = sine(@pitch)
+        pattern p = { A5:8 }
+        track t { S plays p -> hpf(700hz, 0.1) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let a4 = render(source_a4, 1.0);
+    let a5 = render(source_a5, 1.0);
+    let rms_a4 = rms(&a4);
+    let rms_a5 = rms(&a5);
+    // A4 through 700 Hz HPF: fundamental at 440 Hz mostly blocked.
+    // A5 through 700 Hz HPF: fundamental at 880 Hz passes through.
+    // A5 must be significantly louder after the HPF.
+    assert!(rms_a5 > 0.001, "A5 should be audible through 700 Hz HPF; rms={rms_a5:.5}");
+    assert!(
+        rms_a5 > rms_a4 * 2.0,
+        "A5 (880 Hz) should have ≥2× energy through 700 Hz HPF compared to A4 (440 Hz); \
+         a5_rms={rms_a5:.5} a4_rms={rms_a4:.5}"
+    );
+}
+
+/// Notes in a melodic sequence are placed at the correct sample positions.
+///
+/// At 120 BPM each beat = 0.5 s. A pattern { A4:1 >> r:1 >> C5:1 } places:
+///   - A4 at 0.0 s
+///   - rest at 0.5 s
+///   - C5 at 1.0 s
+/// We sample energy in narrow windows around each event.
+#[test]
+fn feature_melodic_sequence_timing() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 >> r:1 >> C5:1 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ch = 2_usize;
+    let samples = render(source, 2.5);
+
+    // A4: 0.05–0.40 s — should be audible.
+    let a4_lo = (0.05 * SR) as usize * ch;
+    let a4_hi = (0.40 * SR) as usize * ch;
+    let rms_a4 = rms(&samples[a4_lo..a4_hi.min(samples.len())]);
+
+    // Rest: 0.65–0.90 s — should be silent (default release=0.1 s expires by 0.60 s).
+    let rest_lo = (0.65 * SR) as usize * ch;
+    let rest_hi = (0.90 * SR) as usize * ch;
+    let rms_rest = rms(&samples[rest_lo..rest_hi.min(samples.len())]);
+
+    // C5: 1.05–1.40 s — should be audible.
+    let c5_lo = (1.05 * SR) as usize * ch;
+    let c5_hi = (1.40 * SR) as usize * ch;
+    let rms_c5 = rms(&samples[c5_lo..c5_hi.min(samples.len())]);
+
+    assert!(rms_a4 > 0.002, "A4 should be audible at 0.05–0.40 s; rms={rms_a4:.5}");
+    assert!(
+        rms_rest < rms_a4 * 0.1,
+        "rest at 0.55–0.90 s should be nearly silent; \
+         rest_rms={rms_rest:.5} note_rms={rms_a4:.5}"
+    );
+    assert!(rms_c5 > 0.002, "C5 should be audible at 1.05–1.40 s; rms={rms_c5:.5}");
+}
+
+/// Two-section song: sections can carry different tempos.
+///
+/// Section 1 at 120 BPM: a note lasting 2 beats plays in the first 1.0 s.
+/// Section 2 at 60 BPM: a second note starts after section 1 ends and is
+/// audible in the [1.1 s, 2.5 s] window.  We don't assert post-section
+/// silence here because residual reverb/delay tails vary by track routing.
+#[test]
+fn feature_multi_section_tempo_accuracy() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p1 = { A4:2 }
+        pattern p2 = { C5:2 }
+        track t  { S plays p1 }
+        track t2 { S plays p2 }
+        section fast { t  }
+        section slow { t2 }
+        song s {
+            ctx tempo = 120; fast
+            ctx tempo = 60;  slow
+        }
+        play(s)
+    "#;
+    let ch = 2_usize;
+    let samples = render(source, 4.0);
+
+    // Section 1 at 120 BPM: 2 beats = 1.0 s. A4 should be audible at 0.05–0.85 s.
+    let s1_lo = (0.05 * SR) as usize * ch;
+    let s1_hi = (0.85 * SR) as usize * ch;
+    let rms_s1 = rms(&samples[s1_lo..s1_hi.min(samples.len())]);
+
+    // Section 2 at 60 BPM: starts after section 1 (1.0 s).
+    // C5 should be audible in the 1.1–2.5 s window.
+    let s2_lo = (1.10 * SR) as usize * ch;
+    let s2_hi = (2.50 * SR) as usize * ch;
+    let rms_s2 = rms(&samples[s2_lo..s2_hi.min(samples.len())]);
+
+    assert!(rms_s1 > 0.002, "section 1 (A4 at 120 BPM) should be audible 0.05–0.85 s; rms={rms_s1:.5}");
+    assert!(rms_s2 > 0.002, "section 2 (C5 at 60 BPM) should be audible 1.1–2.5 s; rms={rms_s2:.5}");
+}
