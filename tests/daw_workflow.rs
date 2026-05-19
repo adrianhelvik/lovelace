@@ -5912,3 +5912,171 @@ fn feature_note_gate_full_duration() {
          rms={rms_mid:.5}"
     );
 }
+
+// ─── Sprint 446 ─────────────────────────────────────────────────────────────
+
+/// `hpf_mod` with a connected LFO creates periodic amplitude variation.
+///
+/// A saw at A4 (440 Hz) passes through `hpf_mod(base=800 Hz, depth=600 Hz)`.
+/// When the LFO is at -1 the cutoff drops to 200 Hz — well below 440 Hz, so
+/// the signal passes.  When the LFO is at +1 the cutoff rises to 1400 Hz —
+/// well above 440 Hz, so the signal is strongly attenuated.
+///
+/// At 3 Hz the LFO completes three cycles per second.  Over 3 seconds we
+/// collect 0.1 s windows and expect the max-window / min-window RMS ratio to
+/// exceed 3×, proving the LFO is actually driving the filter.
+#[test]
+fn feature_lfo_modulates_hpf_cutoff() {
+    let source = r#"
+        synth S {
+            node my_lfo = lfo(3, "sine")
+            out = saw(@pitch) -> hpf_mod(800, my_lfo, 600, 0.0)
+        }
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 3.0);
+    assert_audible_no_clip(&samples, "saw -> hpf_mod with 3 Hz LFO");
+
+    // 0.1 s windows (stereo-interleaved).  Skip the first window (ADSR attack).
+    let win = (0.1 * SR) as usize * 2;
+    let window_rms: Vec<f32> = samples.chunks(win)
+        .filter(|c| c.len() == win)
+        .skip(1)
+        .map(|c| rms(c))
+        .collect();
+
+    let mx = window_rms.iter().cloned().fold(0.0f32, f32::max);
+    let mn = window_rms.iter().cloned()
+        .filter(|&x| x > 0.001)
+        .fold(f32::MAX, f32::min);
+
+    assert!(mn < f32::MAX && mx > 0.0,
+        "hpf_mod+LFO must produce audible windows; mx={mx:.4} mn={mn:.4}");
+    let ratio = mx / mn;
+    assert!(
+        ratio > 3.0,
+        "3 Hz LFO sweeping hpf_mod(800±600 Hz) must create ≥3× amplitude variation; \
+         max/min={ratio:.2} (max={mx:.4} min={mn:.4})"
+    );
+}
+
+/// A compressor with a high ratio produces significantly more gain reduction
+/// than one with ratio ≈ 1:1 (effectively transparent) on the same hot signal.
+///
+/// Signal: saw at A4 through the synth chain (peaks around -18 dBFS ≈ 0.12).
+/// Threshold: -30 dB (0.032 amplitude) — well below the signal, always engaged.
+/// ratio=20 must produce a substantially lower peak than ratio=1.
+#[test]
+fn feature_compressor_ratio_controls_reduction() {
+    // ratio=1.0: transparent — gain_db = threshold + over/1 - env_db = 0, no change.
+    let light = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p -> compressor(-30, 1.0, 0.001, 0.05) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // ratio=20.0: heavy compression.  At -18 dBFS signal, 12 dB over the -30 dB
+    // threshold → gain_db ≈ -(12 * (1 - 1/20)) = -11.4 dB → ~0.27× multiplier.
+    let heavy = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p -> compressor(-30, 20.0, 0.001, 0.05) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_light = render(light, 3.0);
+    let s_heavy = render(heavy, 3.0);
+
+    // Measure peak amplitude in sustained region after attack settles (0.5–2.5 s).
+    let ch = 2_usize;
+    let lo = (0.5 * SR) as usize * ch;
+    let hi = (2.5 * SR) as usize * ch;
+    let peak = |samples: &[f32]| -> f32 {
+        samples[lo.min(samples.len())..hi.min(samples.len())]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0f32, f32::max)
+    };
+
+    let peak_light = peak(&s_light);
+    let peak_heavy = peak(&s_heavy);
+
+    assert!(peak_light > 0.01,
+        "ratio=1 (transparent) compressor must pass signal; peak={peak_light:.4}");
+    assert!(
+        peak_light > peak_heavy * 1.5,
+        "ratio=20 must reduce peak by ≥1.5× vs ratio=1 at -30 dB threshold; \
+         light={peak_light:.4} heavy={peak_heavy:.4}"
+    );
+}
+
+/// Chorus `depth` modulates the delay tap position via an LFO.  When `depth=0`
+/// the delay is fixed and both renders with `depth=0` and `depth=20` use the
+/// same synth/track — the only difference is the delay sweep.  Therefore the
+/// two renders must be *different signals*: the sample-by-sample difference in
+/// the sustained region should be audible.
+///
+/// We also verify the deep-chorus signal is itself audible to rule out
+/// silence masquerading as a passing test.
+#[test]
+fn feature_chorus_depth_creates_variation() {
+    // depth=0, mix=0.5: fixed 20-sample delay — static comb filter.
+    let no_chorus = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p -> chorus(3, 0, 0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // depth=20, mix=0.5: LFO sweeps delay 20→40 samples at 3 Hz — moving comb.
+    let deep_chorus = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p -> chorus(3, 20, 0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_flat = render(no_chorus,   3.0);
+    let s_deep = render(deep_chorus, 3.0);
+
+    assert_audible_no_clip(&s_flat, "saw -> chorus(depth=0, mix=0.5)");
+    assert_audible_no_clip(&s_deep, "saw -> chorus(depth=20, mix=0.5)");
+
+    // The two renders must be distinguishable: measure the RMS of their
+    // sample-by-sample difference in the sustained region (0.5–2.5 s).
+    // depth=0 produces a fixed delay; depth=20 sweeps it — the outputs differ.
+    let ch = 2_usize;
+    let t_lo = (0.5 * SR) as usize * ch;
+    let t_hi = (2.5 * SR) as usize * ch;
+    let a = &s_flat[t_lo.min(s_flat.len())..t_hi.min(s_flat.len())];
+    let b = &s_deep[t_lo.min(s_deep.len())..t_hi.min(s_deep.len())];
+
+    let rms_a  = rms(a);
+    let diff_rms = if a.len() == b.len() {
+        let diff: Vec<f32> = a.iter().zip(b.iter()).map(|(x, y)| x - y).collect();
+        rms(&diff)
+    } else {
+        0.0
+    };
+
+    assert!(rms_a > 0.01,
+        "chorus(depth=0) must produce an audible signal in sustained region; \
+         rms={rms_a:.4}");
+    assert!(
+        diff_rms > rms_a * 0.05,
+        "chorus(depth=20) must diverge from chorus(depth=0) by ≥5% RMS in the \
+         sustained region — depth controls the sweep; \
+         diff_rms={diff_rms:.4} signal_rms={rms_a:.4}"
+    );
+}
