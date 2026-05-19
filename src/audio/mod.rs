@@ -1027,16 +1027,30 @@ impl AudioEngine {
                 let volume = self.tracks[idx].volume;
                 let pan = self.tracks[idx].pan;
                 let (pan_l, pan_r) = Self::constant_power_pan_gains(pan);
-                let gain_l = volume * pan_l;
-                let gain_r = volume * pan_r;
 
-                // Insert a GainNode between the track output and the bus summing
-                // node so the track's volume is applied before the bus effects
-                // chain sees the signal.
+                // The GainNode in the signal graph applies `volume` to the track
+                // audio BEFORE it enters the bus effects chain, so the compressor /
+                // EQ / etc. see the correct pre-fader level.
+                //
+                // The `stereo_gain_l/r` accumulated on the bus represents PAN ONLY
+                // (not pan × volume).  When the bus output is read back into the
+                // L/R mix buffers, the calculation is:
+                //
+                //   L = bus_output × pan_l × master_gain
+                //     = (track_audio × volume) × pan_l × master_gain  ✓
+                //
+                // Previously `gain_l = volume * pan_l` was stored, causing the
+                // volume to be applied a second time:
+                //
+                //   L = (track_audio × volume) × (volume × pan_l) × master_gain
+                //     = track_audio × volume² × pan_l × master_gain  ✗
+                //
+                // The stereo RATIO (L/R) was always correct, but the absolute
+                // level was halved for volume=0.5, quartered for volume=0.25, etc.
                 let gain_node = self.graph.add_node(Box::new(graph::GainNode::new(volume)));
                 self.graph.connect(output_node, gain_node);
 
-                if self.graph.send_to_bus_with_pan(gain_node, bus_name, gain_l, gain_r) {
+                if self.graph.send_to_bus_with_pan(gain_node, bus_name, pan_l, pan_r) {
                     self.tracks[idx].routed_to_bus = true;
                     self.tracks[idx].bus_send_gain_node = Some(gain_node);
                     return true;

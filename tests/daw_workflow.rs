@@ -1825,6 +1825,58 @@ fn feature_bus_effects_via_send() {
 ///
 /// Fix: `set_bus_effects` now uses `extract_chain` to find the chain head, then
 /// wires `summing_node → head → … → tail` so audio flows correctly.
+/// A bus-routed track at non-default volume must reach the correct absolute level.
+///
+/// Regression test for the double-volume bug where `wire_track_to_bus` stored
+/// `volume × pan_l` as the bus stereo gain.  The GainNode in the graph ALREADY
+/// applies volume to the signal, so the post-bus multiplication of the bus
+/// output by `(volume × pan_l)` doubled the volume factor:
+///
+///   L = (signal × volume) × (volume × pan_l) = signal × volume² × pan_l   ✗
+///
+/// The fix stores only `pan_l` in the bus stereo gain, giving:
+///
+///   L = (signal × volume) × pan_l = signal × volume × pan_l   ✓
+///
+/// A track at volume=0.5 through a bus should produce ≈ 50% of the RMS
+/// level of the same track at volume=1.0 (default).
+#[test]
+fn feature_bus_track_volume_single_application() {
+    fn make(use_half_volume: bool) -> String {
+        let vol_transform = if use_half_volume { "t |> volume(0.5)" } else { "t" };
+        format!(r#"
+            synth S = sine(@pitch)
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            bus fx {{
+                inputs: [t]
+                -> lpf(8000hz, 0.0)
+            }}
+            section sec {{ {vol_transform} }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    }
+
+    let full = render(&make(false), 2.0);
+    let half = render(&make(true),  2.0);
+
+    assert_audible_no_clip(&full, "full-volume bus track");
+    assert_audible_no_clip(&half, "half-volume bus track");
+
+    let rms_full = rms(&full);
+    let rms_half = rms(&half);
+    let ratio = rms_half / rms_full.max(1e-6);
+
+    // Should be ≈ 0.5 (±20 % tolerance for non-linear envelope tails).
+    // Before the fix this was ≈ 0.25 (volume applied twice).
+    assert!(
+        ratio > 0.35 && ratio < 0.70,
+        "bus-routed track at volume=0.5 should produce ~50% RMS: \
+         ratio={ratio:.3} (expected 0.35–0.70)"
+    );
+}
+
 #[test]
 fn feature_bus_multi_fx_chain_is_audible() {
     // Two effects in sequence: lpf then a mild compressor.
