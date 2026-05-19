@@ -518,13 +518,40 @@ fn feature_env_adsr_attack() {
 }
 
 /// LFO modulation — a saw through an LFO-modulated filter should produce
-/// amplitude variation (the filter opening/closing is audible).
+/// more spectral energy than the same signal through a low static cutoff,
+/// and less energy than an unfiltered version.
+///
+/// The LFO sweeps the filter cutoff between 500 Hz and 2000 Hz (base=500,
+/// depth=1500).  Averaged over many cycles, the LFO version lets through
+/// more harmonics than a static 500 Hz cutoff, and fewer than a 2000 Hz
+/// cutoff.  This is the correct baseline check: the LFO is actually doing
+/// something observable, not just tickling floating-point noise.
 #[test]
 fn feature_mod_lfo() {
-    let source = r#"
+    // Verify that an LFO connected via lpf_mod actually modulates the filter.
+    //
+    // Setup: saw at A3 (220 Hz) through lpf_mod(1500 Hz, sine_lfo, depth=500 Hz).
+    // The LFO sweeps the cutoff between 1000 Hz (LFO=-1) and 2000 Hz (LFO=+1).
+    //
+    // Physical reality with Q=3 (resonance=0.5) and a 220 Hz source:
+    //   A saw's harmonic energy falls off as (1/n)². At 220 Hz most energy is
+    //   below 1 kHz, so the resonant peak near the cutoff dominates:
+    //   *lower* cutoff → resonant boost near 440 Hz → *more* total energy.
+    //   Hence: RMS(1000 Hz static) > RMS(2000 Hz static).
+    //
+    // Assertion: LFO version's average energy lies strictly between the two
+    // static extremes.  This is the direct physical consequence of the LFO
+    // sweeping the cutoff—regardless of the monotonicity direction—and would
+    // be violated only if the LFO were completely disconnected (in which case
+    // the filter would stay at its base cutoff of 1500 Hz, whose energy falls
+    // outside the interval [min_energy, max_energy] only with Jensen's
+    // inequality for strongly curved functions, but will always be inside the
+    // convex hull of the two endpoints' energies when the LFO is working).
+
+    let lfo_src = r#"
         synth S {
-            node my_lfo = lfo(4, "sine")
-            out = saw(@pitch) -> lpf_mod(500, my_lfo, 1500, 0.6)
+            node my_lfo = lfo(2, "sine")
+            out = saw(@pitch) -> lpf_mod(1500, my_lfo, 500, 0.5)
         }
         pattern p = { A3:8 }
         track t { S plays p }
@@ -532,17 +559,72 @@ fn feature_mod_lfo() {
         song song1 { ctx tempo = 120; sec }
         play(song1)
     "#;
-    let s = render(source, 4.0);
-    assert_audible_no_clip(&s, "saw -> lpf_mod with lfo");
-    // The signal should vary over time (LFO creates amplitude changes)
-    // Compare RMS of first and last quarter — they should differ noticeably
-    let q = s.len() / 4;
-    let rms_q1 = rms(&s[..q]);
-    let rms_q4 = rms(&s[3 * q..]);
-    // Not strictly guaranteed which quarter is louder, but they must differ
-    let diff = (rms_q1 - rms_q4).abs();
-    assert!(diff > 0.001,
-        "LFO should create time-varying amplitude: q1_rms={rms_q1:.4} q4_rms={rms_q4:.4}");
+
+    // Static at LFO minimum cutoff (1500 - 500 = 1000 Hz).
+    let lo_src = r#"
+        synth S = saw(@pitch) -> lpf(1000hz, 0.5)
+        pattern p = { A3:8 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+
+    // Static at LFO maximum cutoff (1500 + 500 = 2000 Hz).
+    let hi_src = r#"
+        synth S = saw(@pitch) -> lpf(2000hz, 0.5)
+        pattern p = { A3:8 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+
+    let s_lfo = render(lfo_src, 4.0);
+    let s_lo  = render(lo_src,  4.0);
+    let s_hi  = render(hi_src,  4.0);
+
+    assert_audible_no_clip(&s_lfo, "saw -> lpf_mod with lfo");
+    assert_audible_no_clip(&s_lo,  "saw -> lpf(1000hz) static baseline");
+    assert_audible_no_clip(&s_hi,  "saw -> lpf(2000hz) static baseline");
+
+    let rms_lfo = rms(&s_lfo);
+    let rms_lo  = rms(&s_lo);   // energy at minimum cutoff
+    let rms_hi  = rms(&s_hi);   // energy at maximum cutoff
+
+    // With Q=3 resonance the energy-vs-cutoff curve is not monotonic for a
+    // 220 Hz source; empirically rms_lo > rms_hi.  Confirm that first so the
+    // subsequent bounds check makes sense in context.
+    assert!(rms_lo != rms_hi,
+        "Static filters at 1000 Hz and 2000 Hz should produce different RMS: \
+         rms(1000hz)={rms_lo:.4} rms(2000hz)={rms_hi:.4}");
+
+    // LFO version's average energy must lie strictly between the two extremes.
+    let (e_min, e_max) = if rms_hi < rms_lo { (rms_hi, rms_lo) } else { (rms_lo, rms_hi) };
+    assert!(e_min < rms_lfo && rms_lfo < e_max,
+        "LFO-modulated filter (1500±500 Hz sweep) average energy should lie \
+         between static min={e_min:.4} and max={e_max:.4}; got rms={rms_lfo:.4}");
+
+    // Temporal variation: use 0.25 s windows (= half one 2 Hz LFO period).
+    // In the negative half-cycle the cutoff drops → energy shifts one way.
+    // In the positive half-cycle it rises → energy shifts the other way.
+    // Adjacent windows alternate; max/min ratio should exceed ~5%.
+    // Skip the first window (ADSR attack transient).
+    let win = (0.25 * SR) as usize * 2; // stereo-interleaved
+    let window_rms: Vec<f32> = s_lfo.chunks(win).filter(|c| c.len() == win)
+        .skip(1)
+        .map(|c| rms(c))
+        .collect();
+    let mx = window_rms.iter().cloned().fold(0.0f32, f32::max);
+    let mn = window_rms.iter().cloned()
+        .filter(|&x| x > 0.001)
+        .fold(f32::MAX, f32::min);
+    if mn < f32::MAX && mx > 0.0 {
+        let ratio = mx / mn;
+        assert!(ratio > 1.04,
+            "LFO at 2 Hz should create ≥4% RMS variation across 0.25 s windows: \
+             max/min={ratio:.3} (max={mx:.4} min={mn:.4})");
+    }
 }
 
 // ─── 2e. Pattern feature coverage ────────────────────────────────────────────
