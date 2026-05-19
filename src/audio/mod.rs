@@ -849,14 +849,11 @@ impl AudioEngine {
                     .and_then(|t| t.voice_node);
 
                 // Per-event pan overrides the track's static pan when present
-                // (PL-000021 fix — sprint 369). Set the track's pan immediately
-                // so the audio rendering for this note's sustain uses the
-                // curve-sampled value. Falls back to the track's existing
-                // static pan when None.
-                if let (Some(p), Some(idx)) = (pan, track_idx) {
-                    if let Some(track) = self.tracks.get_mut(idx) {
-                        track.pan = p.clamp(-1.0, 1.0);
-                    }
+                // (PL-000021 fix — sprint 369). Use set_track_pan (not a bare
+                // field write) so bus-routed tracks' GainNodes are also updated —
+                // a bare write only affected the legacy accumulation path.
+                if let (Some(p), Some(tid)) = (pan, track_id) {
+                    self.set_track_pan(tid, p);
                 }
 
                 if let Some(node_id) = voice_node {
