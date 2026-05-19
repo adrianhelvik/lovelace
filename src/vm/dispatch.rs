@@ -1666,7 +1666,7 @@ impl VM {
     /// Register audio-related native functions (oscillators, filters, etc.)
     fn register_audio_natives(&mut self) {
         use crate::audio::modulation::{Lfo, LfoShape, ModulatedProcessor};
-        use crate::stdlib::{Saw, Sine, Square, Triangle, Glottal, Pluck, Noise, PinkNoise, Lpf, Hpf, Bpf, CombFilter};
+        use crate::stdlib::{Saw, Sine, Square, Triangle, Glottal, Pluck, Noise, PinkNoise, Lpf, Hpf, Bpf, CombFilter, Svf, FilterMode};
 
         // Oscillators - create graph nodes, return Signal
         self.define_native("saw", 1, |vm, args| {
@@ -2060,6 +2060,21 @@ impl VM {
                     Box::new(Bpf::new(freq, q))
                 }
             };
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // State-variable filter: svf(cutoff_hz, resonance)
+        // resonance in [0.0, 1.0]: 0.0 = heavily damped (Q≈0.5), 1.0 = self-oscillating.
+        // Defaults to lowpass mode.
+        self.define_native("svf", 2, |vm, args| {
+            let freq = args[0].as_float().unwrap_or(1000.0);
+            let res  = args[1].as_float().unwrap_or(0.5).clamp(0.0, 1.0);
+            let processor = Box::new(Svf::new(freq, res, FilterMode::Lowpass));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;

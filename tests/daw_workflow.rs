@@ -459,11 +459,54 @@ fn feature_filter_bpf() {
     assert_audible_no_clip(&s, "noise -> bpf");
 }
 
-/// SVF (state-variable filter) should pass signal through.
+/// SVF (state-variable filter) must actually attenuate signal above cutoff.
+///
+/// `svf(300hz, 0.5)` is a lowpass at 300 Hz — A4 at 440 Hz is above the
+/// cutoff, so the output should be significantly quieter than the dry saw.
+/// This test guards against the SVF being silently ignored (not registered
+/// as a native function), which previously let the signal pass unchanged.
 #[test]
 fn feature_filter_svf() {
-    let (_, wet) = filter_test("saw(@pitch)", "svf(800hz, 0.7)");
-    assert_audible_no_clip(&wet, "saw -> svf");
+    let (dry, wet) = filter_test("saw(@pitch)", "svf(300hz, 0.5)");
+    assert_audible_no_clip(&wet, "saw -> svf(300hz)");
+    assert!(
+        rms(&wet) < rms(&dry) * 0.9,
+        "svf(300hz) should attenuate A4 (440 Hz): dry_rms={:.4} svf_rms={:.4}",
+        rms(&dry), rms(&wet)
+    );
+}
+
+/// SVF resonance peak creates extra energy at the cutoff frequency.
+///
+/// A high-resonance SVF (res≈0.95) on white noise concentrates energy into a
+/// sharp peak at the cutoff, raising total RMS above the low-resonance version.
+/// Comparing identical noise sources filtered at 1000 Hz with high vs low Q
+/// should show the high-Q version is measurably louder (≥10% more RMS).
+#[test]
+fn feature_filter_svf_resonance_boosts_cutoff_energy() {
+    let make = |res: f32| format!(r#"
+        synth S = noise("white") -> svf(1000hz, {res})
+        pattern p = {{ A4:2 }}
+        track t {{ S plays p }}
+        section sec {{ t }}
+        song s {{ ctx tempo = 120; sec }}
+        play(s)
+    "#);
+
+    let lo_q = render(&make(0.05), 1.5);
+    let hi_q = render(&make(0.95), 1.5);
+
+    let rms_lo = rms(&lo_q);
+    let rms_hi = rms(&hi_q);
+
+    // High resonance should boost the output RMS via the resonant peak.
+    assert!(
+        rms_hi > rms_lo * 1.10,
+        "svf resonance=0.95 should have more energy than resonance=0.05; \
+         lo_rms={rms_lo:.5} hi_rms={rms_hi:.5}"
+    );
+    // Both must be audible.
+    assert!(rms_lo > 0.001, "low-resonance SVF output must be audible; rms={rms_lo:.5}");
 }
 
 // ─── 2c. Effects coverage ────────────────────────────────────────────────────
@@ -4547,4 +4590,3 @@ fn timing_rest_duration_at_60_bpm() {
          got rms={rms_note:.5}"
     );
 }
-
