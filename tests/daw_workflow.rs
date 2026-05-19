@@ -1739,6 +1739,36 @@ fn feature_bus_effects_applied_to_routed_tracks() {
     );
 }
 
+/// Bus-routed tracks must preserve the pan set in the section block.
+/// A synth track panned hard-left that runs through a bus should still
+/// produce significantly more energy in the left channel than the right.
+#[test]
+fn feature_bus_routed_track_stereo_pan() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        bus fx {
+            inputs: [t]
+            -> lpf(2000hz, 0.0)
+        }
+        section sec { t |> pan(-0.9) }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 2.0);
+    let left:  Vec<f32> = samples.iter().copied().step_by(2).collect();
+    let right: Vec<f32> = samples.iter().skip(1).copied().step_by(2).collect();
+    let l_rms = rms(&left);
+    let r_rms = rms(&right);
+    assert!(
+        l_rms > r_rms * 1.5,
+        "bus-routed track panned -0.9 should dominate the left channel: \
+         L={l_rms:.4}, R={r_rms:.4} (ratio L/R={:.2})",
+        if r_rms > 0.0 { l_rms / r_rms } else { f32::INFINITY }
+    );
+}
+
 // Imperative send(track, bus) style should produce the same filtering
 // as the declarative `bus { inputs: [...] }` style.
 #[test]
@@ -1782,6 +1812,111 @@ fn feature_bus_effects_via_send() {
         rms_wet < rms_dry * 0.70,
         "send(track, bus) with lpf(500hz) should reduce RMS by ≥30%: \
          dry={rms_dry:.4}, wet={rms_wet:.4}"
+    );
+}
+
+/// A bus with TWO OR MORE effects in its chain must not be silent.
+///
+/// Regression test for the bug where `set_bus_effects` connected
+/// `summing_node → TAIL` (the last effect) instead of `summing_node → HEAD`
+/// (the first effect).  With 2+ FX the head had no input and produced silence;
+/// the tail summed silence from the head with silence from the unconnected summing
+/// path and output nothing.
+///
+/// Fix: `set_bus_effects` now uses `extract_chain` to find the chain head, then
+/// wires `summing_node → head → … → tail` so audio flows correctly.
+#[test]
+fn feature_bus_multi_fx_chain_is_audible() {
+    // Two effects in sequence: lpf then a mild compressor.
+    // Either effect alone is not enough to silence the signal.
+    let source = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        bus fx {
+            inputs: [t]
+            -> lpf(8000hz, 0.0) -> compress(ratio: 2.0, threshold: -12db)
+        }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 2.0);
+    assert_audible_no_clip(&samples, "bus with 2-node FX chain (lpf + compress)");
+}
+
+/// A master block with an effects chain must audibly process the mix.
+///
+/// Regression test for the bug where `MakeMaster` pushed `Signal(SignalId(0))`
+/// and the codegen emitted an `Arrow` connecting that sentinel to the FX chain
+/// TAIL.  In a fresh test process NodeId(0) IS a real graph node, so the Arrow
+/// succeeded and injected NodeId(0) as the last input to `limit_node`.
+/// `extract_chain` then followed that spurious edge and produced a processor
+/// list containing only NodeId(0)'s processor and `limit` — skipping every
+/// effect in between — or the cloned processors were wrong entirely.
+///
+/// Fix: `MakeMaster` now pushes `Value::None` and the codegen no longer emits
+/// an Arrow; `RegisterMasterFX` pops two values (the tail + the sentinel),
+/// runs `extract_chain` from the tail, and the walk stops naturally at the
+/// head (which has no inputs).
+#[test]
+fn feature_master_fx_chain_processes_mix() {
+    // Baseline: same synth without a master FX chain.
+    let source_plain = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    // With a 2-effect master FX chain: a moderate compressor followed by
+    // a very tight limiter at -20 dB ceiling.  The limiter should noticeably
+    // reduce peak amplitude, confirming the chain ran.
+    let source_limited = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        master {
+            mix [t: 0db]
+            -> compress(ratio: 3.0, threshold: -12db)
+            -> limit(ceiling: -20db)
+        }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let plain   = render(source_plain,   2.0);
+    let limited = render(source_limited, 2.0);
+
+    assert_audible_no_clip(&plain, "plain (no master FX)");
+    // The output must still be audible — a broken chain would be silent.
+    assert_audible_no_clip(&limited, "master FX chain (compress + limit at -20dB)");
+
+    let peak_plain   = plain.iter().copied().map(f32::abs).fold(0.0_f32, f32::max);
+    let peak_limited = limited.iter().copied().map(f32::abs).fold(0.0_f32, f32::max);
+
+    // The -20 dB limiter ceiling is 10^(-20/20) = 0.1.
+    // Two things must hold:
+    //
+    // 1. The limited peak must not exceed the ceiling (±1 LSB rounding slack).
+    //    This proves the limiter ran. A broken/missing FX chain would let the
+    //    plain signal through with peak > 0.1 (as measured here: 0.1645).
+    //
+    // 2. The limited peak must be lower than the plain peak, confirming the
+    //    chain actually clipped/attenuated something.
+    let ceiling_linear = 10.0_f32.powf(-20.0 / 20.0); // ≈ 0.1
+    assert!(
+        peak_limited <= ceiling_linear + 0.01,
+        "master FX limit(-20dB) should hold peak ≤ 0.11: \
+         limited_peak={peak_limited:.4} (ceiling={ceiling_linear:.4})"
+    );
+    assert!(
+        peak_limited < peak_plain,
+        "master FX chain should reduce peak: \
+         plain_peak={peak_plain:.4}, limited_peak={peak_limited:.4}"
     );
 }
 

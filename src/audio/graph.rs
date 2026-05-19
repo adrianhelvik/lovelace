@@ -223,8 +223,14 @@ pub struct BusNode {
     pub summing_node: NodeId,
     /// Nodes that feed into this bus.
     pub inputs: Vec<NodeId>,
-    /// Optional effect chain applied to the bus output.
+    /// Tail (output end) of the FX chain applied to the bus output.
+    /// `get_bus_output` returns this, or `summing_node` when None.
     pub effect_chain: Option<NodeId>,
+    /// Head (input end) of the FX chain — the node that `summing_node` feeds
+    /// into. Stored separately so `set_bus_effects` can disconnect the correct
+    /// node on replacement without re-running `extract_chain` after the
+    /// summing→head edge has already been added (which would confuse the walk).
+    pub effect_chain_head: Option<NodeId>,
     /// Accumulated left-channel stereo gain across all contributing tracks.
     /// Set by `send_to_bus_with_pan`. The audio engine uses this to produce
     /// the correct stereo image when reading the bus output into the L/R mix.
@@ -666,6 +672,7 @@ impl SignalGraph {
                 summing_node,
                 inputs: Vec::new(),
                 effect_chain: None,
+                effect_chain_head: None,
                 stereo_gain_l: 0.0,
                 stereo_gain_r: 0.0,
             },
@@ -731,26 +738,49 @@ impl SignalGraph {
     /// Returns true if the bus existed and was updated.
     #[must_use = "false means the named bus does not exist and no effects were attached"]
     pub fn set_bus_effects(&mut self, bus_name: &str, effect_node: NodeId) -> bool {
-        let (summing_node, old_effect) = if let Some(bus) = self.busses.get_mut(bus_name) {
-            let old = bus.effect_chain;
+        // Fetch the bus metadata we need before any mutation.
+        // Crucially, we read `effect_chain_head` (not `effect_chain`) because
+        // audio flows summing_node → HEAD → … → TAIL.  The previous
+        // implementation wired summing_node to the TAIL, so any multi-node FX
+        // chain had its head starved of input and produced silence.
+        let (summing_node, old_head, replacing) = if let Some(bus) = self.busses.get_mut(bus_name) {
+            let old_head = bus.effect_chain_head;
+            let replacing = bus.effect_chain.is_some_and(|t| t != effect_node);
             bus.effect_chain = Some(effect_node);
-            (Some(bus.summing_node), old)
+            (Some(bus.summing_node), old_head, replacing)
         } else {
-            (None, None)
+            (None, None, false)
         };
 
-        if let Some(summing_node) = summing_node {
-            // Replace existing effect-chain link if this bus already had one.
-            if let Some(old) = old_effect {
-                if old != effect_node {
-                    self.disconnect(summing_node, old);
-                }
+        let summing_node = match summing_node {
+            Some(n) => n,
+            None => return false,
+        };
+
+        // Disconnect summing_node from the HEAD of the old chain on replacement.
+        // We stored the head separately so this lookup is O(1) and doesn't
+        // walk into the graph after the summing→head edge was already added.
+        if replacing {
+            if let Some(old_head) = old_head {
+                self.disconnect(summing_node, old_head);
             }
-            self.connect(summing_node, effect_node);
-            true
-        } else {
-            false
         }
+
+        // Walk backward from the new tail to find the head (first node in the
+        // chain), then wire summing_node → head so audio flows correctly:
+        //   summing_node → head → … → effect_node (tail / bus output)
+        // At this point summing_node is NOT yet connected to the new chain, so
+        // extract_chain's backward walk is unambiguous.
+        let new_chain = self.extract_chain(effect_node);
+        let new_head = new_chain.first().copied().unwrap_or(effect_node);
+
+        // Persist the head so the next replacement can disconnect cleanly.
+        if let Some(bus) = self.busses.get_mut(bus_name) {
+            bus.effect_chain_head = Some(new_head);
+        }
+
+        self.connect(summing_node, new_head);
+        true
     }
 
     /// Override the bus output node without rewiring the existing bus chain.

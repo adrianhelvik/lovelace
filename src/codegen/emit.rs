@@ -463,13 +463,18 @@ impl Compiler {
                 // Emit MakeMaster opcode
                 self.emit_byte(OpCode::MakeMaster as u8, line);
 
-                // If there are effects, compile and apply them. After the
-                // Arrow chain leaves the FX-chain tail Signal on the stack,
-                // RegisterMasterFX clones the chain into the engine's owned
-                // post-mix master FX list (PL-000009 plumbing).
+                // If there are effects, compile the FX chain and register it.
+                // Stack contract (RegisterMasterFX pops TWO values):
+                //   [ … | None (sentinel from MakeMaster) | Signal(tail_id) ]
+                //
+                // Do NOT emit Arrow between MakeMaster and compile_expr(effects):
+                // the old approach wired a sentinel Signal(0) into the FX chain
+                // tail, corrupting extract_chain's backward walk when NodeId(0)
+                // happened to exist in the graph (fresh test process).  The FX
+                // chain is self-contained — its head naturally has no inputs,
+                // so extract_chain stops correctly without a source sentinel.
                 if let Some(effects) = &master.effects {
                     self.compile_expr(&effects.node, effects.span.start.line)?;
-                    self.emit_byte(OpCode::Arrow as u8, line);
                     self.emit_byte(OpCode::RegisterMasterFX as u8, line);
                 }
 

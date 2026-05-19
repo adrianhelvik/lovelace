@@ -4736,13 +4736,21 @@ impl VM {
                 }
 
                 OpCode::RegisterMasterFX => {
-                    // Pop the FX chain tail (Signal) and clone its
-                    // processors into the engine's owned `master_effects`
-                    // chain so they run post-mix in AudioEngine::process().
-                    // PL-000009 plumbing — closes the gap where
-                    // `master { mix -> fx }` previously parsed/connected in
-                    // the graph but never reached audible output.
+                    // Pop the FX chain tail (Signal) and the sentinel pushed by
+                    // MakeMaster.  The codegen emits these two opcodes back-to-
+                    // back (no Arrow in between) so the stack holds:
+                    //   [ … | MakeMaster_sentinel | Signal(limit_id) ]
+                    //                                  ↑ pop first (tail)
+                    //              ↑ pop second (sentinel, discard)
+                    //
+                    // The old design used Signal(0) as the sentinel and emitted
+                    // an explicit Arrow that wired NodeId(0) into the FX chain.
+                    // If NodeId(0) existed in the graph (fresh test process) it
+                    // became the last input of limit_node, causing extract_chain
+                    // to walk the wrong path and produce an incomplete processor
+                    // list.  Removing the Arrow fixes that entirely.
                     let tail = self.stack.pop();
+                    let _sentinel = self.stack.pop(); // MakeMaster pushes Value::None
                     let tail_signal = match &tail {
                         Value::Signal(s) => *s,
                         other => {
@@ -4757,6 +4765,10 @@ impl VM {
                         .as_mut()
                         .ok_or_else(|| RuntimeError::new("no audio engine"))?;
                     use crate::audio::NodeId;
+                    // extract_chain walks backward from tail (e.g. limit_node)
+                    // through the Arrow-connected FX chain to its head (e.g. eq).
+                    // Because no source was wired into the head, the walk stops
+                    // naturally there — the chain is exactly the user's FX list.
                     let chain = audio.graph.extract_chain(NodeId(tail_signal.0));
                     let mut processors: Vec<Box<dyn crate::audio::Processor>> = Vec::new();
                     for &node_id in &chain {
@@ -4767,18 +4779,17 @@ impl VM {
                         }
                     }
                     audio.set_master_effects(processors);
-                    // Preserve stack discipline — chained pipelines may
-                    // expect a value here; push the tail back.
-                    self.stack.push(tail);
+                    // Push the sentinel back so DefineGlobal has one value to
+                    // consume (master block result is not used by user code).
+                    self.stack.push(Value::None);
                 }
 
                 OpCode::MakeMaster => {
                     // Pop the mix configuration from stack
                     let mix = self.stack.pop();
 
-                    // Create master output mixing configuration
+                    // Register master levels (bus/track name → dB gain).
                     if let Some(audio) = &mut self.audio {
-                        // Mix is an object with bus/track names and levels
                         if let Value::Object(fields) = &mix {
                             for (name, level) in fields.iter() {
                                 let level_db = match level {
@@ -4791,8 +4802,13 @@ impl VM {
                         }
                     }
 
-                    // Create a master signal value
-                    self.stack.push(Value::Signal(SignalId(0))); // Master is always ID 0
+                    // Push a sentinel so RegisterMasterFX (when present) has a
+                    // second value to pop.  Value::None is safe — user code never
+                    // reads the master block's return value.
+                    // (Previously this pushed Signal(SignalId(0)), which caused
+                    // an explicit Arrow to wire NodeId(0) into the FX chain tail,
+                    // corrupting extract_chain's backward walk.)
+                    self.stack.push(Value::None);
                 }
 
                 OpCode::MakeLineEnvelope => {
