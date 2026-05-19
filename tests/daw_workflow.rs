@@ -2939,6 +2939,40 @@ fn feature_osc_fm_synthesis() {
         rms(&dry), rms(&fm));
 }
 
+/// Higher FM depth produces more sideband energy.
+///
+/// `fm(carrier, modulator, depth_hz)` scales the modulator signal by `depth_hz`
+/// before adding it to the carrier's instantaneous frequency.  A higher depth
+/// pushes more energy into sidebands, which we measure by comparing HPF output.
+/// depth=2000 should have clearly more energy above 700 Hz than depth=100.
+#[test]
+fn feature_fm_depth_scales_sidebands() {
+    let make = |depth: u32| format!(r#"
+        synth S = fm(sine(@pitch), sine(220hz), {depth}) -> hpf(700hz, 0.0)
+        pattern p = {{ A4:2 }}
+        track t {{ S plays p }}
+        section sec {{ t }}
+        song song1 {{ ctx tempo = 120; sec }}
+        play(song1)
+    "#);
+
+    let shallow = render(&make(50),   2.0);
+    let deep    = render(&make(2000), 2.0);
+
+    let rms_shallow = rms(&shallow);
+    let rms_deep    = rms(&deep);
+
+    // Deep FM modulation should push substantially more energy past the HPF.
+    assert!(
+        rms_deep > rms_shallow * 1.5,
+        "deeper FM depth should produce more sideband energy above 700 Hz; \
+         depth=50 rms={rms_shallow:.5} depth=2000 rms={rms_deep:.5}"
+    );
+    // The deep version must be audible (not degenerate).
+    assert!(rms_deep > 0.001,
+        "deep FM output must be audible; rms={rms_deep:.5}");
+}
+
 /// Chord with a per-chord velocity attribute should be significantly quieter
 /// than the same chord at the default velocity (0.8).
 #[test]
