@@ -3548,6 +3548,129 @@ fn feature_chord_two_voices_add_energy() {
     );
 }
 
+// ─── Sprint 424: Exciter / Transient / DeEsser / Ladder integration ──────────
+//
+// Four more processors with no integration tests.  All tests are smoke-tests
+// (audible output, no clip, no panic) because the subtle shaping these
+// processors perform is hard to assert without reference renders; the important
+// guarantee is that none of them silently break or crash when wired up through
+// the full DSL → graph → process pipeline.
+
+/// `exciter(0.7)` adds harmonic saturation above the cutoff frequency.
+/// The output must be audible, unclipped, and differ in RMS from the dry
+/// signal (confirming the exciter changes the signal rather than passing it
+/// through unchanged).
+#[test]
+fn feature_fx_exciter_renders_audibly() {
+    let make = |with_fx: bool| {
+        // exciter(amount, cutoff_hz, mix, color) — positional.
+        let chain = if with_fx { "-> exciter(0.7, 4500, 1.0)" } else { "" };
+        format!(r#"
+            synth S = saw(@pitch) {chain}
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+    let dry      = render(&make(false), 2.0);
+    let excited  = render(&make(true),  2.0);
+
+    assert_audible_no_clip(&excited, "exciter(0.7, 4500Hz)");
+
+    let ch = 2_usize;
+    let lo = (0.3 * SR) as usize * ch;
+    let hi = (1.5 * SR) as usize * ch;
+    let rms_dry = rms(&dry    [lo.min(dry.len())    ..hi.min(dry.len())]);
+    let rms_exc = rms(&excited[lo.min(excited.len())..hi.min(excited.len())]);
+    // Exciter adds harmonics; RMS must differ from dry by at least 2%.
+    let ratio = (rms_exc - rms_dry).abs() / rms_dry.max(1e-10);
+    assert!(
+        ratio > 0.02,
+        "exciter should change the signal RMS (≥2% diff); \
+         dry={rms_dry:.4} excited={rms_exc:.4} ratio={ratio:.3}"
+    );
+}
+
+/// `transient(1.0, -0.5)` boosts the note attack and reduces sustain.
+/// This is a smoke-test that confirms the Transient processor doesn't
+/// panic, produce silence, or clip through the full render pipeline.
+#[test]
+fn feature_fx_transient_renders_audibly() {
+    let source = r#"
+        synth S = sine(@pitch) -> transient(1.0, -0.5, 1.0)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 2.0);
+    assert_audible_no_clip(&samples, "transient(attack=1.0, sustain=-0.5)");
+}
+
+/// `deess(6000, -26)` (default cutoff + threshold) applied to a saw wave.
+/// The de-esser targets sibilance above 6 kHz.  Since a saw wave has
+/// continuous high-frequency content, the de-esser's compressor will engage
+/// and slightly attenuate the signal.  The output must be audible and unclipped.
+#[test]
+fn feature_fx_deess_renders_audibly() {
+    let source = r#"
+        synth S = saw(@pitch) -> deess(6000, -26, 4.0, 0.002, 0.08, 1.0)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 2.0);
+    assert_audible_no_clip(&samples, "deess(6kHz, threshold=-26dB)");
+}
+
+/// `ladder(500, 0.5)` (4-pole Moog LP at 500 Hz, resonance=0.5) on a saw wave
+/// must attenuate the signal less than a full-cut filter but more than nothing.
+///
+/// We verify this by comparing RMS of the filtered signal against the dry saw:
+/// the filtered version should be quieter (highs removed) but still clearly
+/// audible (the fundamental at 440 Hz passes the 500 Hz cutoff).
+#[test]
+fn feature_fx_ladder_attenuates_highs() {
+    let make = |with_filter: bool| {
+        let chain = if with_filter { "-> ladder(500, 0.5)" } else { "" };
+        format!(r#"
+            synth S = saw(@pitch) {chain}
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+    let dry      = render(&make(false), 2.0);
+    let filtered = render(&make(true),  2.0);
+
+    assert_audible_no_clip(&filtered, "ladder(500Hz, res=0.5) on saw");
+
+    let ch = 2_usize;
+    let lo = (0.3 * SR) as usize * ch;
+    let hi = (1.5 * SR) as usize * ch;
+    let rms_dry  = rms(&dry     [lo.min(dry.len())     ..hi.min(dry.len())]);
+    let rms_filt = rms(&filtered[lo.min(filtered.len())..hi.min(filtered.len())]);
+
+    // Ladder LP at 500 Hz removes most saw harmonics → RMS should drop.
+    assert!(
+        rms_filt < rms_dry * 0.9,
+        "ladder(500Hz) LP should reduce saw RMS by ≥10%; \
+         dry={rms_dry:.4} filtered={rms_filt:.4}"
+    );
+    // But the 440 Hz fundamental survives → still audible.
+    assert!(
+        rms_filt > 0.005,
+        "ladder filter must not kill the signal entirely; rms={rms_filt:.4}"
+    );
+}
+
 // ─── Sprint 423: Gate / Wavefolder / Doubler / Stutter integration ───────────
 //
 // Four FX processors — Gate, Wavefolder, Doubler, Stutter — have NO integration
