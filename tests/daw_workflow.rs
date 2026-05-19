@@ -241,6 +241,40 @@ fn feature_osc_noise() {
     assert_audible_no_clip(&s, "white noise");
 }
 
+/// Pink noise should have less high-frequency energy than white noise.
+///
+/// Both are broadband, but pink noise rolls off at -3 dB/octave.  We verify
+/// this by comparing the RMS of both filtered through a 4 kHz HPF — the pink
+/// noise filtered output should be measurably quieter than the white noise one.
+#[test]
+fn feature_osc_pink_noise_has_less_highs_than_white() {
+    let make = |color: &str| {
+        // HPF at 4 kHz to isolate high-frequency content.
+        format!(r#"
+            synth S = noise("{color}") -> hpf(4000hz, 0.0)
+            pattern p = {{ A4:2 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 60; sec }}
+            play(s)
+        "#)
+    };
+    let white_hf = render(&make("white"), 2.0);
+    let pink_hf  = render(&make("pink"),  2.0);
+
+    let rms_white = rms(&white_hf);
+    let rms_pink  = rms(&pink_hf);
+
+    // Pink noise's -3 dB/octave rolloff means significantly less energy above 4 kHz.
+    assert!(
+        rms_pink < rms_white * 0.90,
+        "pink noise should have less high-frequency energy than white noise; \
+         white_hf_rms={rms_white:.4} pink_hf_rms={rms_pink:.4}"
+    );
+    // Both must still be audible (the noise is generating something).
+    assert!(rms_pink > 0.001, "pink noise must have some high-frequency content; rms={rms_pink:.4}");
+}
+
 /// Supersaw (detuned unison saw) should be louder/richer than a single saw for
 /// the same note — test that it produces non-zero output.
 #[test]
