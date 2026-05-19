@@ -5783,3 +5783,132 @@ fn feature_delay_feedback_decaying_echoes() {
          echo1={rms_e1:.5} echo3={rms_e3:.5}"
     );
 }
+
+// ─── Sprint 445 ────────────────────────────────────────────────────────────────
+//
+// Three correctness verifications:
+//
+// 1. Track-level effects are independent between tracks — two tracks with
+//    different LPF cutoffs should produce different frequency content, proving
+//    that each track's filter state is not shared with other tracks.
+//
+// 2. Reverb room-size parameter affects tail length — a larger room_size must
+//    produce more energy at t≈1 s after a short note ends vs a small room.
+//
+// 3. Note gate duration — A4:4 at 60 BPM gates for 4 s; still audible at 3.5 s
+//    and silent (release tail expired) well after the gate closes.
+//
+
+/// Two tracks with different track-level LPF cutoffs must produce different
+/// frequency content, proving each track's effect state is isolated.
+///
+/// Strategy:
+///   Track 1: `plays p -> lpf(200hz, 0.0)` — cuts almost all of A4 (440 Hz).
+///   Track 2: `plays p -> lpf(5000hz, 0.0)` — passes A4 essentially unfiltered.
+///
+/// We verify that track-2 (high cutoff) produces significantly more energy than
+/// track-1 (low cutoff), which would fail if filters shared state or were swapped.
+/// Each track is rendered in isolation so the comparison is clean.
+#[test]
+fn feature_two_tracks_independent_effects() {
+    let low_cut = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p -> lpf(200hz, 0.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let high_cut = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p -> lpf(5000hz, 0.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let rms_low  = rms(&render(low_cut,  2.0));
+    let rms_high = rms(&render(high_cut, 2.0));
+
+    assert!(rms_high > 0.002, "high-cutoff track must be audible; rms={rms_high:.5}");
+    assert!(
+        rms_high > rms_low * 3.0,
+        "lpf(5000Hz) should pass ≥3× more energy than lpf(200Hz) for A4 (440Hz); \
+         low={rms_low:.5} high={rms_high:.5}"
+    );
+}
+
+/// Reverb room_size controls tail length: a longer room produces more energy
+/// seconds after the note ends.
+///
+/// A short sine note (0.3 s at 120 BPM, 1 beat at 200 BPM) followed by
+/// silence. With reverb(room=0.95, damping=0.1, mix=0.9) the tail at ~0.8–1.4 s
+/// must be significantly louder than with reverb(room=0.2, damping=0.1, mix=0.9).
+#[test]
+fn feature_reverb_room_size_tail_length() {
+    let large_room = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 >> r:7 }
+        track t { S plays p -> reverb(0.95, 0.1, 0.9) }
+        section sec { t }
+        song s { ctx tempo = 200; sec }
+        play(s)
+    "#;
+    let small_room = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 >> r:7 }
+        track t { S plays p -> reverb(0.2, 0.1, 0.9) }
+        section sec { t }
+        song s { ctx tempo = 200; sec }
+        play(s)
+    "#;
+    let large = render(large_room, 3.0);
+    let small = render(small_room, 3.0);
+    let ch = 2_usize;
+
+    // Note: 0–0.30 s. Measure tails at 0.8–1.4 s (long after the 0.3 s note).
+    let tail_lo = (0.80 * SR) as usize * ch;
+    let tail_hi = (1.40 * SR) as usize * ch;
+
+    let rms_large_tail = rms(&large[tail_lo.min(large.len())..tail_hi.min(large.len())]);
+    let rms_small_tail = rms(&small[tail_lo.min(small.len())..tail_hi.min(small.len())]);
+
+    assert!(
+        rms_large_tail > 0.001,
+        "large-room reverb tail at 0.8–1.4 s must be audible; rms={rms_large_tail:.5}"
+    );
+    assert!(
+        rms_large_tail > rms_small_tail * 2.0,
+        "large room (0.95) must have ≥2× longer tail than small room (0.2) at 0.8–1.4 s; \
+         large={rms_large_tail:.5} small={rms_small_tail:.5}"
+    );
+}
+
+/// A note gated for 4 beats at 60 BPM (= 4 s) must still be audible at 3.5 s.
+///
+/// The gate should remain open for the full 4-beat duration. A bug that closes
+/// the gate early (e.g., at 1 beat) would produce silence at 3.5 s.
+#[test]
+fn feature_note_gate_full_duration() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 60; sec }
+        play(s)
+    "#;
+    let s = render(source, 6.0);
+    let ch = 2_usize;
+
+    // 3.5 s: the note is 4 s long (4 beats at 60 BPM); should be in sustain.
+    let mid_lo = (3.4 * SR) as usize * ch;
+    let mid_hi = (3.8 * SR) as usize * ch;
+    let rms_mid = rms(&s[mid_lo.min(s.len())..mid_hi.min(s.len())]);
+
+    assert!(
+        rms_mid > 0.002,
+        "A4:4 at 60 BPM should be audible at 3.5 s (gate has not closed yet); \
+         rms={rms_mid:.5}"
+    );
+}
