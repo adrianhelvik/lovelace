@@ -736,9 +736,16 @@ impl<'a> Parser<'a> {
         }
 
         // Check for pipeline |>
+        //
+        // Parse the transform at Precedence::Power (> Pipe) so the parser stops
+        // before consuming a subsequent |>, letting the while-loop handle each
+        // transform independently.  Without this, `p |> t1 |> t2` would be parsed
+        // as `p |> (t1 |> t2)` because parse_expr() greedily consumes the whole
+        // pipe chain, and the expression-level |> handler returns only the
+        // rightmost transform (t2), silently discarding t1.
         while self.check(&TokenKind::PipeGt) {
             self.advance();
-            let transform = self.parse_expr()?;
+            let transform = self.parse_expr_with_precedence(expr::Precedence::Power)?;
             let span = self.span_from(start_span, transform.span);
             left = Spanned::new(
                 PatternElement::Pipeline(Box::new(left), transform),

@@ -181,20 +181,39 @@ impl Compiler {
             }
 
             DefKind::Pattern(pat) => {
-                // Special case: pattern body is a single top-level pipeline
-                // transform (`pattern X = a |> t`). The transform doesn't
-                // fit the events-on-stack model — it needs a whole Pattern
-                // value to operate on. So we compile the inner pattern,
-                // wrap it via MakePattern, then apply the transform via the
-                // Arrow opcode (same path Track's `|>` takes at runtime).
+                // Special case: pattern body is a (possibly chained) top-level
+                // pipeline transform (`pattern X = a |> t1 |> t2 …`).
+                //
+                // Transform nodes don't fit the events-on-stack model — each one
+                // needs a whole Pattern value to operate on.  We walk the chain
+                // from innermost to outermost:
+                //   1. Compile the innermost non-Transform pattern → push events
+                //   2. Emit MakePattern to wrap those events into a Pattern value
+                //   3. For each Transform layer (inside-out order), compile the
+                //      transform expression and emit Arrow to apply it.
+                //
+                // This correctly handles any depth of chaining, e.g.:
+                //   pattern pt = base |> transpose(12) |> volume(0.5)
                 if pat.elements.len() == 1 {
-                    if let HirPatternElement::Transform { pattern: inner, transform } =
-                        &pat.elements[0].node
-                    {
+                    if matches!(&pat.elements[0].node, HirPatternElement::Transform { .. }) {
+                        // Collect the chain of transforms (innermost first after
+                        // peeling the nested Transform wrapper).
+                        let mut transforms_innermost_first = Vec::new();
+                        let mut current = &pat.elements[0].node;
+                        while let HirPatternElement::Transform { pattern: inner, transform } = current {
+                            transforms_innermost_first.push(transform);
+                            current = &inner.node;
+                        }
+                        // `current` is now the innermost non-Transform element.
+                        // `transforms_innermost_first` holds transforms outermost-first
+                        // (last-pushed = innermost transform in the chain).
+                        // We need them innermost-first for correct application order:
+                        transforms_innermost_first.reverse();
+
                         self.expanding_patterns.insert(def.id);
                         let mut current_offset = 0.0;
                         let inner_count = self.compile_pattern_element(
-                            &inner.node,
+                            current,
                             &mut current_offset,
                             program,
                             line,
@@ -203,8 +222,11 @@ impl Compiler {
                         self.emit_byte(OpCode::MakePattern as u8, line);
                         self.emit_u16(inner_count as u16, line);
 
-                        self.compile_expr(&transform.node, line)?;
-                        self.emit_byte(OpCode::Arrow as u8, line);
+                        // Apply each transform layer in order (innermost first).
+                        for transform in transforms_innermost_first {
+                            self.compile_expr(&transform.node, line)?;
+                            self.emit_byte(OpCode::Arrow as u8, line);
+                        }
 
                         let name_idx = self.add_string_constant(&def.name);
                         self.emit_byte(OpCode::DefineGlobal as u8, line);

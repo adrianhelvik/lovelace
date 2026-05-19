@@ -2584,6 +2584,79 @@ fn feature_pattern_transpose_chord() {
         rms(&base), rms(&up));
 }
 
+/// Chained pattern transforms both apply: `|> volume(0.5) |> transpose(12)`.
+///
+/// If the chain is broken (only the last transform applies, or transforms
+/// are applied in wrong order), either the pitch or the amplitude would be
+/// wrong.  We verify both:
+///
+/// - Pitch: chained |> transpose(12) from A4 should give ~880 Hz (A5) via
+///   zero-crossing count.
+/// - Amplitude: chained |> volume(0.5) should give RMS ≈ half the un-scaled
+///   transposed version.
+#[test]
+fn feature_pattern_chained_transforms_both_apply() {
+    // Base: A4, no transforms.
+    let base = render(r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#, 1.5);
+
+    // Transpose only: A4 → A5.
+    let transposed = render(r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        pattern pt = p |> transpose(12)
+        track t { S plays pt }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#, 1.5);
+
+    // Both: A4 → A5 at half amplitude.
+    let chained = render(r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        pattern pt = p |> transpose(12) |> volume(0.5)
+        track t { S plays pt }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#, 1.5);
+
+    // 1. Amplitude: chained version must be ~half the transposed version.
+    let rms_transposed = rms(&transposed);
+    let rms_chained    = rms(&chained);
+    assert!(
+        rms_chained > rms_transposed * 0.35 && rms_chained < rms_transposed * 0.65,
+        "chained |> transpose(12) |> volume(0.5) should give ~0.5× amplitude; \
+         transposed_rms={rms_transposed:.4} chained_rms={rms_chained:.4}"
+    );
+
+    // 2. Pitch: chained version must be at A5 (880 Hz), not A4.
+    let ch = 2_usize;
+    let lo = (0.15 * SR) as usize;
+    let hi = (0.45 * SR) as usize;
+    let left: Vec<f32> = chained[lo * ch..hi * ch]
+        .iter().copied().step_by(2).collect();
+    let crossings = count_upward_zero_crossings(&left);
+    let estimated = crossings as f64 / 0.30;
+    assert!(
+        (estimated - 880.0).abs() / 880.0 < 0.05,
+        "chained transforms: pitch should be A5 (880 Hz); \
+         estimated {estimated:.1} Hz ({crossings} crossings)"
+    );
+
+    // Sanity: base at A4, transposed at A5 each must be audible.
+    assert_audible_no_clip(&base,       "base A4");
+    assert_audible_no_clip(&transposed, "transposed A5");
+    assert_audible_no_clip(&chained,    "chained transforms A5 half-volume");
+}
+
 // ─── EQ, Limiter, Saturation, Bitcrush, Flanger, Phaser ──────────────────────
 
 /// EQ high-shelf cut at 1 kHz (-12 dB) reduces harmonic energy on a saw wave.
