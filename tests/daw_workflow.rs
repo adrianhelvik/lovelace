@@ -6408,3 +6408,163 @@ fn feature_doubler_depth_changes_signal() {
          diff_rms={diff_rms:.4} signal_rms={rms_a:.4}"
     );
 }
+
+// ─── Sprint 449 ─────────────────────────────────────────────────────────────
+
+/// The noise gate should *close* when the signal is below threshold, not just
+/// pass it through unchanged.  A sine at A4 with default voice settings peaks
+/// at roughly −18 dBFS.  Setting the threshold to −10 dBFS (0.316 linear) puts
+/// the gate *above* the signal — the gate should remain closed throughout, and
+/// the output should be nearly silent.
+///
+/// Without this test, a gate that never closes would be indistinguishable from
+/// a passthrough in the existing "passes loud signal" test.
+#[test]
+fn feature_gate_attenuates_below_threshold() {
+    // Ungated: full signal amplitude at ~-18.7 dBFS.
+    let ungated = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // Gate threshold = -10 dBFS > signal (-18.7 dBFS) → gate stays closed.
+    // range=0 means output = 0 when gate is closed; mix=1 = full wet.
+    let gated = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p -> gate(-10, 0.001, 0.05, 0.0, 1.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_ungated = render(ungated, 2.0);
+    let s_gated   = render(gated,   2.0);
+
+    let ch = 2_usize;
+    let lo = (0.3 * SR) as usize * ch;
+    let hi = (1.5 * SR) as usize * ch;
+    let rms_ungated = rms(&s_ungated[lo.min(s_ungated.len())..hi.min(s_ungated.len())]);
+    let rms_gated   = rms(&s_gated  [lo.min(s_gated.len())  ..hi.min(s_gated.len())]);
+
+    assert!(rms_ungated > 0.005,
+        "ungated sine must be audible; rms={rms_ungated:.4}");
+    assert!(
+        rms_ungated > rms_gated * 5.0,
+        "gate(-10 dBFS) must silence a signal at -18.7 dBFS by ≥5×; \
+         ungated={rms_ungated:.4} gated={rms_gated:.4}"
+    );
+}
+
+/// The stutter effect stores a short segment and replays it.  In `reverse` mode
+/// (direction=1) the buffer is played backwards; in `forward` mode (direction=0)
+/// it plays from front to back.  The two renders of the same note must produce
+/// different waveforms — the diff-RMS must exceed 5% of the forward signal.
+#[test]
+fn feature_stutter_reverse_differs_from_forward() {
+    // Forward stutter: segment plays in its original order.
+    let fwd = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p -> stutter(0.05, 0.1, 0, 1.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // Reverse stutter (direction=1): segment plays backwards.
+    let rev = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p -> stutter(0.05, 0.1, 1, 1.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_fwd = render(fwd, 3.0);
+    let s_rev = render(rev, 3.0);
+
+    assert_audible_no_clip(&s_fwd, "stutter(forward)");
+    assert_audible_no_clip(&s_rev, "stutter(reverse)");
+
+    // Compare sustained region (0.5–2.5 s) where stutter is fully active.
+    let ch  = 2_usize;
+    let lo  = (0.5 * SR) as usize * ch;
+    let hi  = (2.5 * SR) as usize * ch;
+    let a   = &s_fwd[lo.min(s_fwd.len())..hi.min(s_fwd.len())];
+    let b   = &s_rev[lo.min(s_rev.len())..hi.min(s_rev.len())];
+    let rms_a = rms(a);
+
+    let diff_rms = if a.len() == b.len() {
+        let diff: Vec<f32> = a.iter().zip(b.iter()).map(|(x, y)| x - y).collect();
+        rms(&diff)
+    } else {
+        0.0
+    };
+
+    assert!(rms_a > 0.01,
+        "forward stutter must produce audible output; rms={rms_a:.4}");
+    assert!(
+        diff_rms > rms_a * 0.05,
+        "stutter reverse must diverge from forward by ≥5% RMS; \
+         diff_rms={diff_rms:.4} signal_rms={rms_a:.4}"
+    );
+}
+
+/// Bitcrush `rate_reduction=8` reduces the effective sample rate by 8×
+/// (44100 → ~5512 Hz Nyquist).  Harmonics above 2756 Hz alias back to lower
+/// frequencies, creating a clearly different waveform from `rate_reduction=1`
+/// (no downsampling).  The sustained-region diff-RMS must be ≥10% of the
+/// unmodified signal.
+#[test]
+fn feature_bitcrush_rate_reduction_changes_signal() {
+    // No rate reduction: clean 44.1 kHz processing, 16-bit resolution.
+    let clean = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p -> bitcrush(16, 1, 1.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // Heavy rate reduction: effective SR ≈ 5512 Hz → aliasing of saw harmonics.
+    let crushed = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p -> bitcrush(16, 8, 1.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_clean   = render(clean,   3.0);
+    let s_crushed = render(crushed, 3.0);
+
+    assert_audible_no_clip(&s_clean,   "saw -> bitcrush(16, 1)");
+    assert_audible_no_clip(&s_crushed, "saw -> bitcrush(16, 8)");
+
+    let ch  = 2_usize;
+    let lo  = (0.5 * SR) as usize * ch;
+    let hi  = (2.5 * SR) as usize * ch;
+    let a   = &s_clean  [lo.min(s_clean.len())  ..hi.min(s_clean.len())];
+    let b   = &s_crushed[lo.min(s_crushed.len())..hi.min(s_crushed.len())];
+    let rms_a = rms(a);
+
+    let diff_rms = if a.len() == b.len() {
+        let diff: Vec<f32> = a.iter().zip(b.iter()).map(|(x, y)| x - y).collect();
+        rms(&diff)
+    } else {
+        0.0
+    };
+
+    assert!(rms_a > 0.01,
+        "clean saw must be audible; rms={rms_a:.4}");
+    assert!(
+        diff_rms > rms_a * 0.10,
+        "bitcrush(rate=8) aliasing must diverge from bitcrush(rate=1) by ≥10% RMS; \
+         diff_rms={diff_rms:.4} signal_rms={rms_a:.4}"
+    );
+}
