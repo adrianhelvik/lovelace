@@ -1039,24 +1039,10 @@ mod tests {
         }
     }
 
-    // Legacy helper kept for call-site compatibility; prefer TestCtx for new tests.
-    fn make_ctx(sample_rate: f64, block_size: usize) -> ProcessContext<'static> {
-        let buffers = Box::leak(Box::new(BufferPool::new(block_size, 4)));
-        ProcessContext {
-            sample_rate,
-            block_size,
-            channels: 1,
-            buffers,
-            time_samples: 0,
-            tempo: 120.0,
-            time_sig: (4, 4),
-            mod_sources: None,
-        }
-    }
-
     #[test]
     fn test_lfo_sine_range() {
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
+        let ctx = tc.ctx();
         let mut lfo = Lfo::new(1.0, LfoShape::Sine);
         let mut output = vec![0.0f32; 256];
 
@@ -1069,7 +1055,8 @@ mod tests {
 
     #[test]
     fn test_lfo_triangle_range() {
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
+        let ctx = tc.ctx();
         let mut lfo = Lfo::new(1.0, LfoShape::Triangle);
         let mut output = vec![0.0f32; 256];
 
@@ -1082,7 +1069,8 @@ mod tests {
 
     #[test]
     fn test_lfo_square_values() {
-        let ctx = make_ctx(44100.0, 44100); // 1 second at 1Hz
+        let mut tc = TestCtx::new(44100.0, 44100); // 1 second at 1Hz
+        let ctx = tc.ctx();
         let mut lfo = Lfo::new(1.0, LfoShape::Square);
         let mut output = vec![0.0f32; 44100];
 
@@ -1117,7 +1105,8 @@ mod tests {
 
     #[test]
     fn test_step_sequencer_output_range() {
-        let ctx = make_ctx(44100.0, 4410); // 100ms (tempo already 120.0)
+        let mut tc = TestCtx::new(44100.0, 4410); // 100ms (tempo already 120.0)
+        let ctx = tc.ctx();
 
         let steps = vec![0.0, 0.5, 1.0, 0.25];
         let mut seq = StepSequencer::new(steps, 0.25); // 1/16 note at 120bpm
@@ -1133,7 +1122,8 @@ mod tests {
 
     #[test]
     fn test_step_sequencer_steps_through() {
-        let ctx = make_ctx(44100.0, 44100); // 1 second, tempo = 120
+        let mut tc = TestCtx::new(44100.0, 44100); // 1 second, tempo = 120
+        let ctx = tc.ctx();
 
         // Each step is 1 beat = 0.5s = 22050 samples at 120 BPM
         let steps = vec![0.0, 1.0];
@@ -1149,7 +1139,8 @@ mod tests {
 
     #[test]
     fn test_step_sequencer_glide() {
-        let ctx = make_ctx(44100.0, 44100); // 1 second, tempo = 120
+        let mut tc = TestCtx::new(44100.0, 44100); // 1 second, tempo = 120
+        let ctx = tc.ctx();
 
         let steps = vec![0.0, 1.0];
         // 1 beat per step = 0.5s = 22050 samples

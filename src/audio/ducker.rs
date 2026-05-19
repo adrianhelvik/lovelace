@@ -171,32 +171,16 @@ mod tests {
         }
     }
 
-    // Legacy helper kept for call-site compatibility; prefer TestCtx for new tests.
-    fn make_ctx(sample_rate: f64, block_size: usize) -> ProcessContext<'static> {
-        let buffers = Box::leak(Box::new(BufferPool::new(block_size, 4)));
-        ProcessContext {
-            sample_rate,
-            block_size,
-            channels: 1,
-            buffers,
-            time_samples: 0,
-            tempo: 120.0,
-            time_sig: (4, 4),
-            mod_sources: None,
-        }
-    }
-
     #[test]
     fn test_ducker_no_trigger() {
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
         let mut ducker = Ducker::new(-6.0);
 
-        // No trigger, just target signal
         let trigger = vec![0.0f32; 256];
         let target = vec![1.0f32; 256];
         let mut output = vec![0.0f32; 256];
 
-        ducker.process(&ctx, &[&trigger, &target], &mut output);
+        ducker.process(&tc.ctx(), &[&trigger, &target], &mut output);
 
         // With no trigger, output should be close to input (no ducking)
         for sample in output {
@@ -206,45 +190,46 @@ mod tests {
 
     #[test]
     fn test_ducker_with_trigger() {
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
         let mut ducker = Ducker::new(-6.0)
-            .with_attack(0.0001)  // Very fast attack
+            .with_attack(0.0001) // Very fast attack
             .with_threshold(0.1);
 
-        // Strong trigger signal
         let trigger = vec![1.0f32; 256];
         let target = vec![1.0f32; 256];
         let mut output = vec![0.0f32; 256];
 
-        ducker.process(&ctx, &[&trigger, &target], &mut output);
+        ducker.process(&tc.ctx(), &[&trigger, &target], &mut output);
 
-        // With trigger, output should be reduced
-        // After fast attack, should approach 0.5 (-6dB)
+        // With trigger, output should be reduced.
+        // After fast attack, should approach 0.5 (−6 dB).
         let last_sample = output[255];
         assert!(last_sample < 0.6, "Expected ducked output < 0.6, got {}", last_sample);
     }
 
     #[test]
     fn test_ducker_release() {
-        let ctx = make_ctx(44100.0, 1024);
+        // Two successive process() calls — get a fresh ctx borrow each time
+        // (borrow checker requires this; the underlying BufferPool is the same).
+        let mut tc = TestCtx::new(44100.0, 1024);
         let mut ducker = Ducker::new(-12.0)
             .with_attack(0.0001)
-            .with_release(0.01)  // 10ms release
+            .with_release(0.01) // 10 ms release
             .with_threshold(0.1);
 
-        // First: trigger to duck
+        // Phase 1: apply trigger to duck the signal.
         let trigger1 = vec![1.0f32; 256];
         let target1 = vec![1.0f32; 256];
         let mut output1 = vec![0.0f32; 256];
-        ducker.process(&ctx, &[&trigger1, &target1], &mut output1);
+        ducker.process(&tc.ctx(), &[&trigger1, &target1], &mut output1);
 
-        // Then: no trigger to release
+        // Phase 2: remove trigger and let the envelope release.
         let trigger2 = vec![0.0f32; 1024];
         let target2 = vec![1.0f32; 1024];
         let mut output2 = vec![0.0f32; 1024];
-        ducker.process(&ctx, &[&trigger2, &target2], &mut output2);
+        ducker.process(&tc.ctx(), &[&trigger2, &target2], &mut output2);
 
-        // Output should gradually rise back toward 1.0
+        // Output should gradually rise back toward 1.0.
         assert!(output2[0] < output2[1023], "Expected rising output during release");
     }
 }

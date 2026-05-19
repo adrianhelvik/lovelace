@@ -404,28 +404,6 @@ mod tests {
         }
     }
 
-    // Keep the old name as a thin wrapper for call sites that need 'static.
-    // Tests that can be updated use TestCtx directly.
-    #[allow(dead_code)]
-    fn make_ctx(sample_rate: f64, block_size: usize) -> ProcessContext<'static> {
-        // SAFETY: The leaked BufferPool lives for the process lifetime, and
-        // this function is only called from single-threaded tests that finish
-        // before the process exits. The leak is intentional and bounded.
-        //
-        // Prefer TestCtx::new() for new tests — it avoids the leak entirely.
-        let buffers = Box::leak(Box::new(BufferPool::new(block_size, 8)));
-        ProcessContext {
-            sample_rate,
-            block_size,
-            channels: 1,
-            buffers,
-            time_samples: 0,
-            tempo: 120.0,
-            time_sig: (4, 4),
-            mod_sources: None,
-        }
-    }
-
     fn rms(buf: &[f32]) -> f32 {
         let sum: f32 = buf.iter().map(|s| s * s).sum();
         (sum / buf.len() as f32).sqrt()
@@ -437,7 +415,8 @@ mod tests {
         let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
         pool.note_on(69, 0.8, None);
 
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
+        let ctx = tc.ctx();
         let output = pool.process(&ctx);
         assert!(rms(output) > 0.01, "single-processor chain should produce output, got rms={}", rms(output));
     }
@@ -452,7 +431,8 @@ mod tests {
         let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
         pool.note_on(69, 0.8, None);
 
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
+        let ctx = tc.ctx();
         let output = pool.process(&ctx);
         assert!(rms(output) > 0.01, "three-processor chain should pass signal through, got rms={}", rms(output));
     }
@@ -465,7 +445,8 @@ mod tests {
         let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
         pool.note_on(69, 0.8, None);
 
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
+        let ctx = tc.ctx();
         let output = pool.process(&ctx);
         assert!(rms(output) > 0.01, "saw oscillator should produce output, got rms={}", rms(output));
     }
@@ -487,11 +468,11 @@ mod tests {
         dry_pool.note_on(69, 0.8, None);
         filt_pool.note_on(69, 0.8, None);
 
-        let ctx = make_ctx(44100.0, 256);
-        let dry_output = dry_pool.process(&ctx).to_vec();
+        let mut tc1 = TestCtx::new(44100.0, 256);
+        let dry_output = dry_pool.process(&tc1.ctx()).to_vec();
 
-        let ctx2 = make_ctx(44100.0, 256);
-        let filt_output = filt_pool.process(&ctx2).to_vec();
+        let mut tc2 = TestCtx::new(44100.0, 256);
+        let filt_output = filt_pool.process(&tc2.ctx()).to_vec();
 
         let dry_rms = rms(&dry_output);
         let filt_rms = rms(&filt_output);
@@ -510,7 +491,8 @@ mod tests {
         pool.note_off(69);
 
         // Process several blocks to allow release envelope to finish
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
+        let ctx = tc.ctx();
         for _ in 0..50 {
             pool.process(&ctx);
         }
@@ -533,7 +515,8 @@ mod tests {
         pool.note_off(60);
         pool.note_off(64);
         pool.note_off(67);
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
+        let ctx = tc.ctx();
         for _ in 0..50 {
             pool.process(&ctx);
         }
@@ -553,7 +536,8 @@ mod tests {
         pool.note_on(67, 0.8, None);
         pool.note_on(72, 0.8, None);
 
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
+        let ctx = tc.ctx();
         let output = pool.process(&ctx);
 
         let peak = output.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
@@ -587,7 +571,8 @@ mod tests {
             .expect("pool creation should succeed");
         pool.note_on(69, 0.8, None);
 
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
+        let ctx = tc.ctx();
         let output = pool.process(&ctx);
         let r = rms(output);
         assert!(r > 0.01, "graph-extracted chain should produce output, got rms={}", r);
@@ -622,7 +607,8 @@ mod tests {
             .expect("pool creation should succeed");
         pool.note_on(69, 0.8, None);
 
-        let ctx = make_ctx(44100.0, 256);
+        let mut tc = TestCtx::new(44100.0, 256);
+        let ctx = tc.ctx();
         let output = pool.process(&ctx);
         let r = rms(output);
         assert!(r > 0.01, "modulated graph-extracted chain should produce output, got rms={}", r);
@@ -642,12 +628,12 @@ mod tests {
         bare.note_on(69, 0.8, None);
         node.note_on(69, 0.8, None);
 
-        let ctx = make_ctx(44100.0, 256);
-        let bare_out = bare.process(&ctx).to_vec();
+        let mut tc1 = TestCtx::new(44100.0, 256);
+        let bare_out = bare.process(&tc1.ctx()).to_vec();
 
         let mut wrapped_out = vec![0.0f32; 256];
-        let ctx2 = make_ctx(44100.0, 256);
-        node.process(&ctx2, &[], &mut wrapped_out);
+        let mut tc2 = TestCtx::new(44100.0, 256);
+        node.process(&tc2.ctx(), &[], &mut wrapped_out);
 
         assert_eq!(
             bare_out, wrapped_out,
@@ -732,7 +718,8 @@ mod tests {
         let mut pool = SynthVoicePool::new(&template, 4, 4410, 44100.0).unwrap();
         pool.note_on(69, 0.8, None);
 
-        let ctx = make_ctx(44100.0, 4410);
+        let mut tc = TestCtx::new(44100.0, 4410);
+        let ctx = tc.ctx();
         let output = pool.process(&ctx);
 
         // Should produce audible output

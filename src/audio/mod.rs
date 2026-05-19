@@ -575,19 +575,26 @@ impl AudioEngine {
 
         if channels == 1 {
             for i in 0..frames {
-                output[i] = self.graph_output_buffer[i]
+                let mixed = self.graph_output_buffer[i]
                     + self.track_mix_buffer[i]
                     + self.untracked_buffer[i];
+                output[i] = Self::master_soft_clip(mixed);
             }
         } else {
             for (i, frame) in output.chunks_exact_mut(channels).take(frames).enumerate() {
                 let graph = self.graph_output_buffer[i];
                 let untracked = self.untracked_buffer[i];
-                let left = graph + self.track_mix_left_buffer[i] + untracked;
-                let right = graph + self.track_mix_right_buffer[i] + untracked;
+                let left = Self::master_soft_clip(
+                    graph + self.track_mix_left_buffer[i] + untracked,
+                );
+                let right = Self::master_soft_clip(
+                    graph + self.track_mix_right_buffer[i] + untracked,
+                );
                 frame[0] = left;
                 frame[1] = right;
                 if channels > 2 {
+                    // Downstream surround channels get the already-clipped L/R average;
+                    // their average is guaranteed ≤ 1.0.
                     let mono = (left + right) * 0.5;
                     for sample in frame.iter_mut().skip(2) {
                         *sample = mono;
@@ -610,6 +617,30 @@ impl AudioEngine {
         let clamped = pan.clamp(-1.0, 1.0) as f64;
         let angle = (clamped + 1.0) * std::f64::consts::FRAC_PI_4;
         (angle.cos() as f32, angle.sin() as f32)
+    }
+
+    /// Soft-clip a master-bus sample to the range `[-1.0, 1.0]`.
+    ///
+    /// Below ±0.99 (≈ −0.09 dBFS) the function is a pure unity-gain bypass —
+    /// well-mixed content passes through completely unaltered.  Above that
+    /// threshold a `tanh`-based knee smoothly compresses the excess to keep
+    /// the output strictly within `[-1.0, 1.0]`, preventing hard digital
+    /// clipping in downstream consumers (audio drivers, encoders, etc.) when
+    /// multiple polyphonic voices or tracks sum above 0 dBFS.
+    ///
+    /// This is the last stage before samples are written to the output buffer;
+    /// it is **not** a creative effect and should remain inaudible during
+    /// normal operation.
+    #[inline]
+    fn master_soft_clip(x: f32) -> f32 {
+        const THRESHOLD: f32 = 0.99;
+        const KNEE: f32 = 1.0 - THRESHOLD; // 0.01
+        let abs = x.abs();
+        if abs <= THRESHOLD {
+            x
+        } else {
+            x.signum() * (THRESHOLD + KNEE * ((abs - THRESHOLD) / KNEE).tanh())
+        }
     }
 
     fn handle_event(&mut self, event: ScheduledEvent) {
@@ -1234,5 +1265,46 @@ mod tests {
         let capacity_after_first = engine.event_buffer.capacity();
         engine.process(&mut out);
         assert_eq!(engine.event_buffer.capacity(), capacity_after_first);
+    }
+
+    /// `master_soft_clip` must be transparent in the normal operating range and
+    /// must never return a value outside `[-1.0, 1.0]`, regardless of input.
+    #[test]
+    fn test_master_soft_clip_contract() {
+        // Below the threshold the function is unity-gain (exact equality).
+        for x in [-0.99f32, -0.5, 0.0, 0.5, 0.99] {
+            assert_eq!(
+                AudioEngine::master_soft_clip(x), x,
+                "expected unity-gain passthrough at {x}"
+            );
+        }
+
+        // Output must never exceed ±1.0 for any finite input.
+        for x in [-100.0f32, -2.0, -1.5, -1.0, 1.0, 1.5, 2.0, 100.0] {
+            let y = AudioEngine::master_soft_clip(x);
+            assert!(
+                y.abs() <= 1.0,
+                "expected |output| ≤ 1.0 for input {x}, got {y}"
+            );
+        }
+
+        // Output must be monotonically non-decreasing with positive inputs.
+        let samples: Vec<f32> = (0..200).map(|i| i as f32 * 0.02 - 1.0).collect();
+        for w in samples.windows(2) {
+            let y0 = AudioEngine::master_soft_clip(w[0]);
+            let y1 = AudioEngine::master_soft_clip(w[1]);
+            assert!(
+                y1 >= y0,
+                "expected monotone increase: f({}) = {} > f({}) = {}",
+                w[1], y1, w[0], y0
+            );
+        }
+
+        // The function must be continuous at the threshold: f(0.99) == 0.99.
+        let at_threshold = AudioEngine::master_soft_clip(0.99);
+        assert!(
+            (at_threshold - 0.99).abs() < 1e-6,
+            "expected f(0.99) ≈ 0.99, got {at_threshold}"
+        );
     }
 }
