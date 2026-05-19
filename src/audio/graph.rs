@@ -219,25 +219,23 @@ impl SignalNode {
 /// A mixing bus for send/return routing.
 #[derive(Debug)]
 pub struct BusNode {
-    /// The summing node that mixes all inputs.
+    /// The LEFT-channel summing node — receives pre-panned L contributions
+    /// from each track in the bus (via `send_stereo_to_bus`).
     pub summing_node: NodeId,
-    /// Nodes that feed into this bus.
+    /// The RIGHT-channel summing node — receives pre-panned R contributions.
+    /// When `send_to_bus` (non-stereo) is called, both `summing_node` and
+    /// `summing_node_r` receive the same signal so the bus is centred.
+    pub summing_node_r: NodeId,
+    /// All nodes that feed into the LEFT summing node (for empty-bus detection).
     pub inputs: Vec<NodeId>,
-    /// Tail (output end) of the FX chain applied to the bus output.
+    /// Tail (output end) of the L FX chain applied to the bus output.
     /// `get_bus_output` returns this, or `summing_node` when None.
     pub effect_chain: Option<NodeId>,
-    /// Head (input end) of the FX chain — the node that `summing_node` feeds
+    /// Head (input end) of the L FX chain — the node that `summing_node` feeds
     /// into. Stored separately so `set_bus_effects` can disconnect the correct
     /// node on replacement without re-running `extract_chain` after the
     /// summing→head edge has already been added (which would confuse the walk).
     pub effect_chain_head: Option<NodeId>,
-    /// Accumulated left-channel stereo gain across all contributing tracks.
-    /// Set by `send_to_bus_with_pan`. The audio engine uses this to produce
-    /// the correct stereo image when reading the bus output into the L/R mix.
-    /// Zero when no tracks have been wired via `send_to_bus_with_pan`.
-    pub stereo_gain_l: f32,
-    /// Accumulated right-channel stereo gain across all contributing tracks.
-    pub stereo_gain_r: f32,
 }
 
 /// A simple gain-multiplier node. Inserted between a track's output node and
@@ -662,72 +660,83 @@ impl SignalGraph {
             return bus.summing_node;
         }
 
-        // Create a summing mixer node for the bus
-        let mixer = Box::new(BusMixer::new());
-        let summing_node = self.add_node(mixer);
+        // Create separate L and R summing nodes for the bus.
+        // Having two dedicated summing nodes lets each track's signal be
+        // pre-panned BEFORE the bus effects chain, giving true per-track
+        // stereo positioning within the bus (vs. the old "aggregate pan on
+        // a single mono output" approach that collapsed all pans to one value).
+        let l_mixer = Box::new(BusMixer::new());
+        let r_mixer = Box::new(BusMixer::new());
+        let summing_node   = self.add_node(l_mixer);
+        let summing_node_r = self.add_node(r_mixer);
 
         self.busses.insert(
             name.to_string(),
             BusNode {
                 summing_node,
+                summing_node_r,
                 inputs: Vec::new(),
                 effect_chain: None,
                 effect_chain_head: None,
-                stereo_gain_l: 0.0,
-                stereo_gain_r: 0.0,
             },
         );
 
         summing_node
     }
 
-    /// Send a signal to a bus.
-    /// Returns true if the bus existed and the connection was made.
+    /// Send a signal to a bus (centred, equal L and R contribution).
+    ///
+    /// Routes `from` into BOTH the L and R summing nodes of the bus so the
+    /// signal appears centred in the stereo field.  Use `send_stereo_to_bus`
+    /// when you have separately pre-panned L and R nodes.
+    ///
+    /// Returns `true` if the bus existed and the connections were made.
     #[must_use = "false means the named bus does not exist and the signal is unrouted"]
     pub fn send_to_bus(&mut self, from: NodeId, bus_name: &str) -> bool {
-        let summing_node = if let Some(bus) = self.busses.get_mut(bus_name) {
+        let nodes = if let Some(bus) = self.busses.get_mut(bus_name) {
             if !bus.inputs.contains(&from) {
                 bus.inputs.push(from);
             }
-            Some(bus.summing_node)
+            Some((bus.summing_node, bus.summing_node_r))
         } else {
             None
         };
 
-        if let Some(summing_node) = summing_node {
-            self.connect(from, summing_node);
+        if let Some((sum_l, sum_r)) = nodes {
+            self.connect(from, sum_l);
+            self.connect(from, sum_r);
             true
         } else {
             false
         }
     }
 
-    /// Like `send_to_bus` but also accumulates per-channel stereo pan gains on
-    /// the bus so the engine can reproduce the correct stereo image when reading
-    /// the bus output. `gain_l` and `gain_r` are the combined volume * pan gains
-    /// for the left and right channels respectively (computed with
-    /// `constant_power_pan_gains`). Returns `true` if the bus existed and the
-    /// connection was made; `false` otherwise.
-    #[must_use = "false means the named bus does not exist and the signal is unrouted"]
-    pub fn send_to_bus_with_pan(
+    /// Send pre-panned L and R signals into a bus for true per-track stereo.
+    ///
+    /// `from_l` should already carry the L-channel gain (e.g. `volume × pan_l`)
+    /// and `from_r` should carry the R-channel gain (`volume × pan_r`).  This
+    /// lets each track maintain its own stereo position even when multiple tracks
+    /// share the same bus and its effect chain.
+    ///
+    /// Returns `true` if the bus existed and both connections were made.
+    #[must_use = "false means the named bus does not exist and the signals are unrouted"]
+    pub fn send_stereo_to_bus(
         &mut self,
-        from: NodeId,
+        from_l: NodeId,
+        from_r: NodeId,
         bus_name: &str,
-        gain_l: f32,
-        gain_r: f32,
     ) -> bool {
-        let summing_node = if let Some(bus) = self.busses.get_mut(bus_name) {
-            if !bus.inputs.contains(&from) {
-                bus.inputs.push(from);
-                bus.stereo_gain_l += gain_l;
-                bus.stereo_gain_r += gain_r;
+        let nodes = if let Some(bus) = self.busses.get_mut(bus_name) {
+            if !bus.inputs.contains(&from_l) {
+                bus.inputs.push(from_l);
             }
-            Some(bus.summing_node)
+            Some((bus.summing_node, bus.summing_node_r))
         } else {
             None
         };
-        if let Some(summing_node) = summing_node {
-            self.connect(from, summing_node);
+        if let Some((sum_l, sum_r)) = nodes {
+            self.connect(from_l, sum_l);
+            self.connect(from_r, sum_r);
             true
         } else {
             false

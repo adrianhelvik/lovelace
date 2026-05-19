@@ -4580,11 +4580,21 @@ impl VM {
                     let audio = self.audio.as_mut()
                         .ok_or_else(|| RuntimeError::new("no audio engine"))?;
                     use crate::audio::graph::NodeId;
-                    if !audio.graph.set_bus_effects(&bus_val.name, NodeId(effect_sig.0)) {
+                    let tail_id = NodeId(effect_sig.0);
+                    if !audio.graph.set_bus_effects(&bus_val.name, tail_id) {
                         return Err(RuntimeError::new(format!(
                             "bus not found: {}",
                             bus_val.name
                         )));
+                    }
+
+                    // Clone the L-chain processors for the R-channel owned path.
+                    // This mirrors what master_effects_right does for the master bus:
+                    // each channel gets an independent copy so stateful FX (compressor,
+                    // delay) don't share state across L and R.
+                    let chain = audio.graph.extract_chain(tail_id);
+                    if let Some(r_procs) = audio.graph.clone_chain_processors(&chain) {
+                        audio.set_bus_fx_right(&bus_val.name, r_procs);
                     }
 
                     // Return the bus value for chaining.

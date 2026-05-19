@@ -83,11 +83,16 @@ pub struct TrackState {
     /// the final mix by the bus output read in the post-track loop, so its output
     /// is skipped during the per-track direct-accumulation step to avoid doubling.
     pub routed_to_bus: bool,
-    /// NodeId of the `GainNode` inserted between this track's `track_output_node`
-    /// and the bus summing node. Applies track volume before the signal enters the
-    /// bus effects chain. `None` for tracks not routed to a bus, or for legacy
-    /// path tracks (no `track_output_node`).
+    /// NodeId of the LEFT `GainNode` (gain = vol × pan_l) inserted between this
+    /// track's `track_output_node` and the bus's L summing node.  The gain node
+    /// encodes both volume and stereo position so the L summing node receives a
+    /// pre-panned signal — enabling true per-track stereo within the bus.
+    /// `None` for tracks not routed to a bus or on the legacy non-graph path.
     pub bus_send_gain_node: Option<graph::NodeId>,
+    /// NodeId of the RIGHT `GainNode` (gain = vol × pan_r) feeding the bus's
+    /// R summing node.  Paired with `bus_send_gain_node` to give each track its
+    /// own stereo position independent of other tracks in the same bus.
+    pub bus_send_gain_node_r: Option<graph::NodeId>,
 }
 
 /// Audio engine state.
@@ -155,6 +160,14 @@ pub struct AudioEngine {
     /// Reusable mono buffer the per-channel master FX chain processes
     /// into / out of.
     master_effect_buffer: Vec<f32>,
+    /// Per-bus owned R-channel effect processors. Cloned from the bus's L-chain
+    /// by `SetBusEffects` so bus dynamics (compressor, EQ) run on L and R with
+    /// independent stateful processors but identical parameters — matching the
+    /// `master_effects_right` pattern for the master bus.
+    pub bus_fx_right: HashMap<String, Vec<Box<dyn graph::Processor>>>,
+    /// Reusable scratch buffer for per-bus R-channel effect processing.
+    /// Sized to `block_size`; resized lazily if the block size changes.
+    bus_fx_buffer: Vec<f32>,
     /// Song duration in samples (computed from scheduled events).
     pub song_duration_samples: Option<u64>,
 }
@@ -200,6 +213,8 @@ impl AudioEngine {
             master_effects: Vec::new(),
             master_effects_right: Vec::new(),
             master_effect_buffer: vec![0.0; block_size],
+            bus_fx_right: HashMap::new(),
+            bus_fx_buffer: vec![0.0; block_size],
             song_duration_samples: None,
         }
     }
@@ -222,6 +237,22 @@ impl AudioEngine {
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
         self.master_effects = processors;
+    }
+
+    /// Register the R-channel effect processors for a named bus.
+    ///
+    /// Called from `SetBusEffects` dispatch after the L-chain is wired in the
+    /// graph. The R processors are cloned from the L chain (same parameters,
+    /// fresh state) so bus dynamics (compressor, EQ) maintain independent
+    /// stateful state per channel — preventing L state from leaking into R.
+    ///
+    /// Replaces any existing R chain for the bus.
+    pub fn set_bus_fx_right(
+        &mut self,
+        bus_name: &str,
+        procs: Vec<Box<dyn graph::Processor>>,
+    ) {
+        self.bus_fx_right.insert(bus_name.to_string(), procs);
     }
 
     /// Apply the master FX chain to a single mono channel buffer in place.
@@ -490,74 +521,97 @@ impl AudioEngine {
 
         // Collect bus outputs from the signal graph and add them to the track
         // mix. Tracks routed to buses via wire_track_to_bus were skipped above;
-        // their audio flowed through the bus summing node and effect chain
-        // inside graph.process(). We read each bus's final output node here and
-        // merge it into the same L/R or mono mix buffers as direct tracks so it
-        // passes through master FX and the final clip step.
+        // their audio flowed through the bus summing nodes inside graph.process().
         //
-        // Bus gain: we look up each bus's master level (set via `master { mix
-        // [bus_name: -NdB] }`) and apply it here.  Per-track faders within a
-        // bus are not yet applied at the graph level (known limitation; the bus
-        // compressor/effects see the raw summed audio).
+        // Dual-summing stereo bus (sprint 399):
+        //   L channel → bus.effect_chain tail (or summing_node if no FX)
+        //   R channel → summing_node_r, then bus_fx_right[name] applied
+        //
+        // This gives each track its own stereo position even when multiple tracks
+        // share the same bus and its effects chain.
         {
-            // Collect bus info into a temporary vec to avoid borrowing `self`
-            // mutably and immutably at the same time.
-            //
-            // Each tuple is (output_node_id, gain_l, gain_r) where gain_l/r are
-            // master_gain * accumulated per-track stereo pan gain. When no tracks
-            // have been wired via send_to_bus_with_pan (stereo_gain_l == 0.0),
-            // we fall back to master_gain on both channels so un-panned buses
-            // (e.g. graph-only bus demos) still pass through correctly.
-            let bus_info: Vec<(crate::audio::graph::NodeId, f32, f32)> = {
+            // Phase 1: collect (l_output_id, r_summing_id, master_gain, bus_name)
+            // while holding an immutable borrow of self.graph.
+            let bus_info: Vec<(graph::NodeId, graph::NodeId, f32, String)> = {
                 let levels = self.graph.master_levels();
                 self.graph
                     .bus_entries()
                     .filter_map(|(name, bus_node)| {
-                        let output_id = bus_node.effect_chain.unwrap_or(bus_node.summing_node);
                         // Only include buses that have at least one input wired
-                        // (to avoid summing the silence of empty buses — harmless
-                        // but wastes a read/accumulate per empty bus per block).
+                        // (empty buses produce silence; skip them for efficiency).
                         if bus_node.inputs.is_empty() {
                             return None;
                         }
+                        let l_output_id = bus_node.effect_chain.unwrap_or(bus_node.summing_node);
+                        let r_summing_id = bus_node.summing_node_r;
                         let level_db = levels.get(name).copied().unwrap_or(0.0);
                         let master_gain = Self::db_to_linear(level_db) as f32;
-                        let (gl, gr) = if bus_node.stereo_gain_l == 0.0
-                            && bus_node.stereo_gain_r == 0.0
-                        {
-                            // No tracks wired with pan info — treat as centered.
-                            (master_gain, master_gain)
-                        } else {
-                            (
-                                bus_node.stereo_gain_l * master_gain,
-                                bus_node.stereo_gain_r * master_gain,
-                            )
-                        };
-                        Some((output_id, gl, gr))
+                        Some((l_output_id, r_summing_id, master_gain, name.to_string()))
                     })
                     .collect()
             };
 
-            for (output_id, gain_l, gain_r) in bus_info {
-                if let Some(bus_output) = self.graph.get_node_output(output_id) {
-                    let len = bus_output.len().min(block_size);
+            // Phase 2: read L and R outputs and accumulate into the mix buffers.
+            // L is already processed by the graph (effects chain ran during
+            // graph.process()).  R is read raw from summing_node_r, then any
+            // owned R-effects (bus_fx_right) are applied in-place before mixing.
+            for (l_output_id, r_summing_id, master_gain, bus_name) in bus_info {
+                // --- L channel ---
+                if let Some(l_out) = self.graph.get_node_output(l_output_id) {
+                    let len = l_out.len().min(block_size);
                     if stereo_output {
-                        for ((out_l, out_r), &src) in self
-                            .track_mix_left_buffer
-                            .iter_mut()
-                            .zip(self.track_mix_right_buffer.iter_mut())
-                            .zip(&bus_output[..len])
-                        {
-                            *out_l += src * gain_l;
-                            *out_r += src * gain_r;
+                        for i in 0..len {
+                            self.track_mix_left_buffer[i] += l_out[i] * master_gain;
                         }
                     } else {
-                        // Mono: average the two channel gains.
-                        let gain_mono = (gain_l + gain_r) * 0.5;
-                        for (out, &src) in
-                            self.track_mix_buffer.iter_mut().zip(&bus_output[..len])
-                        {
-                            *out += src * gain_mono;
+                        // Mono: L contributes half the bus power (R adds the other half).
+                        for i in 0..len {
+                            self.track_mix_buffer[i] += l_out[i] * master_gain * 0.5;
+                        }
+                    }
+                }
+
+                // --- R channel ---
+                if stereo_output {
+                    // Copy R output from the graph into our scratch buffer so we
+                    // can apply R-effects in place without holding a graph borrow.
+                    let r_len = self
+                        .graph
+                        .get_node_output(r_summing_id)
+                        .map(|s| s.len().min(block_size))
+                        .unwrap_or(0);
+                    self.bus_fx_buffer.resize(r_len.max(1), 0.0);
+                    if r_len > 0 {
+                        let r_raw = self.graph.get_node_output(r_summing_id).unwrap();
+                        self.bus_fx_buffer[..r_len].copy_from_slice(&r_raw[..r_len]);
+                    } else {
+                        self.bus_fx_buffer.fill(0.0);
+                    }
+                    // Apply owned R effects chain if registered by SetBusEffects.
+                    if let Some(r_procs) = self.bus_fx_right.get_mut(&bus_name) {
+                        if !r_procs.is_empty() {
+                            Self::apply_master_effects(
+                                r_procs,
+                                &mut self.master_effect_buffer,
+                                &mut self.bus_fx_buffer,
+                                sample_rate,
+                                self.time_samples,
+                                self.tempo,
+                                self.time_sig,
+                                &mut self.buffers,
+                                None,
+                            );
+                        }
+                    }
+                    for i in 0..r_len {
+                        self.track_mix_right_buffer[i] += self.bus_fx_buffer[i] * master_gain;
+                    }
+                } else {
+                    // Mono: R contributes half (matches L above).
+                    if let Some(r_out) = self.graph.get_node_output(r_summing_id) {
+                        let len = r_out.len().min(block_size);
+                        for i in 0..len {
+                            self.track_mix_buffer[i] += r_out[i] * master_gain * 0.5;
                         }
                     }
                 }
@@ -924,6 +978,7 @@ impl AudioEngine {
             track_output_node: None,
             routed_to_bus: false,
             bus_send_gain_node: None,
+            bus_send_gain_node_r: None,
         });
         self.track_indices.insert(track_id, idx);
         track_id
@@ -992,22 +1047,49 @@ impl AudioEngine {
         if let Some(&idx) = self.track_indices.get(&track_id) {
             let v = volume.max(0.0);
             self.tracks[idx].volume = v;
-            // For bus-routed tracks the volume is applied inside the graph via
-            // the GainNode that was inserted at wire_track_to_bus time. Update
-            // it now so live-parameter changes take effect immediately.
-            if let Some(gain_node_id) = self.tracks[idx].bus_send_gain_node {
-                if let Some(node) = self.graph.get_node_mut(gain_node_id) {
-                    node.processor.set_param("gain", v);
+            // For bus-routed tracks, volume is baked into the L and R GainNodes
+            // as `vol × pan_l` and `vol × pan_r` respectively.  Update both so
+            // the pre-panned contribution to the bus summing nodes is correct.
+            let pan = self.tracks[idx].pan;
+            let gain_l_id = self.tracks[idx].bus_send_gain_node;
+            let gain_r_id = self.tracks[idx].bus_send_gain_node_r;
+            let (pan_l, pan_r) = Self::constant_power_pan_gains(pan);
+            if let Some(id) = gain_l_id {
+                if let Some(node) = self.graph.get_node_mut(id) {
+                    node.processor.set_param("gain", v * pan_l);
+                }
+            }
+            if let Some(id) = gain_r_id {
+                if let Some(node) = self.graph.get_node_mut(id) {
+                    node.processor.set_param("gain", v * pan_r);
                 }
             }
         }
     }
 
     /// Set track pan position (-1.0 left to 1.0 right).
+    ///
+    /// For bus-routed tracks, pan is applied by updating the gains of the L and
+    /// R GainNodes in the signal graph (inserted by `wire_track_to_bus`).  This
+    /// was previously a no-op for bus tracks (a bug: pan changes were silently
+    /// ignored after `wire_track_to_bus` ran).
     pub fn set_track_pan(&mut self, track_id: u32, pan: f32) {
         if let Some(&idx) = self.track_indices.get(&track_id) {
-            let track = &mut self.tracks[idx];
-            track.pan = pan.clamp(-1.0, 1.0);
+            self.tracks[idx].pan = pan.clamp(-1.0, 1.0);
+            let vol = self.tracks[idx].volume;
+            let gain_l_id = self.tracks[idx].bus_send_gain_node;
+            let gain_r_id = self.tracks[idx].bus_send_gain_node_r;
+            let (pan_l, pan_r) = Self::constant_power_pan_gains(self.tracks[idx].pan);
+            if let Some(id) = gain_l_id {
+                if let Some(node) = self.graph.get_node_mut(id) {
+                    node.processor.set_param("gain", vol * pan_l);
+                }
+            }
+            if let Some(id) = gain_r_id {
+                if let Some(node) = self.graph.get_node_mut(id) {
+                    node.processor.set_param("gain", vol * pan_r);
+                }
+            }
         }
     }
 
@@ -1028,36 +1110,34 @@ impl AudioEngine {
                 let pan = self.tracks[idx].pan;
                 let (pan_l, pan_r) = Self::constant_power_pan_gains(pan);
 
-                // The GainNode in the signal graph applies `volume` to the track
-                // audio BEFORE it enters the bus effects chain, so the compressor /
-                // EQ / etc. see the correct pre-fader level.
+                // Two separate GainNodes encode this track's volume AND pan so the
+                // bus summing nodes receive a pre-panned signal:
                 //
-                // The `stereo_gain_l/r` accumulated on the bus represents PAN ONLY
-                // (not pan × volume).  When the bus output is read back into the
-                // L/R mix buffers, the calculation is:
+                //   gain_l = vol × pan_l  →  L summing node
+                //   gain_r = vol × pan_r  →  R summing node
                 //
-                //   L = bus_output × pan_l × master_gain
-                //     = (track_audio × volume) × pan_l × master_gain  ✓
+                // This gives true per-track stereo within the bus: a track hard-left
+                // (pan=-1) contributes 1.0 to L and ~0 to R regardless of the other
+                // tracks in the same bus.
                 //
-                // Previously `gain_l = volume * pan_l` was stored, causing the
-                // volume to be applied a second time:
-                //
-                //   L = (track_audio × volume) × (volume × pan_l) × master_gain
-                //     = track_audio × volume² × pan_l × master_gain  ✗
-                //
-                // The stereo RATIO (L/R) was always correct, but the absolute
-                // level was halved for volume=0.5, quartered for volume=0.25, etc.
-                let gain_node = self.graph.add_node(Box::new(graph::GainNode::new(volume)));
-                self.graph.connect(output_node, gain_node);
+                // Bus effects (compressor, EQ, …) run on L in the graph and are
+                // replicated to an owned R-chain (`bus_fx_right`) so dynamics are
+                // processed independently per channel with consistent parameters.
+                let gain_l = self.graph.add_node(Box::new(graph::GainNode::new(volume * pan_l)));
+                let gain_r = self.graph.add_node(Box::new(graph::GainNode::new(volume * pan_r)));
+                self.graph.connect(output_node, gain_l);
+                self.graph.connect(output_node, gain_r);
 
-                if self.graph.send_to_bus_with_pan(gain_node, bus_name, pan_l, pan_r) {
+                if self.graph.send_stereo_to_bus(gain_l, gain_r, bus_name) {
                     self.tracks[idx].routed_to_bus = true;
-                    self.tracks[idx].bus_send_gain_node = Some(gain_node);
+                    self.tracks[idx].bus_send_gain_node = Some(gain_l);
+                    self.tracks[idx].bus_send_gain_node_r = Some(gain_r);
                     return true;
                 }
 
-                // Bus not found — remove the dangling gain node we just added.
-                self.graph.remove_node(gain_node);
+                // Bus not found — remove the dangling gain nodes.
+                self.graph.remove_node(gain_l);
+                self.graph.remove_node(gain_r);
             }
         }
         false
