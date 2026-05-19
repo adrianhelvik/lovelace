@@ -3254,6 +3254,47 @@ fn feature_track_level_fx_delay_echo() {
     );
 }
 
+/// Track-level delay with high feedback accumulates more energy in the tail
+/// than low feedback.
+///
+/// The track-level delay lives outside the voice lifecycle so its echoes
+/// survive after note-off.  With feedback=0.8 the echo chain persists for
+/// multiple seconds; with feedback=0.0 there is at most one echo repetition.
+/// We compare the RMS of a 400–800 ms window (well after the 0.5 s note ends):
+/// the high-feedback version should be measurably louder there.
+#[test]
+fn feature_track_level_delay_feedback_accumulates() {
+    // Short note (1 beat at 120 BPM = 0.5 s), 80 ms delay.
+    let make = |feedback: f32| format!(r#"
+        synth S = sine(@pitch)
+        pattern p = {{ A4:1 }}
+        track t {{ S plays p -> delay(0.080, {feedback}, 0.5) }}
+        section sec {{ t }}
+        song s {{ ctx tempo = 120; sec }}
+        play(s)
+    "#);
+
+    let hi = render(&make(0.80), 2.0);
+    let lo = render(&make(0.00), 2.0);
+
+    let ch = 2_usize;
+    // Note ends at ~0.5 s. Measure 600–1000 ms — only feedback echoes live here.
+    let tail_lo = (0.60 * SR) as usize * ch;
+    let tail_hi = (1.00 * SR) as usize * ch;
+    let rms_hi = rms(&hi[tail_lo.min(hi.len())..tail_hi.min(hi.len())]);
+    let rms_lo = rms(&lo[tail_lo.min(lo.len())..tail_hi.min(lo.len())]);
+
+    // High feedback should have significantly more energy in the tail.
+    assert!(
+        rms_hi > rms_lo * 2.0,
+        "delay(feedback=0.8) tail should exceed delay(feedback=0.0) tail by 2×; \
+         hi_rms={rms_hi:.5} lo_rms={rms_lo:.5}"
+    );
+    // The high-feedback tail must be audible (not degenerate).
+    assert!(rms_hi > 0.001,
+        "delay(feedback=0.8) tail must be audible; rms={rms_hi:.5}");
+}
+
 /// A multi-effect track chain (`-> lpf -> reverb`) is fully migrated into the
 /// graph and both effects are applied.
 ///
