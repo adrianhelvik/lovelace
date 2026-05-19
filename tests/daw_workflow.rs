@@ -2175,3 +2175,88 @@ fn feature_pattern_humanize() {
     assert!(diff_rms > 0.001,
         "humanize(0.05, 0.2) should introduce timing/velocity jitter: diff_rms={diff_rms:.5}");
 }
+
+// ─── Pattern transpose ────────────────────────────────────────────────────────
+
+/// `|> transpose(12)` shifts every note up one octave.
+///
+/// Frequency-band strategy: a sine at A4 (440 Hz) fed through HPF(700 Hz) is
+/// significantly below the cutoff and emerges attenuated.  After transpose +12
+/// the note becomes A5 (880 Hz), which is above the HPF cutoff and passes with
+/// much higher amplitude.  We assert that the transposed RMS is at least 1.5×
+/// the baseline through that same HPF.
+#[test]
+fn feature_pattern_transpose_raises_pitch() {
+    let make = |semis: i32| format!(r#"
+        synth S = sine(@pitch) -> hpf(700hz, 0.5)
+        pattern p = {{ A4:2 }}
+        pattern pt = p |> transpose({semis})
+        track t {{ S plays pt }}
+        section sec {{ t }}
+        song song1 {{ ctx tempo = 120; sec }}
+        play(song1)
+    "#);
+
+    let base = render(&make(0),  1.5);  // A4 (440 Hz) — below HPF(700Hz), attenuated
+    let up   = render(&make(12), 1.5);  // A5 (880 Hz) — above HPF(700Hz), passes
+
+    assert_audible_no_clip(&up,   "transpose(+12) A5 through hpf(700hz)");
+    assert!(rms(&up) > rms(&base) * 1.5,
+        "transpose(+12) should raise pitch into HPF passband: base_rms={:.5} up_rms={:.5}",
+        rms(&base), rms(&up));
+}
+
+/// `|> transpose(-12)` shifts every note down one octave.
+///
+/// Inverse of the above: a sine at A5 (880 Hz) passes HPF(700 Hz) freely.
+/// After transpose -12 the note becomes A4 (440 Hz), which is below the
+/// cutoff and is attenuated — so the transposed RMS should be at most 0.7×
+/// the baseline.
+#[test]
+fn feature_pattern_transpose_lowers_pitch() {
+    let make = |semis: i32| format!(r#"
+        synth S = sine(@pitch) -> hpf(700hz, 0.5)
+        pattern p = {{ A5:2 }}
+        pattern pt = p |> transpose({semis})
+        track t {{ S plays pt }}
+        section sec {{ t }}
+        song song1 {{ ctx tempo = 120; sec }}
+        play(song1)
+    "#);
+
+    let base = render(&make(0),   1.5);  // A5 (880 Hz) — above HPF(700Hz), passes
+    let down = render(&make(-12), 1.5);  // A4 (440 Hz) — below HPF(700Hz), attenuated
+
+    assert_audible_no_clip(&base, "baseline A5 through hpf(700hz)");
+    assert!(rms(&down) < rms(&base) * 0.7,
+        "transpose(-12) should lower pitch below HPF cutoff: base_rms={:.5} down_rms={:.5}",
+        rms(&base), rms(&down));
+}
+
+/// `|> transpose(N)` applies to chord events just like single notes.
+///
+/// A chord [E4 G4 B4] at 330/392/494 Hz transposed +12 becomes [E5 G5 B5]
+/// at 660/784/988 Hz.  We confirm via HPF(600 Hz): the original chord has
+/// most energy below the cutoff, the transposed chord sits above it.
+#[test]
+fn feature_pattern_transpose_chord() {
+    let make = |semis: i32| format!(r#"
+        synth S = sine(@pitch) -> hpf(600hz, 0.5)
+        pattern p = {{ [E4 G4 B4]:2 }}
+        pattern pt = p |> transpose({semis})
+        track t {{ S plays pt }}
+        section sec {{ t }}
+        song song1 {{ ctx tempo = 120; sec }}
+        play(song1)
+    "#);
+
+    // E4=330Hz G4=392Hz B4=494Hz — all below or near HPF(600Hz)
+    let base = render(&make(0),  1.5);
+    // E5=659Hz G5=784Hz B5=988Hz — all above HPF(600Hz)
+    let up   = render(&make(12), 1.5);
+
+    assert_audible_no_clip(&up, "transpose(+12) chord through hpf(600hz)");
+    assert!(rms(&up) > rms(&base) * 1.5,
+        "transpose(+12) on chord should raise all pitches: base_rms={:.5} up_rms={:.5}",
+        rms(&base), rms(&up));
+}
