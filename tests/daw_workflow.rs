@@ -1313,6 +1313,58 @@ fn timing_cross_tempo_section_offset() {
         "section 2 (A4 at 120 BPM) must be audible at 3.1–4.8 s: rms={rms_s2:.5}");
 }
 
+/// Same section played multiple times in a song must be correctly offset.
+///
+/// Pattern: A4:1 (0.5 s) followed by a 1-beat rest (0.5 s) at 120 BPM.
+/// When the section is repeated three times the expected layout is:
+///
+///   0.0–0.5 s : audible (note 1)
+///   0.5–1.0 s : silent  (rest 1)
+///   1.0–1.5 s : audible (note 2)
+///   1.5–2.0 s : silent  (rest 2)
+///   2.0–2.5 s : audible (note 3)
+///   2.5–3.0 s : silent  (rest 3)
+///
+/// If section N+1 starts too early its note bleeds into the preceding rest
+/// window, and the test would fail.
+#[test]
+fn timing_repeated_section_offset() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 >> r:1 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec >> sec >> sec }
+        play(s)
+    "#;
+    let s = render(source, 3.5);
+    let ch = 2_usize;
+
+    let window = |lo: f64, hi: f64| -> &[f32] {
+        let lo_idx = (lo * SR) as usize * ch;
+        let hi_idx = (hi * SR) as usize * ch;
+        &s[lo_idx.min(s.len())..hi_idx.min(s.len())]
+    };
+
+    // Note windows: A4 sounds for ~0.5 s then has a 0.1 s release tail;
+    // check 0.05–0.40 s within each note slot to avoid the tail region.
+    assert!(rms(window(0.05, 0.40)) > 0.001, "rep-1 note (0.05–0.40 s) must be audible");
+    assert!(rms(window(1.05, 1.40)) > 0.001, "rep-2 note (1.05–1.40 s) must be audible");
+    assert!(rms(window(2.05, 2.40)) > 0.001, "rep-3 note (2.05–2.40 s) must be audible");
+
+    // Rest windows: 0.6–0.9 s, 1.6–1.9 s, 2.6–2.9 s should be silent.
+    // (0.55 offset avoids any remaining release tail from the 0.5 s note end.)
+    let rest1_rms = rms(window(0.60, 0.90));
+    let rest2_rms = rms(window(1.60, 1.90));
+    let rest3_rms = rms(window(2.60, 2.90));
+    assert!(rest1_rms < 0.003,
+        "rest window 0.6–0.9 s must be silent: rms={rest1_rms:.5}");
+    assert!(rest2_rms < 0.003,
+        "rest window 1.6–1.9 s must be silent: rms={rest2_rms:.5}");
+    assert!(rest3_rms < 0.003,
+        "rest window 2.6–2.9 s must be silent: rms={rest3_rms:.5}");
+}
+
 // ─── 5. Composition-critical feature tests ───────────────────────────────────
 
 /// Per-section time signature — `ctx time = 3/4` in a section should produce
@@ -3003,4 +3055,107 @@ fn feature_pattern_element_repeat() {
     assert!(rms(&s[1*q..2*q]) > 0.001, "beat 2 of A4:1*4 should be audible");
     assert!(rms(&s[2*q..3*q]) > 0.001, "beat 3 of A4:1*4 should be audible");
     assert!(rms(&s[3*q..4*q]) > 0.001, "beat 4 of A4:1*4 should be audible");
+}
+
+// ─── Sprint 415: Track-level FX pipeline ─────────────────────────────────────
+//
+// Existing FX tests use effects inside the *synth* definition
+// (`synth S = sine(@pitch) -> delay(...)`), which exercises the per-voice
+// graph path.  These tests exercise the *track-level* effect path:
+//
+//     track t { S plays p -> delay(...) }
+//
+// That compiles to `MakeTrackWithEffects` and routes through
+// `play_track → extract_chain → clone_processor → register_track →
+// migrate_effects_to_graph → graph.process()`.  A silent failure anywhere
+// in that chain would go completely undetected by the existing suite.
+
+/// A track-level delay with mix=1.0 (all-wet) suppresses the immediate signal
+/// and produces only the echo at `t + delay_time`.
+///
+/// Proof of track-level FX: if the `-> delay(...)` were silently dropped the
+/// test would see a loud immediate window and a silent echo window — both
+/// assertions would fire.
+#[test]
+fn feature_track_level_fx_delay_echo() {
+    // delay(time=0.10s, feedback=0, mix=1.0): fully wet.
+    // All immediate signal is suppressed; only the 100 ms echo is heard.
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p -> delay(0.1, 0.0, 1.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // At 120 BPM, 2 beats = 1.0 s. Render 1.5 s to capture the echo tail.
+    let s = render(source, 1.5);
+
+    let ch = 2_usize;
+    // 20-80 ms: delay buffer is still empty → near silence (mix=1.0 zeroes dry).
+    let early_lo = (0.02 * SR) as usize * ch;
+    let early_hi = (0.08 * SR) as usize * ch;
+    let early = rms(&s[early_lo.min(s.len())..early_hi.min(s.len())]);
+    assert!(
+        early < 0.01,
+        "track-level delay(mix=1.0) should suppress immediate signal; \
+         got rms={early:.5} at 20–80 ms"
+    );
+
+    // 150-450 ms: echo of the note, shifted by 100 ms, should be clearly audible.
+    let echo_lo = (0.150 * SR) as usize * ch;
+    let echo_hi = (0.450 * SR) as usize * ch;
+    let echo = rms(&s[echo_lo.min(s.len())..echo_hi.min(s.len())]);
+    assert!(
+        echo > 0.01,
+        "track-level delay echo should be audible at t+100ms; \
+         got rms={echo:.5} at 150–450 ms"
+    );
+}
+
+/// A multi-effect track chain (`-> lpf -> reverb`) is fully migrated into the
+/// graph and both effects are applied.
+///
+/// Strategy: a tight LPF (200 Hz) cuts almost all of A4 (440 Hz), so the
+/// output should be much quieter than the dry signal.  If the LPF were silently
+/// dropped the output would be much louder.
+#[test]
+fn feature_track_level_fx_multi_chain() {
+    let dry_src = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let wet_src = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p -> lpf(200hz, 0.7) -> reverb(0.5, 0.5, 0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dry = render(dry_src, 1.5);
+    let wet = render(wet_src, 1.5);
+
+    // The steady-state region (0.1–0.8 s): LPF at 200 Hz should heavily
+    // attenuate A4 (440 Hz) — wet RMS must be substantially less than dry.
+    let ch = 2_usize;
+    let lo = (0.10 * SR) as usize * ch;
+    let hi = (0.80 * SR) as usize * ch;
+    let rms_dry = rms(&dry[lo.min(dry.len())..hi.min(dry.len())]);
+    let rms_wet = rms(&wet[lo.min(wet.len())..hi.min(wet.len())]);
+    assert!(
+        rms_wet < rms_dry * 0.5,
+        "track-level lpf(200hz) should attenuate A4 by >50%; \
+         dry={rms_dry:.5} wet={rms_wet:.5}"
+    );
+    // But not completely silent — reverb tail contributes some residual.
+    assert!(
+        rms_wet > 0.0001,
+        "track-level fx chain should not produce total silence; \
+         got rms={rms_wet:.5}"
+    );
 }
