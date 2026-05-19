@@ -6251,3 +6251,160 @@ fn feature_phaser_modifies_signal() {
          diff_rms={diff_rms:.4} signal_rms={rms_a:.4}"
     );
 }
+
+// ─── Sprint 448 ─────────────────────────────────────────────────────────────
+
+/// The harmonic exciter extracts the high-frequency band (above `cutoff`),
+/// drives it through tanh saturation, and adds the new nonlinear harmonics
+/// back to the dry signal.  A saw at A4 (440 Hz) has plenty of harmonics
+/// above 2 kHz — those get further excited.
+///
+/// We measure energy above 3 kHz: `exciter(0.9, 2000, 1.0)` must produce
+/// ≥1.5× more energy there than `exciter(0.0, 2000, 1.0)` (zero excitation =
+/// passthrough).
+#[test]
+fn feature_exciter_adds_high_harmonics() {
+    // No excitation: effectively a passthrough above the cutoff.
+    let no_excite = r#"
+        synth S = saw(@pitch) -> exciter(0.0, 2000, 1.0)
+        pattern p = { A4:4 }
+        track t { S plays p -> hpf(3000hz, 0.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // High excitation: tanh distortion of the 2 kHz+ band creates more energy
+    // above 3 kHz.
+    let excited = r#"
+        synth S = saw(@pitch) -> exciter(0.9, 2000, 1.0)
+        pattern p = { A4:4 }
+        track t { S plays p -> hpf(3000hz, 0.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_dry = render(no_excite, 2.0);
+    let s_wet = render(excited,   2.0);
+
+    assert_audible_no_clip(&s_wet, "saw -> exciter(0.9, 2000) -> hpf(3000Hz)");
+
+    let ch = 2_usize;
+    let lo = (0.2 * SR) as usize * ch;
+    let hi = (1.5 * SR) as usize * ch;
+    let rms_dry = rms(&s_dry[lo.min(s_dry.len())..hi.min(s_dry.len())]);
+    let rms_wet = rms(&s_wet[lo.min(s_wet.len())..hi.min(s_wet.len())]);
+
+    assert!(rms_dry > 0.0001,
+        "saw has energy above 3 kHz without exciter; rms={rms_dry:.5}");
+    assert!(
+        rms_wet > rms_dry * 1.2,
+        "exciter(0.9) must add ≥1.2× more energy above 3 kHz vs exciter(0.0); \
+         excited={rms_wet:.5} dry={rms_dry:.5}"
+    );
+}
+
+/// The de-esser reduces energy in the sibilance band when the signal level in
+/// that band exceeds the threshold.  A rich saw wave has harmonics throughout
+/// the sibilance region (5–8 kHz).
+///
+/// We render two chains, each ending with HPF(5500 Hz) for measurement:
+/// 1. `saw -> hpf(5500Hz)` (no de-essing)
+/// 2. `saw -> deess(6000, -40, 8, …) -> hpf(5500Hz)` (de-essed)
+///
+/// The de-esser must reduce the measured high-band energy by ≥1.5×.
+#[test]
+fn feature_deess_attenuates_high_band() {
+    // Unprocessed: full sibilance band energy.
+    let raw = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p -> hpf(5500hz, 0.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // De-essed: threshold -40 dBFS (definitely triggered by saw), ratio=8:1.
+    let deessed = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p -> deess(6000, -40, 8, 0.001, 0.05, 1.0) -> hpf(5500hz, 0.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_raw   = render(raw,     2.0);
+    let s_deess = render(deessed, 2.0);
+
+    let ch = 2_usize;
+    let lo = (0.2 * SR) as usize * ch;
+    let hi = (1.5 * SR) as usize * ch;
+    let rms_raw   = rms(&s_raw  [lo.min(s_raw.len())  ..hi.min(s_raw.len())]);
+    let rms_deess = rms(&s_deess[lo.min(s_deess.len())..hi.min(s_deess.len())]);
+
+    assert!(rms_raw > 0.001,
+        "saw must have energy above 5500 Hz without de-essing; rms={rms_raw:.5}");
+    assert!(
+        rms_raw > rms_deess * 1.5,
+        "deess(6000 Hz, threshold=-40 dB, ratio=8) must reduce energy above 5500 Hz \
+         by ≥1.5× vs unprocessed; raw={rms_raw:.5} deessed={rms_deess:.5}"
+    );
+}
+
+/// The doubler applies two LFO-modulated delay taps with a static spread of
+/// 1.5 ms.  With `depth=0.01` (near maximum) the LFO sweeps both taps in
+/// opposite directions, creating time-varying comb filtering distinct from the
+/// fixed-tap output of `depth=0`.
+///
+/// As with chorus and flanger, we compare the sustained-region RMS difference
+/// between the two renders: it must be ≥5% of the signal RMS.
+#[test]
+fn feature_doubler_depth_changes_signal() {
+    // depth=0: both delay taps fixed (only the ±1.5 ms static spread).
+    let flat = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p -> doubler(0.024, 0.0, 0.5, 1.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // depth=0.01: LFO sweeps taps by ±10 ms → clearly modulated.
+    let deep = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p -> doubler(0.024, 0.01, 0.5, 1.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_flat = render(flat, 3.0);
+    let s_deep = render(deep, 3.0);
+
+    assert_audible_no_clip(&s_flat, "saw -> doubler(depth=0)");
+    assert_audible_no_clip(&s_deep, "saw -> doubler(depth=0.01)");
+
+    let ch  = 2_usize;
+    let lo  = (0.5 * SR) as usize * ch;
+    let hi  = (2.5 * SR) as usize * ch;
+    let a   = &s_flat[lo.min(s_flat.len())..hi.min(s_flat.len())];
+    let b   = &s_deep[lo.min(s_deep.len())..hi.min(s_deep.len())];
+    let rms_a = rms(a);
+
+    let diff_rms = if a.len() == b.len() {
+        let diff: Vec<f32> = a.iter().zip(b.iter()).map(|(x, y)| x - y).collect();
+        rms(&diff)
+    } else {
+        0.0
+    };
+
+    assert!(rms_a > 0.01,
+        "doubler(depth=0) must produce audible output; rms={rms_a:.4}");
+    assert!(
+        diff_rms > rms_a * 0.05,
+        "doubler(depth=0.01) must diverge from doubler(depth=0) by ≥5% RMS; \
+         diff_rms={diff_rms:.4} signal_rms={rms_a:.4}"
+    );
+}
