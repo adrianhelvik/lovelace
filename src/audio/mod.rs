@@ -633,6 +633,14 @@ impl AudioEngine {
     /// normal operation.
     #[inline]
     fn master_soft_clip(x: f32) -> f32 {
+        // Sanitize non-finite values (NaN or Inf) before they reach the output
+        // buffer.  A buggy effect chain can produce NaN; left unchecked it
+        // corrupts the entire WAV and crashes audio hosts.  Silencing the
+        // sample is the least-bad recovery — it's audible as a dropout but
+        // doesn't destroy downstream audio.
+        if !x.is_finite() {
+            return 0.0;
+        }
         const THRESHOLD: f32 = 0.99;
         const KNEE: f32 = 1.0 - THRESHOLD; // 0.01
         let abs = x.abs();

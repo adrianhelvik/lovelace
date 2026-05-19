@@ -580,6 +580,23 @@ fn feature_pattern_chord() {
         rms(&chord), rms(&single));
 }
 
+/// Empty pattern — a track with an empty pattern `{}` should render silently
+/// without panicking.  This is a graceful-degradation regression guard.
+#[test]
+fn feature_pattern_empty() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = {}
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 1.0);
+    // An empty pattern produces no notes → silent output.
+    assert!(peak(&s) < 0.001, "empty pattern must produce near-silence; peak={:.5}", peak(&s));
+}
+
 /// Rest (silence) — a pattern that is all rests should produce near-silence.
 #[test]
 fn feature_pattern_rest() {
