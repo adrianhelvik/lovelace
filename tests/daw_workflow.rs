@@ -923,25 +923,15 @@ fn mixing_direct_master_level_attenuates() {
 /// prevents double-counting (which would push output towards unity even with
 /// heavy attenuation applied to both paths).
 ///
-/// Scenario (mono render, no pan-gain asymmetry):
+/// Scenario:
 ///   my_track: -6 dB on master → no effect, track is exclusively in bus
 ///   my_bus has my_track as input, -6 dB on master → linear ≈ 0.501
 ///   Result (correct, exclusive routing): ratio ≈ 0.501
 ///   Bug (double-counted): ratio ≈ 1.0 (gains cancel out or add to unity)
 #[test]
 fn mixing_compound_gain_is_multiplicative() {
-    // Mono config: eliminates stereo pan-gain asymmetry (centered tracks get
-    // 1/√2 pan gain in stereo but the bus path adds at gain 1.0, which would
-    // skew the ratio comparison).
-    let mono_cfg = RenderConfig {
-        sample_rate: SR,
-        duration_seconds: 1.5,
-        channels: 1,
-        rng_seed: Some(0xDA7_5EED),
-    };
-
     // Baseline: track without any master level or bus routing.
-    let baseline = render_to_samples(
+    let baseline = render(
         r#"
         synth S = sine(@pitch)
         pattern p = { A4:2 }
@@ -950,15 +940,15 @@ fn mixing_compound_gain_is_multiplicative() {
         song s { ctx tempo = 120; sec }
         play(s)
         "#,
-        &mono_cfg,
-    ).expect("baseline render failed");
+        1.5,
+    );
 
     // Track is exclusively routed through bus (-6 dB on master).
     // The `my_track: -6db` master entry is ignored because the track
     // contributes only via the bus (exclusive routing).
     // Bug (double-counted): ratio ≈ 1.0 (no net attenuation).
     // Correct (exclusive): ratio ≈ 0.501 (bus -6 dB applied once).
-    let compound = render_to_samples(
+    let compound = render(
         r#"
         synth S = sine(@pitch)
         pattern p = { A4:2 }
@@ -973,8 +963,8 @@ fn mixing_compound_gain_is_multiplicative() {
         master { mix [my_track: -6db, my_bus: -6db] }
         play(s)
         "#,
-        &mono_cfg,
-    ).expect("compound render failed");
+        1.5,
+    );
 
     assert_audible_no_clip(&compound, "compound -6dB bus master level");
     let baseline_rms = rms(&baseline);
@@ -1708,11 +1698,6 @@ fn feature_bus_effects_applied_to_routed_tracks() {
     // lpf(500hz) attenuates everything above 500 Hz, so harmonics 2-N are cut.
     // That means the filtered version should have noticeably lower RMS.
     //
-    // NOTE: Use mono rendering (channels=1) to avoid a gain asymmetry:
-    // in stereo, the direct track path applies a constant-power pan gain
-    // (1/√2 ≈ 0.707 per channel for a centered track), while the bus output
-    // path adds at full gain 1.0 per channel. The resulting √2 amplitude
-    // difference would mask the LPF attenuation. Mono removes this asymmetry.
     fn make_source(use_bus_lpf: bool) -> String {
         let bus_block = if use_bus_lpf {
             r#"
@@ -1735,16 +1720,8 @@ fn feature_bus_effects_applied_to_routed_tracks() {
         "#)
     }
 
-    let mono_cfg = RenderConfig {
-        sample_rate: SR,
-        duration_seconds: 2.0,
-        channels: 1,
-        rng_seed: Some(0xDA7_5EED),
-    };
-    let dry = render_to_samples(&make_source(false), &mono_cfg)
-        .expect("dry render failed");
-    let wet = render_to_samples(&make_source(true), &mono_cfg)
-        .expect("wet render failed");
+    let dry = render(&make_source(false), 2.0);
+    let wet = render(&make_source(true),  2.0);
 
     assert_audible_no_clip(&dry, "dry (no bus)");
     assert_audible_no_clip(&wet, "wet (bus lpf 500hz)");
@@ -1792,18 +1769,8 @@ fn feature_bus_effects_via_send() {
         "#)
     }
 
-    // Use mono (channels=1) to avoid a pan-gain asymmetry: see comment in
-    // feature_bus_effects_applied_to_routed_tracks for the full explanation.
-    let mono_cfg = RenderConfig {
-        sample_rate: SR,
-        duration_seconds: 2.0,
-        channels: 1,
-        rng_seed: Some(0xDA7_5EED),
-    };
-    let dry = render_to_samples(&make_source(false), &mono_cfg)
-        .expect("dry render failed");
-    let wet = render_to_samples(&make_source(true), &mono_cfg)
-        .expect("wet render failed");
+    let dry = render(&make_source(false), 2.0);
+    let wet = render(&make_source(true),  2.0);
 
     assert_audible_no_clip(&dry, "dry (no bus send)");
     assert_audible_no_clip(&wet, "wet (send to lpf bus)");

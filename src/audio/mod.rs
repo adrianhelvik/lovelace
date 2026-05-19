@@ -83,6 +83,11 @@ pub struct TrackState {
     /// the final mix by the bus output read in the post-track loop, so its output
     /// is skipped during the per-track direct-accumulation step to avoid doubling.
     pub routed_to_bus: bool,
+    /// NodeId of the `GainNode` inserted between this track's `track_output_node`
+    /// and the bus summing node. Applies track volume before the signal enters the
+    /// bus effects chain. `None` for tracks not routed to a bus, or for legacy
+    /// path tracks (no `track_output_node`).
+    pub bus_send_gain_node: Option<graph::NodeId>,
 }
 
 /// Audio engine state.
@@ -497,7 +502,13 @@ impl AudioEngine {
         {
             // Collect bus info into a temporary vec to avoid borrowing `self`
             // mutably and immutably at the same time.
-            let bus_info: Vec<(crate::audio::graph::NodeId, f32)> = {
+            //
+            // Each tuple is (output_node_id, gain_l, gain_r) where gain_l/r are
+            // master_gain * accumulated per-track stereo pan gain. When no tracks
+            // have been wired via send_to_bus_with_pan (stereo_gain_l == 0.0),
+            // we fall back to master_gain on both channels so un-panned buses
+            // (e.g. graph-only bus demos) still pass through correctly.
+            let bus_info: Vec<(crate::audio::graph::NodeId, f32, f32)> = {
                 let levels = self.graph.master_levels();
                 self.graph
                     .bus_entries()
@@ -510,13 +521,24 @@ impl AudioEngine {
                             return None;
                         }
                         let level_db = levels.get(name).copied().unwrap_or(0.0);
-                        let gain = Self::db_to_linear(level_db) as f32;
-                        Some((output_id, gain))
+                        let master_gain = Self::db_to_linear(level_db) as f32;
+                        let (gl, gr) = if bus_node.stereo_gain_l == 0.0
+                            && bus_node.stereo_gain_r == 0.0
+                        {
+                            // No tracks wired with pan info — treat as centered.
+                            (master_gain, master_gain)
+                        } else {
+                            (
+                                bus_node.stereo_gain_l * master_gain,
+                                bus_node.stereo_gain_r * master_gain,
+                            )
+                        };
+                        Some((output_id, gl, gr))
                     })
                     .collect()
             };
 
-            for (output_id, gain) in bus_info {
+            for (output_id, gain_l, gain_r) in bus_info {
                 if let Some(bus_output) = self.graph.get_node_output(output_id) {
                     let len = bus_output.len().min(block_size);
                     if stereo_output {
@@ -526,15 +548,16 @@ impl AudioEngine {
                             .zip(self.track_mix_right_buffer.iter_mut())
                             .zip(&bus_output[..len])
                         {
-                            let s = src * gain;
-                            *out_l += s;
-                            *out_r += s;
+                            *out_l += src * gain_l;
+                            *out_r += src * gain_r;
                         }
                     } else {
+                        // Mono: average the two channel gains.
+                        let gain_mono = (gain_l + gain_r) * 0.5;
                         for (out, &src) in
                             self.track_mix_buffer.iter_mut().zip(&bus_output[..len])
                         {
-                            *out += src * gain;
+                            *out += src * gain_mono;
                         }
                     }
                 }
@@ -900,6 +923,7 @@ impl AudioEngine {
             synth_output_node: None,
             track_output_node: None,
             routed_to_bus: false,
+            bus_send_gain_node: None,
         });
         self.track_indices.insert(track_id, idx);
         track_id
@@ -966,8 +990,16 @@ impl AudioEngine {
     /// Set track volume in linear gain.
     pub fn set_track_volume(&mut self, track_id: u32, volume: f32) {
         if let Some(&idx) = self.track_indices.get(&track_id) {
-            let track = &mut self.tracks[idx];
-            track.volume = volume.max(0.0);
+            let v = volume.max(0.0);
+            self.tracks[idx].volume = v;
+            // For bus-routed tracks the volume is applied inside the graph via
+            // the GainNode that was inserted at wire_track_to_bus time. Update
+            // it now so live-parameter changes take effect immediately.
+            if let Some(gain_node_id) = self.tracks[idx].bus_send_gain_node {
+                if let Some(node) = self.graph.get_node_mut(gain_node_id) {
+                    node.processor.set_param("gain", v);
+                }
+            }
         }
     }
 
@@ -992,10 +1024,26 @@ impl AudioEngine {
     pub fn wire_track_to_bus(&mut self, track_id: u32, bus_name: &str) -> bool {
         if let Some(&idx) = self.track_indices.get(&track_id) {
             if let Some(output_node) = self.tracks[idx].track_output_node {
-                if self.graph.send_to_bus(output_node, bus_name) {
+                let volume = self.tracks[idx].volume;
+                let pan = self.tracks[idx].pan;
+                let (pan_l, pan_r) = Self::constant_power_pan_gains(pan);
+                let gain_l = volume * pan_l;
+                let gain_r = volume * pan_r;
+
+                // Insert a GainNode between the track output and the bus summing
+                // node so the track's volume is applied before the bus effects
+                // chain sees the signal.
+                let gain_node = self.graph.add_node(Box::new(graph::GainNode::new(volume)));
+                self.graph.connect(output_node, gain_node);
+
+                if self.graph.send_to_bus_with_pan(gain_node, bus_name, gain_l, gain_r) {
                     self.tracks[idx].routed_to_bus = true;
+                    self.tracks[idx].bus_send_gain_node = Some(gain_node);
                     return true;
                 }
+
+                // Bus not found — remove the dangling gain node we just added.
+                self.graph.remove_node(gain_node);
             }
         }
         false

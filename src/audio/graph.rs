@@ -225,6 +225,61 @@ pub struct BusNode {
     pub inputs: Vec<NodeId>,
     /// Optional effect chain applied to the bus output.
     pub effect_chain: Option<NodeId>,
+    /// Accumulated left-channel stereo gain across all contributing tracks.
+    /// Set by `send_to_bus_with_pan`. The audio engine uses this to produce
+    /// the correct stereo image when reading the bus output into the L/R mix.
+    /// Zero when no tracks have been wired via `send_to_bus_with_pan`.
+    pub stereo_gain_l: f32,
+    /// Accumulated right-channel stereo gain across all contributing tracks.
+    pub stereo_gain_r: f32,
+}
+
+/// A simple gain-multiplier node. Inserted between a track's output node and
+/// the bus summing node so that the track's volume (and, implicitly, pan) is
+/// applied before the bus effects chain sees the signal.
+pub struct GainNode {
+    pub gain: f32,
+}
+
+impl GainNode {
+    pub fn new(gain: f32) -> Self {
+        Self { gain }
+    }
+}
+
+impl Processor for GainNode {
+    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        output.fill(0.0);
+        if let Some(input) = inputs.first() {
+            for (out, &inp) in output.iter_mut().zip(input.iter()) {
+                *out = inp * self.gain;
+            }
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        if name == "gain" {
+            self.gain = value;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.gain = 1.0;
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Gain"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(GainNode { gain: self.gain }))
+    }
+
+    /// Always report one active voice so the engine never skips the gain node
+    /// while its track is still playing.
+    fn active_count(&self) -> usize {
+        1
+    }
 }
 
 /// The signal graph.
@@ -611,6 +666,8 @@ impl SignalGraph {
                 summing_node,
                 inputs: Vec::new(),
                 effect_chain: None,
+                stereo_gain_l: 0.0,
+                stereo_gain_r: 0.0,
             },
         );
 
@@ -630,6 +687,38 @@ impl SignalGraph {
             None
         };
 
+        if let Some(summing_node) = summing_node {
+            self.connect(from, summing_node);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Like `send_to_bus` but also accumulates per-channel stereo pan gains on
+    /// the bus so the engine can reproduce the correct stereo image when reading
+    /// the bus output. `gain_l` and `gain_r` are the combined volume * pan gains
+    /// for the left and right channels respectively (computed with
+    /// `constant_power_pan_gains`). Returns `true` if the bus existed and the
+    /// connection was made; `false` otherwise.
+    #[must_use = "false means the named bus does not exist and the signal is unrouted"]
+    pub fn send_to_bus_with_pan(
+        &mut self,
+        from: NodeId,
+        bus_name: &str,
+        gain_l: f32,
+        gain_r: f32,
+    ) -> bool {
+        let summing_node = if let Some(bus) = self.busses.get_mut(bus_name) {
+            if !bus.inputs.contains(&from) {
+                bus.inputs.push(from);
+                bus.stereo_gain_l += gain_l;
+                bus.stereo_gain_r += gain_r;
+            }
+            Some(bus.summing_node)
+        } else {
+            None
+        };
         if let Some(summing_node) = summing_node {
             self.connect(from, summing_node);
             true
