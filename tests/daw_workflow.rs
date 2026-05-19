@@ -3367,6 +3367,99 @@ fn feature_pitch_c4_is_261hz() {
     );
 }
 
+// ─── Sprint 419: DrumSynth audibility + track-level FX on drums ──────────────
+//
+// DrumSynth instruments (kick/snare/hat) render through the VoiceManager
+// legacy path, not through the polyphonic SynthVoicePool graph path.
+// Track-level effects on DrumSynth tracks use the legacy alternating-buffer
+// pipeline (not migrate_effects_to_graph).  That path is untested by the
+// existing feature_drum_bus_effects_applied test (which goes through an
+// InjectableNode + bus, a different code path).
+
+/// kick() produces audible output.
+#[test]
+fn feature_drum_kick_is_audible() {
+    let source = r#"
+        pattern p = { C2:1 }
+        track k { kick(0.5) plays p }
+        section sec { k }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 1.0);
+    assert_audible_no_clip(&s, "kick(0.5) plays C2:1");
+}
+
+/// snare() produces audible output.
+#[test]
+fn feature_drum_snare_is_audible() {
+    let source = r#"
+        pattern p = { C2:1 }
+        track sn { snare(0.5) plays p }
+        section sec { sn }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 1.0);
+    assert_audible_no_clip(&s, "snare(0.5) plays C2:1");
+}
+
+/// hat() produces audible output.
+#[test]
+fn feature_drum_hat_is_audible() {
+    let source = r#"
+        pattern p = { C2:1 }
+        track h { hat(0.05) plays p }
+        section sec { h }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 1.0);
+    assert_audible_no_clip(&s, "hat(0.05) plays C2:1");
+}
+
+/// Track-level delay(mix=1.0) applied to a DrumSynth track uses the legacy
+/// alternating-buffer effect path.  With all-wet delay the immediate kick
+/// transient should be suppressed; only the echo at t+delay_time is audible.
+///
+/// This test exercises the code path that is NOT covered by
+/// feature_track_level_fx_delay_echo (which uses a polyphonic synth track)
+/// or feature_drum_bus_effects_applied (which uses bus effects via
+/// InjectableNode).
+#[test]
+fn feature_drum_track_level_fx_delay_echo() {
+    let source = r#"
+        pattern p = { C2:1 }
+        track k { kick(0.5) plays p -> delay(0.15, 0.0, 1.0) }
+        section sec { k }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // Kick transient is ~20 ms; delay is 150 ms (mix=1.0 → all wet).
+    let s = render(source, 1.0);
+
+    let ch = 2_usize;
+    // 5-80 ms: delay buffer empty → immediate transient suppressed.
+    let early_lo = (0.005 * SR) as usize * ch;
+    let early_hi = (0.080 * SR) as usize * ch;
+    let early = rms(&s[early_lo.min(s.len())..early_hi.min(s.len())]);
+    assert!(
+        early < 0.01,
+        "drum track-level delay(mix=1.0) should suppress immediate transient \
+         (5–80 ms); got rms={early:.5}"
+    );
+
+    // 160-300 ms: echo of the kick should arrive.
+    let echo_lo = (0.160 * SR) as usize * ch;
+    let echo_hi = (0.300 * SR) as usize * ch;
+    let echo = rms(&s[echo_lo.min(s.len())..echo_hi.min(s.len())]);
+    assert!(
+        echo > 0.001,
+        "drum track-level delay echo should be audible at 160–300 ms; \
+         got rms={echo:.5}"
+    );
+}
+
 // ─── Sprint 418: Transpose pitch accuracy + tempo accuracy ────────────────────
 
 /// `|> transpose(12)` should double the frequency (one octave up).
