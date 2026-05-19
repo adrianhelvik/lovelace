@@ -2748,6 +2748,46 @@ fn feature_fx_saturate() {
     assert_audible_no_clip(&s, "sine -> saturate(0.8)");
 }
 
+/// Higher saturation drive changes the waveform measurably.
+///
+/// Hard-clip saturation at drive=0.99 aggressively clips a sine wave,
+/// converting it toward a square-wave shape with rich odd harmonics.
+/// We compare drive=0.01 (essentially transparent) vs drive=0.99 (hard clip)
+/// by looking at the peak-to-RMS ratio: a pure sine has peak/RMS ≈ √2 ≈ 1.41;
+/// a clipped/saturated version has a lower ratio (approaching 1.0 for a square
+/// wave).  Heavy saturation must produce a meaningfully lower crest factor.
+#[test]
+fn feature_fx_saturate_drive_increases_harmonics() {
+    let make = |drive: f32| format!(r#"
+        synth S = sine(@pitch) -> saturate({drive}, "hard")
+        pattern p = {{ A4:2 }}
+        track t {{ S plays p }}
+        section sec {{ t }}
+        song s {{ ctx tempo = 120; sec }}
+        play(s)
+    "#);
+
+    let light = render(&make(0.01), 1.5);
+    let heavy = render(&make(0.99), 1.5);
+
+    let crest = |buf: &[f32]| peak(buf) / rms(buf).max(1e-9);
+
+    let crest_light = crest(&light);
+    let crest_heavy = crest(&heavy);
+
+    // Light (near-linear): crest factor ≈ √2 ≈ 1.41 (sine).
+    // Heavy (hard clip):   crest factor approaches 1.0 (square wave).
+    // The heavily saturated version must have a clearly lower crest factor.
+    assert!(
+        crest_heavy < crest_light * 0.85,
+        "hard saturation at drive=0.99 should significantly reduce crest factor \
+         vs drive=0.01; light={crest_light:.3} heavy={crest_heavy:.3}"
+    );
+    // Both must be audible.
+    assert!(rms(&heavy) > 0.001,
+        "heavily saturated sine must be audible; rms={:.5}", rms(&heavy));
+}
+
 /// Bitcrush at 4 bits / 4× rate reduction produces audible lo-fi distortion
 /// without clipping.
 #[test]
