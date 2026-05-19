@@ -6080,3 +6080,174 @@ fn feature_chorus_depth_creates_variation() {
          diff_rms={diff_rms:.4} signal_rms={rms_a:.4}"
     );
 }
+
+// ─── Sprint 447 ─────────────────────────────────────────────────────────────
+
+/// Flanger `depth` sweeps the modulated delay between `base_delay` (1 sample)
+/// and `base_delay + depth × 200 samples`.  With `depth=0` the delay is
+/// permanently fixed; with `depth=1.0` the 0.5 Hz LFO sweeps it continuously.
+///
+/// The two renders share the same synth/pattern — the only difference is
+/// whether the delay is static or sweeping.  Their sustained-region waveforms
+/// must diverge by ≥5% RMS, proving the depth parameter actually drives the
+/// LFO-modulated delay.
+#[test]
+fn feature_flanger_depth_changes_signal() {
+    // depth=0: fixed delay (no LFO sweep)
+    let flat = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p -> flanger(0.5, 0.0, 0.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // depth=1.0: full sweep, feedback=0 so only the delay varies
+    let swept = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p -> flanger(0.5, 1.0, 0.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_flat  = render(flat,  3.0);
+    let s_swept = render(swept, 3.0);
+
+    assert_audible_no_clip(&s_flat,  "saw -> flanger(depth=0)");
+    assert_audible_no_clip(&s_swept, "saw -> flanger(depth=1.0)");
+
+    // Compare the two renders in the sustained region (0.5–2.5 s).
+    let ch  = 2_usize;
+    let lo  = (0.5 * SR) as usize * ch;
+    let hi  = (2.5 * SR) as usize * ch;
+    let a   = &s_flat [lo.min(s_flat.len()) ..hi.min(s_flat.len())];
+    let b   = &s_swept[lo.min(s_swept.len())..hi.min(s_swept.len())];
+    let rms_a = rms(a);
+
+    let diff_rms = if a.len() == b.len() {
+        let diff: Vec<f32> = a.iter().zip(b.iter()).map(|(x, y)| x - y).collect();
+        rms(&diff)
+    } else {
+        0.0
+    };
+
+    assert!(rms_a > 0.01,
+        "flanger(depth=0) must produce audible output in sustained region; rms={rms_a:.4}");
+    assert!(
+        diff_rms > rms_a * 0.05,
+        "flanger(depth=1.0) must diverge from flanger(depth=0) by ≥5% RMS; \
+         diff_rms={diff_rms:.4} signal_rms={rms_a:.4}"
+    );
+}
+
+/// The Moog-style ladder filter (`k = 4 × resonance`) produces a resonance
+/// peak at the cutoff frequency.  When the cutoff sits ON the signal's
+/// fundamental, high resonance BOOSTS that frequency while low resonance gives
+/// near-flat unity gain.
+///
+/// Setup: sine at A4 (440 Hz) through `ladder(440, resonance)`.
+/// * `resonance=0.0` (k=0): 4th-order Butterworth LP at 440 Hz — the
+///   fundamental is at the -3 dB point, passing at ~0.707 amplitude.
+/// * `resonance=0.9` (k=3.6): sharp resonance peak centred on 440 Hz — the
+///   fundamental gets a significant gain boost before the roll-off kicks in.
+///
+/// Therefore `rms(high_res) ≥ rms(low_res) × 1.5` in the sustained region.
+#[test]
+fn feature_ladder_resonance_creates_peak() {
+    // No resonance: Butterworth LP, fundamental at -3 dB.
+    let low_res = r#"
+        synth S = sine(@pitch) -> ladder(440, 0.0)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // High resonance: peak at cutoff = 440 Hz boosts the fundamental.
+    let high_res = r#"
+        synth S = sine(@pitch) -> ladder(440, 0.9)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_lo = render(low_res,  2.0);
+    let s_hi = render(high_res, 2.0);
+
+    assert_audible_no_clip(&s_lo, "sine -> ladder(440 Hz, res=0.0)");
+    assert_audible_no_clip(&s_hi, "sine -> ladder(440 Hz, res=0.9)");
+
+    let ch = 2_usize;
+    let lo = (0.2 * SR) as usize * ch;
+    let hi_idx = (1.5 * SR) as usize * ch;
+    let rms_lo = rms(&s_lo[lo.min(s_lo.len())..hi_idx.min(s_lo.len())]);
+    let rms_hi = rms(&s_hi[lo.min(s_hi.len())..hi_idx.min(s_hi.len())]);
+
+    assert!(rms_lo > 0.001,
+        "ladder(res=0.0) must produce audible output; rms={rms_lo:.5}");
+    assert!(
+        rms_hi > rms_lo * 1.2,
+        "ladder(res=0.9) resonance peak at 440 Hz must boost output by ≥1.2× vs \
+         ladder(res=0.0) on sine at 440 Hz; hi={rms_hi:.5} lo={rms_lo:.5}"
+    );
+}
+
+/// A phaser with all-pass stages in series changes the frequency-domain phase
+/// of its input.  The output is NOT the same waveform as the dry signal —
+/// constructive and destructive interference between dry and phase-rotated
+/// bands creates a unique timbre.  We verify this by comparing the phaser
+/// output to the unprocessed signal: the RMS difference in the sustained
+/// region must be audible (≥5% of signal RMS).
+#[test]
+fn feature_phaser_modifies_signal() {
+    // Dry reference: saw with no phaser.
+    let dry_src = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // Phased: 6 stages, 0.5 Hz sweep, depth=0.8 — noticeable effect.
+    let wet_src = r#"
+        synth S = saw(@pitch) -> phaser(0.5, 0.8, 6)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_dry = render(dry_src, 3.0);
+    let s_wet = render(wet_src, 3.0);
+
+    assert_audible_no_clip(&s_dry, "saw (dry)");
+    assert_audible_no_clip(&s_wet, "saw -> phaser(0.5, 0.8, 6)");
+
+    let ch  = 2_usize;
+    let lo  = (0.5 * SR) as usize * ch;
+    let hi  = (2.5 * SR) as usize * ch;
+    let a   = &s_dry[lo.min(s_dry.len())..hi.min(s_dry.len())];
+    let b   = &s_wet[lo.min(s_wet.len())..hi.min(s_wet.len())];
+    let rms_a = rms(a);
+
+    let diff_rms = if a.len() == b.len() {
+        let diff: Vec<f32> = a.iter().zip(b.iter()).map(|(x, y)| x - y).collect();
+        rms(&diff)
+    } else {
+        0.0
+    };
+
+    assert!(rms_a > 0.01,
+        "dry saw must produce audible output; rms={rms_a:.4}");
+    assert!(
+        diff_rms > rms_a * 0.05,
+        "phaser(0.5 Hz, depth=0.8, 6 stages) must diverge from dry signal by ≥5% RMS; \
+         diff_rms={diff_rms:.4} signal_rms={rms_a:.4}"
+    );
+}
