@@ -2854,3 +2854,107 @@ fn feature_chord_attribute_pan() {
         "[E4 G4 B4]:2(pan:-1.0) should dominate the L channel: L={:.4} R={:.4}",
         rms(&left), rms(&right));
 }
+
+/// Volume automation curve — `|> volume(line { 0: 1.0, 1bars: 0.0 })` should
+/// make early notes louder than late notes (fade-out over one bar at 120 BPM).
+///
+/// Pattern: four A4 quarter notes. Volume curve goes from 1.0 (beat 0) to 0.0
+/// (beat 4 = 1 bar = 2 s at 120 BPM).  Curve time-axis units are seconds.
+/// Note velocities at schedule time:
+///   offset=0 beat → 0.0 s  → vol×1.00
+///   offset=1 beat → 0.5 s  → vol×0.75
+///   offset=2 beat → 1.0 s  → vol×0.50
+///   offset=3 beat → 1.5 s  → vol×0.25
+/// So the first half of the render window (0–1 s) should have measurably more
+/// energy than the second half (1–2 s).
+#[test]
+fn feature_volume_curve_fade_out() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 >> A4:1 >> A4:1 >> A4:1 }
+        track t { S plays p }
+        section sec { t |> volume(line { 0: 1.0, 1bars: 0.0 }) }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 2.5);
+    assert_audible_no_clip(&s, "volume curve fade-out");
+    // Midpoint in the stereo (interleaved) buffer corresponds to 1 s of audio.
+    // Sample-count sanity: 2 ch × 44100 Hz × 2.5 s = 220500 samples total.
+    // 1 s = 88200 stereo samples (both channels).
+    let sr = 44100_usize;
+    let ch = 2_usize;
+    let mid = sr * ch; // 1 second of interleaved stereo
+    assert!(s.len() > mid, "render too short");
+    let first_half_rms = rms(&s[..mid]);
+    let second_half_rms = rms(&s[mid..mid * 2]);
+    assert!(first_half_rms > second_half_rms * 1.5,
+        "fade-out curve: first half should be measurably louder: \
+         first={:.4} second={:.4}",
+        first_half_rms, second_half_rms);
+}
+
+/// Pan automation curve — `|> pan(line { 0: -1.0, 1bars: 1.0 })` sweeps left
+/// to right over one bar at 120 BPM.
+///
+/// Pattern: four A4 quarter notes.  Pan curve: -1.0 at beat 0, +1.0 at beat 4.
+///   offset=0 → pan=-1.0 (all left)
+///   offset=1 → pan=-0.5 (left of centre)
+///   offset=2 → pan= 0.0 (centre)
+///   offset=3 → pan=+0.5 (right of centre)
+///
+/// Assertion: the first half of the render (notes 1+2, left-biased) should have
+/// more L energy than R energy; the second half (notes 3+4, centre+right-biased)
+/// should have ≥ R energy vs L energy.
+#[test]
+fn feature_pan_curve_sweep() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 >> A4:1 >> A4:1 >> A4:1 }
+        track t { S plays p }
+        section sec { t |> pan(line { 0: -1.0, 1bars: 1.0 }) }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 2.5);
+    assert_audible_no_clip(&s, "pan curve sweep");
+    let left:  Vec<f32> = s.iter().copied().step_by(2).collect();
+    let right: Vec<f32> = s.iter().skip(1).copied().step_by(2).collect();
+    let sr = 44100_usize;
+    let mid = sr; // 1 second of mono samples
+    assert!(left.len() > mid, "render too short");
+    let early_l = rms(&left[..mid]);
+    let early_r = rms(&right[..mid]);
+    let late_l  = rms(&left[mid..mid * 2]);
+    let late_r  = rms(&right[mid..mid * 2]);
+    assert!(early_l > early_r,
+        "early notes (pan=-1 to -0.5) should be left-heavy: L={:.4} R={:.4}",
+        early_l, early_r);
+    assert!(late_r >= late_l * 0.9,
+        "late notes (pan=0 to +0.5) should be centre/right: L={:.4} R={:.4}",
+        late_l, late_r);
+}
+
+/// Pattern element repeat (`A4:1 * 4`) expands to four consecutive notes and
+/// should produce audio across all four beat slots.
+#[test]
+fn feature_pattern_element_repeat() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 * 4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // At 120 BPM, 4 quarter-notes = 2 s. Render 3 s to capture tails.
+    let s = render(source, 3.0);
+    assert_audible_no_clip(&s, "A4:1 * 4");
+    let sr = 44100_usize * 2; // stereo samples per second
+    let q  = sr / 2;          // 0.5 s per quarter note (120 BPM, interleaved stereo)
+    // Each of the four quarter-note windows should be audible.
+    assert!(rms(&s[0*q..1*q]) > 0.001, "beat 1 of A4:1*4 should be audible");
+    assert!(rms(&s[1*q..2*q]) > 0.001, "beat 2 of A4:1*4 should be audible");
+    assert!(rms(&s[2*q..3*q]) > 0.001, "beat 3 of A4:1*4 should be audible");
+    assert!(rms(&s[3*q..4*q]) > 0.001, "beat 4 of A4:1*4 should be audible");
+}
