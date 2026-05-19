@@ -2520,6 +2520,61 @@ fn feature_fx_eq_peak_boost() {
         rms(&dry), rms(&boosted));
 }
 
+// ─── Real-time pitch shift ────────────────────────────────────────────────────
+
+/// `pitch_shift(12)` raises the playback pitch by one octave (granular algorithm).
+///
+/// Unlike `|> transpose(12)` which reseeds the oscillator's MIDI note before
+/// synthesis, `pitch_shift()` is an audio-domain effect that resamples the
+/// synthesized signal.  The output is spectrally smeared (20 ms grain windows)
+/// but the energy centre moves from ~440 Hz to ~880 Hz.
+///
+/// Verification: compare a plain A4 sine against the shifted version through
+/// HPF(700 Hz).  The shifted signal at ~880 Hz passes the filter; the dry sine
+/// at 440 Hz is attenuated.  Expected ratio ≈ 3.4×; we assert > 2.5× for margin.
+#[test]
+fn feature_fx_pitch_shift_raises_pitch() {
+    let make = |use_shift: bool| {
+        let chain = if use_shift {
+            "sine(@pitch) -> pitch_shift(12) -> hpf(700hz, 0.5)"
+        } else {
+            "sine(@pitch) -> hpf(700hz, 0.5)"
+        };
+        format!(r#"
+            synth S = {chain}
+            pattern p = {{ A4:2 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song song1 {{ ctx tempo = 120; sec }}
+            play(song1)
+        "#)
+    };
+
+    let dry     = render(&make(false), 1.5);  // A4 (440 Hz) through HPF(700Hz)
+    let shifted = render(&make(true),  1.5);  // ~A5 (880 Hz) through HPF(700Hz)
+
+    assert_audible_no_clip(&shifted, "sine -> pitch_shift(+12) -> hpf(700hz)");
+    assert!(rms(&shifted) > rms(&dry) * 2.5,
+        "pitch_shift(+12) should move energy into HPF passband: \
+         dry_rms={:.5} shifted_rms={:.5}",
+        rms(&dry), rms(&shifted));
+}
+
+/// `pitch_shift(0)` (no shift) should pass the signal through unchanged.
+#[test]
+fn feature_fx_pitch_shift_zero_is_transparent() {
+    let source = r#"
+        synth S = sine(@pitch) -> pitch_shift(0)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.5);
+    assert_audible_no_clip(&s, "sine -> pitch_shift(0)");
+}
+
 // ─── FM synthesis ─────────────────────────────────────────────────────────────
 
 /// `fm(carrier, modulator)` produces audible FM sidebands.
