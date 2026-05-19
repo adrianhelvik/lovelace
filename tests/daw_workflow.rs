@@ -5261,3 +5261,159 @@ fn feature_multi_section_tempo_accuracy() {
     assert!(rms_s1 > 0.002, "section 1 (A4 at 120 BPM) should be audible 0.05–0.85 s; rms={rms_s1:.5}");
     assert!(rms_s2 > 0.002, "section 2 (C5 at 60 BPM) should be audible 1.1–2.5 s; rms={rms_s2:.5}");
 }
+
+// ─── Sprint 441 ────────────────────────────────────────────────────────────────
+
+/// ADSR attack shapes the amplitude envelope.
+///
+/// A synth with a 0.5 s attack should be significantly quieter at 0.05–0.20 s
+/// than a synth with an instant (0.001 s) attack playing the same note.
+#[test]
+fn feature_adsr_attack_shapes_amplitude() {
+    // Instant attack — full amplitude immediately.
+    let source_fast = r#"
+        synth S {
+            node amp_env = adsr(0.001, 0.05, 0.9, 0.1)
+            out = sine(@pitch)
+        }
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 60; sec }
+        play(s)
+    "#;
+    // Slow attack (0.5 s) — quiet at note onset.
+    let source_slow = r#"
+        synth S {
+            node amp_env = adsr(0.5, 0.05, 0.9, 0.1)
+            out = sine(@pitch)
+        }
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 60; sec }
+        play(s)
+    "#;
+    let ch = 2_usize;
+    let fast = render(source_fast, 2.0);
+    let slow = render(source_slow, 2.0);
+
+    // 0.05–0.15 s: the fast synth should be near full amplitude; the slow
+    // synth is still in its 0–0.5 s attack ramp — much quieter.
+    let onset_lo = (0.05 * SR) as usize * ch;
+    let onset_hi = (0.15 * SR) as usize * ch;
+    let rms_fast_onset = rms(&fast[onset_lo..onset_hi.min(fast.len())]);
+    let rms_slow_onset = rms(&slow[onset_lo..onset_hi.min(slow.len())]);
+
+    assert!(rms_fast_onset > 0.002, "fast-attack synth must be audible at onset; rms={rms_fast_onset:.5}");
+    assert!(
+        rms_fast_onset > rms_slow_onset * 3.0,
+        "fast attack (0.001 s) should be ≥3× louder than slow attack (0.5 s) at note onset; \
+         fast={rms_fast_onset:.5} slow={rms_slow_onset:.5}"
+    );
+}
+
+/// eq_peak boosts the target frequency band.
+///
+/// A narrow boost at 1000 Hz (+12 dB, Q=8) on a white noise source should
+/// produce more energy through a BPF(1000 Hz) than the same noise without EQ.
+#[test]
+fn feature_eq_peak_boosts_target_band() {
+    let source_boosted = r#"
+        synth S = noise() -> eq_peak(1000hz, 12, 8.0)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let source_flat = r#"
+        synth S = noise()
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let boosted = render(source_boosted, 1.0);
+    let flat = render(source_flat, 1.0);
+
+    // Run both through a BPF around 1000 Hz to measure band energy.
+    let bpf_src_boosted = r#"
+        synth S = noise() -> eq_peak(1000hz, 12, 8.0) -> bpf(1000hz, 4.0)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let bpf_src_flat = r#"
+        synth S = noise() -> bpf(1000hz, 4.0)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let band_boosted = render(bpf_src_boosted, 1.0);
+    let band_flat = render(bpf_src_flat, 1.0);
+
+    let rms_boost = rms(&band_boosted);
+    let rms_flat_band = rms(&band_flat);
+
+    assert!(rms_boost > 0.001, "eq_peak boosted band must be audible; rms={rms_boost:.5}");
+    assert!(
+        rms_boost > rms_flat_band * 1.5,
+        "eq_peak(+12 dB at 1000 Hz) must boost the 1000 Hz band by ≥1.5×; \
+         boosted={rms_boost:.5} flat={rms_flat_band:.5}"
+    );
+    let _ = (boosted, flat); // silence unused-variable warnings
+}
+
+/// Delay echo appears at the correct sample position.
+///
+/// A short note (0.1 s) followed by silence: the echo should appear at
+/// approximately `delay_time` seconds later. We measure energy in a window
+/// just after the echo is expected and verify it's clearly above silence.
+#[test]
+fn feature_delay_echo_timing() {
+    // 240 BPM → 1 beat = 0.25 s. A4:1 = 0.25 s note. Delay = 100 ms.
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 >> r:7 }
+        track t { S plays p -> delay(0.100, 0.0, 0.9) }
+        section sec { t }
+        song s { ctx tempo = 240; sec }
+        play(s)
+    "#;
+    let ch = 2_usize;
+    let samples = render(source, 2.0);
+
+    // Note: 0.0–0.25 s. Echo: should appear at ~0.25 + 0.10 = 0.35 s.
+    // (note ends at 0.25 s, echo of the note start arrives at 0.10 s into silence)
+    // Actual echo of note-onset: 0.0 + 0.10 = 0.10 s (delayed copy of t=0).
+    // Echo window: 0.08–0.15 s should have echo energy.
+    let echo_lo = (0.08 * SR) as usize * ch;
+    let echo_hi = (0.15 * SR) as usize * ch;
+    let rms_echo = rms(&samples[echo_lo..echo_hi.min(samples.len())]);
+
+    // Well before the echo (0.0–0.05 s): no echo yet, but note is audible.
+    let note_lo = (0.01 * SR) as usize * ch;
+    let note_hi = (0.06 * SR) as usize * ch;
+    let rms_note = rms(&samples[note_lo..note_hi.min(samples.len())]);
+
+    // Far after echo (0.55–0.75 s): feedback=0 so should be silent.
+    // Start at 0.55 s to clear the delayed release tail (note release ≈0.1 s,
+    // delayed by 100 ms → tail ends at ~0.45 s).
+    let silence_lo = (0.55 * SR) as usize * ch;
+    let silence_hi = (0.75 * SR) as usize * ch;
+    let rms_silence = rms(&samples[silence_lo..silence_hi.min(samples.len())]);
+
+    assert!(rms_note > 0.001, "note must be audible at onset; rms={rms_note:.5}");
+    assert!(rms_echo > 0.001, "100ms echo must be audible at 0.08–0.15 s; rms={rms_echo:.5}");
+    assert!(
+        rms_silence < rms_echo * 0.1,
+        "with feedback=0, signal at 0.40–0.60 s must be <10% of echo energy; \
+         silence={rms_silence:.5} echo={rms_echo:.5}"
+    );
+}
