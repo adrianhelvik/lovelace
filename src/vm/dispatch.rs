@@ -2586,8 +2586,10 @@ impl VM {
         });
 
         // Step sequencer - rhythmic parameter control
-        // Usage: seq(steps_array, step_duration_beats) or seq(steps_array, step_duration_beats, glide, mode)
-        self.define_native("seq", 4, |vm, args| {
+        // Usage: seq(steps_array) or seq(steps_array, step_duration_beats)
+        //        or seq(steps_array, step_duration_beats, glide, mode)
+        // min_arity=1 so callers don't have to supply glide/mode defaults.
+        self.define_native_variadic("seq", 1, 4, |vm, args| {
             use crate::audio::modulation::{StepSequencer, SeqMode};
 
             let steps: Vec<f64> = match &args[0] {

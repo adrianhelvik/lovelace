@@ -667,6 +667,49 @@ fn feature_env_adsr_attack() {
     );
 }
 
+/// Step sequencer steps through values at the right beat interval.
+///
+/// `seq([0.0, 1.0], 1)` at 120 BPM cycles between 0 and 1 every beat (0.5 s).
+/// Connected to `lpf_mod(200, seq_signal, 800)`, the cutoff alternates between
+/// 200 Hz (seq=0, saw is nearly silent) and 1000 Hz (seq=1, saw passes well).
+/// We measure RMS in two 200 ms windows — the "closed" half-beat and the
+/// "open" half-beat — and assert the open window is at least 3× louder.
+#[test]
+fn feature_seq_steps_at_correct_beat_interval() {
+    // At 120 BPM: 1 beat = 0.5 s.  Steps: 0.0 (200 Hz), 1.0 (1000 Hz).
+    let source = r#"
+        synth S {
+            node my_seq = seq([0.0, 1.0], 1)
+            out = saw(@pitch) -> lpf_mod(200, my_seq, 800, 0.0)
+        }
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 3.0);
+
+    let ch = 2_usize;
+    // "Closed" window: step 0 (cutoff=200 Hz) → 0.1–0.3 s.
+    let close_lo = (0.10 * SR) as usize * ch;
+    let close_hi = (0.30 * SR) as usize * ch;
+    let rms_closed = rms(&samples[close_lo.min(samples.len())..close_hi.min(samples.len())]);
+
+    // "Open" window: step 1 (cutoff=1000 Hz) → 0.6–0.8 s.
+    let open_lo = (0.60 * SR) as usize * ch;
+    let open_hi = (0.80 * SR) as usize * ch;
+    let rms_open = rms(&samples[open_lo.min(samples.len())..open_hi.min(samples.len())]);
+
+    // Open step (1000 Hz cutoff) must be substantially louder than closed (200 Hz cutoff).
+    assert!(
+        rms_open > rms_closed * 3.0,
+        "seq([0,1], 1beat) step 1 (lpf=1000Hz) should be ≥3× louder than \
+         step 0 (lpf=200Hz); closed={rms_closed:.5} open={rms_open:.5}"
+    );
+    assert!(rms_open > 0.001, "open step must be audible; rms={rms_open:.5}");
+}
+
 /// LFO modulation — a saw through an LFO-modulated filter should produce
 /// more spectral energy than the same signal through a low static cutoff,
 /// and less energy than an unfiltered version.
