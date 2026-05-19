@@ -3339,7 +3339,52 @@ impl VM {
         self.stack.push(Value::Closure(closure_gc));
         self.frames.push(CallFrame::new(0, 0));
 
-        self.dispatch()
+        match self.dispatch() {
+            Ok(v) => Ok(v),
+            Err(mut err) => {
+                // Enrich the error with line number and stack trace using the
+                // call-frame state left intact at the point of failure.
+                //
+                // Every RuntimeError::new() call site in dispatch() produces an
+                // error without a line number (there are ~134 of them and adding
+                // `.with_line()` at each site is impractical).  Recovering it
+                // here — once, at the outermost boundary — is cleaner and covers
+                // all sites with a single change.
+                if err.line.is_none() {
+                    // The failing frame's IP has already been advanced past the
+                    // opcode that failed (frame.ip += 1 happens before the match),
+                    // so the failing instruction is at ip - 1.
+                    err.line = self.frames.last().and_then(|frame| {
+                        self.closures
+                            .get(frame.closure_idx)
+                            .and_then(|c| {
+                                c.function.chunk.lines
+                                    .get(frame.ip.saturating_sub(1))
+                                    .copied()
+                            })
+                    });
+                }
+
+                // Build a stack trace from innermost (top) to outermost.
+                if err.stack_trace.is_empty() {
+                    for frame in self.frames.iter().rev() {
+                        if let Some(closure) = self.closures.get(frame.closure_idx) {
+                            let line = closure.function.chunk.lines
+                                .get(frame.ip.saturating_sub(1))
+                                .copied()
+                                .unwrap_or(0);
+                            err.stack_trace.push(format!(
+                                "{} (line {})",
+                                closure.function.name,
+                                line
+                            ));
+                        }
+                    }
+                }
+
+                Err(err)
+            }
+        }
     }
 
     /// Main dispatch loop.
