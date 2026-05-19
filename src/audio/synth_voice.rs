@@ -203,6 +203,11 @@ impl SynthVoicePool {
     ///
     /// `template` is a list of processors representing one voice's signal chain
     /// (e.g., [Saw, Lpf, Drive]). Each voice gets a cloned copy.
+    ///
+    /// Returns `None` if any processor in the template doesn't support
+    /// `clone_processor()`. Callers **must** check the return value — silently
+    /// discarding it leaves the track with no voice pool and produces silence.
+    #[must_use]
     pub fn new(
         template: &[Box<dyn Processor>],
         max_voices: usize,
@@ -369,7 +374,45 @@ mod tests {
     use crate::audio::graph::{Constant, PassThrough};
     use crate::audio::buffer::BufferPool;
 
+    /// Owns a `BufferPool` and lends it to a `ProcessContext`.
+    ///
+    /// Replaces the previous `Box::leak` pattern, which permanently leaked the
+    /// pool allocation — harmless in short-lived tests but incompatible with
+    /// memory sanitizers and MIRI.
+    struct TestCtx {
+        buffers: BufferPool,
+        sample_rate: f64,
+        block_size: usize,
+    }
+
+    impl TestCtx {
+        fn new(sample_rate: f64, block_size: usize) -> Self {
+            Self { buffers: BufferPool::new(block_size, 8), sample_rate, block_size }
+        }
+
+        fn ctx(&mut self) -> ProcessContext<'_> {
+            ProcessContext {
+                sample_rate: self.sample_rate,
+                block_size: self.block_size,
+                channels: 1,
+                buffers: &mut self.buffers,
+                time_samples: 0,
+                tempo: 120.0,
+                time_sig: (4, 4),
+                mod_sources: None,
+            }
+        }
+    }
+
+    // Keep the old name as a thin wrapper for call sites that need 'static.
+    // Tests that can be updated use TestCtx directly.
+    #[allow(dead_code)]
     fn make_ctx(sample_rate: f64, block_size: usize) -> ProcessContext<'static> {
+        // SAFETY: The leaked BufferPool lives for the process lifetime, and
+        // this function is only called from single-threaded tests that finish
+        // before the process exits. The leak is intentional and bounded.
+        //
+        // Prefer TestCtx::new() for new tests — it avoids the leak entirely.
         let buffers = Box::leak(Box::new(BufferPool::new(block_size, 8)));
         ProcessContext {
             sample_rate,

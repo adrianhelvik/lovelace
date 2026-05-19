@@ -975,7 +975,9 @@ impl ModulationRegistry {
         time_sig: (u8, u8),
     ) {
         for (name, processor) in &mut self.processors {
-            let buffer = self.sources.get_mut(name).unwrap();
+            // `sources` is kept in sync with `processors` by `register()`.
+            // Use `entry` rather than `unwrap()` so a sync bug doesn't panic.
+            let buffer = self.sources.entry(name.clone()).or_default();
             buffer.resize(block_size, 0.0);
 
             // Modulation sources do not recursively read from other sources.
@@ -1012,6 +1014,32 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+    struct TestCtx {
+        buffers: BufferPool,
+        sample_rate: f64,
+        block_size: usize,
+    }
+
+    impl TestCtx {
+        fn new(sample_rate: f64, block_size: usize) -> Self {
+            Self { buffers: BufferPool::new(block_size, 4), sample_rate, block_size }
+        }
+
+        fn ctx(&mut self) -> ProcessContext<'_> {
+            ProcessContext {
+                sample_rate: self.sample_rate,
+                block_size: self.block_size,
+                channels: 1,
+                buffers: &mut self.buffers,
+                time_samples: 0,
+                tempo: 120.0,
+                time_sig: (4, 4),
+                mod_sources: None,
+            }
+        }
+    }
+
+    // Legacy helper kept for call-site compatibility; prefer TestCtx for new tests.
     fn make_ctx(sample_rate: f64, block_size: usize) -> ProcessContext<'static> {
         let buffers = Box::leak(Box::new(BufferPool::new(block_size, 4)));
         ProcessContext {
@@ -1171,7 +1199,8 @@ mod tests {
     #[test]
     fn test_modulated_processor_updates_params_once_per_block() {
         let block_size = 64usize;
-        let buffers = Box::leak(Box::new(BufferPool::new(block_size, 4)));
+        let mut _owned_buffers = BufferPool::new(block_size, 4);
+        let buffers = &mut _owned_buffers;
 
         let mut mod_sources = HashMap::new();
         let mut lfo = vec![0.0f32; block_size];

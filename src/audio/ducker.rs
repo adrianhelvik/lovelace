@@ -146,6 +146,32 @@ mod tests {
     use super::*;
     use crate::audio::BufferPool;
 
+    struct TestCtx {
+        buffers: BufferPool,
+        sample_rate: f64,
+        block_size: usize,
+    }
+
+    impl TestCtx {
+        fn new(sample_rate: f64, block_size: usize) -> Self {
+            Self { buffers: BufferPool::new(block_size, 4), sample_rate, block_size }
+        }
+
+        fn ctx(&mut self) -> ProcessContext<'_> {
+            ProcessContext {
+                sample_rate: self.sample_rate,
+                block_size: self.block_size,
+                channels: 1,
+                buffers: &mut self.buffers,
+                time_samples: 0,
+                tempo: 120.0,
+                time_sig: (4, 4),
+                mod_sources: None,
+            }
+        }
+    }
+
+    // Legacy helper kept for call-site compatibility; prefer TestCtx for new tests.
     fn make_ctx(sample_rate: f64, block_size: usize) -> ProcessContext<'static> {
         let buffers = Box::leak(Box::new(BufferPool::new(block_size, 4)));
         ProcessContext {

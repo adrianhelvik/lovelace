@@ -2,6 +2,8 @@
 //!
 //! Handles voice allocation, stealing, and lifecycle management.
 
+use std::collections::HashMap;
+
 use crate::audio::graph::{Processor, ProcessContext};
 use crate::audio::BufferPool;
 
@@ -237,9 +239,12 @@ impl Voice {
 
         // Apply pitch envelope if set (for drum synthesis)
         if let (Some(osc), Some((start_hz, end_hz, decay_samples))) = (&mut self.oscillator, self.pitch_env) {
-            // Exponential pitch sweep from start_hz to end_hz over decay_samples
+            // Exponential pitch sweep from start_hz to end_hz over decay_samples.
+            // Clamp start_hz away from zero: start_hz == 0 produces NaN via
+            // (end_hz / 0.0).powf(t), which poisons the oscillator frequency.
+            let start = start_hz.max(0.001);
             let t = (self.age as f64 / decay_samples.max(1) as f64).min(1.0);
-            let freq = start_hz * (end_hz / start_hz).powf(t);
+            let freq = start * (end_hz / start).powf(t);
             osc.set_param("freq", freq as f32);
         }
 
@@ -304,6 +309,11 @@ pub enum StealStrategy {
 /// Manages a pool of voices for polyphonic playback.
 pub struct VoiceManager {
     voices: Vec<Voice>,
+    /// O(1) lookup from VoiceId to Vec index.
+    ///
+    /// Built once at construction time and never mutated — voices never move
+    /// inside the Vec and their IDs never change, even when freed/stolen.
+    voice_index: HashMap<VoiceId, usize>,
     _max_voices: usize,
     steal_strategy: StealStrategy,
     _block_size: usize,
@@ -328,12 +338,21 @@ impl VoiceManager {
 
     /// Create a new voice manager with full configuration.
     pub fn with_config(max_voices: usize, block_size: usize, sample_rate: f64) -> Self {
-        let voices = (0..max_voices)
+        let voices: Vec<Voice> = (0..max_voices)
             .map(|_| Voice::new(block_size, sample_rate))
+            .collect();
+
+        // Build the static ID→index map once.  Voices never move or change ID,
+        // so this map stays valid for the lifetime of the manager.
+        let voice_index: HashMap<VoiceId, usize> = voices
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.id, i))
             .collect();
 
         Self {
             voices,
+            voice_index,
             _max_voices: max_voices,
             steal_strategy: StealStrategy::Oldest,
             _block_size: block_size,
@@ -383,7 +402,9 @@ impl VoiceManager {
                 self.voices[idx].id
             }
             StealStrategy::Quietest => {
-                // Find quietest voice (lowest velocity, prefer releasing)
+                // Find quietest voice (lowest velocity, prefer releasing).
+                // Use total_cmp rather than partial_cmp().unwrap() so that
+                // NaN velocities (should not occur, but defensive) don't panic.
                 let idx = self
                     .voices
                     .iter()
@@ -399,7 +420,7 @@ impl VoiceManager {
                         } else {
                             b.velocity
                         };
-                        a_score.partial_cmp(&b_score).unwrap()
+                        a_score.total_cmp(&b_score)
                     })
                     .map(|(i, _)| i)
                     .unwrap_or(0);
@@ -423,26 +444,30 @@ impl VoiceManager {
 
     /// Trigger a note on a voice.
     pub fn note_on(&mut self, voice_id: VoiceId, pitch: u8, velocity: f64) {
-        if let Some(voice) = self.voices.iter_mut().find(|v| v.id == voice_id) {
-            voice.note_on(pitch, velocity);
+        if let Some(&idx) = self.voice_index.get(&voice_id) {
+            self.voices[idx].note_on(pitch, velocity);
         }
     }
 
     /// Release a voice.
     pub fn note_off(&mut self, voice_id: VoiceId) {
-        if let Some(voice) = self.voices.iter_mut().find(|v| v.id == voice_id) {
-            voice.note_off();
+        if let Some(&idx) = self.voice_index.get(&voice_id) {
+            self.voices[idx].note_off();
         }
     }
 
     /// Get a voice by ID.
     pub fn get(&self, voice_id: VoiceId) -> Option<&Voice> {
-        self.voices.iter().find(|v| v.id == voice_id)
+        self.voice_index.get(&voice_id).map(|&i| &self.voices[i])
     }
 
     /// Get a mutable voice by ID.
     pub fn get_mut(&mut self, voice_id: VoiceId) -> Option<&mut Voice> {
-        self.voices.iter_mut().find(|v| v.id == voice_id)
+        if let Some(&idx) = self.voice_index.get(&voice_id) {
+            Some(&mut self.voices[idx])
+        } else {
+            None
+        }
     }
 
     /// Process all active voices and mix to output.
