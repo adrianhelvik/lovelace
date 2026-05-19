@@ -4393,6 +4393,54 @@ fn feature_rapid_same_pitch_retrigger() {
     }
 }
 
+/// LFO rate determines how many amplitude cycles occur per second.
+///
+/// A tremolo at 2 Hz produces ~2 amplitude cycles/s; one at 8 Hz produces
+/// ~8 cycles/s.  We count local amplitude maxima in the RMS envelope to
+/// distinguish the rates.  The 8 Hz tremolo must have substantially more
+/// peaks than the 2 Hz version (≥3× ratio expected; we require ≥2×).
+#[test]
+fn feature_lfo_rate_controls_modulation_frequency() {
+    let make = |rate: u32| format!(r#"
+        synth S = sine(@pitch)
+        pattern p = {{ A4:8 }}
+        track t {{ S plays p -> tremolo({rate}, 1.0, 1.0) }}
+        section sec {{ t }}
+        song s {{ ctx tempo = 60; sec }}
+        play(s)
+    "#);
+
+    let slow = render(&make(2), 3.0); // 2 Hz LFO
+    let fast = render(&make(8), 3.0); // 8 Hz LFO
+
+    let ch = 2_usize;
+    // Count local amplitude maxima in the range 0.4 – 2.4 s using 20 ms windows.
+    let count_peaks = |buf: &[f32]| -> usize {
+        let win_s = 0.020;
+        let win   = (win_s * SR) as usize;
+        let lo    = (0.4  * SR) as usize;
+        let hi    = (2.4  * SR) as usize;
+        let rms_windows: Vec<f32> = (lo..hi.saturating_sub(win))
+            .step_by(win)
+            .map(|s| rms(&buf[(s * ch).min(buf.len())..((s + win) * ch).min(buf.len())]))
+            .collect();
+        // A peak is a sample strictly greater than both its neighbours.
+        rms_windows.windows(3)
+            .filter(|w| w[1] > w[0] && w[1] > w[2])
+            .count()
+    };
+
+    let peaks_slow = count_peaks(&slow);
+    let peaks_fast = count_peaks(&fast);
+
+    assert!(
+        peaks_fast >= peaks_slow * 2,
+        "8 Hz LFO should produce at least 2× as many amplitude peaks as 2 Hz LFO; \
+         slow_peaks={peaks_slow} fast_peaks={peaks_fast}"
+    );
+    assert!(peaks_slow >= 1, "2 Hz LFO should produce at least 1 amplitude peak; got {peaks_slow}");
+}
+
 /// `tremolo(5hz, 1.0, 1.0)` — 5 Hz full-depth, full-wet — must produce
 /// obvious amplitude modulation.
 ///
