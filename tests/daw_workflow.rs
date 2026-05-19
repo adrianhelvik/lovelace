@@ -5644,3 +5644,142 @@ fn feature_fade_in_velocities_ramp_up() {
          first={rms_first:.5} second={rms_second:.5}"
     );
 }
+
+// ─── Sprint 444 ────────────────────────────────────────────────────────────────
+//
+// Three correctness verifications:
+//
+// 1. Transpose automation curve — `|> transpose(line { 0: 0, 1bars: 24 })`
+//    raises pitch from A4 to A4+24 semitones progressively across a 4-note
+//    pattern; a HPF(700Hz) discriminates early (low) from late (high) notes.
+//
+// 2. Melodic sequence pitch accuracy — in { A4:2 >> A5:2 }, the engine must
+//    actually change oscillator pitch between notes; a HPF(700Hz) proves the
+//    first half is low-frequency (blocked) and the second half is high.
+//
+// 3. Delay feedback decay — delay(time, feedback, mix) with feedback > 0 must
+//    produce multiple fading echoes: the first echo window is louder than a
+//    later one, proving feedback is applied and echoes decay.
+//
+
+/// `|> transpose(line { 0: 0, 1bars: 24 })` progressively raises pitch by
+/// 2 octaves across a 4-note pattern. Combined with HPF(700Hz), early notes
+/// (A4=440Hz, D#5=622Hz) are mostly blocked while later notes (A5=880Hz,
+/// F#6=1480Hz) pass through clearly.
+///
+/// At 120 BPM, 1 bar = 2 s. Notes are at beat offsets 0, 1, 2, 3 → times
+/// 0.0, 0.5, 1.0, 1.5 s. Semitone values at those times (linear interpolation):
+///   beat 0 → 0  semitones → A4  (440 Hz)   — blocked by HPF(700 Hz)
+///   beat 1 → 6  semitones → D#5 (622 Hz)   — mostly blocked
+///   beat 2 → 12 semitones → A5  (880 Hz)   — passes
+///   beat 3 → 18 semitones → F#6 (1480 Hz)  — passes strongly
+#[test]
+fn feature_transpose_curve_pitch_sweep() {
+    let source = r#"
+        synth S = sine(@pitch) -> hpf(700hz, 0.0)
+        pattern p = { A4:1 >> A4:1 >> A4:1 >> A4:1 }
+        track t { S plays p }
+        section sec { t |> transpose(line { 0: 0, 1bars: 24 }) }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 2.5);
+    assert_audible_no_clip(&s, "transpose curve sweep");
+
+    let ch = 2_usize;
+    // 0–1 s: notes at A4 (440 Hz) and D#5 (622 Hz) — largely blocked by HPF(700 Hz).
+    let first_end    = 44100_usize * ch;
+    // 1–2 s: notes at A5 (880 Hz) and F#6 (1480 Hz) — pass HPF(700 Hz) clearly.
+    let second_start = first_end;
+    let second_end   = 2 * 44100_usize * ch;
+
+    let rms_first  = rms(&s[..first_end.min(s.len())]);
+    let rms_second = rms(&s[second_start.min(s.len())..second_end.min(s.len())]);
+
+    assert!(rms_second > 0.002, "later high-pitch notes must be audible; rms={rms_second:.5}");
+    assert!(
+        rms_second > rms_first * 1.5,
+        "transpose curve: later notes (880Hz+) must have ≥1.5× energy vs earlier \
+         notes (440–622Hz) through HPF(700Hz); first={rms_first:.5} second={rms_second:.5}"
+    );
+}
+
+/// A melodic sequence { A4:2 >> A5:2 } must use different oscillator pitches
+/// for consecutive notes. HPF(700Hz) discriminates them:
+///   - First 1 s: A4 (440 Hz) — fundamental mostly blocked.
+///   - Second 1 s: A5 (880 Hz) — passes clearly.
+///
+/// A bug where the voice pool keeps the first note's pitch for all subsequent
+/// notes would show roughly equal energy in both halves.
+#[test]
+fn feature_melodic_sequence_pitch_change() {
+    let source = r#"
+        synth S = sine(@pitch) -> hpf(700hz, 0.0)
+        pattern p = { A4:2 >> A5:2 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 2.5);
+    assert_audible_no_clip(&s, "A4 → A5 melodic sequence through HPF");
+
+    let ch = 2_usize;
+    // 0.1–0.9 s: A4 (440 Hz) steady state — blocked by HPF(700 Hz).
+    let lo1 = (0.10 * SR) as usize * ch;
+    let hi1 = (0.90 * SR) as usize * ch;
+    // 1.1–1.9 s: A5 (880 Hz) steady state — passes HPF(700 Hz).
+    let lo2 = (1.10 * SR) as usize * ch;
+    let hi2 = (1.90 * SR) as usize * ch;
+
+    let rms_a4 = rms(&s[lo1.min(s.len())..hi1.min(s.len())]);
+    let rms_a5 = rms(&s[lo2.min(s.len())..hi2.min(s.len())]);
+
+    assert!(rms_a5 > 0.001, "A5 window must be audible through HPF(700Hz); rms={rms_a5:.5}");
+    assert!(
+        rms_a5 > rms_a4 * 1.8,
+        "A5 (880Hz) through HPF(700Hz) must be ≥1.8× louder than A4 (440Hz); \
+         a4_rms={rms_a4:.5} a5_rms={rms_a5:.5}"
+    );
+}
+
+/// delay(200ms, 0.8, 0.8) must produce multiple decaying echoes.
+///
+/// A 200 ms note at 240 BPM (0.25 s) is followed by a long rest. With 200 ms
+/// delay and feedback=0.8, echoes appear at 200, 400, 600 ms after note onset:
+///   echo 1: t ≈ 0.20–0.45 s (delayed copy of note, amplitude ≈ 0.8×)
+///   echo 2: t ≈ 0.40–0.65 s (0.8² ≈ 0.64×)
+///   echo 3: t ≈ 0.60–0.85 s (0.8³ ≈ 0.51×)
+///
+/// Test: echo-1 window is louder than echo-3 window (decay confirmed), and
+/// echo-3 is still audible (feedback is maintained for ≥3 generations).
+#[test]
+fn feature_delay_feedback_decaying_echoes() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 >> r:15 }
+        track t { S plays p -> delay(0.200, 0.8, 0.8) }
+        section sec { t }
+        song s { ctx tempo = 240; sec }
+        play(s)
+    "#;
+    let s = render(source, 3.0);
+    let ch = 2_usize;
+
+    // Echo 1 window: 0.25–0.45 s (note ended at 0.25 s, first echo peak around 0.30 s).
+    let e1_lo = (0.25 * SR) as usize * ch;
+    let e1_hi = (0.45 * SR) as usize * ch;
+    // Echo 3 window: 0.65–0.85 s.
+    let e3_lo = (0.65 * SR) as usize * ch;
+    let e3_hi = (0.85 * SR) as usize * ch;
+
+    let rms_e1 = rms(&s[e1_lo.min(s.len())..e1_hi.min(s.len())]);
+    let rms_e3 = rms(&s[e3_lo.min(s.len())..e3_hi.min(s.len())]);
+
+    assert!(rms_e3 > 0.001, "3rd echo must still be audible with 0.8 feedback; rms={rms_e3:.5}");
+    assert!(
+        rms_e1 > rms_e3,
+        "earlier echo must be louder than later echo (feedback < 1 → decay); \
+         echo1={rms_e1:.5} echo3={rms_e3:.5}"
+    );
+}
