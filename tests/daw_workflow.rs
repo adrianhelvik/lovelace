@@ -2260,3 +2260,159 @@ fn feature_pattern_transpose_chord() {
         "transpose(+12) on chord should raise all pitches: base_rms={:.5} up_rms={:.5}",
         rms(&base), rms(&up));
 }
+
+// ─── EQ, Limiter, Saturation, Bitcrush, Flanger, Phaser ──────────────────────
+
+/// EQ high-shelf cut at 1 kHz (-12 dB) reduces harmonic energy on a saw wave.
+///
+/// A saw at A4 (440 Hz) has harmonics at 440, 880, 1320, 1760 … Hz.  After the
+/// high-shelf cut all partials above 1 kHz are attenuated -12 dB, which should
+/// produce a measurably lower RMS than the unfiltered dry signal.
+#[test]
+fn feature_fx_eq_shelf_cut() {
+    let make = |high_gain_db: i32| format!(r#"
+        synth S = saw(@pitch) -> eq(200, 0, 1000, {high_gain_db})
+        pattern p = {{ A4:2 }}
+        track t {{ S plays p }}
+        section sec {{ t }}
+        song song1 {{ ctx tempo = 120; sec }}
+        play(song1)
+    "#);
+
+    let dry  = render(&make(0),   1.5);  // no cut
+    let wet  = render(&make(-12), 1.5);  // -12 dB high-shelf at 1 kHz
+
+    assert_audible_no_clip(&wet, "saw -> eq high-shelf -12 dB");
+    assert!(rms(&wet) < rms(&dry) * 0.95,
+        "eq high-shelf cut should reduce RMS: dry={:.5} wet={:.5}",
+        rms(&dry), rms(&wet));
+}
+
+/// EQ high-shelf boost (+12 dB at 1 kHz) increases harmonic energy on a saw wave.
+#[test]
+fn feature_fx_eq_shelf_boost() {
+    let make = |high_gain_db: i32| format!(r#"
+        synth S = saw(@pitch) -> eq(200, 0, 1000, {high_gain_db})
+        pattern p = {{ A4:2 }}
+        track t {{ S plays p }}
+        section sec {{ t }}
+        song song1 {{ ctx tempo = 120; sec }}
+        play(song1)
+    "#);
+
+    let dry  = render(&make(0),   1.5);
+    let wet  = render(&make(12),  1.5);  // +12 dB high-shelf boost
+
+    assert_audible_no_clip(&wet, "saw -> eq high-shelf +12 dB");
+    assert!(rms(&wet) > rms(&dry) * 1.05,
+        "eq high-shelf boost should increase RMS: dry={:.5} wet={:.5}",
+        rms(&dry), rms(&wet));
+}
+
+/// Limiter with ceiling at -20 dBFS must hard-cap signal peaks.
+///
+/// A square wave at A4 peaks at ~0.168 (after the engine's internal gain
+/// normalisation).  With a ceiling at -20 dBFS (≈ 0.100 linear) the limiter
+/// should engage immediately (instantaneous attack) and keep every output
+/// sample ≤ 0.100.  We allow a tiny ε (0.002) for floating-point rounding.
+#[test]
+fn feature_fx_limit_enforces_ceiling() {
+    // Square wave — cleanest waveform, near-constant peak.
+    let source = r#"
+        synth S = square(@pitch) -> limit(-20)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.5);
+    let ceiling_linear = 10_f32.powf(-20.0 / 20.0);  // ≈ 0.100
+    let p = peak(&s);
+
+    assert!(p > 0.001, "limited output must be audible: peak={p:.5}");
+    assert!(p <= ceiling_linear + 0.002,
+        "limit(-20) must keep peak ≤ {ceiling_linear:.4}: got {p:.5}");
+}
+
+/// Saturation with moderate amount produces audible output without clipping.
+/// An audibility + no-clip smoke test is sufficient; harmonic content cannot
+/// be verified without FFT.
+#[test]
+fn feature_fx_saturate() {
+    let source = r#"
+        synth S = sine(@pitch) -> saturate(0.8)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.5);
+    assert_audible_no_clip(&s, "sine -> saturate(0.8)");
+}
+
+/// Bitcrush at 4 bits / 4× rate reduction produces audible lo-fi distortion
+/// without clipping.
+#[test]
+fn feature_fx_bitcrush() {
+    let source = r#"
+        synth S = saw(@pitch) -> bitcrush(4, 4, 1.0)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.5);
+    assert_audible_no_clip(&s, "saw -> bitcrush(4, 4, 1.0)");
+    // Bitcrushed output should differ from clean saw (distortion introduced)
+    let clean_source = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let clean = render(clean_source, 1.5);
+    let n = s.len().min(clean.len());
+    let diff_rms: f32 = {
+        let sum: f32 = s[..n].iter().zip(clean[..n].iter())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum();
+        (sum / n as f32).sqrt()
+    };
+    assert!(diff_rms > 0.001,
+        "bitcrush should alter the waveform (diff_rms={diff_rms:.5})");
+}
+
+/// Flanger produces audible output with the default rate/depth/feedback settings.
+#[test]
+fn feature_fx_flanger() {
+    let source = r#"
+        synth S = saw(@pitch) -> flanger(0.5, 0.7, 0.5)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.5);
+    assert_audible_no_clip(&s, "saw -> flanger(0.5, 0.7, 0.5)");
+}
+
+/// Phaser with 4 stages produces audible output without clipping.
+#[test]
+fn feature_fx_phaser() {
+    let source = r#"
+        synth S = saw(@pitch) -> phaser(0.5, 0.7, 4)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.5);
+    assert_audible_no_clip(&s, "saw -> phaser(0.5, 0.7, 4)");
+}
