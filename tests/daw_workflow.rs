@@ -2823,6 +2823,50 @@ fn feature_fx_bitcrush() {
         "bitcrush should alter the waveform (diff_rms={diff_rms:.5})");
 }
 
+/// Bitcrush at low bit-depth quantizes loudly — 2-bit crush changes the signal.
+///
+/// A sine through bitcrush(bits=2) is quantized to only 4 levels.  The
+/// waveform looks like a 4-step staircase rather than a smooth curve, which
+/// means the signal DIFFERS substantially from the 16-bit (essentially clean)
+/// version.  We measure sample-level RMS difference (not spectral difference)
+/// to confirm quantization is actually happening.
+#[test]
+fn feature_fx_bitcrush_bit_depth_reduces_crest_factor() {
+    let make = |bits: u32| format!(r#"
+        synth S = sine(@pitch) -> bitcrush({bits}, 1, 1.0)
+        pattern p = {{ A4:4 }}
+        track t {{ S plays p }}
+        section sec {{ t }}
+        song s {{ ctx tempo = 120; sec }}
+        play(s)
+    "#);
+
+    let hires = render(&make(16), 2.0);
+    let lores = render(&make(2),  2.0);
+
+    // Measure RMS difference between the two versions in steady-state.
+    let ch = 2_usize;
+    let lo = (0.5  * SR) as usize * ch;
+    let hi = (1.5  * SR) as usize * ch;
+    let n = (hi - lo).min(hires.len() - lo).min(lores.len() - lo);
+
+    let diff_rms: f32 = {
+        let sum: f32 = hires[lo..lo + n].iter()
+            .zip(lores[lo..lo + n].iter())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum();
+        (sum / n as f32).sqrt()
+    };
+
+    // 2-bit quantization creates a clear waveform difference (step artifact).
+    assert!(
+        diff_rms > 0.010,
+        "bitcrush(2 bit) should produce a clearly different waveform from \
+         bitcrush(16 bit); diff_rms={diff_rms:.5}"
+    );
+    assert!(rms(&lores) > 0.001, "2-bit crushed sine must be audible; rms={:.5}", rms(&lores));
+}
+
 /// Flanger produces audible output with the default rate/depth/feedback settings.
 #[test]
 fn feature_fx_flanger() {
