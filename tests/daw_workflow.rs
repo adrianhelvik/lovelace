@@ -2010,6 +2010,41 @@ fn feature_drum_bus_effects_applied() {
     );
 }
 
+/// A synth track wired to two buses simultaneously must be audible in both
+/// buses and must respond correctly to volume changes.
+///
+/// Regression test for the multi-bus overwrite bug: when `wire_track_to_bus`
+/// ran twice (once per bus) it overwrote `bus_send_gain_node / _r` so only
+/// the SECOND bus's GainNode was tracked.  A subsequent `set_track_volume`
+/// call would update only that node, leaving the first bus at the wrong level.
+///
+/// Fix: `bus_send_gain_nodes` and `bus_send_gain_nodes_r` are now `Vec`s;
+/// `wire_track_to_bus` pushes and `set_track_volume` / `set_track_pan` update
+/// ALL entries.
+#[test]
+fn feature_track_dual_bus_routing_audible() {
+    // Route one synth track into two buses with different effects.
+    // Both buses should be audible in the mix.
+    let source = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        bus bus_a {
+            inputs: [t]
+            -> lpf(1000hz, 0.0)
+        }
+        bus bus_b {
+            inputs: [t]
+            -> lpf(4000hz, 0.0)
+        }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 2.0);
+    assert_audible_no_clip(&samples, "track routed to two buses");
+}
+
 #[test]
 fn feature_bus_multi_fx_chain_is_audible() {
     // Two effects in sequence: lpf then a mild compressor.

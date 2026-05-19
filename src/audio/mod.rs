@@ -83,16 +83,16 @@ pub struct TrackState {
     /// the final mix by the bus output read in the post-track loop, so its output
     /// is skipped during the per-track direct-accumulation step to avoid doubling.
     pub routed_to_bus: bool,
-    /// NodeId of the LEFT `GainNode` (gain = vol × pan_l) inserted between this
-    /// track's `track_output_node` and the bus's L summing node.  The gain node
-    /// encodes both volume and stereo position so the L summing node receives a
-    /// pre-panned signal — enabling true per-track stereo within the bus.
-    /// `None` for tracks not routed to a bus or on the legacy non-graph path.
-    pub bus_send_gain_node: Option<graph::NodeId>,
-    /// NodeId of the RIGHT `GainNode` (gain = vol × pan_r) feeding the bus's
-    /// R summing node.  Paired with `bus_send_gain_node` to give each track its
-    /// own stereo position independent of other tracks in the same bus.
-    pub bus_send_gain_node_r: Option<graph::NodeId>,
+    /// All LEFT-channel `GainNode`s (gain = vol × pan_l) inserted between this
+    /// track's output and each bus's L summing node.  One entry per bus the
+    /// track is wired to (via `wire_track_to_bus`).  Using a `Vec` rather than a
+    /// single `Option` lets a track route to multiple buses simultaneously without
+    /// the second bus overwriting the first bus's gain-node reference — which
+    /// previously broke `set_track_volume` / `set_track_pan` for multi-bus tracks.
+    pub bus_send_gain_nodes: Vec<graph::NodeId>,
+    /// All RIGHT-channel `GainNode`s (gain = vol × pan_r) paired with the
+    /// corresponding entries in `bus_send_gain_nodes`.
+    pub bus_send_gain_nodes_r: Vec<graph::NodeId>,
     /// NodeId of the `InjectableNode` used by DrumSynth tracks that are
     /// bus-routed.  Before each `graph.process()` call the engine renders the
     /// track's VoiceManager drums and writes them here so the graph can route
@@ -1011,8 +1011,8 @@ impl AudioEngine {
             synth_output_node: None,
             track_output_node: None,
             routed_to_bus: false,
-            bus_send_gain_node: None,
-            bus_send_gain_node_r: None,
+            bus_send_gain_nodes: Vec::new(),
+            bus_send_gain_nodes_r: Vec::new(),
             injectable_node: None,
         });
         self.track_indices.insert(track_id, idx);
@@ -1105,18 +1105,19 @@ impl AudioEngine {
             let v = volume.max(0.0);
             self.tracks[idx].volume = v;
             // For bus-routed tracks, volume is baked into the L and R GainNodes
-            // as `vol × pan_l` and `vol × pan_r` respectively.  Update both so
-            // the pre-panned contribution to the bus summing nodes is correct.
+            // as `vol × pan_l` and `vol × pan_r` respectively.  Update ALL bus
+            // send GainNodes so every bus this track contributes to sees the
+            // correct volume (a track can be wired to multiple buses simultaneously).
             let pan = self.tracks[idx].pan;
-            let gain_l_id = self.tracks[idx].bus_send_gain_node;
-            let gain_r_id = self.tracks[idx].bus_send_gain_node_r;
             let (pan_l, pan_r) = Self::constant_power_pan_gains(pan);
-            if let Some(id) = gain_l_id {
+            let gain_l_ids: Vec<_> = self.tracks[idx].bus_send_gain_nodes.clone();
+            let gain_r_ids: Vec<_> = self.tracks[idx].bus_send_gain_nodes_r.clone();
+            for id in gain_l_ids {
                 if let Some(node) = self.graph.get_node_mut(id) {
                     node.processor.set_param("gain", v * pan_l);
                 }
             }
-            if let Some(id) = gain_r_id {
+            for id in gain_r_ids {
                 if let Some(node) = self.graph.get_node_mut(id) {
                     node.processor.set_param("gain", v * pan_r);
                 }
@@ -1126,23 +1127,24 @@ impl AudioEngine {
 
     /// Set track pan position (-1.0 left to 1.0 right).
     ///
-    /// For bus-routed tracks, pan is applied by updating the gains of the L and
-    /// R GainNodes in the signal graph (inserted by `wire_track_to_bus`).  This
-    /// was previously a no-op for bus tracks (a bug: pan changes were silently
-    /// ignored after `wire_track_to_bus` ran).
+    /// For bus-routed tracks, pan is applied by updating the gains of all L and
+    /// R GainNodes in the signal graph (one pair per bus, inserted by
+    /// `wire_track_to_bus`).  Updating ALL pairs ensures that tracks wired to
+    /// multiple buses see the correct pan regardless of which pair was created
+    /// last.
     pub fn set_track_pan(&mut self, track_id: u32, pan: f32) {
         if let Some(&idx) = self.track_indices.get(&track_id) {
             self.tracks[idx].pan = pan.clamp(-1.0, 1.0);
             let vol = self.tracks[idx].volume;
-            let gain_l_id = self.tracks[idx].bus_send_gain_node;
-            let gain_r_id = self.tracks[idx].bus_send_gain_node_r;
             let (pan_l, pan_r) = Self::constant_power_pan_gains(self.tracks[idx].pan);
-            if let Some(id) = gain_l_id {
+            let gain_l_ids: Vec<_> = self.tracks[idx].bus_send_gain_nodes.clone();
+            let gain_r_ids: Vec<_> = self.tracks[idx].bus_send_gain_nodes_r.clone();
+            for id in gain_l_ids {
                 if let Some(node) = self.graph.get_node_mut(id) {
                     node.processor.set_param("gain", vol * pan_l);
                 }
             }
-            if let Some(id) = gain_r_id {
+            for id in gain_r_ids {
                 if let Some(node) = self.graph.get_node_mut(id) {
                     node.processor.set_param("gain", vol * pan_r);
                 }
@@ -1187,8 +1189,11 @@ impl AudioEngine {
 
                 if self.graph.send_stereo_to_bus(gain_l, gain_r, bus_name) {
                     self.tracks[idx].routed_to_bus = true;
-                    self.tracks[idx].bus_send_gain_node = Some(gain_l);
-                    self.tracks[idx].bus_send_gain_node_r = Some(gain_r);
+                    // Push (not overwrite) so tracks wired to multiple buses
+                    // retain gain-node references for all of them.  Both
+                    // set_track_volume and set_track_pan iterate the full Vec.
+                    self.tracks[idx].bus_send_gain_nodes.push(gain_l);
+                    self.tracks[idx].bus_send_gain_nodes_r.push(gain_r);
                     return true;
                 }
 
