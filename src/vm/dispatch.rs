@@ -3112,14 +3112,18 @@ impl VM {
             audio.set_time_signature(song.time_sig.0, song.time_sig.1);
         }
 
-        let mut current_beat: f64 = 0.0;
+        // Track position in the sample domain so that per-section tempo changes
+        // don't corrupt cross-section scheduling offsets.  `current_beat` was the
+        // old approach but it converts beats→samples using the *current* tempo,
+        // which is wrong when two adjacent sections run at different tempos.
+        let mut current_sample: u64 = 0;
 
         for section_val in &song.sections {
             let section = match section_val {
                 Value::Section(s) => s.clone(),
                 _ => continue,
             };
-            self.play_section(&section, &mut current_beat)?;
+            self.play_section(&section, &mut current_sample)?;
         }
 
         // Compute song duration from scheduled events + release tail.
@@ -3139,7 +3143,7 @@ impl VM {
         Ok(Value::None)
     }
 
-    fn play_section(&mut self, section: &SectionValue, current_beat: &mut f64) -> Result<(), RuntimeError> {
+    fn play_section(&mut self, section: &SectionValue, current_sample: &mut u64) -> Result<(), RuntimeError> {
         // Save previous tempo and time signature so we can restore them after
         // this section finishes (each section is isolated).
         let prev_tempo = self.audio.as_ref().map(|a| a.tempo);
@@ -3164,38 +3168,39 @@ impl VM {
             }
         }).collect();
 
-        // Save the beat position before scheduling any tracks so we can
-        // compute a *relative* section duration below.  `schedule_pattern`
-        // returns an absolute beat (current_beat + offset + note_dur), so
-        // we must subtract `beat_start` to obtain the section's own length.
-        let beat_start = *current_beat;
+        // `section_start_sample` is the absolute sample position at which this
+        // section begins.  All tracks in this section use this as their base.
+        let section_start_sample = *current_sample;
 
-        let mut max_pattern_extent: f64 = 0.0;
+        // Play all tracks; each returns the absolute sample of its last event's
+        // end.  We take the maximum to compute the section's actual duration.
+        let mut max_sample_extent: u64 = 0;
         for track in &track_data {
-            let extent = self.play_track(track, *current_beat)?;
-            if extent > max_pattern_extent {
-                max_pattern_extent = extent;
+            let extent = self.play_track(track, section_start_sample)?;
+            if extent > max_sample_extent {
+                max_sample_extent = extent;
             }
         }
 
-        let section_dur_beats = {
+        // Compute section duration in samples.  An explicit `section { duration:
+        // … }` takes priority; otherwise we use the actual note span.
+        let section_dur_samples = {
             let audio = self.audio.as_ref().unwrap();
             section.duration
                 .as_ref()
                 .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig, audio.config.sample_rate))
-                .map(|s| s * audio.tempo / 60.0)
+                .map(|s| (s * audio.config.sample_rate).round() as u64)
                 .unwrap_or_else(|| {
-                    if max_pattern_extent > beat_start {
-                        // `max_pattern_extent` is absolute; subtract the
-                        // section's start beat to get a relative duration.
-                        max_pattern_extent - beat_start
+                    if max_sample_extent > section_start_sample {
+                        max_sample_extent - section_start_sample
                     } else {
-                        16.0 // fallback: 4 bars
+                        // Fallback: 4 bars at the current tempo.
+                        audio.beats_to_samples(audio.time_sig.0 as f64 * 4.0)
                     }
                 })
         };
 
-        *current_beat += section_dur_beats;
+        *current_sample += section_dur_samples;
 
         // Restore previous tempo/time_sig so the next section starts from
         // the song-level settings, not this section's overrides.
@@ -3209,7 +3214,7 @@ impl VM {
         Ok(())
     }
 
-    fn play_track(&mut self, track: &TrackValue, current_beat: f64) -> Result<f64, RuntimeError> {
+    fn play_track(&mut self, track: &TrackValue, sample_offset: u64) -> Result<u64, RuntimeError> {
         // Register track with cloned effect processors
         let mut track_effect_processors: Vec<Box<dyn crate::audio::Processor>> = Vec::new();
         if let Some(effects) = &track.effects {
@@ -3234,7 +3239,7 @@ impl VM {
 
         let pattern = match &track.pattern {
             Value::Pattern(p) => p.clone(),
-            _ => return Ok(0.0),
+            _ => return Ok(0),
         };
 
         let (synth_closure, synth_adsr, synth_pitch_env) = match &track.instrument {
@@ -3296,20 +3301,22 @@ impl VM {
         }
 
         let waveform = track.waveform.unwrap_or(crate::audio::Waveform::Saw);
-        let mut max_pattern_extent = self.schedule_pattern(
-            &pattern, current_beat, waveform, synth_adsr, track_id, synth_pitch_env,
+        let mut max_sample_extent = self.schedule_pattern(
+            &pattern, sample_offset, waveform, synth_adsr, track_id, synth_pitch_env,
         )?;
 
         if let Some(ref dur_val) = track.duration {
             let audio = self.audio.as_ref().unwrap();
-            if let Some(dur_beats) = Self::duration_value_to_beats(dur_val, audio.tempo, audio.time_sig, audio.config.sample_rate) {
-                if dur_beats > max_pattern_extent {
-                    max_pattern_extent = dur_beats;
+            if let Some(dur_secs) = dur_val.duration_to_seconds(audio.tempo, audio.time_sig, audio.config.sample_rate) {
+                let dur_samples = (dur_secs * audio.config.sample_rate).round() as u64;
+                let end_sample = sample_offset + dur_samples;
+                if end_sample > max_sample_extent {
+                    max_sample_extent = end_sample;
                 }
             }
         }
 
-        Ok(max_pattern_extent)
+        Ok(max_sample_extent)
     }
 
     /// Total duration of a pattern in beats — the largest `offset + duration`
@@ -3410,19 +3417,23 @@ impl VM {
         Ok(())
     }
 
+    /// Schedule all events in `pattern` starting at `sample_offset` (an
+    /// absolute sample position).  By operating in the sample domain, sections
+    /// at different tempos never corrupt each other's start offsets.
     fn schedule_pattern(
         &mut self,
         pattern: &PatternValue,
-        current_beat: f64,
+        sample_offset: u64,
         waveform: crate::audio::Waveform,
         synth_adsr: Option<(f64, f64, f32, f64)>,
         track_id: u32,
         pitch_env: Option<(f64, f64, f64)>,
-    ) -> Result<f64, RuntimeError> {
+    ) -> Result<u64, RuntimeError> {
         let audio = self.audio.as_mut()
             .ok_or_else(|| RuntimeError::new("no audio engine"))?;
 
-        let mut max_pattern_extent: f64 = 0.0;
+        // Track the furthest sample endpoint for section-duration computation.
+        let mut max_sample_extent: u64 = 0;
 
         for event in &pattern.elements {
             match event {
@@ -3436,13 +3447,14 @@ impl VM {
                     let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
                         .unwrap_or(1.0);
 
-                    let start_beat = current_beat + offset;
-                    let end_beat = current_beat + offset + dur_beats;
-                    if end_beat > max_pattern_extent {
-                        max_pattern_extent = end_beat;
-                    }
+                    // Convert only within-section beat offsets using the section's
+                    // own tempo; add the tempo-agnostic section sample offset.
                     let dur_samples = audio.beats_to_samples(dur_beats);
-                    let start_samples = audio.beats_to_samples(start_beat);
+                    let start_samples = sample_offset + audio.beats_to_samples(*offset);
+                    let end_samples = start_samples + dur_samples;
+                    if end_samples > max_sample_extent {
+                        max_sample_extent = end_samples;
+                    }
 
                     // VoiceId discarded intentionally — notes are released via
                     // their scheduled duration; the VM has no early-release API.
@@ -3456,13 +3468,12 @@ impl VM {
                     let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
                         .unwrap_or(1.0);
 
-                    let start_beat = current_beat + offset;
-                    let end_beat = current_beat + offset + dur_beats;
-                    if end_beat > max_pattern_extent {
-                        max_pattern_extent = end_beat;
-                    }
                     let dur_samples = audio.beats_to_samples(dur_beats);
-                    let start_samples = audio.beats_to_samples(start_beat);
+                    let start_samples = sample_offset + audio.beats_to_samples(*offset);
+                    let end_samples = start_samples + dur_samples;
+                    if end_samples > max_sample_extent {
+                        max_sample_extent = end_samples;
+                    }
 
                     for pitch in pitches {
                         let midi = match pitch {
@@ -3479,11 +3490,23 @@ impl VM {
                         );
                     }
                 }
-                PatternEvent::Rest { .. } => {}
+                PatternEvent::Rest { duration, offset } => {
+                    // Rests contribute to the section duration even though they
+                    // produce no audio events, so that sections with only (or
+                    // trailing) rests are correctly sequenced in the song.
+                    let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
+                        .unwrap_or(1.0);
+                    let end_samples = sample_offset
+                        + audio.beats_to_samples(*offset)
+                        + audio.beats_to_samples(dur_beats);
+                    if end_samples > max_sample_extent {
+                        max_sample_extent = end_samples;
+                    }
+                }
             }
         }
 
-        Ok(max_pattern_extent)
+        Ok(max_sample_extent)
     }
 
     /// Run a compiled chunk.

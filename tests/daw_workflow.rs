@@ -1267,6 +1267,52 @@ fn timing_tempo_restore_between_sections() {
          if audible, tempo was not restored from 80 BPM: rms={rms_tail:.5}");
 }
 
+/// Multi-section cross-tempo offset correctness.
+///
+/// When sections run at different tempos the second section's note onset must
+/// be determined by the *sample* count of the first section, not by converting
+/// the accumulated beat count through the current (second section's) tempo.
+///
+/// Concretely: section 1 is a 4-beat rest at 80 BPM → 3.0 s.  Section 2 is
+/// a 4-beat note (A4) at 120 BPM → 2.0 s.  With the old beat-domain bug,
+/// section 2 started at 2.0 s (4 beats × 60/120 BPM) instead of 3.0 s, so
+/// audio would appear in the 2.1–2.9 s window which should be silent.
+#[test]
+fn timing_cross_tempo_section_offset() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern silence = { r:4 }
+        pattern melody  = { A4:4 }
+        track quiet  { S plays silence }
+        track melodic { S plays melody  }
+        section sec1 {
+            ctx tempo = 80
+            quiet
+        }
+        section sec2 { melodic }
+        song s { ctx tempo = 120; sec1 >> sec2 }
+        play(s)
+    "#;
+    let s = render(source, 6.0);
+    assert_audible_no_clip(&s, "cross-tempo section offset");
+    let ch = 2_usize;
+    // Section 1: 4 beats × 60/80 = 3.0 s of silence from the quiet track.
+    // The 2.1–2.9 s window must be silent — with the bug, section 2 would
+    // have started at beat 4 / 120 BPM = 2.0 s and this window would be loud.
+    let gap_lo = (2.10 * SR) as usize * ch;
+    let gap_hi = (2.90 * SR) as usize * ch;
+    let rms_gap = rms(&s[gap_lo.min(s.len())..gap_hi.min(s.len())]);
+    assert!(rms_gap < 0.003,
+        "gap 2.1–2.9 s must be silent (sec 2 starts at 3.0 s, not 2.0 s): \
+         rms={rms_gap:.5}");
+    // Section 2: A4:4 at 120 BPM starts at 3.0 s → audible in 3.1–4.8 s.
+    let s2_lo = (3.10 * SR) as usize * ch;
+    let s2_hi = (4.80 * SR) as usize * ch;
+    let rms_s2 = rms(&s[s2_lo.min(s.len())..s2_hi.min(s.len())]);
+    assert!(rms_s2 > 0.001,
+        "section 2 (A4 at 120 BPM) must be audible at 3.1–4.8 s: rms={rms_s2:.5}");
+}
+
 // ─── 5. Composition-critical feature tests ───────────────────────────────────
 
 /// Per-section time signature — `ctx time = 3/4` in a section should produce
