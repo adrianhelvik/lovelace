@@ -78,6 +78,11 @@ pub struct TrackState {
     /// means the track is on the legacy non-graph rendering path
     /// (VoiceManager voices + alternating-buffer effects).
     pub track_output_node: Option<graph::NodeId>,
+    /// True when this track has been wired to a named bus via `wire_track_to_bus`.
+    /// The track's audio flows through the bus effect chain and is contributed to
+    /// the final mix by the bus output read in the post-track loop, so its output
+    /// is skipped during the per-track direct-accumulation step to avoid doubling.
+    pub routed_to_bus: bool,
 }
 
 /// Audio engine state.
@@ -345,6 +350,16 @@ impl AudioEngine {
             let synth_output = self.tracks[track_idx].synth_output_node;
             let has_track_effects = !self.tracks[track_idx].effects.is_empty();
             let migrated_output = self.tracks[track_idx].track_output_node;
+            let routed_to_bus = self.tracks[track_idx].routed_to_bus;
+
+            if routed_to_bus {
+                // This track's audio is wired into a bus summing node via the
+                // graph (set up by wire_track_to_bus). graph.process() above has
+                // already pushed the track's audio through the bus effects chain.
+                // We read the bus output in the post-track loop below, so there is
+                // nothing to accumulate here. Skipping avoids double-counting.
+                continue;
+            }
 
             if let Some(output_id) = migrated_output {
                 // Fast path: voice + effect chain live in the graph already
@@ -464,6 +479,64 @@ impl AudioEngine {
             } else {
                 for (out, &src) in self.track_mix_buffer.iter_mut().zip(self.track_buffer.iter()) {
                     *out += src * vol;
+                }
+            }
+        }
+
+        // Collect bus outputs from the signal graph and add them to the track
+        // mix. Tracks routed to buses via wire_track_to_bus were skipped above;
+        // their audio flowed through the bus summing node and effect chain
+        // inside graph.process(). We read each bus's final output node here and
+        // merge it into the same L/R or mono mix buffers as direct tracks so it
+        // passes through master FX and the final clip step.
+        //
+        // Bus gain: we look up each bus's master level (set via `master { mix
+        // [bus_name: -NdB] }`) and apply it here.  Per-track faders within a
+        // bus are not yet applied at the graph level (known limitation; the bus
+        // compressor/effects see the raw summed audio).
+        {
+            // Collect bus info into a temporary vec to avoid borrowing `self`
+            // mutably and immutably at the same time.
+            let bus_info: Vec<(crate::audio::graph::NodeId, f32)> = {
+                let levels = self.graph.master_levels();
+                self.graph
+                    .bus_entries()
+                    .filter_map(|(name, bus_node)| {
+                        let output_id = bus_node.effect_chain.unwrap_or(bus_node.summing_node);
+                        // Only include buses that have at least one input wired
+                        // (to avoid summing the silence of empty buses — harmless
+                        // but wastes a read/accumulate per empty bus per block).
+                        if bus_node.inputs.is_empty() {
+                            return None;
+                        }
+                        let level_db = levels.get(name).copied().unwrap_or(0.0);
+                        let gain = Self::db_to_linear(level_db) as f32;
+                        Some((output_id, gain))
+                    })
+                    .collect()
+            };
+
+            for (output_id, gain) in bus_info {
+                if let Some(bus_output) = self.graph.get_node_output(output_id) {
+                    let len = bus_output.len().min(block_size);
+                    if stereo_output {
+                        for ((out_l, out_r), &src) in self
+                            .track_mix_left_buffer
+                            .iter_mut()
+                            .zip(self.track_mix_right_buffer.iter_mut())
+                            .zip(&bus_output[..len])
+                        {
+                            let s = src * gain;
+                            *out_l += s;
+                            *out_r += s;
+                        }
+                    } else {
+                        for (out, &src) in
+                            self.track_mix_buffer.iter_mut().zip(&bus_output[..len])
+                        {
+                            *out += src * gain;
+                        }
+                    }
                 }
             }
         }
@@ -632,6 +705,11 @@ impl AudioEngine {
     /// it is **not** a creative effect and should remain inaudible during
     /// normal operation.
     #[inline]
+    /// Convert a dB value to a linear amplitude multiplier.
+    fn db_to_linear(db: f64) -> f64 {
+        10.0_f64.powf(db / 20.0)
+    }
+
     fn master_soft_clip(x: f32) -> f32 {
         // Sanitize non-finite values (NaN or Inf) before they reach the output
         // buffer.  A buggy effect chain can produce NaN; left unchecked it
@@ -821,6 +899,7 @@ impl AudioEngine {
             voice_node: None,
             synth_output_node: None,
             track_output_node: None,
+            routed_to_bus: false,
         });
         self.track_indices.insert(track_id, idx);
         track_id
@@ -898,6 +977,28 @@ impl AudioEngine {
             let track = &mut self.tracks[idx];
             track.pan = pan.clamp(-1.0, 1.0);
         }
+    }
+
+    /// Wire a track's final output node into the named bus's summing node so
+    /// the bus effects chain processes this track's audio. Must be called after
+    /// `set_track_synth_voices` / `set_track_synth_output` (which set
+    /// `track_output_node`). Returns `true` if both the track and the bus exist
+    /// and the connection was made; returns `false` and is a no-op otherwise
+    /// (e.g., legacy path tracks without a graph output node, or bus not found).
+    ///
+    /// When this succeeds the engine skips the direct per-track accumulation
+    /// for this track and instead reads the bus output after all tracks have
+    /// been processed, avoiding double-counting while preserving bus effects.
+    pub fn wire_track_to_bus(&mut self, track_id: u32, bus_name: &str) -> bool {
+        if let Some(&idx) = self.track_indices.get(&track_id) {
+            if let Some(output_node) = self.tracks[idx].track_output_node {
+                if self.graph.send_to_bus(output_node, bus_name) {
+                    self.tracks[idx].routed_to_bus = true;
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Register a named modulation source (LFO, step sequencer, etc.).

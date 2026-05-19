@@ -1425,10 +1425,14 @@ impl<'a> Parser<'a> {
 
         self.expect(&TokenKind::LBrace)?;
 
-        // Parse inputs: [...]
+        // Parse inputs: [...] — stop before any `->` so the FX chain isn't
+        // greedily absorbed into the inputs expression. Same pattern as
+        // `parse_master_decl` uses for its mix expression.
         self.expect_ident_str("inputs")?;
         self.expect(&TokenKind::Colon)?;
-        let inputs = self.parse_expr()?;
+        let inputs = self.parse_expr_with_precedence(
+            crate::parser::expr::Precedence::Sequence,
+        )?;
 
         // Optional effects chain
         let effects = if self.check(&TokenKind::Arrow) {

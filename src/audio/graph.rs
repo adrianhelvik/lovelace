@@ -690,6 +690,16 @@ impl SignalGraph {
         })
     }
 
+    /// Iterate over all named bus entries in the graph.
+    pub fn bus_entries(&self) -> impl Iterator<Item = (&str, &BusNode)> {
+        self.busses.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
+    /// Return the number of buses currently registered.
+    pub fn bus_count(&self) -> usize {
+        self.busses.len()
+    }
+
     /// Create a ducker (sidechain compressor) that ducks the target signal
     /// based on the trigger signal level.
     #[must_use = "the NodeId is needed to set this as the graph output or connect downstream"]

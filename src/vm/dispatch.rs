@@ -3199,6 +3199,27 @@ impl VM {
             self.setup_synth_voices(closure, track_id)?;
         }
 
+        // Wire this track into any buses it has been routed to (via send() or
+        // bus { inputs: [...] } declarations). This must run AFTER
+        // setup_synth_voices because wire_track_to_bus needs track_output_node,
+        // which is set by set_track_synth_voices → migrate_effects_to_graph.
+        // When wiring succeeds, the engine's per-block process loop skips the
+        // direct track accumulation and instead picks up the bus effect output.
+        if let Some(track_name) = track.name.as_deref() {
+            let bus_names: Vec<String> = self
+                .bus_track_routes
+                .iter()
+                .filter(|(_, routes)| routes.iter().any(|n| n == track_name))
+                .map(|(bus_name, _)| bus_name.clone())
+                .collect();
+            if !bus_names.is_empty() {
+                let audio = self.audio.as_mut().unwrap();
+                for bus_name in &bus_names {
+                    audio.wire_track_to_bus(track_id, bus_name);
+                }
+            }
+        }
+
         let waveform = track.waveform.unwrap_or(crate::audio::Waveform::Saw);
         let mut max_pattern_extent = self.schedule_pattern(
             &pattern, current_beat, waveform, synth_adsr, track_id, synth_pitch_env,

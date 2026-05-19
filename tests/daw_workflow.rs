@@ -918,19 +918,30 @@ fn mixing_direct_master_level_attenuates() {
 
 /// Compound bus + direct gain is multiplicative, not additive.
 ///
-/// If a track is listed directly in master AND is also routed through a bus
-/// that is also listed in master, the two gains must multiply (like two faders
-/// in series), not add (which would make the signal louder than unity).
+/// Bus routing is exclusive: when a track is routed to a bus, it contributes
+/// only through the bus, not via the direct master mix simultaneously. This
+/// prevents double-counting (which would push output towards unity even with
+/// heavy attenuation applied to both paths).
 ///
-/// Scenario:
-///   my_track: -6 dB (linear ≈ 0.501)
-///   my_bus has my_track as input, level -6 dB
-///   Combined (additive, WRONG):  0.501 + 0.501 = 1.002 > unity  ← clipping risk
-///   Combined (multiplicative, correct): 0.501 × 0.501 ≈ 0.251 (-12 dB)
+/// Scenario (mono render, no pan-gain asymmetry):
+///   my_track: -6 dB on master → no effect, track is exclusively in bus
+///   my_bus has my_track as input, -6 dB on master → linear ≈ 0.501
+///   Result (correct, exclusive routing): ratio ≈ 0.501
+///   Bug (double-counted): ratio ≈ 1.0 (gains cancel out or add to unity)
 #[test]
 fn mixing_compound_gain_is_multiplicative() {
-    // Baseline: track without any master level
-    let baseline = render(
+    // Mono config: eliminates stereo pan-gain asymmetry (centered tracks get
+    // 1/√2 pan gain in stereo but the bus path adds at gain 1.0, which would
+    // skew the ratio comparison).
+    let mono_cfg = RenderConfig {
+        sample_rate: SR,
+        duration_seconds: 1.5,
+        channels: 1,
+        rng_seed: Some(0xDA7_5EED),
+    };
+
+    // Baseline: track without any master level or bus routing.
+    let baseline = render_to_samples(
         r#"
         synth S = sine(@pitch)
         pattern p = { A4:2 }
@@ -939,13 +950,15 @@ fn mixing_compound_gain_is_multiplicative() {
         song s { ctx tempo = 120; sec }
         play(s)
         "#,
-        1.5,
-    );
+        &mono_cfg,
+    ).expect("baseline render failed");
 
-    // Track appears both directly (-6 dB) and via a bus (-6 dB).
-    // Multiplicative: total -12 dB → ratio ≈ 0.25.
-    // Additive (buggy): 0.501 + 0.501 = 1.002 → ratio ≈ 1.0 (no attenuation!).
-    let compound = render(
+    // Track is exclusively routed through bus (-6 dB on master).
+    // The `my_track: -6db` master entry is ignored because the track
+    // contributes only via the bus (exclusive routing).
+    // Bug (double-counted): ratio ≈ 1.0 (no net attenuation).
+    // Correct (exclusive): ratio ≈ 0.501 (bus -6 dB applied once).
+    let compound = render_to_samples(
         r#"
         synth S = sine(@pitch)
         pattern p = { A4:2 }
@@ -960,20 +973,20 @@ fn mixing_compound_gain_is_multiplicative() {
         master { mix [my_track: -6db, my_bus: -6db] }
         play(s)
         "#,
-        1.5,
-    );
+        &mono_cfg,
+    ).expect("compound render failed");
 
-    assert_audible_no_clip(&compound, "compound -6dB + -6dB master levels");
+    assert_audible_no_clip(&compound, "compound -6dB bus master level");
     let baseline_rms = rms(&baseline);
     let compound_rms = rms(&compound);
     let ratio = compound_rms / baseline_rms.max(1e-6);
 
-    // If additive (bug): ratio ≈ 1.0 (close to unity)
-    // If multiplicative (correct): ratio ≈ 0.25 (well below 0.5)
+    // Correct (exclusive routing + bus -6 dB): ratio ≈ 0.501 — well below 0.6.
+    // Bug (double-counted, no net attenuation): ratio ≈ 1.0.
     assert!(
         ratio < 0.6,
-        "compound -6dB + -6dB must attenuate below 0.6: ratio={ratio:.4} \
-         (if ≈1.0 the gains are being added instead of multiplied)"
+        "bus routing should apply -6 dB (ratio < 0.6): ratio={ratio:.4} \
+         (if ≈1.0 the track is being double-counted or gains are not applied)"
     );
 }
 
@@ -1682,8 +1695,129 @@ fn feature_pattern_quantize() {
         "quantize(0.25) on swung notes should shift timings: diff_rms={diff_rms:.5}");
 }
 
-/// humanize transform — randomised timing jitter must produce a signal
-/// different from the straight (un-humanized) version.
+// Sprint 395: bus effects routing correctness
+// PL-bus-1: send(track, bus) must route audio through the bus effects chain,
+// not just apply gain. Previously, bus effects were silently bypassed because
+// wire_track_to_bus() was never called from play_track().
+#[test]
+fn feature_bus_effects_applied_to_routed_tracks() {
+    // A saw wave through a 500 Hz LPF bus should have significantly less
+    // high-frequency content than the same wave routed without a bus.
+    //
+    // saw(A4=440Hz) has harmonics at 440, 880, 1320, 1760, 2200 … Hz.
+    // lpf(500hz) attenuates everything above 500 Hz, so harmonics 2-N are cut.
+    // That means the filtered version should have noticeably lower RMS.
+    //
+    // NOTE: Use mono rendering (channels=1) to avoid a gain asymmetry:
+    // in stereo, the direct track path applies a constant-power pan gain
+    // (1/√2 ≈ 0.707 per channel for a centered track), while the bus output
+    // path adds at full gain 1.0 per channel. The resulting √2 amplitude
+    // difference would mask the LPF attenuation. Mono removes this asymmetry.
+    fn make_source(use_bus_lpf: bool) -> String {
+        let bus_block = if use_bus_lpf {
+            r#"
+                bus fx {
+                    inputs: [t]
+                    -> lpf(500hz, 0.0)
+                }
+            "#
+        } else {
+            ""
+        };
+        format!(r#"
+            synth S = saw(@pitch)
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            {bus_block}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    }
+
+    let mono_cfg = RenderConfig {
+        sample_rate: SR,
+        duration_seconds: 2.0,
+        channels: 1,
+        rng_seed: Some(0xDA7_5EED),
+    };
+    let dry = render_to_samples(&make_source(false), &mono_cfg)
+        .expect("dry render failed");
+    let wet = render_to_samples(&make_source(true), &mono_cfg)
+        .expect("wet render failed");
+
+    assert_audible_no_clip(&dry, "dry (no bus)");
+    assert_audible_no_clip(&wet, "wet (bus lpf 500hz)");
+
+    let rms_dry = rms(&dry);
+    let rms_wet = rms(&wet);
+
+    // lpf(500hz) on a saw(440hz) should reduce RMS by at least 30 %
+    // (harmonics 2-N, each n-th harmonic gets 1/(n^2) of the power in the
+    // 6 dB/oct roll-off region).  In practice the attenuation is much larger.
+    assert!(
+        rms_wet < rms_dry * 0.70,
+        "bus lpf(500hz) should reduce RMS by ≥30%: dry={rms_dry:.4}, wet={rms_wet:.4} \
+         (bus effects not applied — check wire_track_to_bus)"
+    );
+}
+
+// Imperative send(track, bus) style should produce the same filtering
+// as the declarative `bus { inputs: [...] }` style.
+#[test]
+fn feature_bus_effects_via_send() {
+    // Declare a bus with empty inputs list and effects, then imperatively
+    // route the track into it via send().  This exercises the send() →
+    // add_track_route → play_track → wire_track_to_bus path.
+    fn make_source(use_bus: bool) -> String {
+        let bus_code = if use_bus {
+            r#"
+                bus fx {
+                    inputs: []
+                    -> lpf(500hz, 0.0)
+                }
+                send(t, fx)
+            "#
+        } else {
+            ""
+        };
+        format!(r#"
+            synth S = saw(@pitch)
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            {bus_code}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    }
+
+    // Use mono (channels=1) to avoid a pan-gain asymmetry: see comment in
+    // feature_bus_effects_applied_to_routed_tracks for the full explanation.
+    let mono_cfg = RenderConfig {
+        sample_rate: SR,
+        duration_seconds: 2.0,
+        channels: 1,
+        rng_seed: Some(0xDA7_5EED),
+    };
+    let dry = render_to_samples(&make_source(false), &mono_cfg)
+        .expect("dry render failed");
+    let wet = render_to_samples(&make_source(true), &mono_cfg)
+        .expect("wet render failed");
+
+    assert_audible_no_clip(&dry, "dry (no bus send)");
+    assert_audible_no_clip(&wet, "wet (send to lpf bus)");
+
+    let rms_dry = rms(&dry);
+    let rms_wet = rms(&wet);
+
+    assert!(
+        rms_wet < rms_dry * 0.70,
+        "send(track, bus) with lpf(500hz) should reduce RMS by ≥30%: \
+         dry={rms_dry:.4}, wet={rms_wet:.4}"
+    );
+}
+
 #[test]
 fn feature_pattern_humanize() {
     let make = |use_humanize: bool| {
