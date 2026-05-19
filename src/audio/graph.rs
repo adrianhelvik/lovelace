@@ -18,7 +18,9 @@ static NODE_ID_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomic
 
 impl NodeId {
     pub fn new() -> Self {
-        Self(NODE_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        // Relaxed ordering suffices: uniqueness comes from fetch_add atomicity,
+        // not from ordering guarantees. SeqCst is needlessly expensive here.
+        Self(NODE_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
 }
 

@@ -198,10 +198,13 @@ impl Value {
         }
     }
 
-    /// Convert duration to seconds given tempo and time signature.
-    pub fn duration_to_seconds(&self, bpm: f64, time_sig: (u8, u8)) -> Option<f64> {
+    /// Convert duration to seconds given tempo, time signature, and sample rate.
+    ///
+    /// `sample_rate` is only used when `self` is a `DurationRepr::Samples`
+    /// value — the other variants depend only on musical time.
+    pub fn duration_to_seconds(&self, bpm: f64, time_sig: (u8, u8), sample_rate: f64) -> Option<f64> {
         match self {
-            Value::Duration(repr) => Some(repr.to_seconds(bpm, time_sig)),
+            Value::Duration(repr) => Some(repr.to_seconds(bpm, time_sig, sample_rate)),
             Value::Time { seconds } => Some(*seconds),
             _ => None,
         }
@@ -328,7 +331,14 @@ pub enum DurationRepr {
 }
 
 impl DurationRepr {
-    pub fn to_seconds(self, bpm: f64, time_sig: (u8, u8)) -> f64 {
+    /// Convert to seconds given tempo, time signature, and sample rate.
+    ///
+    /// `sample_rate` is only used by the `Samples` variant. All other variants
+    /// depend purely on musical time. Callers that are certain they will never
+    /// encounter a `Samples` duration (e.g. pure musical-time arithmetic) can
+    /// pass `44100.0` as a safe default, but callers that might receive
+    /// user-authored `Samples` values must pass the actual engine sample rate.
+    pub fn to_seconds(self, bpm: f64, time_sig: (u8, u8), sample_rate: f64) -> f64 {
         let beat_duration = 60.0 / bpm;
         let bar_duration = beat_duration * (4.0 / time_sig.1 as f64) * time_sig.0 as f64;
 
@@ -337,12 +347,12 @@ impl DurationRepr {
             DurationRepr::Milliseconds(ms) => ms / 1000.0,
             DurationRepr::Bars(bars) => bars * bar_duration,
             DurationRepr::Beats(beats) => beats * beat_duration,
-            DurationRepr::Samples(samples) => samples as f64 / 44100.0, // Default sample rate
+            DurationRepr::Samples(samples) => samples as f64 / sample_rate,
         }
     }
 
     pub fn to_samples(self, bpm: f64, time_sig: (u8, u8), sample_rate: f64) -> u64 {
-        (self.to_seconds(bpm, time_sig) * sample_rate) as u64
+        (self.to_seconds(bpm, time_sig, sample_rate) * sample_rate) as u64
     }
 }
 
@@ -476,7 +486,12 @@ mod tests {
     fn test_duration_to_seconds() {
         let dur = Value::Duration(DurationRepr::Beats(1.0));
         // At 120 BPM, 1 beat = 0.5 seconds
-        assert!((dur.duration_to_seconds(120.0, (4, 4)).unwrap() - 0.5).abs() < 0.001);
+        assert!((dur.duration_to_seconds(120.0, (4, 4), 44100.0).unwrap() - 0.5).abs() < 0.001);
+
+        // DurationRepr::Samples correctly uses the provided sample rate
+        let samples_dur = Value::Duration(DurationRepr::Samples(48000));
+        assert!((samples_dur.duration_to_seconds(120.0, (4, 4), 48000.0).unwrap() - 1.0).abs() < 0.001);
+        assert!((samples_dur.duration_to_seconds(120.0, (4, 4), 44100.0).unwrap() - 48000.0 / 44100.0).abs() < 0.001);
     }
 
     #[test]

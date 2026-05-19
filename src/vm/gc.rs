@@ -1,15 +1,25 @@
 //! Simple mark-and-sweep garbage collector for Lovelace VM.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
 use std::ops::Deref;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 /// A garbage-collected pointer.
+///
+/// `Gc<T>` is intentionally `!Send + !Sync` because the mark bit inside
+/// `GcBox` uses `Cell<bool>` (not an atomic) and the GC heap uses `RefCell`
+/// — neither is safe to access from multiple threads concurrently. The
+/// `PhantomData<Rc<()>>` field makes the compiler enforce this statically
+/// rather than relying on a comment.
 pub struct Gc<T> {
     ptr: NonNull<GcBox<T>>,
+    /// Carries `!Send + !Sync` so the compiler rejects any attempt to move
+    /// a `Gc` across thread boundaries.
+    _not_send_sync: PhantomData<Rc<()>>,
 }
 
 struct GcBox<T> {
@@ -26,6 +36,7 @@ impl<T> Gc<T> {
         });
         Self {
             ptr: NonNull::new(Box::into_raw(boxed)).unwrap(),
+            _not_send_sync: PhantomData,
         }
     }
 
@@ -56,7 +67,10 @@ impl<T> Gc<T> {
 
 impl<T> Clone for Gc<T> {
     fn clone(&self) -> Self {
-        Self { ptr: self.ptr }
+        Self {
+            ptr: self.ptr,
+            _not_send_sync: PhantomData,
+        }
     }
 }
 
@@ -90,10 +104,6 @@ impl<T: Hash> Hash for Gc<T> {
     }
 }
 
-// Safety: Gc is single-threaded only
-unsafe impl<T> Send for Gc<T> {}
-unsafe impl<T> Sync for Gc<T> {}
-
 /// The garbage collector heap.
 pub struct GcHeap {
     /// All allocated objects.
@@ -104,10 +114,13 @@ pub struct GcHeap {
     allocations: Cell<usize>,
 }
 
-/// Type-erased GC pointer for storage.
+/// Type-erased GC pointer for storage in the heap's object list.
+///
+/// Stores function pointers for the operations that need knowledge of the
+/// concrete type `T` — unmark, is_marked, and drop — so the heap can manage
+/// heterogeneous allocations without generics.
 struct ErasedGcPtr {
     ptr: *mut (),
-    mark_fn: fn(*mut ()),
     unmark_fn: fn(*mut ()),
     is_marked_fn: fn(*const ()) -> bool,
     drop_fn: fn(*mut ()),
@@ -117,10 +130,6 @@ impl ErasedGcPtr {
     fn new<T>(gc: Gc<T>) -> Self {
         Self {
             ptr: gc.ptr.as_ptr() as *mut (),
-            mark_fn: |ptr| unsafe {
-                let gc_box = ptr as *const GcBox<T>;
-                (*gc_box).marked.set(true);
-            },
             unmark_fn: |ptr| unsafe {
                 let gc_box = ptr as *const GcBox<T>;
                 (*gc_box).marked.set(false);
@@ -133,10 +142,6 @@ impl ErasedGcPtr {
                 let _ = Box::from_raw(ptr as *mut GcBox<T>);
             },
         }
-    }
-
-    fn mark(&self) {
-        (self.mark_fn)(self.ptr);
     }
 
     fn unmark(&self) {
@@ -188,17 +193,18 @@ impl GcHeap {
         self.threshold.set(threshold.max(1));
     }
 
-    /// Run garbage collection with the given root set.
-    pub fn collect(&self, roots: &[*const ()]) {
-        // Mark phase
-        let root_set: HashSet<*const ()> = roots.iter().copied().collect();
-
-        for obj in self.objects.borrow().iter() {
-            if root_set.contains(&(obj.ptr as *const ())) {
-                obj.mark();
-            }
-        }
-
+    /// Run the sweep phase of garbage collection.
+    ///
+    /// **Callers are responsible for the mark phase**: before calling this
+    /// method, trace every live `Gc<T>` root by calling `gc.mark()` on it
+    /// (and recursively marking anything it points to). This method only
+    /// sweeps — it frees every unmarked object, unmarks every marked object,
+    /// and adjusts the GC threshold.
+    ///
+    /// Splitting marking from sweeping lets the VM control exactly which
+    /// roots are live (see `Vm::collect_garbage`) without this method needing
+    /// to know about `Value`, `Closure`, or any other VM type.
+    pub fn collect(&self) {
         // Sweep phase
         let mut objects = self.objects.borrow_mut();
         let mut live = Vec::with_capacity(objects.len());
@@ -281,9 +287,10 @@ mod tests {
         let gc1 = heap.alloc(1);
         let _gc2 = heap.alloc(2);
 
-        // Collect with gc1 as root
-        let roots = vec![gc1.as_ptr() as *const ()];
-        heap.collect(&roots);
+        // Mark gc1 as reachable (caller's responsibility), then sweep.
+        // gc2 was not marked, so it will be freed.
+        gc1.mark();
+        heap.collect();
 
         // gc1 should survive, gc2 should be collected
         assert_eq!(*gc1, 1);

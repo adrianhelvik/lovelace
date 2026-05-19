@@ -29,6 +29,12 @@ pub struct SynthVoice {
     attack_samples: u64,
     decay_samples: u64,
     sustain_level: f32,
+    /// Envelope level at the moment note_off was called.
+    ///
+    /// The release ramp descends from this value, not from `sustain_level`,
+    /// so releasing mid-attack or mid-decay produces a smooth fade instead
+    /// of a discontinuous jump to sustain followed by a fade (audible click).
+    release_start_level: f32,
 }
 
 impl SynthVoice {
@@ -59,6 +65,7 @@ impl SynthVoice {
             attack_samples: (sample_rate * 0.01) as u64,
             decay_samples: (sample_rate * 0.05) as u64,
             sustain_level: 0.7,
+            release_start_level: 0.0,
         })
     }
 
@@ -89,6 +96,8 @@ impl SynthVoice {
 
     /// Release this voice.
     fn note_off(&mut self) {
+        // Capture current envelope level for a click-free release from any ADSR phase.
+        self.release_start_level = self.envelope(0);
         self.gate = 0.0;
         self.release_time = 0;
     }
@@ -107,9 +116,11 @@ impl SynthVoice {
                 self.sustain_level
             }
         } else {
+            // Ramp from the captured release_start_level, not sustain_level, so
+            // releasing mid-attack / mid-decay is click-free.
             let release_pos = self.release_time + sample_offset;
             if release_pos < self.release_samples {
-                self.sustain_level * (1.0 - release_pos as f32 / self.release_samples.max(1) as f32)
+                self.release_start_level * (1.0 - release_pos as f32 / self.release_samples.max(1) as f32)
             } else {
                 0.0
             }

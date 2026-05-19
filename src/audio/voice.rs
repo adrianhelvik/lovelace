@@ -39,7 +39,7 @@ static VOICE_ID_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomi
 
 impl VoiceId {
     pub fn new() -> Self {
-        Self(VOICE_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        Self(VOICE_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
 }
 
@@ -97,6 +97,8 @@ pub struct Voice {
     /// Optional pitch envelope for drum synthesis (start_hz, end_hz, decay_samples).
     /// When set, the oscillator frequency sweeps exponentially from start to end.
     pub pitch_env: Option<(f64, f64, u64)>,
+    /// Envelope level captured at note_off time.
+    release_start_level: f32,
 }
 
 impl Voice {
@@ -120,6 +122,7 @@ impl Voice {
             sustain: 0.7,
             release: (sample_rate * 0.1) as u64,
             pitch_env: None,
+            release_start_level: 0.0,
         }
     }
 
@@ -141,6 +144,7 @@ impl Voice {
 
     /// Release the voice.
     pub fn note_off(&mut self) {
+        self.release_start_level = self.calculate_envelope(0);
         self.gate = 0.0;
         self.release_time = 0;
         self.state = VoiceState::Releasing;
@@ -165,6 +169,7 @@ impl Voice {
         self.oscillator = None;
         self.track_id = None;
         self.pitch_env = None;
+        self.release_start_level = 0.0;
         // Keep ADSR values (they're set per-voice at note_on)
     }
 
@@ -194,8 +199,8 @@ impl Voice {
             // Release stage (gate is released)
             let release_pos = self.release_time + sample_offset;
             if release_pos < self.release {
-                // Release: sustain -> 0
-                self.sustain * (1.0 - release_pos as f32 / self.release.max(1) as f32)
+                // Release from captured level (click-free mid-attack/decay release)
+                self.release_start_level * (1.0 - release_pos as f32 / self.release.max(1) as f32)
             } else {
                 0.0
             }

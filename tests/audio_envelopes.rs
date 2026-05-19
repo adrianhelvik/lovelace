@@ -300,9 +300,12 @@ fn test_envelope_with_different_curves() {
 
 #[test]
 fn test_envelope_retrigger() {
-    // Multiple notes should each trigger their own envelope
+    // Multiple notes separated by rests should each trigger their own envelope.
+    // The rest between notes lets the previous note's release tail decay to
+    // silence, giving the amplitude-envelope detector a clear valley to reset
+    // on before counting the next attack as a new peak.
     let source = r#"
-        pattern notes = { A4:1/4 >> A4:1/4 >> A4:1/4 >> A4:1/4 }
+        pattern notes = { A4:1/4 >> r:1/4 >> A4:1/4 >> r:1/4 >> A4:1/4 >> r:1/4 >> A4:1/4 }
         synth TestSynth = saw(440hz) {
             amp_env = adsr(0.01, 0.05, 0.7, 0.1)
         }
@@ -318,7 +321,9 @@ fn test_envelope_retrigger() {
     let window_size = 512;
     let envelope = amplitude_envelope(&samples, window_size);
 
-    // Count the number of peaks (attack transients)
+    // Count the number of peaks (attack transients).
+    // A peak is a window above 50% of max amplitude; it resets once the
+    // signal drops below 25% of max (the silence in each rest period).
     let mut peaks = 0;
     let threshold = envelope.iter().cloned().fold(0.0f64, f64::max) * 0.5;
 

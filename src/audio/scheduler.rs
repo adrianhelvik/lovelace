@@ -20,6 +20,7 @@ pub struct ScheduledEvent {
 impl PartialEq for ScheduledEvent {
     fn eq(&self, other: &Self) -> bool {
         self.time_samples == other.time_samples
+            && self.event.priority() == other.event.priority()
     }
 }
 
@@ -33,7 +34,14 @@ impl PartialOrd for ScheduledEvent {
 
 impl Ord for ScheduledEvent {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.time_samples.cmp(&other.time_samples)
+        // Primary sort: sample time (earlier = higher priority in the min-heap).
+        // Secondary sort: event priority within a sample. This follows the
+        // standard MIDI convention that NoteOff precedes NoteOn at the same
+        // instant, preventing a new-note NoteOff from silencing a concurrently
+        // triggered NoteOn of the same pitch.
+        self.time_samples
+            .cmp(&other.time_samples)
+            .then_with(|| self.event.priority().cmp(&other.event.priority()))
     }
 }
 
@@ -81,6 +89,22 @@ pub enum MusicalEvent {
     SectionStart {
         id: u32,
     },
+}
+
+impl MusicalEvent {
+    /// Ordering priority within the same sample timestamp.
+    ///
+    /// Lower values are processed first. The convention (per standard MIDI
+    /// practice) is NoteOff < everything_else < NoteOn, so that releasing
+    /// a note before starting a new one at the same instant doesn't
+    /// accidentally silence the incoming note.
+    fn priority(&self) -> u8 {
+        match self {
+            MusicalEvent::NoteOff { .. } => 0,
+            MusicalEvent::NoteOn { .. } => 2,
+            _ => 1,
+        }
+    }
 }
 
 /// A value that can be set in context.

@@ -1826,6 +1826,26 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // Envelope generators
+        //
+        // `adsr(attack, decay, sustain, release)` — declares the ADSR envelope
+        // for a synth voice.  The actual envelope is applied per-voice by
+        // SynthVoice using the metadata extracted at compile time
+        // (`Value::Synth { adsr: Some(...) }`), so the runtime call only needs
+        // to return a sentinel that signals "envelope configured".  Returning
+        // Value::None is intentional: the binding (e.g. `amp_env = adsr(...)`)
+        // is never referenced inside the output-chain expression; it is there
+        // purely so the HIR extractor can read the literal parameters.
+        self.define_native("adsr", 4, |_, _args| {
+            Ok(Value::None)
+        });
+
+        // `ar(attack, release)` — two-stage attack/release envelope, same
+        // metadata-only semantics as `adsr`.
+        self.define_native("ar", 2, |_, _args| {
+            Ok(Value::None)
+        });
+
         // Filters - these create filter nodes but need to be connected to inputs
         self.define_native("lpf", 2, |vm, args| {
             let freq = args[0].as_float().unwrap_or(1000.0);
@@ -3055,7 +3075,7 @@ impl VM {
             let audio = self.audio.as_ref().unwrap();
             section.duration
                 .as_ref()
-                .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig))
+                .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig, audio.config.sample_rate))
                 .map(|s| s * audio.tempo / 60.0)
                 .unwrap_or_else(|| {
                     if max_pattern_extent > 0.0 {
@@ -3118,7 +3138,7 @@ impl VM {
 
         if let Some(ref dur_val) = track.duration {
             let audio = self.audio.as_ref().unwrap();
-            if let Some(dur_beats) = Self::duration_value_to_beats(dur_val, audio.tempo, audio.time_sig) {
+            if let Some(dur_beats) = Self::duration_value_to_beats(dur_val, audio.tempo, audio.time_sig, audio.config.sample_rate) {
                 if dur_beats > max_pattern_extent {
                     max_pattern_extent = dur_beats;
                 }
@@ -3146,7 +3166,11 @@ impl VM {
                 crate::vm::value::PatternEvent::Chord { offset, duration, .. } => (*offset, duration),
             };
             let beats =
-                Self::duration_value_to_beats(dur_value, ASSUMED_TEMPO, ASSUMED_TIME_SIG)
+                // ASSUMED_TEMPO is 120 BPM — see `pattern_length_beats` doc comment.
+                // DurationRepr::Samples would be unusual in a pattern length query,
+                // but 44100.0 is a safe default here (only affects relative ordering,
+                // not scheduling).
+                Self::duration_value_to_beats(dur_value, ASSUMED_TEMPO, ASSUMED_TIME_SIG, 44100.0)
                     .unwrap_or(1.0);
             let end = offset + beats;
             if end > max_end {
@@ -3156,9 +3180,9 @@ impl VM {
         max_end
     }
 
-    fn duration_value_to_beats(value: &Value, tempo: f64, time_sig: (u8, u8)) -> Option<f64> {
+    fn duration_value_to_beats(value: &Value, tempo: f64, time_sig: (u8, u8), sample_rate: f64) -> Option<f64> {
         match value {
-            Value::Duration(repr) => Some(repr.to_seconds(tempo, time_sig) * tempo / 60.0),
+            Value::Duration(repr) => Some(repr.to_seconds(tempo, time_sig, sample_rate) * tempo / 60.0),
             Value::Time { seconds } => Some(seconds * tempo / 60.0),
             Value::Float(f) => Some(*f),
             Value::Int(n) => Some(*n as f64),
@@ -3245,7 +3269,7 @@ impl VM {
                         _ => 60,
                     };
 
-                    let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig)
+                    let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
                         .unwrap_or(1.0);
 
                     let start_beat = current_beat + offset;
@@ -3263,7 +3287,7 @@ impl VM {
                     );
                 }
                 PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
-                    let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig)
+                    let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
                         .unwrap_or(1.0);
 
                     let start_beat = current_beat + offset;
@@ -3508,8 +3532,11 @@ impl VM {
                             cents: *cents,
                         },
                         (Value::Duration(d1), Value::Duration(d2)) => {
-                            let s1 = d1.to_seconds(120.0, (4, 4));
-                            let s2 = d2.to_seconds(120.0, (4, 4));
+                            // 44100.0 is safe here: both durations become Seconds so
+                            // the sample_rate only matters for DurationRepr::Samples,
+                            // which is unusual in arithmetic context.
+                            let s1 = d1.to_seconds(120.0, (4, 4), 44100.0);
+                            let s2 = d2.to_seconds(120.0, (4, 4), 44100.0);
                             Value::Duration(DurationRepr::Seconds(s1 + s2))
                         }
                         _ => return Err(RuntimeError::new(format!(
@@ -4306,7 +4333,7 @@ impl VM {
                     let beat = match &time {
                         Value::Duration(dur) => {
                             // Convert to beats (assuming 120 BPM, 4/4 time for now)
-                            dur.to_seconds(120.0, (4, 4)) * 2.0 // 120 BPM = 2 beats/sec
+                            dur.to_seconds(120.0, (4, 4), 44100.0) * 2.0 // 120 BPM = 2 beats/sec
                         }
                         Value::Float(f) => *f,
                         Value::Int(n) => *n as f64,
@@ -4597,10 +4624,10 @@ impl VM {
                     // engine's tempo + time_sig to convert Duration → seconds
                     // when `as_float` doesn't cover the value (Float / Int
                     // values still pass through unchanged).
-                    let (tempo, time_sig) = if let Some(audio) = &self.audio {
-                        (audio.tempo, audio.time_sig)
+                    let (tempo, time_sig, sample_rate) = if let Some(audio) = &self.audio {
+                        (audio.tempo, audio.time_sig, audio.config.sample_rate)
                     } else {
-                        (120.0_f64, (4_u8, 4_u8))
+                        (120.0_f64, (4_u8, 4_u8), 44100.0_f64)
                     };
                     // Pop 2*N values (time, value pairs) in reverse
                     let mut pairs = Vec::with_capacity(point_count);
@@ -4610,7 +4637,7 @@ impl VM {
                         let value = v_val.as_float().unwrap_or(0.0);
                         let time = t_val
                             .as_float()
-                            .or_else(|| t_val.duration_to_seconds(tempo, time_sig))
+                            .or_else(|| t_val.duration_to_seconds(tempo, time_sig, sample_rate))
                             .unwrap_or(0.0);
                         pairs.push((time, value));
                     }
@@ -5307,7 +5334,7 @@ impl VM {
                     .cloned()
                     .unwrap_or(Value::Int(1));
                 let fade_beats =
-                    Self::duration_value_to_beats(&dur_value, 120.0, (4, 4))
+                    Self::duration_value_to_beats(&dur_value, 120.0, (4, 4), 44100.0)
                         .unwrap_or(1.0)
                         .max(1e-6);
                 let pattern_end = Self::pattern_length_beats(&pattern);
@@ -5423,7 +5450,7 @@ impl VM {
             native.mark();
         }
 
-        self.heap.collect(&[]);
+        self.heap.collect();
     }
 
     fn mark_value(&self, value: &Value) {

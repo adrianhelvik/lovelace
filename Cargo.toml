@@ -45,3 +45,7 @@ path = "scripts/debug_compare.rs"
 [[bin]]
 name = "debug_waveform"
 path = "scripts/debug_waveform.rs"
+
+[[bin]]
+name = "debug_retrigger"
+path = "scripts/debug_retrigger.rs"
