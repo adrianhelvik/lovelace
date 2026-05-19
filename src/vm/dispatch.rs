@@ -4245,7 +4245,7 @@ impl VM {
                                     duration,
                                     velocity,
                                     offset,
-                                    pan: None,
+                                    pan: note_pan,
                                 });
                             } else {
                                 // Single note

@@ -1264,7 +1264,7 @@ impl Compiler {
             HirPatternElement::Chord {
                 pitches,
                 duration,
-                attributes: _,
+                attributes,
             } => {
                 // Create pitches array
                 for pitch in pitches {
@@ -1296,16 +1296,32 @@ impl Compiler {
 
                 let vel_key = self.add_string_constant("velocity");
                 self.emit_const(vel_key, line);
-                let vel_idx = self.chunk.add_constant(Value::Float(0.8));
-                self.emit_const(vel_idx, line);
+                // Use per-chord velocity attribute if present; otherwise default to 0.8.
+                if let Some(vel_node) = attributes.get("velocity") {
+                    self.compile_expr(&vel_node.node, vel_node.span.start.line)?;
+                } else {
+                    let vel_idx = self.chunk.add_constant(Value::Float(0.8));
+                    self.emit_const(vel_idx, line);
+                }
 
                 let offset_key = self.add_string_constant("offset");
                 self.emit_const(offset_key, line);
                 let offset_idx = self.chunk.add_constant(Value::Float(*current_offset));
                 self.emit_const(offset_idx, line);
 
+                // Per-chord pan attribute: `[E4 G4]:2(pan: -0.5)` places the
+                // entire chord in the L channel.
+                let num_pairs = if let Some(pan_node) = attributes.get("pan") {
+                    let pan_key = self.add_string_constant("pan");
+                    self.emit_const(pan_key, line);
+                    self.compile_expr(&pan_node.node, pan_node.span.start.line)?;
+                    5
+                } else {
+                    4
+                };
+
                 self.emit_byte(OpCode::MakeObject as u8, line);
-                self.emit_u16(4, line);
+                self.emit_u16(num_pairs, line);
 
                 *current_offset += self.estimate_duration_beats(&duration.node);
 

@@ -2806,3 +2806,51 @@ fn feature_osc_fm_synthesis() {
          dry_rms={:.5} fm_rms={:.5}",
         rms(&dry), rms(&fm));
 }
+
+/// Chord with a per-chord velocity attribute should be significantly quieter
+/// than the same chord at the default velocity (0.8).
+#[test]
+fn feature_chord_attribute_velocity() {
+    let loud = render(r#"
+        synth S = sine(@pitch)
+        pattern p = { [E4 G4 B4]:2 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#, 1.5);
+    let quiet = render(r#"
+        synth S = sine(@pitch)
+        pattern p = { [E4 G4 B4]:2(velocity: 0.15) }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#, 1.5);
+    assert_audible_no_clip(&loud,  "[E4 G4 B4]:2 (default velocity)");
+    assert_audible_no_clip(&quiet, "[E4 G4 B4]:2(velocity:0.15)");
+    // velocity=0.15 is ~5× smaller than 0.8 default; expect RMS ratio > 2×
+    assert!(rms(&loud) > rms(&quiet) * 2.0,
+        "chord(velocity:0.15) should be much quieter: loud={:.4} quiet={:.4}",
+        rms(&loud), rms(&quiet));
+}
+
+/// Chord with a per-chord pan attribute hard-left should dominate the L channel.
+#[test]
+fn feature_chord_attribute_pan() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { [E4 G4 B4]:2(pan: -1.0) }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 1.5);
+    let left:  Vec<f32> = s.iter().copied().step_by(2).collect();
+    let right: Vec<f32> = s.iter().skip(1).copied().step_by(2).collect();
+    assert_audible_no_clip(&s, "chord with pan=-1.0");
+    assert!(rms(&left) > rms(&right) * 2.0,
+        "[E4 G4 B4]:2(pan:-1.0) should dominate the L channel: L={:.4} R={:.4}",
+        rms(&left), rms(&right));
+}
