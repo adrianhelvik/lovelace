@@ -3548,6 +3548,109 @@ fn feature_chord_two_voices_add_energy() {
     );
 }
 
+// ─── Sprint 425: Glottal / Comb / Formant integration ────────────────────────
+//
+// Three processors / oscillators that appear in the complex real-world production
+// (complex.lovelace) but have no explicit feature tests in daw_workflow.rs:
+//
+// - glottal: voice-source oscillator used for all vocal proxy sounds
+// - comb:    metallic comb-filter resonance used in VocalThrow / NoiseFx chains
+// - formant: vowel-shaped filter used in every vocal track
+
+/// Glottal oscillator renders an audible pitched signal.
+///
+/// `glottal(440hz, breath=0.2, tenseness=0.7)` simulates a human voice
+/// excitation source.  Unlike a pure sine it has spectral richness and slight
+/// breathiness.  We verify audibility and no clipping (no exact spectral check
+/// because the algorithm is stochastic in the breath component).
+#[test]
+fn feature_osc_glottal_renders_audibly() {
+    let source = r#"
+        synth S = glottal(@pitch, 0.2, 0.7)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 2.0);
+    assert_audible_no_clip(&samples, "glottal(A4, breath=0.2, tenseness=0.7)");
+}
+
+/// Comb filter adds resonant peaks to a broadband signal.
+///
+/// A saw wave through `comb(time=0.005, feedback=0.8)` (200 Hz comb spacing)
+/// should remain audible and differ in RMS from the dry saw (the resonant
+/// peaks add constructive / destructive interference).  A completely broken
+/// comb (passthrough) would show zero RMS diff from dry.
+#[test]
+fn feature_fx_comb_modifies_signal() {
+    let make = |with_comb: bool| {
+        let chain = if with_comb { "-> comb(0.005, 0.8, 0.3, 1.0)" } else { "" };
+        format!(r#"
+            synth S = saw(@pitch) {chain}
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+    let dry   = render(&make(false), 2.0);
+    let combed = render(&make(true), 2.0);
+
+    assert_audible_no_clip(&combed, "comb(5ms, feedback=0.8, damp=0.3) on saw");
+
+    let ch = 2_usize;
+    let lo = (0.3 * SR) as usize * ch;
+    let hi = (1.5 * SR) as usize * ch;
+    let rms_dry   = rms(&dry  [lo.min(dry.len())  ..hi.min(dry.len())]);
+    let rms_combed = rms(&combed[lo.min(combed.len())..hi.min(combed.len())]);
+
+    // Comb filter must change the spectral content; accept any noticeable diff.
+    let diff = (rms_combed - rms_dry).abs() / rms_dry.max(1e-10);
+    assert!(
+        diff > 0.02,
+        "comb filter should change signal RMS by ≥2%; \
+         dry={rms_dry:.4} combed={rms_combed:.4} diff={diff:.3}"
+    );
+}
+
+/// Formant filter with different vowels produces different timbres.
+///
+/// `formant(vowel: "ah")` vs `formant(vowel: "oo")` shape a saw wave's
+/// formant peaks differently.  The two rendered signals must differ in
+/// sample-level content (average absolute diff > 0.001) confirming the
+/// filter is active and vowel selection is respected.
+#[test]
+fn feature_fx_formant_vowels_differ() {
+    let make = |vowel: &str| {
+        format!(r#"
+            synth S = saw(@pitch) -> formant(vowel: "{vowel}", mod_depth: 0.0)
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+    let ah = render(&make("ah"), 2.0);
+    let oo = render(&make("oo"), 2.0);
+
+    assert_audible_no_clip(&ah, "formant(vowel=ah)");
+    assert_audible_no_clip(&oo, "formant(vowel=oo)");
+
+    let avg_diff = ah.iter().zip(oo.iter())
+        .map(|(a, b)| (a - b).abs() as f64)
+        .sum::<f64>() / ah.len().min(oo.len()) as f64;
+
+    assert!(
+        avg_diff > 0.001,
+        "formant(ah) and formant(oo) should produce different timbres; \
+         avg_diff={avg_diff:.5}"
+    );
+}
+
 // ─── Sprint 424: Exciter / Transient / DeEsser / Ladder integration ──────────
 //
 // Four more processors with no integration tests.  All tests are smoke-tests
