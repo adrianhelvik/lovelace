@@ -5518,3 +5518,129 @@ fn feature_pan_hard_left_isolates_to_left() {
          left={rms_left:.5} right={rms_right:.5}"
     );
 }
+
+// ─── Sprint 443 ────────────────────────────────────────────────────────────────
+//
+// Three correctness verifications:
+//
+// 1. Volume scalar transform — `|> volume(0.5)` must halve RMS, not be a no-op.
+// 2. BPF frequency selectivity — passes its center frequency, rejects signals
+//    far from center.
+// 3. Fade-in velocity ramp — first note in a fade_in pattern is quieter than
+//    the last (velocity is ramped from 0 to 1 over the fade window).
+//
+
+/// Static `|> volume(0.5)` must reduce RMS to approximately half vs full volume.
+///
+/// This verifies the pattern-transform volume path: `apply_pattern_transform`
+/// multiplies each note's velocity by the static level (0.5), so the rendered
+/// amplitude should be ≈½ of the same pattern at default volume (1.0). The
+/// comparison is RMS-based; the ratio must be in (0.35, 0.65) to tolerate
+/// normal ADSR envelope non-linearity while still catching a no-op bug.
+#[test]
+fn feature_volume_scalar_halves_amplitude() {
+    let full = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let half = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t |> volume(0.5) }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let rms_full = rms(&render(full, 2.0));
+    let rms_half = rms(&render(half, 2.0));
+
+    assert!(rms_full > 0.001, "full-volume render must be audible; rms={rms_full:.5}");
+    assert!(rms_half > 0.0005, "half-volume render must be audible; rms={rms_half:.5}");
+
+    let ratio = rms_half / rms_full;
+    assert!(
+        (0.35..=0.65).contains(&ratio),
+        "|> volume(0.5) must halve amplitude: ratio={ratio:.4} (expected 0.35–0.65); \
+         full={rms_full:.5} half={rms_half:.5}"
+    );
+}
+
+/// BPF centered on the signal's fundamental passes more energy than a BPF
+/// whose center is far above the fundamental.
+///
+/// A saw wave at A4 (440 Hz) has harmonics at 440, 880, 1320 … Hz with
+/// amplitudes 1, ½, ⅓ … `bpf(440hz, 4.0)` has bandwidth ≈110 Hz centred on
+/// the strongest partial; `bpf(5000hz, 4.0)` only catches the very weak
+/// harmonics near 5 kHz. The centred BPF must produce ≥4× more RMS energy.
+#[test]
+fn feature_bpf_passes_center_rejects_offcenter() {
+    let centered = r#"
+        synth S = saw(@pitch) -> bpf(440hz, 4.0)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let offcenter = r#"
+        synth S = saw(@pitch) -> bpf(5000hz, 4.0)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let rms_centered  = rms(&render(centered,  2.0));
+    let rms_offcenter = rms(&render(offcenter, 2.0));
+
+    assert!(rms_centered > 0.001, "BPF at center must be audible; rms={rms_centered:.5}");
+    assert!(
+        rms_centered > rms_offcenter * 4.0,
+        "BPF centered on fundamental must have ≥4× energy of off-center BPF; \
+         centered={rms_centered:.5} offcenter={rms_offcenter:.5}"
+    );
+}
+
+/// `|> fade_in(2beats)` scales note velocities from 0 → 1 over the first 2
+/// beats. In a 4-note pattern (one note per beat), the first note is near-
+/// silent while the last two notes are close to full velocity.
+///
+/// Assertion: RMS of the first half of the render < RMS of the second half
+/// by at least a factor of 2. This would catch a bug where fade_in is a
+/// no-op (both halves equal) or where it's applied backwards.
+#[test]
+fn feature_fade_in_velocities_ramp_up() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 >> A4:1 >> A4:1 >> A4:1 }
+        track t { S plays p }
+        section sec { t |> fade_in(2beats) }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 3.0);
+    assert_audible_no_clip(&s, "fade_in sweep");
+
+    // At 120 BPM each beat = 0.5 s. The render is stereo-interleaved.
+    let sr = 44100_usize;
+    let ch = 2_usize;
+    // First half: 0.0–1.0 s (fade-in window + note 2 onset).
+    let first_end = sr * ch;               // 1 s stereo
+    // Second half: 1.0–2.0 s (notes 3 and 4 at near-full velocity).
+    let second_start = first_end;
+    let second_end = 2 * sr * ch;         // 2 s stereo
+
+    let rms_first  = rms(&s[..first_end.min(s.len())]);
+    let rms_second = rms(&s[second_start.min(s.len())..second_end.min(s.len())]);
+
+    assert!(rms_second > 0.005, "later notes (full velocity) must be audible; rms={rms_second:.5}");
+    assert!(
+        rms_second > rms_first * 2.0,
+        "fade_in: later notes must be ≥2× louder than early notes; \
+         first={rms_first:.5} second={rms_second:.5}"
+    );
+}
