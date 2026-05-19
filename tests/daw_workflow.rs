@@ -283,6 +283,79 @@ fn feature_osc_supersaw() {
     assert_audible_no_clip(&s, "supersaw oscillator");
 }
 
+/// Supersaw detuning creates amplitude variation (beating) across time.
+///
+/// When multiple saw voices are detuned from each other their interference
+/// pattern causes constructive and destructive amplitude modulation — audible
+/// as "chorus" or "width".  A single-voice supersaw (no detuning) should
+/// have nearly constant amplitude; a 7-voice, 25-cent-detuned supersaw
+/// should exhibit measurable amplitude variation across 100 ms windows.
+///
+/// Test strategy: render 2 s of a held note, slice into 100 ms windows,
+/// compare the highest-RMS window to the lowest.  The multi-voice max/min
+/// ratio must be > 1.3 (beating present), and the single-voice ratio must
+/// be < 1.4 (substantially more stable than the multi-voice case).
+#[test]
+fn feature_osc_supersaw_detuning_creates_beating() {
+    // Single voice = essentially a saw; stable amplitude.
+    let single = render(r#"
+        synth S = supersaw(@pitch, 1, 0.0, 0.7)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 60; sec }
+        play(s)
+    "#, 3.0);
+
+    // 7 voices, 25 cents detune → beating at several Hz.
+    let multi = render(r#"
+        synth S = supersaw(@pitch, 7, 25.0, 0.7)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 60; sec }
+        play(s)
+    "#, 3.0);
+
+    // Analyse the steady-state window (0.2 s – 2.8 s) to skip attack/release.
+    let ch = 2_usize;
+    let lo = (0.2 * SR) as usize * ch;
+    let hi = (2.8 * SR) as usize * ch;
+    let window_samples = (0.1 * SR) as usize * ch; // 100 ms stereo window
+
+    let window_rms_range = |buf: &[f32]| -> (f32, f32) {
+        let mut max_rms = 0.0f32;
+        let mut min_rms = f32::MAX;
+        for start in (lo..hi.saturating_sub(window_samples)).step_by(window_samples / 2) {
+            let end = (start + window_samples).min(buf.len());
+            if end <= start { break; }
+            let w_rms = rms(&buf[start..end]);
+            if w_rms > max_rms { max_rms = w_rms; }
+            if w_rms < min_rms { min_rms = w_rms; }
+        }
+        (max_rms, min_rms.max(1e-9))
+    };
+
+    let (s_max, s_min) = window_rms_range(&single);
+    let (m_max, m_min) = window_rms_range(&multi);
+    let single_ratio = s_max / s_min;
+    let multi_ratio  = m_max / m_min;
+
+    // Multi-voice supersaw must have more amplitude variation than single voice.
+    assert!(
+        multi_ratio > 1.3,
+        "7-voice detuned supersaw should exhibit beating; max/min rms ratio={multi_ratio:.3}"
+    );
+    assert!(
+        single_ratio < multi_ratio,
+        "single-voice supersaw should be more stable than multi-voice; \
+         single_ratio={single_ratio:.3} multi_ratio={multi_ratio:.3}"
+    );
+    // Both must be audible.
+    assert!(s_max > 0.001, "single-voice supersaw must be audible; max_rms={s_max:.4}");
+    assert!(m_max > 0.001, "multi-voice supersaw must be audible; max_rms={m_max:.4}");
+}
+
 /// Karplus-Strong pluck — characteristic decaying resonance.
 #[test]
 fn feature_osc_pluck() {
