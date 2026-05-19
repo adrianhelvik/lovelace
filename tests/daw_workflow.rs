@@ -3159,3 +3159,105 @@ fn feature_track_level_fx_multi_chain() {
          got rms={rms_wet:.5}"
     );
 }
+
+// ─── Sprint 416: `silence` transform ─────────────────────────────────────────
+//
+// The `silence(duration)` native had two bugs:
+//   1. The transform object handler was missing in both apply_pattern_transform
+//      and apply_track_transform → any use would runtime-error.
+//   2. The native stored `as_float()` instead of the raw Value, breaking
+//      Duration literals like `silence(2bars)`.
+//
+// The correct semantic: zero the velocity of notes whose onset is within
+// the first `duration` beats of the pattern.
+
+/// `|> silence(N)` mutes notes in the first N beats; notes after N are normal.
+#[test]
+fn feature_pattern_silence_mutes_first_n_beats() {
+    // Pattern: 4 quarter notes at 120 BPM (each 0.5 s). silence(2) mutes
+    // beats 0 and 1 (the first two notes) and leaves beats 2 and 3 audible.
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 * 4 }
+        pattern ps = p |> silence(2)
+        track t { S plays ps }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // 4 quarter-notes = 2.0 s total. Render 2.5 s to capture tails.
+    let s = render(source, 2.5);
+
+    let ch = 2_usize;
+    // Beat 0 (0.0–0.4 s): muted → near silence.
+    let beat0_lo = (0.05 * SR) as usize * ch;
+    let beat0_hi = (0.40 * SR) as usize * ch;
+    let rms_b0 = rms(&s[beat0_lo.min(s.len())..beat0_hi.min(s.len())]);
+    assert!(
+        rms_b0 < 0.005,
+        "silence(2): beat 0 (0.05–0.40 s) should be muted; got rms={rms_b0:.5}"
+    );
+
+    // Beat 1 (0.5–0.9 s): muted → near silence.
+    let beat1_lo = (0.55 * SR) as usize * ch;
+    let beat1_hi = (0.90 * SR) as usize * ch;
+    let rms_b1 = rms(&s[beat1_lo.min(s.len())..beat1_hi.min(s.len())]);
+    assert!(
+        rms_b1 < 0.005,
+        "silence(2): beat 1 (0.55–0.90 s) should be muted; got rms={rms_b1:.5}"
+    );
+
+    // Beat 2 (1.0–1.4 s): NOT muted → clearly audible.
+    let beat2_lo = (1.05 * SR) as usize * ch;
+    let beat2_hi = (1.40 * SR) as usize * ch;
+    let rms_b2 = rms(&s[beat2_lo.min(s.len())..beat2_hi.min(s.len())]);
+    assert!(
+        rms_b2 > 0.01,
+        "silence(2): beat 2 (1.05–1.40 s) should be audible; got rms={rms_b2:.5}"
+    );
+
+    // Beat 3 (1.5–1.9 s): NOT muted → clearly audible.
+    let beat3_lo = (1.55 * SR) as usize * ch;
+    let beat3_hi = (1.90 * SR) as usize * ch;
+    let rms_b3 = rms(&s[beat3_lo.min(s.len())..beat3_hi.min(s.len())]);
+    assert!(
+        rms_b3 > 0.01,
+        "silence(2): beat 3 (1.55–1.90 s) should be audible; got rms={rms_b3:.5}"
+    );
+}
+
+/// `silence` accepts Duration literals like `1bars` (not just floats).
+#[test]
+fn feature_pattern_silence_accepts_duration_literal() {
+    // 1bars at 120 BPM, 4/4 = 4 beats = 2.0 s. Pattern has 8 quarter-notes.
+    // silence(1bars) mutes the first 4 notes; the remaining 4 are audible.
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 * 8 }
+        pattern ps = p |> silence(1bars)
+        track t { S plays ps }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 5.0);
+
+    let ch = 2_usize;
+    // First bar (0.05–1.8 s): muted → near silence.
+    let muted_lo = (0.05 * SR) as usize * ch;
+    let muted_hi = (1.80 * SR) as usize * ch;
+    let rms_muted = rms(&s[muted_lo.min(s.len())..muted_hi.min(s.len())]);
+    assert!(
+        rms_muted < 0.005,
+        "silence(1bars): first bar should be muted; got rms={rms_muted:.5}"
+    );
+
+    // Second bar (2.05–3.8 s): NOT muted → audible.
+    let audible_lo = (2.05 * SR) as usize * ch;
+    let audible_hi = (3.80 * SR) as usize * ch;
+    let rms_audible = rms(&s[audible_lo.min(s.len())..audible_hi.min(s.len())]);
+    assert!(
+        rms_audible > 0.01,
+        "silence(1bars): second bar should be audible; got rms={rms_audible:.5}"
+    );
+}

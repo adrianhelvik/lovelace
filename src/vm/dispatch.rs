@@ -2998,10 +2998,12 @@ impl VM {
         });
 
         self.define_native("silence", 1, |vm, args| {
-            let duration = args[0].as_float().unwrap_or(1.0);
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("silence")));
-            obj.insert("duration".to_string(), Value::Float(duration));
+            // Store the raw value (Duration literal, float, or int) so that
+            // apply_pattern_transform can decode it via duration_value_to_beats,
+            // matching the behaviour of fade_in / fade_out.
+            obj.insert("duration".to_string(), args[0].clone());
             let gc = vm.heap.alloc(obj);
             Ok(Value::Object(gc))
         });
@@ -5165,7 +5167,7 @@ impl VM {
 
         match transform_type {
             // Reuse pattern transforms when piping a track through pattern transforms.
-            "transpose" | "volume" | "humanize" | "swing" | "quantize" | "fade_in" | "fade_out" | "reverse" => {
+            "transpose" | "volume" | "humanize" | "swing" | "quantize" | "fade_in" | "fade_out" | "reverse" | "silence" => {
                 if let Value::Pattern(pattern) = &new_track.pattern {
                     new_track.pattern =
                         self.apply_pattern_transform(pattern.clone(), transform_obj, transform_type)?;
@@ -5757,6 +5759,51 @@ impl VM {
                 });
 
                 new_events
+            }
+
+            "silence" => {
+                // Zero the velocity of every note/chord whose onset falls
+                // within the first `duration` beats, effectively muting that
+                // portion of the pattern without removing events.  Notes and
+                // chords outside the window (and all rests) pass through
+                // unchanged.
+                //
+                // This is the "hard cut" counterpart to `fade_in`: the
+                // in-window notes are silenced completely rather than faded
+                // in.  It is useful for delayed-entry textures where the
+                // pattern should be silent for N bars and then play normally.
+                let dur_value = transform_obj
+                    .get("duration")
+                    .cloned()
+                    .unwrap_or(Value::Int(1));
+                let silence_beats =
+                    Self::duration_value_to_beats(&dur_value, live_tempo, live_time_sig, live_sample_rate)
+                        .unwrap_or(1.0)
+                        .max(0.0);
+
+                pattern.elements.iter().map(|event| {
+                    match event {
+                        PatternEvent::Note { pitch, duration, velocity, offset, pan } => {
+                            PatternEvent::Note {
+                                pitch: pitch.clone(),
+                                duration: duration.clone(),
+                                velocity: if *offset < silence_beats { 0.0 } else { *velocity },
+                                offset: *offset,
+                                pan: *pan,
+                            }
+                        }
+                        PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
+                            PatternEvent::Chord {
+                                pitches: pitches.clone(),
+                                duration: duration.clone(),
+                                velocity: if *offset < silence_beats { 0.0 } else { *velocity },
+                                offset: *offset,
+                                pan: *pan,
+                            }
+                        }
+                        rest @ PatternEvent::Rest { .. } => rest.clone(),
+                    }
+                }).collect()
             }
 
             _ => {
