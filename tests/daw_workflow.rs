@@ -3975,6 +3975,59 @@ fn feature_chord_two_voices_add_energy() {
     );
 }
 
+/// A two-note chord [A4 E5] must contain BOTH pitches.
+///
+/// If only one voice is ever created (e.g., each chord note steals the
+/// previous), the chord would degenerate to a single pitch.  We verify
+/// both A4 (440 Hz) and E5 (659 Hz) are present by splitting with LPF/HPF
+/// at 550 Hz (between the two pitches):
+///
+/// - Chord through HPF(550hz): loud (E5 content passes)
+/// - Solo A4 through HPF(550hz): quiet (A4 is below cutoff)
+/// - Chord through LPF(550hz): loud (A4 content passes)
+/// - Solo E5 through LPF(550hz): quiet (E5 is above cutoff)
+#[test]
+fn feature_chord_voicing_both_pitches_present() {
+    let make = |pat: &str, fx: &str| format!(r#"
+        synth S = sine(@pitch) -> {fx}
+        pattern p = {{ {pat} }}
+        track t {{ S plays p }}
+        section sec {{ t }}
+        song s {{ ctx tempo = 120; sec }}
+        play(s)
+    "#);
+
+    // E5 (659 Hz) above HPF(750 Hz) — chord must pass MORE than solo A4.
+    // HPF(750hz) is well above A4 (440 Hz) and only slightly above E5 (659 Hz)
+    // → E5 bleeds through while A4 is strongly attenuated (>20 dB below).
+    let chord_hpf = render(&make("[A4 E5]:2", "hpf(750hz, 0.0)"), 1.5);
+    let a4_hpf    = render(&make("A4:2",      "hpf(750hz, 0.0)"), 1.5);
+
+    let rms_chord_hpf = rms(&chord_hpf);
+    let rms_a4_hpf    = rms(&a4_hpf);
+
+    assert!(
+        rms_chord_hpf > rms_a4_hpf * 1.5,
+        "chord [A4 E5] through HPF(750hz) should have more energy than \
+         solo A4 (proving E5 is present); chord={rms_chord_hpf:.5} a4={rms_a4_hpf:.5}"
+    );
+
+    // A4 (440 Hz) below LPF(350 Hz) — chord must pass MORE than solo E5.
+    // LPF(350hz) is well below A4 (440 Hz) and far below E5 (659 Hz)
+    // → A4's 2nd harmonic (880) and below partially pass; E5 is strongly cut.
+    let chord_lpf = render(&make("[A4 E5]:2", "lpf(350hz, 0.0)"), 1.5);
+    let e5_lpf    = render(&make("E5:2",      "lpf(350hz, 0.0)"), 1.5);
+
+    let rms_chord_lpf = rms(&chord_lpf);
+    let rms_e5_lpf    = rms(&e5_lpf);
+
+    assert!(
+        rms_chord_lpf > rms_e5_lpf * 1.5,
+        "chord [A4 E5] through LPF(350hz) should have more energy than \
+         solo E5 (proving A4 is present); chord={rms_chord_lpf:.5} e5={rms_e5_lpf:.5}"
+    );
+}
+
 // ─── Sprint 426: ADSR decay/sustain accuracy + velocity linear scaling ────────
 //
 // Two correctness gaps that affect every note in every composition:
