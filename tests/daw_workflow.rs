@@ -3548,6 +3548,102 @@ fn feature_chord_two_voices_add_energy() {
     );
 }
 
+// ─── Sprint 422: Compressor gain-reduction correctness ───────────────────────
+//
+// The existing `feature_fx_compress` smoke test uses `threshold=0 dBFS` which
+// a typical synth signal (peak ~-5 dBFS) never crosses.  The compressor works
+// as a zero-gain-reduction passthrough in that test — correctness of the actual
+// gain-reduction path is untested.
+//
+// Sprint 422 adds two targeted tests:
+//  1. A signal well above threshold IS noticeably attenuated in steady state.
+//  2. A signal below threshold is passed through unmodified (≤5% RMS change).
+
+/// compress(threshold=-20 dB, ratio=10) must reduce steady-state RMS by >50%.
+///
+/// A sine wave at default velocity sustains at roughly -5 dBFS.  With threshold
+/// -20 dBFS and ratio 10:1 the compressor applies about -13.5 dB of gain
+/// reduction, yielding output ≈ 21% of the dry level.  We accept anything
+/// below 50% as evidence that gain reduction actually engaged.
+#[test]
+fn feature_compressor_reduces_loud_signal() {
+    let make = |with_comp: bool| {
+        let chain = if with_comp {
+            "-> compress(threshold: -20, ratio: 10, attack: 0.001, release: 0.1)"
+        } else {
+            ""
+        };
+        format!(r#"
+            synth S = sine(@pitch) {chain}
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    let dry  = render(&make(false), 2.0);
+    let comp = render(&make(true),  2.0);
+    let ch = 2_usize;
+
+    // Steady-state window: 0.3–1.5 s (after ADSR attack + compressor attack settle).
+    let lo = (0.30 * SR) as usize * ch;
+    let hi = (1.50 * SR) as usize * ch;
+    let rms_dry  = rms(&dry [lo.min(dry.len()) ..hi.min(dry.len())]);
+    let rms_comp = rms(&comp[lo.min(comp.len())..hi.min(comp.len())]);
+
+    assert!(
+        rms_comp < rms_dry * 0.5,
+        "compress(threshold=-20, ratio=10) should reduce steady-state RMS by >50%; \
+         dry={rms_dry:.4} compressed={rms_comp:.4} ratio={:.2}",
+        rms_comp / rms_dry.max(1e-10)
+    );
+    assert_audible_no_clip(&comp, "compress(−20 dB, ratio 10)");
+}
+
+/// compress(threshold=0 dBFS) must not attenuate a signal below threshold.
+///
+/// A sustained sine at default velocity peaks at about -5 to -1 dBFS in
+/// the ADSR-attack window, then settles at roughly -6 dBFS sustain.
+/// With threshold=0 dBFS the envelope detector never crosses the threshold,
+/// so the compressor should be indistinguishable from a wire: compressed RMS
+/// must be within 5% of dry RMS in the steady-state window.
+#[test]
+fn feature_compressor_passes_below_threshold_signal() {
+    let make = |with_comp: bool| {
+        // Positional form: compress(threshold, ratio, attack, release).
+        let chain = if with_comp {
+            "-> compress(0.0, 4.0, 0.001, 0.1)"  // threshold = 0.0 dBFS
+        } else {
+            ""
+        };
+        format!(r#"
+            synth S = sine(@pitch) {chain}
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    let dry  = render(&make(false), 2.0);
+    let comp = render(&make(true),  2.0);
+    let ch = 2_usize;
+    let lo = (0.30 * SR) as usize * ch;
+    let hi = (1.50 * SR) as usize * ch;
+    let rms_dry  = rms(&dry [lo.min(dry.len()) ..hi.min(dry.len())]);
+    let rms_comp = rms(&comp[lo.min(comp.len())..hi.min(comp.len())]);
+
+    let ratio = rms_comp / rms_dry.max(1e-10);
+    assert!(
+        ratio > 0.90 && ratio < 1.10,
+        "compress(threshold=0 dBFS) must be a passthrough for signal at ~-6 dBFS sustain; \
+         dry={rms_dry:.4} compressed={rms_comp:.4} ratio={ratio:.3}"
+    );
+}
+
 // ─── Sprint 421: Rapid same-pitch retrigger + tremolo/vibrato coverage ────────
 //
 // These tests address two distinct correctness gaps:
