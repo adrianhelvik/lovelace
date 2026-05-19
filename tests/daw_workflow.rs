@@ -3330,7 +3330,8 @@ fn feature_pitch_a4_is_440hz() {
 /// This verifies that the MIDI-to-frequency formula
 /// `440 × 2^((midi − 69) / 12)` is applied correctly for a note 9
 /// semitones below A4 (where the formula reduces to `440 × 2^(−9/12)`
-/// ≈ 261.6 Hz).
+/// ≈ 261.6 Hz).  Uses the same helper as feature_pitch_a4_is_440hz so
+/// a wrong formula on either note would fail at least one test.
 #[test]
 fn feature_pitch_c4_is_261hz() {
     let source = r#"
@@ -3363,5 +3364,90 @@ fn feature_pitch_c4_is_261hz() {
         (estimated - expected).abs() / expected < tolerance,
         "C4 should render at {expected:.1} Hz ± 2%; estimated {estimated:.1} Hz \
          ({crossings} crossings in {window_s} s)"
+    );
+}
+
+// ─── Sprint 418: Transpose pitch accuracy + tempo accuracy ────────────────────
+
+/// `|> transpose(12)` should double the frequency (one octave up).
+///
+/// A4 (440 Hz) transposed +12 semitones → A5 (880 Hz).  We verify
+/// this using the same zero-crossing estimator as the base pitch tests.
+/// If transpose is applied incorrectly — wrong semitone formula, wrong
+/// direction, or wrong per-note override — the frequency will be off.
+#[test]
+fn feature_pitch_transpose_octave_up() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        pattern pt = p |> transpose(12)
+        track t { S plays pt }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 1.0);
+
+    let ch = 2_usize;
+    let lo = (0.15 * SR) as usize;
+    let hi = (0.45 * SR) as usize;
+    let left: Vec<f32> = samples[lo * ch..hi * ch]
+        .iter()
+        .copied()
+        .step_by(2)
+        .collect();
+
+    let crossings = count_upward_zero_crossings(&left);
+    let window_s  = 0.30;
+    let estimated = crossings as f64 / window_s;
+
+    // A5 = 880 Hz; accept ± 2 %.
+    let expected  = 880.0_f64;
+    let tolerance = 0.02;
+    assert!(
+        (estimated - expected).abs() / expected < tolerance,
+        "A4 |> transpose(12) should render at 880 Hz ± 2%; \
+         estimated {estimated:.1} Hz ({crossings} crossings in {window_s} s)"
+    );
+}
+
+/// At 60 BPM a 1-beat rest = 1.0 s = 44100 samples; the note that follows
+/// should be inaudible before 0.8 s and clearly audible after 1.1 s.
+///
+/// This verifies that `beats_to_samples` uses the SECTION tempo correctly —
+/// a wrong tempo (e.g., hard-coded 120 BPM) would start the note at 0.5 s
+/// instead of 1.0 s, failing the silence assertion.
+#[test]
+fn timing_rest_duration_at_60_bpm() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { r:1 >> A4:1 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 60; sec }
+        play(s)
+    "#;
+    // At 60 BPM, 1 beat = 1.0 s. Rest is 1 beat → note starts at 1.0 s.
+    let s = render(source, 3.0);
+
+    let ch = 2_usize;
+    // 0.05–0.8 s: should be silent (rest, tempo=60 → beat lasts 1 s).
+    let rest_lo = (0.05 * SR) as usize * ch;
+    let rest_hi = (0.80 * SR) as usize * ch;
+    let rms_rest = rms(&s[rest_lo.min(s.len())..rest_hi.min(s.len())]);
+    assert!(
+        rms_rest < 0.001,
+        "at 60 BPM a 1-beat rest lasts 1.0 s; should be silent at 0.05–0.80 s; \
+         got rms={rms_rest:.5}"
+    );
+
+    // 1.1–1.8 s: note should be clearly audible.
+    let note_lo = (1.10 * SR) as usize * ch;
+    let note_hi = (1.80 * SR) as usize * ch;
+    let rms_note = rms(&s[note_lo.min(s.len())..note_hi.min(s.len())]);
+    assert!(
+        rms_note > 0.005,
+        "at 60 BPM, note starts at 1.0 s — should be audible at 1.1–1.8 s; \
+         got rms={rms_note:.5}"
     );
 }
