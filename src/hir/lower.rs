@@ -734,7 +734,7 @@ impl LowerCtx {
                 _ => None,
             },
             "pattern" => match name {
-                "transpose" | "humanize" | "swing" | "quantize" => Some(name),
+                "transpose" | "humanize" | "swing" | "quantize" | "reverse" => Some(name),
                 _ => None,
             },
             "timing" => match name {

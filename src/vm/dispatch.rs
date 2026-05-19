@@ -2817,6 +2817,20 @@ impl VM {
             Ok(Value::Object(gc))
         });
 
+        // reverse() — play the pattern backwards (retrograde).
+        //
+        // For a pattern with notes at offsets [o₁, o₂, …, oₙ] and durations
+        // [d₁, d₂, …, dₙ], the reversed note at old offset oᵢ gets new offset
+        //   total_duration − oᵢ − dᵢ
+        // where total_duration = max(oᵢ + dᵢ).
+        // This preserves the total pattern length and all note durations.
+        self.define_native("reverse", 0, |vm, _args| {
+            let mut obj = HashMap::new();
+            obj.insert("__transform__".to_string(), Value::String(Rc::from("reverse")));
+            let gc = vm.heap.alloc(obj);
+            Ok(Value::Object(gc))
+        });
+
         self.define_native_variadic("humanize", 1, 2, |vm, args| {
             let time_jitter = args[0].as_float().unwrap_or(0.0).max(0.0);
             let velocity_jitter = args[1].as_float().unwrap_or(0.0).max(0.0);
@@ -3895,9 +3909,40 @@ impl VM {
                             self.call_value(1)?;
                         }
                         // Pattern |> NativeFunction
-                        (Value::Pattern(_), Value::NativeFunction(native)) => {
-                            let result = (native.func)(self, &[left.clone()])?;
-                            self.stack.push(result);
+                        //
+                        // Two cases:
+                        //  1. The native is a zero-argument transform factory (e.g.
+                        //     `reverse`) — it returns a transform Object; apply it.
+                        //  2. The native takes the pattern as its argument (generic
+                        //     call-with-pattern semantics) — push the result directly.
+                        (Value::Pattern(pattern), Value::NativeFunction(native)) => {
+                            // Call with 0 args first (transform factory style).
+                            // If arity allows it and the result is a transform object,
+                            // apply the transform to the pattern.
+                            let try_factory = native.min_arity == 0;
+                            let result = if try_factory {
+                                (native.func)(self, &[])?
+                            } else {
+                                (native.func)(self, &[left.clone()])?
+                            };
+
+                            if try_factory {
+                                if let Value::Object(ref transform_obj) = result {
+                                    if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
+                                        let applied = self.apply_pattern_transform(
+                                            pattern.clone(),
+                                            transform_obj,
+                                            &transform_type,
+                                        )?;
+                                        self.stack.push(applied);
+                                        continue;
+                                    }
+                                }
+                                // Not a transform object — push the raw result.
+                                self.stack.push(result);
+                            } else {
+                                self.stack.push(result);
+                            }
                         }
                         _ => {
                             // Non-signal arrow - just return right value
@@ -4944,7 +4989,7 @@ impl VM {
 
         match transform_type {
             // Reuse pattern transforms when piping a track through pattern transforms.
-            "transpose" | "volume" | "humanize" | "swing" | "quantize" | "fade_in" | "fade_out" => {
+            "transpose" | "volume" | "humanize" | "swing" | "quantize" | "fade_in" | "fade_out" | "reverse" => {
                 if let Value::Pattern(pattern) = &new_track.pattern {
                     new_track.pattern =
                         self.apply_pattern_transform(pattern.clone(), transform_obj, transform_type)?;
@@ -5460,6 +5505,73 @@ impl VM {
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
                     }
                 }).collect()
+            }
+
+            "reverse" => {
+                // Retrograde: reverse the temporal order of events while
+                // preserving each note's duration and the total pattern length.
+                //
+                // For each event at offset oᵢ with duration dᵢ, the new
+                // offset is: total_dur − oᵢ − dᵢ
+                // This maps the last note to offset 0 and the first note to
+                // total_dur − d_first, exactly reversing the play order.
+                let total_dur = Self::pattern_length_beats(&pattern);
+
+                let event_offset_and_dur = |event: &PatternEvent| -> (f64, f64) {
+                    let (offset, dur_val) = match event {
+                        PatternEvent::Note { offset, duration, .. } => (*offset, duration),
+                        PatternEvent::Chord { offset, duration, .. } => (*offset, duration),
+                        PatternEvent::Rest { offset, duration } => (*offset, duration),
+                    };
+                    let dur = Self::duration_value_to_beats(dur_val, 120.0, (4, 4), 44100.0)
+                        .unwrap_or(1.0);
+                    (offset, dur)
+                };
+
+                let mut new_events: Vec<PatternEvent> = pattern.elements.iter().map(|event| {
+                    let (old_offset, dur_beats) = event_offset_and_dur(event);
+                    let new_offset = (total_dur - old_offset - dur_beats).max(0.0);
+                    match event {
+                        PatternEvent::Note { pitch, duration, velocity, pan, .. } =>
+                            PatternEvent::Note {
+                                pitch: pitch.clone(),
+                                duration: duration.clone(),
+                                velocity: *velocity,
+                                offset: new_offset,
+                                pan: *pan,
+                            },
+                        PatternEvent::Chord { pitches, duration, velocity, pan, .. } =>
+                            PatternEvent::Chord {
+                                pitches: pitches.clone(),
+                                duration: duration.clone(),
+                                velocity: *velocity,
+                                offset: new_offset,
+                                pan: *pan,
+                            },
+                        PatternEvent::Rest { duration, .. } =>
+                            PatternEvent::Rest {
+                                duration: duration.clone(),
+                                offset: new_offset,
+                            },
+                    }
+                }).collect();
+
+                // Sort by the new offset so the scheduler sees events in order.
+                new_events.sort_by(|a, b| {
+                    let oa = match a {
+                        PatternEvent::Note { offset, .. }
+                        | PatternEvent::Chord { offset, .. }
+                        | PatternEvent::Rest { offset, .. } => *offset,
+                    };
+                    let ob = match b {
+                        PatternEvent::Note { offset, .. }
+                        | PatternEvent::Chord { offset, .. }
+                        | PatternEvent::Rest { offset, .. } => *offset,
+                    };
+                    oa.partial_cmp(&ob).unwrap_or(std::cmp::Ordering::Equal)
+                });
+
+                new_events
             }
 
             _ => {

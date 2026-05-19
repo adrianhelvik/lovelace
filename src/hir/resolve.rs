@@ -201,7 +201,7 @@ impl ResolveCtx {
             "len", "map", "filter", "reduce", "concat", "reverse",
             // Pattern
             "transpose", "humanize", "swing", "quantize", "volume", "pan",
-            "fade_in", "fade_out",
+            "fade_in", "fade_out", "reverse",
             // Mixing
             "mix", "send", "create_bus",
             // Silence

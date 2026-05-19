@@ -692,6 +692,45 @@ fn feature_multi_track_mix() {
     assert!(rms(&s) > 0.005, "multi-track mix should be clearly audible");
 }
 
+/// Reverse transform — `|> reverse` plays a pattern in retrograde order.
+/// The reversed sequence must produce audio in the correct time windows:
+/// a 3-note A4→B4→C5 pattern reversed becomes C5→B4→A4.
+///
+/// We can't check pitch directly, but we CAN check that the reversed pattern
+/// has audio in the same windows as the forward pattern (same total duration,
+/// same non-silent structure).
+#[test]
+fn feature_pattern_reverse() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 >> B4:1 >> C5:1 }
+        pattern r = p |> reverse
+        track t { S plays r }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 2.0);
+    assert_audible_no_clip(&s, "reversed pattern");
+
+    // All three notes should be audible, just in reverse order.
+    // Note 1 of reversed pattern: C5 @ 0.0–0.5 s
+    // Note 2 of reversed pattern: B4 @ 0.5–1.0 s
+    // Note 3 of reversed pattern: A4 @ 1.0–1.5 s
+    let ch = 2usize;
+    let n1_rms = rms(&s[..(0.4 * SR) as usize * ch]);
+    let n2_start = (0.55 * SR) as usize * ch;
+    let n2_end   = (0.90 * SR) as usize * ch;
+    let n2_rms = rms(&s[n2_start.min(s.len())..n2_end.min(s.len())]);
+    let n3_start = (1.05 * SR) as usize * ch;
+    let n3_end   = (1.45 * SR) as usize * ch;
+    let n3_rms = rms(&s[n3_start.min(s.len())..n3_end.min(s.len())]);
+
+    assert!(n1_rms > 0.001, "reversed pattern note 1 should be audible: rms={n1_rms:.5}");
+    assert!(n2_rms > 0.001, "reversed pattern note 2 should be audible: rms={n2_rms:.5}");
+    assert!(n3_rms > 0.001, "reversed pattern note 3 should be audible: rms={n3_rms:.5}");
+}
+
 // ─── 2g. Mixer / master-level coverage ───────────────────────────────────────
 
 /// Direct master level — a track listed in `master { mix [...] }` at -12 dB
