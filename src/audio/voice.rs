@@ -371,6 +371,7 @@ impl VoiceManager {
     }
 
     /// Allocate a voice, stealing if necessary.
+    #[must_use = "the VoiceId must be passed to note_on(); discarding it wastes an allocated voice"]
     pub fn allocate(&mut self) -> VoiceId {
         // First, try to find a free voice
         if let Some(voice) = self.voices.iter_mut().find(|v| v.state == VoiceState::Free) {

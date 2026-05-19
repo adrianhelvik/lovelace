@@ -3280,7 +3280,9 @@ impl VM {
                     let dur_samples = audio.beats_to_samples(dur_beats);
                     let start_samples = audio.beats_to_samples(start_beat);
 
-                    audio.schedule_note_full(
+                    // VoiceId discarded intentionally — notes are released via
+                    // their scheduled duration; the VM has no early-release API.
+                    let _ = audio.schedule_note_full(
                         midi, *velocity, start_samples, dur_samples,
                         waveform, synth_adsr, Some(track_id), pitch_env,
                         pan.map(|p| p as f32),
@@ -3304,7 +3306,9 @@ impl VM {
                             Value::Int(n) => (*n).clamp(0, 127) as u8,
                             _ => 60,
                         };
-                        audio.schedule_note_full(
+                        // VoiceId discarded intentionally — chord notes are released
+                        // via their scheduled duration.
+                        let _ = audio.schedule_note_full(
                             midi, *velocity, start_samples, dur_samples,
                             waveform, synth_adsr, Some(track_id), pitch_env,
                             pan.map(|p| p as f32),

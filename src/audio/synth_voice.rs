@@ -659,7 +659,7 @@ mod tests {
             let mut graph = SignalGraph::new(44100.0, 256, 1);
             let pool_id = graph.add_node(Box::new(node));
 
-            graph.create_bus("master");
+            let _ = graph.create_bus("master"); // NodeId accessed by name via get_bus_output
             assert!(graph.send_to_bus(pool_id, "master"));
 
             let output_id = if use_bus_fx {

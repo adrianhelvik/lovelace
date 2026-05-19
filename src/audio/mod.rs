@@ -719,6 +719,7 @@ impl AudioEngine {
     }
 
     /// Schedule a note with default waveform.
+    #[must_use = "the VoiceId is needed to trigger an early note_off; discarding it prevents manual release"]
     pub fn schedule_note(
         &mut self,
         pitch: u8,
@@ -738,6 +739,7 @@ impl AudioEngine {
     }
 
     /// Schedule a note with specific waveform and optional track assignment.
+    #[must_use = "the VoiceId is needed to trigger an early note_off; discarding it prevents manual release"]
     pub fn schedule_note_with_waveform(
         &mut self,
         pitch: u8,
@@ -752,6 +754,7 @@ impl AudioEngine {
     }
 
     /// Schedule a note with all parameters including pitch envelope.
+    #[must_use = "the VoiceId is needed to trigger an early note_off; discarding it prevents manual release"]
     pub fn schedule_note_full(
         &mut self,
         pitch: u8,
@@ -796,6 +799,7 @@ impl AudioEngine {
     /// chain into the signal graph so it can participate in bus/master
     /// routing. The migration is best-effort: if any effect doesn't implement
     /// `clone_processor`, the track stays on the legacy path.
+    #[must_use = "the track ID is the only handle for set_track_volume, set_track_pan, set_track_synth_voices, etc."]
     pub fn register_track(&mut self, effects: Vec<Box<dyn graph::Processor>>) -> u32 {
         let track_id = self.next_track_id;
         self.next_track_id += 1;
@@ -1089,7 +1093,7 @@ mod tests {
             // Wire the track's migrated output into a bus, with or without LPF.
             let track_output = engine.tracks[engine.track_indices[&track_id]]
                 .track_output_node.unwrap();
-            engine.graph.create_bus("master");
+            let _ = engine.graph.create_bus("master"); // NodeId accessed by name via get_bus_output
             assert!(engine.graph.send_to_bus(track_output, "master"));
             let bus_out = if use_bus_lpf {
                 let lpf = engine.graph.add_node(Box::new(Lpf::new(200.0, 0.0)));
@@ -1100,7 +1104,8 @@ mod tests {
             };
             engine.graph.set_output(bus_out);
 
-            engine.schedule_note_with_waveform(
+            // VoiceId discarded intentionally — NoteOff is auto-scheduled via duration.
+            let _ = engine.schedule_note_with_waveform(
                 69, 0.8, 0, 8192,
                 Waveform::default(), None, Some(track_id),
             );
@@ -1210,7 +1215,8 @@ mod tests {
         engine.set_track_synth_voices(track_id, pool);
 
         // Schedule a note that starts immediately and lasts the whole block.
-        engine.schedule_note_with_waveform(
+        // VoiceId discarded intentionally — NoteOff is auto-scheduled via duration.
+        let _ = engine.schedule_note_with_waveform(
             69,
             0.8,
             0,

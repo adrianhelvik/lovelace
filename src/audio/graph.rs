@@ -281,6 +281,7 @@ impl SignalGraph {
     }
 
     /// Add a node to the graph.
+    #[must_use = "the NodeId is the only handle for connecting, reading, or removing the node"]
     pub fn add_node(&mut self, processor: Box<dyn Processor>) -> NodeId {
         let node = SignalNode::new(processor, self.block_size, self.channels);
         let id = node.id;
@@ -562,6 +563,7 @@ impl SignalGraph {
     /// (from lpf_mod, etc.). Modulation sources are cloned and embedded
     /// into the processor via `set_mod_source()` so they survive outside
     /// the signal graph (e.g., in a polyphonic voice pool).
+    #[must_use = "None means a processor in the chain cannot be cloned; ignoring it produces a silent voice pool"]
     pub fn clone_chain_processors(&self, chain: &[NodeId]) -> Option<Vec<Box<dyn Processor>>> {
         let mut processors = Vec::with_capacity(chain.len());
         for &id in chain {
@@ -591,6 +593,7 @@ impl SignalGraph {
 
     /// Create a new mixing bus.
     /// Returns the node ID of the bus's summing node.
+    #[must_use = "the NodeId is needed to route signals into or out of the bus"]
     pub fn create_bus(&mut self, name: &str) -> NodeId {
         // Reuse existing bus if already created for this name.
         // This avoids leaking orphan summing nodes when users redefine a bus.
@@ -616,6 +619,7 @@ impl SignalGraph {
 
     /// Send a signal to a bus.
     /// Returns true if the bus existed and the connection was made.
+    #[must_use = "false means the named bus does not exist and the signal is unrouted"]
     pub fn send_to_bus(&mut self, from: NodeId, bus_name: &str) -> bool {
         let summing_node = if let Some(bus) = self.busses.get_mut(bus_name) {
             if !bus.inputs.contains(&from) {
@@ -636,6 +640,7 @@ impl SignalGraph {
 
     /// Set the effects chain for a bus.
     /// Returns true if the bus existed and was updated.
+    #[must_use = "false means the named bus does not exist and no effects were attached"]
     pub fn set_bus_effects(&mut self, bus_name: &str, effect_node: NodeId) -> bool {
         let (summing_node, old_effect) = if let Some(bus) = self.busses.get_mut(bus_name) {
             let old = bus.effect_chain;
@@ -663,6 +668,7 @@ impl SignalGraph {
     ///
     /// This is useful for post-bus processors (e.g., ducking) that already have
     /// an explicit input connection from the previous bus output.
+    #[must_use = "false means the named bus does not exist and the output node was not wired"]
     pub fn set_bus_output_node(&mut self, bus_name: &str, output_node: NodeId) -> bool {
         if let Some(bus) = self.busses.get_mut(bus_name) {
             bus.effect_chain = Some(output_node);
@@ -686,6 +692,7 @@ impl SignalGraph {
 
     /// Create a ducker (sidechain compressor) that ducks the target signal
     /// based on the trigger signal level.
+    #[must_use = "the NodeId is needed to set this as the graph output or connect downstream"]
     pub fn create_ducker(
         &mut self,
         trigger: NodeId,
@@ -988,7 +995,7 @@ mod tests {
     fn test_send_to_bus_deduplicates_inputs() {
         let mut graph = SignalGraph::new(44100.0, 256, 1);
         let src = graph.add_node(Box::new(Constant::new(1.0)));
-        graph.create_bus("mix");
+        let _ = graph.create_bus("mix");
 
         assert!(graph.send_to_bus(src, "mix"));
         assert!(graph.send_to_bus(src, "mix"));
@@ -1000,7 +1007,7 @@ mod tests {
     #[test]
     fn test_set_bus_effects_replaces_old_chain_connection() {
         let mut graph = SignalGraph::new(44100.0, 256, 1);
-        graph.create_bus("fx");
+        let _ = graph.create_bus("fx");
         let fx_a = graph.add_node(Box::new(PassThrough));
         let fx_b = graph.add_node(Box::new(PassThrough));
 
@@ -1024,7 +1031,7 @@ mod tests {
     #[test]
     fn test_set_bus_output_node_retargets_without_rewiring_chain() {
         let mut graph = SignalGraph::new(44100.0, 256, 1);
-        graph.create_bus("fx");
+        let _ = graph.create_bus("fx");
         let fx_chain = graph.add_node(Box::new(PassThrough));
         let post_fx = graph.add_node(Box::new(PassThrough));
 

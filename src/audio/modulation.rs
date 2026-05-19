@@ -157,24 +157,29 @@ impl Processor for GraphParamModulator {
         //     processors and embeds modulation sources via set_mod_source().
         //     Here inputs[0] = audio, no mod input; we run mod_source
         //     ourselves into a scratch buffer.
-        let (mod_val, audio_inputs): (f64, Vec<&[f32]>) =
+        // Use `&[&[f32]]` (a borrowed sub-slice) instead of `Vec<&[f32]>` so
+        // we never heap-allocate on the audio thread.  `.to_vec()` was the
+        // previous approach; it allocated a new Vec on every block.
+        let (mod_val, audio_inputs): (f64, &[&[f32]]) =
             if let Some(mod_source) = self.mod_source.as_mut() {
+                // Voice-pool path: mod signal comes from the embedded source;
+                // all of `inputs` are audio inputs (no mod channel in the slice).
                 self.mod_buffer.resize(ctx.block_size.max(1), 0.0);
                 mod_source.process(ctx, &[], &mut self.mod_buffer);
                 let sample = self.mod_buffer.first().copied().unwrap_or(0.0) as f64;
-                (sample, inputs.to_vec())
+                (sample, inputs)
             } else if inputs.len() > 1 {
-                let mod_in = inputs[0];
-                let sample = mod_in.first().copied().unwrap_or(0.0) as f64;
-                (sample, inputs[1..].to_vec())
+                // Graph path: inputs[0] is the mod signal, inputs[1..] are audio.
+                let sample = inputs[0].first().copied().unwrap_or(0.0) as f64;
+                (sample, &inputs[1..])
             } else {
                 // No modulation reachable — pass through with base value.
-                (0.0, inputs.to_vec())
+                (0.0, inputs)
             };
 
         let value = self.base + mod_val * self.depth;
         self.inner.set_param(&self.param_name, value as f32);
-        self.inner.process(ctx, &audio_inputs, output);
+        self.inner.process(ctx, audio_inputs, output);
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -975,9 +980,16 @@ impl ModulationRegistry {
         time_sig: (u8, u8),
     ) {
         for (name, processor) in &mut self.processors {
-            // `sources` is kept in sync with `processors` by `register()`.
-            // Use `entry` rather than `unwrap()` so a sync bug doesn't panic.
-            let buffer = self.sources.entry(name.clone()).or_default();
+            // `sources` is always in sync with `processors` (invariant upheld
+            // by `register()`).  Use `get_mut` on the hot path — allocation-
+            // free, no key clone.  Fall back to `entry` only if the maps have
+            // somehow diverged (a bug), inserting a silent buffer instead of
+            // panicking so the audio thread continues without a dropout.
+            let buffer = if let Some(b) = self.sources.get_mut(name.as_str()) {
+                b
+            } else {
+                self.sources.entry(name.clone()).or_default()
+            };
             buffer.resize(block_size, 0.0);
 
             // Modulation sources do not recursively read from other sources.
