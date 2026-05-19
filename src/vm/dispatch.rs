@@ -1761,13 +1761,24 @@ impl VM {
 
                 let carrier_node = crate::audio::NodeId(carrier_id.0);
                 let mod_node = crate::audio::NodeId(mod_id.0);
-                audio.graph.connect(mod_node, carrier_node);
 
-                // Set the carrier oscillator's fm_depth so it scales the
-                // modulator amplitude into the desired Hz deviation range.
-                if let Some(node) = audio.graph.get_node_mut(carrier_node) {
-                    node.processor.set_param("fm_depth", depth_hz as f32);
+                // Embed the modulator directly inside the carrier rather than
+                // connecting them via the audio-path graph edge.  This keeps
+                // `extract_chain(carrier)` returning [carrier] only, so that
+                // SynthVoice::note_on correctly sets the carrier's pitch rather
+                // than overriding the modulator's frequency.  The carrier drives
+                // its embedded modulator internally during each `process` call.
+                let mod_proc = audio.graph.get_node(mod_node)
+                    .and_then(|n| n.processor.clone_processor());
+
+                if let Some(mod_proc) = mod_proc {
+                    if let Some(node) = audio.graph.get_node_mut(carrier_node) {
+                        node.processor.set_mod_source(mod_proc);
+                        node.processor.set_param("fm_depth", depth_hz as f32);
+                    }
                 }
+                // mod_node remains in the graph as an orphan (harmless — its
+                // output buffer is never routed anywhere).
 
                 Ok(Value::Signal(SignalId(carrier_id.0)))
             } else {

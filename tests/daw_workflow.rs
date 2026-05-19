@@ -3222,19 +3222,21 @@ fn feature_fx_delay_mod() {
 /// The FM output has significant energy at 880 Hz+; the plain sine does not.
 #[test]
 fn feature_osc_fm_synthesis() {
-    // Plain sine at A4 (440 Hz) through HPF(700 Hz) — almost silent.
+    // Plain sine at A4 (440 Hz) through HPF(900 Hz) — well above the
+    // fundamental, so the dry sine has very little energy passing through.
     let dry_src = r#"
-        synth S = sine(@pitch) -> hpf(700hz, 0.5)
+        synth S = sine(@pitch) -> hpf(900hz, 0.0)
         pattern p = { A4:2 }
         track t { S plays p }
         section sec { t }
         song song1 { ctx tempo = 120; sec }
         play(song1)
     "#;
-    // FM: sine(440) modulated by sine(880) with default depth=1000.
-    // This produces sidebands at 440±880, 440±1760 … — energy above 700 Hz.
+    // FM: carrier=A4(440Hz), modulator=880Hz, depth=3000Hz → β≈3.41.
+    // Primary sidebands land at 440+880=1320Hz, 440+1760=2200Hz — both above
+    // the 900Hz HPF.  High β ensures a broad distribution of sideband energy.
     let fm_src = r#"
-        synth S = fm(sine(@pitch), sine(880hz)) -> hpf(700hz, 0.5)
+        synth S = fm(sine(@pitch), sine(880hz), 3000) -> hpf(900hz, 0.0)
         pattern p = { A4:2 }
         track t { S plays p }
         section sec { t }
@@ -3245,12 +3247,12 @@ fn feature_osc_fm_synthesis() {
     let dry = render(dry_src, 1.5);
     let fm  = render(fm_src,  1.5);
 
-    assert_audible_no_clip(&fm, "fm(sine, sine(880)) through hpf(700hz)");
-    // Ratio ≈ 2.4 in practice: FM sidebands at 880, 1320, 1760 Hz pass the
-    // HPF while the dry sine is almost completely blocked.  We use 2.0 as the
-    // threshold to give a comfortable margin.
+    assert_audible_no_clip(&fm, "fm(sine, sine(880), 3000) through hpf(900hz)");
+    // FM sidebands at 1320 Hz, 2200 Hz … pass the HPF cleanly while the dry
+    // A4 sine at 440 Hz is strongly attenuated.  We require at least 2× more
+    // energy above 900 Hz from the FM signal.
     assert!(rms(&fm) > rms(&dry) * 2.0,
-        "FM sidebands should greatly increase energy above HPF(700Hz): \
+        "FM sidebands should greatly increase energy above HPF(900Hz): \
          dry_rms={:.5} fm_rms={:.5}",
         rms(&dry), rms(&fm));
 }
@@ -6720,5 +6722,109 @@ fn feature_fm_synthesis_adds_sidebands() {
         diff_rms > threshold,
         "FM synthesis (depth=1000 Hz) must diverge ≥10% from dry sine; \
          diff_rms={diff_rms:.5} threshold={threshold:.5} rms_dry={rms_dry:.5}"
+    );
+}
+
+/// Different FM modulator frequencies produce different timbres.
+///
+/// Now that the FM dispatch embeds the modulator inside the carrier (rather
+/// than connecting it via the audio-path graph edge), the modulator frequency
+/// is preserved — `note_on` correctly targets the carrier oscillator only.
+/// A harmonic modulator (1:1 ratio) and an inharmonic modulator (3.5:1 ratio)
+/// land sidebands at completely different positions, producing distinct waveforms.
+#[test]
+fn feature_fm_modulator_freq_shapes_timbre() {
+    let harmonic = r#"
+        synth S = fm(sine(@pitch), sine(440hz), 1000)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let inharmonic = r#"
+        synth S = fm(sine(@pitch), sine(1540hz), 1000)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_h  = render(harmonic,   2.0);
+    let s_ih = render(inharmonic, 2.0);
+
+    let ch = 2_usize;
+    let lo = (0.3 * SR) as usize * ch;
+    let hi = (1.5 * SR) as usize * ch;
+    let a = &s_h [lo.min(s_h.len()) ..hi.min(s_h.len())];
+    let b = &s_ih[lo.min(s_ih.len())..hi.min(s_ih.len())];
+    let len = a.len().min(b.len());
+
+    let rms_ref = rms(&a[..len]);
+    assert!(rms_ref > 0.01, "FM harmonic render must be audible; rms={rms_ref:.5}");
+
+    let diff_rms = rms(
+        &a[..len].iter().zip(&b[..len]).map(|(x, y)| x - y).collect::<Vec<_>>()
+    );
+    assert!(
+        diff_rms > rms_ref * 0.05,
+        "FM modulator 440 Hz vs 1540 Hz must produce ≥5% different waveform; \
+         diff_rms={diff_rms:.5} threshold={:.5} rms_ref={rms_ref:.5}",
+        rms_ref * 0.05
+    );
+}
+
+/// FM carrier correctly tracks note pitch across different MIDI notes.
+///
+/// With the embedded-modulator fix, `note_on` sets the carrier's frequency
+/// (no longer the modulator's), so different notes produce different pitches.
+#[test]
+fn feature_fm_carrier_tracks_note_pitch() {
+    // A4 (440 Hz) FM synth through HPF(900 Hz) — sidebands above cutoff.
+    let a4_src = r#"
+        synth S = fm(sine(@pitch), sine(110hz), 2000)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // A5 (880 Hz) FM synth — carrier at 880 Hz, sidebands at 880±220=660/1100 Hz.
+    // Different carrier → different waveform.
+    let a5_src = r#"
+        synth S = fm(sine(@pitch), sine(110hz), 2000)
+        pattern p = { A5:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_a4 = render(a4_src, 2.0);
+    let s_a5 = render(a5_src, 2.0);
+
+    let ch = 2_usize;
+    let lo = (0.3 * SR) as usize * ch;
+    let hi = (1.5 * SR) as usize * ch;
+    let a = &s_a4[lo.min(s_a4.len())..hi.min(s_a4.len())];
+    let b = &s_a5[lo.min(s_a5.len())..hi.min(s_a5.len())];
+    let len = a.len().min(b.len());
+
+    // Both notes must be audible.
+    let rms_a4 = rms(&a[..len]);
+    let rms_a5 = rms(&b[..len]);
+    assert!(rms_a4 > 0.01, "A4 FM note must be audible; rms={rms_a4:.5}");
+    assert!(rms_a5 > 0.01, "A5 FM note must be audible; rms={rms_a5:.5}");
+
+    // A4 and A5 are an octave apart — their waveforms must differ substantially.
+    let diff_rms = rms(
+        &a[..len].iter().zip(&b[..len]).map(|(x, y)| x - y).collect::<Vec<_>>()
+    );
+    assert!(
+        diff_rms > rms_a4 * 0.20,
+        "A4 and A5 FM notes must differ by ≥20% (carrier pitch not tracking); \
+         diff_rms={diff_rms:.5} threshold={:.5} rms_a4={rms_a4:.5} rms_a5={rms_a5:.5}",
+        rms_a4 * 0.20
     );
 }

@@ -14,11 +14,17 @@ pub struct Saw {
     /// Default 1.0 means the raw modulator sample value is added directly in Hz.
     /// Set via `fm_depth` or `fm_index` parameter (e.g. via `fm(carrier, mod, 1000)`).
     fm_depth: f64,
+    /// Embedded FM modulator set by `fm(carrier, modulator, depth)`.
+    /// When present, the modulator is driven internally so the carrier stays at
+    /// `chain[0]` in SynthVoice and `note_on` correctly sets its pitch.
+    fm_source: Option<Box<dyn Processor>>,
+    /// Scratch buffer for the embedded FM source output.
+    fm_buffer: Vec<f32>,
 }
 
 impl Saw {
     pub fn new(freq: f64) -> Self {
-        Self { phase: 0.0, freq, fm_depth: 1.0 }
+        Self { phase: 0.0, freq, fm_depth: 1.0, fm_source: None, fm_buffer: Vec::new() }
     }
 
     pub fn with_fm_depth(mut self, depth: f64) -> Self {
@@ -29,15 +35,28 @@ impl Saw {
 
 impl Processor for Saw {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        // Optional FM input: inputs[0] contains frequency modulation signal
-        let fm_input = inputs.get(0);
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
+
+        // Embedded FM modulator (set by fm() dispatch) takes priority over graph input.
+        let use_embedded = self.fm_source.is_some();
+        if use_embedded {
+            self.fm_buffer.resize(output.len(), 0.0);
+            if let Some(src) = &mut self.fm_source {
+                src.process(ctx, &[], &mut self.fm_buffer);
+            }
+        }
 
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
             // FM is downmixed across channels (mono-equivalent modulation)
-            let fm_val = if let Some(fm) = fm_input {
+            let fm_val: f64 = if use_embedded {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += self.fm_buffer.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            } else if let Some(fm) = inputs.get(0) {
                 let mut sum = 0.0_f64;
                 for ch in 0..channels {
                     sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
@@ -77,8 +96,16 @@ impl Processor for Saw {
         }
     }
 
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        self.fm_source = Some(source);
+        self.fm_buffer = Vec::new();
+    }
+
     fn reset(&mut self) {
         self.phase = 0.0;
+        if let Some(src) = &mut self.fm_source {
+            src.reset();
+        }
     }
 
     fn debug_name(&self) -> &'static str {
@@ -86,7 +113,14 @@ impl Processor for Saw {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Saw::new(self.freq).with_fm_depth(self.fm_depth)))
+        let fm_source = self.fm_source.as_ref().and_then(|s| s.clone_processor());
+        Some(Box::new(Saw {
+            phase: self.phase,
+            freq: self.freq,
+            fm_depth: self.fm_depth,
+            fm_source,
+            fm_buffer: Vec::new(),
+        }))
     }
 }
 
@@ -95,11 +129,15 @@ pub struct Sine {
     phase: f64,
     freq: f64,
     fm_depth: f64,
+    /// Embedded FM modulator set by `fm(carrier, modulator, depth)`.
+    fm_source: Option<Box<dyn Processor>>,
+    /// Scratch buffer for the embedded FM source output.
+    fm_buffer: Vec<f32>,
 }
 
 impl Sine {
     pub fn new(freq: f64) -> Self {
-        Self { phase: 0.0, freq, fm_depth: 1.0 }
+        Self { phase: 0.0, freq, fm_depth: 1.0, fm_source: None, fm_buffer: Vec::new() }
     }
 
     pub fn with_fm_depth(mut self, depth: f64) -> Self {
@@ -110,14 +148,27 @@ impl Sine {
 
 impl Processor for Sine {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        // Optional FM input: inputs[0] contains frequency modulation signal
-        let fm_input = inputs.get(0);
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
 
+        // Embedded FM modulator takes priority over graph input.
+        let use_embedded = self.fm_source.is_some();
+        if use_embedded {
+            self.fm_buffer.resize(output.len(), 0.0);
+            if let Some(src) = &mut self.fm_source {
+                src.process(ctx, &[], &mut self.fm_buffer);
+            }
+        }
+
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
-            let fm_val = if let Some(fm) = fm_input {
+            let fm_val: f64 = if use_embedded {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += self.fm_buffer.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            } else if let Some(fm) = inputs.get(0) {
                 let mut sum = 0.0_f64;
                 for ch in 0..channels {
                     sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
@@ -153,8 +204,16 @@ impl Processor for Sine {
         }
     }
 
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        self.fm_source = Some(source);
+        self.fm_buffer = Vec::new();
+    }
+
     fn reset(&mut self) {
         self.phase = 0.0;
+        if let Some(src) = &mut self.fm_source {
+            src.reset();
+        }
     }
 
     fn debug_name(&self) -> &'static str {
@@ -162,7 +221,14 @@ impl Processor for Sine {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Sine::new(self.freq).with_fm_depth(self.fm_depth)))
+        let fm_source = self.fm_source.as_ref().and_then(|s| s.clone_processor());
+        Some(Box::new(Sine {
+            phase: self.phase,
+            freq: self.freq,
+            fm_depth: self.fm_depth,
+            fm_source,
+            fm_buffer: Vec::new(),
+        }))
     }
 }
 
@@ -302,6 +368,9 @@ pub struct Square {
     freq: f64,
     pulse_width: f64,
     fm_depth: f64,
+    /// Embedded FM modulator set by `fm(carrier, modulator, depth)`.
+    fm_source: Option<Box<dyn Processor>>,
+    fm_buffer: Vec<f32>,
 }
 
 impl Square {
@@ -311,6 +380,8 @@ impl Square {
             freq,
             pulse_width: 0.5,
             fm_depth: 1.0,
+            fm_source: None,
+            fm_buffer: Vec::new(),
         }
     }
 
@@ -320,6 +391,8 @@ impl Square {
             freq,
             pulse_width: pw.clamp(0.01, 0.99),
             fm_depth: 1.0,
+            fm_source: None,
+            fm_buffer: Vec::new(),
         }
     }
 
@@ -331,13 +404,26 @@ impl Square {
 
 impl Processor for Square {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        let fm_input = inputs.get(0);
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
 
+        let use_embedded = self.fm_source.is_some();
+        if use_embedded {
+            self.fm_buffer.resize(output.len(), 0.0);
+            if let Some(src) = &mut self.fm_source {
+                src.process(ctx, &[], &mut self.fm_buffer);
+            }
+        }
+
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
-            let fm_val = if let Some(fm) = fm_input {
+            let fm_val: f64 = if use_embedded {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += self.fm_buffer.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            } else if let Some(fm) = inputs.get(0) {
                 let mut sum = 0.0_f64;
                 for ch in 0..channels {
                     sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
@@ -383,8 +469,16 @@ impl Processor for Square {
         }
     }
 
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        self.fm_source = Some(source);
+        self.fm_buffer = Vec::new();
+    }
+
     fn reset(&mut self) {
         self.phase = 0.0;
+        if let Some(src) = &mut self.fm_source {
+            src.reset();
+        }
     }
 
     fn debug_name(&self) -> &'static str {
@@ -392,7 +486,15 @@ impl Processor for Square {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Square::with_pulse_width(self.freq, self.pulse_width).with_fm_depth(self.fm_depth)))
+        let fm_source = self.fm_source.as_ref().and_then(|s| s.clone_processor());
+        Some(Box::new(Square {
+            phase: self.phase,
+            freq: self.freq,
+            pulse_width: self.pulse_width,
+            fm_depth: self.fm_depth,
+            fm_source,
+            fm_buffer: Vec::new(),
+        }))
     }
 }
 
@@ -401,11 +503,14 @@ pub struct Triangle {
     phase: f64,
     freq: f64,
     fm_depth: f64,
+    /// Embedded FM modulator set by `fm(carrier, modulator, depth)`.
+    fm_source: Option<Box<dyn Processor>>,
+    fm_buffer: Vec<f32>,
 }
 
 impl Triangle {
     pub fn new(freq: f64) -> Self {
-        Self { phase: 0.0, freq, fm_depth: 1.0 }
+        Self { phase: 0.0, freq, fm_depth: 1.0, fm_source: None, fm_buffer: Vec::new() }
     }
 
     pub fn with_fm_depth(mut self, depth: f64) -> Self {
@@ -416,13 +521,26 @@ impl Triangle {
 
 impl Processor for Triangle {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        let fm_input = inputs.get(0);
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
 
+        let use_embedded = self.fm_source.is_some();
+        if use_embedded {
+            self.fm_buffer.resize(output.len(), 0.0);
+            if let Some(src) = &mut self.fm_source {
+                src.process(ctx, &[], &mut self.fm_buffer);
+            }
+        }
+
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
-            let fm_val = if let Some(fm) = fm_input {
+            let fm_val: f64 = if use_embedded {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += self.fm_buffer.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            } else if let Some(fm) = inputs.get(0) {
                 let mut sum = 0.0_f64;
                 for ch in 0..channels {
                     sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
@@ -464,8 +582,16 @@ impl Processor for Triangle {
         }
     }
 
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        self.fm_source = Some(source);
+        self.fm_buffer = Vec::new();
+    }
+
     fn reset(&mut self) {
         self.phase = 0.0;
+        if let Some(src) = &mut self.fm_source {
+            src.reset();
+        }
     }
 
     fn debug_name(&self) -> &'static str {
@@ -473,7 +599,14 @@ impl Processor for Triangle {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Triangle::new(self.freq).with_fm_depth(self.fm_depth)))
+        let fm_source = self.fm_source.as_ref().and_then(|s| s.clone_processor());
+        Some(Box::new(Triangle {
+            phase: self.phase,
+            freq: self.freq,
+            fm_depth: self.fm_depth,
+            fm_source,
+            fm_buffer: Vec::new(),
+        }))
     }
 }
 
