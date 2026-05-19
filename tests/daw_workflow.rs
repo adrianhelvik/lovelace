@@ -2577,6 +2577,116 @@ fn feature_fx_pitch_shift_zero_is_transparent() {
 
 // ─── FM synthesis ─────────────────────────────────────────────────────────────
 
+// ─── Modulated FX (reverb_mod / delay_mod) ───────────────────────────────────
+
+/// `reverb_mod(size, lfo, depth, damping, mix)` wires an LFO into the reverb
+/// wet-mix so the spaciousness breathes over time.
+///
+/// Architecture note: the reverb lives *inside* the synth voice chain, so it
+/// cannot produce a post-voice reverb tail — the voice is released when the note
+/// ends.  What we can verify is that the effect is actually applied *during* the
+/// note.
+///
+/// Verification strategy:
+/// 1. **Smoke**: graph compiles and runs without panic, output is audible and
+///    non-clipping.
+/// 2. **Coloration**: reverb_mod signal differs from a dry sine (mean |diff| >
+///    0.001).  With mix oscillating 0.2–0.8, the wet reverb signal is blended
+///    at 20–80 % — during the first 0.2 s the comb-filter predelay means the
+///    wet signal is absent and the output is (1−mix)×dry only, so |wet−dry| ≈
+///    mix × dry ≈ 0.5 × dry.  Over a 1.5 s render with a 1.0 s note this
+///    produces a mean |diff| well above 0.001.
+#[test]
+fn feature_fx_reverb_mod() {
+    let wet_src = r#"
+        synth S {
+            node my_lfo = lfo(1, "sine")
+            out = sine(@pitch) -> reverb_mod(0.8, my_lfo, 0.3, 0.3, 0.5)
+        }
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let dry_src = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+
+    let wet = render(wet_src, 1.5);
+    let dry = render(dry_src, 1.5);
+
+    assert_audible_no_clip(&wet, "sine -> reverb_mod(size=0.8, lfo, depth=0.3, damp=0.3, mix=0.5)");
+
+    // With a base mix of 0.5 the reverb blends in room reflections; the output
+    // must differ from a plain dry sine by a measurable mean absolute error.
+    let n = wet.len().min(dry.len());
+    let mean_diff = wet[..n].iter().zip(dry[..n].iter())
+        .map(|(a, b)| (a - b).abs())
+        .sum::<f32>() / n as f32;
+    assert!(mean_diff > 0.001,
+        "reverb_mod should color the signal vs dry sine: mean_abs_diff={mean_diff:.5}");
+}
+
+/// `delay_mod(time, lfo, depth, feedback, mix)` wires an LFO into the delay
+/// wet-mix so the echo level pulsates.
+///
+/// Architecture note: as with reverb_mod, the delay lives inside the voice
+/// chain — post-voice echoes are not rendered after the voice is released.
+///
+/// Verification strategy:
+/// 1. **Smoke**: graph compiles and runs without panic, output is audible and
+///    non-clipping.
+/// 2. **Echo difference**: compare wet vs dry over the full note.  During the
+///    first 0.2 s (before the first echo arrives), the wet output is only
+///    (1−mix)×dry — noticeably quieter than the dry signal.  That gives a
+///    mean |diff| ≈ mix × dry_rms(0–0.2 s) / total_time which is well above
+///    0.001 for any non-trivial mix.
+#[test]
+fn feature_fx_delay_mod() {
+    let wet_src = r#"
+        synth S {
+            node my_lfo = lfo(1, "sine")
+            out = sine(@pitch) -> delay_mod(0.2, my_lfo, 0.3, 0.4, 0.5)
+        }
+        pattern p = { A4:1 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let dry_src = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+
+    let wet = render(wet_src, 1.5);
+    let dry = render(dry_src, 1.5);
+
+    assert_audible_no_clip(&wet, "sine -> delay_mod(time=0.2, lfo, depth=0.3, fb=0.4, mix=0.5)");
+
+    // During the first 0.2 s before any echo arrives, wet ≈ (1−mix)×dry, so
+    // the two signals diverge.  Mean absolute difference over the full render
+    // must exceed a small threshold confirming the delay is active.
+    let n = wet.len().min(dry.len());
+    let mean_diff = wet[..n].iter().zip(dry[..n].iter())
+        .map(|(a, b)| (a - b).abs())
+        .sum::<f32>() / n as f32;
+    assert!(mean_diff > 0.001,
+        "delay_mod should produce a signal distinct from dry: mean_abs_diff={mean_diff:.5}");
+}
+
+// ─── FM synthesis ─────────────────────────────────────────────────────────────
+
 /// `fm(carrier, modulator)` produces audible FM sidebands.
 ///
 /// Without FM depth the modulator's tiny amplitude (≈0.17) adds only a fraction
