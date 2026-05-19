@@ -46,6 +46,21 @@ fn peak(samples: &[f32]) -> f32 {
     samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max)
 }
 
+/// Count zero crossings in the **left channel** of interleaved stereo audio.
+///
+/// For a pure sine of frequency `f` measured over `d` seconds, the expected
+/// count is `2 × f × d`.  Multiplying by a positive envelope (ADSR) does not
+/// shift zero-crossing positions, so this is a reliable frequency proxy.
+///
+/// Layout: `[L0, R0, L1, R1, ...]` → stride 2 starting at index 0.
+fn zero_crossings_l(samples: &[f32]) -> usize {
+    // Extract L channel: every other sample starting at 0.
+    let l: Vec<f32> = samples.iter().step_by(2).copied().collect();
+    l.windows(2)
+        .filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0))
+        .count()
+}
+
 /// Render inline source or panic with a readable message.
 fn render(source: &str, secs: f64) -> Vec<f32> {
     render_to_samples(source, &cfg(secs))
@@ -7194,4 +7209,186 @@ fn feature_bus_routed_track_with_swing_is_audible() {
     let body_rms = rms(&samples[lo.min(samples.len())..hi.min(samples.len())]);
     assert!(body_rms > 0.002,
         "bus-routed swing track must be audible; body_rms={body_rms:.5}");
+}
+
+// ─── Sprint 454: equal-temperament accuracy + polyphony robustness ────────────
+
+/// Equal temperament — A5 must have exactly **2×** the frequency of A4.
+///
+/// The DSL computes note frequencies as `440 × 2^((midi − 69) / 12)` at the
+/// point where `note_on` is called.  A4 = MIDI 69 (440 Hz), A5 = MIDI 81
+/// (880 Hz): the ratio of their zero-crossing rates must be 2.0 ± 2%.
+///
+/// Multiplying a sine by a positive ADSR envelope does *not* shift zero
+/// crossings, so this measurement is independent of the envelope shape as long
+/// as we stay in the sustain region (the envelope is strictly positive there).
+#[test]
+fn feature_equal_temperament_octave_ratio() {
+    let make = |note: &str| {
+        format!(r#"
+            synth S = sine(@pitch)
+            pattern p = {{ {note}:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 60; sec }}
+            play(s)
+        "#)
+    };
+
+    let s_a4 = render(&make("A4"), 3.0);
+    let s_a5 = render(&make("A5"), 3.0);
+
+    // Steady-state sustain window: 0.20 s → 2.50 s.
+    // At 44100 Hz (stereo stride 2): L samples cover 2.3 s ≈ 2024 A4 cycles.
+    let stride = 2_usize;
+    let lo = (0.20 * SR) as usize * stride;
+    let hi = (2.50 * SR) as usize * stride;
+    let w_a4 = &s_a4[lo.min(s_a4.len())..hi.min(s_a4.len())];
+    let w_a5 = &s_a5[lo.min(s_a5.len())..hi.min(s_a5.len())];
+
+    assert!(rms(w_a4) > 0.01, "A4 must be audible in sustain window");
+    assert!(rms(w_a5) > 0.01, "A5 must be audible in sustain window");
+
+    let zc_a4 = zero_crossings_l(w_a4) as f64;
+    let zc_a5 = zero_crossings_l(w_a5) as f64;
+
+    assert!(zc_a4 > 100.0, "A4 should produce many zero crossings; got {zc_a4}");
+    assert!(zc_a5 > 100.0, "A5 should produce many zero crossings; got {zc_a5}");
+
+    let ratio = zc_a5 / zc_a4;
+    assert!(
+        (ratio - 2.0).abs() < 0.05,
+        "A5/A4 zero-crossing ratio must be 2.0 ± 0.05 (equal-temperament octave); \
+         got {ratio:.4}  (zc_a4={zc_a4:.0}  zc_a5={zc_a5:.0})"
+    );
+}
+
+/// Equal temperament — A#4 must have **2^(1/12) ≈ 1.05946×** the frequency of A4.
+///
+/// One semitone up from A4 (440 Hz) is A#4/Bb4 = 440 × 2^(1/12) ≈ 466.16 Hz.
+/// The zero-crossing ratio must match this factor to within 2%.
+#[test]
+fn feature_equal_temperament_semitone_ratio() {
+    let make = |note: &str| {
+        format!(r#"
+            synth S = sine(@pitch)
+            pattern p = {{ {note}:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 60; sec }}
+            play(s)
+        "#)
+    };
+
+    let s_a4  = render(&make("A4"),  3.0);
+    let s_as4 = render(&make("A#4"), 3.0);
+
+    let stride = 2_usize;
+    let lo = (0.20 * SR) as usize * stride;
+    let hi = (2.50 * SR) as usize * stride;
+    let w_a4  = &s_a4 [lo.min(s_a4.len())..hi.min(s_a4.len())];
+    let w_as4 = &s_as4[lo.min(s_as4.len())..hi.min(s_as4.len())];
+
+    assert!(rms(w_a4)  > 0.01, "A4  must be audible in sustain window");
+    assert!(rms(w_as4) > 0.01, "A#4 must be audible in sustain window");
+
+    let zc_a4  = zero_crossings_l(w_a4)  as f64;
+    let zc_as4 = zero_crossings_l(w_as4) as f64;
+
+    let ratio    = zc_as4 / zc_a4;
+    let expected = 2.0_f64.powf(1.0 / 12.0); // ≈ 1.05946
+
+    assert!(
+        (ratio - expected).abs() < 0.02,
+        "A#4/A4 zero-crossing ratio must equal 2^(1/12) ≈ {expected:.5} ± 0.02; \
+         got {ratio:.5}  (zc_a4={zc_a4:.0}  zc_as4={zc_as4:.0})"
+    );
+}
+
+/// Voice steal — playing **10 simultaneous notes** with the default 8-voice pool
+/// must not crash or produce silence.  Two voices are forcibly stolen at note-on.
+///
+/// The 10-note chord (C3–E4) must produce audible output and must not clip.
+/// Its RMS must exceed that of a 4-note chord (proving that 8 voices are active
+/// after stealing, not that the steal silenced everything).
+#[test]
+fn feature_voice_steal_stays_audible() {
+    // 10 notes, forcing 2 voice steals from the default pool of 8.
+    let src_10 = r#"
+        synth S = sine(@pitch)
+        pattern p = { [C3 D3 E3 F3 G3 A3 B3 C4 D4 E4]:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // 4-note chord as a quieter baseline (fewer voices → less summed power).
+    let src_4 = r#"
+        synth S = sine(@pitch)
+        pattern p = { [C3 E3 G3 B3]:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s10 = render(src_10, 2.0);
+    let s4  = render(src_4,  2.0);
+
+    assert_audible_no_clip(&s10, "10-note chord with 2 voice steals");
+    assert_audible_no_clip(&s4,  "4-note chord baseline");
+
+    let ch = 2_usize;
+    let lo = (0.10 * SR) as usize * ch;
+    let hi = (1.80 * SR) as usize * ch;
+    let rms_10 = rms(&s10[lo.min(s10.len())..hi.min(s10.len())]);
+    let rms_4  = rms(&s4 [lo.min(s4.len())..hi.min(s4.len())]);
+
+    // 8 active voices should produce noticeably more power than 4 voices.
+    // Power of N uncorrelated sines sums as √N, so ratio ≈ √8/√4 = √2 ≈ 1.41.
+    // We use 1.15 as a conservative threshold.
+    assert!(
+        rms_10 > rms_4 * 1.15,
+        "10-note chord (8 active voices after steal) must be louder than 4-note; \
+         rms_10={rms_10:.4}  rms_4={rms_4:.4}"
+    );
+}
+
+/// Full pitch range — C1 (≈ 32.7 Hz) and C8 (≈ 4186 Hz) must both produce
+/// audible, non-clipping output.  C8 must have far more zero crossings than C1,
+/// confirming the equal-temperament formula works at the extremes of the MIDI range.
+#[test]
+fn feature_pitch_full_range_audible() {
+    let make = |note: &str| {
+        format!(r#"
+            synth S = sine(@pitch)
+            pattern p = {{ {note}:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    let s_c1 = render(&make("C1"), 2.0);
+    let s_c8 = render(&make("C8"), 2.0);
+
+    assert_audible_no_clip(&s_c1, "C1 (MIDI 24, ≈32.7 Hz)");
+    assert_audible_no_clip(&s_c8, "C8 (MIDI 108, ≈4186 Hz)");
+
+    // C8 is 7 octaves above C1 → 2^7 = 128× the frequency.
+    // We assert a conservative ≥ 20× ZC ratio (well below 128×, but a clear signal).
+    let stride = 2_usize;
+    let lo = (0.15 * SR) as usize * stride;
+    let hi = (1.80 * SR) as usize * stride;
+    let zc_c1 = zero_crossings_l(&s_c1[lo.min(s_c1.len())..hi.min(s_c1.len())]) as f64;
+    let zc_c8 = zero_crossings_l(&s_c8[lo.min(s_c8.len())..hi.min(s_c8.len())]) as f64;
+
+    assert!(zc_c1 > 10.0, "C1 must produce zero crossings; got {zc_c1}");
+    assert!(
+        zc_c8 > zc_c1 * 20.0,
+        "C8 must have ≥20× more zero crossings than C1 (7-octave range); \
+         zc_c1={zc_c1:.0}  zc_c8={zc_c8:.0}  ratio={:.1}",
+        zc_c8 / zc_c1.max(1.0)
+    );
 }
