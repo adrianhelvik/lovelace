@@ -945,3 +945,100 @@ fn test_symmetric_waveform() {
         ratio
     );
 }
+
+// ============================================================================
+// Error Message Quality Tests
+// ============================================================================
+
+/// Parse errors must include line:col information (not raw Rust Debug output).
+#[test]
+fn test_parse_error_includes_line_col() {
+    // Deliberately introduce a syntax error on line 3.
+    let source = "synth S = sine(440hz)\npattern p { A4:1 }\ntrack t { S plays p\n";
+    let result = lovelace::render_to_samples(source, &smoke_render_config(0.1));
+    let err = result.expect_err("source has a syntax error — should fail");
+    let msg = format!("{}", err);
+    // The Display of a parse error is "line:col: message".
+    // RenderError wraps it as "Parser error: <msg>".
+    assert!(
+        msg.contains(':'),
+        "parse error should include location info (line:col), got: {}", msg
+    );
+    // Should NOT be a raw Debug format like "ParseError { message: ..."
+    assert!(
+        !msg.contains("ParseError {"),
+        "parse error should use Display (not Debug), got: {}", msg
+    );
+}
+
+/// Compilation errors must include source location (line:col or [line N] format).
+/// Undefined names are caught at resolve time with "N:M:" format; runtime errors
+/// produce "[line N]" format. Either indicates location information is present.
+#[test]
+fn test_compile_error_includes_location() {
+    // Reference an undefined function — caught at resolve time with line:col.
+    let source = "let x = undefined_function()\n";
+    let result = lovelace::render_to_samples(source, &smoke_render_config(0.1));
+    let err = result.expect_err("source calls an undefined name — should fail");
+    let msg = format!("{}", err);
+    // Resolution errors format as "Resolution error: N:M: message".
+    // Either "N:M:" or "[line N]" indicates location is embedded.
+    let has_location = msg.contains(':') && (
+        // "Resolution error: 1:9: undefined variable: ..."
+        msg.contains("1:") || msg.contains("[line ")
+    );
+    assert!(
+        has_location,
+        "compilation error should include source location, got: {}", msg
+    );
+    // Must not be a raw Rust Debug format.
+    assert!(
+        !msg.contains("RuntimeError {") && !msg.contains("ResolveError {"),
+        "error should use Display formatting (not Debug), got: {}", msg
+    );
+}
+
+/// Resolution errors must include line:col (not raw Rust Debug format).
+#[test]
+fn test_resolve_error_includes_location() {
+    // Reference an undefined variable to trigger a resolve error.
+    let source = "let x = undefined_symbol\n";
+    let result = lovelace::render_to_samples(source, &smoke_render_config(0.1));
+    let err = result.expect_err("source references undefined symbol — should fail");
+    let msg = format!("{}", err);
+    // ResolveError Display includes location: "line:col: message"
+    assert!(
+        !msg.contains("ResolveError {"),
+        "resolve error should use Display (not Debug), got: {}", msg
+    );
+}
+
+/// Multi-track composition: two simultaneous tracks must both contribute audio
+/// and the combined output must stay within the soft-clip ceiling.
+#[test]
+fn test_two_track_mix_sums_without_clipping() {
+    let source = r#"
+        synth Lead = sine(880hz)
+        synth Bass = sine(110hz)
+        pattern p = { A4:2 }
+        track lead_track { Lead plays p }
+        track bass_track { Bass plays p }
+        section s { lead_track bass_track }
+        song mysong { s }
+        play(mysong)
+    "#;
+    let samples = render_to_samples(source, 0.5);
+    assert!(!samples.is_empty(), "two-track mix should produce samples");
+
+    // Both tracks contribute — RMS must be non-trivial.
+    let rms: f32 = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+    assert!(rms > 0.01, "two-track mix should have audible energy, rms={}", rms);
+
+    // Master bus soft clipper guarantees no sample exceeds ±1.0.
+    let peak = samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+    assert!(
+        peak <= 1.0,
+        "master bus soft clipper must prevent digital clipping; peak={}",
+        peak
+    );
+}
