@@ -1706,7 +1706,7 @@ impl<'a> Parser<'a> {
             Ok(self.advance())
         } else {
             Err(ParseError::unexpected_token(
-                vec![format!("{:?}", kind)],
+                vec![format!("'{}'", kind)],  // Display, not Debug — e.g. "'='" not "Eq"
                 self.token_to_string(self.peek()),
                 self.peek().span,
             ))
@@ -1754,13 +1754,9 @@ impl<'a> Parser<'a> {
 
     /// Convert a token to its string representation.
     pub fn token_to_string(&self, token: &Token) -> String {
-        match &token.kind {
-            TokenKind::Ident(s) => s.clone(),
-            TokenKind::String(s) => s.clone(),
-            TokenKind::Integer(n) => n.to_string(),
-            TokenKind::Float(n) => n.to_string(),
-            other => format!("{:?}", other),
-        }
+        // Use Display (not Debug) for all token kinds so "expected '=', found 'fn'"
+        // appears instead of "expected Eq, found Fn".
+        format!("{}", token.kind)
     }
 
     /// Create a span from start to end.
