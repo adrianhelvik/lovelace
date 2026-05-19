@@ -4936,3 +4936,201 @@ fn timing_rest_duration_at_60_bpm() {
          got rms={rms_note:.5}"
     );
 }
+
+// ─── Sprint 439 ────────────────────────────────────────────────────────────────
+
+/// lpf() accepts a single frequency arg (resonance defaults to 0.5).
+/// This is the most common filter call pattern — users should never have to
+/// write `lpf(1000hz, 0.5)` when they just want a smooth low-pass.
+#[test]
+fn feature_lpf_single_arg_works() {
+    // lpf(200hz) with 1 arg — cutoff well below A4=440 Hz.
+    // At 200 Hz the filter clearly attenuates the 440 Hz fundamental.
+    let source = r#"
+        synth S = saw(@pitch) -> lpf(200hz)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 1.0);
+    let rms_val = rms(&samples);
+    assert!(rms_val > 0.001, "lpf(200hz) with 1 arg must produce audio; rms={rms_val:.5}");
+
+    // Compare with no filter — 200 Hz LPF must clearly reduce energy.
+    let source_dry = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dry = render(source_dry, 1.0);
+    let rms_dry = rms(&dry);
+    assert!(
+        rms_val < rms_dry * 0.80,
+        "lpf(200hz) must substantially attenuate a 440 Hz saw (≤80% dry energy); \
+         filtered={rms_val:.5} dry={rms_dry:.5}"
+    );
+}
+
+/// hpf() accepts a single frequency arg (resonance defaults to 0.5).
+/// We verify it produces audio (no crash, no silence) rather than comparing
+/// amplitude — a resonant HPF near the fundamental can actually boost energy
+/// via the resonance peak, making RMS comparisons unreliable.
+#[test]
+fn feature_hpf_single_arg_works() {
+    let source_hpf = r#"
+        synth S = saw(@pitch) -> hpf(600hz)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let filtered = render(source_hpf, 1.0);
+    let rms_filt = rms(&filtered);
+    // Must produce audio — the function accepted 1 arg without crashing.
+    assert!(rms_filt > 0.001, "hpf(600hz) with 1 arg must produce audio; rms={rms_filt:.5}");
+
+    // Verify the HPF is actually changing the signal by comparing with 100 Hz
+    // (well below fundamental) vs 4000 Hz (well above fundamental) cutoff.
+    // At hpf(100hz), nearly all saw energy passes → similar to dry.
+    // At hpf(4000hz), the 440 Hz fundamental is blocked → much quieter.
+    let source_low = r#"
+        synth S = saw(@pitch) -> hpf(100hz)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let source_high = r#"
+        synth S = saw(@pitch) -> hpf(4000hz)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let low_cut = render(source_low, 1.0);
+    let high_cut = render(source_high, 1.0);
+    let rms_low = rms(&low_cut);
+    let rms_high = rms(&high_cut);
+    // hpf(100hz) passes the 440 Hz fundamental; hpf(4000hz) blocks it.
+    // At 1.5× we have comfortable margin (actual ~2×) while tolerating the
+    // resonance peak that the 0.5 default resonance introduces near cutoff.
+    assert!(
+        rms_low > rms_high * 1.5,
+        "hpf(100hz) should pass far more energy than hpf(4000hz) on A4 saw; \
+         low={rms_low:.5} high={rms_high:.5}"
+    );
+}
+
+/// Reverb at the track level creates an audible decay tail after the note ends.
+/// Track-level effects keep their state (reverb decay, delay echoes) even after
+/// all voices become inactive, which is critical for professional-sounding fades.
+#[test]
+fn feature_reverb_tail_persists_after_note_off() {
+    // Note plays for 0.5 s (4 beats at 480 BPM).
+    // Reverb is a TRACK-level effect (`plays p -> reverb`) so it continues
+    // processing after the voice deactivates — allowing the tail to ring out.
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p -> reverb(0.92, 0.2, 0.6) }
+        section sec { t }
+        song s { ctx tempo = 480; sec }
+        play(s)
+    "#;
+    let ch = 2_usize;
+    // At 480 BPM, 4 beats = 0.5 s. Note ends at ~0.5 s.
+    let samples = render(source, 3.0);
+    // During note: 0.1–0.4 s.
+    let note_lo = (0.10 * SR) as usize * ch;
+    let note_hi = (0.40 * SR) as usize * ch;
+    let rms_note = rms(&samples[note_lo..note_hi]);
+    // Tail: 0.7–1.5 s (after note-off + short voice release).
+    let tail_lo = (0.70 * SR) as usize * ch;
+    let tail_hi = (1.50 * SR) as usize * ch;
+    let rms_tail = rms(&samples[tail_lo..tail_hi]);
+    assert!(rms_note > 0.001, "note should be audible during playback; rms={rms_note:.5}");
+    assert!(
+        rms_tail > 0.0005,
+        "track-level reverb tail must ring out after note-off (room=0.92, wet=0.6); \
+         tail rms={rms_tail:.5} note rms={rms_note:.5}"
+    );
+    // Tail must be quieter than the note (reverb decay, not infinite feedback).
+    assert!(
+        rms_tail < rms_note,
+        "reverb tail must be quieter than the live note; \
+         tail={rms_tail:.5} note={rms_note:.5}"
+    );
+}
+
+/// Eight simultaneous voices add up to more energy than one voice alone.
+/// This verifies the polyphonic voice pool mixes correctly without cancellation.
+#[test]
+fn feature_poly_voices_accumulate_energy() {
+    // Single voice: one note.
+    let source_mono = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 60; sec }
+        play(s)
+    "#;
+    // Four simultaneous voices: a four-note chord.
+    let source_poly = r#"
+        synth S = sine(@pitch)
+        pattern p = { [A4 C5 E5 G5]:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 60; sec }
+        play(s)
+    "#;
+    let mono = render(source_mono, 1.0);
+    let poly = render(source_poly, 1.0);
+    let rms_mono = rms(&mono);
+    let rms_poly = rms(&poly);
+    assert!(rms_mono > 0.001, "single voice should be audible; rms={rms_mono:.5}");
+    assert!(
+        rms_poly > rms_mono * 1.5,
+        "four simultaneous voices must be louder than one; \
+         poly={rms_poly:.5} mono={rms_mono:.5}"
+    );
+}
+
+/// lpf_mod with 3 args (no explicit resonance) — resonance defaults to 0.5.
+/// The modulated filter should open and close audibly when driven by an LFO.
+#[test]
+fn feature_lpf_mod_three_arg_form() {
+    let source = r#"
+        synth S {
+            node freq_lfo = lfo(4hz)
+            out = saw(@pitch) -> lpf_mod(200hz, freq_lfo, 1800hz)
+        }
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 1.0);
+    let rms_val = rms(&samples);
+    assert!(
+        rms_val > 0.001,
+        "lpf_mod with 3 args must produce audio; rms={rms_val:.5}"
+    );
+    // LFO modulation at 4 Hz produces amplitude variation; check peak/RMS ratio
+    // is higher than a flat signal (i.e., there are louder and quieter moments).
+    let peak_val = peak(&samples);
+    assert!(
+        peak_val > rms_val * 2.0,
+        "LFO-modulated filter creates amplitude variation (crest factor > 2); \
+         peak={peak_val:.5} rms={rms_val:.5}"
+    );
+}

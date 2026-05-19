@@ -1877,7 +1877,7 @@ impl VM {
         });
 
         // Filters - these create filter nodes but need to be connected to inputs
-        self.define_native("lpf", 2, |vm, args| {
+        self.define_native_variadic("lpf", 1, 2, |vm, args| {
             let freq = args[0].as_float().unwrap_or(1000.0);
             let res = args[1].as_float().unwrap_or(0.5);
             let processor = Box::new(Lpf::new(freq, res));
@@ -1891,7 +1891,7 @@ impl VM {
 
         // Modulated lowpass filter: lpf_mod(base_freq, mod_signal, mod_depth, res)
         // The mod_signal (e.g., LFO output) modulates the cutoff frequency
-        self.define_native("lpf_mod", 4, |vm, args| {
+        self.define_native_variadic("lpf_mod", 3, 4, |vm, args| {
             let base_freq = args[0].as_float().unwrap_or(1000.0);
             let mod_signal = &args[1];
             let mod_depth = args[2].as_float().unwrap_or(1000.0);
@@ -1917,8 +1917,8 @@ impl VM {
         // Generic graph-modulated effect builders. Each wraps the inner
         // processor in a `GraphParamModulator` that intercepts a named
         // parameter via `set_param`, driven by a control signal.
-        // hpf_mod(base_freq, mod_signal, mod_depth, res)
-        self.define_native("hpf_mod", 4, |vm, args| {
+        // hpf_mod(base_freq, mod_signal, mod_depth[, res])
+        self.define_native_variadic("hpf_mod", 3, 4, |vm, args| {
             use crate::audio::modulation::GraphParamModulator;
             let base_freq = args[0].as_float().unwrap_or(1000.0);
             let mod_signal = &args[1];
@@ -1937,8 +1937,8 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        // bpf_mod(base_freq, mod_signal, mod_depth, q)
-        self.define_native("bpf_mod", 4, |vm, args| {
+        // bpf_mod(base_freq, mod_signal, mod_depth[, q])
+        self.define_native_variadic("bpf_mod", 3, 4, |vm, args| {
             use crate::audio::modulation::GraphParamModulator;
             let base_freq = args[0].as_float().unwrap_or(1000.0);
             let mod_signal = &args[1];
@@ -2022,7 +2022,7 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("hpf", 2, |vm, args| {
+        self.define_native_variadic("hpf", 1, 2, |vm, args| {
             let res = args[1].as_float().unwrap_or(0.5);
 
             // Check if frequency is a modulated parameter
@@ -2045,7 +2045,7 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("bpf", 2, |vm, args| {
+        self.define_native_variadic("bpf", 1, 2, |vm, args| {
             let q = args[1].as_float().unwrap_or(1.0);
 
             // Check if frequency is a modulated parameter
@@ -2071,7 +2071,7 @@ impl VM {
         // State-variable filter: svf(cutoff_hz, resonance)
         // resonance in [0.0, 1.0]: 0.0 = heavily damped (Q≈0.5), 1.0 = self-oscillating.
         // Defaults to lowpass mode.
-        self.define_native("svf", 2, |vm, args| {
+        self.define_native_variadic("svf", 1, 2, |vm, args| {
             let freq = args[0].as_float().unwrap_or(1000.0);
             let res  = args[1].as_float().unwrap_or(0.5).clamp(0.0, 1.0);
             let processor = Box::new(Svf::new(freq, res, FilterMode::Lowpass));
