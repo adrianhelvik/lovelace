@@ -3592,6 +3592,51 @@ fn feature_pitch_c4_is_261hz() {
     );
 }
 
+/// E5 is a perfect fifth above A4: frequency ratio must be exactly 3:2
+/// (660 Hz vs 440 Hz).
+///
+/// A4 = MIDI 69 = 440 Hz; E5 = MIDI 76 = 440 × 2^(7/12) ≈ 659.26 Hz
+/// (12-TET perfect fifth is 2^(7/12), which is 3:2 only approximately in
+/// equal temperament — but the 12-TET value should be within ±2% of 660 Hz).
+///
+/// Verifying this catches a class of pitch-formula bugs that A4/C4 tests
+/// won't catch: errors in the base + semitone offset computation that might
+/// cancel out for reference notes but not for intervals.
+#[test]
+fn feature_pitch_e5_perfect_fifth_above_a4() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { E5:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 1.0);
+
+    let ch = 2_usize;
+    let lo = (0.15 * SR) as usize;
+    let hi = (0.45 * SR) as usize;
+    let left: Vec<f32> = samples[lo * ch..hi * ch]
+        .iter()
+        .copied()
+        .step_by(2)
+        .collect();
+
+    let crossings = count_upward_zero_crossings(&left);
+    let window_s  = 0.30;
+    let estimated = crossings as f64 / window_s;
+
+    // E5 = 440 × 2^(7/12) ≈ 659.26 Hz; accept ±2%.
+    let expected  = 440.0 * 2.0_f64.powf(7.0 / 12.0);
+    let tolerance = 0.02;
+    assert!(
+        (estimated - expected).abs() / expected < tolerance,
+        "E5 should render at {expected:.1} Hz ± 2%; estimated {estimated:.1} Hz \
+         ({crossings} crossings in {window_s} s)"
+    );
+}
+
 // ─── Sprint 419: DrumSynth audibility + track-level FX on drums ──────────────
 //
 // DrumSynth instruments (kick/snare/hat) render through the VoiceManager
