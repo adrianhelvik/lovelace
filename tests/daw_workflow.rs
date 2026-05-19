@@ -6986,3 +6986,212 @@ fn feature_fm_with_downstream_effects() {
     let sig_rms = rms(&samples[lo.min(samples.len())..hi.min(samples.len())]);
     assert!(sig_rms > 0.02, "FM+LPF+drive must have significant output; rms={sig_rms:.5}");
 }
+
+// ─── Sprint 453: seq glide, kick drive, one-shot seq, bus+swing ───────────────
+
+/// `seq()` glide smooths step transitions.
+///
+/// Without glide, a step-sequencer modulating an LPF jumps from a very dark
+/// tone (200 Hz cutoff) to a bright one (1000 Hz cutoff) in a single sample.
+/// With 0.3 s glide the transition takes ~300 ms, so the window *right after*
+/// the step boundary is still dark when glide is on.
+///
+/// Evidence: measure RMS through a HPF-100 Hz band in the 0.5–0.65 s window
+/// (just after the first step fires at 120 BPM, 1-beat step duration = 0.5 s).
+/// Glide keeps the LPF closed longer → less high-frequency energy.
+#[test]
+fn feature_seq_glide_smooths_step_transitions() {
+    fn render_with_glide(glide: f64) -> Vec<f32> {
+        let src = format!(r#"
+            synth S {{
+                node step = seq([0.0, 1.0], 1, {glide})
+                out = saw(@pitch) -> lpf_mod(200, step, 800, 0.0)
+            }}
+            pattern p = {{ A4:8 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#);
+        render(&src, 2.0)
+    }
+
+    let no_glide  = render_with_glide(0.0);
+    let with_glide = render_with_glide(0.3);
+
+    let ch = 2_usize;
+    // Measure the window just after the first step fires (0.50–0.65 s).
+    // Without glide the LPF opens immediately; with glide it's still closing.
+    let lo = (0.50 * SR) as usize * ch;
+    let hi = (0.65 * SR) as usize * ch;
+
+    let rms_no_glide   = rms(&no_glide[lo.min(no_glide.len())..hi.min(no_glide.len())]);
+    let rms_with_glide = rms(&with_glide[lo.min(with_glide.len())..hi.min(with_glide.len())]);
+
+    assert!(rms_no_glide > 0.001,
+        "no-glide must be audible at transition; rms={rms_no_glide:.5}");
+    assert!(rms_with_glide > 0.0001,
+        "glide version must not be silent; rms={rms_with_glide:.5}");
+
+    // With glide the filter hasn't opened yet → noticeably quieter.
+    // Require at least 20 % quieter (glide slows the filter opening).
+    assert!(
+        rms_with_glide < rms_no_glide * 0.80,
+        "seq glide must keep the LPF darker at the step boundary; \
+         no_glide={rms_no_glide:.5} with_glide={rms_with_glide:.5} \
+         ratio={:.3}",
+        rms_with_glide / rms_no_glide
+    );
+}
+
+/// `kick()` drive parameter shapes the drum timbre.
+///
+/// `kick(0.0)` uses a sine wave starting at 120 Hz — almost no energy above
+/// 300 Hz.  `kick(1.0)` uses a square wave starting at 200 Hz — rich harmonics
+/// at every odd multiple (600, 1000, 1400 Hz …).
+///
+/// After a 400 Hz HPF (to remove the shared low-frequency punch) the square-
+/// wave kick must carry substantially more high-frequency energy.
+#[test]
+fn feature_kick_drive_shapes_timbre() {
+    fn render_kick(drive_arg: &str) -> Vec<f32> {
+        let src = format!(r#"
+            pattern p = {{ C2:1 >> r:3 }}
+            track t {{ kick({drive_arg}) plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#);
+        render(&src, 1.0)
+    }
+
+    let soft = render_kick("0.0");
+    let hard  = render_kick("1.0");
+
+    // One-pole HPF at ~400 Hz to isolate high-frequency content.
+    let alpha = {
+        let rc = 1.0 / (2.0 * std::f64::consts::PI * 400.0);
+        (rc / (rc + 1.0 / SR)) as f32
+    };
+    let hpf = |signal: &[f32]| -> Vec<f32> {
+        let mut out = Vec::with_capacity(signal.len());
+        let mut prev_in = 0.0f32;
+        let mut prev_out = 0.0f32;
+        for &x in signal {
+            let y = alpha * (prev_out + x - prev_in);
+            out.push(y);
+            prev_in = x;
+            prev_out = y;
+        }
+        out
+    };
+
+    let soft_hp = hpf(&soft);
+    let hard_hp  = hpf(&hard);
+
+    // Measure in the attack window (0–0.15 s).
+    let ch = 2_usize;
+    let lo = 0_usize;
+    let hi = (0.15 * SR) as usize * ch;
+
+    let rms_soft = rms(&soft_hp[lo..hi.min(soft_hp.len())]);
+    let rms_hard  = rms(&hard_hp[lo..hi.min(hard_hp.len())]);
+
+    assert!(rms_hard > 0.001,
+        "kick(1.0) must have audible high-freq content after HPF; rms={rms_hard:.5}");
+
+    // Square waveform (drive=1) has rich odd harmonics (600, 1000, 1400 Hz…);
+    // sine (drive=0) has almost nothing above 300 Hz.  Require ≥2× HPF energy.
+    assert!(
+        rms_hard > rms_soft * 2.0,
+        "kick drive=1.0 (square) must have ≥2× more HPF energy than drive=0.0 (sine); \
+         soft={rms_soft:.5} hard={rms_hard:.5} ratio={:.2}",
+        rms_hard / rms_soft.max(1e-6)
+    );
+}
+
+/// `seq()` one-shot mode plays each step exactly once then holds the final value.
+///
+/// With mode=3 (OneShot) and step_duration=0.5 beats at 120 BPM (0.25 s/step),
+/// a 4-step sequence finishes after 4 × 0.25 = 1.0 s and then stays at step[3].
+///
+/// Verified by comparing the LPF-filtered energy in the pre-finish window
+/// (0–0.9 s, steps cycling through various cutoffs) vs the post-finish window
+/// (1.5–2.0 s, stuck at step 3 = full open).  After finishing, the output
+/// should be brighter (LPF open = more energy).
+#[test]
+fn feature_seq_oneshot_holds_final_value() {
+    // Steps: [0, 1, 0, 1] → LPF cutoff sweeps 200→1000→200→1000 Hz, then holds 1000.
+    // step_duration = 0.5 beats, mode = 3 (OneShot).
+    let src = r#"
+        synth S {
+            node step = seq([0.0, 1.0, 0.0, 1.0], 0.5, 0.0, 3)
+            out = saw(@pitch) -> lpf_mod(200, step, 800, 0.0)
+        }
+        pattern p = { A4:16 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let samples = render(src, 3.0);
+
+    let ch = 2_usize;
+    // Post-finish window: 1.5–2.5 s (one-shot done, held at step[3]=1 → LPF=1000 Hz).
+    let lo_post = (1.5 * SR) as usize * ch;
+    let hi_post = (2.5 * SR) as usize * ch;
+    let rms_post = rms(&samples[lo_post.min(samples.len())..hi_post.min(samples.len())]);
+
+    // Dark window: 0.05–0.20 s — fully inside step[0] (value=0, LPF=200 Hz).
+    // step_duration=0.5 beats, 120 BPM → 0.25 s/step; step[0] runs 0–0.25 s.
+    let lo_dark = (0.05 * SR) as usize * ch;
+    let hi_dark = (0.20 * SR) as usize * ch;
+    let rms_dark = rms(&samples[lo_dark.min(samples.len())..hi_dark.min(samples.len())]);
+
+    assert!(rms_post > 0.001, "post-oneshot signal must be audible; rms={rms_post:.5}");
+    assert!(rms_dark > 0.001, "dark step must also be audible; rms={rms_dark:.5}");
+
+    // After oneshot finishes at step[3]=1 (LPF open), the held output must be
+    // noticeably brighter than the initial dark step (LPF=200 Hz).
+    assert!(
+        rms_post > rms_dark * 1.5,
+        "seq oneshot must hold final bright step: post={rms_post:.5} dark={rms_dark:.5} \
+         ratio={:.2}",
+        rms_post / rms_dark.max(1e-6)
+    );
+}
+
+/// Swing applied to a bus-routed track must not produce silence.
+///
+/// When a melodic track is routed to a named bus AND the pattern uses swing,
+/// the audio must still flow through the bus effects chain.  This guards against
+/// regressions where bus-routed tracks were skipped by the swing scheduler or
+/// where swing timing displaced notes past the render window.
+#[test]
+fn feature_bus_routed_track_with_swing_is_audible() {
+    let src = r#"
+        synth S = saw(@pitch) -> lpf(2000hz, 0.0)
+        pattern raw = { C4:1 D4:1 E4:1 F4:1 }
+        pattern p = raw |> swing(0.6)
+        track t { S plays p }
+        bus fx {
+            inputs: [t]
+            -> reverb(0.5, 0.3, 0.3, 0.7)
+        }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let samples = render(src, 2.0);
+    assert_audible_no_clip(&samples, "bus-routed track with swing");
+
+    // Energy in the main body of the song (0.1–1.5 s) must be present.
+    let ch = 2_usize;
+    let lo = (0.10 * SR) as usize * ch;
+    let hi = (1.50 * SR) as usize * ch;
+    let body_rms = rms(&samples[lo.min(samples.len())..hi.min(samples.len())]);
+    assert!(body_rms > 0.002,
+        "bus-routed swing track must be audible; body_rms={body_rms:.5}");
+}
