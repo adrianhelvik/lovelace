@@ -1883,6 +1883,54 @@ fn feature_bus_effects_via_send() {
     );
 }
 
+/// `send(track, bus, level)` — partial send level controls how much of the track
+/// reaches the bus.
+///
+/// This is the DAW equivalent of an Ableton send knob.  With `level=1.0` the
+/// track's full signal goes to the bus; with `level=0.5` only half the energy
+/// reaches it (≈−6 dB).
+///
+/// Verification: route a saw wave through a passthrough bus at level=1.0 and
+/// again at level=0.5.  Both should be audible and non-clipping, but the
+/// half-level bus must produce noticeably less RMS (≤ 70% of the full-level).
+#[test]
+fn feature_bus_partial_send_level() {
+    fn make(level: f64) -> String {
+        format!(r#"
+            synth S = saw(@pitch)
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            bus fx {{
+                inputs: []
+            }}
+            send(t, fx, {level})
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    }
+
+    let full  = render(&make(1.0), 2.0);
+    let half  = render(&make(0.5), 2.0);
+
+    assert_audible_no_clip(&full, "send(track, bus, 1.0)");
+    assert_audible_no_clip(&half, "send(track, bus, 0.5)");
+
+    let rms_full = rms(&full);
+    let rms_half = rms(&half);
+
+    // With send_level=0.5 the GainNode halves the signal before summing,
+    // so the bus output RMS should be ≈50% of the full-level version.
+    // We allow ≤70% to tolerate minor headroom differences.
+    assert!(rms_half < rms_full * 0.70,
+        "send(bus, 0.5) should produce less energy than send(bus, 1.0): \
+         full_rms={rms_full:.4}  half_rms={rms_half:.4}");
+    // But still materially audible (not silent).
+    assert!(rms_half > rms_full * 0.20,
+        "send(bus, 0.5) should not be near-silent: \
+         full_rms={rms_full:.4}  half_rms={rms_half:.4}");
+}
+
 /// A bus with TWO OR MORE effects in its chain must not be silent.
 ///
 /// Regression test for the bug where `set_bus_effects` connected

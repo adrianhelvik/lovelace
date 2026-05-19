@@ -226,8 +226,10 @@ pub struct VM {
     natives: HashMap<String, Gc<NativeFunction>>,
     /// Optional audio engine for signal processing.
     pub audio: Option<AudioEngine>,
-    /// Bus name -> track names routed to that bus.
-    bus_track_routes: HashMap<String, Vec<String>>,
+    /// Bus name -> (track name, send level 0.0–1.0) pairs.
+    /// The send level scales the track's contribution to the bus independent of
+    /// the track's own volume/pan.  1.0 = full level (default), 0.5 = half, etc.
+    bus_track_routes: HashMap<String, Vec<(String, f32)>>,
     /// VM-level RNG state used by random helpers.
     random_state: u64,
     /// Base path for resolving relative file references (e.g. in `file()`).
@@ -1574,10 +1576,10 @@ impl VM {
         10.0_f64.powf(db / 20.0)
     }
 
-    fn add_track_route(&mut self, bus_name: &str, track_name: &str) {
+    fn add_track_route(&mut self, bus_name: &str, track_name: &str, level: f32) {
         let routes = self.bus_track_routes.entry(bus_name.to_string()).or_default();
-        if !routes.iter().any(|name| name == track_name) {
-            routes.push(track_name.to_string());
+        if !routes.iter().any(|(name, _)| name == track_name) {
+            routes.push((track_name.to_string(), level));
         }
     }
 
@@ -1591,7 +1593,7 @@ impl VM {
             }
             Value::Track(track) => {
                 if let Some(name) = track.name.as_deref() {
-                    self.add_track_route(bus_name, name);
+                    self.add_track_route(bus_name, name, 1.0);
                     Ok(())
                 } else {
                     Err(RuntimeError::new(format!(
@@ -1611,7 +1613,7 @@ impl VM {
                 }
             }
             Value::String(name) => {
-                self.add_track_route(bus_name, &name);
+                self.add_track_route(bus_name, &name, 1.0);
                 Ok(())
             }
             other => Err(RuntimeError::new(format!(
@@ -1646,7 +1648,7 @@ impl VM {
         }
 
         for (bus_name, routes) in &self.bus_track_routes {
-            if routes.iter().any(|name| name == track_name) {
+            if routes.iter().any(|(name, _)| name == track_name) {
                 if let Some(db) = levels.get(bus_name) {
                     linear_gain *= Self::db_to_linear(*db);
                     matched = true;
@@ -2729,7 +2731,24 @@ impl VM {
         });
 
         // Bus routing
-        self.define_native("send", 2, |vm, args| {
+        // send(source, bus[, level])
+        //
+        // Routes `source` (a Signal or a named Track) into `bus`.
+        //
+        // The optional `level` argument (0.0–1.0 linear, default 1.0) is the
+        // send amount.  When level < 1.0 and `source` is a Signal, a GainNode
+        // is inserted between the source and the bus summing nodes so the bus
+        // only receives the scaled portion of the signal.
+        //
+        // Track-based sends (`source` = Track value) do not yet support partial
+        // levels; the level argument is accepted but ignored for Tracks.  This
+        // matches how Ableton Live treats sends on grouped/frozen tracks.
+        self.define_native_variadic("send", 2, 3, |vm, args| {
+            let level = args.get(2)
+                .and_then(|v| v.as_float())
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0) as f32;
+
             let bus = args[1].as_bus()
                 .ok_or_else(|| RuntimeError::new("send() requires a Bus as second argument"))?;
 
@@ -2739,17 +2758,29 @@ impl VM {
                     let audio = vm.audio.as_mut()
                         .ok_or_else(|| RuntimeError::new("no audio engine"))?;
 
-                    if !audio.graph.send_to_bus(NodeId(signal.0), &bus.name) {
-                        return Err(RuntimeError::new(format!(
-                            "bus not found: {}",
-                            bus.name
-                        )));
+                    let source_node = NodeId(signal.0);
+                    if (level - 1.0).abs() < 1e-6 {
+                        // Full-level send: direct connection (no gain node overhead).
+                        if !audio.graph.send_to_bus(source_node, &bus.name) {
+                            return Err(RuntimeError::new(format!(
+                                "bus not found: {}",
+                                bus.name
+                            )));
+                        }
+                    } else {
+                        // Partial-level send: insert GainNode between source and bus.
+                        if audio.graph.send_to_bus_with_gain(source_node, &bus.name, level).is_none() {
+                            return Err(RuntimeError::new(format!(
+                                "bus not found: {}",
+                                bus.name
+                            )));
+                        }
                     }
                     Ok(Value::Signal(*signal))
                 }
                 Value::Track(track) => {
                     if let Some(name) = track.name.as_deref() {
-                        vm.add_track_route(&bus.name, name);
+                        vm.add_track_route(&bus.name, name, level);
                         Ok(args[0].clone())
                     } else {
                         Err(RuntimeError::new("send() requires a named track or signal as first argument"))
@@ -3227,7 +3258,7 @@ impl VM {
             // (compressor, transient shaper) see and process the drum audio.
             let track_name = track.name.as_deref().unwrap_or("");
             let is_bus_routed = self.bus_track_routes.values().any(|routes| {
-                routes.iter().any(|n| n == track_name)
+                routes.iter().any(|(n, _)| n == track_name)
             });
             if is_bus_routed {
                 let audio = self.audio.as_mut().unwrap();
@@ -3246,16 +3277,20 @@ impl VM {
         // When wiring succeeds, the engine's per-block process loop skips the
         // direct track accumulation and instead picks up the bus effect output.
         if let Some(track_name) = track.name.as_deref() {
-            let bus_names: Vec<String> = self
+            // Collect (bus_name, send_level) pairs for this track.
+            let bus_routes: Vec<(String, f32)> = self
                 .bus_track_routes
                 .iter()
-                .filter(|(_, routes)| routes.iter().any(|n| n == track_name))
-                .map(|(bus_name, _)| bus_name.clone())
+                .flat_map(|(bus_name, routes)| {
+                    routes.iter()
+                        .filter(|(n, _)| n == track_name)
+                        .map(|(_, level)| (bus_name.clone(), *level))
+                })
                 .collect();
-            if !bus_names.is_empty() {
+            if !bus_routes.is_empty() {
                 let audio = self.audio.as_mut().unwrap();
-                for bus_name in &bus_names {
-                    audio.wire_track_to_bus(track_id, bus_name);
+                for (bus_name, level) in &bus_routes {
+                    audio.wire_track_to_bus(track_id, bus_name, *level);
                 }
             }
         }

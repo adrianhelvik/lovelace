@@ -1159,18 +1159,24 @@ impl AudioEngine {
     /// When this succeeds the engine skips the direct per-track accumulation
     /// for this track and instead reads the bus output after all tracks have
     /// been processed, avoiding double-counting while preserving bus effects.
-    pub fn wire_track_to_bus(&mut self, track_id: u32, bus_name: &str) -> bool {
+    /// Wire `track_id` into the named bus, scaling its contribution by `send_level`.
+    ///
+    /// `send_level` is a linear multiplier applied *on top of* the track's own
+    /// volume and pan.  1.0 = full-level send (the classic behaviour), 0.5 = −6 dB
+    /// pre-fader send, etc.  This is the signal-flow equivalent of an Ableton
+    /// send-return with the send knob at the chosen position.
+    pub fn wire_track_to_bus(&mut self, track_id: u32, bus_name: &str, send_level: f32) -> bool {
         if let Some(&idx) = self.track_indices.get(&track_id) {
             if let Some(output_node) = self.tracks[idx].track_output_node {
                 let volume = self.tracks[idx].volume;
                 let pan = self.tracks[idx].pan;
                 let (pan_l, pan_r) = Self::constant_power_pan_gains(pan);
 
-                // Two separate GainNodes encode this track's volume AND pan so the
-                // bus summing nodes receive a pre-panned signal:
+                // Two separate GainNodes encode this track's volume, pan, AND the
+                // per-bus send level so each bus receives a properly-scaled signal:
                 //
-                //   gain_l = vol × pan_l  →  L summing node
-                //   gain_r = vol × pan_r  →  R summing node
+                //   gain_l = vol × pan_l × send_level  →  L summing node
+                //   gain_r = vol × pan_r × send_level  →  R summing node
                 //
                 // This gives true per-track stereo within the bus: a track hard-left
                 // (pan=-1) contributes 1.0 to L and ~0 to R regardless of the other
@@ -1179,8 +1185,8 @@ impl AudioEngine {
                 // Bus effects (compressor, EQ, …) run on L in the graph and are
                 // replicated to an owned R-chain (`bus_fx_right`) so dynamics are
                 // processed independently per channel with consistent parameters.
-                let gain_l = self.graph.add_node(Box::new(graph::GainNode::new(volume * pan_l)));
-                let gain_r = self.graph.add_node(Box::new(graph::GainNode::new(volume * pan_r)));
+                let gain_l = self.graph.add_node(Box::new(graph::GainNode::new(volume * pan_l * send_level)));
+                let gain_r = self.graph.add_node(Box::new(graph::GainNode::new(volume * pan_r * send_level)));
                 self.graph.connect(output_node, gain_l);
                 self.graph.connect(output_node, gain_r);
 

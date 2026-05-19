@@ -800,6 +800,36 @@ impl SignalGraph {
         }
     }
 
+    /// Like [`send_to_bus`] but inserts a [`GainNode`] so the signal arrives at
+    /// the bus summing nodes scaled by `gain` (0.0 = silent, 1.0 = full level).
+    ///
+    /// This is the primitive that backs the `send(signal, bus, level)` three-arg
+    /// form.  The returned `NodeId` is the gain node, which can later be automated.
+    ///
+    /// Returns `None` if the named bus does not exist.
+    pub fn send_to_bus_with_gain(
+        &mut self,
+        from: NodeId,
+        bus_name: &str,
+        gain: f32,
+    ) -> Option<NodeId> {
+        let sum_nodes = if let Some(bus) = self.busses.get_mut(bus_name) {
+            if !bus.inputs.contains(&from) {
+                bus.inputs.push(from);
+            }
+            Some((bus.summing_node, bus.summing_node_r))
+        } else {
+            None
+        };
+
+        let (sum_l, sum_r) = sum_nodes?;
+        let gain_node = self.add_node(Box::new(GainNode::new(gain)));
+        self.connect(from, gain_node);
+        self.connect(gain_node, sum_l);
+        self.connect(gain_node, sum_r);
+        Some(gain_node)
+    }
+
     /// Send pre-panned L and R signals into a bus for true per-track stereo.
     ///
     /// `from_l` should already carry the L-channel gain (e.g. `volume × pan_l`)
