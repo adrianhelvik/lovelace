@@ -3,7 +3,19 @@
 //! Implements gain ducking triggered by a sidechain input,
 //! commonly used for "pumping" bass effects in electronic music.
 
+use std::sync::{Arc, Mutex};
+
 use super::graph::{Processor, ProcessContext, ProcessingRate};
+
+/// Per-block gain envelope shared between the L-channel [`Ducker`] (which
+/// computes it) and the R-channel [`DuckerSlave`] (which applies it).
+///
+/// Holds one `f32` gain value per audio frame in the current block.  The
+/// `Ducker` overwrites the entire `Vec` every block; the `DuckerSlave` reads
+/// it in the same audio thread immediately after `graph.process()` returns, so
+/// no synchronisation hazard exists — the `Mutex` is used only to satisfy the
+/// `Processor: 'static` (and implicitly `Send`) requirement.
+pub type SharedDuckerEnvelope = Arc<Mutex<Vec<f32>>>;
 
 /// Sidechain ducker processor.
 ///
@@ -20,6 +32,10 @@ pub struct Ducker {
     threshold: f64,
     /// Current envelope value (0.0 = no duck, 1.0 = full duck).
     envelope: f64,
+    /// When `Some`, the per-frame linear gain applied to the L channel is
+    /// written here at the end of each block so a [`DuckerSlave`] can mirror
+    /// it on the R channel without running a second envelope follower.
+    gain_output: Option<SharedDuckerEnvelope>,
 }
 
 impl Ducker {
@@ -35,6 +51,7 @@ impl Ducker {
             release_time: 0.2,    // 200ms release
             threshold: 0.1,       // Trigger threshold
             envelope: 0.0,
+            gain_output: None,
         }
     }
 
@@ -55,6 +72,13 @@ impl Ducker {
         self.threshold = threshold.clamp(0.0, 1.0);
         self
     }
+
+    /// Wire up a shared envelope buffer so the R-channel [`DuckerSlave`] can
+    /// read the per-frame gains computed by this (L-channel) ducker.
+    pub fn with_gain_output(mut self, shared: SharedDuckerEnvelope) -> Self {
+        self.gain_output = Some(shared);
+        self
+    }
 }
 
 impl Processor for Ducker {
@@ -70,6 +94,13 @@ impl Processor for Ducker {
         let release_coeff = (-1.0 / (self.release_time * ctx.sample_rate)).exp();
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
+
+        // Pre-allocate gain buffer if we need to share with the R-channel slave.
+        let mut gains: Vec<f32> = if self.gain_output.is_some() {
+            Vec::with_capacity(frames)
+        } else {
+            Vec::new()
+        };
 
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
@@ -93,6 +124,11 @@ impl Processor for Ducker {
 
             let gain = (1.0 - self.envelope * (1.0 - self.amount)) as f32;
 
+            // Collect per-frame gain for the R-channel slave (if wired).
+            if self.gain_output.is_some() {
+                gains.push(gain);
+            }
+
             // Apply the same gain to every channel of the target frame
             // (true stereo would maintain L/R independence; this is mono-in-stereo).
             for ch in 0..channels {
@@ -101,6 +137,14 @@ impl Processor for Ducker {
                     .copied()
                     .unwrap_or(0.0);
                 output[base + ch] = target_sample * gain;
+            }
+        }
+
+        // Publish per-frame gains to the shared envelope so the R-channel
+        // DuckerSlave (running after graph.process()) can apply matching gain.
+        if let Some(shared) = &self.gain_output {
+            if let Ok(mut guard) = shared.lock() {
+                *guard = gains;
             }
         }
     }
@@ -132,12 +176,73 @@ impl Processor for Ducker {
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let amount_db = 20.0 * self.amount.log10();
-        Some(Box::new(
-            Ducker::new(amount_db)
-                .with_attack(self.attack_time)
-                .with_release(self.release_time)
-                .with_threshold(self.threshold)
-        ))
+        let mut d = Ducker::new(amount_db)
+            .with_attack(self.attack_time)
+            .with_release(self.release_time)
+            .with_threshold(self.threshold);
+        if let Some(shared) = &self.gain_output {
+            d = d.with_gain_output(Arc::clone(shared));
+        }
+        Some(Box::new(d))
+    }
+}
+
+/// Applies the per-frame gain envelope computed by the L-channel [`Ducker`] to
+/// the R channel of a bus.
+///
+/// Lives in `AudioEngine::bus_fx_right` and is invoked immediately after
+/// `graph.process()`, so the shared `envelope` buffer is guaranteed to contain
+/// the current block's L-channel gains when `process` runs here.
+///
+/// This gives true stereo ducking without a second trigger connection: the
+/// R channel gain mirrors the L channel's envelope follower exactly.  For
+/// perfectly centred triggers (pan = 0) this is ideal; for panned triggers the
+/// L/R envelopes would differ slightly, but in practice kick drums are always
+/// centred in the mix.
+pub struct DuckerSlave {
+    /// Shared per-frame gain buffer written by the L-channel [`Ducker`].
+    pub envelope: SharedDuckerEnvelope,
+}
+
+impl Processor for DuckerSlave {
+    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        // apply_master_effects runs with channels = 1 so every index is a frame.
+        let gains = match self.envelope.lock() {
+            Ok(g) => g.clone(),
+            Err(_) => {
+                // Lock poisoned; pass audio through unchanged rather than silence.
+                if let Some(src) = inputs.first() {
+                    let len = src.len().min(output.len());
+                    output[..len].copy_from_slice(&src[..len]);
+                }
+                return;
+            }
+        };
+
+        let len = output.len();
+        for i in 0..len {
+            let src = inputs.first().and_then(|s| s.get(i)).copied().unwrap_or(0.0);
+            let gain = gains.get(i).copied().unwrap_or(1.0);
+            output[i] = src * gain;
+        }
+    }
+
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+
+    fn reset(&mut self) {}
+
+    fn rate(&self) -> ProcessingRate {
+        ProcessingRate::Audio
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "DuckerSlave"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(DuckerSlave {
+            envelope: Arc::clone(&self.envelope),
+        }))
     }
 }
 

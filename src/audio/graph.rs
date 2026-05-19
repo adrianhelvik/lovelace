@@ -949,6 +949,10 @@ impl SignalGraph {
 
     /// Create a ducker (sidechain compressor) that ducks the target signal
     /// based on the trigger signal level.
+    ///
+    /// Pass `gain_output = Some(shared_env)` to wire this ducker's per-frame
+    /// gain values into a [`SharedDuckerEnvelope`] so a [`DuckerSlave`] on the
+    /// R channel can apply matching gain without a second envelope follower.
     #[must_use = "the NodeId is needed to set this as the graph output or connect downstream"]
     pub fn create_ducker(
         &mut self,
@@ -957,14 +961,16 @@ impl SignalGraph {
         amount_db: f64,
         attack: f64,
         release: f64,
+        gain_output: Option<crate::audio::ducker::SharedDuckerEnvelope>,
     ) -> NodeId {
         // Create a ducker processor using builder pattern
-        let ducker = Box::new(
-            crate::audio::ducker::Ducker::new(amount_db)
-                .with_attack(attack)
-                .with_release(release)
-        );
-        let ducker_node = self.add_node(ducker);
+        let mut d = crate::audio::ducker::Ducker::new(amount_db)
+            .with_attack(attack)
+            .with_release(release);
+        if let Some(shared) = gain_output {
+            d = d.with_gain_output(shared);
+        }
+        let ducker_node = self.add_node(Box::new(d));
 
         // Connect trigger and target to ducker
         // The ducker takes two inputs: [trigger, target]

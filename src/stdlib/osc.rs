@@ -1036,6 +1036,9 @@ pub struct SuperSaw {
     random_state: u64,
     /// FM depth: Hz of frequency deviation per unit of modulator amplitude.
     fm_depth: f64,
+    /// Embedded FM modulator set by `fm(carrier, modulator, depth)`.
+    fm_source: Option<Box<dyn Processor>>,
+    fm_buffer: Vec<f32>,
 }
 
 #[derive(Clone)]
@@ -1070,6 +1073,8 @@ impl SuperSaw {
             voices: Vec::with_capacity(num_voices),
             random_state: 12345,
             fm_depth: 1.0,
+            fm_source: None,
+            fm_buffer: Vec::new(),
         };
         osc.init_voices();
         osc
@@ -1077,6 +1082,11 @@ impl SuperSaw {
 
     pub fn with_fm_depth(mut self, depth: f64) -> Self {
         self.fm_depth = depth;
+        self
+    }
+
+    pub fn with_fm_source(mut self, source: Option<Box<dyn Processor>>) -> Self {
+        self.fm_source = source;
         self
     }
 
@@ -1209,15 +1219,28 @@ impl SuperSaw {
 
 impl Processor for SuperSaw {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        // Optional FM input
-        let fm_input = inputs.first();
         let voice_gain = 1.0 / (self.num_voices as f64).sqrt();
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
 
+        // Embedded FM modulator takes priority over graph input.
+        let use_embedded = self.fm_source.is_some();
+        if use_embedded {
+            self.fm_buffer.resize(output.len(), 0.0);
+            if let Some(src) = &mut self.fm_source {
+                src.process(ctx, &[], &mut self.fm_buffer);
+            }
+        }
+
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
-            let fm_val = if let Some(fm) = fm_input {
+            let fm_val: f64 = if use_embedded {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += self.fm_buffer.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            } else if let Some(fm) = inputs.first() {
                 let mut sum = 0.0_f64;
                 for ch in 0..channels {
                     sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
@@ -1279,9 +1302,17 @@ impl Processor for SuperSaw {
         }
     }
 
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        self.fm_source = Some(source);
+        self.fm_buffer = Vec::new();
+    }
+
     fn reset(&mut self) {
         for voice in &mut self.voices {
             voice.phase = 0.0;
+        }
+        if let Some(src) = &mut self.fm_source {
+            src.reset();
         }
     }
 
@@ -1290,12 +1321,14 @@ impl Processor for SuperSaw {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let fm_source = self.fm_source.as_ref().and_then(|s| s.clone_processor());
         Some(Box::new(
             SuperSaw::new(self.freq, self.num_voices, self.detune_cents)
                 .with_spread(self.spread)
                 .with_detune_spread(self.detune_spread)
                 .with_mix(self.mix)
                 .with_fm_depth(self.fm_depth)
+                .with_fm_source(fm_source)
         ))
     }
 }

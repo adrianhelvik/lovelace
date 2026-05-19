@@ -6828,3 +6828,161 @@ fn feature_fm_carrier_tracks_note_pitch() {
         rms_a4 * 0.20
     );
 }
+
+// ─── Sprint 452: duck/sidechain + SuperSaw FM ─────────────────────────────────
+
+/// Sidechain ducking reduces the target signal when the trigger fires.
+///
+/// The kick at C2 (65 Hz) and bass at C4 (261 Hz) are intentionally separated
+/// by frequency.  After applying a simple one-pole HPF at ~200 Hz we can track
+/// the bass level in isolation — kick energy at 65 Hz is removed.
+///
+/// Pattern: kick fires beat 1 only; bass holds all 4 beats.  We compare:
+/// - Window A (0.05–0.20 s): ducker engaged → bass much quieter
+/// - Window B (0.9–1.4 s): ducker released (400 ms release) → bass restored
+#[test]
+fn feature_duck_reduces_target_on_trigger() {
+    let src = r#"
+        synth Kick = sine(@pitch)
+        synth Bass = saw(@pitch) -> lpf(600hz, 0.0)
+        pattern kp = { C2:1 >> r:3 }
+        pattern bp = { C4:4 }
+        track kick_track { Kick plays kp }
+        track bass_track { Bass plays bp }
+        bus kick_bus {
+            inputs: [kick_track]
+        }
+        bus bass_bus {
+            inputs: [bass_track]
+        }
+        duck {
+            trigger: kick_bus
+            target:  bass_bus
+            amount:  -20
+            attack:  0.001
+            release: 0.4
+        }
+        section s { kick_track bass_track }
+        song my_song { ctx tempo = 120; s }
+        play(my_song)
+    "#;
+
+    let s = render(src, 2.5);
+    let ch = 2_usize;
+    let sr = SR;
+
+    // Simple one-pole HPF to strip the kick's low-frequency energy below ~200 Hz.
+    // y[n] = α*(y[n-1] + x[n] - x[n-1]),  α = RC/(RC+1/SR), fc≈200Hz
+    let alpha = {
+        let rc = 1.0 / (2.0 * std::f64::consts::PI * 200.0); // RC for 200 Hz
+        (rc / (rc + 1.0 / sr)) as f32
+    };
+    let mut hp: Vec<f32> = Vec::with_capacity(s.len());
+    let mut prev_in = 0.0f32;
+    let mut prev_out = 0.0f32;
+    for &x in &s {
+        let y = alpha * (prev_out + x - prev_in);
+        hp.push(y);
+        prev_in = x;
+        prev_out = y;
+    }
+
+    // Window A: kick-attack (0.05 – 0.20 s) — ducker should be fully engaged.
+    let lo_a = (0.05 * sr) as usize * ch;
+    let hi_a = (0.20 * sr) as usize * ch;
+    let rms_ducked = rms(&hp[lo_a.min(hp.len())..hi_a.min(hp.len())]);
+
+    // Window B: post-release (0.9 – 1.4 s) — ducker recovered, full bass.
+    let lo_b = (0.90 * sr) as usize * ch;
+    let hi_b = (1.40 * sr) as usize * ch;
+    let rms_free = rms(&hp[lo_b.min(hp.len())..hi_b.min(hp.len())]);
+
+    // The bass must be audible in the free window.
+    assert!(rms_free > 0.005,
+        "Post-release bass (HPF-filtered) must be audible; rms_free={rms_free:.5}");
+
+    // Duck -20 dB → linear 0.1 → expect ≥40% reduction in the ducked window.
+    assert!(rms_ducked < rms_free * 0.60,
+        "Duck -20 dB must reduce bass ≥40% in kick-attack window vs post-release; \
+         rms_ducked={rms_ducked:.5} rms_free={rms_free:.5} ratio={:.3}",
+        rms_ducked / rms_free);
+}
+
+/// SuperSaw FM carrier correctly tracks note pitch.
+///
+/// Exercises the fm_source embedded-modulator fix on SuperSaw, which has more
+/// complex internal voice state than the basic oscillators.
+#[test]
+fn feature_supersaw_fm_carrier_tracks_pitch() {
+    let c3_src = r#"
+        synth S = fm(supersaw(@pitch), sine(55hz), 500)
+        pattern p = { C3:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let c4_src = r#"
+        synth S = fm(supersaw(@pitch), sine(55hz), 500)
+        pattern p = { C4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let s_c3 = render(c3_src, 2.0);
+    let s_c4 = render(c4_src, 2.0);
+
+    let ch = 2_usize;
+    let lo = (0.2 * SR) as usize * ch;
+    let hi = (1.2 * SR) as usize * ch;
+    let a = &s_c3[lo.min(s_c3.len())..hi.min(s_c3.len())];
+    let b = &s_c4[lo.min(s_c4.len())..hi.min(s_c4.len())];
+    let len = a.len().min(b.len());
+
+    let rms_c3 = rms(&a[..len]);
+    let rms_c4 = rms(&b[..len]);
+    assert!(rms_c3 > 0.01, "C3 SuperSaw FM must be audible; rms={rms_c3:.5}");
+    assert!(rms_c4 > 0.01, "C4 SuperSaw FM must be audible; rms={rms_c4:.5}");
+
+    // C3 (131 Hz) and C4 (262 Hz) are an octave apart.
+    // Their waveforms must diverge by ≥15% due to different carrier frequencies.
+    let diff_rms = rms(
+        &a[..len].iter().zip(&b[..len]).map(|(x, y)| x - y).collect::<Vec<_>>()
+    );
+    assert!(
+        diff_rms > rms_c3 * 0.15,
+        "C3 and C4 SuperSaw FM notes must differ ≥15%; \
+         diff_rms={diff_rms:.5} threshold={:.5} rms_c3={rms_c3:.5} rms_c4={rms_c4:.5}",
+        rms_c3 * 0.15
+    );
+}
+
+/// FM synthesis followed by a filter chain applies all stages correctly.
+///
+/// fm(carrier, mod) -> lpf -> drive should produce audible output with
+/// the filter and drive both active.  This ensures FM + downstream effects
+/// don't silently null-out due to a chain-ordering regression.
+#[test]
+fn feature_fm_with_downstream_effects() {
+    let src = r#"
+        synth S = fm(sine(@pitch), sine(330hz), 800) -> lpf(2000hz, 0.3) -> drive(2.0)
+        pattern p = { A3:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(src, 2.0);
+
+    // Signal must be audible and not clip.
+    assert_audible_no_clip(&samples, "fm -> lpf -> drive chain");
+
+    // FM with depth=800 at A3 (220 Hz), mod=330 Hz → β≈3.6 → rich harmonics.
+    let ch = 2_usize;
+    let lo = (0.2 * SR) as usize * ch;
+    let hi = (1.0 * SR) as usize * ch;
+    let sig_rms = rms(&samples[lo.min(samples.len())..hi.min(samples.len())]);
+    assert!(sig_rms > 0.02, "FM+LPF+drive must have significant output; rms={sig_rms:.5}");
+}

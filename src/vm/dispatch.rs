@@ -4850,6 +4850,15 @@ impl VM {
                         };
 
                         if let (Some(trig_node), Some(tgt_node)) = (trigger_node, target_node) {
+                            // When ducking a bus, mirror the L-channel gain to the R
+                            // channel via a DuckerSlave so both channels are ducked.
+                            let shared_env: Option<crate::audio::ducker::SharedDuckerEnvelope> =
+                                if target_bus_name.is_some() {
+                                    Some(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
+                                } else {
+                                    None
+                                };
+
                             // Create ducker node and connect
                             let ducker_id = audio.graph.create_ducker(
                                 trig_node,
@@ -4857,11 +4866,23 @@ impl VM {
                                 amount_db,
                                 attack,
                                 release,
+                                shared_env.clone(),
                             );
 
                             // If targeting a bus, route that bus output through the ducker.
                             if let Some(bus_name) = target_bus_name {
                                 let _ = audio.graph.set_bus_output_node(&bus_name, ducker_id);
+
+                                // Register a DuckerSlave for the R channel so both L and R
+                                // channels are ducked symmetrically.
+                                if let Some(env) = shared_env {
+                                    let slave: Box<dyn crate::audio::graph::Processor> =
+                                        Box::new(crate::audio::ducker::DuckerSlave {
+                                            envelope: env,
+                                        });
+                                    audio.set_bus_fx_right(&bus_name, vec![slave]);
+                                }
+
                                 self.stack.push(target);
                                 continue;
                             }
