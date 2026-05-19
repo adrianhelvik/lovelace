@@ -3460,6 +3460,94 @@ fn feature_drum_track_level_fx_delay_echo() {
     );
 }
 
+// ─── Sprint 420: Multi-track mixing + polyphonic chord energy ────────────────
+//
+// These tests verify that the track accumulation loop mixes independent
+// tracks without cancellation or double-counting, and that polyphonic
+// voice pools actually activate multiple voices simultaneously.
+
+/// Two tracks playing simultaneously produce more energy than either alone.
+///
+/// A4 (440 Hz) and E5 (659 Hz) are nearly uncorrelated over a short window,
+/// so mixing them should produce RMS well above the louder of the two alone.
+/// If the second track is silently dropped, rms_both ≈ rms_a and the first
+/// assertion fires.  If the tracks cancel, rms_both < rms_a and both fire.
+#[test]
+fn feature_two_tracks_add_energy() {
+    let render_pair = |include_e5: bool| -> Vec<f32> {
+        let track_b = if include_e5 {
+            r#"
+            synth S2 = sine(@pitch)
+            pattern pb = { E5:4 }
+            track tb { S2 plays pb }"#
+        } else {
+            ""
+        };
+        let section_b = if include_e5 { "ta; tb" } else { "ta" };
+        let source = format!(r#"
+            synth S1 = sine(@pitch)
+            pattern pa = {{ A4:4 }}
+            track ta {{ S1 plays pa }}
+            {track_b}
+            section sec {{ {section_b} }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#);
+        render(&source, 1.5)
+    };
+
+    let solo  = render_pair(false);
+    let mixed = render_pair(true);
+
+    let rms_solo  = rms(&solo);
+    let rms_mixed = rms(&mixed);
+
+    // With two sine waves at different frequencies the combined RMS should
+    // be noticeably higher than either alone.
+    assert!(
+        rms_mixed > rms_solo * 1.2,
+        "two tracks should produce more energy than one: \
+         solo={rms_solo:.4} mixed={rms_mixed:.4}"
+    );
+    // But mixing mustn't clip (the contract is ≤ 1.0 peak).
+    assert!(peak(&mixed) <= 1.0,
+        "two-track mix must not clip: peak={:.4}", peak(&mixed));
+}
+
+/// A 2-note chord `[A4, A5]:4` produces more energy than A4 alone.
+///
+/// Both voices must be active simultaneously — if voice stealing kills one
+/// the RMS would be the same as the solo.  We check that the chord RMS is
+/// at least 1.2× the solo, which is conservative: for perfectly uncorrelated
+/// equal-amplitude signals the ratio approaches √2 ≈ 1.41.
+#[test]
+fn feature_chord_two_voices_add_energy() {
+    let make = |use_chord: bool| {
+        let pattern = if use_chord { "{ [A4 A5]:4 }" } else { "{ A4:4 }" };
+        format!(r#"
+            synth S = sine(@pitch)
+            pattern p = {pattern}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    let solo  = render(&make(false), 1.5);
+    let chord = render(&make(true),  1.5);
+
+    let rms_solo  = rms(&solo);
+    let rms_chord = rms(&chord);
+
+    assert_audible_no_clip(&chord, "[A4 A5]:4 chord");
+    assert!(
+        rms_chord > rms_solo * 1.2,
+        "2-note chord should exceed solo energy by ≥20%: \
+         solo={rms_solo:.4} chord={rms_chord:.4}"
+    );
+}
+
 // ─── Sprint 418: Transpose pitch accuracy + tempo accuracy ────────────────────
 
 /// `|> transpose(12)` should double the frequency (one octave up).
