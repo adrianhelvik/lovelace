@@ -3261,3 +3261,107 @@ fn feature_pattern_silence_accepts_duration_literal() {
         "silence(1bars): second bar should be audible; got rms={rms_audible:.5}"
     );
 }
+
+// ─── Sprint 417: Pitch-frequency accuracy ─────────────────────────────────────
+//
+// No previous test directly verifies that a rendered oscillator actually
+// produces the stated pitch.  Filter-pass/reject tests only show relative
+// energy differences — a uniformly mis-tuned engine would pass them all.
+//
+// We count upward zero-crossings in a steady-state window and derive the
+// estimated frequency.  For a pure sine at F Hz, the number of upward
+// crossings in a T-second window is ≈ F·T (one per cycle).
+//
+// Expected zero crossings:
+//   A4 (440 Hz) in 0.30 s window → 440 × 0.30 = 132 ± 2% = 129–135
+//   C4 (261.6 Hz) in 0.30 s window → 261.6 × 0.30 = 78.5 ± 2% = 77–80
+
+fn count_upward_zero_crossings(samples: &[f32]) -> usize {
+    // Count positions where the signal transitions from ≤ 0 to > 0.
+    // Works on mono or the left channel of de-interleaved data.
+    samples
+        .windows(2)
+        .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+        .count()
+}
+
+/// A4 (MIDI 69) plays at 440 Hz — confirmed via zero-crossing count.
+#[test]
+fn feature_pitch_a4_is_440hz() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // 4 beats at 120 BPM = 2.0 s; render 1.0 s (captures well within note).
+    let samples = render(source, 1.0);
+
+    // Extract mono left channel from interleaved stereo in a steady-state
+    // window, well past the ADSR attack and before any release.
+    // Window: 0.15 s → 0.45 s (0.30 s duration).
+    let ch = 2_usize;
+    let lo = (0.15 * SR) as usize;
+    let hi = (0.45 * SR) as usize;
+    let left: Vec<f32> = samples[lo * ch..hi * ch]
+        .iter()
+        .copied()
+        .step_by(2)
+        .collect();
+
+    let crossings = count_upward_zero_crossings(&left);
+    let window_s  = 0.30;
+    let estimated = crossings as f64 / window_s;
+
+    // 440 Hz ± 2 %: accept 431–449.
+    let expected  = 440.0_f64;
+    let tolerance = 0.02;
+    assert!(
+        (estimated - expected).abs() / expected < tolerance,
+        "A4 should render at 440 Hz ± 2%; estimated {estimated:.1} Hz \
+         ({crossings} crossings in {window_s} s)"
+    );
+}
+
+/// C4 (MIDI 60) plays at 261.6 Hz — confirmed via zero-crossing count.
+///
+/// This verifies that the MIDI-to-frequency formula
+/// `440 × 2^((midi − 69) / 12)` is applied correctly for a note 9
+/// semitones below A4 (where the formula reduces to `440 × 2^(−9/12)`
+/// ≈ 261.6 Hz).
+#[test]
+fn feature_pitch_c4_is_261hz() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { C4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 1.0);
+
+    let ch = 2_usize;
+    let lo = (0.15 * SR) as usize;
+    let hi = (0.45 * SR) as usize;
+    let left: Vec<f32> = samples[lo * ch..hi * ch]
+        .iter()
+        .copied()
+        .step_by(2)
+        .collect();
+
+    let crossings = count_upward_zero_crossings(&left);
+    let window_s  = 0.30;
+    let estimated = crossings as f64 / window_s;
+
+    // C4 = 440 × 2^(−9/12) ≈ 261.63 Hz; accept ± 2 %.
+    let expected  = 440.0 * 2.0_f64.powf(-9.0 / 12.0);
+    let tolerance = 0.02;
+    assert!(
+        (estimated - expected).abs() / expected < tolerance,
+        "C4 should render at {expected:.1} Hz ± 2%; estimated {estimated:.1} Hz \
+         ({crossings} crossings in {window_s} s)"
+    );
+}
