@@ -1604,3 +1604,118 @@ fn feature_env_adsr_release() {
         "After full release, signal should be nearly silent: \
          after_rms={rms_silent:.4} (sustain was {rms_sustain:.4})");
 }
+
+/// swing transform — applying swing(0.8) to a pattern with eighth notes must
+/// shift the off-beat notes, producing a signal measurably different from the
+/// straight (unswung) version.
+///
+/// Uses `:0.5`-beat notes so every other note falls on an odd eighth position
+/// (offsets 0.5, 1.5, …) and gets delayed by `0.8 * 0.25 = 0.2` beats.
+#[test]
+fn feature_pattern_swing() {
+    let make = |use_swing: bool| {
+        let transform = if use_swing { "pattern ps = p |> swing(0.8)\n        track t { S plays ps }" }
+                        else          { "track t { S plays p }" };
+        format!(r#"
+            synth S = sine(@pitch)
+            pattern p = {{ A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 }}
+            {transform}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    let straight = render(&make(false), 3.0);
+    let swung    = render(&make(true),  3.0);
+
+    assert_audible_no_clip(&straight, "straight eighth notes");
+    assert_audible_no_clip(&swung,    "swung eighth notes");
+
+    // The signals must differ: swing delays the off-beats so sample-by-sample
+    // values diverge from the straight version.
+    let diff_rms: f32 = {
+        let n = straight.len().min(swung.len());
+        let sum: f32 = straight[..n].iter().zip(swung[..n].iter())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum();
+        (sum / n as f32).sqrt()
+    };
+    assert!(diff_rms > 0.001,
+        "swing(0.8) should shift off-beat note timings: diff_rms={diff_rms:.5} \
+         (straight_rms={:.4} swung_rms={:.4})", rms(&straight), rms(&swung));
+}
+
+/// quantize transform — applying quantize to an off-grid pattern (created
+/// by swing) should snap notes to the nearest grid point, producing a signal
+/// measurably different from the swung-only version.
+#[test]
+fn feature_pattern_quantize() {
+    // Build a pattern with eighth notes, apply swing to push odd notes off-grid,
+    // then quantize back.  The quantized render must differ from the swing-only.
+    let make = |transforms: &str| format!(r#"
+        synth S = sine(@pitch)
+        pattern p = {{ A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 }}
+        {transforms}
+        section sec {{ t }}
+        song s {{ ctx tempo = 120; sec }}
+        play(s)
+    "#);
+
+    let swung_only = render(&make(
+        "pattern ps = p |> swing(0.8)\ntrack t { S plays ps }"), 3.0);
+    let quantized  = render(&make(
+        "pattern ps = p |> swing(0.8)\npattern psq = ps |> quantize(0.25)\ntrack t { S plays psq }"), 3.0);
+
+    assert_audible_no_clip(&swung_only, "swung eighth notes");
+    assert_audible_no_clip(&quantized,  "swung then quantized");
+
+    // quantize must move at least some notes, producing a different signal.
+    let diff_rms: f32 = {
+        let n = swung_only.len().min(quantized.len());
+        let sum: f32 = swung_only[..n].iter().zip(quantized[..n].iter())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum();
+        (sum / n as f32).sqrt()
+    };
+    assert!(diff_rms > 0.001,
+        "quantize(0.25) on swung notes should shift timings: diff_rms={diff_rms:.5}");
+}
+
+/// humanize transform — randomised timing jitter must produce a signal
+/// different from the straight (un-humanized) version.
+#[test]
+fn feature_pattern_humanize() {
+    let make = |use_humanize: bool| {
+        let transforms = if use_humanize {
+            "pattern ph = p |> humanize(0.05, 0.2)\ntrack t { S plays ph }"
+        } else {
+            "track t { S plays p }"
+        };
+        format!(r#"
+            synth S = sine(@pitch)
+            pattern p = {{ A4:1 >> B4:1 >> C5:1 >> D5:1 >> E5:1 >> F5:1 }}
+            {transforms}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    let straight   = render(&make(false), 4.0);
+    let humanized  = render(&make(true),  4.0);
+
+    assert_audible_no_clip(&straight,  "straight pattern");
+    assert_audible_no_clip(&humanized, "humanized pattern");
+
+    // The time jitter must shift at least some notes from their original onset.
+    let diff_rms: f32 = {
+        let n = straight.len().min(humanized.len());
+        let sum: f32 = straight[..n].iter().zip(humanized[..n].iter())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum();
+        (sum / n as f32).sqrt()
+    };
+    assert!(diff_rms > 0.001,
+        "humanize(0.05, 0.2) should introduce timing/velocity jitter: diff_rms={diff_rms:.5}");
+}
