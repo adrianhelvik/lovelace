@@ -1733,11 +1733,25 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        // FM synthesis helper: fm(carrier, modulator) - connects modulator to carrier's FM input
-        // Usage: fm(saw(440), sine(880) * 200)
-        self.define_native("fm", 2, |vm, args| {
+        // FM synthesis: fm(carrier, modulator, depth_hz)
+        //
+        // Connects `modulator` to `carrier`'s FM input.  The carrier's
+        // oscillator uses `freq = base_freq + modulator_sample * depth_hz`.
+        //
+        // `depth_hz` defaults to 1000.0 — at typical oscillator amplitudes
+        // (~0.17) this gives ~170 Hz peak frequency deviation, enough for
+        // clearly audible sidebands.  Use larger values (e.g. 5000) for
+        // bright DX7-style FM timbres.
+        //
+        // Usage:
+        //   synth S = fm(sine(@pitch), sine(880hz))          — mild vibrato/bells
+        //   synth S = fm(sine(@pitch), sine(880hz), 5000)    — aggressive FM
+        self.define_native_variadic("fm", 2, 3, |vm, args| {
             let carrier = &args[0];
             let modulator = &args[1];
+            let depth_hz = args.get(2)
+                .and_then(|v| v.as_float())
+                .unwrap_or(1000.0);
 
             if let (Value::Signal(carrier_id), Value::Signal(mod_id)) = (carrier, modulator) {
                 let audio = vm.audio.as_mut()
@@ -1747,9 +1761,15 @@ impl VM {
                 let mod_node = crate::audio::NodeId(mod_id.0);
                 audio.graph.connect(mod_node, carrier_node);
 
+                // Set the carrier oscillator's fm_depth so it scales the
+                // modulator amplitude into the desired Hz deviation range.
+                if let Some(node) = audio.graph.get_node_mut(carrier_node) {
+                    node.processor.set_param("fm_depth", depth_hz as f32);
+                }
+
                 Ok(Value::Signal(SignalId(carrier_id.0)))
             } else {
-                Err(RuntimeError::new("fm() requires two signals"))
+                Err(RuntimeError::new("fm() requires two signal arguments: fm(carrier, modulator[, depth_hz])"))
             }
         });
 

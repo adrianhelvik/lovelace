@@ -2519,3 +2519,50 @@ fn feature_fx_eq_peak_boost() {
         "eq_peak(440, +12) should boost fundamental: dry_rms={:.5} boosted_rms={:.5}",
         rms(&dry), rms(&boosted));
 }
+
+// ─── FM synthesis ─────────────────────────────────────────────────────────────
+
+/// `fm(carrier, modulator)` produces audible FM sidebands.
+///
+/// Without FM depth the modulator's tiny amplitude (≈0.17) adds only a fraction
+/// of a Hz of frequency deviation — inaudible and no sidebands.  The default
+/// depth of 1000 Hz/unit gives ~170 Hz peak deviation, creating clearly audible
+/// harmonics around the carrier.
+///
+/// Verification: compare a plain sine against the FM version through an HPF
+/// that sits between the fundamental (440 Hz) and the first sideband (880 Hz).
+/// The FM output has significant energy at 880 Hz+; the plain sine does not.
+#[test]
+fn feature_osc_fm_synthesis() {
+    // Plain sine at A4 (440 Hz) through HPF(700 Hz) — almost silent.
+    let dry_src = r#"
+        synth S = sine(@pitch) -> hpf(700hz, 0.5)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    // FM: sine(440) modulated by sine(880) with default depth=1000.
+    // This produces sidebands at 440±880, 440±1760 … — energy above 700 Hz.
+    let fm_src = r#"
+        synth S = fm(sine(@pitch), sine(880hz)) -> hpf(700hz, 0.5)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+
+    let dry = render(dry_src, 1.5);
+    let fm  = render(fm_src,  1.5);
+
+    assert_audible_no_clip(&fm, "fm(sine, sine(880)) through hpf(700hz)");
+    // Ratio ≈ 2.4 in practice: FM sidebands at 880, 1320, 1760 Hz pass the
+    // HPF while the dry sine is almost completely blocked.  We use 2.0 as the
+    // threshold to give a comfortable margin.
+    assert!(rms(&fm) > rms(&dry) * 2.0,
+        "FM sidebands should greatly increase energy above HPF(700Hz): \
+         dry_rms={:.5} fm_rms={:.5}",
+        rms(&dry), rms(&fm));
+}

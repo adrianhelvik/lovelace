@@ -10,11 +10,20 @@ use crate::audio::graph::{Processor, ProcessContext};
 pub struct Saw {
     phase: f64,
     freq: f64,
+    /// FM depth: scales the modulator signal before adding to carrier frequency (Hz/unit).
+    /// Default 1.0 means the raw modulator sample value is added directly in Hz.
+    /// Set via `fm_depth` or `fm_index` parameter (e.g. via `fm(carrier, mod, 1000)`).
+    fm_depth: f64,
 }
 
 impl Saw {
     pub fn new(freq: f64) -> Self {
-        Self { phase: 0.0, freq }
+        Self { phase: 0.0, freq, fm_depth: 1.0 }
+    }
+
+    pub fn with_fm_depth(mut self, depth: f64) -> Self {
+        self.fm_depth = depth;
+        self
     }
 }
 
@@ -37,7 +46,7 @@ impl Processor for Saw {
             } else {
                 0.0
             };
-            let freq = self.freq + fm_val;
+            let freq = self.freq + fm_val * self.fm_depth;
             let phase_inc = freq / ctx.sample_rate;
 
             // Band-limited saw using polyBLEP
@@ -61,8 +70,10 @@ impl Processor for Saw {
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
-        if name == "freq" || name == "frequency" {
-            self.freq = value as f64;
+        match name {
+            "freq" | "frequency" => self.freq = value as f64,
+            "fm_depth" | "fm_index" => self.fm_depth = value as f64,
+            _ => {}
         }
     }
 
@@ -75,7 +86,7 @@ impl Processor for Saw {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Saw::new(self.freq)))
+        Some(Box::new(Saw::new(self.freq).with_fm_depth(self.fm_depth)))
     }
 }
 
@@ -83,11 +94,17 @@ impl Processor for Saw {
 pub struct Sine {
     phase: f64,
     freq: f64,
+    fm_depth: f64,
 }
 
 impl Sine {
     pub fn new(freq: f64) -> Self {
-        Self { phase: 0.0, freq }
+        Self { phase: 0.0, freq, fm_depth: 1.0 }
+    }
+
+    pub fn with_fm_depth(mut self, depth: f64) -> Self {
+        self.fm_depth = depth;
+        self
     }
 }
 
@@ -109,7 +126,7 @@ impl Processor for Sine {
             } else {
                 0.0
             };
-            let freq = self.freq + fm_val;
+            let freq = self.freq + fm_val * self.fm_depth;
             let phase_inc = freq / ctx.sample_rate;
 
             let wet = (self.phase * 2.0 * PI).sin() as f32;
@@ -129,8 +146,10 @@ impl Processor for Sine {
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
-        if name == "freq" || name == "frequency" {
-            self.freq = value as f64;
+        match name {
+            "freq" | "frequency" => self.freq = value as f64,
+            "fm_depth" | "fm_index" => self.fm_depth = value as f64,
+            _ => {}
         }
     }
 
@@ -143,7 +162,7 @@ impl Processor for Sine {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Sine::new(self.freq)))
+        Some(Box::new(Sine::new(self.freq).with_fm_depth(self.fm_depth)))
     }
 }
 
@@ -282,6 +301,7 @@ pub struct Square {
     phase: f64,
     freq: f64,
     pulse_width: f64,
+    fm_depth: f64,
 }
 
 impl Square {
@@ -290,6 +310,7 @@ impl Square {
             phase: 0.0,
             freq,
             pulse_width: 0.5,
+            fm_depth: 1.0,
         }
     }
 
@@ -298,7 +319,13 @@ impl Square {
             phase: 0.0,
             freq,
             pulse_width: pw.clamp(0.01, 0.99),
+            fm_depth: 1.0,
         }
+    }
+
+    pub fn with_fm_depth(mut self, depth: f64) -> Self {
+        self.fm_depth = depth;
+        self
     }
 }
 
@@ -319,7 +346,7 @@ impl Processor for Square {
             } else {
                 0.0
             };
-            let freq = self.freq + fm_val;
+            let freq = self.freq + fm_val * self.fm_depth;
             let phase_inc = freq / ctx.sample_rate;
 
             // Band-limited square using polyBLEP
@@ -351,6 +378,7 @@ impl Processor for Square {
         match name {
             "freq" | "frequency" => self.freq = value as f64,
             "pw" | "pulse_width" => self.pulse_width = (value as f64).clamp(0.01, 0.99),
+            "fm_depth" | "fm_index" => self.fm_depth = value as f64,
             _ => {}
         }
     }
@@ -364,7 +392,7 @@ impl Processor for Square {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Square::with_pulse_width(self.freq, self.pulse_width)))
+        Some(Box::new(Square::with_pulse_width(self.freq, self.pulse_width).with_fm_depth(self.fm_depth)))
     }
 }
 
@@ -372,11 +400,17 @@ impl Processor for Square {
 pub struct Triangle {
     phase: f64,
     freq: f64,
+    fm_depth: f64,
 }
 
 impl Triangle {
     pub fn new(freq: f64) -> Self {
-        Self { phase: 0.0, freq }
+        Self { phase: 0.0, freq, fm_depth: 1.0 }
+    }
+
+    pub fn with_fm_depth(mut self, depth: f64) -> Self {
+        self.fm_depth = depth;
+        self
     }
 }
 
@@ -397,7 +431,7 @@ impl Processor for Triangle {
             } else {
                 0.0
             };
-            let freq = self.freq + fm_val;
+            let freq = self.freq + fm_val * self.fm_depth;
             let phase_inc = freq / ctx.sample_rate;
 
             // Triangle from integrated square
@@ -423,8 +457,10 @@ impl Processor for Triangle {
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
-        if name == "freq" || name == "frequency" {
-            self.freq = value as f64;
+        match name {
+            "freq" | "frequency" => self.freq = value as f64,
+            "fm_depth" | "fm_index" => self.fm_depth = value as f64,
+            _ => {}
         }
     }
 
@@ -437,7 +473,7 @@ impl Processor for Triangle {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Triangle::new(self.freq)))
+        Some(Box::new(Triangle::new(self.freq).with_fm_depth(self.fm_depth)))
     }
 }
 
@@ -865,6 +901,8 @@ pub struct SuperSaw {
     voices: Vec<VoiceState>,
     /// Random state for phase randomization.
     random_state: u64,
+    /// FM depth: Hz of frequency deviation per unit of modulator amplitude.
+    fm_depth: f64,
 }
 
 #[derive(Clone)]
@@ -898,9 +936,15 @@ impl SuperSaw {
             mix: 1.0,
             voices: Vec::with_capacity(num_voices),
             random_state: 12345,
+            fm_depth: 1.0,
         };
         osc.init_voices();
         osc
+    }
+
+    pub fn with_fm_depth(mut self, depth: f64) -> Self {
+        self.fm_depth = depth;
+        self
     }
 
     /// Set stereo spread (0.0 = mono, 1.0 = full stereo).
@@ -1049,7 +1093,7 @@ impl Processor for SuperSaw {
             } else {
                 0.0
             };
-            let freq = self.freq + fm_val;
+            let freq = self.freq + fm_val * self.fm_depth;
 
             let mut sum = 0.0;
 
@@ -1097,6 +1141,7 @@ impl Processor for SuperSaw {
                 }
             }
             "mix" => self.mix = (value as f64).clamp(0.0, 1.0),
+            "fm_depth" | "fm_index" => self.fm_depth = value as f64,
             _ => {}
         }
     }
@@ -1117,6 +1162,7 @@ impl Processor for SuperSaw {
                 .with_spread(self.spread)
                 .with_detune_spread(self.detune_spread)
                 .with_mix(self.mix)
+                .with_fm_depth(self.fm_depth)
         ))
     }
 }
