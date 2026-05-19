@@ -261,7 +261,7 @@ impl ResolveCtx {
             Some(id) => Some(id),
             None => {
                 self.errors
-                    .push(ResolveError::new(format!("undefined: {}", name)).with_span(span));
+                    .push(ResolveError::new(format!("undefined variable: {}", name)).with_span(span));
                 None
             }
         }

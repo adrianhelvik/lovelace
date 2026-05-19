@@ -1,7 +1,6 @@
 //! FFT-based audio analysis tests for pitch verification.
 #![allow(dead_code)]
 
-use lovelace::{render_to_samples as lib_render_to_samples, RenderConfig};
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::f64::consts::PI;
 
@@ -81,18 +80,13 @@ pub fn midi_to_freq(midi: u8) -> f64 {
     440.0 * 2.0_f64.powf((midi as f64 - 69.0) / 12.0)
 }
 
-/// Render source code to samples
+/// Render source code to samples.
+///
+/// Delegates to `lovelace::debug::render_to_samples` — the canonical
+/// mono/44100 Hz helper — rather than re-implementing the same config.
 pub fn render_to_samples(source: &str, duration_secs: f64) -> Vec<f32> {
-    let config = RenderConfig {
-        sample_rate: 44100.0,
-        channels: 1, // Mono for easier analysis
-        duration_seconds: duration_secs,
-        rng_seed: None,
-    };
-
-    let samples = lib_render_to_samples(source, &config).expect("render should succeed");
-    // Clamp to [-1, 1] to match real-world DAC output behavior
-    samples.into_iter().map(|s| s.clamp(-1.0, 1.0)).collect()
+    lovelace::debug::render_to_samples(source, duration_secs)
+        .expect("render should succeed in audio_fft tests")
 }
 
 /// Extract samples for a specific time range

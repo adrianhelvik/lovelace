@@ -381,7 +381,7 @@ fn smoke_examples(query: Option<&str>) {
             let joined = parse_result
                 .errors
                 .iter()
-                .map(|e| format!("{:?}", e))
+                .map(|e| format!("{}", e))
                 .collect::<Vec<_>>()
                 .join("; ");
             failures.push(format!("{}: parser error: {}", path.display(), joined));
@@ -409,7 +409,7 @@ fn smoke_examples(query: Option<&str>) {
             Err(errs) => {
                 let joined = errs
                     .iter()
-                    .map(|e| format!("{:?}", e))
+                    .map(|e| format!("{}", e))
                     .collect::<Vec<_>>()
                     .join("; ");
                 failures.push(format!("{}: resolve error: {}", path.display(), joined));

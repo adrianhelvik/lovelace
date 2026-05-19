@@ -86,13 +86,21 @@ impl Default for RenderConfig {
     }
 }
 
-/// Render Lovelace source code to samples.
-pub fn render_to_samples(source: &str, config: &RenderConfig) -> Result<Vec<f32>, RenderError> {
+/// Parse, lower, and compile Lovelace source into a bytecode `Chunk`.
+///
+/// This is the canonical single implementation of the parse → lower → compile
+/// pipeline.  All render functions delegate here instead of duplicating the
+/// same ~20-line block four times.
+///
+/// `base_path` is forwarded to `LowerCtx::with_module_loader` so that
+/// `import` statements resolve relative to the source file's directory.
+/// Pass `None` when compiling an inline string with no file context.
+fn source_to_chunk(source: &str, base_path: Option<PathBuf>) -> Result<Chunk, RenderError> {
     let parse_result = Parser::parse(source);
     if !parse_result.errors.is_empty() {
         return Err(RenderError::Parser(
             parse_result.errors.iter()
-                .map(|e| format!("{:?}", e))
+                .map(|e| format!("{}", e))   // Display, not Debug — includes line:col
                 .collect::<Vec<_>>()
                 .join("; ")
         ));
@@ -101,17 +109,25 @@ pub fn render_to_samples(source: &str, config: &RenderConfig) -> Result<Vec<f32>
         RenderError::Parser("failed to parse program".to_string())
     })?;
 
-    let mut lower_ctx = hir::lower::LowerCtx::new();
+    let mut lower_ctx = match base_path {
+        Some(ref p) => hir::lower::LowerCtx::with_module_loader(p.clone()),
+        None => hir::lower::LowerCtx::new(),
+    };
     let hir_program = lower_ctx.lower_program(&ast).map_err(|errs| {
         RenderError::Resolve(
             errs.iter()
-                .map(|e| format!("{:?}", e))
+                .map(|e| format!("{}", e))   // Display, not Debug — includes line:col
                 .collect::<Vec<_>>()
                 .join("; ")
         )
     })?;
 
-    let chunk = compile(&hir_program)?;
+    Ok(compile(&hir_program)?)
+}
+
+/// Render Lovelace source code to samples.
+pub fn render_to_samples(source: &str, config: &RenderConfig) -> Result<Vec<f32>, RenderError> {
+    let chunk = source_to_chunk(source, None)?;
     render_chunk_to_samples(&chunk, config, None, true)
 }
 
@@ -125,31 +141,7 @@ pub fn render_file_to_samples<P: AsRef<Path>>(
     let file_path = file_path.as_ref();
     let source = std::fs::read_to_string(file_path).map_err(RenderError::Io)?;
     let base_path = file_path.parent().unwrap_or(Path::new(".")).to_path_buf();
-
-    let parse_result = Parser::parse(&source);
-    if !parse_result.errors.is_empty() {
-        return Err(RenderError::Parser(
-            parse_result.errors.iter()
-                .map(|e| format!("{:?}", e))
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
-    }
-    let ast = parse_result.ast.ok_or_else(|| {
-        RenderError::Parser("failed to parse program".to_string())
-    })?;
-
-    let mut lower_ctx = hir::lower::LowerCtx::with_module_loader(base_path.clone());
-    let hir_program = lower_ctx.lower_program(&ast).map_err(|errs| {
-        RenderError::Resolve(
-            errs.iter()
-                .map(|e| format!("{:?}", e))
-                .collect::<Vec<_>>()
-                .join("; ")
-        )
-    })?;
-
-    let chunk = compile(&hir_program)?;
+    let chunk = source_to_chunk(&source, Some(base_path.clone()))?;
     render_chunk_to_samples(&chunk, config, Some(base_path), true)
 }
 
@@ -164,31 +156,7 @@ pub fn render_file_to_samples_capped<P: AsRef<Path>>(
     let file_path = file_path.as_ref();
     let source = std::fs::read_to_string(file_path).map_err(RenderError::Io)?;
     let base_path = file_path.parent().unwrap_or(Path::new(".")).to_path_buf();
-
-    let parse_result = Parser::parse(&source);
-    if !parse_result.errors.is_empty() {
-        return Err(RenderError::Parser(
-            parse_result.errors.iter()
-                .map(|e| format!("{:?}", e))
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
-    }
-    let ast = parse_result.ast.ok_or_else(|| {
-        RenderError::Parser("failed to parse program".to_string())
-    })?;
-
-    let mut lower_ctx = hir::lower::LowerCtx::with_module_loader(base_path.clone());
-    let hir_program = lower_ctx.lower_program(&ast).map_err(|errs| {
-        RenderError::Resolve(
-            errs.iter()
-                .map(|e| format!("{:?}", e))
-                .collect::<Vec<_>>()
-                .join("; ")
-        )
-    })?;
-
-    let chunk = compile(&hir_program)?;
+    let chunk = source_to_chunk(&source, Some(base_path.clone()))?;
     render_chunk_to_samples(&chunk, config, Some(base_path), false)
 }
 
@@ -208,31 +176,7 @@ where
     let file_path = file_path.as_ref();
     let source = std::fs::read_to_string(file_path).map_err(RenderError::Io)?;
     let base_path = file_path.parent().unwrap_or(Path::new(".")).to_path_buf();
-
-    let parse_result = Parser::parse(&source);
-    if !parse_result.errors.is_empty() {
-        return Err(RenderError::Parser(
-            parse_result.errors.iter()
-                .map(|e| format!("{:?}", e))
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
-    }
-    let ast = parse_result.ast.ok_or_else(|| {
-        RenderError::Parser("failed to parse program".to_string())
-    })?;
-
-    let mut lower_ctx = hir::lower::LowerCtx::with_module_loader(base_path.clone());
-    let hir_program = lower_ctx.lower_program(&ast).map_err(|errs| {
-        RenderError::Resolve(
-            errs.iter()
-                .map(|e| format!("{:?}", e))
-                .collect::<Vec<_>>()
-                .join("; ")
-        )
-    })?;
-
-    let chunk = compile(&hir_program)?;
+    let chunk = source_to_chunk(&source, Some(base_path.clone()))?;
     render_chunk_with_callback(&chunk, config, Some(base_path), include_scheduled_tail, &mut on_block)
 }
 
