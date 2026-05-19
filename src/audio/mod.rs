@@ -93,6 +93,11 @@ pub struct TrackState {
     /// R summing node.  Paired with `bus_send_gain_node` to give each track its
     /// own stereo position independent of other tracks in the same bus.
     pub bus_send_gain_node_r: Option<graph::NodeId>,
+    /// NodeId of the `InjectableNode` used by DrumSynth tracks that are
+    /// bus-routed.  Before each `graph.process()` call the engine renders the
+    /// track's VoiceManager drums and writes them here so the graph can route
+    /// the audio through bus effects.  `None` for all other track types.
+    pub injectable_node: Option<graph::NodeId>,
 }
 
 /// Audio engine state.
@@ -338,7 +343,43 @@ impl AudioEngine {
             Some(mod_sources)
         };
 
+        // Collect active voice tracks early — before graph.process() — so the
+        // drum injection pass below knows which DrumSynth tracks have live voices.
+        // This is safe to do here: collect_active_tracks only reads voice state
+        // (events have already been dispatched above) and doesn't advance audio.
+        self.track_buffer.resize(block_size, 0.0);
+        let has_untracked = self.voices.collect_active_tracks(&mut self.active_track_ids);
+        self.active_track_flags.resize(self.tracks.len(), false);
+        self.active_track_flags.fill(false);
+        for &active_track_id in &self.active_track_ids {
+            if let Some(&track_idx) = self.track_indices.get(&active_track_id) {
+                self.active_track_flags[track_idx] = true;
+            }
+        }
+
+        // Pre-graph drum injection: render VoiceManager drums into InjectableNodes
+        // so graph.process() can route drum audio through bus effects chains.
+        for track_idx in 0..self.tracks.len() {
+            let injectable_id = match self.tracks[track_idx].injectable_node {
+                Some(id) => id,
+                None => continue,
+            };
+            let track_id = self.tracks[track_idx].track_id;
+            if self.active_track_flags.get(track_idx).copied().unwrap_or(false) {
+                self.voices.process_track(
+                    track_id,
+                    block_size,
+                    sample_rate,
+                    &mut self.track_buffer,
+                );
+            } else {
+                self.track_buffer[..block_size].fill(0.0);
+            }
+            self.graph.inject_audio(injectable_id, &self.track_buffer[..block_size]);
+        }
+
         // Process signal graph (inline expressions like `saw(440hz) -> lpf(1000)`).
+        // Injectable drum nodes are now populated so their audio flows through bus FX.
         self.graph_output_buffer.resize(block_size, 0.0);
         {
             let mut ctx = ProcessContext {
@@ -369,15 +410,8 @@ impl AudioEngine {
         self.track_mix_left_buffer.fill(0.0);
         self.track_mix_right_buffer.resize(block_size, 0.0);
         self.track_mix_right_buffer.fill(0.0);
-        self.track_buffer.resize(block_size, 0.0);
-        let has_untracked = self.voices.collect_active_tracks(&mut self.active_track_ids);
-        self.active_track_flags.resize(self.tracks.len(), false);
-        self.active_track_flags.fill(false);
-        for &active_track_id in &self.active_track_ids {
-            if let Some(&track_idx) = self.track_indices.get(&active_track_id) {
-                self.active_track_flags[track_idx] = true;
-            }
-        }
+        // track_buffer is already resized above (pre-injection pass).
+        // active_track_flags already computed above.
         let has_global_effects = !self.active_effects.is_empty();
 
         for track_idx in 0..self.tracks.len() {
@@ -979,6 +1013,7 @@ impl AudioEngine {
             routed_to_bus: false,
             bus_send_gain_node: None,
             bus_send_gain_node_r: None,
+            injectable_node: None,
         });
         self.track_indices.insert(track_id, idx);
         track_id
@@ -1038,6 +1073,28 @@ impl AudioEngine {
     pub fn set_track_synth_output(&mut self, track_id: u32, node_id: graph::NodeId) {
         if let Some(&idx) = self.track_indices.get(&track_id) {
             self.tracks[idx].synth_output_node = Some(node_id);
+            self.migrate_effects_to_graph(idx, node_id);
+        }
+    }
+
+    /// Register an `InjectableNode` as the audio source for a DrumSynth track.
+    ///
+    /// DrumSynth tracks (kick, snare, hats) render through the VoiceManager
+    /// rather than through a graph-based synth closure, so they normally can't
+    /// be wired into bus effects chains (which require `track_output_node`).
+    /// This method bridges that gap: the InjectableNode becomes the track's
+    /// graph source, receives the VoiceManager output each block via
+    /// `SignalGraph::inject_audio`, and is then processed by the normal graph
+    /// topology — enabling bus FX (compressor, transient shaper) on drums.
+    ///
+    /// Must be called before `wire_track_to_bus` so the track's
+    /// `track_output_node` is set when the bus wiring runs.
+    pub fn set_track_injectable_node(&mut self, track_id: u32, node_id: graph::NodeId) {
+        if let Some(&idx) = self.track_indices.get(&track_id) {
+            self.tracks[idx].injectable_node = Some(node_id);
+            // Migrate any owned effect processors into the graph starting from
+            // the InjectableNode so that track-level FX (reverb on snare, etc.)
+            // also run in the graph and participate in bus routing.
             self.migrate_effects_to_graph(idx, node_id);
         }
     }

@@ -1945,6 +1945,71 @@ fn feature_bus_track_volume_single_application() {
     );
 }
 
+/// DrumSynth tracks routed to a bus must have their audio processed by the bus
+/// effects chain.
+///
+/// Regression test for the pre-sprint-400 bug where `kick()`, `snare()`, and
+/// `hats()` tracks bypassed bus effects entirely.  DrumSynth instruments use
+/// the VoiceManager (no graph-based synth closure), so `wire_track_to_bus`
+/// returned false (no `track_output_node` to wire) and the bus compressor/EQ
+/// never saw drum audio.
+///
+/// Fix (sprint 400): if a DrumSynth track is bus-routed, an `InjectableNode`
+/// is created in the graph and set as the track's output.  The engine writes
+/// VoiceManager drum audio into it each block before `graph.process()`, allowing
+/// bus effects to process drum audio the same way as synthesiser tracks.
+///
+/// Verification: a kick track through a heavy compressor (ratio 10, -20 dB
+/// threshold) must be audibly quieter than a kick without the bus compressor.
+#[test]
+fn feature_drum_bus_effects_applied() {
+    // Verify that bus effects are actually applied to DrumSynth tracks routed
+    // through a bus.  We use a fast-attack compressor (attack=1ms) so the
+    // envelope detector engages within the first ~40 samples of the kick
+    // transient (rather than the ~413 samples needed at the default 10ms,
+    // which lets the kick decay before gain-reduction kicks in).
+    fn make(use_bus_compress: bool) -> String {
+        if use_bus_compress {
+            r#"
+                pattern p = { C2:2 >> r:2 }
+                track k { kick(0.5) plays p }
+                bus drum_bus {
+                    inputs: [k]
+                    -> compress(ratio: 10.0, threshold: -20db, attack: 0.001)
+                }
+                section sec { k }
+                song s { ctx tempo = 120; sec }
+                play(s)
+            "#.to_string()
+        } else {
+            r#"
+                pattern p = { C2:2 >> r:2 }
+                track k { kick(0.5) plays p }
+                section sec { k }
+                song s { ctx tempo = 120; sec }
+                play(s)
+            "#.to_string()
+        }
+    }
+
+    let dry  = render(&make(false), 2.0);
+    let comp = render(&make(true),  2.0);
+
+    assert_audible_no_clip(&dry,  "kick track direct (no bus)");
+    assert_audible_no_clip(&comp, "kick track through bus compressor");
+
+    let rms_dry  = rms(&dry);
+    let rms_comp = rms(&comp);
+
+    // Heavy compression (ratio=10, threshold=-20dB, attack=1ms) should
+    // meaningfully reduce the transient-heavy kick.  Require ≥10% RMS cut.
+    assert!(
+        rms_comp < rms_dry * 0.90,
+        "bus compressor on kick should reduce RMS by ≥10%: \
+         dry={rms_dry:.4}, compressed={rms_comp:.4}"
+    );
+}
+
 #[test]
 fn feature_bus_multi_fx_chain_is_audible() {
     // Two effects in sequence: lpf then a mild compressor.

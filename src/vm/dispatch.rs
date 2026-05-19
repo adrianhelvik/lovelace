@@ -3197,12 +3197,32 @@ impl VM {
 
         if let Some(closure) = synth_closure {
             self.setup_synth_voices(closure, track_id)?;
+        } else if matches!(&track.instrument, Value::DrumSynth { .. }) {
+            // DrumSynth tracks use the VoiceManager rather than a graph-based
+            // closure, so they normally can't be wired into bus effects chains
+            // (wire_track_to_bus requires track_output_node).  If this drum track
+            // is declared as an input to any bus, bridge the gap by creating an
+            // InjectableNode: the engine writes VoiceManager drum audio into it
+            // each block before graph.process(), letting the bus effects chain
+            // (compressor, transient shaper) see and process the drum audio.
+            let track_name = track.name.as_deref().unwrap_or("");
+            let is_bus_routed = self.bus_track_routes.values().any(|routes| {
+                routes.iter().any(|n| n == track_name)
+            });
+            if is_bus_routed {
+                let audio = self.audio.as_mut().unwrap();
+                let block_size = audio.config.block_size;
+                let node_id = audio.graph.add_node(
+                    Box::new(crate::audio::graph::InjectableNode::new(block_size)),
+                );
+                audio.set_track_injectable_node(track_id, node_id);
+            }
         }
 
         // Wire this track into any buses it has been routed to (via send() or
         // bus { inputs: [...] } declarations). This must run AFTER
-        // setup_synth_voices because wire_track_to_bus needs track_output_node,
-        // which is set by set_track_synth_voices → migrate_effects_to_graph.
+        // setup_synth_voices (or the InjectableNode setup above) because
+        // wire_track_to_bus needs track_output_node to be set.
         // When wiring succeeds, the engine's per-block process loop skips the
         // direct track accumulation and instead picks up the bus effect output.
         if let Some(track_name) = track.name.as_deref() {

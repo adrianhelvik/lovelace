@@ -103,6 +103,13 @@ pub trait Processor: Send {
         None
     }
 
+    /// Inject external audio into this processor before the graph processes it.
+    ///
+    /// Default: no-op. Only `InjectableNode` overrides this. Used by the engine
+    /// to feed VoiceManager-rendered drum audio into the graph so bus effects
+    /// can process it (sprint 400).
+    fn inject(&mut self, _src: &[f32]) {}
+
     /// Attach an embedded modulation source (e.g., an LFO for cutoff modulation).
     /// Used during voice pool template extraction to preserve modulation connections
     /// that would otherwise be lost when leaving the signal graph.
@@ -281,6 +288,71 @@ impl Processor for GainNode {
 
     /// Always report one active voice so the engine never skips the gain node
     /// while its track is still playing.
+    fn active_count(&self) -> usize {
+        1
+    }
+}
+
+/// A graph source node that receives audio injected from outside the graph.
+///
+/// Before each call to `SignalGraph::process`, the engine calls
+/// `SignalGraph::inject_audio(id, &drum_buffer)` to write the current block of
+/// audio (e.g., VoiceManager-rendered drum tracks) into this node's `pending`
+/// buffer.  When the graph processes the node, `process()` copies `pending`
+/// into `output` so downstream nodes (GainNodes, bus summing, FX chains) see
+/// the injected audio as if it came from a regular synthesiser node.
+///
+/// This bridges the VoiceManager path (DrumSynth: kick, snare, hats) and the
+/// signal-graph bus system, enabling drum bus effects (compressor, transient
+/// shaper) to process drum audio — a requirement for professional mixing.
+pub struct InjectableNode {
+    pending: Vec<f32>,
+}
+
+impl InjectableNode {
+    pub fn new(block_size: usize) -> Self {
+        Self {
+            pending: vec![0.0; block_size.max(1)],
+        }
+    }
+}
+
+impl Processor for InjectableNode {
+    fn inject(&mut self, src: &[f32]) {
+        let len = self.pending.len().min(src.len());
+        self.pending[..len].copy_from_slice(&src[..len]);
+        if len < self.pending.len() {
+            self.pending[len..].fill(0.0);
+        }
+    }
+
+    fn process(&mut self, _ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        let len = output.len().min(self.pending.len());
+        output[..len].copy_from_slice(&self.pending[..len]);
+        if len < output.len() {
+            output[len..].fill(0.0);
+        }
+    }
+
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+
+    fn reset(&mut self) {
+        self.pending.fill(0.0);
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "Injectable"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(InjectableNode {
+            pending: vec![0.0; self.pending.len()],
+        }))
+    }
+
+    /// Always report one active "voice" so the engine never skips this node
+    /// while its track is potentially still playing (the engine's skip logic
+    /// applies to VoiceManager tracks; injectable nodes use the graph fast-path).
     fn active_count(&self) -> usize {
         1
     }
@@ -572,6 +644,23 @@ impl SignalGraph {
     /// Get a node's output buffer (available after processing).
     pub fn get_node_output(&self, id: NodeId) -> Option<&[f32]> {
         self.nodes.get(&id).map(|n| n.output())
+    }
+
+    /// Inject external audio into a node's processor before `graph.process()`.
+    ///
+    /// Calls `Processor::inject(src)` on the node's processor. Only
+    /// `InjectableNode` implements this non-trivially; all other processors
+    /// ignore it. Returns `true` if the node exists.
+    ///
+    /// Used by the engine to feed VoiceManager drum-track audio into the graph
+    /// so it can propagate through bus summing nodes and bus effect chains.
+    pub fn inject_audio(&mut self, id: NodeId, src: &[f32]) -> bool {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.processor.inject(src);
+            true
+        } else {
+            false
+        }
     }
 
     /// Get all connections as (from, to) pairs.
