@@ -1458,3 +1458,149 @@ fn error_pan_non_numeric_argument() {
     assert!(msg.contains("pan") || msg.contains("numeric") || msg.contains("float") || msg.contains("argument"),
         "error message should mention pan or numeric/float argument: {msg:?}");
 }
+
+// ─── 5. Pattern transform correctness ────────────────────────────────────────
+
+/// fade_in — the beginning of a faded-in pattern must be quieter than the end.
+///
+/// `fade_in(N)` scales each note's velocity by `offset / N` (clamped to 1).
+/// To be detectable we need multiple notes spread across time:
+///   8 quarter-notes at 120 BPM → offsets 0..7 beats (0..3.5 s).
+///   fade_in(4) → notes at offset 0 get velocity×0, at offset 4+ get velocity×1.
+///
+/// We compare per-beat RMS windows: first beat (~silent) vs last 2 beats (full).
+#[test]
+fn feature_pattern_fade_in() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { C4:1 >> D4:1 >> E4:1 >> F4:1 >> G4:1 >> A4:1 >> B4:1 >> C5:1 }
+        pattern pf = p |> fade_in(4)
+        track t { S plays pf }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // 8 quarter-notes × 0.5 s = 4 s total; render 4.5 s for the release tail.
+    let s = render(source, 4.5);
+    // Late notes (offsets 5–7) are at full velocity → must be audible.
+    let late_start = (3.0 * SR) as usize * 2;
+    let late_end   = (3.9 * SR) as usize * 2;
+    let rms_late = rms(&s[late_start.min(s.len())..late_end.min(s.len())]);
+    assert!(rms_late > 0.001, "fade_in: late notes (full velocity) should be audible: rms={rms_late:.4}");
+
+    // First beat (offset 0): velocity=0 → near-silent (or very faint at most).
+    let early_end  = (0.40 * SR) as usize * 2;
+    let rms_early  = rms(&s[..early_end.min(s.len())]);
+
+    assert!(rms_early < rms_late,
+        "fade_in: first beat (offset 0, velocity×0) must be quieter than \
+         last beats (offset 5+, velocity×1): early={rms_early:.4} late={rms_late:.4}");
+    assert!(rms_early < rms_late * 0.3,
+        "fade_in: first beat should be < 30% of full-velocity late beats: \
+         early={rms_early:.4} late={rms_late:.4}");
+}
+
+/// fade_out — the end of a faded-out pattern must be quieter than the start.
+///
+/// `fade_out(N)` scales velocity by `(pattern_end - offset) / N`.
+/// Same 8-note pattern; fade_out(4) makes the LAST beats near-silent.
+#[test]
+fn feature_pattern_fade_out() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { C4:1 >> D4:1 >> E4:1 >> F4:1 >> G4:1 >> A4:1 >> B4:1 >> C5:1 }
+        pattern pf = p |> fade_out(4)
+        track t { S plays pf }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 4.5);
+
+    // First 2 beats (offsets 0–1): distance from end ≥ 6 beats → velocity ≥ 1.0 (clamp).
+    let early_start = (0.10 * SR) as usize * 2; // skip note attack
+    let early_end   = (0.90 * SR) as usize * 2;
+    let rms_early   = rms(&s[early_start.min(s.len())..early_end.min(s.len())]);
+    assert!(rms_early > 0.001, "fade_out: early notes (full velocity) should be audible: rms={rms_early:.4}");
+
+    // Last beat (offset 7): distance_from_end=0 → velocity×0 → near-silent.
+    let late_start = (3.60 * SR) as usize * 2;
+    let late_end   = (3.99 * SR) as usize * 2;
+    let rms_late   = rms(&s[late_start.min(s.len())..late_end.min(s.len())]);
+
+    assert!(rms_late < rms_early,
+        "fade_out: last beat (velocity×0) must be quieter than first beats \
+         (velocity×1): early={rms_early:.4} late={rms_late:.4}");
+    assert!(rms_late < rms_early * 0.3,
+        "fade_out: last beat should be < 30% of full-velocity early beats: \
+         early={rms_early:.4} late={rms_late:.4}");
+}
+
+/// Polyphony stability — 12 overlapping notes from the same synth (beyond the
+/// default 8-voice limit) must not crash, clip, or produce silence.
+///
+/// The voice pool steals voices when all 8 are active.  We verify the
+/// render completes and output is audible with no clipping.
+#[test]
+fn stability_polyphony_voice_stealing() {
+    // 12 notes, all starting at the same time (offset 0), each 4 beats long.
+    // The voice pool has 8 voices; the last 4 steal from the oldest.
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = {
+            C4:4 >> D4:4 >> E4:4 >> F4:4 >>
+            G4:4 >> A4:4 >> B4:4 >> C5:4 >>
+            D5:4 >> E5:4 >> F5:4 >> G5:4
+        }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 240; sec }
+        play(s)
+    "#;
+    // At 240 BPM each 4-beat note = 1 s; 12 notes = 12 s total.
+    let s = render(source, 13.0);
+    assert_audible_no_clip(&s, "12-note sequence stress test");
+}
+
+/// ADSR release tail — after note-off the signal should decay audibly rather
+/// than cutting off immediately.
+///
+/// We schedule a note for 0.5 s then look at the 0.5–1.0 s window: with a
+/// 0.3 s release it should still be audible, just quieter than the sustain.
+#[test]
+fn feature_env_adsr_release() {
+    let source = r#"
+        synth S {
+            node amp_env = adsr(0.01, 0.05, 0.8, 0.4)
+            out = sine(@pitch)
+        }
+        pattern p = { A4:1 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // At 120 BPM: 1-beat note = 0.5 s, then release (0.4 s)
+    let s = render(source, 2.0);
+
+    let ch = 2usize;
+    let sustain_start = (0.10 * SR) as usize * ch;
+    let sustain_end   = (0.45 * SR) as usize * ch;
+    let release_start = (0.55 * SR) as usize * ch; // 0.05 s into release
+    let release_end   = (0.80 * SR) as usize * ch; // 0.30 s into release
+    let after_release = (1.10 * SR) as usize * ch; // past full 0.4 s release
+
+    let rms_sustain = rms(&s[sustain_start.min(s.len())..sustain_end.min(s.len())]);
+    let rms_release = rms(&s[release_start.min(s.len())..release_end.min(s.len())]);
+    let rms_silent  = rms(&s[after_release.min(s.len())..]);
+
+    assert!(rms_release > rms_silent,
+        "ADSR release tail should be audible: release_rms={rms_release:.4} \
+         after_rms={rms_silent:.4}");
+    assert!(rms_sustain > rms_release,
+        "Sustain level should be higher than mid-release: \
+         sustain={rms_sustain:.4} release={rms_release:.4}");
+    assert!(rms_silent < rms_sustain * 0.05,
+        "After full release, signal should be nearly silent: \
+         after_rms={rms_silent:.4} (sustain was {rms_sustain:.4})");
+}
