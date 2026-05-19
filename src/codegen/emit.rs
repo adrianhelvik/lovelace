@@ -1203,7 +1203,7 @@ impl Compiler {
                 pitch,
                 duration,
                 velocity,
-                attributes: _,
+                attributes,
             } => {
                 // Handle the case where the pitch is actually a Sequence of notes
                 // (due to parser quirk where C4:1/4 >> E4:1/4 becomes a single Note with Sequence pitch)
@@ -1230,7 +1230,10 @@ impl Compiler {
                             (&pitch.node, &duration.node)
                         }
                     };
-                self.emit_note_event(actual_pitch, actual_duration, velocity, current_offset, line)?;
+                // Extract per-note pan from the note's attribute map, if present.
+                // e.g. `A4:2(pan: -0.8)` sets pan=-0.8 for just this note.
+                let pan = attributes.get("pan");
+                self.emit_note_event_with_pan(actual_pitch, actual_duration, velocity, current_offset, line, pan)?;
                 *current_offset += self.estimate_duration_beats_from_expr(actual_duration);
                 Ok(1)
             }
@@ -1489,6 +1492,23 @@ impl Compiler {
         current_offset: &f64,
         line: u32,
     ) -> Result<(), CompileError> {
+        self.emit_note_event_with_pan(pitch, duration, velocity, current_offset, line, None)
+    }
+
+    /// Emit a single note event object, with an optional per-note pan override.
+    ///
+    /// Pan is expressed as a `HirNode<HirExpr>` so it can be any expression
+    /// (float literal, `@velocity` context, etc.).  When `None`, the note
+    /// inherits the track's pan at scheduling time.
+    fn emit_note_event_with_pan(
+        &mut self,
+        pitch: &HirExpr,
+        duration: &HirExpr,
+        velocity: &Option<HirNode<HirExpr>>,
+        current_offset: &f64,
+        line: u32,
+        pan: Option<&HirNode<HirExpr>>,
+    ) -> Result<(), CompileError> {
         // Push key-value pairs for the note object
         let pitch_key = self.add_string_constant("pitch");
         self.emit_const(pitch_key, line);
@@ -1512,8 +1532,17 @@ impl Compiler {
         let offset_idx = self.chunk.add_constant(Value::Float(*current_offset));
         self.emit_const(offset_idx, line);
 
+        let num_pairs = if let Some(pan_node) = pan {
+            let pan_key = self.add_string_constant("pan");
+            self.emit_const(pan_key, line);
+            self.compile_expr(&pan_node.node, pan_node.span.start.line)?;
+            5
+        } else {
+            4
+        };
+
         self.emit_byte(OpCode::MakeObject as u8, line);
-        self.emit_u16(4, line); // 4 key-value pairs
+        self.emit_u16(num_pairs, line);
 
         Ok(())
     }

@@ -4232,6 +4232,9 @@ impl VM {
                             let velocity = obj.get("velocity").and_then(|v| v.as_float()).unwrap_or(0.8);
                             let offset = obj.get("offset").and_then(|v| v.as_float()).unwrap_or(0.0);
                             let is_rest = obj.get("rest").and_then(|v| v.as_bool()).unwrap_or(false);
+                            // Per-note pan override: emitted by `emit_note_event_with_pan` when
+                            // the note has a `(pan: N)` attribute.  Absent means use track pan.
+                            let note_pan = obj.get("pan").and_then(|v| v.as_float());
 
                             if is_rest {
                                 elements.push(PatternEvent::Rest { duration, offset });
@@ -4251,7 +4254,7 @@ impl VM {
                                     duration,
                                     velocity,
                                     offset,
-                                    pan: None,
+                                    pan: note_pan,
                                 });
                             }
                         }

@@ -770,6 +770,33 @@ fn feature_track_pan() {
         "full-left pan should dominate left channel: L={:.4} R={:.4}", rms(&left), rms(&right));
 }
 
+/// Per-note pan attribute — `A4:2(pan: -1.0)` should place the note hard-left,
+/// producing more energy in the left channel than the right.
+///
+/// Previously, the `pan` attribute was silently dropped in codegen (the
+/// `emit_note_event` function only emitted 4 fields and never read `attributes`).
+/// This test guards against that regression: if the attribute is ignored the
+/// render will be centre-panned and the L/R channels will be equal.
+#[test]
+fn feature_note_attribute_pan() {
+    // Hard-left note.  With per-note pan=-1.0 all energy should land in the L channel.
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2(pan: -1.0) }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 1.5);
+    let left:  Vec<f32> = s.iter().copied().step_by(2).collect();
+    let right: Vec<f32> = s.iter().skip(1).copied().step_by(2).collect();
+    assert_audible_no_clip(&s, "note with pan=-1.0");
+    assert!(rms(&left) > rms(&right) * 2.0,
+        "A4:2(pan:-1.0) should dominate the L channel: L={:.4} R={:.4}",
+        rms(&left), rms(&right));
+}
+
 /// Volume transform — a track at |> volume(0.1) should be much quieter than
 /// the same track at default volume.
 #[test]
