@@ -261,6 +261,40 @@ fn feature_osc_pluck() {
     assert!(rms_start > rms_end, "pluck should decay: start_rms={rms_start:.4} end_rms={rms_end:.4}");
 }
 
+/// Karplus-Strong pluck with a chord — all voices in the chord must produce
+/// audible output.  This is a regression guard for the KS initialization-order
+/// bug (freq must be set before reset so the delay line is sized correctly).
+#[test]
+fn feature_osc_pluck_chord() {
+    let source = r#"
+        synth Piano = pluck(@pitch, decay: 0.992)
+        pattern p = { [C4 E4 G4]:4 }
+        track t { Piano plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 3.0);
+    // A 3-note pluck chord should produce more energy than a single pluck note.
+    let single = render(
+        r#"
+        synth Piano = pluck(@pitch, decay: 0.992)
+        pattern p = { C4:4 }
+        track t { Piano plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+        "#,
+        3.0,
+    );
+    assert_audible_no_clip(&s, "pluck chord");
+    assert!(
+        rms(&s) > rms(&single) * 1.1,
+        "3-note pluck chord should be louder than single pluck note: chord={:.4} single={:.4}",
+        rms(&s), rms(&single)
+    );
+}
+
 // ─── 2b. Filter coverage ─────────────────────────────────────────────────────
 
 fn filter_test(osc: &str, filter: &str) -> (Vec<f32>, Vec<f32>) {
@@ -1046,6 +1080,62 @@ fn timing_sections_play_in_sequence() {
 
     assert!(rms(first) > 0.001, "first section should be audible: rms={:.4}", rms(first));
     assert!(rms(second) > 0.001, "second section should be audible: rms={:.4}", rms(second));
+}
+
+/// Tempo restore between sections — section 1 overrides tempo to 80 BPM;
+/// section 2 inherits the song-level 120 BPM (the override must not leak).
+///
+/// At 80 BPM: 4-beat note = 3.0 s (section 1 window: 0–3 s)
+/// At 120 BPM: 4-beat note = 2.0 s (section 2 starts at 3.0 s, ends at 5.0 s)
+///
+/// We verify section 2 is audible in the 3.1–4.8 s window (correct) and
+/// check that it's NOT still sounding at 5.5–6.5 s (which would happen
+/// if section 2 wrongly inherited the 80 BPM tempo from section 1 and the
+/// note lasted 3.0 s instead of 2.0 s — it would end at 6.0 s).
+#[test]
+fn timing_tempo_restore_between_sections() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p1 = { A4:4 }
+        pattern p2 = { E5:4 }
+        track t1 { S plays p1 }
+        track t2 { S plays p2 }
+        section sec1 {
+            ctx tempo = 80
+            t1
+        }
+        section sec2 { t2 }
+        song s { ctx tempo = 120; sec1 >> sec2 }
+        play(s)
+    "#;
+    let s = render(source, 7.0);
+    assert_audible_no_clip(&s, "two-section tempo-restore");
+
+    let ch = 2usize;
+
+    // Section 1: A4 at 80 BPM, 4 beats → 3.0 s
+    // Should be audible from 0.1–2.8 s.
+    let s1_lo = (0.10 * SR) as usize * ch;
+    let s1_hi = (2.80 * SR) as usize * ch;
+    let rms_s1 = rms(&s[s1_lo.min(s.len())..s1_hi.min(s.len())]);
+    assert!(rms_s1 > 0.001, "section 1 (80 BPM) must be audible 0.1–2.8 s: rms={rms_s1:.5}");
+
+    // Section 2: E5 at 120 BPM starts at 3.0 s, lasts 4 beats → 2.0 s, ends at 5.0 s.
+    // Window 3.1–4.8 s must be audible.
+    let s2_lo = (3.10 * SR) as usize * ch;
+    let s2_hi = (4.80 * SR) as usize * ch;
+    let rms_s2 = rms(&s[s2_lo.min(s.len())..s2_hi.min(s.len())]);
+    assert!(rms_s2 > 0.001, "section 2 (restored 120 BPM) must be audible 3.1–4.8 s: rms={rms_s2:.5}");
+
+    // If tempo was NOT restored (stuck at 80 BPM), section 2 note would end at 6.0 s.
+    // With correctly restored 120 BPM it ends at 5.0 s.
+    // Window 5.5–6.5 s must be near-silent (note already done at 5.0 s).
+    let tail_lo = (5.50 * SR) as usize * ch;
+    let tail_hi = (6.50 * SR) as usize * ch;
+    let rms_tail = rms(&s[tail_lo.min(s.len())..tail_hi.min(s.len())]);
+    assert!(rms_tail < 0.01,
+        "section 2 should be silent by 5.5 s (120 BPM: 4 beats = 2.0 s, ends at 5.0 s); \
+         if audible, tempo was not restored from 80 BPM: rms={rms_tail:.5}");
 }
 
 // ─── 5. Composition-critical feature tests ───────────────────────────────────
