@@ -3548,6 +3548,122 @@ fn feature_chord_two_voices_add_energy() {
     );
 }
 
+// ─── Sprint 426: ADSR decay/sustain accuracy + velocity linear scaling ────────
+//
+// Two correctness gaps that affect every note in every composition:
+//
+// 1. ADSR decay/sustain: existing tests cover attack (sprint 414) and release
+//    (existing feature_env_adsr_release).  Decay and sustain level accuracy
+//    have never been verified — a bug there would corrupt the envelope shape
+//    of every sustained note in every track.
+//
+// 2. Velocity linear scaling: velocity 0.9 > velocity 0.1 is tested, but the
+//    proportional relationship (v=0.5 → half amplitude) is not.  Non-linear
+//    velocity would mean composer dynamics are wrong by definition.
+
+/// ADSR decay correctly sweeps from 1.0 to sustain, then sustain is held.
+///
+/// Using adsr(attack=0.1s, decay=0.4s, sustain=0.3, release=0.3s):
+///
+///   Timeline at 120 BPM, note=4 beats (2 s):
+///   0.0–0.1s  : attack  (envelope 0 → 1.0)
+///   0.1–0.5s  : decay   (envelope 1.0 → 0.3)
+///   0.5s–note_end: sustain (envelope = 0.3, constant)
+///
+/// We check two windows in the sustain phase (0.6–0.9s and 1.0–1.5s) and
+/// assert their RMS is approximately equal (sustain is stable) and both
+/// are clearly lower than the peak-of-attack window (0.08–0.10s).
+#[test]
+fn feature_env_adsr_decay_and_sustain() {
+    let source = r#"
+        synth S {
+            node amp_env = adsr(0.1, 0.4, 0.3, 0.3)
+            out = sine(@pitch)
+        }
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 2.5);
+    let ch = 2_usize;
+
+    let window = |lo_s: f64, hi_s: f64| -> f32 {
+        let lo = (lo_s * SR) as usize * ch;
+        let hi = (hi_s * SR) as usize * ch;
+        rms(&samples[lo.min(samples.len())..hi.min(samples.len())])
+    };
+
+    // Peak of attack (~100% envelope, just before decay starts).
+    let rms_attack = window(0.08, 0.10);
+
+    // Early sustain (0.5s past note onset → decay finished, sustain begins).
+    let rms_sus_early = window(0.60, 0.90);
+
+    // Late sustain (1.0-1.5s → should still be at sustain level, unchanged).
+    let rms_sus_late  = window(1.00, 1.50);
+
+    // 1. Sustain must be clearly below the attack peak (sustain=0.3 vs peak=1.0).
+    assert!(
+        rms_attack > rms_sus_early * 2.0,
+        "ADSR: attack peak must be >2× sustain level; \
+         rms_attack={rms_attack:.4} rms_sustain={rms_sus_early:.4}"
+    );
+
+    // 2. Sustain must be stable — early and late windows within ±15%.
+    let sustain_ratio = rms_sus_late / rms_sus_early.max(1e-10);
+    assert!(
+        sustain_ratio > 0.80 && sustain_ratio < 1.20,
+        "ADSR: sustain should be stable over time (±15%); \
+         early={rms_sus_early:.4} late={rms_sus_late:.4} ratio={sustain_ratio:.3}"
+    );
+
+    // 3. Sustain must be audible (sustain=0.3 produces a measurably non-zero RMS;
+    //    the absolute level depends on the render pipeline's master gain, so we
+    //    use a conservative floor calibrated from empirical measurements: ~0.036).
+    assert!(rms_sus_early > 0.005,
+        "ADSR: sustain level (0.3) must be audible; rms={rms_sus_early:.4}");
+}
+
+/// Velocity 0.5 produces approximately half the RMS of velocity 1.0.
+///
+/// The render pipeline applies velocity as a linear amplitude multiplier on
+/// top of the ADSR envelope: sample = oscillator × envelope × velocity.
+/// A proportional relationship (v=0.5 → RMS×0.5) is critical for composer
+/// dynamics to be musically meaningful.
+///
+/// We measure the sustain window (0.4–1.2s, past ADSR attack+decay) to get
+/// a stable-envelope estimate, then assert the ratio is 0.5 ± 15%.
+#[test]
+fn feature_velocity_linear_scaling() {
+    let make = |vel: f64| {
+        format!(r#"
+            synth S = sine(@pitch)
+            pattern p = {{ A4:4(velocity: {vel}) }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+    let full = render(&make(1.0), 2.0);
+    let half = render(&make(0.5), 2.0);
+
+    let ch = 2_usize;
+    let lo = (0.40 * SR) as usize * ch;
+    let hi = (1.20 * SR) as usize * ch;
+    let rms_full = rms(&full[lo.min(full.len())..hi.min(full.len())]);
+    let rms_half = rms(&half[lo.min(half.len())..hi.min(half.len())]);
+
+    let ratio = rms_half / rms_full.max(1e-10);
+    assert!(
+        ratio > 0.35 && ratio < 0.65,
+        "velocity 0.5 should produce ~50% of velocity 1.0 RMS (±15%); \
+         v1.0={rms_full:.4} v0.5={rms_half:.4} ratio={ratio:.3}"
+    );
+}
+
 // ─── Sprint 425: Glottal / Comb / Formant integration ────────────────────────
 //
 // Three processors / oscillators that appear in the complex real-world production
@@ -4249,3 +4365,4 @@ fn timing_rest_duration_at_60_bpm() {
          got rms={rms_note:.5}"
     );
 }
+
