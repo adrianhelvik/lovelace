@@ -2416,3 +2416,106 @@ fn feature_fx_phaser() {
     let s = render(source, 1.5);
     assert_audible_no_clip(&s, "saw -> phaser(0.5, 0.7, 4)");
 }
+
+// ─── Pattern volume transform ─────────────────────────────────────────────────
+
+/// `|> volume(0.3)` scales every note's velocity by 0.3, producing output that
+/// is measurably quieter than the full-velocity baseline.
+///
+/// The voice engine computes `output = osc * envelope * velocity * 0.3`, so
+/// a velocity scale of 0.3 should reduce amplitude by roughly the same factor.
+/// We use a generous threshold of 0.5 to absorb non-linearity in ADSR envelopes.
+#[test]
+fn feature_pattern_volume_reduces_amplitude() {
+    let make = |level: &str| format!(r#"
+        synth S = sine(@pitch)
+        pattern p = {{ A4:2 }}
+        pattern pv = p |> volume({level})
+        track t {{ S plays pv }}
+        section sec {{ t }}
+        song song1 {{ ctx tempo = 120; sec }}
+        play(song1)
+    "#);
+
+    let full  = render(&make("1.0"), 1.5);
+    let quiet = render(&make("0.3"), 1.5);
+
+    assert_audible_no_clip(&full,  "volume(1.0) baseline");
+    assert_audible_no_clip(&quiet, "volume(0.3) output");
+    assert!(rms(&quiet) < rms(&full) * 0.6,
+        "volume(0.3) should be much quieter: full_rms={:.5} quiet_rms={:.5}",
+        rms(&full), rms(&quiet));
+}
+
+/// `|> volume(0.0)` zeroes every note's velocity, which must produce silence.
+#[test]
+fn feature_pattern_volume_silence() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        pattern pv = p |> volume(0.0)
+        track t { S plays pv }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.5);
+    assert!(rms(&s) < 0.0005,
+        "volume(0.0) must produce silence: rms={:.6}", rms(&s));
+}
+
+// ─── Tilt EQ and eq_peak ──────────────────────────────────────────────────────
+
+/// Tilt EQ with +12 dB (pivot 400 Hz, full wet) boosts high frequencies.
+///
+/// Strategy: compare a saw wave through HPF(700 Hz) with and without the tilt
+/// in-chain.  The tilt boosts everything above 400 Hz by +6 dB, so harmonics
+/// that pass the HPF should carry more energy in the tilted version.
+#[test]
+fn feature_fx_tilt_eq_boosts_highs() {
+    let make = |use_tilt: bool| {
+        let chain = if use_tilt {
+            "saw(@pitch) -> tilt(12, 400, 1.0) -> hpf(700hz, 0.5)"
+        } else {
+            "saw(@pitch) -> hpf(700hz, 0.5)"
+        };
+        format!(r#"
+            synth S = {chain}
+            pattern p = {{ A4:2 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song song1 {{ ctx tempo = 120; sec }}
+            play(song1)
+        "#)
+    };
+
+    let dry   = render(&make(false), 1.5);
+    let tilted = render(&make(true),  1.5);
+
+    assert_audible_no_clip(&tilted, "saw -> tilt(+12) -> hpf(700hz)");
+    assert!(rms(&tilted) > rms(&dry) * 1.1,
+        "tilt(+12) should boost high-freq content: dry_rms={:.5} tilted_rms={:.5}",
+        rms(&dry), rms(&tilted));
+}
+
+/// `eq_peak(440, +12, 1.0)` boosts the fundamental of a sine by +12 dB.
+/// The boosted output must be measurably louder than the unfiltered dry signal.
+#[test]
+fn feature_fx_eq_peak_boost() {
+    let make = |gain_db: i32| format!(r#"
+        synth S = sine(@pitch) -> eq_peak(440, {gain_db}, 1.0)
+        pattern p = {{ A4:2 }}
+        track t {{ S plays p }}
+        section sec {{ t }}
+        song song1 {{ ctx tempo = 120; sec }}
+        play(song1)
+    "#);
+
+    let dry     = render(&make(0),   1.5);
+    let boosted = render(&make(12),  1.5);
+
+    assert_audible_no_clip(&boosted, "sine -> eq_peak(440, +12)");
+    assert!(rms(&boosted) > rms(&dry) * 1.5,
+        "eq_peak(440, +12) should boost fundamental: dry_rms={:.5} boosted_rms={:.5}",
+        rms(&dry), rms(&boosted));
+}
