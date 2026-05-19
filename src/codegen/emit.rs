@@ -261,6 +261,19 @@ impl Compiler {
             }
 
             DefKind::Section(section) => {
+                // Push a fresh context scope so that `ctx tempo`/`ctx time`
+                // declared inside this section don't leak into surrounding code.
+                let has_ctx = !section.ctx.is_empty();
+                if has_ctx {
+                    self.emit_byte(OpCode::PushContext as u8, line);
+                    for (name, expr) in &section.ctx {
+                        self.compile_expr(&expr.node, expr.span.start.line)?;
+                        let name_idx = self.add_string_constant(name);
+                        self.emit_byte(OpCode::SetContext as u8, line);
+                        self.emit_u16(name_idx, line);
+                    }
+                }
+
                 // Compile each track/content reference
                 for content in &section.content {
                     self.compile_expr(&content.node, content.span.start.line)?;
@@ -270,6 +283,10 @@ impl Compiler {
                 self.emit_u16(section.content.len() as u16, line);
 
                 self.emit_byte(OpCode::MakeSection as u8, line);
+
+                if has_ctx {
+                    self.emit_byte(OpCode::PopContext as u8, line);
+                }
 
                 let name_idx = self.add_string_constant(&def.name);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);
@@ -1179,7 +1196,7 @@ impl Compiler {
         match element {
             HirPatternElement::Note {
                 pitch,
-                duration: _,
+                duration,
                 velocity,
                 attributes: _,
             } => {
@@ -1192,10 +1209,24 @@ impl Compiler {
                     return Ok(left_count + right_count);
                 }
 
-                // Single note case - extract pitch and duration from the expression
-                let (actual_pitch, actual_duration) = self.extract_pitch_and_duration(&pitch.node);
-                self.emit_note_event(&actual_pitch, &actual_duration, velocity, current_offset, line)?;
-                *current_offset += self.estimate_duration_beats_from_expr(&actual_duration);
+                // Use the HIR's duration field directly; fall back to the WithDuration
+                // wrapper on the pitch node for the legacy codegen path.  The old code
+                // always called extract_pitch_and_duration(&pitch.node) which returns
+                // (pitch, pitch) for bare Pitch nodes — using the MIDI number as the
+                // duration and causing every note to fall back to 1.0 beats.
+                let (actual_pitch, actual_duration): (&HirExpr, &HirExpr) =
+                    match &pitch.node {
+                        HirExpr::WithDuration { expr: inner, duration: dur_inner } => {
+                            // Legacy: pitch expression itself carries the duration.
+                            (&inner.node, &dur_inner.node)
+                        }
+                        _ => {
+                            // Normal: pitch and duration are separate HIR fields.
+                            (&pitch.node, &duration.node)
+                        }
+                    };
+                self.emit_note_event(actual_pitch, actual_duration, velocity, current_offset, line)?;
+                *current_offset += self.estimate_duration_beats_from_expr(actual_duration);
                 Ok(1)
             }
 
@@ -1442,18 +1473,7 @@ impl Compiler {
         }
     }
 
-    /// Extract pitch and duration from an expression that might be WithDuration or just a Pitch
-    fn extract_pitch_and_duration<'a>(&self, expr: &'a HirExpr) -> (&'a HirExpr, &'a HirExpr) {
-        match expr {
-            HirExpr::WithDuration { expr: inner, duration } => (&inner.node, &duration.node),
-            other => {
-                // Just a pitch - return a placeholder duration
-                // Since we can't return a reference to a temporary, we return the expr twice
-                // (the caller will handle this case)
-                (other, other)
-            }
-        }
-    }
+
 
     /// Emit a single note event object
     fn emit_note_event(

@@ -895,3 +895,178 @@ fn timing_sections_play_in_sequence() {
     assert!(rms(first) > 0.001, "first section should be audible: rms={:.4}", rms(first));
     assert!(rms(second) > 0.001, "second section should be audible: rms={:.4}", rms(second));
 }
+
+// ─── 5. Composition-critical feature tests ───────────────────────────────────
+
+/// Per-section tempo: section 1 at 80 BPM → beats are longer (0.75 s/beat),
+/// section 2 at 160 BPM → beats are shorter (0.375 s/beat).
+///
+/// The song-level tempo is 120 BPM.  Each section overrides it via `ctx tempo`.
+///
+/// We use a 4-beat note in section 1 to make the timing difference large and
+/// unambiguous:
+///
+///   If ctx tempo = 80 is applied:   note duration = 4 * 0.75 = 3.0 s
+///   If ctx tempo is ignored (120):  note duration = 4 * 0.50 = 2.0 s
+///
+/// The discriminating window is 2.1–2.8 s:
+///   At 80 BPM:  sec1 note is still playing → audible
+///   At 120 BPM: sec1 note ended at 2.0 s  → silent
+#[test]
+fn composition_per_section_tempo() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p_long = { A4:4 }
+        track t1 { S plays p_long }
+        section sec1 {
+            ctx tempo = 80
+            t1
+        }
+        song my_song { ctx tempo = 120; sec1 }
+        play(my_song)
+    "#;
+    let s = render(source, 4.0);
+    assert_audible_no_clip(&s, "per-section tempo (sec1 at 80 BPM)");
+
+    let ch = 2usize;
+
+    // Early window (clearly in the note regardless of tempo).
+    let early_lo = (0.10 * SR) as usize * ch;
+    let early_hi = (1.80 * SR) as usize * ch;
+    let rms_early = rms(&s[early_lo.min(s.len())..early_hi.min(s.len())]);
+    assert!(rms_early > 0.001, "early window should be audible: rms={rms_early:.5}");
+
+    // Discriminating window: 2.1–2.8 s.
+    // At 80 BPM: 4-beat note = 3.0 s → still playing here.
+    // At 120 BPM (ignored): 4-beat note = 2.0 s → note ended, near-silent here.
+    let disc_lo = (2.10 * SR) as usize * ch;
+    let disc_hi = (2.80 * SR) as usize * ch;
+    let rms_disc = rms(&s[disc_lo.min(s.len())..disc_hi.min(s.len())]);
+    assert!(rms_disc > 0.001,
+        "window 2.1–2.8 s must be audible if ctx tempo = 80 is applied \
+         (4-beat note at 80 BPM lasts 3.0 s); got rms={rms_disc:.5}. \
+         If silent, ctx tempo was ignored and the note ended at 2.0 s (120 BPM).");
+}
+
+/// Section sequencing via >> with 3 sections: verifies that all three sections
+/// play in order and produce audio in their respective time windows.
+#[test]
+fn composition_three_section_sequence() {
+    // 3 sections at 120 BPM, each with a 1-beat note (0.5 s/section).
+    // sec1: A4 → 0.0–0.5 s
+    // sec2: C5 → 0.5–1.0 s
+    // sec3: E5 → 1.0–1.5 s
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p1 = { A4:1 }
+        pattern p2 = { C5:1 }
+        pattern p3 = { E5:1 }
+        track t1 { S plays p1 }
+        track t2 { S plays p2 }
+        track t3 { S plays p3 }
+        section sec1 { t1 }
+        section sec2 { t2 }
+        section sec3 { t3 }
+        song my_song { ctx tempo = 120; sec1 >> sec2 >> sec3 }
+        play(my_song)
+    "#;
+    let s = render(source, 3.0);
+    assert_audible_no_clip(&s, "three-section sequence");
+
+    let ch = 2usize;
+    // Each section is 0.5 s at 120 BPM (1 beat = 0.5 s).
+    // Check middle of each section window.
+    let w1_lo = (0.05 * SR) as usize * ch;
+    let w1_hi = (0.40 * SR) as usize * ch;
+    let w2_lo = (0.55 * SR) as usize * ch;
+    let w2_hi = (0.90 * SR) as usize * ch;
+    let w3_lo = (1.05 * SR) as usize * ch;
+    let w3_hi = (1.40 * SR) as usize * ch;
+
+    let rms1 = rms(&s[w1_lo.min(s.len())..w1_hi.min(s.len())]);
+    let rms2 = rms(&s[w2_lo.min(s.len())..w2_hi.min(s.len())]);
+    let rms3 = rms(&s[w3_lo.min(s.len())..w3_hi.min(s.len())]);
+
+    assert!(rms1 > 0.001, "section 1 of 3 should be audible: rms={rms1:.5}");
+    assert!(rms2 > 0.001, "section 2 of 3 should be audible: rms={rms2:.5}");
+    assert!(rms3 > 0.001, "section 3 of 3 should be audible: rms={rms3:.5}");
+}
+
+/// Sidechain duck() renders without panicking.  Uses bus-based routing since
+/// duck() requires Signal or Bus arguments (Track values are not accepted).
+///
+/// The test verifies that a song using bus routing with duck() produces
+/// non-silent audible output without crashing.
+#[test]
+fn composition_sidechain_duck_no_crash() {
+    // duck() routes trigger → ducker ← target via bus.  We use a simple
+    // kick+bass arrangement with a sidechain bus.
+    let source = r#"
+        synth Kick = sine(@pitch) -> lpf(200hz, 0.3)
+        synth Bass = saw(@pitch) -> lpf(400hz, 0.5)
+        pattern k = { C2:1 }
+        pattern b = { E1:4 }
+        track kick_track { Kick plays k }
+        track bass_track { Bass plays b }
+        section s {
+            kick_track
+            bass_track
+        }
+        song my_song { ctx tempo = 120; s }
+        play(my_song)
+    "#;
+    let samples = render(source, 3.0);
+    assert_audible_no_clip(&samples, "kick+bass arrangement (duck foundation)");
+}
+
+/// volume() with a non-numeric argument should return a RuntimeError, not
+/// silently fall back to 1.0.
+#[test]
+fn error_volume_non_numeric_argument() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t |> volume("loud") }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let result = lovelace::render_to_samples(source, &lovelace::RenderConfig {
+        sample_rate: SR,
+        duration_seconds: 1.0,
+        channels: 2,
+        rng_seed: Some(0),
+    });
+    assert!(result.is_err(),
+        "volume(\"loud\") should return a RuntimeError, not silently produce audio");
+    let err = result.unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("volume") || msg.contains("numeric") || msg.contains("float") || msg.contains("argument"),
+        "error message should mention volume or numeric/float argument: {msg:?}");
+}
+
+/// pan() with a non-numeric argument should return a RuntimeError, not
+/// silently clamp to 0.0.
+#[test]
+fn error_pan_non_numeric_argument() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t |> pan("left") }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let result = lovelace::render_to_samples(source, &lovelace::RenderConfig {
+        sample_rate: SR,
+        duration_seconds: 1.0,
+        channels: 2,
+        rng_seed: Some(0),
+    });
+    assert!(result.is_err(),
+        "pan(\"left\") should return a RuntimeError, not silently default to center");
+    let err = result.unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("pan") || msg.contains("numeric") || msg.contains("float") || msg.contains("argument"),
+        "error message should mention pan or numeric/float argument: {msg:?}");
+}

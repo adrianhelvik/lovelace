@@ -2797,7 +2797,12 @@ impl VM {
                 );
                 obj.insert("level".to_string(), Value::Float(1.0));
             } else {
-                let level = args[0].as_float().unwrap_or(1.0);
+                let level = args[0].as_float().ok_or_else(|| {
+                    RuntimeError::new(format!(
+                        "volume() requires a numeric level argument, got {}",
+                        args[0].type_name()
+                    ))
+                })?;
                 obj.insert("level".to_string(), Value::Float(level));
             }
             let gc = vm.heap.alloc(obj);
@@ -2886,7 +2891,12 @@ impl VM {
                 );
                 obj.insert("position".to_string(), Value::Float(0.0));
             } else {
-                let position = args[0].as_float().unwrap_or(0.0).clamp(-1.0, 1.0);
+                let position = args[0].as_float().ok_or_else(|| {
+                    RuntimeError::new(format!(
+                        "pan() requires a numeric position argument, got {}",
+                        args[0].type_name()
+                    ))
+                })?.clamp(-1.0, 1.0);
                 obj.insert("position".to_string(), Value::Float(position));
             }
             let gc = vm.heap.alloc(obj);
@@ -4148,9 +4158,14 @@ impl VM {
                         }
                         _ => vec![tracks_array],
                     };
+                    // Read tempo from the context stack if one was set via
+                    // `ctx tempo = …` inside this section's body.
+                    let tempo = self.context_stack.iter().rev()
+                        .find_map(|ctx| ctx.get("tempo"))
+                        .cloned();
                     let section = SectionValue {
                         duration: None,
-                        tempo: None,
+                        tempo,
                         tracks,
                     };
                     let gc = self.heap.alloc(section);
