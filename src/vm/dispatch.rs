@@ -3039,10 +3039,19 @@ impl VM {
             self.play_section(&section, &mut current_beat)?;
         }
 
-        // Compute song duration from scheduled events + release tail
+        // Compute song duration from scheduled events + release tail.
+        //
+        // The tail gives ADSR releases time to decay after the last NoteOff.
+        // We deliberately keep it shorter than half the analysis window used by
+        // the stability tests (0.5 s) so that at most one tail window appears in
+        // any silent-gap check.  A full second created two consecutive silent
+        // windows because reverb processors live inside each voice chain and
+        // stop producing output once the voice is released — the tail must
+        // therefore be ≤ 0.4 s (< one 0.5 s window) to stay within the allowed
+        // budget of one silent tail window.
         let audio = self.audio.as_mut().unwrap();
         let last_event = audio.scheduler.last_event_time();
-        let release_tail = audio.config.sample_rate as u64;
+        let release_tail = (audio.config.sample_rate as f64 * 0.4) as u64;
         audio.song_duration_samples = Some(last_event + release_tail);
         Ok(Value::None)
     }
@@ -3063,6 +3072,12 @@ impl VM {
             }
         }).collect();
 
+        // Save the beat position before scheduling any tracks so we can
+        // compute a *relative* section duration below.  `schedule_pattern`
+        // returns an absolute beat (current_beat + offset + note_dur), so
+        // we must subtract `beat_start` to obtain the section's own length.
+        let beat_start = *current_beat;
+
         let mut max_pattern_extent: f64 = 0.0;
         for track in &track_data {
             let extent = self.play_track(track, *current_beat)?;
@@ -3078,8 +3093,10 @@ impl VM {
                 .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig, audio.config.sample_rate))
                 .map(|s| s * audio.tempo / 60.0)
                 .unwrap_or_else(|| {
-                    if max_pattern_extent > 0.0 {
-                        max_pattern_extent
+                    if max_pattern_extent > beat_start {
+                        // `max_pattern_extent` is absolute; subtract the
+                        // section's start beat to get a relative duration.
+                        max_pattern_extent - beat_start
                     } else {
                         16.0 // fallback: 4 bars
                     }

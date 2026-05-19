@@ -86,11 +86,19 @@ impl SynthVoice {
             self.release_samples = (release * sample_rate) as u64;
         }
 
-        // Set frequency on the first processor (oscillator)
+        // Set frequency on the first processor (oscillator).
+        //
+        // ORDER MATTERS for Karplus-Strong (Pluck): `set_param("freq")` calls
+        // `rebuild_delay_line()`, which resizes the delay buffer to the new
+        // frequency's period length.  If we called `reset()` first, it would
+        // excite the OLD-sized buffer; then `rebuild_delay_line()` would extend
+        // it with zeros, leaving the tail of every KS period silent for the
+        // rest of the note.  Setting freq first ensures `reset()` / `excite()`
+        // fills the correctly-sized delay line.
         let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0) / 12.0);
         if let Some(osc) = self.chain.first_mut() {
-            osc.reset();
             osc.set_param("freq", freq as f32);
+            osc.reset();
         }
     }
 

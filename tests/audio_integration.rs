@@ -1042,3 +1042,181 @@ fn test_two_track_mix_sums_without_clipping() {
         peak
     );
 }
+
+#[test]
+#[ignore]
+fn test_sketch01_diagnosis() {
+    use lovelace::{render_to_samples, render_file_to_samples_capped, RenderConfig};
+
+    let cfg3s = RenderConfig { sample_rate: 44100.0, duration_seconds: 3.0, channels: 2, rng_seed: Some(42) };
+    let cfg7s = RenderConfig { sample_rate: 44100.0, duration_seconds: 7.0, channels: 2, rng_seed: Some(42) };
+
+    // 1: file-based capped render at 3s (the failing case)
+    match render_file_to_samples_capped("examples/sketches/01_northern_light.lace", &cfg3s) {
+        Ok(s) => {
+            let rms: f32 = (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+            println!("[capped3s file] len={}, rms={:.6}", s.len(), rms);
+        }
+        Err(e) => println!("[capped3s file] FAILED: {}", e),
+    }
+
+    // 2: file-based capped render at 7s
+    match render_file_to_samples_capped("examples/sketches/01_northern_light.lace", &cfg7s) {
+        Ok(s) => {
+            let rms: f32 = (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+            println!("[capped7s file] len={}, rms={:.6}", s.len(), rms);
+        }
+        Err(e) => println!("[capped7s file] FAILED: {}", e),
+    }
+
+    // 3: Piano with @pitch (not fixed 220hz), capped at 3s
+    let piano_pitch = r#"
+        synth Piano = pluck(@pitch, decay: 0.992, damping: 0.42, excite: 0.86)
+          -> hpf(120hz, 0.10)
+          -> reverb(0.88, 0.24, 0.30, 0.86)
+        pattern p = { [E3 G3 B3]:4 >> [C3 E3 G3]:4 }
+        track t { Piano plays p }
+        section sec { t }
+        song s { ctx tempo = 72; ctx time = 4/4; sec }
+        play(s)
+    "#;
+    match render_to_samples(piano_pitch, &cfg3s) {
+        Ok(s) => {
+            let rms: f32 = (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+            println!("[piano-@pitch inline 3s] len={}, rms={:.6}", s.len(), rms);
+        }
+        Err(e) => println!("[piano-@pitch inline 3s] FAILED: {}", e),
+    }
+
+    // 4: Check if first 3s of the inline tail render contains audio
+    let source = std::fs::read_to_string("examples/sketches/01_northern_light.lace").unwrap();
+    match render_to_samples(&source, &cfg3s) {
+        Ok(s) => {
+            let rms_first_3s: f32 = {
+                let n = (3.0 * 44100.0 * 2.0) as usize;
+                let slice = &s[..n.min(s.len())];
+                (slice.iter().map(|x| x * x).sum::<f32>() / slice.len() as f32).sqrt()
+            };
+            println!("[inline full, first 3s window] len={}, rms_first_3s={:.6}", s.len(), rms_first_3s);
+        }
+        Err(e) => println!("[inline full, first 3s] FAILED: {}", e),
+    }
+}
+
+#[test]
+#[ignore]
+fn test_sketch01_piano_only_capped() {
+    // Test: Does the Piano synth from sketch_01 produce audio in a 3s capped render?
+    // This uses `render_file_to_blocks` which also uses include_scheduled_tail=false
+    // but lets us inspect EACH BLOCK separately.
+    use lovelace::{render_to_samples, RenderConfig};
+
+    let cfg = RenderConfig {
+        sample_rate: 44100.0,
+        duration_seconds: 3.0,
+        channels: 2,
+        rng_seed: Some(42),
+    };
+
+    // Inline source with Piano (no formant/vibrato)
+    // Simulate the exact same synth as sketch_01 Piano track
+    let source = r#"
+        const BPM = 72
+        synth Piano = pluck(220hz, decay: 0.992, damping: 0.42, excite: 0.86)
+          -> hpf(120hz, 0.10)
+          -> reverb(0.88, 0.24, 0.30, 0.86)
+        pattern chords_verse = { [E3 G3 B3]:4 >> [C3 E3 G3]:4 >> [A2 C3 E3]:4 >> [B2 D#3 F#3]:4 }
+        track piano_v_track { Piano plays chords_verse }
+        section intro { piano_v_track }
+        song s { ctx tempo = BPM; ctx time = 4/4; intro }
+        play(s)
+    "#;
+    match render_to_samples(source, &cfg) {
+        Ok(s) => {
+            // Check overall RMS
+            let rms: f32 = (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+            // Check first block (first 512 stereo samples = 256 frames)
+            let first_block_rms: f32 = {
+                let b = &s[..512.min(s.len())];
+                (b.iter().map(|x| x * x).sum::<f32>() / b.len() as f32).sqrt()
+            };
+            println!("[piano-only-capped] len={}, overall_rms={:.6}, first_block_rms={:.6}", s.len(), rms, first_block_rms);
+        }
+        Err(e) => println!("[piano-only-capped] FAILED: {}", e),
+    }
+
+    // Now with @pitch instead of 220hz
+    let source2 = r#"
+        const BPM = 72
+        synth Piano = pluck(@pitch, decay: 0.992, damping: 0.42, excite: 0.86)
+          -> hpf(120hz, 0.10)
+          -> reverb(0.88, 0.24, 0.30, 0.86)
+        pattern chords_verse = { [E3 G3 B3]:4 >> [C3 E3 G3]:4 >> [A2 C3 E3]:4 >> [B2 D#3 F#3]:4 }
+        track piano_v_track { Piano plays chords_verse }
+        section intro { piano_v_track }
+        song s { ctx tempo = BPM; ctx time = 4/4; intro }
+        play(s)
+    "#;
+    match render_to_samples(source2, &cfg) {
+        Ok(s) => {
+            let rms: f32 = (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+            let first_block_rms: f32 = {
+                let b = &s[..512.min(s.len())];
+                (b.iter().map(|x| x * x).sum::<f32>() / b.len() as f32).sqrt()
+            };
+            println!("[piano-@pitch-capped] len={}, overall_rms={:.6}, first_block_rms={:.6}", s.len(), rms, first_block_rms);
+        }
+        Err(e) => println!("[piano-@pitch-capped] FAILED: {}", e),
+    }
+}
+
+#[test]
+#[ignore]
+fn test_72bpm_note_timing() {
+    use lovelace::{render_to_samples, RenderConfig};
+    
+    let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 3.0, channels: 2, rng_seed: Some(42) };
+
+    // Simple sine at 72 BPM - note starts at beat 0
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 72; ctx time = 4/4; sec }
+        play(s)
+    "#;
+    match render_to_samples(source, &cfg) {
+        Ok(s) => {
+            let rms_first3s: f32 = {
+                let n = (3.0 * 44100.0 * 2.0) as usize;
+                let slice = &s[..n.min(s.len())];
+                (slice.iter().map(|x| x * x).sum::<f32>() / slice.len() as f32).sqrt()
+            };
+            let rms_total: f32 = (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+            println!("[sine-72bpm-beat0] len={}, rms_total={:.6}, rms_first3s={:.6}", s.len(), rms_total, rms_first3s);
+        }
+        Err(e) => println!("[sine-72bpm-beat0] FAILED: {}", e),
+    }
+    
+    // Same but at 120 BPM
+    let source120 = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; ctx time = 4/4; sec }
+        play(s)
+    "#;
+    match render_to_samples(source120, &cfg) {
+        Ok(s) => {
+            let rms_first3s: f32 = {
+                let n = (3.0 * 44100.0 * 2.0) as usize;
+                let slice = &s[..n.min(s.len())];
+                (slice.iter().map(|x| x * x).sum::<f32>() / slice.len() as f32).sqrt()
+            };
+            println!("[sine-120bpm-beat0] len={}, rms_first3s={:.6}", s.len(), rms_first3s);
+        }
+        Err(e) => println!("[sine-120bpm-beat0] FAILED: {}", e),
+    }
+}

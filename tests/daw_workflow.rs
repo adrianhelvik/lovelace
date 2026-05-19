@@ -1,0 +1,897 @@
+//! DAW workflow validation — proves Lovelace is correct enough for professional
+//! digital composition.
+//!
+//! Four categories of evidence:
+//!
+//! 1. **Real-world composition rendering** — smoke-render every example in
+//!    `examples/` that is syntactically valid.  Verifies that realistic,
+//!    multi-section, multi-track songs compile and produce non-silent audio
+//!    without panicking or clipping.
+//!
+//! 2. **Feature coverage** — one canonical test per synthesis primitive
+//!    (oscillator, filter, envelope, effect).  Each test checks that the
+//!    feature actually does something to the signal (changes amplitude,
+//!    introduces spectral content, etc.) so a silently-broken node can't hide.
+//!
+//! 3. **Performance and stability** — render a complex multi-track piece for
+//!    10 seconds and verify the output is non-silent throughout, never clips,
+//!    and stays in a reasonable amplitude range (no unbounded growth).
+//!
+//! 4. **Timing accuracy** — verify that notes appear at the sample positions
+//!    the scheduler predicts, not arbitrarily late.
+
+use lovelace::{render_to_samples, render_file_to_samples_capped, RenderConfig};
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+const SR: f64 = 44100.0;
+
+fn cfg(secs: f64) -> RenderConfig {
+    RenderConfig {
+        sample_rate: SR,
+        duration_seconds: secs,
+        channels: 2,
+        rng_seed: Some(0xDA7_5EED),
+    }
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+fn peak(samples: &[f32]) -> f32 {
+    samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max)
+}
+
+/// Render inline source or panic with a readable message.
+fn render(source: &str, secs: f64) -> Vec<f32> {
+    render_to_samples(source, &cfg(secs))
+        .unwrap_or_else(|e| panic!("render failed: {e}"))
+}
+
+/// Render a file or panic.
+fn render_file(path: &str, secs: f64) -> Vec<f32> {
+    render_file_to_samples_capped(path, &cfg(secs))
+        .unwrap_or_else(|e| panic!("render of {path:?} failed: {e}"))
+}
+
+/// Assert the block is audible and not clipping.
+#[track_caller]
+fn assert_audible_no_clip(samples: &[f32], ctx: &str) {
+    let r = rms(samples);
+    let p = peak(samples);
+    assert!(r > 0.001, "{ctx}: expected audible output, got rms={r:.6}");
+    assert!(p <= 1.0, "{ctx}: master bus must not clip, got peak={p:.4}");
+}
+
+// ─── 1. Real-world composition smoke tests ────────────────────────────────────
+
+/// Scary Monsters dubstep arrangement — 19 sections, 18 tracks, LFO-modulated
+/// filters, multi-voice polyphony.  The definitive multi-section stress test.
+#[test]
+fn realworld_scary_monsters() {
+    let samples = render_file("examples/scary_monsters/song.lace", 3.0);
+    assert_audible_no_clip(&samples, "scary_monsters");
+    assert!(samples.len() >= (3.0 * SR) as usize - 512,
+        "should render close to the requested duration");
+}
+
+/// Complex pop production — 60+ patterns, 50+ tracks, multi-bus routing, ducking.
+#[test]
+fn realworld_complex_pop_production() {
+    let samples = render_file("examples/pop_song/complex_production.lace", 2.0);
+    assert_audible_no_clip(&samples, "complex_production");
+}
+
+/// Sketch 01 — Nordic synth-pop ballad with Karplus-Strong piano, supersaw
+/// pads, formant voice, kick/bass/melody track layout across intro/verse/chorus.
+#[test]
+fn realworld_sketch_01_northern_light() {
+    let samples = render_file("examples/sketches/01_northern_light.lace", 3.0);
+    assert_audible_no_clip(&samples, "sketch_01_northern_light");
+}
+
+/// Debugging helper for isolating the chord+pluck silence bug.
+/// Runs only when LOVELACE_CHORD_DEBUG env var is set.
+#[test]
+fn debug_chord_pluck_silence() {
+    if std::env::var("LOVELACE_CHORD_DEBUG").is_err() { return; }
+    let n = (3.0 * SR * 2.0) as usize;
+
+    // A: single chord with pluck chain at 72 BPM
+    let a = render(r#"
+        synth Piano = pluck(220hz, decay: 0.992) -> hpf(120hz, 0.10) -> reverb(0.88, 0.24, 0.30, 0.86)
+        pattern p = { [E3 G3 B3]:4 }
+        track t { Piano plays p }
+        section s { t }
+        song song1 { ctx tempo = 72; s }
+        play(song1)
+    "#, 3.0);
+    eprintln!("A: single_chord+pluck+72BPM: first3s={:.6} full={:.6}", rms(&a[..a.len().min(n)]), rms(&a));
+
+    // B: two chords >> with sine at 72 BPM
+    let b = render(r#"
+        synth S = sine(@pitch)
+        pattern p = { [E3 G3 B3]:4 >> [C3 E3 G3]:4 }
+        track t { S plays p }
+        section s { t }
+        song song1 { ctx tempo = 72; s }
+        play(song1)
+    "#, 3.0);
+    eprintln!("B: two_chords+sine+72BPM: first3s={:.6} full={:.6}", rms(&b[..b.len().min(n)]), rms(&b));
+
+    // C: two chords >> with pluck chain at 120 BPM
+    let c = render(r#"
+        synth Piano = pluck(220hz, decay: 0.992) -> hpf(120hz, 0.10) -> reverb(0.88, 0.24, 0.30, 0.86)
+        pattern p = { [E3 G3 B3]:4 >> [C3 E3 G3]:4 }
+        track t { Piano plays p }
+        section s { t }
+        song song1 { ctx tempo = 120; s }
+        play(song1)
+    "#, 3.0);
+    eprintln!("C: two_chords+pluck+120BPM: first3s={:.6} full={:.6}", rms(&c[..c.len().min(n)]), rms(&c));
+
+    // D: single note with pluck at 72 BPM (known to work)
+    let d = render(r#"
+        synth Piano = pluck(220hz, decay: 0.992) -> hpf(120hz, 0.10) -> reverb(0.88, 0.24, 0.30, 0.86)
+        pattern p = { E3:4 }
+        track t { Piano plays p }
+        section s { t }
+        song song1 { ctx tempo = 72; s }
+        play(song1)
+    "#, 3.0);
+    eprintln!("D: single_note+pluck+72BPM: first3s={:.6} full={:.6}", rms(&d[..d.len().min(n)]), rms(&d));
+}
+
+/// Sketch 02 — Festival EDM drop with supersaw stack, ladder filter, 4-on-the-
+/// floor kick, snare backbeat, and eight-note hats.
+#[test]
+fn realworld_sketch_02_aurora_drop() {
+    let samples = render_file("examples/sketches/02_aurora_drop.lace", 3.0);
+    assert_audible_no_clip(&samples, "sketch_02_aurora_drop");
+}
+
+/// Sketch 03 — Theatrical bombast, D-minor, key-change to Eb-minor in the
+/// final chorus.  Tests pitch transposition across sections.
+#[test]
+fn realworld_sketch_03_ash_phoenix() {
+    let samples = render_file("examples/sketches/03_ash_phoenix.lace", 3.0);
+    assert_audible_no_clip(&samples, "sketch_03_ash_phoenix");
+}
+
+/// Sketch 04 — Fjord-folk, 6/8 feel.
+#[test]
+fn realworld_sketch_04_fjordsong() {
+    let samples = render_file("examples/sketches/04_fjordsong.lace", 3.0);
+    assert_audible_no_clip(&samples, "sketch_04_fjordsong");
+}
+
+/// Sketch 05 — Switchback / high-energy sketch.
+#[test]
+fn realworld_sketch_05_switchback() {
+    let samples = render_file("examples/sketches/05_switchback.lace", 3.0);
+    assert_audible_no_clip(&samples, "sketch_05_switchback");
+}
+
+/// Sketch 06 — Circle / ambient-loop sketch.
+#[test]
+fn realworld_sketch_06_circle() {
+    let samples = render_file("examples/sketches/06_circle.lace", 3.0);
+    assert_audible_no_clip(&samples, "sketch_06_circle");
+}
+
+// ─── 2a. Oscillator coverage ─────────────────────────────────────────────────
+
+/// A note through each oscillator type should be audible, distinct from silence,
+/// and within the ±1.0 master bus contract.
+
+fn osc_test(osc_expr: &str) -> Vec<f32> {
+    let source = format!(
+        r#"
+        synth S = {osc_expr}
+        pattern p = {{ A4:2 }}
+        track t {{ S plays p }}
+        section sec {{ t }}
+        song song1 {{ ctx tempo = 120; sec }}
+        play(song1)
+        "#
+    );
+    render(&source, 1.5)
+}
+
+#[test]
+fn feature_osc_sine() {
+    let s = osc_test("sine(@pitch)");
+    assert_audible_no_clip(&s, "sine oscillator");
+}
+
+#[test]
+fn feature_osc_saw() {
+    let s = osc_test("saw(@pitch)");
+    assert_audible_no_clip(&s, "saw oscillator");
+}
+
+#[test]
+fn feature_osc_square() {
+    let s = osc_test("square(@pitch)");
+    assert_audible_no_clip(&s, "square oscillator");
+}
+
+#[test]
+fn feature_osc_triangle() {
+    let s = osc_test("triangle(@pitch)");
+    assert_audible_no_clip(&s, "triangle oscillator");
+}
+
+#[test]
+fn feature_osc_noise() {
+    // Noise has no pitch; use its waveform type directly.
+    let source = r#"
+        synth S = noise("white")
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.0);
+    assert_audible_no_clip(&s, "white noise");
+}
+
+/// Supersaw (detuned unison saw) should be louder/richer than a single saw for
+/// the same note — test that it produces non-zero output.
+#[test]
+fn feature_osc_supersaw() {
+    let s = osc_test("supersaw(@pitch, 5, 15, 0.7)");
+    assert_audible_no_clip(&s, "supersaw oscillator");
+}
+
+/// Karplus-Strong pluck — characteristic decaying resonance.
+#[test]
+fn feature_osc_pluck() {
+    let s = osc_test("pluck(@pitch, decay: 0.992, damping: 0.4, excite: 0.9)");
+    assert_audible_no_clip(&s, "pluck (karplus-strong)");
+    // Pluck should decay: the second half of the render should be quieter.
+    let half = s.len() / 2;
+    let rms_start = rms(&s[..half]);
+    let rms_end   = rms(&s[half..]);
+    assert!(rms_start > rms_end, "pluck should decay: start_rms={rms_start:.4} end_rms={rms_end:.4}");
+}
+
+// ─── 2b. Filter coverage ─────────────────────────────────────────────────────
+
+fn filter_test(osc: &str, filter: &str) -> (Vec<f32>, Vec<f32>) {
+    let dry = osc_test(osc);
+    let source = format!(
+        r#"
+        synth S = {osc} -> {filter}
+        pattern p = {{ A4:2 }}
+        track t {{ S plays p }}
+        section sec {{ t }}
+        song song1 {{ ctx tempo = 120; sec }}
+        play(song1)
+        "#
+    );
+    let wet = render(&source, 1.5);
+    (dry, wet)
+}
+
+/// LPF should reduce high-frequency content — the filtered saw should have
+/// lower RMS than the raw saw (because low-pass removes partials above cutoff).
+#[test]
+fn feature_filter_lpf() {
+    // Use a very low cutoff so the difference is obvious.
+    let (dry, wet) = filter_test("saw(@pitch)", "lpf(300hz, 0.5)");
+    assert_audible_no_clip(&wet, "saw -> lpf(300hz)");
+    assert!(rms(&wet) < rms(&dry) * 0.9,
+        "lpf(300hz) should reduce RMS compared to dry saw: dry={:.4} wet={:.4}",
+        rms(&dry), rms(&wet));
+}
+
+/// HPF should reduce low-frequency content — the filtered sine should be near-
+/// silent when the cutoff is above the fundamental.
+#[test]
+fn feature_filter_hpf() {
+    // Cutoff well above A4 (440 Hz) should cut nearly all fundamental energy.
+    let (_, wet) = filter_test("sine(@pitch)", "hpf(2000hz, 0.5)");
+    // Should be very quiet but not completely silent (some numeric residual OK).
+    let p = peak(&wet);
+    assert!(p < 0.05,
+        "hpf(2000hz) above A4 should nearly silence a sine: peak={p:.5}");
+}
+
+/// BPF should produce output — mid-range band-pass on a noise source.
+#[test]
+fn feature_filter_bpf() {
+    let source = r#"
+        synth S = noise("white") -> bpf(1000hz, 2.0)
+        pattern p = { A4:1 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.0);
+    assert_audible_no_clip(&s, "noise -> bpf");
+}
+
+/// SVF (state-variable filter) should pass signal through.
+#[test]
+fn feature_filter_svf() {
+    let (_, wet) = filter_test("saw(@pitch)", "svf(800hz, 0.7)");
+    assert_audible_no_clip(&wet, "saw -> svf");
+}
+
+// ─── 2c. Effects coverage ────────────────────────────────────────────────────
+
+/// Reverb adds a "tail" — the signal should be non-zero after the note ends.
+#[test]
+fn feature_fx_reverb() {
+    let source = r#"
+        synth S = sine(@pitch) -> reverb(1.5, 0.5, 0.8)
+        pattern p = { A4:1 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    // Render long enough that a 1.5 s reverb tail is visible
+    let s = render(source, 3.0);
+    let note_end_sample = ((60.0 / 120.0) * SR as f64) as usize; // 1 beat @ 120bpm
+    let tail = &s[note_end_sample.min(s.len() / 2)..];
+    assert!(rms(tail) > 0.0001,
+        "reverb should produce a tail after the note; tail_rms={:.6}", rms(tail));
+    assert_audible_no_clip(&s, "sine -> reverb");
+}
+
+/// Delay adds echo energy during a sustained note.
+///
+/// Architecture note: in the current voice-pool model the delay lives *inside*
+/// the voice chain, so its feedback tail is cut when the ADSR release expires
+/// (~100 ms after note-off).  A post-note late-window check would therefore
+/// always be silent.  Instead we verify that the echo within the note itself
+/// makes the 150–300 ms window measurably louder than a dry reference at the
+/// same time point.
+#[test]
+fn feature_fx_delay() {
+    // 0.125 s delay ⇒ first echo lands at 125 ms, well within the 2-beat note
+    let dry_src = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let wet_src = r#"
+        synth S = sine(@pitch) -> delay(0.125, 0.6, 0.5)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let dry = render(dry_src, 2.0);
+    let wet = render(wet_src, 2.0);
+
+    assert_audible_no_clip(&wet, "sine -> delay");
+
+    // Echo window: 150–300 ms (stereo sample indices).
+    // The first echo arrives at 125 ms; by 150 ms it has fully landed.
+    let echo_lo = (0.150 * SR) as usize * 2;
+    let echo_hi = (0.300 * SR) as usize * 2;
+    let rms_dry = rms(&dry[echo_lo.min(dry.len())..echo_hi.min(dry.len())]);
+    let rms_wet = rms(&wet[echo_lo.min(wet.len())..echo_hi.min(wet.len())]);
+    assert!(
+        rms_wet > rms_dry * 1.05,
+        "delay echo should boost energy in 150–300 ms window: \
+         wet={rms_wet:.5} dry={rms_dry:.5}"
+    );
+}
+
+/// Chorus adds subtle detuning — the output should be non-silent.
+#[test]
+fn feature_fx_chorus() {
+    let source = r#"
+        synth S = saw(@pitch) -> chorus(0.5, 6.0, 0.4)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.5);
+    assert_audible_no_clip(&s, "saw -> chorus");
+}
+
+/// Drive (soft saturation) — signal should remain bounded and audible.
+#[test]
+fn feature_fx_drive() {
+    let source = r#"
+        synth S = saw(@pitch) -> drive(2.0)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.5);
+    assert_audible_no_clip(&s, "saw -> drive");
+}
+
+/// Compressor should not produce clipping even on loud transients.
+#[test]
+fn feature_fx_compress() {
+    let source = r#"
+        synth S = square(@pitch) -> compress(0.0, 4.0, 0.001, 0.1)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 1.5);
+    assert_audible_no_clip(&s, "square -> compress");
+}
+
+// ─── 2d. Envelope coverage ───────────────────────────────────────────────────
+
+/// ADSR envelope — the note should swell (attack) and then settle at sustain.
+/// We verify by checking that the first 100 ms (deep in a 0.5 s attack ramp)
+/// is quieter than the sustain window that begins after attack + decay finish.
+#[test]
+fn feature_env_adsr_attack() {
+    // The ADSR node MUST be named `amp_env`; that is the only name the HIR
+    // metadata extractor recognises.  Using any other name (e.g. `env`) leaves
+    // `synth_adsr = None` and the SynthVoice keeps its 10 ms default attack.
+    //
+    // `out = sine(@pitch)` (without multiplying by amp_env) is intentional:
+    // amp_env is metadata — it configures the SynthVoice's built-in ADSR ramp
+    // applied AFTER the signal chain.  The chain itself is just the sine.
+    let source = r#"
+        synth S {
+            node amp_env = adsr(0.5, 0.1, 0.8, 0.3)
+            out = sine(@pitch)
+        }
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 4.0);
+    assert_audible_no_clip(&s, "sine with 0.5 s adsr attack");
+
+    // ALL stereo-index conversions must multiply by channels (2) because
+    // the output is interleaved L/R.  1 s at 44100 Hz stereo = 88200 elements.
+    //
+    // early window  0–100 ms  → attack ~20% complete → lower amplitude
+    // sustain window 650–1500 ms → past attack(0.5s)+decay(0.1s) → envelope=0.8
+    let ch = 2usize;
+    let early_end     = (SR * 0.10) as usize * ch;  // 8820 stereo samples
+    let sustain_start = (SR * 0.65) as usize * ch;  // 57330 stereo samples
+    let sustain_end   = (SR * 1.50) as usize * ch;  // 132300 stereo samples
+    let rms_early   = rms(&s[..early_end.min(s.len())]);
+    let rms_sustain = rms(&s[sustain_start.min(s.len())..sustain_end.min(s.len())]);
+    assert!(
+        rms_early < rms_sustain,
+        "0.5 s attack: early window must be quieter than sustain: \
+         early_rms={rms_early:.4} sustain_rms={rms_sustain:.4}"
+    );
+}
+
+/// LFO modulation — a saw through an LFO-modulated filter should produce
+/// amplitude variation (the filter opening/closing is audible).
+#[test]
+fn feature_mod_lfo() {
+    let source = r#"
+        synth S {
+            node my_lfo = lfo(4, "sine")
+            out = saw(@pitch) -> lpf_mod(500, my_lfo, 1500, 0.6)
+        }
+        pattern p = { A3:8 }
+        track t { S plays p }
+        section sec { t }
+        song song1 { ctx tempo = 120; sec }
+        play(song1)
+    "#;
+    let s = render(source, 4.0);
+    assert_audible_no_clip(&s, "saw -> lpf_mod with lfo");
+    // The signal should vary over time (LFO creates amplitude changes)
+    // Compare RMS of first and last quarter — they should differ noticeably
+    let q = s.len() / 4;
+    let rms_q1 = rms(&s[..q]);
+    let rms_q4 = rms(&s[3 * q..]);
+    // Not strictly guaranteed which quarter is louder, but they must differ
+    let diff = (rms_q1 - rms_q4).abs();
+    assert!(diff > 0.001,
+        "LFO should create time-varying amplitude: q1_rms={rms_q1:.4} q4_rms={rms_q4:.4}");
+}
+
+// ─── 2e. Pattern feature coverage ────────────────────────────────────────────
+
+/// Chord (simultaneous notes) — a chord should have more energy than a single
+/// note with the same instrument.
+#[test]
+fn feature_pattern_chord() {
+    let single = render(
+        r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+        "#,
+        2.0,
+    );
+    let chord = render(
+        r#"
+        synth S = sine(@pitch)
+        pattern p = { [A4 C5 E5]:2 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+        "#,
+        2.0,
+    );
+    assert_audible_no_clip(&chord, "chord pattern");
+    // A 3-note chord should have more energy than a single note
+    assert!(rms(&chord) > rms(&single) * 1.1,
+        "3-note chord should be louder than single note: chord_rms={:.4} single_rms={:.4}",
+        rms(&chord), rms(&single));
+}
+
+/// Rest (silence) — a pattern that is all rests should produce near-silence.
+#[test]
+fn feature_pattern_rest() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { r:4 >> r:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 2.0);
+    assert!(peak(&s) < 0.001, "all-rest pattern must be silent; peak={:.5}", peak(&s));
+}
+
+/// Pattern sequence (>>) — two-bar sequence should have audio in both halves.
+#[test]
+fn feature_pattern_sequence() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 >> r:2 >> E5:2 >> r:2 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 4.0);
+    assert_audible_no_clip(&s, "pattern sequence");
+    // Both the A4 (early) and E5 (later) sections should be audible.
+    let half = s.len() / 2;
+    assert!(rms(&s[..half]) > 0.001, "first half of sequence should be audible");
+    assert!(rms(&s[half..]) > 0.001, "second half of sequence should be audible");
+}
+
+/// Velocity variation — a note with velocity 0.1 should be quieter than one
+/// at velocity 0.9, using the same synth.
+#[test]
+fn feature_pattern_velocity() {
+    // Note attribute syntax: `A4:2(velocity: 0.1)` — the `@` operator is
+    // reserved for `@pitch` / `@velocity` context variables, not velocity
+    // assignment in patterns.
+    let soft = render(
+        r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2(velocity: 0.1) }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+        "#,
+        2.0,
+    );
+    let loud = render(
+        r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2(velocity: 0.9) }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+        "#,
+        2.0,
+    );
+    assert_audible_no_clip(&loud, "loud note");
+    assert!(rms(&loud) > rms(&soft),
+        "velocity 0.9 should be louder than 0.1: loud={:.4} soft={:.4}",
+        rms(&loud), rms(&soft));
+}
+
+// ─── 2f. Track / mix feature coverage ────────────────────────────────────────
+
+/// Pan — a left-panned track should have more energy in the left channel than
+/// the right channel of a stereo render.
+#[test]
+fn feature_track_pan() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t |> pan(-1.0) }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 1.5);
+    // Interleaved stereo: even indices = left, odd = right
+    let left:  Vec<f32> = s.iter().copied().step_by(2).collect();
+    let right: Vec<f32> = s.iter().skip(1).copied().step_by(2).collect();
+    assert!(rms(&left) > rms(&right) * 2.0,
+        "full-left pan should dominate left channel: L={:.4} R={:.4}", rms(&left), rms(&right));
+}
+
+/// Volume transform — a track at |> volume(0.1) should be much quieter than
+/// the same track at default volume.
+#[test]
+fn feature_track_volume() {
+    let loud = render(
+        r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+        "#,
+        1.5,
+    );
+    let quiet = render(
+        r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p }
+        section sec { t |> volume(0.1) }
+        song s { ctx tempo = 120; sec }
+        play(s)
+        "#,
+        1.5,
+    );
+    assert!(rms(&loud) > rms(&quiet) * 4.0,
+        "volume(0.1) should reduce level significantly: loud={:.4} quiet={:.4}",
+        rms(&loud), rms(&quiet));
+}
+
+/// Multi-bus routing — two tracks, each sent to a named bus, should sum at
+/// the master and produce more energy than either alone.
+#[test]
+fn feature_multi_track_mix() {
+    let source = r#"
+        synth Pad  = sine(@pitch)
+        synth Lead = square(@pitch)
+        pattern pad_pat  = { [C4 E4 G4]:4 }
+        pattern lead_pat = { C5:1 >> E5:1 >> G5:1 >> C6:1 }
+        track pad_track  { Pad plays pad_pat }
+        track lead_track { Lead plays lead_pat }
+        section sec {
+            pad_track
+            lead_track
+        }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 3.0);
+    assert_audible_no_clip(&s, "multi-track mix");
+    // Should be richer than either solo; we just check it's audible and doesn't clip
+    assert!(rms(&s) > 0.005, "multi-track mix should be clearly audible");
+}
+
+// ─── 3. Performance and stability ────────────────────────────────────────────
+
+/// Render a complex 8-track arrangement for 10 seconds.
+/// Requirements:
+/// - Output is non-silent throughout (no silent gaps longer than 0.5 s)
+/// - Peak never exceeds 1.0 (master bus soft clipper holds)
+/// - The render completes in bounded wall-clock time (the test runner will
+///   timeout naturally if it hangs)
+#[test]
+fn stability_10_second_complex_render() {
+    let source = r#"
+        const BPM = 140
+
+        synth Kick  = sine(@pitch) -> lpf(200hz, 0.3)
+        synth Snare = noise("white") -> hpf(500hz, 0.4)
+        synth Hat   = noise("white") -> hpf(4000hz, 0.6) -> lpf(10000hz, 0.5)
+        synth Bass  = saw(@pitch) -> lpf(400hz, 0.5)
+        synth Chord = supersaw(@pitch, 5, 12, 0.7) -> lpf(1500hz, 0.3) -> chorus(0.3, 5.0, 0.25)
+        synth Lead  = square(@pitch) -> lpf(3000hz, 0.4) -> delay(0.25, 0.3, 0.2)
+        synth Atmo  = saw(@pitch) -> lpf(800hz, 0.6) -> reverb(1.2, 0.4, 0.5)
+
+        pattern k = { C2:1/4 >> r:1/4 >> C2:1/4 >> r:1/8 >> C2:1/8 >> C2:1/4 >> r:1/4 }
+        pattern sn = { r:1/2 >> C3:1/4 >> r:1/4 >> r:1/2 >> C3:1/4 >> r:1/4 }
+        pattern ht = { C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8 >> C5:1/8 }
+        pattern b  = { E1:1/2 >> E1:1/2 >> G1:1/2 >> A1:1/2 >> E1:1/2 >> E1:1/2 >> B1:1/2 >> E1:1/2 }
+        pattern ch = { [E3 G3 B3]:2 >> [C3 E3 G3]:2 >> [A2 C3 E3]:2 >> [B2 D3 F#3]:2 }
+        pattern ld = { E5:1/4 >> G5:1/4 >> B5:1/2 >> A5:1/4 >> G5:1/4 >> E5:1/2 >> r:1 }
+        pattern atmo_pat = { [E2 G2 B2]:8 }
+
+        track kick_track  { kick(0.4) plays k }
+        track snare_track { snare(0.5) plays sn }
+        track hat_track   { hat(0.04) plays ht }
+        track bass_track  { Bass plays b }
+        track chord_track { Chord plays ch }
+        track lead_track  { Lead plays ld }
+        track atmo_track  { Atmo plays atmo_pat }
+
+        section main {
+            kick_track
+            snare_track
+            hat_track |> pan(0.15)
+            bass_track
+            chord_track |> pan(-0.1)
+            lead_track  |> pan(0.08)
+            atmo_track  |> pan(-0.08) |> volume(0.6)
+        }
+
+        song s {
+            ctx tempo = BPM
+            ctx time = 4/4
+            main
+            main
+            main
+        }
+
+        play(s)
+    "#;
+
+    let samples = render(source, 10.0);
+
+    // Basic sanity
+    assert!(samples.len() >= (9.0 * SR) as usize,
+        "10 s render should produce ~9-10 s of samples; got {}", samples.len());
+
+    // Global peak must stay at or below 1.0
+    let p = peak(&samples);
+    assert!(p <= 1.0, "master bus must not clip over 10 s: peak={p:.5}");
+
+    // Overall RMS must be audible
+    let r = rms(&samples);
+    assert!(r > 0.005, "10 s render must be consistently audible: rms={r:.5}");
+
+    // Check for silent gaps: split into 0.5 s windows, none should be completely silent
+    let window = (0.5 * SR) as usize * 2; // *2 for stereo
+    let mut silent_windows = 0usize;
+    let mut total_windows = 0usize;
+    for chunk in samples.chunks(window) {
+        if chunk.len() >= window / 2 {
+            total_windows += 1;
+            if rms(chunk) < 0.0002 {
+                silent_windows += 1;
+            }
+        }
+    }
+    // Allow up to 1 silent window (song tail / before first note)
+    assert!(silent_windows <= 1,
+        "complex 10 s render has too many silent 0.5 s gaps: {silent_windows}/{total_windows}");
+}
+
+/// Long render amplitude consistency — verify the master bus output does not
+/// grow or decay pathologically over time.  A drift of more than 20× between
+/// the loudest and quietest non-silent window indicates a bug (e.g. unbounded
+/// feedback accumulation or premature voice-off).
+#[test]
+fn stability_amplitude_consistency() {
+    let source = r#"
+        synth S = saw(@pitch) -> lpf(1000hz, 0.4) -> reverb(0.8, 0.3, 0.4)
+        pattern p = { A3:2 >> A3:2 >> A3:2 >> A3:2 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 60; sec }
+        play(s)
+    "#;
+
+    let samples = render(source, 8.0);
+    assert_audible_no_clip(&samples, "amplitude consistency");
+
+    let window = (0.5 * SR) as usize * 2; // stereo
+    let window_rms: Vec<f32> = samples
+        .chunks(window)
+        .filter(|c| c.len() == window)
+        .map(|c| rms(c))
+        .collect();
+
+    let max_w = window_rms.iter().cloned().fold(0.0f32, f32::max);
+    let min_w = window_rms.iter().cloned()
+        .filter(|&x| x > 0.001) // skip near-silent windows
+        .fold(f32::MAX, f32::min);
+
+    if min_w < f32::MAX {
+        let ratio = max_w / min_w;
+        assert!(ratio < 20.0,
+            "amplitude should be consistent across an 8 s loop: max/min={ratio:.1} \
+             (max={max_w:.4} min={min_w:.4})");
+    }
+}
+
+// ─── 4. Timing accuracy ──────────────────────────────────────────────────────
+
+/// A note scheduled at beat 1 (sample 0) should produce energy in the very
+/// first block of audio.  A note with a 1-beat rest before it should be silent
+/// in the first block and audible after the rest.
+#[test]
+fn timing_first_note_starts_at_sample_zero() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 1.0);
+    // The very first 512 samples (about 12 ms) should already have energy
+    let onset = &s[..512.min(s.len())];
+    assert!(rms(onset) > 0.0001,
+        "first note should start at sample 0; onset_rms={:.6}", rms(onset));
+}
+
+/// A rest of 1 beat at 120 BPM = 0.5 s = 22050 samples.
+/// The second note should be silent in the first 0.3 s and audible after 0.5 s.
+#[test]
+fn timing_rest_produces_silence_then_onset() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { r:1 >> A4:1 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s = render(source, 2.0);
+
+    // 120 BPM → 0.5 s per beat → rest lasts 0.5 s → 22050 stereo pairs = 44100 samples
+    let rest_end = (0.45 * SR) as usize * 2; // just before the note
+    let note_start = (0.55 * SR) as usize * 2; // just after the note starts
+
+    let rms_during_rest  = rms(&s[..rest_end.min(s.len())]);
+    let rms_during_note  = rms(&s[note_start.min(s.len())..]);
+
+    assert!(rms_during_rest < 0.001,
+        "rest region must be silent; rms={rms_during_rest:.6}");
+    assert!(rms_during_note > 0.001,
+        "note after rest must be audible; rms={rms_during_note:.6}");
+}
+
+/// Two sections played in sequence should produce audio in both the first and
+/// second section window without overlap artifacts.
+#[test]
+fn timing_sections_play_in_sequence() {
+    // Section 1: A4 for 2 beats → 1.0 s @ 120 BPM
+    // Section 2: E5 for 2 beats → 1.0 s @ 120 BPM
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p1 = { A4:2 }
+        pattern p2 = { E5:2 }
+        track t1 { S plays p1 }
+        track t2 { S plays p2 }
+        section sec1 { t1 }
+        section sec2 { t2 }
+        song s { ctx tempo = 120; sec1 >> sec2 }
+        play(s)
+    "#;
+    let s = render(source, 3.0);
+    assert_audible_no_clip(&s, "two-section sequence");
+
+    let sec_samples = (1.0 * SR) as usize * 2; // 1 s stereo
+    let first  = &s[..sec_samples.min(s.len())];
+    let second = &s[sec_samples.min(s.len())..2 * sec_samples.min(s.len())];
+
+    assert!(rms(first) > 0.001, "first section should be audible: rms={:.4}", rms(first));
+    assert!(rms(second) > 0.001, "second section should be audible: rms={:.4}", rms(second));
+}

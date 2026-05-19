@@ -1234,20 +1234,18 @@ impl Compiler {
                 self.emit_byte(OpCode::MakeArray as u8, line);
                 self.emit_u16(pitches.len() as u16, line);
 
-                // Create chord event object
-                let pitches_key = self.add_string_constant("pitches");
-                self.emit_const(pitches_key, line);
-                // Array is already on stack, swap with key
-                // Actually we need to push key first, then array
-                // Let me redo this properly
-
-                // Store array in temp, build object
+                // Stash the pitches array in a temp local so we can push it after
+                // the "pitches" key.  The array is currently on top of the stack.
+                // We must do SetLocal *before* pushing any key string, because
+                // SetLocal peeks the stack top — an earlier version mistakenly
+                // emitted `push "pitches"` before SetLocal, which caused SetLocal
+                // to capture the key string instead of the array.
                 let temp_slot = self.add_local("__chord_pitches__", None);
                 self.emit_byte(OpCode::SetLocal as u8, line);
                 self.emit_byte(temp_slot as u8, line);
                 self.emit_byte(OpCode::Pop as u8, line);
 
-                // Now build object
+                // Build the chord event object: key first, then value.
                 let pitches_key = self.add_string_constant("pitches");
                 self.emit_const(pitches_key, line);
                 self.emit_byte(OpCode::GetLocal as u8, line);
