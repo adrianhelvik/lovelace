@@ -692,6 +692,119 @@ fn feature_multi_track_mix() {
     assert!(rms(&s) > 0.005, "multi-track mix should be clearly audible");
 }
 
+// ─── 2g. Mixer / master-level coverage ───────────────────────────────────────
+
+/// Direct master level — a track listed in `master { mix [...] }` at -12 dB
+/// should produce roughly 25% of the amplitude of the same track without any
+/// master level setting.
+///
+/// -12 dB = 10^(-12/20) ≈ 0.251 linear → RMS should drop below 50%.
+#[test]
+fn mixing_direct_master_level_attenuates() {
+    let loud = render(
+        r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track my_track { S plays p }
+        section sec { my_track }
+        song s { ctx tempo = 120; sec }
+        play(s)
+        "#,
+        1.5,
+    );
+
+    // master block must come before play() so levels are registered before
+    // play_track() calls master_gain_for_track().
+    let quiet = render(
+        r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track my_track { S plays p }
+        section sec { my_track }
+        song s { ctx tempo = 120; sec }
+        master { mix [my_track: -12db] }
+        play(s)
+        "#,
+        1.5,
+    );
+
+    assert_audible_no_clip(&quiet, "track at -12 dB master level");
+    let loud_rms  = rms(&loud);
+    let quiet_rms = rms(&quiet);
+    let ratio = quiet_rms / loud_rms.max(1e-6);
+    // -12 dB → 0.251 linear → ratio should be well below 0.5
+    assert!(
+        ratio < 0.5,
+        "master -12 dB should attenuate significantly: quiet/loud ratio={ratio:.4} \
+         (loud_rms={loud_rms:.4} quiet_rms={quiet_rms:.4})"
+    );
+    assert!(
+        ratio > 0.05,
+        "master -12 dB should still be audible: quiet/loud ratio={ratio:.4}"
+    );
+}
+
+/// Compound bus + direct gain is multiplicative, not additive.
+///
+/// If a track is listed directly in master AND is also routed through a bus
+/// that is also listed in master, the two gains must multiply (like two faders
+/// in series), not add (which would make the signal louder than unity).
+///
+/// Scenario:
+///   my_track: -6 dB (linear ≈ 0.501)
+///   my_bus has my_track as input, level -6 dB
+///   Combined (additive, WRONG):  0.501 + 0.501 = 1.002 > unity  ← clipping risk
+///   Combined (multiplicative, correct): 0.501 × 0.501 ≈ 0.251 (-12 dB)
+#[test]
+fn mixing_compound_gain_is_multiplicative() {
+    // Baseline: track without any master level
+    let baseline = render(
+        r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track my_track { S plays p }
+        section sec { my_track }
+        song s { ctx tempo = 120; sec }
+        play(s)
+        "#,
+        1.5,
+    );
+
+    // Track appears both directly (-6 dB) and via a bus (-6 dB).
+    // Multiplicative: total -12 dB → ratio ≈ 0.25.
+    // Additive (buggy): 0.501 + 0.501 = 1.002 → ratio ≈ 1.0 (no attenuation!).
+    let compound = render(
+        r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track my_track { S plays p }
+        section sec { my_track }
+        song s { ctx tempo = 120; sec }
+
+        bus my_bus {
+            inputs: [my_track]
+        }
+
+        master { mix [my_track: -6db, my_bus: -6db] }
+        play(s)
+        "#,
+        1.5,
+    );
+
+    assert_audible_no_clip(&compound, "compound -6dB + -6dB master levels");
+    let baseline_rms = rms(&baseline);
+    let compound_rms = rms(&compound);
+    let ratio = compound_rms / baseline_rms.max(1e-6);
+
+    // If additive (bug): ratio ≈ 1.0 (close to unity)
+    // If multiplicative (correct): ratio ≈ 0.25 (well below 0.5)
+    assert!(
+        ratio < 0.6,
+        "compound -6dB + -6dB must attenuate below 0.6: ratio={ratio:.4} \
+         (if ≈1.0 the gains are being added instead of multiplied)"
+    );
+}
+
 // ─── 3. Performance and stability ────────────────────────────────────────────
 
 /// Render a complex 8-track arrangement for 10 seconds.

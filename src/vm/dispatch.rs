@@ -1629,18 +1629,26 @@ impl VM {
             return 1.0;
         }
 
-        let mut linear_gain = 0.0;
+        // Start at unity gain and multiply each applicable level.
+        //
+        // A track can have a direct master level AND be routed through one or
+        // more buses that also have master levels.  In a real DAW the gains are
+        // multiplicative (track fader × bus fader), not additive.  The
+        // previous additive formulation was incorrect: -6 dB direct +
+        // -3 dB bus would produce 0.501 + 0.708 = 1.209 (louder than unity!)
+        // instead of the correct -9 dB compound (0.501 × 0.708 = 0.355).
+        let mut linear_gain = 1.0_f64;
         let mut matched = false;
 
         if let Some(db) = levels.get(track_name) {
-            linear_gain += Self::db_to_linear(*db);
+            linear_gain *= Self::db_to_linear(*db);
             matched = true;
         }
 
         for (bus_name, routes) in &self.bus_track_routes {
             if routes.iter().any(|name| name == track_name) {
                 if let Some(db) = levels.get(bus_name) {
-                    linear_gain += Self::db_to_linear(*db);
+                    linear_gain *= Self::db_to_linear(*db);
                     matched = true;
                 }
             }
