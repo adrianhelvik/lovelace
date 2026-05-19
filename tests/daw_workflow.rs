@@ -3548,6 +3548,129 @@ fn feature_chord_two_voices_add_energy() {
     );
 }
 
+// ─── Sprint 423: Gate / Wavefolder / Doubler / Stutter integration ───────────
+//
+// Four FX processors — Gate, Wavefolder, Doubler, Stutter — have NO integration
+// tests in daw_workflow.rs.  Any panic, silent-output bug, or crash in their
+// process paths is invisible.  Sprint 423 adds one test per processor.
+
+/// `gate(-40)` (threshold well below a normal signal) must pass audio through.
+///
+/// The gate envelope opens when signal exceeds threshold.  With threshold=-40
+/// dBFS (0.01 linear), a sine at sustain amplitude ≈ 0.56 is far above
+/// threshold → gate stays fully open → output ≈ dry.  We check audibility and
+/// that the compressed RMS is within 15% of the dry RMS (gate-open passthrough).
+#[test]
+fn feature_fx_gate_passes_loud_signal() {
+    let make = |with_gate: bool| {
+        let chain = if with_gate { "-> gate(-40)" } else { "" };
+        format!(r#"
+            synth S = sine(@pitch) {chain}
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+    let dry   = render(&make(false), 2.0);
+    let gated = render(&make(true),  2.0);
+
+    assert_audible_no_clip(&gated, "gate(-40) on sine");
+
+    let ch = 2_usize;
+    let lo = (0.3 * SR) as usize * ch;
+    let hi = (1.5 * SR) as usize * ch;
+    let rms_dry   = rms(&dry  [lo.min(dry.len())  ..hi.min(dry.len())]);
+    let rms_gated = rms(&gated[lo.min(gated.len())..hi.min(gated.len())]);
+    let ratio = rms_gated / rms_dry.max(1e-10);
+    assert!(
+        ratio > 0.80,
+        "gate(-40 dBFS) should be near-passthrough for a signal at ~-3 dBFS; \
+         dry={rms_dry:.4} gated={rms_gated:.4} ratio={ratio:.3}"
+    );
+}
+
+/// `wavefold(4.0)` on a sine must produce a clearly different signal.
+///
+/// Wavefolding with amount=4.0 applies sin(4·x·π/2) to each sample, which
+/// wraps the signal through multiple folds and produces rich harmonic content.
+/// The output waveform is no longer a pure sine, so its peak/RMS ratio (crest
+/// factor) and its RMS will differ from the dry sine.  We assert that the
+/// folded output has a meaningfully different RMS from dry (at least 10% change)
+/// while remaining audible and unclipped.
+#[test]
+fn feature_fx_wavefold_changes_signal() {
+    let make = |amount: f64| {
+        format!(r#"
+            synth S = sine(@pitch) -> wavefold({amount})
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+    let dry    = render(&make(0.001), 2.0);  // effectively dry (tiny fold amount)
+    let folded = render(&make(4.0),   2.0);  // heavy wavefolding
+
+    assert_audible_no_clip(&folded, "wavefold(4.0) on sine");
+
+    let ch = 2_usize;
+    let lo = (0.3 * SR) as usize * ch;
+    let hi = (1.5 * SR) as usize * ch;
+    let rms_dry    = rms(&dry   [lo.min(dry.len())   ..hi.min(dry.len())]);
+    let rms_folded = rms(&folded[lo.min(folded.len())..hi.min(folded.len())]);
+
+    let ratio = (rms_folded - rms_dry).abs() / rms_dry.max(1e-10);
+    assert!(
+        ratio > 0.10,
+        "wavefold(4.0) should measurably change signal RMS (≥10% diff from dry); \
+         dry={rms_dry:.4} folded={rms_folded:.4} diff_ratio={ratio:.3}"
+    );
+}
+
+/// Doubler must render audibly without panicking or clipping.
+///
+/// This is a smoke test for the Doubler processor's full code path through the
+/// DSL → graph → process pipeline.  Doubler adds chorus-like delay taps to
+/// thicken the sound; the exact RMS delta is implementation-defined, so we
+/// only assert the signal is audible and unclipped.
+#[test]
+fn feature_fx_doubler_renders_audibly() {
+    let source = r#"
+        synth S = sine(@pitch) -> doubler(0.01, 0.005, 1.0, 0.5)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 2.0);
+    assert_audible_no_clip(&samples, "doubler(10ms, depth=5ms, rate=1Hz, mix=50%)");
+}
+
+/// Stutter must render audibly without panicking or clipping.
+///
+/// Stutter is a rhythmic buffer-repeat effect.  This smoke test exercises the
+/// entire code path from DSL parsing through sample-accurate buffer indexing.
+/// A 62.5ms stutter length retriggered every 125ms at default forward direction
+/// is a common EDM glitch setting; the output must be audible and unclipped.
+#[test]
+fn feature_fx_stutter_renders_audibly() {
+    // stutter(length_s, retrigger_s) — both args required.
+    let source = r#"
+        synth S = sine(@pitch) -> stutter(0.0625, 0.125)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 2.0);
+    assert_audible_no_clip(&samples, "stutter(62.5ms length, 125ms retrigger)");
+}
+
 // ─── Sprint 422: Compressor gain-reduction correctness ───────────────────────
 //
 // The existing `feature_fx_compress` smoke test uses `threshold=0 dBFS` which
