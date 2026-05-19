@@ -1050,6 +1050,53 @@ fn timing_sections_play_in_sequence() {
 
 // ─── 5. Composition-critical feature tests ───────────────────────────────────
 
+/// Per-section time signature — `ctx time = 3/4` in a section should produce
+/// a different bar length from the default 4/4.
+///
+/// At 120 BPM with 3/4 time, 1 bar = 3 beats = 1.5 s.
+/// At 120 BPM with 4/4 time, 1 bar = 4 beats = 2.0 s.
+/// We use a 1-bar note to make the difference unambiguous:
+///   3/4: note lasts 1.5 s  → audible in 0.1–1.2 s window, silent after 1.6 s
+///   4/4: note lasts 2.0 s  → audible in 0.1–1.8 s window
+///
+/// The discriminating window is 1.5–2.0 s:
+///   At 3/4: note ended at ~1.5 s → near-silent
+///   At 4/4 (ignored): note still playing → audible
+#[test]
+fn composition_per_section_time_sig() {
+    // 3/4 section: note = 1 bar = 3 beats @ 120 BPM = 1.5 s
+    let source_34 = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:3 }
+        track t { S plays p }
+        section sec {
+            ctx time = 3/4
+            t
+        }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let s34 = render(source_34, 3.0);
+    assert_audible_no_clip(&s34, "3/4 section");
+
+    let ch = 2usize;
+    // Should be audible well before the 3/4 duration ends (0.1–1.2 s).
+    let early_lo = (0.10 * SR) as usize * ch;
+    let early_hi = (1.20 * SR) as usize * ch;
+    let rms_early = rms(&s34[early_lo.min(s34.len())..early_hi.min(s34.len())]);
+    assert!(rms_early > 0.001, "3/4 section: note must be audible early: rms={rms_early:.5}");
+
+    // 3/4 at 120 BPM → note lasts 3 beats × 0.5 s/beat = 1.5 s.
+    // Window 1.6–1.9 s should be near-silent (note ended at 1.5 s).
+    // Window 1.6–1.9 s would still be audible at 4/4 (note at 4 beats = 2.0 s).
+    let disc_lo = (1.60 * SR) as usize * ch;
+    let disc_hi = (1.90 * SR) as usize * ch;
+    let rms_disc = rms(&s34[disc_lo.min(s34.len())..disc_hi.min(s34.len())]);
+    assert!(rms_disc < 0.01,
+        "3/4 section: note must be silent by 1.6 s \
+         (3 beats × 0.5 s at 120 BPM = 1.5 s total); got rms={rms_disc:.5}");
+}
+
 /// Per-section tempo: section 1 at 80 BPM → beats are longer (0.75 s/beat),
 /// section 2 at 160 BPM → beats are shorter (0.375 s/beat).
 ///

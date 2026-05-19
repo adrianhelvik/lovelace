@@ -424,6 +424,8 @@ pub struct TrackValue {
 pub struct SectionValue {
     pub duration: Option<Value>,
     pub tempo: Option<Value>,
+    /// Optional per-section time signature override from `ctx time = N/M`.
+    pub time_sig: Option<(u8, u8)>,
     pub tracks: Vec<Value>,
 }
 

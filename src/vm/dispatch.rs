@@ -3089,10 +3089,19 @@ impl VM {
     }
 
     fn play_section(&mut self, section: &SectionValue, current_beat: &mut f64) -> Result<(), RuntimeError> {
+        // Save previous tempo and time signature so we can restore them after
+        // this section finishes (each section is isolated).
+        let prev_tempo = self.audio.as_ref().map(|a| a.tempo);
+        let prev_time_sig = self.audio.as_ref().map(|a| a.time_sig);
+
         if let Some(tempo_val) = &section.tempo {
             if let Some(t) = tempo_val.as_float() {
                 self.audio.as_mut().unwrap().set_tempo(t);
             }
+        }
+
+        if let Some((num, denom)) = section.time_sig {
+            self.audio.as_mut().unwrap().set_time_signature(num, denom);
         }
 
         self.audio.as_mut().unwrap().clear_effects();
@@ -3136,6 +3145,16 @@ impl VM {
         };
 
         *current_beat += section_dur_beats;
+
+        // Restore previous tempo/time_sig so the next section starts from
+        // the song-level settings, not this section's overrides.
+        if let (Some(t), Some(audio)) = (prev_tempo, self.audio.as_mut()) {
+            audio.set_tempo(t);
+        }
+        if let (Some(ts), Some(audio)) = (prev_time_sig, self.audio.as_mut()) {
+            audio.set_time_signature(ts.0, ts.1);
+        }
+
         Ok(())
     }
 
@@ -4211,14 +4230,23 @@ impl VM {
                         }
                         _ => vec![tracks_array],
                     };
-                    // Read tempo from the context stack if one was set via
-                    // `ctx tempo = …` inside this section's body.
+                    // Read tempo and time signature from the context stack
+                    // when set via `ctx tempo = …` / `ctx time = N/M`.
                     let tempo = self.context_stack.iter().rev()
                         .find_map(|ctx| ctx.get("tempo"))
                         .cloned();
+                    let time_sig = self.context_stack.iter().rev()
+                        .find_map(|ctx| ctx.get("time"))
+                        .and_then(|v| match v {
+                            Value::Ratio { num, denom } if *denom != 0 => {
+                                Some((*num as u8, *denom as u8))
+                            }
+                            _ => None,
+                        });
                     let section = SectionValue {
                         duration: None,
                         tempo,
+                        time_sig,
                         tracks,
                     };
                     let gc = self.heap.alloc(section);
@@ -5135,6 +5163,15 @@ impl VM {
         transform_obj: &HashMap<String, Value>,
         transform_type: &str,
     ) -> Result<Value, RuntimeError> {
+        // Capture live engine tempo/time_sig once upfront so transforms that
+        // need to decode duration literals (fade_in, fade_out, reverse) use
+        // the real session tempo rather than a hardcoded 120 BPM fallback.
+        let (live_tempo, live_time_sig, live_sample_rate) = if let Some(audio) = &self.audio {
+            (audio.tempo, audio.time_sig, audio.config.sample_rate)
+        } else {
+            (120.0, (4_u8, 4_u8), 44100.0_f64)
+        };
+
         let new_elements: Vec<PatternEvent> = match transform_type {
             "transpose" => {
                 // Sprint 371 (refactored sprint 374): use shared curve
@@ -5468,7 +5505,7 @@ impl VM {
                     .cloned()
                     .unwrap_or(Value::Int(1));
                 let fade_beats =
-                    Self::duration_value_to_beats(&dur_value, 120.0, (4, 4), 44100.0)
+                    Self::duration_value_to_beats(&dur_value, live_tempo, live_time_sig, live_sample_rate)
                         .unwrap_or(1.0)
                         .max(1e-6);
                 let pattern_end = Self::pattern_length_beats(&pattern);
@@ -5523,7 +5560,7 @@ impl VM {
                         PatternEvent::Chord { offset, duration, .. } => (*offset, duration),
                         PatternEvent::Rest { offset, duration } => (*offset, duration),
                     };
-                    let dur = Self::duration_value_to_beats(dur_val, 120.0, (4, 4), 44100.0)
+                    let dur = Self::duration_value_to_beats(dur_val, live_tempo, live_time_sig, live_sample_rate)
                         .unwrap_or(1.0);
                     (offset, dur)
                 };
