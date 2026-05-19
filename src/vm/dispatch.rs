@@ -2095,7 +2095,7 @@ impl VM {
         });
 
         // Effects
-        self.define_native("delay", 3, |vm, args| {
+        self.define_native_variadic("delay", 1, 3, |vm, args| {
             use crate::stdlib::Delay;
             let time = args[0].as_float().unwrap_or(0.3);
             let feedback = args[1].as_float().unwrap_or(0.4);
@@ -2109,7 +2109,7 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native_variadic("reverb", 3, 5, |vm, args| {
+        self.define_native_variadic("reverb", 1, 5, |vm, args| {
             use crate::stdlib::Reverb;
             let (size, damping, mix, diffusion, predelay) = Self::parse_reverb_params(args);
             let mut reverb = Reverb::new(size, damping, mix).with_diffusion(diffusion);
@@ -6243,7 +6243,7 @@ mod tests {
         assert_eq!(native.arity, 1);
 
         let native = vm.natives.get("reverb").expect("reverb should exist");
-        assert_eq!(native.min_arity, 3);
+        assert_eq!(native.min_arity, 1); // room size only; damping/mix/diffusion/predelay optional
         assert_eq!(native.arity, 5);
 
         let native = vm.natives.get("compress").expect("compress should exist");

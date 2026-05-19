@@ -5417,3 +5417,104 @@ fn feature_delay_echo_timing() {
          silence={rms_silence:.5} echo={rms_echo:.5}"
     );
 }
+
+// ─── Sprint 442 ────────────────────────────────────────────────────────────────
+
+/// delay() accepts a single argument (just delay time; feedback and mix default).
+#[test]
+fn feature_delay_single_arg_works() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:1 >> r:7 }
+        track t { S plays p -> delay(0.10) }
+        section sec { t }
+        song s { ctx tempo = 240; sec }
+        play(s)
+    "#;
+    let samples = render(source, 1.5);
+    let rms_val = rms(&samples);
+    assert!(rms_val > 0.001, "delay(0.10) with 1 arg must produce audio; rms={rms_val:.5}");
+}
+
+/// reverb() accepts a single argument (just room size; damping and mix default).
+#[test]
+fn feature_reverb_single_arg_works() {
+    let source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p -> reverb(0.8) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 2.0);
+    let rms_val = rms(&samples);
+    assert!(rms_val > 0.001, "reverb(0.8) with 1 arg must produce audio; rms={rms_val:.5}");
+}
+
+/// Constant-power panning isolates signal to the correct channel.
+///
+/// Hard-right pan (pan=1.0) should put all energy in the right channel and
+/// nearly none in the left. Stereo output is interleaved [L, R, L, R, …].
+#[test]
+fn feature_pan_hard_right_isolates_to_right() {
+    let source_right = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t |> pan(1.0) }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let source_center = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let right_pan = render(source_right, 1.0);
+    let center = render(source_center, 1.0);
+
+    // Split stereo into L and R channels.
+    let left_ch: Vec<f32> = right_pan.iter().step_by(2).copied().collect();
+    let right_ch: Vec<f32> = right_pan.iter().skip(1).step_by(2).copied().collect();
+    let rms_left = rms(&left_ch);
+    let rms_right = rms(&right_ch);
+    let rms_center = rms(&center);
+
+    assert!(rms_center > 0.001, "center pan must be audible; rms={rms_center:.5}");
+    assert!(rms_right > 0.002, "hard-right must have energy in right channel; rms={rms_right:.5}");
+    assert!(
+        rms_right > rms_left * 5.0,
+        "hard-right pan: right channel must have ≥5× energy of left; \
+         right={rms_right:.5} left={rms_left:.5}"
+    );
+}
+
+/// Hard-left pan puts all energy in the left channel.
+#[test]
+fn feature_pan_hard_left_isolates_to_left() {
+    let source_left = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:8 }
+        track t { S plays p }
+        section sec { t |> pan(-1.0) }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source_left, 1.0);
+    let left_ch: Vec<f32> = samples.iter().step_by(2).copied().collect();
+    let right_ch: Vec<f32> = samples.iter().skip(1).step_by(2).copied().collect();
+    let rms_left = rms(&left_ch);
+    let rms_right = rms(&right_ch);
+
+    assert!(rms_left > 0.002, "hard-left must have energy in left channel; rms={rms_left:.5}");
+    assert!(
+        rms_left > rms_right * 5.0,
+        "hard-left pan: left channel must have ≥5× energy of right; \
+         left={rms_left:.5} right={rms_right:.5}"
+    );
+}
