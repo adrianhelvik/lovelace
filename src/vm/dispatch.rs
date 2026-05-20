@@ -744,19 +744,20 @@ impl VM {
         });
 
         self.define_native("find", 2, |vm, args| {
-            let arr = match &args[0] { Value::Array(a) => a.clone(), _ => return Err(RuntimeError::new("find() requires an array")) };
-            let pred = args[1].clone();
-            for item in arr.iter() {
-                vm.stack.push(pred.clone());
-                vm.stack.push(item.clone());
-                vm.call_value(1)?;
-                // The result is on top of stack after call_value completes,
-                // but call_value doesn't directly return a value here — it updates IP.
-                // We can't easily do this synchronously. Return first match via linear scan.
-                // TODO: proper predicate call; for now, find() without closure support
-                break;
+            let arr: Vec<Value> = match &args[0] {
+                Value::Array(a) => (**a).clone(),
+                _ => return Err(RuntimeError::new("find() requires an array")),
+            };
+            let closure = match &args[1] {
+                Value::Closure(c) => c.clone(),
+                _ => return Err(RuntimeError::new("find() second argument must be a function")),
+            };
+            for item in arr {
+                let matched = vm.call_closure_sync(closure.clone(), &[item.clone()])?;
+                if matched.is_truthy() {
+                    return Ok(item);
+                }
             }
-            // Simplified: just return None for now if closure not supported
             Ok(Value::None)
         });
 

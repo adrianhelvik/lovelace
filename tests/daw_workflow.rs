@@ -9931,6 +9931,75 @@ fn feature_or_pattern_match() {
     );
 }
 
+// ─── Sprint 493: find() with closure predicate ───────────────────────────────
+
+/// find(arr, pred) must return the first element satisfying pred, not None.
+/// Before the fix, it always returned None (call_value path was incomplete).
+#[test]
+fn feature_find_with_closure_predicate() {
+    // Find first even number in [1, 3, 4, 6, 7].
+    // first_even = 4 → vol = 4 / 10.0 = 0.4
+    let source = r#"
+        fn is_even(n) { n % 2 == 0 }
+        let xs = [1, 3, 4, 6, 7]
+        let fe = find(xs, is_even)
+        let vol = fe as float / 10.0
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.4) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "find([1,3,4,6,7], is_even)=4 → vol=0.4 (ratio={ratio:.3})"
+    );
+}
+
+/// find() with an inline closure (lambda) — the most common usage pattern.
+#[test]
+fn feature_find_with_inline_closure() {
+    // Find first number > 5 in [2, 4, 6, 8]; result = 6 → vol = 0.06
+    let source = r#"
+        let xs = [2, 4, 6, 8]
+        let found = find(xs, fn(x) { x > 5 })
+        let vol = found as float / 100.0
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.06) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "find([2,4,6,8], x>5)=6 → vol=0.06 (ratio={ratio:.3})"
+    );
+}
+
 /// Or-pattern with a guard: `1 | 2 if extra_cond -> body`.
 /// The guard applies to the whole or-pattern — only fires if a branch matched
 /// AND the guard passes.
