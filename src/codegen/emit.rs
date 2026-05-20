@@ -1416,13 +1416,13 @@ impl Compiler {
                 index,
                 value,
             } => {
-                // Stack sequence:
-                //   GetLocal(arr_slot) → [arr]
-                //   compile(index)     → [arr, idx]
-                //   compile(value)     → [arr, idx, val]
-                //   SetIndex           → [arr'] (pops all three, pushes updated arr)
-                //   SetLocal(arr_slot) → [arr'] (peeks, writes back to variable)
-                //   Pop                → []
+                // Stack sequence for every target kind:
+                //   Get<kind>(slot/name) → [arr]
+                //   compile(index)       → [arr, idx]
+                //   compile(value)       → [arr, idx, val]
+                //   SetIndex             → [arr'] (pops all three, pushes updated arr)
+                //   Set<kind>(slot/name) → [arr'] (peeks, writes back to variable)
+                //   Pop                  → []
                 match self.def_slots.get(object_id).cloned() {
                     Some(VarLocation::Local(slot)) => {
                         self.emit_byte(OpCode::GetLocal as u8, line);
@@ -1434,10 +1434,32 @@ impl Compiler {
                         self.emit_byte(slot as u8, line);
                         self.emit_byte(OpCode::Pop as u8, line);
                     }
-                    _ => {
-                        // For non-local targets, just discard (best-effort)
+                    Some(VarLocation::Upvalue(slot)) => {
+                        self.emit_byte(OpCode::GetUpvalue as u8, line);
+                        self.emit_byte(slot as u8, line);
+                        self.compile_expr(&index.node, index.span.start.line)?;
                         self.compile_expr(&value.node, value.span.start.line)?;
+                        self.emit_byte(OpCode::SetIndex as u8, line);
+                        self.emit_byte(OpCode::SetUpvalue as u8, line);
+                        self.emit_byte(slot as u8, line);
                         self.emit_byte(OpCode::Pop as u8, line);
+                    }
+                    Some(VarLocation::Global(name)) => {
+                        let name_idx = self.add_string_constant(&name);
+                        self.emit_byte(OpCode::GetGlobal as u8, line);
+                        self.emit_u16(name_idx, line);
+                        self.compile_expr(&index.node, index.span.start.line)?;
+                        self.compile_expr(&value.node, value.span.start.line)?;
+                        self.emit_byte(OpCode::SetIndex as u8, line);
+                        self.emit_byte(OpCode::SetGlobal as u8, line);
+                        self.emit_u16(name_idx, line);
+                        self.emit_byte(OpCode::Pop as u8, line);
+                    }
+                    None => {
+                        return Err(CompileError::new(format!(
+                            "undefined variable in index assignment: {:?}",
+                            object_id
+                        )));
                     }
                 }
             }
@@ -1446,11 +1468,11 @@ impl Compiler {
                 field,
                 value,
             } => {
-                // Stack sequence:
-                //   GetLocal(obj_slot)     → [obj]
+                // Stack sequence for every target kind:
+                //   Get<kind>(slot/name)   → [obj]
                 //   compile(value)         → [obj, val]
                 //   SetProperty(field_idx) → [obj'] (pops both, pushes updated obj)
-                //   SetLocal(obj_slot)     → [obj'] (peeks, writes back)
+                //   Set<kind>(slot/name)   → [obj'] (peeks, writes back)
                 //   Pop                    → []
                 match self.def_slots.get(object_id).cloned() {
                     Some(VarLocation::Local(slot)) => {
@@ -1464,9 +1486,34 @@ impl Compiler {
                         self.emit_byte(slot as u8, line);
                         self.emit_byte(OpCode::Pop as u8, line);
                     }
-                    _ => {
+                    Some(VarLocation::Upvalue(slot)) => {
+                        self.emit_byte(OpCode::GetUpvalue as u8, line);
+                        self.emit_byte(slot as u8, line);
                         self.compile_expr(&value.node, value.span.start.line)?;
+                        let field_idx = self.add_string_constant(field);
+                        self.emit_byte(OpCode::SetProperty as u8, line);
+                        self.emit_u16(field_idx, line);
+                        self.emit_byte(OpCode::SetUpvalue as u8, line);
+                        self.emit_byte(slot as u8, line);
                         self.emit_byte(OpCode::Pop as u8, line);
+                    }
+                    Some(VarLocation::Global(name)) => {
+                        let name_idx = self.add_string_constant(&name);
+                        self.emit_byte(OpCode::GetGlobal as u8, line);
+                        self.emit_u16(name_idx, line);
+                        self.compile_expr(&value.node, value.span.start.line)?;
+                        let field_idx = self.add_string_constant(field);
+                        self.emit_byte(OpCode::SetProperty as u8, line);
+                        self.emit_u16(field_idx, line);
+                        self.emit_byte(OpCode::SetGlobal as u8, line);
+                        self.emit_u16(name_idx, line);
+                        self.emit_byte(OpCode::Pop as u8, line);
+                    }
+                    None => {
+                        return Err(CompileError::new(format!(
+                            "undefined variable in property assignment: {:?}",
+                            object_id
+                        )));
                     }
                 }
             }

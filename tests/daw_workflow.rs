@@ -7970,3 +7970,92 @@ fn feature_while_loop_count() {
         "while loop(4)/while_loop(2) ratio should be ≈ 2.0 (got {ratio:.3}): rms4={rms4:.4} rms2={rms2:.4}",
     );
 }
+
+// ─── Sprint 460: array index + object property assignment ─────────────────────
+
+/// `arr[i] = val` inside a while-loop must produce a correctly mutated array.
+///
+/// Strategy: build a [0.0, 0.0] array, then fill arr[0]=0.25 and arr[1]=0.75
+/// using index assignment.  Pass arr[0] as the track volume.  A separate render
+/// with arr[1] as the volume gives a different RMS, proving the assignment
+/// actually landed.
+#[test]
+fn feature_array_index_assign_affects_audio() {
+    let make = |slot: u32| {
+        format!(r#"
+            fn pick_vol(s) {{
+                var arr = [0.0, 0.0];
+                arr[0] = 0.25;
+                arr[1] = 0.75;
+                arr[s]
+            }}
+            synth S = sine(@pitch)
+            pattern p = {{ A4:2 }}
+            track t {{ S plays p |> volume(pick_vol({s})) }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#, s = slot)
+    };
+
+    let s0 = render(&make(0), 1.5);
+    let s1 = render(&make(1), 1.5);
+
+    let rms0 = rms(&s0);
+    let rms1 = rms(&s1);
+    assert!(rms0 > 1e-4, "arr[0]=0.25 volume should be audible, got rms={rms0:.6}");
+    assert!(rms1 > 1e-4, "arr[1]=0.75 volume should be audible, got rms={rms1:.6}");
+
+    // arr[1]=0.75 should be ~3× louder than arr[0]=0.25 (RMS scales with amplitude)
+    let ratio = rms1 / rms0.max(1e-6);
+    assert!(
+        (2.0..=4.5).contains(&ratio),
+        "arr[1]/arr[0] RMS ratio should be ≈ 3.0 (got {ratio:.3}): rms1={rms1:.4} rms0={rms0:.4}",
+    );
+}
+
+/// `obj.field = val` must update the object property in place.
+///
+/// Strategy: build an object with a default `vol` of 0.1, then overwrite it
+/// with 0.6 via property assignment.  The rendered RMS should match volume(0.6),
+/// not volume(0.1).
+#[test]
+fn feature_obj_prop_assign_affects_audio() {
+    let source = r#"
+        fn mk_vol() {
+            var cfg = { vol: 0.1 };
+            cfg.vol = 0.6;
+            cfg.vol
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(mk_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    // Reference: static volume(0.6)
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.6) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+
+    let rms_d = rms(&dynamic);
+    let rms_r = rms(&reference);
+    assert!(rms_d > 1e-4, "obj.vol=0.6 should be audible, got rms={rms_d:.6}");
+
+    // Dynamic result should match the reference within 10 %
+    let ratio = rms_d / rms_r.max(1e-6);
+    assert!(
+        (0.90..=1.10).contains(&ratio),
+        "obj.vol=0.6 should match volume(0.6) within 10% (ratio={ratio:.3}): rms_d={rms_d:.4} rms_r={rms_r:.4}",
+    );
+}
