@@ -532,6 +532,12 @@ pub enum Expr {
         condition: Box<Spanned<Expr>>,
         body: Box<Spanned<Expr>>,
     },
+    /// Early return: `return expr?`
+    Return(Option<Box<Spanned<Expr>>>),
+    /// Break out of a loop: `break`
+    Break,
+    /// Continue to next loop iteration: `continue`
+    Continue,
     /// Lambda: `fn(x) { x * 2 }` or `|x| x * 2`
     Lambda {
         params: Vec<Param>,

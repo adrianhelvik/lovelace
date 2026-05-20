@@ -686,6 +686,12 @@ impl InferCtx {
 
             Expr::Paren(inner) => self.infer_expr(&inner.node),
 
+            Expr::Return(value) => {
+                if let Some(v) = value { self.infer_expr(&v.node)?; }
+                Ok(Type::Any)
+            }
+            Expr::Break | Expr::Continue => Ok(Type::Any),
+
             Expr::Error => Ok(Type::Error),
         }
     }

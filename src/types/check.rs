@@ -391,6 +391,12 @@ impl CheckCtx {
 
             Expr::Paren(inner) => self.check_expr(&inner.node),
 
+            Expr::Return(value) => {
+                if let Some(v) = value { self.check_expr(&v.node)?; }
+                Ok(())
+            }
+            Expr::Break | Expr::Continue => Ok(()),
+
             Expr::Error => Ok(()),
         }
     }

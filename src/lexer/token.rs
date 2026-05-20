@@ -150,6 +150,9 @@ pub enum TokenKind {
     For,
     While,
     In,
+    Return,
+    Break,
+    Continue,
     Import,
     Export,
     From,
@@ -258,6 +261,9 @@ impl std::fmt::Display for TokenKind {
             TokenKind::For       => "for",
             TokenKind::While     => "while",
             TokenKind::In        => "in",
+            TokenKind::Return    => "return",
+            TokenKind::Break     => "break",
+            TokenKind::Continue  => "continue",
             TokenKind::Import    => "import",
             TokenKind::Export    => "export",
             TokenKind::From      => "from",
@@ -378,6 +384,9 @@ impl TokenKind {
                 | TokenKind::Plays
                 | TokenKind::Over
                 | TokenKind::Out
+                | TokenKind::Return
+                | TokenKind::Break
+                | TokenKind::Continue
                 | TokenKind::True
                 | TokenKind::False
         )

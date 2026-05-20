@@ -8426,3 +8426,98 @@ fn feature_transitive_upvalue_capture() {
         "transitive upvalue a+b+c=0.4 should match static vol(0.4) ±20% (ratio={ratio:.3})",
     );
 }
+
+/// Early `return` exits a function immediately, bypassing the remaining
+/// statements.  `find_first(arr, pred)` returns the first element > 0.5
+/// from [0.1, 0.3, 0.7, 0.9] — that's 0.7.  Compared to a static
+/// volume(0.7) reference, the ratio should be ≈1.0.
+#[test]
+fn feature_early_return_short_circuits_function() {
+    let source = r#"
+        fn find_first(arr, pred) {
+            var i = 0
+            while i < len(arr) {
+                if pred(arr[i]) {
+                    return arr[i]
+                }
+                i = i + 1
+            }
+            -1.0
+        }
+        fn is_loud(x) { x > 0.5 }
+        fn get_vol() {
+            var levels = [0.1, 0.3, 0.7, 0.9]
+            find_first(levels, is_loud)
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.7) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "find_first should return 0.7, giving ratio ≈1.0 vs static 0.7 (ratio={ratio:.3})",
+    );
+}
+
+/// `break` exits a while loop early.  Counting with break: the loop runs
+/// until a sentinel value is found in an array, and the count determines
+/// which of two volumes is used.
+#[test]
+fn feature_break_exits_loop_early() {
+    // [0.1, 0.3, 0.5, sentinel=99.0, 0.7, 0.9]
+    // We count until arr[i] > 1.0 (sentinel).  That's 3 elements before it.
+    // vol = count * 0.1 = 0.3
+    let source = r#"
+        fn count_until_sentinel(arr) {
+            var count = 0
+            var i = 0
+            while i < len(arr) {
+                if arr[i] > 1.0 {
+                    break
+                }
+                count = count + 1
+                i = i + 1
+            }
+            count
+        }
+        fn get_vol() {
+            var data = [0.1, 0.3, 0.5, 99.0, 0.7, 0.9]
+            count_until_sentinel(data) * 0.1
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.3) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "break should stop at sentinel giving count=3 vol=0.3 ≈ static 0.3 (ratio={ratio:.3})",
+    );
+}

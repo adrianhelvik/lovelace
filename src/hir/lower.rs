@@ -1333,6 +1333,16 @@ impl LowerCtx {
                 body: Box::new(self.lower_expr(body)?),
             },
 
+            ast::Expr::Return(value) => HirExpr::Return(
+                value
+                    .as_ref()
+                    .map(|v| self.lower_expr(v).map(Box::new))
+                    .transpose()?,
+            ),
+
+            ast::Expr::Break => HirExpr::Break,
+            ast::Expr::Continue => HirExpr::Continue,
+
             ast::Expr::Lambda { params, body } => {
                 self.resolve.enter_scope(ScopeKind::Function);
                 let params_hir = self.lower_params(params)?;

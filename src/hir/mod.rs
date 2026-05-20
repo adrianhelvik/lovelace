@@ -397,6 +397,12 @@ pub enum HirExpr {
         condition: Box<HirNode<HirExpr>>,
         body: Box<HirNode<HirExpr>>,
     },
+    /// Early return from the current function.
+    Return(Option<Box<HirNode<HirExpr>>>),
+    /// Break out of the enclosing loop.
+    Break,
+    /// Continue to the next iteration of the enclosing loop.
+    Continue,
     Lambda {
         params: Vec<HirParam>,
         body: Box<HirNode<HirExpr>>,

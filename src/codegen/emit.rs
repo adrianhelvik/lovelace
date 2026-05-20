@@ -48,6 +48,8 @@ pub struct Compiler {
     /// Patterns currently being expanded via reference — used to detect cycles
     /// like `pattern a = b` / `pattern b = a` before they blow the stack.
     expanding_patterns: HashSet<DefId>,
+    /// Stack of active loop contexts for `break`/`continue` codegen.
+    loop_contexts: Vec<LoopContext>,
 }
 
 /// Location of a variable.
@@ -65,6 +67,16 @@ struct Local {
     depth: u32,
     def_id: Option<DefId>,
     _is_captured: bool,
+}
+
+/// Active loop context for break/continue patching.
+struct LoopContext {
+    /// Code position of the loop's condition check (target for `continue`).
+    loop_start: usize,
+    /// Number of locals on the stack when the loop began (for cleanup on break/continue).
+    locals_len: usize,
+    /// Placeholder offsets for `break` forward-jumps; patched to the loop exit.
+    break_jumps: Vec<usize>,
 }
 
 /// Key for constant deduplication.
@@ -88,6 +100,7 @@ impl Compiler {
             parent_locals: Vec::new(),
             parent_upvalues: Vec::new(),
             expanding_patterns: HashSet::new(),
+            loop_contexts: Vec::new(),
         }
     }
 
@@ -549,6 +562,10 @@ impl Compiler {
         let old_def_slots = self.def_slots.clone();
         self.def_slots.retain(|_, loc| matches!(loc, VarLocation::Global(_)));
 
+        // Nested functions have their own loop context; outer break/continue
+        // jumps must not bleed through function boundaries.
+        let old_loop_contexts = std::mem::take(&mut self.loop_contexts);
+
         // Start new scope for function
         self.scope_depth = 1;
 
@@ -597,6 +614,9 @@ impl Compiler {
             .collect();
         self.def_slots = old_def_slots;
         self.def_slots.extend(nested_globals);
+
+        // Restore outer loop contexts.
+        self.loop_contexts = old_loop_contexts;
 
         // Create function value and add to constants
         let func = crate::vm::Function {
@@ -1174,6 +1194,11 @@ impl Compiler {
                     let end_slot = self.add_local("__end__", None);
 
                     let loop_start = self.chunk.code.len();
+                    self.loop_contexts.push(LoopContext {
+                        loop_start,
+                        locals_len: self.locals.len(),
+                        break_jumps: Vec::new(),
+                    });
 
                     // Condition: __idx__ < __end__  (or <= for inclusive)
                     self.emit_byte(OpCode::GetLocal as u8, line);
@@ -1207,6 +1232,12 @@ impl Compiler {
 
                     self.patch_jump(exit_jump);
                     self.emit_byte(OpCode::Pop as u8, line); // pop false condition
+
+                    // Patch break jumps.
+                    let ctx = self.loop_contexts.pop().unwrap();
+                    for j in ctx.break_jumps {
+                        self.patch_jump(j);
+                    }
                 } else {
                     // ── (b) Array / string iteration ─────────────────────────────────
                     //
@@ -1242,6 +1273,11 @@ impl Compiler {
                         .insert(*binding_id, VarLocation::Local(binding_slot));
 
                     let loop_start = self.chunk.code.len();
+                    self.loop_contexts.push(LoopContext {
+                        loop_start,
+                        locals_len: self.locals.len(),
+                        break_jumps: Vec::new(),
+                    });
 
                     // Condition: __idx__ < __len__
                     self.emit_byte(OpCode::GetLocal as u8, line);
@@ -1280,6 +1316,12 @@ impl Compiler {
 
                     self.patch_jump(exit_jump);
                     self.emit_byte(OpCode::Pop as u8, line); // pop false condition
+
+                    // Patch break jumps.
+                    let ctx = self.loop_contexts.pop().unwrap();
+                    for j in ctx.break_jumps {
+                        self.patch_jump(j);
+                    }
                 }
 
                 // Pop all loop locals and push None as the loop's result value.
@@ -1289,6 +1331,11 @@ impl Compiler {
 
             HirExpr::While { condition, body } => {
                 let loop_start = self.chunk.code.len();
+                self.loop_contexts.push(LoopContext {
+                    loop_start,
+                    locals_len: self.locals.len(),
+                    break_jumps: Vec::new(),
+                });
 
                 // Compile condition
                 self.compile_expr(&condition.node, condition.span.start.line)?;
@@ -1304,11 +1351,63 @@ impl Compiler {
                 // Loop back
                 self.emit_loop(loop_start, line);
 
-                // Patch exit
+                // Patch exit (false condition)
                 self.patch_jump(exit_jump);
                 self.emit_byte(OpCode::Pop as u8, line);
 
+                // Patch all `break` jumps to land here.
+                let ctx = self.loop_contexts.pop().unwrap();
+                for j in ctx.break_jumps {
+                    self.patch_jump(j);
+                }
+
                 // Result is None
+                self.emit_byte(OpCode::None as u8, line);
+            }
+
+            HirExpr::Return(value) => {
+                // Compile return value (or None if absent).
+                if let Some(v) = value {
+                    self.compile_expr(&v.node, v.span.start.line)?;
+                } else {
+                    self.emit_byte(OpCode::None as u8, line);
+                }
+                // Return pops TOS, truncates to bp, pushes result — handles
+                // all outstanding scopes automatically.
+                self.emit_byte(OpCode::Return as u8, line);
+                // Emit a None so the type checker sees a value after `return`
+                // (the code is unreachable but the compiler still needs to
+                // produce a well-typed instruction stream).
+                self.emit_byte(OpCode::None as u8, line);
+            }
+
+            HirExpr::Break => {
+                // Extract values before any mutable borrows.
+                let (n_pops, in_loop) = self.loop_contexts.last().map_or((0, false), |ctx| {
+                    (self.locals.len().saturating_sub(ctx.locals_len), true)
+                });
+                if in_loop {
+                    for _ in 0..n_pops {
+                        self.emit_byte(OpCode::Pop as u8, line);
+                    }
+                    let j = self.emit_jump(OpCode::Jump, line);
+                    self.loop_contexts.last_mut().unwrap().break_jumps.push(j);
+                }
+                self.emit_byte(OpCode::None as u8, line);
+            }
+
+            HirExpr::Continue => {
+                let (n_pops, loop_start) = self.loop_contexts.last().map_or((0, 0), |ctx| {
+                    (self.locals.len().saturating_sub(ctx.locals_len), ctx.loop_start)
+                });
+                if loop_start != 0 || !self.loop_contexts.is_empty() {
+                    for _ in 0..n_pops {
+                        self.emit_byte(OpCode::Pop as u8, line);
+                    }
+                    if !self.loop_contexts.is_empty() {
+                        self.emit_loop(loop_start, line);
+                    }
+                }
                 self.emit_byte(OpCode::None as u8, line);
             }
 

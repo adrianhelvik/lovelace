@@ -374,6 +374,31 @@ impl<'a> Parser<'a> {
             TokenKind::For => self.parse_for(),
             TokenKind::While => self.parse_while(),
             TokenKind::Fn => self.parse_lambda(),
+            TokenKind::Return => {
+                let tok = self.advance();
+                let span = tok.span;
+                // Optional return value — parse an expression unless we're at a
+                // statement boundary (`;`, `}`, or EOF).
+                let at_boundary = matches!(
+                    self.peek().kind,
+                    TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
+                );
+                let value = if !at_boundary {
+                    Some(Box::new(self.parse_expr()?))
+                } else {
+                    None
+                };
+                let end_span = value.as_ref().map(|v| v.span).unwrap_or(span);
+                Ok(Spanned::new(Expr::Return(value), self.span_from(span, end_span)))
+            }
+            TokenKind::Break => {
+                let tok = self.advance();
+                Ok(Spanned::new(Expr::Break, tok.span))
+            }
+            TokenKind::Continue => {
+                let tok = self.advance();
+                Ok(Spanned::new(Expr::Continue, tok.span))
+            }
 
             // Underscore (wildcard)
             TokenKind::Underscore => {
