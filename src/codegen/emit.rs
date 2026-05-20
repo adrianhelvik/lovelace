@@ -1677,6 +1677,17 @@ impl Compiler {
             }
             HirStmt::Assign { id, value } => {
                 self.compile_expr(&value.node, value.span.start.line)?;
+                // If the variable isn't in def_slots yet but we're inside a nested
+                // function, attempt upvalue resolution (same path as HirExpr::Var).
+                // This matters for closures that *write* a captured variable without
+                // reading it first — e.g. `fn(f) { freq = f }` where `freq` is only
+                // assigned, not read.  The read path inserts Upvalue into def_slots;
+                // without this fallback the write path would fail with "undefined".
+                if !self.def_slots.contains_key(id) && !self.parent_locals.is_empty() {
+                    if let Some(uv_slot) = self.resolve_upvalue(*id) {
+                        self.def_slots.insert(*id, VarLocation::Upvalue(uv_slot as u16));
+                    }
+                }
                 match self.def_slots.get(id).cloned() {
                     Some(VarLocation::Local(slot)) => {
                         self.emit_byte(OpCode::SetLocal as u8, line);

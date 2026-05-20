@@ -9743,3 +9743,47 @@ fn feature_parse_int_parse_float() {
     assert!((0.85..=1.15).contains(&ratio),
         "parse_int(\"3\")=3, parse_float(\"0.5\")=0.5 → vol=0.53 (ratio={ratio:.3})");
 }
+
+// ─── Sprint 489: assign-only upvalue capture ──────────────────────────────────
+
+/// A closure that *only assigns* a captured variable (no prior read) should
+/// successfully close over it via SetUpvalue.  Before the fix, the codegen's
+/// HirStmt::Assign handler only looked in `def_slots` and had no fallback for
+/// upvalue resolution, producing "undefined variable in assignment".
+#[test]
+fn feature_assign_only_upvalue_capture() {
+    // `setter` only writes to `value`; `getter` only reads it.
+    // Both share the same upvalue for `value` in make_pair's scope.
+    let source = r#"
+        fn make_pair() {
+            var value = 0.0
+            fn setter(v) { value = v }
+            fn getter() { value }
+            [setter, getter]
+        }
+        let fns = make_pair()
+        let setter = fns[0]
+        let getter = fns[1]
+        setter(0.7)
+        let vol = getter()
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.7) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio),
+        "assign-only closure: setter(0.7) → getter()=0.7 (ratio={ratio:.3})");
+}
