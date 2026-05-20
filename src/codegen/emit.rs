@@ -1080,64 +1080,148 @@ impl Compiler {
                 iterable,
                 body,
             } => {
-                // Compile iterable
-                self.compile_expr(&iterable.node, iterable.span.start.line)?;
+                // Two code paths:
+                //  (a) Range iteration: `for i in start..end` — binding walks an integer range.
+                //      Stack layout: [__idx__(=start), __end__]
+                //  (b) Array iteration: `for x in arr` — binding walks array elements.
+                //      Stack layout: [__iter__, __len__, __idx__, binding]
+                //
+                // All Set* opcodes peek (don't pop) the stack top; every Set is
+                // followed by a Pop so we don't accumulate values.
 
-                // Enter loop scope
                 self.begin_scope();
 
-                // Add iterator local (simplified - real impl would use iterator protocol)
-                let iter_slot = self.add_local("__iter__", None);
-                let idx_slot = self.add_local("__idx__", None);
-                let binding_slot = self.add_local(binding, Some(*binding_id));
+                if let HirExpr::Range { start, end, inclusive } = &iterable.node {
+                    // ── (a) Range iteration ──────────────────────────────────────────
+                    //
+                    // Stack layout:
+                    //   [bp+N]   __idx__ / binding  (starts at start_val)
+                    //   [bp+N+1] __end__             (end_val, fixed for the loop)
+                    //
+                    // The binding and __idx__ share the same slot so that body
+                    // expressions using HirExpr::Var(binding_id) → GetLocal(N) work.
 
-                // Initialize index to 0
-                let zero_idx = self.add_int_constant(0);
-                self.emit_const(zero_idx, line);
-                self.emit_byte(OpCode::SetLocal as u8, line);
-                self.emit_byte(idx_slot as u8, line);
-                self.emit_byte(OpCode::Pop as u8, line);
+                    // Push start value — this backs the __idx__ slot.
+                    self.compile_expr(&start.node, start.span.start.line)?;
+                    let idx_slot = self.add_local("__idx__", Some(*binding_id));
+                    self.def_slots
+                        .insert(*binding_id, VarLocation::Local(idx_slot));
 
-                // Loop start
-                let loop_start = self.chunk.code.len();
+                    // Push end value — this backs the __end__ slot.
+                    self.compile_expr(&end.node, end.span.start.line)?;
+                    let end_slot = self.add_local("__end__", None);
 
-                // Check if index < len(iterable)
-                self.emit_byte(OpCode::GetLocal as u8, line);
-                self.emit_byte(idx_slot as u8, line);
-                // ... (simplified - proper implementation would check length)
+                    let loop_start = self.chunk.code.len();
 
-                // Get current element
-                // binding = iterable[idx]
-                self.emit_byte(OpCode::GetLocal as u8, line);
-                self.emit_byte(iter_slot as u8, line);
-                self.emit_byte(OpCode::GetLocal as u8, line);
-                self.emit_byte(idx_slot as u8, line);
-                self.emit_byte(OpCode::GetIndex as u8, line);
-                self.emit_byte(OpCode::SetLocal as u8, line);
-                self.emit_byte(binding_slot as u8, line);
-                self.emit_byte(OpCode::Pop as u8, line);
+                    // Condition: __idx__ < __end__  (or <= for inclusive)
+                    self.emit_byte(OpCode::GetLocal as u8, line);
+                    self.emit_byte(idx_slot as u8, line);
+                    self.emit_byte(OpCode::GetLocal as u8, line);
+                    self.emit_byte(end_slot as u8, line);
+                    if *inclusive {
+                        self.emit_byte(OpCode::Le as u8, line);
+                    } else {
+                        self.emit_byte(OpCode::Lt as u8, line);
+                    }
+                    let exit_jump = self.emit_jump(OpCode::JumpIfFalse, line);
+                    self.emit_byte(OpCode::Pop as u8, line); // pop true condition
 
-                // Compile body
-                self.compile_expr(&body.node, body.span.start.line)?;
-                self.emit_byte(OpCode::Pop as u8, line);
+                    // Execute body.  Body references `binding` as Var(binding_id)
+                    // → GetLocal(idx_slot), which is the current __idx__ value.
+                    self.compile_expr(&body.node, body.span.start.line)?;
+                    self.emit_byte(OpCode::Pop as u8, line); // discard body result
 
-                // Increment index
-                self.emit_byte(OpCode::GetLocal as u8, line);
-                self.emit_byte(idx_slot as u8, line);
-                let one_idx = self.add_int_constant(1);
-                self.emit_const(one_idx, line);
-                self.emit_byte(OpCode::Add as u8, line);
-                self.emit_byte(OpCode::SetLocal as u8, line);
-                self.emit_byte(idx_slot as u8, line);
-                self.emit_byte(OpCode::Pop as u8, line);
+                    // idx++
+                    self.emit_byte(OpCode::GetLocal as u8, line);
+                    self.emit_byte(idx_slot as u8, line);
+                    let one = self.add_int_constant(1);
+                    self.emit_const(one, line);
+                    self.emit_byte(OpCode::Add as u8, line);
+                    self.emit_byte(OpCode::SetLocal as u8, line);
+                    self.emit_byte(idx_slot as u8, line);
+                    self.emit_byte(OpCode::Pop as u8, line);
 
-                // Loop back
-                self.emit_loop(loop_start, line);
+                    self.emit_loop(loop_start, line);
 
-                // End scope
+                    self.patch_jump(exit_jump);
+                    self.emit_byte(OpCode::Pop as u8, line); // pop false condition
+                } else {
+                    // ── (b) Array / string iteration ─────────────────────────────────
+                    //
+                    // Stack layout:
+                    //   [bp+N]   __iter__  (the iterable value)
+                    //   [bp+N+1] __len__   (len(iterable), computed once before the loop)
+                    //   [bp+N+2] __idx__   (current index, starts at 0)
+                    //   [bp+N+3] binding   (current element, updated each iteration)
+
+                    // Push iterable — backs __iter__ slot.
+                    self.compile_expr(&iterable.node, iterable.span.start.line)?;
+                    let iter_slot = self.add_local("__iter__", None);
+
+                    // Compute len(iterable) once and store in __len__.
+                    let len_name_idx = self.add_string_constant("len");
+                    self.emit_byte(OpCode::GetGlobal as u8, line);
+                    self.emit_u16(len_name_idx, line);
+                    self.emit_byte(OpCode::GetLocal as u8, line);
+                    self.emit_byte(iter_slot as u8, line);
+                    self.emit_byte(OpCode::Call as u8, line);
+                    self.emit_byte(1, line); // 1 argument
+                    let len_slot = self.add_local("__len__", None);
+
+                    // Push 0 — backs __idx__.
+                    let zero = self.add_int_constant(0);
+                    self.emit_const(zero, line);
+                    let idx_slot = self.add_local("__idx__", None);
+
+                    // Push None — placeholder for binding slot.
+                    self.emit_byte(OpCode::None as u8, line);
+                    let binding_slot = self.add_local(binding, Some(*binding_id));
+                    self.def_slots
+                        .insert(*binding_id, VarLocation::Local(binding_slot));
+
+                    let loop_start = self.chunk.code.len();
+
+                    // Condition: __idx__ < __len__
+                    self.emit_byte(OpCode::GetLocal as u8, line);
+                    self.emit_byte(idx_slot as u8, line);
+                    self.emit_byte(OpCode::GetLocal as u8, line);
+                    self.emit_byte(len_slot as u8, line);
+                    self.emit_byte(OpCode::Lt as u8, line);
+                    let exit_jump = self.emit_jump(OpCode::JumpIfFalse, line);
+                    self.emit_byte(OpCode::Pop as u8, line); // pop true condition
+
+                    // binding = __iter__[__idx__]
+                    self.emit_byte(OpCode::GetLocal as u8, line);
+                    self.emit_byte(iter_slot as u8, line);
+                    self.emit_byte(OpCode::GetLocal as u8, line);
+                    self.emit_byte(idx_slot as u8, line);
+                    self.emit_byte(OpCode::GetIndex as u8, line);
+                    self.emit_byte(OpCode::SetLocal as u8, line);
+                    self.emit_byte(binding_slot as u8, line);
+                    self.emit_byte(OpCode::Pop as u8, line); // SetLocal peeks; pop result
+
+                    // Execute body
+                    self.compile_expr(&body.node, body.span.start.line)?;
+                    self.emit_byte(OpCode::Pop as u8, line); // discard body result
+
+                    // idx++
+                    self.emit_byte(OpCode::GetLocal as u8, line);
+                    self.emit_byte(idx_slot as u8, line);
+                    let one = self.add_int_constant(1);
+                    self.emit_const(one, line);
+                    self.emit_byte(OpCode::Add as u8, line);
+                    self.emit_byte(OpCode::SetLocal as u8, line);
+                    self.emit_byte(idx_slot as u8, line);
+                    self.emit_byte(OpCode::Pop as u8, line);
+
+                    self.emit_loop(loop_start, line);
+
+                    self.patch_jump(exit_jump);
+                    self.emit_byte(OpCode::Pop as u8, line); // pop false condition
+                }
+
+                // Pop all loop locals and push None as the loop's result value.
                 self.end_scope(line);
-
-                // Result is None
                 self.emit_byte(OpCode::None as u8, line);
             }
 
@@ -1178,12 +1262,18 @@ impl Compiler {
                 }
 
                 if let Some(result_expr) = result {
+                    // Compile the result expression.  At this point the stack is:
+                    //   [..., local0, local1, ..., localN-1, <result>]
+                    // We must NOT emit individual Pops (end_scope) because those
+                    // consume from the top — hitting <result> before the locals.
+                    // Instead, `end_scope_with_result` emits a single Slide(N) that
+                    // removes exactly the N locals from *below* <result>.
                     self.compile_expr(&result_expr.node, result_expr.span.start.line)?;
+                    self.end_scope_with_result(line);
                 } else {
                     self.emit_byte(OpCode::None as u8, line);
+                    self.end_scope(line);
                 }
-
-                self.end_scope(line);
             }
 
             HirExpr::Line { points } => {
@@ -2125,7 +2215,16 @@ impl Compiler {
 
     fn emit_loop(&mut self, loop_start: usize, line: u32) {
         self.emit_byte(OpCode::Loop as u8, line);
-        let offset = self.chunk.code.len() - loop_start + 2;
+        // The Loop handler at runtime subtracts `offset` from `frame.ip`, where
+        // `frame.ip` is already one past the Loop opcode byte (pointing at the
+        // first operand byte).  It does NOT advance `frame.ip` past the operand
+        // before subtracting, so the target is:
+        //   frame.ip - offset = (code.len()) - offset
+        // We want the target to be `loop_start`, so:
+        //   offset = code.len() - loop_start
+        // The former `+ 2` was incorrect — it caused every loop to land 2 bytes
+        // before the intended target (into local-init code instead of the condition).
+        let offset = self.chunk.code.len() - loop_start;
         if offset > u16::MAX as usize {
             return;
         }
@@ -2164,6 +2263,32 @@ impl Compiler {
             self.emit_byte(OpCode::Pop as u8, line);
             self.locals.pop();
         }
+    }
+
+    /// Like `end_scope`, but the computed block result already sits on top of
+    /// the stack (above the scope locals).  Instead of emitting individual Pops
+    /// that would destroy the result first, emit a single `Slide(N)` that
+    /// removes the N locals from *below* the result in one step.
+    fn end_scope_with_result(&mut self, line: u32) {
+        self.scope_depth -= 1;
+
+        // Count locals belonging to the scope we just exited.
+        let n = self.locals.iter().rev()
+            .take_while(|l| l.depth > self.scope_depth)
+            .count();
+
+        // Remove them from the tracking vec (no Pop bytecode — Slide handles the runtime cleanup).
+        for _ in 0..n {
+            self.locals.pop();
+        }
+
+        if n > 0 {
+            // Slide(N): pops result, truncates N locals, pushes result back.
+            self.emit_byte(OpCode::Slide as u8, line);
+            // N fits in a u8 in practice (no function has 255 block-level locals).
+            self.emit_byte(n as u8, line);
+        }
+        // If n == 0 there are no locals to remove; result is already on top.
     }
 
     fn add_local(&mut self, name: &str, def_id: Option<DefId>) -> u16 {

@@ -86,6 +86,12 @@ pub enum OpCode {
     PushContext = 90,
     PopContext = 91,
 
+    // Stack manipulation
+    /// Remove the top-of-stack, discard N items below it, then push it back.
+    /// Operand: 1-byte count N.  Used by block codegen to clean up scope-local
+    /// variables while preserving the block's computed result value.
+    Slide = 4,
+
     // Misc
     Print = 100,
     None = 101,
@@ -140,6 +146,7 @@ impl TryFrom<u8> for OpCode {
             1 => Ok(OpCode::ConstLong),
             2 => Ok(OpCode::Pop),
             3 => Ok(OpCode::Dup),
+            4 => Ok(OpCode::Slide),
             10 => Ok(OpCode::GetLocal),
             11 => Ok(OpCode::SetLocal),
             12 => Ok(OpCode::GetUpvalue),
@@ -3648,6 +3655,19 @@ impl VM {
 
                 OpCode::Dup => {
                     self.stack.dup();
+                }
+
+                OpCode::Slide => {
+                    // Slide(N): pop the top-of-stack (the block result), discard
+                    // the N local-variable slots immediately below it, then push
+                    // the result back.  This lets block codegen clean up scope
+                    // locals while preserving the block's computed result value.
+                    let n = chunk.code[frame.ip] as usize;
+                    frame.ip += 1;
+                    let result = self.stack.pop();
+                    let new_len = self.stack.len().saturating_sub(n);
+                    self.stack.truncate(new_len);
+                    self.stack.push(result);
                 }
 
                 OpCode::GetLocal => {

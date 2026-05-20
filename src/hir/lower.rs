@@ -1438,6 +1438,21 @@ impl LowerCtx {
         match item {
             ast::Item::Let(decl) => {
                 let id = self.resolve.define(&decl.name.node);
+                // Register a dummy HirDef so lower_expr's Ident handler (which checks
+                // self.defs.contains_key(&id)) treats this as a user-defined local rather
+                // than a builtin/global and emits HirExpr::Var(id) → GetLocal instead of
+                // HirExpr::ModRef(name) → GetGlobal.  The same pattern is used for function
+                // parameters in lower_params and for synth-graph nodes.
+                self.defs.insert(id, HirDef {
+                    id,
+                    name: decl.name.node.clone(),
+                    kind: DefKind::Let {
+                        mutable: false,
+                        value: HirNode::new(HirExpr::Int(0), decl.name.span, Type::Any),
+                    },
+                    span: decl.name.span,
+                    ty: Type::Any,
+                });
                 Ok(HirStmt::Let {
                     id,
                     name: decl.name.node.clone(),
@@ -1447,6 +1462,18 @@ impl LowerCtx {
             }
             ast::Item::Var(decl) => {
                 let id = self.resolve.define(&decl.name.node);
+                // Same as Let: register a dummy HirDef so the identifier resolves to
+                // HirExpr::Var(id) (→ GetLocal) rather than HirExpr::ModRef (→ GetGlobal).
+                self.defs.insert(id, HirDef {
+                    id,
+                    name: decl.name.node.clone(),
+                    kind: DefKind::Let {
+                        mutable: true,
+                        value: HirNode::new(HirExpr::Int(0), decl.name.span, Type::Any),
+                    },
+                    span: decl.name.span,
+                    ty: Type::Any,
+                });
                 Ok(HirStmt::Let {
                     id,
                     name: decl.name.node.clone(),

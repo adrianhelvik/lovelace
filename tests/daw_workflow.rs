@@ -7860,3 +7860,113 @@ fn feature_drum_grid_16_denser_than_4() {
         rms16 / rms4.max(1e-6)
     );
 }
+
+// ─── Sprint 459: for-loop iteration ──────────────────────────────────────────
+
+/// `for i in 0..n { acc = acc + step }` should execute exactly `n` times.
+/// Volume driven by `acc` scales the signal proportionally — ratio between
+/// loop(4) and loop(2) should be ≈ 2.0 (0.5× tolerance).
+#[test]
+fn feature_for_range_loop_count() {
+    let make = |n: u32| {
+        format!(r#"
+            fn loop_vol(n) {{
+                var acc = 0.0;
+                for i in 0..n {{ acc = acc + 0.25 }};
+                acc
+            }}
+            synth S = sine(@pitch)
+            pattern p = {{ A4:2 }}
+            track t {{ S plays p |> volume(loop_vol({n})) }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    let s2 = render(&make(2), 1.5);
+    let s4 = render(&make(4), 1.5);
+
+    let rms2 = rms(&s2);
+    let rms4 = rms(&s4);
+    assert!(rms2 > 1e-4, "loop(2) should produce audible output, got rms={rms2:.6}");
+    assert!(rms4 > 1e-4, "loop(4) should produce audible output, got rms={rms4:.6}");
+
+    let ratio = rms4 / rms2.max(1e-6);
+    assert!(
+        (1.5..=2.5).contains(&ratio),
+        "loop(4)/loop(2) volume ratio should be ≈ 2.0 (got {ratio:.3}): rms4={rms4:.4} rms2={rms2:.4}",
+    );
+}
+
+/// `for x in arr { n = n + 1 }` should iterate exactly `arr.len()` times.
+/// Ratio of volumes driven by element count should match array-length ratio.
+#[test]
+fn feature_for_array_loop_count() {
+    let make = |elems: &str| {
+        format!(r#"
+            fn count_elems(arr) {{
+                var n = 0.0;
+                for x in arr {{ n = n + 1.0 }};
+                n * 0.25
+            }}
+            synth S = sine(@pitch)
+            pattern p = {{ A4:2 }}
+            track t {{ S plays p |> volume(count_elems({elems})) }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    // 2-element array → vol=0.5; 4-element array → vol=1.0; ratio ≈ 2.0
+    let s2 = render(&make("[1, 2]"), 1.5);
+    let s4 = render(&make("[1, 2, 3, 4]"), 1.5);
+
+    let rms2 = rms(&s2);
+    let rms4 = rms(&s4);
+    assert!(rms2 > 1e-4, "array loop(2) should be audible, got rms={rms2:.6}");
+    assert!(rms4 > 1e-4, "array loop(4) should be audible, got rms={rms4:.6}");
+
+    let ratio = rms4 / rms2.max(1e-6);
+    assert!(
+        (1.5..=2.5).contains(&ratio),
+        "4-elem / 2-elem count ratio should be ≈ 2.0 (got {ratio:.3}): rms4={rms4:.4} rms2={rms2:.4}",
+    );
+}
+
+/// `while cond { body }` with mutation (Sprint 458) should terminate and
+/// accumulate the expected count.  Uses the same volume-ratio technique.
+#[test]
+fn feature_while_loop_count() {
+    let make = |n: u32| {
+        format!(r#"
+            fn while_vol(n) {{
+                var acc = 0.0;
+                var i = 0;
+                while i < n {{ acc = acc + 0.25; i = i + 1 }};
+                acc
+            }}
+            synth S = sine(@pitch)
+            pattern p = {{ A4:2 }}
+            track t {{ S plays p |> volume(while_vol({n})) }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    let s2 = render(&make(2), 1.5);
+    let s4 = render(&make(4), 1.5);
+
+    let rms2 = rms(&s2);
+    let rms4 = rms(&s4);
+    assert!(rms2 > 1e-4, "while loop(2) should be audible, got rms={rms2:.6}");
+    assert!(rms4 > 1e-4, "while loop(4) should be audible, got rms={rms4:.6}");
+
+    let ratio = rms4 / rms2.max(1e-6);
+    assert!(
+        (1.5..=2.5).contains(&ratio),
+        "while loop(4)/while_loop(2) ratio should be ≈ 2.0 (got {ratio:.3}): rms4={rms4:.4} rms2={rms2:.4}",
+    );
+}
