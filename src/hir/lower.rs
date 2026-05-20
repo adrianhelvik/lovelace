@@ -1520,6 +1520,44 @@ impl LowerCtx {
                     }
                 }
             }
+            ast::Item::Fn(decl) => {
+                // A named function declared inside a block body is lowered as a
+                // local variable binding whose value is a lambda.  This lets inner
+                // helper functions capture variables from enclosing scopes via the
+                // normal upvalue mechanism.
+                //
+                //   fn helper(x) { x * factor }   ← inside another fn's body
+                //   ↓ equivalent to
+                //   let helper = fn(x) { x * factor }
+                let id = self.resolve.define(&decl.name.node);
+                // Register a dummy HirDef so that references to `helper` in the
+                // remainder of the block are treated as user-defined locals rather
+                // than unknowns.
+                self.defs.insert(id, HirDef {
+                    id,
+                    name: decl.name.node.clone(),
+                    kind: DefKind::Let {
+                        mutable: false,
+                        value: HirNode::new(HirExpr::Int(0), decl.name.span, Type::Any),
+                    },
+                    span: decl.name.span,
+                    ty: Type::Any,
+                });
+
+                // Lower the function body in a function scope so that params and
+                // upvalue references are resolved correctly.
+                self.resolve.enter_scope(ScopeKind::Function);
+                let params = self.lower_params(&decl.params)?;
+                let body = self.lower_expr(&decl.body)?;
+                self.resolve.exit_scope();
+
+                let lambda = HirNode::new(
+                    HirExpr::Lambda { params, body: Box::new(body), captures: vec![] },
+                    decl.name.span,
+                    Type::Any,
+                );
+                Ok(HirStmt::Let { id, name: decl.name.node.clone(), mutable: false, value: lambda })
+            }
             _ => Err(ResolveError::new("unexpected item in block").with_span(span)),
         }
     }

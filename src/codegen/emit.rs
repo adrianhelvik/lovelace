@@ -635,65 +635,100 @@ impl Compiler {
         Ok(())
     }
 
-    /// Resolve an upvalue for the given def_id by searching parent scopes.
-    /// Returns the upvalue slot index if found, or None.
+    /// Resolve an upvalue for the given `def_id` by searching all enclosing
+    /// function scopes (stored in `parent_locals`).
+    ///
+    /// Handles transitive capture: if the variable lives two or more function
+    /// frames up, we insert upvalue descriptors into each intermediate frame's
+    /// `parent_upvalues` entry so the runtime can chain through closures.
+    ///
+    ///   outer(a) → middle(b) → inner(c) { a + b + c }
+    ///                                     ^           ^
+    ///   inner captures b directly         b: is_local = true,  index = b's slot in middle
+    ///   inner captures a transitively     a: is_local = false, index = middle.upvalues[0]
+    ///   middle's Closure opcode captures  a from outer: is_local = true, index = a's slot in outer
     fn resolve_upvalue(&mut self, def_id: DefId) -> Option<u8> {
-        // Check if we already have an upvalue for this def
-        for (i, uv) in self.upvalues.iter().enumerate() {
-            // We track by index+is_local, but need to match by def_id.
-            // Check parent locals for direct capture first.
-            if let Some(parent_locals) = self.parent_locals.last() {
-                if uv.is_local {
-                    if let Some(local) = parent_locals.get(uv.index as usize) {
-                        if local.def_id == Some(def_id) {
-                            return Some(i as u8);
-                        }
-                    }
+        let n = self.parent_locals.len();
+        if n == 0 {
+            return None;
+        }
+
+        // De-duplication: if self.upvalues already has a direct (is_local=true) upvalue
+        // whose backing local in the immediate parent carries this def_id, reuse it.
+        if let Some(pl) = self.parent_locals.last() {
+            for (i, uv) in self.upvalues.iter().enumerate() {
+                if uv.is_local && pl.get(uv.index as usize).and_then(|l| l.def_id) == Some(def_id) {
+                    return Some(i as u8);
                 }
             }
         }
 
-        // Check parent locals (innermost = last in parent_locals)
-        if let Some(parent_locals) = self.parent_locals.last() {
-            for (slot, local) in parent_locals.iter().enumerate() {
-                if local.def_id == Some(def_id) {
-                    // Found in immediate parent — capture as local
-                    let uv_idx = self.upvalues.len() as u8;
-                    self.upvalues.push(UpvalueDesc {
-                        is_local: true,
-                        index: slot as u8,
+        // Search from the innermost enclosing scope outward.
+        // `parent_locals[n-1]` = immediate parent, `parent_locals[0]` = outermost.
+        'outer: for depth in (0..n).rev() {
+            for (slot, local) in self.parent_locals[depth].iter().enumerate() {
+                if local.def_id != Some(def_id) {
+                    continue;
+                }
+
+                // Found at `depth`.  We need to chain the capture through every
+                // intermediate frame between `depth` and `n-1` (the immediate parent),
+                // building or reusing UpvalueDesc entries in `parent_upvalues[level]`
+                // for each level.  Then the final descriptor goes into `self.upvalues`.
+                //
+                // Invariant during the loop:
+                //   (cur_is_local, cur_index) describes how the variable is captured at
+                //   the *previous* level (starting from `depth`).
+                let mut cur_is_local = true;
+                let mut cur_index = slot as u8;
+
+                for level in (depth + 1)..n {
+                    // Check if parent_upvalues[level] already has a matching descriptor
+                    // (avoids adding duplicate upvalues to an intermediate frame).
+                    let uvs = &self.parent_upvalues[level];
+                    let existing = uvs
+                        .iter()
+                        .enumerate()
+                        .find(|(_, uv)| uv.is_local == cur_is_local && uv.index == cur_index)
+                        .map(|(i, _)| i as u8);
+
+                    let uv_at_level = existing.unwrap_or_else(|| {
+                        let i = self.parent_upvalues[level].len() as u8;
+                        self.parent_upvalues[level].push(UpvalueDesc {
+                            is_local: cur_is_local,
+                            index: cur_index,
+                        });
+                        i
                     });
-                    // Mark the parent local as captured
-                    // (We cloned parent_locals, so we need to mark on the actual parent)
-                    // This is handled by the `is_captured` field tracking
-                    return Some(uv_idx);
-                }
-            }
-        }
 
-        // Check grandparent+ scopes via parent upvalues
-        // For transitive captures, we'd need to add an upvalue to the parent too.
-        // This simplified version only handles one level of nesting.
-        if self.parent_locals.len() >= 2 {
-            for depth in (0..self.parent_locals.len() - 1).rev() {
-                for (slot, local) in self.parent_locals[depth].iter().enumerate() {
-                    if local.def_id == Some(def_id) {
-                        // Found in a grandparent scope — would need transitive capture.
-                        // For now, add as a non-local upvalue referencing the parent's upvalue.
-                        // The parent must also have an upvalue for this.
-                        if let Some(parent_upvalues) = self.parent_upvalues.last() {
-                            // Check if parent already has this upvalue
-                            for (puv_idx, _puv) in parent_upvalues.iter().enumerate() {
-                                // Simplified: we can't easily do transitive capture
-                                // without modifying the parent's upvalue list.
-                                // Skip transitive for now.
-                                let _ = (puv_idx, slot, depth);
-                            }
-                        }
-                        break;
-                    }
+                    // The next frame sees this as a non-local upvalue.
+                    cur_is_local = false;
+                    cur_index = uv_at_level;
                 }
+
+                // Add the final descriptor to self.upvalues (deduplicate).
+                let existing = self
+                    .upvalues
+                    .iter()
+                    .enumerate()
+                    .find(|(_, uv)| uv.is_local == cur_is_local && uv.index == cur_index)
+                    .map(|(i, _)| i as u8);
+
+                let uv_idx = existing.unwrap_or_else(|| {
+                    let i = self.upvalues.len() as u8;
+                    self.upvalues.push(UpvalueDesc {
+                        is_local: cur_is_local,
+                        index: cur_index,
+                    });
+                    i
+                });
+
+                return Some(uv_idx);
             }
+            // Only check the outermost scope if deeper searches failed; the `break`
+            // above already jumped out of the inner loop on a match.
+            let _ = depth; // suppress unreachable warning hint
+            continue 'outer;
         }
 
         None

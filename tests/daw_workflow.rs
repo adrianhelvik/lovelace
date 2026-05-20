@@ -8345,3 +8345,84 @@ fn feature_recursive_function() {
         "recursive pow(2,3)*0.05=0.4 should match static vol(0.4) ±15% (ratio={ratio:.3})",
     );
 }
+
+/// A named function declared inside another function body works as a local closure.
+///
+/// `fn outer(factor) { fn helper(x) { x * factor }; helper(0.6) }` — helper
+/// captures `factor` from outer and is called with 0.6.  Two factor values (1.0
+/// and 0.5) should produce a ~2× RMS ratio.
+#[test]
+fn feature_inner_named_fn_as_local_closure() {
+    let make = |factor: f64| {
+        format!(r#"
+            fn outer(factor) {{
+                fn helper(x) {{ x * factor }}
+                helper(0.6)
+            }}
+            fn get_vol() {{ outer({f}) }}
+            synth S = sine(@pitch)
+            pattern p = {{ A4:2 }}
+            track t {{ S plays p |> volume(get_vol()) }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#, f = factor)
+    };
+    let s10 = render(&make(1.0), 1.5);
+    let s05 = render(&make(0.5), 1.5);
+    let rms10 = rms(&s10);
+    let rms05 = rms(&s05);
+    assert!(rms10 > 1e-4, "inner fn / factor=1.0 should be audible, rms={rms10:.6}");
+    assert!(rms05 > 1e-4, "inner fn / factor=0.5 should be audible, rms={rms05:.6}");
+    let ratio = rms10 / rms05.max(1e-6);
+    assert!(
+        (1.5..=2.5).contains(&ratio),
+        "factor(1.0)/factor(0.5) should be ≈2.0 (got {ratio:.3}): rms10={rms10:.4} rms05={rms05:.4}",
+    );
+}
+
+/// Transitive upvalue capture — a closure two levels deep correctly captures
+/// a variable from the outermost enclosing function.
+///
+///   fn outer(a) { fn middle(b) { fn(c) { a + b + c } }; middle }
+///
+/// outer(0.1) returns middle.  middle(0.2) returns the innermost lambda.
+/// inner(0.1) should return 0.1 + 0.2 + 0.1 = 0.4.
+/// We use this as a volume and compare against a static volume(0.4) reference.
+#[test]
+fn feature_transitive_upvalue_capture() {
+    let source = r#"
+        fn outer(a) {
+            fn middle(b) {
+                fn(c) { a + b + c }
+            }
+            middle
+        }
+        fn get_vol() {
+            var m = outer(0.1)
+            var inner = m(0.2)
+            inner(0.1)
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.4) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.8..=1.2).contains(&ratio),
+        "transitive upvalue a+b+c=0.4 should match static vol(0.4) ±20% (ratio={ratio:.3})",
+    );
+}
