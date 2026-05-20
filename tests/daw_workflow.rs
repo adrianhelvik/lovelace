@@ -8859,3 +8859,40 @@ fn feature_pipe_operator_general_function_application() {
         "0.3 |> double |> clamp_one should yield 0.6 (ratio={ratio:.3})",
     );
 }
+
+#[test]
+fn feature_compound_assignment_operators() {
+    // +=, -=, *=, /= all desugar to x = x op rhs
+    // start=0.1, +=0.3 → 0.4, -=0.0 → 0.4, *=1.5 → 0.6, /=1.0 → 0.6
+    let source = r#"
+        fn get_vol() {
+            var x = 0.1
+            x += 0.3
+            x -= 0.0
+            x *= 1.5
+            x /= 1.0
+            x
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.6) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "compound assignments should yield vol=0.6 (ratio={ratio:.3})",
+    );
+}

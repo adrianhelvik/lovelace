@@ -179,11 +179,19 @@ impl<'a> Lexer<'a> {
             }
             '+' => {
                 self.cursor.advance();
-                TokenKind::Plus
+                if self.cursor.advance_if(|c| c == '=').is_some() {
+                    TokenKind::PlusEq
+                } else {
+                    TokenKind::Plus
+                }
             }
             '*' => {
                 self.cursor.advance();
-                TokenKind::Star
+                if self.cursor.advance_if(|c| c == '=').is_some() {
+                    TokenKind::StarEq
+                } else {
+                    TokenKind::Star
+                }
             }
 
             // Minus and arrow
@@ -191,6 +199,8 @@ impl<'a> Lexer<'a> {
                 self.cursor.advance();
                 if self.cursor.advance_if(|c| c == '>').is_some() {
                     TokenKind::Arrow
+                } else if self.cursor.advance_if(|c| c == '=').is_some() {
+                    TokenKind::MinusEq
                 } else {
                     TokenKind::Minus
                 }
@@ -267,6 +277,10 @@ impl<'a> Lexer<'a> {
             Some('*') => {
                 self.cursor.advance();
                 self.lex_block_comment()
+            }
+            Some('=') => {
+                self.cursor.advance();
+                TokenKind::SlashEq
             }
             _ => TokenKind::Slash,
         }

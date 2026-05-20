@@ -104,10 +104,36 @@ impl<'a> Parser<'a> {
             TokenKind::Eof => Err(ParseError::unexpected_eof(start_span)),
             _ => {
                 let expr = self.parse_expr()?;
-                // Check for assignment: `lvalue = expr`
-                if self.check(&TokenKind::Eq) {
-                    self.advance(); // consume '='
-                    let value = self.parse_expr()?;
+                // Check for compound assignment: `lvalue op= expr` (desugar to `lvalue = lvalue op expr`)
+                let compound_op = match self.peek().kind {
+                    TokenKind::PlusEq  => Some(BinaryOp::Add),
+                    TokenKind::MinusEq => Some(BinaryOp::Sub),
+                    TokenKind::StarEq  => Some(BinaryOp::Mul),
+                    TokenKind::SlashEq => Some(BinaryOp::Div),
+                    _ => None,
+                };
+                // Check for plain or compound assignment
+                if compound_op.is_some() || self.check(&TokenKind::Eq) {
+                    if compound_op.is_some() {
+                        self.advance(); // consume `+=` / `-=` / `*=` / `/=`
+                    } else {
+                        self.advance(); // consume `=`
+                    }
+                    let rhs = self.parse_expr()?;
+                    // For compound ops, desugar `x op= rhs` → value = `x op rhs`
+                    let value = if let Some(op) = compound_op {
+                        let binop_span = self.span_from(expr.span, rhs.span);
+                        Spanned::new(
+                            Expr::Binary {
+                                op,
+                                left: Box::new(expr.clone()),
+                                right: Box::new(rhs),
+                            },
+                            binop_span,
+                        )
+                    } else {
+                        rhs
+                    };
                     let span = self.span_from(expr.span, value.span);
                     let target = match expr.node {
                         Expr::Ident(ref name) => {
