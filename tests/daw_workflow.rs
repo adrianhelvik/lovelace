@@ -8513,6 +8513,72 @@ fn feature_empty_object_literal_is_mutable_record() {
     );
 }
 
+/// Sprint 467: default parameter values in user-defined functions.
+#[test]
+fn feature_default_parameter_values() {
+    // fn scale(x, factor=2.0) — call with one arg; factor should default to 2.0
+    let source = r#"
+        fn scale(x, factor=2.0) { x * factor }
+        fn get_vol() {
+            scale(0.25)
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "scale(0.25) with default factor=2.0 should give vol=0.5 (ratio={ratio:.3})",
+    );
+}
+
+/// Sprint 467b: explicit override of a default parameter.
+#[test]
+fn feature_default_parameter_override() {
+    // Calling scale(0.25, 4.0) should use the explicit factor=4.0, giving 1.0
+    let source = r#"
+        fn scale(x, factor=2.0) { x * factor }
+        fn get_vol() {
+            scale(0.25, 4.0)
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(1.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "scale(0.25, 4.0) should override default and give vol=1.0 (ratio={ratio:.3})",
+    );
+}
+
 /// `break` exits a while loop early.  Counting with break: the loop runs
 /// until a sentinel value is found in an array, and the count determines
 /// which of two volumes is used.

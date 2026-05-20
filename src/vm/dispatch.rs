@@ -3696,6 +3696,8 @@ impl VM {
             chunk: chunk.clone(),
             name: "<main>".to_string(),
             arity: 0,
+            min_arity: 0,
+            defaults: Vec::new(),
             upvalue_count: 0,
         };
         let func_gc = self.heap.alloc(function);
@@ -5253,10 +5255,11 @@ impl VM {
     /// This is used by native functions (like play()) that need to invoke user-defined closures.
     pub fn call_closure_sync(&mut self, closure: Gc<Closure>, args: &[Value]) -> Result<Value, RuntimeError> {
         let arity = closure.function.arity as usize;
-        if args.len() != arity {
+        let min_arity = closure.function.min_arity as usize;
+        if args.len() < min_arity || args.len() > arity {
             return Err(RuntimeError::new(format!(
-                "synth closure expects {} arguments but got {}",
-                arity, args.len()
+                "synth closure expects {}-{} arguments but got {}",
+                min_arity, arity, args.len()
             )));
         }
 
@@ -5264,10 +5267,16 @@ impl VM {
         let saved_frames_len = self.frames.len();
         let saved_stack_len = self.stack.len();
 
-        // Push the closure and arguments onto the stack
+        // Push the closure and arguments onto the stack, then fill in
+        // any missing optional arguments with their pre-compiled defaults.
         self.stack.push(Value::Closure(closure.clone()));
         for arg in args {
             self.stack.push(arg.clone());
+        }
+        let defaults = closure.function.defaults.clone();
+        for i in args.len()..arity {
+            let dv = defaults.get(i).and_then(|d| d.clone()).unwrap_or(Value::None);
+            self.stack.push(dv);
         }
 
         // Set up the call frame
@@ -5307,22 +5316,40 @@ impl VM {
 
         match callee {
             Value::Closure(closure) => {
-                if arg_count != closure.function.arity as usize {
+                let arity = closure.function.arity as usize;
+                let min_arity = closure.function.min_arity as usize;
+                if arg_count < min_arity || arg_count > arity {
                     let name = if closure.function.name.is_empty() {
                         "<closure>"
                     } else {
                         closure.function.name.as_str()
                     };
-                    return Err(RuntimeError::new(format!(
-                        "{} expected {} arguments but got {}",
-                        name, closure.function.arity, arg_count
-                    )));
+                    if min_arity == arity {
+                        return Err(RuntimeError::new(format!(
+                            "{} expected {} arguments but got {}",
+                            name, arity, arg_count
+                        )));
+                    } else {
+                        return Err(RuntimeError::new(format!(
+                            "{} expected {}-{} arguments but got {}",
+                            name, min_arity, arity, arg_count
+                        )));
+                    }
+                }
+
+                // Fill in any missing optional arguments with their pre-compiled
+                // defaults (or Value::None if the default wasn't constant-foldable).
+                let defaults = closure.function.defaults.clone();
+                for i in arg_count..arity {
+                    let dv = defaults.get(i).and_then(|d| d.clone()).unwrap_or(Value::None);
+                    self.stack.push(dv);
                 }
 
                 let closure_idx = self.closures.len();
                 self.closures.push(closure);
 
-                let bp = self.stack.len() - arg_count - 1;
+                // bp accounts for all `arity` args now on the stack
+                let bp = self.stack.len() - arity - 1;
                 self.frames.push(CallFrame::new(closure_idx, bp));
                 Ok(())
             }

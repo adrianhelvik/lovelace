@@ -86,6 +86,21 @@ enum ConstantKey {
     String(String),
 }
 
+/// Attempt to fold a default parameter expression to a compile-time `Value`.
+///
+/// Only literal expressions are supported; anything involving function calls,
+/// variable references, or arithmetic returns `None`, which tells the runtime
+/// to treat the slot as `Value::None` when not provided.
+fn const_fold_default(expr: &HirExpr) -> Option<Value> {
+    match expr {
+        HirExpr::Int(n) => Some(Value::Int(*n)),
+        HirExpr::Float(f) => Some(Value::Float(*f)),
+        HirExpr::Bool(b) => Some(Value::Bool(*b)),
+        HirExpr::String(s) => Some(Value::String(s.as_str().into())),
+        _ => None,
+    }
+}
+
 impl Compiler {
     pub fn new() -> Self {
         Self {
@@ -576,9 +591,22 @@ impl Compiler {
 
         // Add parameters as locals, registering each under its resolver DefId so
         // that body expressions using HirExpr::Var(def_id) can look them up.
-        for param in params {
+        // Simultaneously compute min_arity (first param with a default) and
+        // pre-evaluate any constant-foldable default expressions.
+        let mut min_arity = params.len();
+        let mut defaults: Vec<Option<Value>> = Vec::new();
+        for (i, param) in params.iter().enumerate() {
             let slot = self.add_local(&param.name, Some(param.def_id));
             self.def_slots.insert(param.def_id, VarLocation::Local(slot));
+
+            if let Some(default_expr) = &param.default {
+                if min_arity == params.len() {
+                    min_arity = i; // mark the first optional param
+                }
+                defaults.push(const_fold_default(&default_expr.node));
+            } else {
+                defaults.push(None);
+            }
         }
         self.chunk.arity = params.len() as u8;
         self.chunk.locals = params.len() as u16 + 1; // +1 for closure slot
@@ -623,6 +651,8 @@ impl Compiler {
             chunk: func_chunk,
             name: name.to_string(),
             arity: params.len() as u8,
+            min_arity: min_arity as u8,
+            defaults,
             upvalue_count: upvalue_count as u8,
         };
 
@@ -2179,6 +2209,8 @@ impl Compiler {
             chunk: func_chunk,
             name: name.to_string(),
             arity: 3, // pitch, gate, velocity
+            min_arity: 3,
+            defaults: Vec::new(),
             upvalue_count: 0,
         };
 
@@ -2287,6 +2319,8 @@ impl Compiler {
             chunk: func_chunk,
             name: name.to_string(),
             arity: total_params as u8,
+            min_arity: total_params as u8,
+            defaults: Vec::new(),
             upvalue_count: 0,
         };
 
@@ -2362,6 +2396,8 @@ impl Compiler {
             chunk: func_chunk,
             name: name.to_string(),
             arity: total_params as u8,
+            min_arity: total_params as u8,
+            defaults: Vec::new(),
             upvalue_count: 0,
         };
 

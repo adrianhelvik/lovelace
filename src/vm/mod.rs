@@ -77,7 +77,18 @@ impl Chunk {
 pub struct Function {
     pub chunk: Chunk,
     pub name: String,
+    /// Total parameter count (required + optional).
     pub arity: u8,
+    /// Number of required (non-default) parameters.  Calls with fewer than
+    /// `min_arity` arguments are a runtime error; calls with between
+    /// `min_arity` and `arity` arguments fill in the remaining slots from
+    /// `defaults`.
+    pub min_arity: u8,
+    /// Pre-evaluated compile-time defaults for optional parameters.
+    /// `defaults[i]` is `Some(value)` for the `i`-th parameter when it has a
+    /// default expression that could be folded at compile time, and `None`
+    /// when the parameter is required or the default wasn't constant-foldable.
+    pub defaults: Vec<Option<Value>>,
     pub upvalue_count: u8,
 }
 
@@ -88,6 +99,8 @@ impl Function {
             chunk: Chunk::new(name.clone()),
             name,
             arity,
+            min_arity: arity,
+            defaults: Vec::new(),
             upvalue_count: 0,
         }
     }
