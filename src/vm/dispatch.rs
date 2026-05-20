@@ -365,6 +365,50 @@ impl VM {
             let t = args[2].as_float().unwrap_or(0.0);
             Ok(Value::Float(a + (b - a) * t))
         });
+        self.define_native("tan", 1, |_, args| {
+            Ok(Value::Float(args[0].as_float().unwrap_or(0.0).tan()))
+        });
+        self.define_native("asin", 1, |_, args| {
+            Ok(Value::Float(args[0].as_float().unwrap_or(0.0).asin()))
+        });
+        self.define_native("acos", 1, |_, args| {
+            Ok(Value::Float(args[0].as_float().unwrap_or(0.0).acos()))
+        });
+        self.define_native("atan", 1, |_, args| {
+            Ok(Value::Float(args[0].as_float().unwrap_or(0.0).atan()))
+        });
+        self.define_native("atan2", 2, |_, args| {
+            let y = args[0].as_float().unwrap_or(0.0);
+            let x = args[1].as_float().unwrap_or(1.0);
+            Ok(Value::Float(y.atan2(x)))
+        });
+        self.define_native("log", 1, |_, args| {
+            Ok(Value::Float(args[0].as_float().unwrap_or(1.0).ln()))
+        });
+        self.define_native("log2", 1, |_, args| {
+            Ok(Value::Float(args[0].as_float().unwrap_or(1.0).log2()))
+        });
+        self.define_native("log10", 1, |_, args| {
+            Ok(Value::Float(args[0].as_float().unwrap_or(1.0).log10()))
+        });
+        self.define_native("exp", 1, |_, args| {
+            Ok(Value::Float(args[0].as_float().unwrap_or(0.0).exp()))
+        });
+        self.define_native("pow", 2, |_, args| {
+            let base = args[0].as_float().unwrap_or(0.0);
+            let exp = args[1].as_float().unwrap_or(1.0);
+            Ok(Value::Float(base.powf(exp)))
+        });
+        self.define_native("sign", 1, |_, args| {
+            let x = args[0].as_float().unwrap_or(0.0);
+            Ok(Value::Float(x.signum()))
+        });
+        self.define_native("fract", 1, |_, args| {
+            Ok(Value::Float(args[0].as_float().unwrap_or(0.0).fract()))
+        });
+        self.define_native("trunc", 1, |_, args| {
+            Ok(Value::Float(args[0].as_float().unwrap_or(0.0).trunc()))
+        });
         self.define_native_variadic("random", 0, 2, |vm, args| {
             match (&args[0], &args[1]) {
                 (Value::None, Value::None) => Ok(Value::Float(vm.next_random_f64())),

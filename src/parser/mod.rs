@@ -1586,7 +1586,8 @@ impl<'a> Parser<'a> {
 
         self.expect(&TokenKind::From)?;
         let path_token = self.expect_string()?;
-        let path = Spanned::new(self.token_to_string(&path_token), path_token.span);
+        let path_str = self.string_token_content(&path_token);
+        let path = Spanned::new(path_str, path_token.span);
 
         Ok(Spanned::new(
             Item::Import(ImportDecl { path, items }),
@@ -1600,7 +1601,8 @@ impl<'a> Parser<'a> {
         let start_span = start_token.span;
 
         let path_token = self.expect_string()?;
-        let path = Spanned::new(self.token_to_string(&path_token), path_token.span);
+        let path_str = self.string_token_content(&path_token);
+        let path = Spanned::new(path_str, path_token.span);
 
         self.expect(&TokenKind::Import)?;
         self.expect(&TokenKind::LBrace)?;
@@ -1843,6 +1845,15 @@ impl<'a> Parser<'a> {
                 self.token_to_string(self.peek()),
                 self.peek().span,
             ))
+        }
+    }
+
+    /// Extract the raw string content from a `String(_)` token (without quotes).
+    pub fn string_token_content(&self, token: &Token) -> String {
+        if let TokenKind::String(s) = &token.kind {
+            s.clone()
+        } else {
+            self.token_to_string(token)
         }
     }
 

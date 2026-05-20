@@ -748,8 +748,10 @@ impl LowerCtx {
                 _ => None,
             },
             "math" => match name {
-                "sin" | "cos" | "tan" | "sqrt" | "abs" | "floor" | "ceil" | "round"
+                "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
+                | "sqrt" | "abs" | "floor" | "ceil" | "round" | "trunc" | "fract" | "sign"
                 | "min" | "max" | "pow" | "clamp" | "lerp"
+                | "log" | "log2" | "log10" | "exp"
                 | "random" | "randomInt" | "randomChoice" | "seed" => Some(name),
                 _ => None,
             },

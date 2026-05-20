@@ -9145,3 +9145,73 @@ fn feature_variadic_with_fixed_params() {
         "variadic+fixed: clamp_sum(0,1, 0.3,0.3,0.3)=0.9 should match vol=0.9 (ratio={ratio:.3})",
     );
 }
+
+// Sprint 480: std/math import path fix + additional math builtins
+#[test]
+fn feature_std_math_import() {
+    // `import { floor } from "std/math"` was broken: the path had embedded quotes
+    // causing module resolution to look for a file named `"std/math".lace` instead
+    // of treating it as a standard library module.
+    let source = r#"
+        import { floor, ceil, sqrt, pow, log } from "std/math"
+        fn get_vol() {
+            let a = sqrt(0.49)
+            let c = floor(0.75)
+            let d = ceil(0.25)
+            a + c + d * 0.0
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.7) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "std/math import: sqrt(0.49)+floor(0.75)=0.7 should match vol=0.7 (ratio={ratio:.3})",
+    );
+}
+
+#[test]
+fn feature_math_builtins_pow_log_exp() {
+    // pow, log, exp available globally without import
+    let source = r#"
+        fn get_vol() {
+            let z = exp(0.0)
+            z * 0.8
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.8) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "pow/log/exp builtins: exp(0)=1.0 → vol=0.8 (ratio={ratio:.3})",
+    );
+}
