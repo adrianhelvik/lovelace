@@ -8827,3 +8827,35 @@ fn feature_none_literal_and_null_coalescing() {
         "none ?? 0.5 should yield 0.5, non-none ?? 0.9 should stay 0.5 (ratio={ratio:.3})",
     );
 }
+
+#[test]
+fn feature_pipe_operator_general_function_application() {
+    // value |> fn chains: 0.3 |> double → 0.6, 0.6 |> clamp_one → 0.6
+    let source = r#"
+        fn double(x) { x * 2.0 }
+        fn clamp_one(x) { if x > 1.0 { 1.0 } else { x } }
+        fn get_vol() { 0.3 |> double |> clamp_one }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // 0.3 * 2.0 = 0.6 ≤ 1.0, so result is 0.6
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.6) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "0.3 |> double |> clamp_one should yield 0.6 (ratio={ratio:.3})",
+    );
+}

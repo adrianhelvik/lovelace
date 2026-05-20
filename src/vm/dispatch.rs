@@ -4291,8 +4291,18 @@ impl VM {
                                 self.stack.push(result);
                             }
                         }
+                        // General function application: value |> fn → fn(value)
+                        (_, Value::Closure(_)) => {
+                            self.stack.push(right); // callee first
+                            self.stack.push(left);  // then argument
+                            self.call_value(1)?;
+                        }
+                        (_, Value::NativeFunction(native)) => {
+                            let result = (native.func)(self, &[left])?;
+                            self.stack.push(result);
+                        }
                         _ => {
-                            // Non-signal arrow - just return right value
+                            // Non-signal, non-callable pipe — push right
                             self.stack.push(right);
                         }
                     }
