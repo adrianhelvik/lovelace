@@ -139,6 +139,11 @@ pub struct HirFunction {
 #[derive(Debug, Clone)]
 pub struct HirParam {
     pub name: String,
+    /// The `DefId` assigned to this parameter by the resolver.  Stored here
+    /// so that `compile_function` can register the parameter's local slot
+    /// under the correct `DefId`, allowing body expressions that reference
+    /// the parameter via `HirExpr::Var(def_id)` to find it.
+    pub def_id: DefId,
     pub ty: Type,
     pub default: Option<HirNode<HirExpr>>,
     pub span: Span,

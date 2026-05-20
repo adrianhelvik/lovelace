@@ -7536,6 +7536,160 @@ fn feature_drum_grid_16_step_audible() {
     assert_audible_no_clip(&samples, "drums beat [16] (1/16 grid)");
 }
 
+// ─── Sprint 457: user-defined function parameter access ──────────────────────
+
+/// Root cause: `lower_params` discarded each parameter's `DefId` (stored it as
+/// `_id`), so `HirParam` had no `def_id` field.  `compile_function` then called
+/// `add_local(&param.name, None)`, leaving the local slot unregistered in
+/// `def_slots`.  When the body referenced `n` as `HirExpr::Var(n_def_id)`,
+/// `def_slots.get(n_def_id)` returned `None`; the code fell through to the
+/// upvalue-capture path, which also failed, and emitted `OpCode::None` in place
+/// of the parameter.  This meant *every parameter read inside a user function
+/// produced `Value::None`*, silently breaking all control flow that depended on
+/// parameter values.
+///
+/// Fix: added `def_id: DefId` to `HirParam`; `lower_params` (and
+/// `lower_instrument_params`) now store the real `DefId`; `compile_function`
+/// registers each parameter via `def_slots.insert(param.def_id,
+/// VarLocation::Local(slot))` so body expressions resolve correctly.
+
+/// Calling a user-defined function with argument `0` and branching on `n == 0`
+/// must select the sine arm.  Before the fix `n` always evaluated to `None`,
+/// `None == 0` was false, and the else branch (saw) was always taken.
+#[test]
+fn feature_fn_param_branch_selects_sine() {
+    // choose(0) → if 0 == 0 { sine(@pitch) } else { saw(@pitch) } → sine
+    let src = r#"
+        fn choose(n) {
+            if n == 0 { sine(@pitch) } else { saw(@pitch) }
+        }
+        synth S = choose(0)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let sine_ref = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let samples_fn  = render(src,     1.6);
+    let samples_ref = render(sine_ref, 1.6);
+
+    let sr = 44100_usize;
+    // Measure RMS in the sustain window [0.20, 1.40 s] (skip attack transient).
+    let start = (0.20 * sr as f64) as usize * 2; // ×2 for stereo
+    let end   = (1.40 * sr as f64) as usize * 2;
+
+    let rms_fn  = rms(&samples_fn [start.min(samples_fn.len()) ..end.min(samples_fn.len())]);
+    let rms_ref = rms(&samples_ref[start.min(samples_ref.len())..end.min(samples_ref.len())]);
+
+    assert!(rms_fn > 0.001, "choose(0) produced silence — synth didn't render; rms={rms_fn:.6}");
+    assert!(rms_ref > 0.001, "sine reference produced silence; rms={rms_ref:.6}");
+
+    // Both are sine waves — RMS should match within 20%.
+    let ratio = rms_fn / rms_ref.max(1e-6);
+    assert!(
+        (0.80..=1.20).contains(&ratio),
+        "choose(0) RMS should match sine reference within 20%; \
+         rms_fn={rms_fn:.4} rms_ref={rms_ref:.4} ratio={ratio:.3}"
+    );
+}
+
+/// Calling the same function with argument `1` must select the saw arm.
+#[test]
+fn feature_fn_param_branch_selects_saw() {
+    let src = r#"
+        fn choose(n) {
+            if n == 0 { sine(@pitch) } else { saw(@pitch) }
+        }
+        synth S = choose(1)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let saw_ref = r#"
+        synth S = saw(@pitch)
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let samples_fn  = render(src,    1.6);
+    let samples_ref = render(saw_ref, 1.6);
+
+    let sr = 44100_usize;
+    let start = (0.20 * sr as f64) as usize * 2;
+    let end   = (1.40 * sr as f64) as usize * 2;
+
+    let rms_fn  = rms(&samples_fn [start.min(samples_fn.len()) ..end.min(samples_fn.len())]);
+    let rms_ref = rms(&samples_ref[start.min(samples_ref.len())..end.min(samples_ref.len())]);
+
+    assert!(rms_fn > 0.001, "choose(1) produced silence; rms={rms_fn:.6}");
+    assert!(rms_ref > 0.001, "saw reference produced silence; rms={rms_ref:.6}");
+
+    // Both should be saw waves — RMS should match within 20%.
+    let ratio = rms_fn / rms_ref.max(1e-6);
+    assert!(
+        (0.80..=1.20).contains(&ratio),
+        "choose(1) RMS should match saw reference within 20%; \
+         rms_fn={rms_fn:.4} rms_ref={rms_ref:.4} ratio={ratio:.3}"
+    );
+}
+
+/// Sine has a higher RMS than saw for the same amplitude (sine ≈ 0.707×peak,
+/// saw ≈ 0.577×peak, ratio ≈ 1.22).  We exploit this to confirm that
+/// `choose(0)` (sine) is meaningfully louder than `choose(1)` (saw).
+#[test]
+fn feature_fn_param_sine_louder_than_saw() {
+    let make = |n: u32| {
+        format!(r#"
+            fn choose(n) {{
+                if n == 0 {{ sine(@pitch) }} else {{ saw(@pitch) }}
+            }}
+            synth S = choose({n})
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    let samples_sine = render(&make(0), 1.6);
+    let samples_saw  = render(&make(1), 1.6);
+
+    let sr = 44100_usize;
+    let start = (0.20 * sr as f64) as usize * 2;
+    let end   = (1.40 * sr as f64) as usize * 2;
+
+    let rms_sine = rms(&samples_sine[start.min(samples_sine.len())..end.min(samples_sine.len())]);
+    let rms_saw  = rms(&samples_saw [start.min(samples_saw.len()) ..end.min(samples_saw.len())]);
+
+    assert!(rms_sine > 0.001, "choose(0) produced silence; rms={rms_sine:.6}");
+    assert!(rms_saw  > 0.001, "choose(1) produced silence; rms={rms_saw:.6}");
+
+    // Sine should be ~1.22× louder than saw.  Accept [1.05, 1.45].
+    let ratio = rms_sine / rms_saw.max(1e-6);
+    assert!(
+        (1.05..=1.45).contains(&ratio),
+        "choose(0)/choose(1) RMS ratio should be ~1.22 (sine louder than saw); \
+         rms_sine={rms_sine:.4} rms_saw={rms_saw:.4} ratio={ratio:.3}"
+    );
+}
+
 // ─── Sprint 456: match expression correctness ────────────────────────────────
 
 /// Before the fix, `match` codegen compiled all arms sequentially (always

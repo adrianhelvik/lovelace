@@ -559,9 +559,26 @@ impl LowerCtx {
         params
             .iter()
             .map(|p| {
-                let _id = self.resolve.define(&p.name.node);
+                let def_id = self.resolve.define(&p.name.node);
+                // Register a dummy HirDef so that lower_expr can distinguish this
+                // parameter from a builtin when it encounters `Ident(param_name)` in
+                // the function body.  Without this entry, lower_expr sees the name
+                // resolves to `def_id` but `defs.contains_key(def_id)` is false, so
+                // it falls back to `HirExpr::ModRef(name)` (→ GetGlobal), which
+                // fails at runtime with "undefined variable: n".
+                self.defs.insert(def_id, HirDef {
+                    id: def_id,
+                    name: p.name.node.clone(),
+                    kind: DefKind::Let {
+                        mutable: false,
+                        value: HirNode::new(HirExpr::Int(0), p.name.span, Type::Any),
+                    },
+                    span: p.name.span,
+                    ty: Type::Any,
+                });
                 Ok(HirParam {
                     name: p.name.node.clone(),
+                    def_id,
                     ty: Type::Any,
                     default: p.default.as_ref().map(|d| self.lower_expr(d)).transpose()?,
                     span: p.name.span,
@@ -758,9 +775,22 @@ impl LowerCtx {
         params
             .iter()
             .map(|p| {
-                let _id = self.resolve.define(&p.name.node);
+                let def_id = self.resolve.define(&p.name.node);
+                // Same fix as lower_params: register a dummy HirDef so body
+                // expressions see this as Var(def_id), not ModRef("name").
+                self.defs.insert(def_id, HirDef {
+                    id: def_id,
+                    name: p.name.node.clone(),
+                    kind: DefKind::Let {
+                        mutable: false,
+                        value: HirNode::new(HirExpr::Int(0), p.name.span, Type::Any),
+                    },
+                    span: p.name.span,
+                    ty: Type::Any,
+                });
                 Ok(HirParam {
                     name: p.name.node.clone(),
+                    def_id,
                     ty: Type::Any,
                     default: p.default.as_ref().map(|d| self.lower_expr(d)).transpose()?,
                     span: p.name.span,

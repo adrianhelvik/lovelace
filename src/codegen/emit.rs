@@ -542,9 +542,11 @@ impl Compiler {
         // starting at bp+1, so locals must start at slot 1.
         self.add_local("", None);
 
-        // Add parameters as locals
+        // Add parameters as locals, registering each under its resolver DefId so
+        // that body expressions using HirExpr::Var(def_id) can look them up.
         for param in params {
-            self.add_local(&param.name, None);
+            let slot = self.add_local(&param.name, Some(param.def_id));
+            self.def_slots.insert(param.def_id, VarLocation::Local(slot));
         }
         self.chunk.arity = params.len() as u8;
         self.chunk.locals = params.len() as u16 + 1; // +1 for closure slot
