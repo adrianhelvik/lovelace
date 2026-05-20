@@ -198,7 +198,7 @@ impl ResolveCtx {
             // Random
             "random", "randomInt", "randomChoice", "seed",
             // Array
-            "len", "map", "filter", "reduce", "concat", "reverse",
+            "len", "push", "pop", "concat", "slice", "map", "filter", "reduce", "reverse",
             // Pattern
             "transpose", "humanize", "swing", "quantize", "volume", "pan",
             "fade_in", "fade_out", "reverse",

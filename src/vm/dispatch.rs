@@ -411,6 +411,75 @@ impl VM {
             _ => Err(RuntimeError::new("len() requires array, string, or pattern")),
         });
 
+        // ── Array manipulation ────────────────────────────────────────────────
+        // These are all copy-on-write: they return a NEW array leaving the
+        // original unchanged (consistent with SetIndex / SetProperty semantics).
+
+        // push(arr, elem) — return a new array with `elem` appended.
+        self.define_native("push", 2, |vm, args| {
+            match &args[0] {
+                Value::Array(arr) => {
+                    // `(**arr).clone()` forces deref through Gc → Vec before cloning.
+                    let mut new_arr: Vec<Value> = (**arr).clone();
+                    new_arr.push(args[1].clone());
+                    Ok(Value::Array(vm.heap.alloc(new_arr)))
+                }
+                _ => Err(RuntimeError::new("push() requires an array as first argument")),
+            }
+        });
+
+        // pop(arr) — return a new array with the last element removed.
+        // Returns the original array if it is empty.
+        self.define_native("pop", 1, |vm, args| {
+            match &args[0] {
+                Value::Array(arr) => {
+                    if arr.is_empty() {
+                        return Ok(args[0].clone());
+                    }
+                    let mut new_arr: Vec<Value> = (**arr).clone();
+                    new_arr.pop();
+                    Ok(Value::Array(vm.heap.alloc(new_arr)))
+                }
+                _ => Err(RuntimeError::new("pop() requires an array")),
+            }
+        });
+
+        // concat(a, b) — return a new array that is `a` followed by all
+        // elements of `b`.  Both arguments must be arrays.
+        self.define_native("concat", 2, |vm, args| {
+            match (&args[0], &args[1]) {
+                (Value::Array(a), Value::Array(b)) => {
+                    let mut new_arr: Vec<Value> = (**a).clone();
+                    new_arr.extend_from_slice(b.as_slice());
+                    Ok(Value::Array(vm.heap.alloc(new_arr)))
+                }
+                _ => Err(RuntimeError::new("concat() requires two arrays")),
+            }
+        });
+
+        // slice(arr, start, end) — return a sub-array `arr[start..end]`.
+        // Negative indices wrap from the back.  Out-of-range clamps silently.
+        self.define_native("slice", 3, |vm, args| {
+            match &args[0] {
+                Value::Array(arr) => {
+                    let len = arr.len() as i64;
+                    let clamp = |i: i64| -> usize {
+                        let j = if i < 0 { len + i } else { i };
+                        j.max(0).min(len) as usize
+                    };
+                    let start = clamp(args[1].as_int().unwrap_or(0));
+                    let end   = clamp(args[2].as_int().unwrap_or(len));
+                    let new_arr = if start >= end {
+                        vec![]
+                    } else {
+                        arr[start..end].to_vec()
+                    };
+                    Ok(Value::Array(vm.heap.alloc(new_arr)))
+                }
+                _ => Err(RuntimeError::new("slice() requires an array as first argument")),
+            }
+        });
+
         // Musical functions
         self.define_native("beat", 1, |_, args| {
             let n = args[0].as_float().unwrap_or(1.0);

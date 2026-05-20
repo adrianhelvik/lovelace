@@ -8014,6 +8014,113 @@ fn feature_array_index_assign_affects_audio() {
     );
 }
 
+// ─── Sprint 461: dynamic array operations ────────────────────────────────────
+
+/// `push()` can grow an array and the result affects audio.
+///
+/// Build a volumes array [0.25, 0.75] using push(), then pick one element
+/// as the track volume.  slot=0 → vol 0.25; slot=1 → vol 0.75; ratio ≈ 3.
+#[test]
+fn feature_push_builds_array() {
+    let make = |slot: u32| {
+        format!(r#"
+            fn make_vols() {{
+                var arr = [];
+                arr = push(arr, 0.25);
+                arr = push(arr, 0.75);
+                arr
+            }}
+            fn pick(s) {{
+                var vols = make_vols();
+                vols[s]
+            }}
+            synth S = sine(@pitch)
+            pattern p = {{ A4:2 }}
+            track t {{ S plays p |> volume(pick({s})) }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#, s = slot)
+    };
+
+    let s0 = render(&make(0), 1.5);
+    let s1 = render(&make(1), 1.5);
+
+    let rms0 = rms(&s0);
+    let rms1 = rms(&s1);
+    assert!(rms0 > 1e-4, "push/arr[0]=0.25 volume should be audible, rms={rms0:.6}");
+    assert!(rms1 > 1e-4, "push/arr[1]=0.75 volume should be audible, rms={rms1:.6}");
+
+    let ratio = rms1 / rms0.max(1e-6);
+    assert!(
+        (2.0..=4.5).contains(&ratio),
+        "arr[1]/arr[0] ratio should be ≈ 3.0 (got {ratio:.3}): rms1={rms1:.4} rms0={rms0:.4}",
+    );
+}
+
+/// `concat()` joins two arrays.
+#[test]
+fn feature_concat_joins_arrays() {
+    let source = r#"
+        fn joined_vol(s) {
+            var a = [0.2, 0.4];
+            var b = [0.6, 0.8];
+            var c = concat(a, b);
+            c[s]
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(joined_vol(2)) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // c[2] = 0.6 from the second array
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.6) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio), "concat()[2]=0.6 should match static 0.6 ±15% (ratio={ratio:.3})");
+}
+
+/// `slice()` extracts a sub-array.
+#[test]
+fn feature_slice_extracts_subarray() {
+    let source = r#"
+        fn sliced_vol() {
+            var arr = [0.1, 0.3, 0.7, 0.9];
+            var sub = slice(arr, 1, 3);
+            sub[0]
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(sliced_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // slice([0.1, 0.3, 0.7, 0.9], 1, 3) = [0.3, 0.7]; [0] = 0.3
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.3) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio), "slice()[0]=0.3 should match static 0.3 ±15% (ratio={ratio:.3})");
+}
+
 /// `obj.field = val` must update the object property in place.
 ///
 /// Strategy: build an object with a default `vol` of 0.1, then overwrite it
