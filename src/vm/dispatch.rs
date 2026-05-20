@@ -480,6 +480,80 @@ impl VM {
             }
         });
 
+        // Higher-order array functions.
+        // These call user-provided closures synchronously via call_closure_sync,
+        // which re-enters the dispatch loop for each element.  They work for any
+        // Closure value — anonymous lambdas, named functions, etc.
+
+        // map(arr, f) — apply f to every element; return new array of results.
+        self.define_native("map", 2, |vm, args| {
+            let arr: Vec<Value> = match &args[0] {
+                Value::Array(a) => (**a).clone(),
+                _ => return Err(RuntimeError::new("map() first argument must be an array")),
+            };
+            let closure = match &args[1] {
+                Value::Closure(c) => c.clone(),
+                _ => return Err(RuntimeError::new("map() second argument must be a function")),
+            };
+            let mut result = Vec::with_capacity(arr.len());
+            for elem in arr {
+                let mapped = vm.call_closure_sync(closure.clone(), &[elem])?;
+                result.push(mapped);
+            }
+            Ok(Value::Array(vm.heap.alloc(result)))
+        });
+
+        // filter(arr, pred) — keep elements for which pred returns truthy.
+        self.define_native("filter", 2, |vm, args| {
+            let arr: Vec<Value> = match &args[0] {
+                Value::Array(a) => (**a).clone(),
+                _ => return Err(RuntimeError::new("filter() first argument must be an array")),
+            };
+            let closure = match &args[1] {
+                Value::Closure(c) => c.clone(),
+                _ => return Err(RuntimeError::new("filter() second argument must be a function")),
+            };
+            let mut result = Vec::new();
+            for elem in arr {
+                let kept = vm.call_closure_sync(closure.clone(), &[elem.clone()])?;
+                if kept.is_truthy() {
+                    result.push(elem);
+                }
+            }
+            Ok(Value::Array(vm.heap.alloc(result)))
+        });
+
+        // reduce(arr, init, f) — fold left: acc = f(acc, elem) for each elem.
+        self.define_native("reduce", 3, |vm, args| {
+            let arr: Vec<Value> = match &args[0] {
+                Value::Array(a) => (**a).clone(),
+                _ => return Err(RuntimeError::new("reduce() first argument must be an array")),
+            };
+            let mut acc = args[1].clone();
+            let closure = match &args[2] {
+                Value::Closure(c) => c.clone(),
+                _ => return Err(RuntimeError::new("reduce() third argument must be a function")),
+            };
+            for elem in arr {
+                acc = vm.call_closure_sync(closure.clone(), &[acc, elem])?;
+            }
+            Ok(acc)
+        });
+
+        // rev(arr) — return a reversed copy of an array.
+        // (The existing `reverse` native is a 0-arg pattern transform; `rev`
+        //  is its array counterpart to avoid a naming conflict.)
+        self.define_native("rev", 1, |vm, args| {
+            match &args[0] {
+                Value::Array(arr) => {
+                    let mut new_arr: Vec<Value> = (**arr).clone();
+                    new_arr.reverse();
+                    Ok(Value::Array(vm.heap.alloc(new_arr)))
+                }
+                _ => Err(RuntimeError::new("rev() requires an array")),
+            }
+        });
+
         // Musical functions
         self.define_native("beat", 1, |_, args| {
             let n = args[0].as_float().unwrap_or(1.0);

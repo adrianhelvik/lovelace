@@ -753,7 +753,7 @@ impl LowerCtx {
                 _ => None,
             },
             "array" => match name {
-                "len" | "push" | "pop" | "concat" | "slice" | "map" | "filter" | "reduce" | "reverse" => Some(name),
+                "len" | "push" | "pop" | "concat" | "slice" | "rev" | "map" | "filter" | "reduce" | "reverse" => Some(name),
                 _ => None,
             },
             "pattern" => match name {

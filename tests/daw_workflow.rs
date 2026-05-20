@@ -8121,6 +8121,104 @@ fn feature_slice_extracts_subarray() {
     assert!((0.85..=1.15).contains(&ratio), "slice()[0]=0.3 should match static 0.3 ±15% (ratio={ratio:.3})");
 }
 
+// ─── Sprint 462: higher-order array functions ─────────────────────────────────
+
+/// `map(arr, fn)` transforms every element.
+///
+/// map([0.5, 1.0], fn(x) { x * 0.5 }) = [0.25, 0.5].
+/// Using arr[0] (0.25) vs arr[1] (0.5) as volume gives a 2× RMS ratio.
+#[test]
+fn feature_map_transforms_elements() {
+    let make = |slot: u32| {
+        format!(r#"
+            fn mapped_vol(s) {{
+                var src = [0.5, 1.0];
+                var scaled = map(src, fn(x) {{ x * 0.5 }});
+                scaled[s]
+            }}
+            synth S = sine(@pitch)
+            pattern p = {{ A4:2 }}
+            track t {{ S plays p |> volume(mapped_vol({s})) }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#, s = slot)
+    };
+
+    let s0 = render(&make(0), 1.5);
+    let s1 = render(&make(1), 1.5);
+    let rms0 = rms(&s0);
+    let rms1 = rms(&s1);
+    assert!(rms0 > 1e-4, "map slot 0 should be audible, rms={rms0:.6}");
+    assert!(rms1 > 1e-4, "map slot 1 should be audible, rms={rms1:.6}");
+    let ratio = rms1 / rms0.max(1e-6);
+    assert!((1.5..=2.5).contains(&ratio), "map ratio should be ≈ 2.0 (got {ratio:.3})");
+}
+
+/// `filter(arr, pred)` keeps matching elements.
+///
+/// filter([0.1, 0.5, 0.2, 0.8], fn(x) { x > 0.3 }) = [0.5, 0.8].
+/// Use filtered[0] (0.5) as volume.
+#[test]
+fn feature_filter_keeps_matching_elements() {
+    let source = r#"
+        fn filtered_vol() {
+            var arr = [0.1, 0.5, 0.2, 0.8];
+            var big = filter(arr, fn(x) { x > 0.3 });
+            big[0]
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(filtered_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio), "filter()[0]=0.5 should match vol(0.5) ±15% (ratio={ratio:.3})");
+}
+
+/// `reduce(arr, init, f)` folds to a scalar.
+///
+/// reduce([0.1, 0.1, 0.1, 0.1], 0.0, fn(acc, x) { acc + x }) = 0.4.
+#[test]
+fn feature_reduce_folds_to_scalar() {
+    let source = r#"
+        fn summed_vol() {
+            var arr = [0.1, 0.1, 0.1, 0.1];
+            reduce(arr, 0.0, fn(acc, x) { acc + x })
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(summed_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.4) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio), "reduce sum=0.4 should match vol(0.4) ±15% (ratio={ratio:.3})");
+}
+
 /// `obj.field = val` must update the object property in place.
 ///
 /// Strategy: build an object with a default `vol` of 0.1, then overwrite it
