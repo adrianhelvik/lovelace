@@ -42,6 +42,10 @@ pub fn lookup_keyword(name: &str) -> Option<TokenKind> {
         "true" => Some(TokenKind::True),
         "false" => Some(TokenKind::False),
         "none" => Some(TokenKind::None),
+        // Keyword aliases for boolean operators — equivalent to &&, ||, !
+        "and" => Some(TokenKind::AmpAmp),
+        "or"  => Some(TokenKind::PipePipe),
+        "not" => Some(TokenKind::Bang),
         "with" => Some(TokenKind::With),
         "at" => Some(TokenKind::At),
         "plays" => Some(TokenKind::Plays),

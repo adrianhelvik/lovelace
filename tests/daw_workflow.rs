@@ -9259,3 +9259,41 @@ fn feature_array_literal_on_new_line() {
         "array literal on new line: minmax[0.3,0.8,0.1,0.6] max=0.8 (ratio={ratio:.3})",
     );
 }
+
+// Sprint 482: `and`, `or`, `not` keyword aliases for `&&`, `||`, `!`
+#[test]
+fn feature_and_or_not_keyword_aliases() {
+    // Natural-language boolean operators: and/or/not = &&/||/!
+    let source = r#"
+        fn in_range(x, lo, hi) {
+            x >= lo and x <= hi
+        }
+        fn is_valid(x) {
+            not (x < 0.0 or x > 1.0)
+        }
+        fn get_vol() {
+            if in_range(0.5, 0.2, 0.8) and is_valid(0.5) { 0.7 } else { 0.2 }
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.7) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "and/or/not: in_range(0.5,0.2,0.8) and is_valid(0.5) -> vol=0.7 (ratio={ratio:.3})",
+    );
+}
