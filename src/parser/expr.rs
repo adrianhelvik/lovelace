@@ -142,13 +142,13 @@ impl<'a> Parser<'a> {
                 || self.check(&TokenKind::Colon)
             {
                 if min_prec <= Precedence::Postfix {
-                    // `(` on a later line than the current expression is a new statement,
-                    // not a function call.  This prevents `let x = 0.5\n(x)` from being
-                    // parsed as `let x = 0.5(x)` (call 0.5 with argument x).  The guard
-                    // applies to ALL expressions, not just block-terminated ones.
-                    // `.`, `[`, `:` are still allowed as postfix on the same or later lines
-                    // because they are unambiguously property/index access.
-                    if self.check(&TokenKind::LParen)
+                    // `(` or `[` on a later line than the current expression starts a
+                    // new statement rather than a postfix call/index on the previous one.
+                    // This prevents `let x = 0.5\n(x)` being read as `0.5(x)` and
+                    // `for { }\n[mn, mx]` being read as `(for result)[mn, mx]`.
+                    // `.` and `:` are still allowed across lines as property access /
+                    // duration suffixes are unambiguously postfix.
+                    if (self.check(&TokenKind::LParen) || self.check(&TokenKind::LBracket))
                         && self.peek().span.start.line > left.span.end.line
                     {
                         break;

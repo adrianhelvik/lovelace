@@ -9215,3 +9215,47 @@ fn feature_math_builtins_pow_log_exp() {
         "pow/log/exp builtins: exp(0)=1.0 → vol=0.8 (ratio={ratio:.3})",
     );
 }
+
+// Sprint 481: `[array, literal]` on new line after statement no longer
+// parsed as subscript of the preceding expression.
+#[test]
+fn feature_array_literal_on_new_line() {
+    // Before the fix, the trailing `[mn, mx]` in minmax was parsed as
+    // subscripting the for-loop result, giving "expected ']', found ','".
+    let source = r#"
+        fn minmax(arr) {
+            var mn = arr[0]
+            var mx = arr[0]
+            for x in arr {
+                if x < mn { mn = x }
+                if x > mx { mx = x }
+            }
+            [mn, mx]
+        }
+        fn get_vol() {
+            let bounds = minmax([0.3, 0.8, 0.1, 0.6])
+            bounds[1]
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.8) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "array literal on new line: minmax[0.3,0.8,0.1,0.6] max=0.8 (ratio={ratio:.3})",
+    );
+}
