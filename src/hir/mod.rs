@@ -324,6 +324,7 @@ pub enum HirExpr {
     Int(i64),
     Float(f64),
     Bool(bool),
+    None,
     String(String),
     Pitch {
         midi: u8,

@@ -8792,3 +8792,38 @@ fn feature_for_range_inclusive() {
         "inclusive range 0..=4 should sum to 10, vol=0.5 (ratio={ratio:.3})",
     );
 }
+
+#[test]
+fn feature_none_literal_and_null_coalescing() {
+    // `none` literal + `??` null-coalescing: (none ?? 0.5) == 0.5
+    // also verifies short-circuit: (0.5 ?? 0.9) == 0.5
+    let source = r#"
+        fn get_vol() {
+            let x = none
+            let y = x ?? 0.5
+            let z = y ?? 0.9
+            z
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "none ?? 0.5 should yield 0.5, non-none ?? 0.9 should stay 0.5 (ratio={ratio:.3})",
+    );
+}

@@ -58,6 +58,8 @@ pub enum OpCode {
     JumpIfFalse = 51,
     JumpIfTrue = 52,
     Loop = 53,
+    /// Jump if top-of-stack is `Value::None` (peeks, does not pop).
+    JumpIfNone = 54,
 
     // Functions
     Call = 60,
@@ -175,6 +177,7 @@ impl TryFrom<u8> for OpCode {
             51 => Ok(OpCode::JumpIfFalse),
             52 => Ok(OpCode::JumpIfTrue),
             53 => Ok(OpCode::Loop),
+            54 => Ok(OpCode::JumpIfNone),
             60 => Ok(OpCode::Call),
             61 => Ok(OpCode::Return),
             62 => Ok(OpCode::Closure),
@@ -267,6 +270,9 @@ impl VM {
             return_depth: None,
         };
         vm.register_natives();
+        // Register `none` as a global constant so that user code can write
+        // `let x = none` or use `??` with a none fallback.
+        vm.globals.define("none".to_string(), Value::None);
         vm
     }
 
@@ -4109,6 +4115,14 @@ impl VM {
                     let offset = chunk.read_u16(frame.ip) as i16;
                     frame.ip += 2;
                     if self.stack.peek().is_truthy() {
+                        frame.ip = (frame.ip as isize + offset as isize - 2) as usize;
+                    }
+                }
+
+                OpCode::JumpIfNone => {
+                    let offset = chunk.read_u16(frame.ip) as i16;
+                    frame.ip += 2;
+                    if matches!(self.stack.peek(), Value::None) {
                         frame.ip = (frame.ip as isize + offset as isize - 2) as usize;
                     }
                 }

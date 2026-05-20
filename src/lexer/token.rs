@@ -106,6 +106,7 @@ pub enum TokenKind {
     String(String),
     True,
     False,
+    None,
     Pitch {
         note: NoteName,
         accidental: Option<Accidental>,
@@ -242,6 +243,7 @@ impl std::fmt::Display for TokenKind {
             TokenKind::Ident(s)        => return write!(f, "{}", s),
             TokenKind::True            => "true",
             TokenKind::False           => "false",
+            TokenKind::None            => "none",
             TokenKind::Pitch { .. }    => "<pitch>",
             TokenKind::Frequency { .. }=> "<frequency>",
             TokenKind::Duration { .. } => "<duration>",
@@ -391,6 +393,7 @@ impl TokenKind {
                 | TokenKind::Continue
                 | TokenKind::True
                 | TokenKind::False
+                | TokenKind::None
         )
     }
 }

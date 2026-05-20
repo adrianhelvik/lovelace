@@ -224,6 +224,10 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Ok(Spanned::new(Expr::Bool(false), start_span))
             }
+            TokenKind::None => {
+                self.advance();
+                Ok(Spanned::new(Expr::None, start_span))
+            }
             TokenKind::Pitch {
                 note,
                 accidental,

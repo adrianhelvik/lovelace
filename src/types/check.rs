@@ -241,6 +241,7 @@ impl CheckCtx {
             | Expr::Float(_)
             | Expr::String(_)
             | Expr::Bool(_)
+            | Expr::None
             | Expr::Pitch { .. }
             | Expr::Frequency { .. }
             | Expr::Duration { .. }

@@ -41,6 +41,7 @@ pub fn lookup_keyword(name: &str) -> Option<TokenKind> {
         "duck" => Some(TokenKind::Duck),
         "true" => Some(TokenKind::True),
         "false" => Some(TokenKind::False),
+        "none" => Some(TokenKind::None),
         "with" => Some(TokenKind::With),
         "at" => Some(TokenKind::At),
         "plays" => Some(TokenKind::Plays),

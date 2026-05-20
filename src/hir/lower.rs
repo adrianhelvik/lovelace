@@ -1068,6 +1068,7 @@ impl LowerCtx {
             ast::Expr::Integer(n) => HirExpr::Int(*n),
             ast::Expr::Float(n) => HirExpr::Float(*n),
             ast::Expr::Bool(b) => HirExpr::Bool(*b),
+            ast::Expr::None => HirExpr::None,
             ast::Expr::String(s) => HirExpr::String(s.clone()),
 
             ast::Expr::Pitch {

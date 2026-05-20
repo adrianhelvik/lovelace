@@ -436,6 +436,8 @@ pub enum Expr {
     String(String),
     /// Boolean: `true`, `false`
     Bool(bool),
+    /// Null literal: `none`
+    None,
     /// Pitch: `C4`, `F#3`
     Pitch {
         note: NoteName,

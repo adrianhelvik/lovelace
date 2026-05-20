@@ -389,6 +389,7 @@ impl InferCtx {
             Expr::Float(_) => Ok(Type::Float),
             Expr::String(_) => Ok(Type::String),
             Expr::Bool(_) => Ok(Type::Bool),
+            Expr::None => Ok(Type::Any),
             Expr::Pitch { .. } => Ok(Type::Pitch),
             Expr::Frequency { .. } => Ok(Type::Frequency),
             Expr::Duration { .. } => Ok(Type::Duration),

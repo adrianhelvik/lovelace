@@ -96,6 +96,7 @@ fn const_fold_default(expr: &HirExpr) -> Option<Value> {
         HirExpr::Int(n) => Some(Value::Int(*n)),
         HirExpr::Float(f) => Some(Value::Float(*f)),
         HirExpr::Bool(b) => Some(Value::Bool(*b)),
+        HirExpr::None => Some(Value::None),
         HirExpr::String(s) => Some(Value::String(s.as_str().into())),
         _ => None,
     }
@@ -813,6 +814,10 @@ impl Compiler {
                 );
             }
 
+            HirExpr::None => {
+                self.emit_byte(OpCode::None as u8, line);
+            }
+
             HirExpr::String(s) => {
                 let idx = self.add_string_constant(s);
                 self.emit_const(idx, line);
@@ -972,6 +977,23 @@ impl Compiler {
                     }
                 }
 
+                // `??` is short-circuit null-coalescing: return left if not None, else right.
+                if *op == BinaryOp::NullCoalesce {
+                    // Stack after compiling left: [..., left]
+                    self.compile_expr(&left.node, left.span.start.line)?;
+                    // JumpIfNone skip_to_right — peeks, doesn't pop
+                    let skip_jump = self.emit_jump(OpCode::JumpIfNone, line);
+                    // left is not None: jump over right
+                    let end_jump = self.emit_jump(OpCode::Jump, line);
+                    // skip_to_right:
+                    self.patch_jump(skip_jump);
+                    self.emit_byte(OpCode::Pop as u8, line); // discard None
+                    self.compile_expr(&right.node, right.span.start.line)?;
+                    // end:
+                    self.patch_jump(end_jump);
+                    return Ok(());
+                }
+
                 self.compile_expr(&left.node, left.span.start.line)?;
                 self.compile_expr(&right.node, right.span.start.line)?;
 
@@ -990,7 +1012,7 @@ impl Compiler {
                     BinaryOp::Ge => OpCode::Ge,
                     BinaryOp::And => OpCode::And,
                     BinaryOp::Or => OpCode::Or,
-                    BinaryOp::NullCoalesce => OpCode::Or, // Simplified
+                    BinaryOp::NullCoalesce => unreachable!("handled above"),
                 };
                 self.emit_byte(opcode as u8, line);
             }
