@@ -9034,3 +9034,41 @@ fn feature_paren_expression_as_return_value() {
         "(lo + hi) * 0.5 should yield 0.5 as return value (ratio={ratio:.3})",
     );
 }
+
+#[test]
+fn feature_mutual_recursion_and_forward_references() {
+    // is_even and is_odd reference each other (forward reference at definition time).
+    // Both should be callable by the time get_vol() runs during rendering.
+    let source = r#"
+        fn is_even(n) {
+            if n == 0 { true } else { is_odd(n - 1) }
+        }
+        fn is_odd(n) {
+            if n == 0 { false } else { is_even(n - 1) }
+        }
+        fn get_vol() {
+            if is_even(10) { 0.6 } else { 0.3 }
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.6) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "mutual recursion: is_even(10) should be true → vol=0.6 (ratio={ratio:.3})",
+    );
+}

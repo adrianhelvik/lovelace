@@ -122,11 +122,21 @@ impl Compiler {
 
     /// Compile a HIR program to a bytecode chunk.
     pub fn compile_program(&mut self, program: &HirProgram) -> Result<Chunk, CompileError> {
-        // Collect builtin names from the program's defs
-        // Builtins are defs that don't have a Const/Let/Function kind
+        // Collect builtin names from the program's defs.
+        // Builtins: defs whose kind is still the Error placeholder (native functions from
+        // the resolver scope that are registered in the VM at runtime).
+        // Top-level functions/synths: also register as global names so that forward
+        // references within function bodies (mutual recursion) compile to GetGlobal
+        // rather than falling through to OpCode::None.
         for (id, def) in &program.defs {
-            // If the def kind is Error or placeholder, it's likely a builtin reference
-            if matches!(def.kind, DefKind::Const(HirNode { node: HirExpr::Error, .. })) {
+            let is_placeholder = matches!(def.kind, DefKind::Const(HirNode { node: HirExpr::Error, .. }));
+            let is_top_level = matches!(
+                def.kind,
+                DefKind::Function(_) | DefKind::Synth(_) | DefKind::Instrument(_)
+                    | DefKind::Effect(_) | DefKind::Pattern(_) | DefKind::Section(_)
+                    | DefKind::Song(_) | DefKind::Track(_)
+            );
+            if is_placeholder || is_top_level {
                 self.builtin_names.insert(*id, def.name.clone());
             }
         }
