@@ -986,6 +986,10 @@ impl<'a> Parser<'a> {
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
             let arm = self.parse_match_arm()?;
             arms.push(arm);
+            // Optional comma separator between arms (both styles are valid).
+            if self.check(&TokenKind::Comma) {
+                self.advance();
+            }
         }
 
         let end_token = self.expect(&TokenKind::RBrace)?;
@@ -1001,7 +1005,21 @@ impl<'a> Parser<'a> {
 
     /// Parse a match arm.
     fn parse_match_arm(&mut self) -> Result<MatchArm, ParseError> {
-        let pattern = self.parse_pattern()?;
+        let first = self.parse_pattern()?;
+
+        // Or-patterns: `1 | 2 | 3 -> body`
+        let pattern = if self.check(&TokenKind::Pipe) {
+            let start_span = first.span;
+            let mut alts = vec![first];
+            while self.check(&TokenKind::Pipe) {
+                self.advance();
+                alts.push(self.parse_pattern()?);
+            }
+            let end_span = alts.last().unwrap().span;
+            Spanned::new(Pattern::Or(alts), self.span_from(start_span, end_span))
+        } else {
+            first
+        };
 
         let guard = if self.check(&TokenKind::If) {
             self.advance();

@@ -885,6 +885,13 @@ impl InferCtx {
                     Err(TypeError::new(format!("unknown constructor: {}", name.node)))
                 }
             }
+            ast::Pattern::Or(patterns) => {
+                // All alternatives must typecheck against the expected type.
+                for p in patterns {
+                    self.infer_pattern(&p.node, expected)?;
+                }
+                Ok(expected.clone())
+            }
         }
     }
 

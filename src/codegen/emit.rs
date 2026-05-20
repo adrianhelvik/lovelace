@@ -1261,6 +1261,89 @@ impl Compiler {
                             // Scrutinee remains on stack for next arm.
                         }
 
+                        HirMatchPattern::Or(alts) => {
+                            // Or-pattern: match if any alternative matches.
+                            //
+                            // Code layout for `p1 | p2 | p3 -> body`:
+                            //
+                            //   for each alt:
+                            //     Dup; compile alt; Eq; JumpIfTrue → match_path; Pop
+                            //   Jump → no_match
+                            //
+                            //   match_path:
+                            //     Pop (the true from JumpIfTrue peek)
+                            //     [guard check...]
+                            //     Pop scrutinee; body; Jump → end
+                            //
+                            //   no_match:
+                            //     scrutinee stays on stack for next arm
+                            //
+                            // Stack throughout: [..., scrutinee] — scrutinee is never
+                            // consumed until a match is confirmed.
+
+                            let mut to_match_path: Vec<usize> = Vec::new();
+
+                            for alt in alts {
+                                match &alt.node {
+                                    HirMatchPattern::Literal(pat_expr) => {
+                                        self.emit_byte(OpCode::Dup as u8, line);
+                                        self.compile_expr(pat_expr, line)?;
+                                        self.emit_byte(OpCode::Eq as u8, line);
+                                        let j = self.emit_jump(OpCode::JumpIfTrue, line);
+                                        to_match_path.push(j);
+                                        self.emit_byte(OpCode::Pop as u8, line); // pop false
+                                    }
+                                    HirMatchPattern::Wildcard => {
+                                        // Always matches — jump unconditionally to match_path.
+                                        let j = self.emit_jump(OpCode::Jump, line);
+                                        to_match_path.push(j);
+                                        break; // subsequent alts are unreachable
+                                    }
+                                    _ => {
+                                        // Unsupported complex pattern in Or (should have
+                                        // been caught in HIR lowering).
+                                    }
+                                }
+                            }
+
+                            // None of the alternatives matched → skip to no_match.
+                            let to_no_match = self.emit_jump(OpCode::Jump, line);
+
+                            // Patch all "matched" jumps to land here.
+                            for j in to_match_path {
+                                self.patch_jump(j);
+                            }
+                            // Stack: [..., scrutinee, true]  (JumpIfTrue peeked, not popped)
+                            self.emit_byte(OpCode::Pop as u8, line); // pop true
+
+                            // Apply guard if present.
+                            if let Some(guard) = &arm.guard {
+                                // Stack: [..., scrutinee]
+                                self.compile_expr(&guard.node, guard.span.start.line)?;
+                                let guard_fail = self.emit_jump(OpCode::JumpIfFalse, line);
+                                self.emit_byte(OpCode::Pop as u8, line); // pop guard-true
+                                self.emit_byte(OpCode::Pop as u8, line); // pop scrutinee
+                                self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                                let end_j = self.emit_jump(OpCode::Jump, line);
+                                end_jumps.push(end_j);
+                                // Guard failed — re-join no_match path.
+                                self.patch_jump(guard_fail);
+                                self.emit_byte(OpCode::Pop as u8, line); // pop false
+                                self.patch_jump(to_no_match);
+                                // Scrutinee still on stack for next arm.
+                                continue;
+                            }
+
+                            // No guard: pop scrutinee, compile body.
+                            self.emit_byte(OpCode::Pop as u8, line); // pop scrutinee
+                            self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                            let end_j = self.emit_jump(OpCode::Jump, line);
+                            end_jumps.push(end_j);
+
+                            self.patch_jump(to_no_match);
+                            // Scrutinee still on stack for next arm.
+                        }
+
                         HirMatchPattern::Tuple(_)
                         | HirMatchPattern::Array(_)
                         | HirMatchPattern::Constructor { .. } => {

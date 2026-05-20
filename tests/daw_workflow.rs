@@ -9881,3 +9881,91 @@ fn feature_object_method_self_shadow_fix() {
     assert!((0.85..=1.15).contains(&ratio),
         "stats.avg()=(0.3+0.5+0.7)/3=0.5, stored in let avg (ratio={ratio:.3})");
 }
+
+// ─── Sprint 492: or-patterns in match ────────────────────────────────────────
+
+/// Or-patterns let a single arm match multiple literals.
+/// `1 | 2 | 3 -> "small"` should work like three separate arms.
+#[test]
+fn feature_or_pattern_match() {
+    // classify(n): "small" for 1-3, "medium" for 4-6, "large" otherwise
+    // Sum classifies for values 1..=6 and one outlier to test fallthrough.
+    // volume = count_small / 10.0   (3 smalls → 0.3)
+    let source = r#"
+        fn classify(n) {
+            match n {
+                1 | 2 | 3 -> "small",
+                4 | 5 | 6 -> "medium",
+                _ -> "large"
+            }
+        }
+        fn count_small(xs) {
+            var n = 0
+            for x in xs { if classify(x) == "small" { n = n + 1 } }
+            n
+        }
+        let xs = [1, 2, 3, 4, 7, 8]
+        let s = count_small(xs)
+        let vol = s / 10.0
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.3) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "classify: 1|2|3=small; xs=[1,2,3,4,7,8] → 3 smalls → vol=0.3 (ratio={ratio:.3})"
+    );
+}
+
+/// Or-pattern with a guard: `1 | 2 if extra_cond -> body`.
+/// The guard applies to the whole or-pattern — only fires if a branch matched
+/// AND the guard passes.
+#[test]
+fn feature_or_pattern_with_guard() {
+    // passes(n): matches 1|3 with guard n != 3 → only 1 passes
+    // vol = passes(1)/10 + passes(2)/10 + passes(3)/10  = 0.1 + 0 + 0 = 0.1
+    let source = r#"
+        fn passes(n) {
+            match n {
+                1 | 3 if n != 3 -> 1,
+                _ -> 0
+            }
+        }
+        let v = (passes(1) + passes(2) + passes(3)) as float / 10.0
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(v) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.1) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "1|3 if n!=3: only 1 passes → vol=0.1 (ratio={ratio:.3})"
+    );
+}

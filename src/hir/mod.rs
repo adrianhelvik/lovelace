@@ -537,6 +537,8 @@ pub enum HirMatchPattern {
         ctor: DefId,
         args: Vec<HirNode<HirMatchPattern>>,
     },
+    /// Or-pattern: matches if any alternative matches (`1 | 2 | 3`).
+    Or(Vec<HirNode<HirMatchPattern>>),
 }
 
 /// Statement in a block.

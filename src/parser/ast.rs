@@ -681,6 +681,8 @@ pub enum Pattern {
         name: Spanned<String>,
         args: Vec<Spanned<Pattern>>,
     },
+    /// Or-pattern: `1 | 2 | 3`
+    Or(Vec<Spanned<Pattern>>),
 }
 
 // =============================================================================

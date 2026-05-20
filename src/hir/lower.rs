@@ -1761,6 +1761,25 @@ impl LowerCtx {
                     );
                 }
             }
+            ast::Pattern::Or(patterns) => {
+                // Validate: variable bindings in or-patterns are ambiguous
+                // (which branch matched determines which binding is live) — not yet supported.
+                for p in patterns {
+                    if matches!(&p.node, ast::Pattern::Ident(_)) {
+                        return Err(ResolveError::new(
+                            "variable bindings inside or-patterns are not yet supported; \
+                             use a wildcard `_` or restructure the match arm",
+                        )
+                        .with_span(p.span));
+                    }
+                }
+                HirMatchPattern::Or(
+                    patterns
+                        .iter()
+                        .map(|p| self.lower_match_pattern(p))
+                        .collect::<Result<Vec<_>, _>>()?,
+                )
+            }
         };
 
         Ok(HirNode::untyped(hir, pattern.span))
