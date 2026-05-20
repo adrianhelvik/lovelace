@@ -8999,3 +8999,38 @@ fn feature_method_call_syntax_and_string_builtins() {
         "split/first/last should work via method or global call syntax (ratio={ratio:.3})",
     );
 }
+
+#[test]
+fn feature_paren_expression_as_return_value() {
+    // `(lo + hi)` as the last (return) expression in a function body
+    // used to be parsed as lo(hi) — calling the result of let-binding as a fn.
+    let source = r#"
+        fn get_vol() {
+            let lo = 0.3
+            let hi = 0.7
+            (lo + hi) * 0.5
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // (0.3 + 0.7) * 0.5 = 0.5
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "(lo + hi) * 0.5 should yield 0.5 as return value (ratio={ratio:.3})",
+    );
+}
