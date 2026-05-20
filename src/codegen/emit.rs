@@ -6,8 +6,8 @@ use std::rc::Rc;
 use super::bytecode::OpCode;
 use super::CompileError;
 use crate::hir::{
-    BinaryOp, DefId, DefKind, DurationLiteral, HirDef, HirExpr, HirItem, HirNode, HirPattern,
-    HirPatternElement, HirProgram, HirStmt, HirSynth, UnaryOp,
+    BinaryOp, DefId, DefKind, DurationLiteral, HirDef, HirExpr, HirItem, HirMatchPattern,
+    HirNode, HirPattern, HirPatternElement, HirProgram, HirStmt, HirSynth, UnaryOp,
 };
 use crate::vm::value::DurationRepr;
 use crate::vm::{Chunk, Value};
@@ -951,14 +951,124 @@ impl Compiler {
             }
 
             HirExpr::Match { scrutinee, arms } => {
-                // Simplified: compile as chain of if-else
+                // Compile scrutinee once; it stays on the stack as the "subject"
+                // that each arm compares against.
                 self.compile_expr(&scrutinee.node, scrutinee.span.start.line)?;
+                // Stack: [..., scrutinee]
 
-                // For each arm, compare and branch
-                // This is a simplified implementation
+                let mut end_jumps: Vec<usize> = Vec::new();
+
                 for arm in arms {
-                    // TODO: Proper pattern matching compilation
-                    self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                    match &arm.pattern.node {
+                        HirMatchPattern::Wildcard | HirMatchPattern::Var(_) => {
+                            // Wildcard / binding: always matches.
+                            // For Var, bind the scrutinee copy to a local so the arm
+                            // body can reference it via HirExpr::Var(def_id).
+                            if let HirMatchPattern::Var(def_id) = &arm.pattern.node {
+                                self.emit_byte(OpCode::Dup as u8, line);
+                                // Stack: [..., scrutinee, scrutinee_copy]
+                                let slot = self.add_local("_match_", Some(*def_id));
+                                self.emit_byte(OpCode::SetLocal as u8, line);
+                                self.emit_byte(slot as u8, line);
+                                // SetLocal peeks — pop the copy.
+                                self.emit_byte(OpCode::Pop as u8, line);
+                                // Stack: [..., scrutinee]
+                            }
+
+                            // Apply guard if present
+                            if let Some(guard) = &arm.guard {
+                                self.compile_expr(&guard.node, guard.span.start.line)?;
+                                let skip_jump = self.emit_jump(OpCode::JumpIfFalse, line);
+                                self.emit_byte(OpCode::Pop as u8, line); // pop true
+                                // Pop scrutinee before body (it's "consumed" by the wildcard).
+                                self.emit_byte(OpCode::Pop as u8, line);
+                                self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                                let end_j = self.emit_jump(OpCode::Jump, line);
+                                end_jumps.push(end_j);
+                                self.patch_jump(skip_jump);
+                                self.emit_byte(OpCode::Pop as u8, line); // pop false
+                                // Scrutinee still on stack for next arm.
+                                continue;
+                            }
+
+                            // No guard: unconditional match.
+                            // Pop scrutinee; compile body as result.
+                            self.emit_byte(OpCode::Pop as u8, line);
+                            self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                            let end_j = self.emit_jump(OpCode::Jump, line);
+                            end_jumps.push(end_j);
+                            // Wildcard/var always matches; no subsequent arms are reachable.
+                            break;
+                        }
+
+                        HirMatchPattern::Literal(pat_expr) => {
+                            // Duplicate scrutinee for comparison.
+                            self.emit_byte(OpCode::Dup as u8, line);
+                            // Stack: [..., scrutinee, scrutinee_copy]
+
+                            self.compile_expr(pat_expr, line)?;
+                            // Stack: [..., scrutinee, scrutinee_copy, pattern_val]
+
+                            self.emit_byte(OpCode::Eq as u8, line);
+                            // Stack: [..., scrutinee, match_result]
+
+                            // Optionally apply guard
+                            if let Some(guard) = &arm.guard {
+                                let no_guard_skip = self.emit_jump(OpCode::JumpIfFalse, line);
+                                self.emit_byte(OpCode::Pop as u8, line); // pop true
+                                self.compile_expr(&guard.node, guard.span.start.line)?;
+                                let guard_fail_skip = self.emit_jump(OpCode::JumpIfFalse, line);
+                                self.emit_byte(OpCode::Pop as u8, line); // pop guard-true
+                                // Both pattern and guard matched.
+                                self.emit_byte(OpCode::Pop as u8, line); // pop scrutinee
+                                self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                                let end_j = self.emit_jump(OpCode::Jump, line);
+                                end_jumps.push(end_j);
+                                // Guard failed — re-join the no-match path.
+                                self.patch_jump(no_guard_skip);
+                                self.emit_byte(OpCode::Pop as u8, line); // pop false
+                                self.patch_jump(guard_fail_skip);
+                                self.emit_byte(OpCode::Pop as u8, line); // pop false from guard
+                                // Scrutinee still on stack for next arm.
+                                continue;
+                            }
+
+                            let next_arm = self.emit_jump(OpCode::JumpIfFalse, line);
+                            // match_result is true; pop it.
+                            self.emit_byte(OpCode::Pop as u8, line);
+                            // Pop the scrutinee (consumed by this arm).
+                            self.emit_byte(OpCode::Pop as u8, line);
+                            self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                            // Stack: [..., body_result]
+                            let end_j = self.emit_jump(OpCode::Jump, line);
+                            end_jumps.push(end_j);
+                            // No match: patch JumpIfFalse here, pop the false.
+                            self.patch_jump(next_arm);
+                            self.emit_byte(OpCode::Pop as u8, line); // pop false
+                            // Scrutinee remains on stack for next arm.
+                        }
+
+                        HirMatchPattern::Tuple(_)
+                        | HirMatchPattern::Array(_)
+                        | HirMatchPattern::Constructor { .. } => {
+                            // Complex patterns: compile body unconditionally for now.
+                            // TODO: full structural pattern matching.
+                            self.emit_byte(OpCode::Pop as u8, line); // pop scrutinee
+                            self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                            let end_j = self.emit_jump(OpCode::Jump, line);
+                            end_jumps.push(end_j);
+                            break;
+                        }
+                    }
+                }
+
+                // Fallthrough: no arm matched.  Pop scrutinee; result is None.
+                self.emit_byte(OpCode::Pop as u8, line);
+                self.emit_byte(OpCode::None as u8, line);
+
+                // Patch all arms' end-jumps to land here.
+                for end_j in end_jumps {
+                    self.patch_jump(end_j);
                 }
             }
 
