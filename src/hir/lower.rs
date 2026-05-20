@@ -126,21 +126,39 @@ impl LowerCtx {
 
             ast::Item::Let(decl) => {
                 let id = self.resolve.lookup(&decl.name.node).unwrap();
+                // Temporarily remove the def from `self.defs` while lowering the
+                // RHS so that the binding's own name is not visible during its
+                // initializer.  Without this, `let avg = stats.avg()` would see
+                // `avg` in defs (from the first pass) and try to call it as a
+                // user-defined function instead of falling through to property access.
+                let placeholder = self.defs.remove(&id);
                 let value = self.lower_expr(&decl.value)?;
-                self.defs.get_mut(&id).unwrap().kind = DefKind::Let {
-                    mutable: false,
-                    value,
-                };
+                let mut def = placeholder.unwrap_or_else(|| HirDef {
+                    id,
+                    name: decl.name.node.clone(),
+                    kind: DefKind::Let { mutable: false, value: HirNode::new(HirExpr::Int(0), decl.name.span, Type::Any) },
+                    span: decl.name.span,
+                    ty: Type::Any,
+                });
+                def.kind = DefKind::Let { mutable: false, value };
+                self.defs.insert(id, def);
                 Ok(HirItem::Def(id))
             }
 
             ast::Item::Var(decl) => {
                 let id = self.resolve.lookup(&decl.name.node).unwrap();
+                // Same as Let: hide the binding from its own initializer.
+                let placeholder = self.defs.remove(&id);
                 let value = self.lower_expr(&decl.value)?;
-                self.defs.get_mut(&id).unwrap().kind = DefKind::Let {
-                    mutable: true,
-                    value,
-                };
+                let mut def = placeholder.unwrap_or_else(|| HirDef {
+                    id,
+                    name: decl.name.node.clone(),
+                    kind: DefKind::Let { mutable: true, value: HirNode::new(HirExpr::Int(0), decl.name.span, Type::Any) },
+                    span: decl.name.span,
+                    ty: Type::Any,
+                });
+                def.kind = DefKind::Let { mutable: true, value };
+                self.defs.insert(id, def);
                 Ok(HirItem::Def(id))
             }
 
@@ -1315,14 +1333,25 @@ impl LowerCtx {
                 // reuse the already-lowered receiver without double-evaluating it.
                 let receiver_arg = all_args.remove(0); // all_args now = [arg1, arg2, ...]
 
-                if let Some(id) = self.resolve.lookup(&method.node) {
-                    // Case (a) or (b): known function — desugar to method(receiver, args).
-                    let callee_hir = if self.defs.contains_key(&id) {
-                        HirExpr::Var(id)
-                    } else {
-                        HirExpr::ModRef(method.node.clone())
+                let lookup_result = self.resolve.lookup(&method.node);
+                let is_known_function = match lookup_result {
+                    Some(id) if self.defs.contains_key(&id) => {
+                        // Case (a): user-defined function in defs.
+                        true
+                    }
+                    Some(_) if self.resolve.is_builtin(&method.node) => {
+                        // Case (b): registered builtin / native (in builtins table).
+                        true
+                    }
+                    _ => false,
+                };
+
+                if is_known_function {
+                    // Desugar to `method(receiver, args)`.
+                    let callee_hir = match lookup_result {
+                        Some(id) if self.defs.contains_key(&id) => HirExpr::Var(id),
+                        _ => HirExpr::ModRef(method.node.clone()),
                     };
-                    // Rebuild all_args with receiver first.
                     let mut call_args = vec![receiver_arg];
                     call_args.extend(all_args);
                     HirExpr::Call {
@@ -1330,8 +1359,8 @@ impl LowerCtx {
                         args: call_args,
                     }
                 } else {
-                    // Case (c): unknown name — call the property as a closure.
-                    // The callee is `receiver.method`; args do NOT include receiver.
+                    // Case (c): unknown name or non-builtin global — call the property.
+                    // e.g. `obj.double(args)` → `(obj.double)(args)` without receiver.
                     let prop_access = HirNode::untyped(
                         HirExpr::Member {
                             object: Box::new(receiver_arg.value),

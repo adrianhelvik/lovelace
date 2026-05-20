@@ -9831,3 +9831,53 @@ fn feature_object_method_closure_call() {
     assert!((0.85..=1.15).contains(&ratio),
         "obj.double(0.4)=0.8, obj.half(0.8)=0.4 (ratio={ratio:.3})");
 }
+
+// ─── Sprint 491: method resolution scope fix (let name = obj.name() self-shadow) ─
+
+/// `let avg = stats.avg()` — the top-level first-pass pre-registers `avg` in
+/// the resolver, which previously made `stats.avg()` resolve `avg` as a user-
+/// defined let-binding (wrong), calling GetGlobal("avg") → runtime error.
+///
+/// Fix: `lower_item` for Let/Var now temporarily removes the def from `self.defs`
+/// while lowering the initializer.  The MethodCall lowering checks `is_builtin`
+/// in addition to `defs.contains_key` to distinguish resolver natives from user
+/// Let bindings — only known builtins or user-defined Functions get the
+/// `method(receiver, args)` desugaring; everything else falls back to
+/// `(receiver.method)(args)`.
+#[test]
+fn feature_object_method_self_shadow_fix() {
+    let source = r#"
+        fn make_stats() {
+            var count = 0
+            var total = 0.0
+            {
+                add: fn(n) { total = total + n; count = count + 1 },
+                avg: fn() { if count > 0 { total / (count as float) } else { 0.0 } }
+            }
+        }
+        let stats = make_stats()
+        stats.add(0.3)
+        stats.add(0.5)
+        stats.add(0.7)
+        let avg = stats.avg()
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(avg) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio),
+        "stats.avg()=(0.3+0.5+0.7)/3=0.5, stored in let avg (ratio={ratio:.3})");
+}
