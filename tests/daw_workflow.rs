@@ -8896,3 +8896,35 @@ fn feature_compound_assignment_operators() {
         "compound assignments should yield vol=0.6 (ratio={ratio:.3})",
     );
 }
+
+#[test]
+fn feature_pattern_block_without_equals() {
+    // `pattern name { ... }` and `pattern name = { ... }` are equivalent
+    let without_eq = r#"
+        synth S = sine(@pitch)
+        pattern scale {
+            C4:1 D4:1 E4:1 F4:1 G4:1 A4:1 B4:1 C5:1
+        }
+        track t { S plays scale |> volume(0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let with_eq = r#"
+        synth S = sine(@pitch)
+        pattern scale = {
+            C4:1 D4:1 E4:1 F4:1 G4:1 A4:1 B4:1 C5:1
+        }
+        track t { S plays scale |> volume(0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let a = render(without_eq, 4.0);
+    let b = render(with_eq, 4.0);
+    let ratio = rms(&a) / rms(&b).max(1e-6);
+    assert!(
+        (0.95..=1.05).contains(&ratio),
+        "pattern with and without '=' should be identical (ratio={ratio:.3})",
+    );
+}

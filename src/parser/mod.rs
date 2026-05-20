@@ -731,7 +731,10 @@ impl<'a> Parser<'a> {
         let name_token = self.expect_ident()?;
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
 
-        self.expect(&TokenKind::Eq)?;
+        // `=` is optional before `{` — both `pattern p = { ... }` and `pattern p { ... }` work
+        if self.check(&TokenKind::Eq) {
+            self.advance();
+        }
 
         let (body, end_span) = if self.check(&TokenKind::LBrace) {
             self.advance();
