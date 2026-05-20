@@ -205,7 +205,12 @@ impl<'a> Parser<'a> {
         let start_token = self.expect(&TokenKind::Let)?;
         let start_span = start_token.span;
 
-        let name_token = self.expect_ident()?;
+        // Accept `_` as a wildcard binding that discards the value.
+        let name_token = if self.check(&TokenKind::Underscore) {
+            self.advance()
+        } else {
+            self.expect_ident()?
+        };
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
 
         let ty = if self.check(&TokenKind::Colon) {
@@ -229,7 +234,12 @@ impl<'a> Parser<'a> {
         let start_token = self.expect(&TokenKind::Var)?;
         let start_span = start_token.span;
 
-        let name_token = self.expect_ident()?;
+        // Accept `_` as a wildcard binding that discards the value.
+        let name_token = if self.check(&TokenKind::Underscore) {
+            self.advance()
+        } else {
+            self.expect_ident()?
+        };
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
 
         let ty = if self.check(&TokenKind::Colon) {

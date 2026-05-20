@@ -794,6 +794,32 @@ impl VM {
             Ok(Value::String(Rc::from(ty)))
         });
 
+        // Object spread / merge
+        self.define_native("object_merge", 2, |vm, args| {
+            let mut result: HashMap<String, Value> = HashMap::new();
+            // Copy fields from base (first arg)
+            match &args[0] {
+                Value::Object(obj) => {
+                    for (k, v) in obj.iter() {
+                        result.insert(k.clone(), v.clone());
+                    }
+                }
+                Value::None => {} // spread of none = empty
+                _ => {} // non-objects are silently ignored
+            }
+            // Override with fields from second arg
+            match &args[1] {
+                Value::Object(obj) => {
+                    for (k, v) in obj.iter() {
+                        result.insert(k.clone(), v.clone());
+                    }
+                }
+                Value::None => {}
+                _ => {}
+            }
+            Ok(Value::Object(vm.heap.alloc(result)))
+        });
+
         // Musical functions
         self.define_native("beat", 1, |_, args| {
             let n = args[0].as_float().unwrap_or(1.0);

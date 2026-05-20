@@ -9388,3 +9388,67 @@ fn feature_method_call_on_native_inside_for_loop() {
         "method call in for loop: arp[5]=0.7 via arr.len() (ratio={ratio:.3})",
     );
 }
+
+// Sprint 484: `let _ = expr` wildcard + object spread `{...base, key: val}`
+#[test]
+fn feature_let_wildcard_discard() {
+    // `let _ = expr` should parse and execute expr, discarding the result.
+    let source = r#"
+        fn side_effect(x) { x * 2.0 }
+        fn get_vol() {
+            let _ = side_effect(99.0)
+            0.7
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.7) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio), "let _ wildcard: vol=0.7 (ratio={ratio:.3})");
+}
+
+#[test]
+fn feature_object_spread_syntax() {
+    // `{...base, key: override}` creates a new object merging base with overrides.
+    let source = r#"
+        fn update_vol(config, new_vol) {
+            { ...config, vol: new_vol }
+        }
+        fn get_vol() {
+            let base = { vol: 0.5, pan: 0.0 }
+            let updated = update_vol(base, 0.8)
+            updated.vol
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.8) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio), "object spread: updated.vol=0.8 (ratio={ratio:.3})");
+}

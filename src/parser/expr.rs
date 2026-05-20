@@ -821,27 +821,45 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        // Check for object: `{ ident: expr, ... }`
+        // Check for object: `{ ident: expr, ... }` or `{ ...spread, ... }`
         if let TokenKind::Ident(_) = &self.peek().kind {
             if self.peek_nth(1).map(|t| &t.kind) == Some(&TokenKind::Colon) {
                 return self.parse_object(start_span);
             }
+        }
+        // Spread prefix `...` always starts an object literal
+        if self.check(&TokenKind::DotDotDot) {
+            return self.parse_object(start_span);
         }
 
         // Parse as block
         self.parse_block(start_span)
     }
 
-    /// Parse an object literal.
+    /// Parse an object literal, optionally with spread: `{ ...base, key: val }`.
+    ///
+    /// Spread syntax desugars to `object_merge(base, {key: val, ...})`.  Multiple
+    /// spreads are applied left-to-right: `{ ...a, ...b, k: v }` becomes
+    /// `object_merge(object_merge(a, b), {k: v})`.  Non-spread fields after the
+    /// last spread form the override object.
     fn parse_object(&mut self, start_span: crate::lexer::Span) -> Result<Spanned<Expr>, ParseError> {
+        let mut spread_bases: Vec<Spanned<Expr>> = Vec::new();
         let mut fields = Vec::new();
 
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
-            let name_token = self.expect_ident()?;
-            let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
-            self.expect(&TokenKind::Colon)?;
-            let value = self.parse_expr()?;
-            fields.push((name, value));
+            if self.check(&TokenKind::DotDotDot) {
+                // Spread syntax: `...expr`
+                self.advance(); // consume `...`
+                let base = self.parse_expr_with_precedence(Precedence::Or)?;
+                spread_bases.push(base);
+            } else {
+                // Regular field: `key: value`
+                let name_token = self.expect_ident_or_field_keyword()?;
+                let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+                self.expect(&TokenKind::Colon)?;
+                let value = self.parse_expr()?;
+                fields.push((name, value));
+            }
 
             if !self.check(&TokenKind::RBrace) {
                 // Allow comma or newline separation
@@ -852,9 +870,42 @@ impl<'a> Parser<'a> {
         }
 
         let end_token = self.expect(&TokenKind::RBrace)?;
+        let span = self.span_from(start_span, end_token.span);
+
+        if spread_bases.is_empty() {
+            // Plain object literal — fast path
+            return Ok(Spanned::new(Expr::Object(fields), span));
+        }
+
+        // Desugar: build a chain of `object_merge(base, overrides)` calls.
+        // Start with the first spread as the leftmost base.
+        let mut result: Spanned<Expr> = spread_bases.remove(0);
+        for extra_spread in spread_bases {
+            // object_merge(result, extra_spread)
+            let merge_ident = Spanned::new(Expr::Ident("object_merge".to_string()), span);
+            result = Spanned::new(
+                Expr::Call {
+                    callee: Box::new(merge_ident),
+                    args: vec![
+                        CallArg { name: None, value: result },
+                        CallArg { name: None, value: extra_spread },
+                    ],
+                },
+                span,
+            );
+        }
+        // Merge the override fields (if any) on top.
+        let overrides = Spanned::new(Expr::Object(fields), span);
+        let merge_ident = Spanned::new(Expr::Ident("object_merge".to_string()), span);
         Ok(Spanned::new(
-            Expr::Object(fields),
-            self.span_from(start_span, end_token.span),
+            Expr::Call {
+                callee: Box::new(merge_ident),
+                args: vec![
+                    CallArg { name: None, value: result },
+                    CallArg { name: None, value: overrides },
+                ],
+            },
+            span,
         ))
     }
 
