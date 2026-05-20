@@ -8752,3 +8752,43 @@ fn feature_block_expr_not_called_by_next_line_paren() {
         "double for-loop + parenthesised tail should give vol=0.6 (ratio={ratio:.3})",
     );
 }
+
+/// Sprint 470: `..=` inclusive range syntax in for-in loops.
+///
+/// Previously `for i in 0..=n` caused a parser error because the lexer produced
+/// `DotDot` then `Eq` instead of a single `DotDotEq` token.
+#[test]
+fn feature_for_range_inclusive() {
+    // sum of 0+1+2+3+4 = 10; vol = 10 * 0.05 = 0.5
+    let source = r#"
+        fn sum_inclusive(n) {
+            var total = 0
+            for i in 0..=n {
+                total = total + i
+            }
+            total
+        }
+        fn get_vol() { sum_inclusive(4) * 0.05 }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "inclusive range 0..=4 should sum to 10, vol=0.5 (ratio={ratio:.3})",
+    );
+}

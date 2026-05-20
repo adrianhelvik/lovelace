@@ -63,7 +63,7 @@ fn infix_precedence(kind: &TokenKind) -> Option<Precedence> {
         TokenKind::Lt | TokenKind::LtEq | TokenKind::Gt | TokenKind::GtEq => {
             Some(Precedence::Comparison)
         }
-        TokenKind::DotDot => Some(Precedence::Range),
+        TokenKind::DotDot | TokenKind::DotDotEq => Some(Precedence::Range),
         TokenKind::Plus | TokenKind::Minus => Some(Precedence::Term),
         TokenKind::Star | TokenKind::Slash | TokenKind::Percent => Some(Precedence::Factor),
         TokenKind::PipeGt => Some(Precedence::Pipe),
@@ -100,6 +100,7 @@ fn token_to_binary_op(kind: &TokenKind) -> Option<BinaryOp> {
         TokenKind::DoubleGt => Some(BinaryOp::Sequence),
         TokenKind::PipeGt => Some(BinaryOp::Pipe),
         TokenKind::DotDot => Some(BinaryOp::Range),
+        TokenKind::DotDotEq => Some(BinaryOp::RangeInclusive),
         TokenKind::AtSign => Some(BinaryOp::At),
         _ => None,
     }

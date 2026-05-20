@@ -107,7 +107,12 @@ impl<'a> Lexer<'a> {
             '.' => {
                 self.cursor.advance();
                 if self.cursor.advance_if(|c| c == '.').is_some() {
-                    TokenKind::DotDot
+                    // Check for ..= inclusive range
+                    if self.cursor.advance_if(|c| c == '=').is_some() {
+                        TokenKind::DotDotEq
+                    } else {
+                        TokenKind::DotDot
+                    }
                 } else {
                     TokenKind::Dot
                 }

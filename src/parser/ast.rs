@@ -624,7 +624,8 @@ pub enum BinaryOp {
     Pipe,     // |>
 
     // Range
-    Range,    // ..
+    Range,          // ..
+    RangeInclusive, // ..=
 
     // Frequency qualification
     At,       // @

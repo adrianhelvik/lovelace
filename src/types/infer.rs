@@ -785,7 +785,7 @@ impl InferCtx {
                 Ok(right_ty)
             }
 
-            BinaryOp::Range => {
+            BinaryOp::Range | BinaryOp::RangeInclusive => {
                 self.unify(&left_ty, &right_ty)?;
                 Ok(Type::Range {
                     base: Box::new(self.apply(&left_ty)),

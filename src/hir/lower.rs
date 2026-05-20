@@ -1191,6 +1191,11 @@ impl LowerCtx {
                         end: Box::new(right_hir),
                         inclusive: false,
                     },
+                    ast::BinaryOp::RangeInclusive => HirExpr::Range {
+                        start: Box::new(left_hir),
+                        end: Box::new(right_hir),
+                        inclusive: true,
+                    },
                     ast::BinaryOp::At => HirExpr::FreqQualified {
                         value: Box::new(left_hir),
                         freq: Box::new(right_hir),
@@ -1687,7 +1692,7 @@ fn lower_binary_op(op: ast::BinaryOp) -> BinaryOp {
         ast::BinaryOp::And => BinaryOp::And,
         ast::BinaryOp::Or => BinaryOp::Or,
         ast::BinaryOp::NullCoalesce => BinaryOp::NullCoalesce,
-        ast::BinaryOp::Arrow | ast::BinaryOp::Sequence | ast::BinaryOp::Pipe | ast::BinaryOp::Range | ast::BinaryOp::At => {
+        ast::BinaryOp::Arrow | ast::BinaryOp::Sequence | ast::BinaryOp::Pipe | ast::BinaryOp::Range | ast::BinaryOp::RangeInclusive | ast::BinaryOp::At => {
             unreachable!("handled separately")
         }
     }
