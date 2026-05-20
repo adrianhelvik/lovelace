@@ -1131,16 +1131,20 @@ impl LowerCtx {
             }
 
             ast::Expr::Ident(name) => {
-                if let Some(id) = self.resolve.resolve(name, expr.span) {
-                    // Check if it's a builtin (has DefId but no definition in our defs)
-                    if !self.defs.contains_key(&id) {
-                        // Builtin - emit as global reference
-                        HirExpr::ModRef(name.clone())
-                    } else {
+                if let Some(id) = self.resolve.lookup(name) {
+                    // Found in scope. If it has a real HirDef, emit Var; otherwise
+                    // it's a builtin registered only in the resolver, emit ModRef → GetGlobal.
+                    if self.defs.contains_key(&id) {
                         HirExpr::Var(id)
+                    } else {
+                        HirExpr::ModRef(name.clone())
                     }
                 } else {
-                    // Unknown identifier - treat as potential global (e.g., native function)
+                    // Not in resolver scope — treat as global reference (native function,
+                    // none literal registered in VM, etc.).  If the name truly doesn't
+                    // exist the VM will produce a runtime error, which is clearer than
+                    // a compile-time "undefined variable" that gets the entire fallback
+                    // path confused.
                     HirExpr::ModRef(name.clone())
                 }
             }
@@ -1281,13 +1285,18 @@ impl LowerCtx {
                     });
                 }
 
-                if let Some(id) = self.resolve.resolve(&method.node, method.span) {
-                    HirExpr::Call {
-                        callee: Box::new(HirNode::untyped(HirExpr::Var(id), method.span)),
-                        args: all_args,
-                    }
+                // Attempt to resolve the method name as a local/module-level function via
+                // error-free lookup; fall back to a global lookup (ModRef → GetGlobal) so
+                // that VM-registered native functions (split, join, sort, etc.) are callable
+                // as method syntax: `arr.map(f)` → `map(arr, f)`.
+                let callee_hir = if let Some(id) = self.resolve.lookup(&method.node) {
+                    HirExpr::Var(id)
                 } else {
-                    HirExpr::Error
+                    HirExpr::ModRef(method.node.clone())
+                };
+                HirExpr::Call {
+                    callee: Box::new(HirNode::untyped(callee_hir, method.span)),
+                    args: all_args,
                 }
             }
 

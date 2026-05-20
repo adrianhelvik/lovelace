@@ -8963,3 +8963,39 @@ fn feature_as_type_cast() {
         "3 as float / 4 as float should yield 0.75 (ratio={ratio:.3})",
     );
 }
+
+#[test]
+fn feature_method_call_syntax_and_string_builtins() {
+    // s.split(sep) → split(s, sep), arr.contains(x) → contains(arr, x)
+    // uses first() and last() built-ins
+    let source = r#"
+        fn get_vol() {
+            let words = "zero one two three four".split(" ")
+            let n = len(words)
+            let lo = first(words)
+            let hi = last(words)
+            if lo == "zero" && hi == "four" && n == 5 { 0.5 } else { 0.1 }
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "split/first/last should work via method or global call syntax (ratio={ratio:.3})",
+    );
+}
