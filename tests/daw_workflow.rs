@@ -9453,6 +9453,53 @@ fn feature_object_spread_syntax() {
     assert!((0.85..=1.15).contains(&ratio), "object spread: updated.vol=0.8 (ratio={ratio:.3})");
 }
 
+// ─── Sprint 486: mutable upvalue (SetUpvalue on closed upvalue RefCell panic) ─
+
+/// A counter closure that mutates a captured `var` across multiple calls.
+///
+/// Before the fix, `SetUpvalue` on a *closed* upvalue called `borrow_mut()`
+/// while an active `borrow()` was still live on the same `RefCell`, causing an
+/// immediate panic.
+#[test]
+fn feature_mutable_upvalue_counter() {
+    // Each call to tick() increments count and returns the new value.
+    // We use the 3rd call result (3.0) as a volume multiplier / 10 = 0.3.
+    let source = r#"
+        fn make_counter() {
+            var count = 0.0
+            fn tick() {
+                count = count + 1.0
+                count
+            }
+            tick
+        }
+        let tick = make_counter()
+        let _ = tick()
+        let _ = tick()
+        let v = tick()
+        let vol = v / 10.0
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.3) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio),
+        "mutable upvalue counter: tick()×3=3.0, vol=0.3 (ratio={ratio:.3})");
+}
+
 // ─── Sprint 485: upvalue closing for closures returned from outer functions ───
 
 /// A closure returned from an outer function must be able to read the captured

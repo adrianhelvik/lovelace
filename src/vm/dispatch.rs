@@ -4132,14 +4132,17 @@ impl VM {
                     frame.ip += 1;
                     let value = self.stack.peek().clone();
                     let upvalue = &closure.upvalues[idx];
-                    match &*upvalue.borrow() {
-                        Upvalue::Open(slot) => {
-                            let slot = *slot;
-                            self.stack.set(slot, value);
-                        }
-                        Upvalue::Closed(_) => {
-                            *upvalue.borrow_mut() = Upvalue::Closed(value);
-                        }
+                    // Determine whether the upvalue is open (and get its slot)
+                    // under a *temporary* immutable borrow, then drop it before
+                    // potentially taking a mutable borrow.  Holding both at once
+                    // would cause a RefCell panic.
+                    let open_slot = match &*upvalue.borrow() {
+                        Upvalue::Open(slot) => Some(*slot),
+                        Upvalue::Closed(_) => None,
+                    };
+                    match open_slot {
+                        Some(slot) => self.stack.set(slot, value),
+                        None => *upvalue.borrow_mut() = Upvalue::Closed(value),
                     }
                 }
 
