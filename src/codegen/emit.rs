@@ -2578,10 +2578,24 @@ impl Compiler {
     fn end_scope(&mut self, line: u32) {
         self.scope_depth -= 1;
 
-        // Pop locals that are out of scope
-        while !self.locals.is_empty() && self.locals.last().unwrap().depth > self.scope_depth {
-            self.emit_byte(OpCode::Pop as u8, line);
-            self.locals.pop();
+        // Count how many locals are leaving scope so we can emit CloseUpvalue
+        // once (before any Pop) rather than per-local.
+        let n = self.locals.iter().rev()
+            .take_while(|l| l.depth > self.scope_depth)
+            .count();
+
+        if n > 0 {
+            // Close any upvalues that still point into these locals before
+            // popping them off the stack.  CloseUpvalue(N): closes all open
+            // upvalues at stack slots >= stack.len() - N.
+            self.emit_byte(OpCode::CloseUpvalue as u8, line);
+            self.emit_byte(n as u8, line);
+
+            // Now pop the locals (stack shrinks, upvalues are already closed).
+            for _ in 0..n {
+                self.emit_byte(OpCode::Pop as u8, line);
+                self.locals.pop();
+            }
         }
     }
 
@@ -2603,6 +2617,14 @@ impl Compiler {
         }
 
         if n > 0 {
+            // Before sliding locals away, close any upvalues that still point
+            // into them.  The stack layout is [...locals..., result], so the N
+            // locals start at stack.len() - N - 1 (the result occupies the top
+            // slot).  CloseUpvalue(N+1) reaches past the result to include all
+            // locals that are about to be removed.
+            self.emit_byte(OpCode::CloseUpvalue as u8, line);
+            self.emit_byte((n + 1) as u8, line);
+
             // Slide(N): pops result, truncates N locals, pushes result back.
             self.emit_byte(OpCode::Slide as u8, line);
             // N fits in a u8 in practice (no function has 255 block-level locals).

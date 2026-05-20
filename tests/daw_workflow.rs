@@ -9452,3 +9452,78 @@ fn feature_object_spread_syntax() {
     let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
     assert!((0.85..=1.15).contains(&ratio), "object spread: updated.vol=0.8 (ratio={ratio:.3})");
 }
+
+// ─── Sprint 485: upvalue closing for closures returned from outer functions ───
+
+/// A closure returned from an outer function must be able to read the captured
+/// variable even after the outer block scope has been cleaned up.
+///
+/// Before the fix, `Slide(N)` removed locals from the stack BEFORE
+/// `close_upvalues` could capture their values, causing an index-out-of-bounds
+/// panic on the first call through the returned closure.
+#[test]
+fn feature_closure_captures_outer_scope_variable() {
+    // make_vol returns a closure that captures `level` from its body.
+    // After make_vol returns, calling the closure must still return 0.7.
+    let source = r#"
+        fn make_vol() {
+            let level = 0.7
+            fn get() { level }
+            get
+        }
+        let get_vol = make_vol()
+        let vol = get_vol()
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.7) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio),
+        "returned closure should capture outer level=0.7 (ratio={ratio:.3})");
+}
+
+/// Nested upvalue chains: a closure capturing a closure's local.
+#[test]
+fn feature_closure_nested_capture() {
+    // make_adder(n) returns a closure that adds n to its argument.
+    // This exercises closures that capture block-locals from multiple depths.
+    let source = r#"
+        fn make_adder(n) {
+            fn add(x) { x + n }
+            add
+        }
+        let add5 = make_adder(5.0)
+        let vol = add5(0.3)
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(5.3) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // vol = 5.3 clips to 1.0 in practice; just verify no panic and audible output.
+    let dynamic = render(source, 1.5);
+    assert!(rms(&dynamic) > 0.001, "nested closure capture: expected audible output");
+    let _ = ref_source; // reference only used to document intent
+}

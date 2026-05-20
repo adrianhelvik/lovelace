@@ -93,6 +93,12 @@ pub enum OpCode {
     /// Operand: 1-byte count N.  Used by block codegen to clean up scope-local
     /// variables while preserving the block's computed result value.
     Slide = 4,
+    /// Close all open upvalues whose stack slot is >= (stack.len() - M), without
+    /// disturbing the stack.  Operand: 1-byte count M.  Emitted immediately
+    /// before a Slide or Pop sequence that removes locals from the stack, so that
+    /// any closures capturing those locals get a copy of their current value
+    /// (Lua calls this OP_CLOSE).
+    CloseUpvalue = 5,
 
     // Misc
     Print = 100,
@@ -155,6 +161,7 @@ impl TryFrom<u8> for OpCode {
             2 => Ok(OpCode::Pop),
             3 => Ok(OpCode::Dup),
             4 => Ok(OpCode::Slide),
+            5 => Ok(OpCode::CloseUpvalue),
             10 => Ok(OpCode::GetLocal),
             11 => Ok(OpCode::SetLocal),
             12 => Ok(OpCode::GetUpvalue),
@@ -4080,6 +4087,17 @@ impl VM {
                     let new_len = self.stack.len().saturating_sub(n);
                     self.stack.truncate(new_len);
                     self.stack.push(result);
+                }
+
+                OpCode::CloseUpvalue => {
+                    // CloseUpvalue(M): close all open upvalues whose stack slot is
+                    // >= (stack.len() - M).  Does NOT modify the stack; just copies
+                    // live values into the upvalue structs so they survive the
+                    // upcoming Slide/Pop that will remove those slots.
+                    let m = chunk.code[frame.ip] as usize;
+                    frame.ip += 1;
+                    let first = self.stack.len().saturating_sub(m);
+                    self.close_upvalues(first);
                 }
 
                 OpCode::GetLocal => {
