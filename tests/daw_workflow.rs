@@ -7392,3 +7392,195 @@ fn feature_pitch_full_range_audible() {
         zc_c8 / zc_c1.max(1.0)
     );
 }
+
+// ─── Sprint 455: if/else in synth bodies + drum grid timing ──────────────────
+
+/// Regression guard for the `patch_jump` off-by-two bug.
+///
+/// Before the fix, `patch_jump` computed `code.len() - offset - 2` instead of
+/// `code.len() - offset`.  This made `JumpIfFalse` land 2 bytes inside the
+/// subsequent `Jump` instruction's argument bytes, which were then mis-decoded
+/// as a `Const` opcode with an out-of-range index → "index out of bounds" panic.
+///
+/// Concretely: `if false { … } else { … }` in a synth body panicked.
+///
+/// The observable used to distinguish branches is **RMS energy in the sustain
+/// window**.  Sine and saw have the same peak amplitude but different RMS:
+///   sine  RMS = peak / √2  ≈ peak × 0.707
+///   saw   RMS = peak / √3  ≈ peak × 0.577
+/// → RMS(sine) / RMS(saw) ≈ 1.22.
+///
+/// Note: the voice pool always overrides the oscillator frequency to the MIDI
+/// pitch (A4 = 440 Hz), so frequency literals in synth bodies cannot be used
+/// to distinguish branches.  Waveform type (hence RMS) is the reliable signal.
+#[test]
+fn feature_synth_if_else_false_takes_else_branch() {
+    // if false → else branch (saw).  Before the fix this panicked.
+    let src = r#"
+        synth S = if false { sine(@pitch) } else { saw(@pitch) }
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    // Before the fix this panicked; any successful render proves the patch.
+    let samples = render(src, 1.5);
+    assert_audible_no_clip(&samples, "if false takes else branch (saw)");
+
+    // Sustain window [0.2, 1.4 s] — ADSR attack+decay finish by 0.06 s.
+    let ch = 2_usize;
+    let lo = (0.20 * SR) as usize * ch;
+    let hi = (1.40 * SR) as usize * ch;
+    let rms_saw = rms(&samples[lo.min(samples.len())..hi.min(samples.len())]);
+
+    // Saw RMS for the same sustain-gain envelope should be noticeably lower
+    // than sine RMS (ratio ≈ 0.577/0.707 ≈ 0.82).  We store it for cross-
+    // checking in feature_synth_if_else_waveform_rms_ratio.
+    assert!(rms_saw > 0.01, "saw else-branch must produce audible output; rms={rms_saw:.4}");
+}
+
+/// Complementary: `if true { sine(@pitch) } else { saw(@pitch) }` must take
+/// the then-branch (sine) and produce audible, non-clipping output.
+#[test]
+fn feature_synth_if_else_true_takes_then_branch() {
+    let src = r#"
+        synth S = if true { sine(@pitch) } else { saw(@pitch) }
+        pattern p = { A4:4 }
+        track t { S plays p }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+
+    let samples = render(src, 1.5);
+    assert_audible_no_clip(&samples, "if true takes then branch (sine)");
+}
+
+/// Cross-checks the two if/else tests against each other using waveform RMS.
+///
+/// For the same MIDI pitch and ADSR envelope, sine has a higher RMS than saw
+/// (sine RMS / saw RMS ≈ 0.707 / 0.577 ≈ 1.22 in the steady-state sustain
+/// window).  This ratio proves that `if true` took the sine branch and
+/// `if false` took the saw branch — not that both defaulted to the same path.
+#[test]
+fn feature_synth_if_else_waveform_rms_ratio() {
+    let make = |cond: bool| {
+        format!(r#"
+            synth S = if {cond} {{ sine(@pitch) }} else {{ saw(@pitch) }}
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    let s_true  = render(&make(true),  1.5);
+    let s_false = render(&make(false), 1.5);
+
+    // Sustain window — ADSR settles by 0.1 s.
+    let ch = 2_usize;
+    let lo = (0.20 * SR) as usize * ch;
+    let hi = (1.40 * SR) as usize * ch;
+
+    let rms_sine = rms(&s_true [lo.min(s_true.len()) ..hi.min(s_true.len()) ]);
+    let rms_saw  = rms(&s_false[lo.min(s_false.len())..hi.min(s_false.len())]);
+
+    // Sine should have ≈22 % more RMS than saw (theoretical ratio ≈ 1.22).
+    // We accept [1.05, 1.45] to account for implementation details.
+    let ratio = rms_sine / rms_saw.max(1e-6);
+    assert!(
+        ratio > 1.05 && ratio < 1.45,
+        "sine (if true) should have ≈1.22× more RMS than saw (if false); \
+         ratio={ratio:.3}  rms_sine={rms_sine:.4}  rms_saw={rms_saw:.4}"
+    );
+}
+
+/// Drum grid — default (no `[N]` specifier) uses eighth-note steps.
+///
+/// Smoke test: compiles, does not panic, produces audible output.
+#[test]
+fn feature_drum_grid_default_eighth_note_audible() {
+    let src = r#"
+        drums beat {
+            kick: x . x . x . x .
+            snare: . . x . . . x .
+        }
+        track d { kick(0.5) plays beat }
+        section sec { d }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(src, 1.0);
+    assert_audible_no_clip(&samples, "drums beat (default 1/8 grid)");
+}
+
+/// Drum grid — `[16]` specifier gives sixteenth-note steps.
+///
+/// Smoke test: compiles, does not panic, produces audible output.
+#[test]
+fn feature_drum_grid_16_step_audible() {
+    let src = r#"
+        drums beat [16] {
+            kick:  x . . . x . . . x . . . x . . .
+            snare: . . . . x . . . . . . . x . . .
+        }
+        track d { kick(0.5) plays beat }
+        section sec { d }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(src, 1.0);
+    assert_audible_no_clip(&samples, "drums beat [16] (1/16 grid)");
+}
+
+/// Drum grid timing: `[16]` packs 16 steps into one bar while `[4]` has only 4.
+///
+/// At 120 BPM (0.5 s/beat, 2 s/bar):
+///   [4]  grid → step = 1/4 beat = 0.125 s.  8 steps span 1.0 s.
+///   [16] grid → step = 1/16 beat = 0.03125 s.  8 steps span 0.25 s.
+///
+/// Both patterns use 8 "x" hits.  In a 0.30 s measurement window:
+///   [4]  lands hits at 0, 0.125, 0.25 → 3 hits active
+///   [16] lands all 8 hits by 0.22 s, then starts a new cycle at 0.25 s
+///        → 8 + more hits → denser energy
+///
+/// We assert RMS([16]) ≥ 1.3 × RMS([4]) in the window [0.05, 0.30 s].
+#[test]
+fn feature_drum_grid_16_denser_than_4() {
+    let make = |grid: &str| {
+        format!(r#"
+            drums beat {grid} {{
+                kick: x x x x x x x x
+            }}
+            track d {{ kick(0.5) plays beat }}
+            section sec {{ d }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    };
+
+    let s4  = render(&make("[4]"),  0.5);
+    let s16 = render(&make("[16]"), 0.5);
+
+    assert_audible_no_clip(&s4,  "drums beat [4]");
+    assert_audible_no_clip(&s16, "drums beat [16]");
+
+    let ch = 2_usize;
+    let lo = (0.05 * SR) as usize * ch;
+    let hi = (0.30 * SR) as usize * ch;
+
+    let rms4  = rms(&s4 [lo.min(s4.len()) ..hi.min(s4.len()) ]);
+    let rms16 = rms(&s16[lo.min(s16.len())..hi.min(s16.len())]);
+
+    // [16] packs hits 4× closer than [4], so it must be noticeably louder in
+    // this early window.  1.3× is conservative.
+    assert!(
+        rms16 > rms4 * 1.3,
+        "drums beat [16] should be denser (louder) than [4] in [0.05, 0.30 s]; \
+         rms16={rms16:.4}  rms4={rms4:.4}  ratio={:.2}",
+        rms16 / rms4.max(1e-6)
+    );
+}

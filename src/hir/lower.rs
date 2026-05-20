@@ -958,8 +958,19 @@ impl LowerCtx {
     fn lower_drum_lines(
         &mut self,
         lines: &[ast::DrumLine],
-        _grid: Option<&Spanned<ast::Expr>>,
+        grid: Option<&Spanned<ast::Expr>>,
     ) -> Result<Vec<HirNode<HirPatternElement>>, ResolveError> {
+        // Determine step duration from the optional `[N]` grid specifier.
+        // `drums beat [16] { ... }` means each character is a 1/16-note step.
+        // When the grid is omitted, default to 1/8 (eighth-note grid).
+        let step_denom: i64 = match grid {
+            Some(sp) => match &sp.node {
+                ast::Expr::Integer(n) if *n > 0 => *n,
+                _ => 8, // non-literal grid — fall back to eighth-note default
+            },
+            None => 8,
+        };
+
         // Convert drum notation to pattern elements
         let mut elements = Vec::new();
 
@@ -980,7 +991,7 @@ impl LowerCtx {
                         HirPatternElement::DrumHit {
                             instrument: instrument_id,
                             duration: HirNode::untyped(
-                                HirExpr::Ratio { num: 1, denom: 8 },
+                                HirExpr::Ratio { num: 1, denom: step_denom },
                                 line.pattern.span,
                             ),
                             velocity: None,
@@ -988,7 +999,7 @@ impl LowerCtx {
                     } else {
                         HirPatternElement::Rest {
                             duration: HirNode::untyped(
-                                HirExpr::Ratio { num: 1, denom: 8 },
+                                HirExpr::Ratio { num: 1, denom: step_denom },
                                 line.pattern.span,
                             ),
                         }

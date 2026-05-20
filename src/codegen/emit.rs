@@ -1911,7 +1911,13 @@ impl Compiler {
     }
 
     fn patch_jump(&mut self, offset: usize) {
-        let jump = self.chunk.code.len() - offset - 2;
+        // `offset` is the byte position of the first placeholder argument byte (returned by
+        // emit_jump).  Both `Jump` and `JumpIfFalse` compute their target as
+        //   frame.ip_at_handler_start + stored_offset
+        // where frame.ip_at_handler_start == offset.  We want the target to be code.len(),
+        // so stored_offset = code.len() - offset.  The former `- 2` was incorrect and caused
+        // every jump to land 2 bytes before its intended target.
+        let jump = self.chunk.code.len() - offset;
         if jump > u16::MAX as usize {
             // Jump too large - would need better error handling
             return;
