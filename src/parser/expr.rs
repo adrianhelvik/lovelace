@@ -167,6 +167,21 @@ impl<'a> Parser<'a> {
                 }
             }
 
+            // Check for `as` type cast: `expr as type_name`
+            // Type names are always identifiers in Lovelace (float, int, string, bool)
+            if self.check(&TokenKind::As) && min_prec <= Precedence::Postfix {
+                self.advance(); // consume `as`
+                let ty_token = self.expect_ident()?;
+                let ty_name = self.token_to_string(&ty_token);
+                let end_span = ty_token.span;
+                let span = self.span_from(left.span, end_span);
+                left = Spanned::new(
+                    Expr::Cast { expr: Box::new(left), ty: ty_name },
+                    span,
+                );
+                continue;
+            }
+
             // Check for `with` keyword (postfix modifier)
             if self.check(&TokenKind::With) && min_prec <= Precedence::Postfix {
                 left = self.parse_with(left)?;

@@ -489,6 +489,11 @@ pub enum Expr {
         op: UnaryOp,
         operand: Box<Spanned<Expr>>,
     },
+    /// Type cast: `x as float`, `x as int`, `x as string`, `x as bool`
+    Cast {
+        expr: Box<Spanned<Expr>>,
+        ty: String,
+    },
     /// Function call: `foo(a, b)`
     Call {
         callee: Box<Spanned<Expr>>,

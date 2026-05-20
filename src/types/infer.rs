@@ -390,6 +390,13 @@ impl InferCtx {
             Expr::String(_) => Ok(Type::String),
             Expr::Bool(_) => Ok(Type::Bool),
             Expr::None => Ok(Type::Any),
+            Expr::Cast { ty, .. } => match ty.as_str() {
+                "float" => Ok(Type::Float),
+                "int" => Ok(Type::Int),
+                "string" => Ok(Type::String),
+                "bool" => Ok(Type::Bool),
+                _ => Ok(Type::Any),
+            },
             Expr::Pitch { .. } => Ok(Type::Pitch),
             Expr::Frequency { .. } => Ok(Type::Frequency),
             Expr::Duration { .. } => Ok(Type::Duration),

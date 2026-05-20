@@ -365,6 +365,10 @@ pub enum HirExpr {
         op: UnaryOp,
         operand: Box<HirNode<HirExpr>>,
     },
+    Cast {
+        expr: Box<HirNode<HirExpr>>,
+        ty: String,
+    },
     Call {
         callee: Box<HirNode<HirExpr>>,
         args: Vec<HirArg>,

@@ -1237,6 +1237,14 @@ impl LowerCtx {
                 }
             }
 
+            ast::Expr::Cast { expr, ty } => {
+                let expr_hir = self.lower_expr(expr)?;
+                HirExpr::Cast {
+                    expr: Box::new(expr_hir),
+                    ty: ty.clone(),
+                }
+            }
+
             ast::Expr::Call { callee, args } => {
                 let callee_hir = self.lower_expr(callee)?;
                 let args_hir = args

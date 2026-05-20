@@ -1026,6 +1026,22 @@ impl Compiler {
                 self.emit_byte(opcode as u8, line);
             }
 
+            HirExpr::Cast { expr, ty } => {
+                self.compile_expr(&expr.node, expr.span.start.line)?;
+                let opcode = match ty.as_str() {
+                    "float" => OpCode::CastToFloat,
+                    "int" => OpCode::CastToInt,
+                    "string" => OpCode::CastToString,
+                    "bool" => OpCode::CastToBool,
+                    other => {
+                        return Err(CompileError::new(
+                            format!("unknown cast target type '{}'", other),
+                        ))
+                    }
+                };
+                self.emit_byte(opcode as u8, line);
+            }
+
             HirExpr::Call { callee, args } => {
                 // Compile callee
                 self.compile_expr(&callee.node, callee.span.start.line)?;

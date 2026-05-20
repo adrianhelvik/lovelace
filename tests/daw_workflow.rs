@@ -8928,3 +8928,38 @@ fn feature_pattern_block_without_equals() {
         "pattern with and without '=' should be identical (ratio={ratio:.3})",
     );
 }
+
+#[test]
+fn feature_as_type_cast() {
+    // `3 as float / 4 as float` == 0.75, not 0 (integer division)
+    // also: `0 as bool` == false, `1 as bool` == true
+    let source = r#"
+        fn get_vol() {
+            let a = 3
+            let b = 4
+            let result = a as float / b as float
+            result
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.75) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "3 as float / 4 as float should yield 0.75 (ratio={ratio:.3})",
+    );
+}

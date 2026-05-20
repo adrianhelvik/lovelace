@@ -250,6 +250,7 @@ impl CheckCtx {
             | Expr::AdditiveRatio { .. }
             | Expr::Time { .. }
             | Expr::Key { .. } => Ok(()),
+            Expr::Cast { expr, .. } => self.check_expr(&expr.node),
 
             Expr::Ident(_) | Expr::AtRef(_) | Expr::ModRef(_) => Ok(()),
 

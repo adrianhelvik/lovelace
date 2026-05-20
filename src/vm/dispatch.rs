@@ -137,6 +137,12 @@ pub enum OpCode {
 
     // Context
     SetContext = 170,
+
+    // Type casts (x as float, x as int, x as string, x as bool)
+    CastToFloat = 171,
+    CastToInt = 172,
+    CastToString = 173,
+    CastToBool = 174,
 }
 
 impl TryFrom<u8> for OpCode {
@@ -218,6 +224,10 @@ impl TryFrom<u8> for OpCode {
             161 => Ok(OpCode::MakeMaster),
             162 => Ok(OpCode::RegisterMasterFX),
             170 => Ok(OpCode::SetContext),
+            171 => Ok(OpCode::CastToFloat),
+            172 => Ok(OpCode::CastToInt),
+            173 => Ok(OpCode::CastToString),
+            174 => Ok(OpCode::CastToBool),
             _ => Err(byte),
         }
     }
@@ -4685,6 +4695,60 @@ impl VM {
 
                 OpCode::False => {
                     self.stack.push(Value::Bool(false));
+                }
+
+                OpCode::CastToFloat => {
+                    let v = self.stack.pop();
+                    let result = match v {
+                        Value::Float(f) => Value::Float(f),
+                        Value::Int(n) => Value::Float(n as f64),
+                        Value::Bool(b) => Value::Float(if b { 1.0 } else { 0.0 }),
+                        Value::String(s) => s.parse::<f64>()
+                            .map(Value::Float)
+                            .unwrap_or(Value::Float(f64::NAN)),
+                        _ => return Err(RuntimeError::new(format!("cannot cast {:?} to float", v))),
+                    };
+                    self.stack.push(result);
+                }
+
+                OpCode::CastToInt => {
+                    let v = self.stack.pop();
+                    let result = match v {
+                        Value::Int(n) => Value::Int(n),
+                        Value::Float(f) => Value::Int(f as i64),
+                        Value::Bool(b) => Value::Int(if b { 1 } else { 0 }),
+                        Value::String(s) => s.parse::<i64>()
+                            .map(Value::Int)
+                            .unwrap_or(Value::Int(0)),
+                        _ => return Err(RuntimeError::new(format!("cannot cast {:?} to int", v))),
+                    };
+                    self.stack.push(result);
+                }
+
+                OpCode::CastToString => {
+                    let v = self.stack.pop();
+                    let s = match &v {
+                        Value::String(s) => s.to_string(),
+                        Value::Int(n) => n.to_string(),
+                        Value::Float(f) => f.to_string(),
+                        Value::Bool(b) => b.to_string(),
+                        Value::None => "none".to_string(),
+                        _ => format!("{:?}", v),
+                    };
+                    self.stack.push(Value::String(Rc::from(s.as_str())));
+                }
+
+                OpCode::CastToBool => {
+                    let v = self.stack.pop();
+                    let result = match v {
+                        Value::Bool(b) => Value::Bool(b),
+                        Value::Int(n) => Value::Bool(n != 0),
+                        Value::Float(f) => Value::Bool(f != 0.0),
+                        Value::None => Value::Bool(false),
+                        Value::String(ref s) => Value::Bool(!s.is_empty()),
+                        _ => Value::Bool(true),
+                    };
+                    self.stack.push(result);
                 }
 
                 OpCode::GetIndex => {
