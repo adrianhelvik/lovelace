@@ -1293,8 +1293,19 @@ impl LowerCtx {
                 // error-free lookup; fall back to a global lookup (ModRef → GetGlobal) so
                 // that VM-registered native functions (split, join, sort, etc.) are callable
                 // as method syntax: `arr.map(f)` → `map(arr, f)`.
+                //
+                // IMPORTANT: apply the same `defs.contains_key` guard as the Ident path.
+                // `resolve.lookup("len")` can return a builtin's DefId, but that id is
+                // not in `defs` (it's a native, not a user def).  If we emit Var(id) for
+                // a builtin DefId the codegen falls through to `OpCode::None`, giving a
+                // runtime "cannot call none".  We must emit ModRef for builtins so the
+                // codegen uses GetGlobal instead.
                 let callee_hir = if let Some(id) = self.resolve.lookup(&method.node) {
-                    HirExpr::Var(id)
+                    if self.defs.contains_key(&id) {
+                        HirExpr::Var(id)
+                    } else {
+                        HirExpr::ModRef(method.node.clone())
+                    }
                 } else {
                     HirExpr::ModRef(method.node.clone())
                 };

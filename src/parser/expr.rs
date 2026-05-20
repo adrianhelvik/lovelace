@@ -1060,7 +1060,12 @@ impl<'a> Parser<'a> {
         let start_token = self.expect(&TokenKind::For)?;
         let start_span = start_token.span;
 
-        let binding_token = self.expect_ident()?;
+        // Accept `_` (wildcard) or a regular identifier as the loop variable.
+        let binding_token = if self.check(&TokenKind::Underscore) {
+            self.advance()
+        } else {
+            self.expect_ident()?
+        };
         let binding = Spanned::new(self.token_to_string(&binding_token), binding_token.span);
 
         self.expect(&TokenKind::In)?;

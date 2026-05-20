@@ -9297,3 +9297,94 @@ fn feature_and_or_not_keyword_aliases() {
         "and/or/not: in_range(0.5,0.2,0.8) and is_valid(0.5) -> vol=0.7 (ratio={ratio:.3})",
     );
 }
+
+// Sprint 483: `for _ in range` wildcard loop variable
+#[test]
+fn feature_for_wildcard_binding() {
+    // `for _ in 0..N` is a natural "repeat N times" idiom.
+    // Before the fix the parser rejected `_` as a loop variable name.
+    let source = r#"
+        fn make_arpeggiator(notes, steps) {
+            var idx = 0
+            var collected = []
+            for _ in 0..steps {
+                let note = notes[idx % notes.len()]
+                collected = push(collected, note)
+                idx += 1
+            }
+            collected
+        }
+        fn get_vol() {
+            let arp = make_arpeggiator([0.3, 0.5, 0.7], 6)
+            arp[5]
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.7) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "for _ in: arp[5] (6 steps, notes cycle back) should == 0.7 (ratio={ratio:.3})",
+    );
+}
+
+// Sprint 483b: method calls on native builtins inside for loop bodies
+// `arr.len()` inside a called function was resolving to `Value::None`
+// because the method desugaring used `HirExpr::Var(builtin_id)` without
+// checking whether the id is actually in `defs`.  The fix applies the
+// same `defs.contains_key` guard as the Ident lowering path.
+#[test]
+fn feature_method_call_on_native_inside_for_loop() {
+    let source = r#"
+        fn make_arpeggiator(notes, steps) {
+            var idx = 0
+            var collected = []
+            for _ in 0..steps {
+                let note = notes[idx % notes.len()]
+                collected = push(collected, note)
+                idx += 1
+            }
+            collected
+        }
+        fn get_vol() {
+            let arp = make_arpeggiator([0.3, 0.5, 0.7], 6)
+            arp[5]
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // arp[5] = notes[5 % 3] = notes[2] = 0.7
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.7) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "method call in for loop: arp[5]=0.7 via arr.len() (ratio={ratio:.3})",
+    );
+}
