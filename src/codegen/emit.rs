@@ -122,21 +122,32 @@ impl Compiler {
 
     /// Compile a HIR program to a bytecode chunk.
     pub fn compile_program(&mut self, program: &HirProgram) -> Result<Chunk, CompileError> {
-        // Collect builtin names from the program's defs.
-        // Builtins: defs whose kind is still the Error placeholder (native functions from
-        // the resolver scope that are registered in the VM at runtime).
-        // Top-level functions/synths: also register as global names so that forward
-        // references within function bodies (mutual recursion) compile to GetGlobal
-        // rather than falling through to OpCode::None.
+        // Register all *top-level* definitions in `builtin_names` so that any
+        // `HirExpr::Var(id)` that lacks a `def_slots` entry can fall back to
+        // a `GetGlobal(name)` instruction rather than emitting `OpCode::None`.
+        //
+        // Only top-level defs (those appearing as HirItem::Def in program.items) become
+        // globals via DefineGlobal.  Block-scoped defs (locals, parameters, inner
+        // function defs) must NOT be in builtin_names — their Var(id) references must
+        // go through the upvalue-capture path inside nested functions.
+        //
+        // This covers three cases:
+        //  1. Native builtins: defs whose kind is the Error placeholder (registered in
+        //     the VM at runtime, not compiled here).
+        //  2. Top-level function/synth/etc. defs: forward references from inside function
+        //     bodies (mutual recursion) must resolve to GetGlobal.
+        //  3. Top-level let/var/const defs: `let len = len(arr)` — the first pass pre-
+        //     registers `len` in the resolver, so when the RHS `len(arr)` is lowered it
+        //     sees Var(len_id) instead of ModRef("len").  Without this entry, codegen
+        //     would fall through to OpCode::None; with it, GetGlobal("len") resolves the
+        //     *native* `len` correctly because DefineGlobal for the new binding hasn't
+        //     run yet.
+        let top_level_ids: std::collections::HashSet<DefId> = program.items.iter()
+            .filter_map(|item| if let HirItem::Def(id) = item { Some(*id) } else { None })
+            .collect();
         for (id, def) in &program.defs {
-            let is_placeholder = matches!(def.kind, DefKind::Const(HirNode { node: HirExpr::Error, .. }));
-            let is_top_level = matches!(
-                def.kind,
-                DefKind::Function(_) | DefKind::Synth(_) | DefKind::Instrument(_)
-                    | DefKind::Effect(_) | DefKind::Pattern(_) | DefKind::Section(_)
-                    | DefKind::Song(_) | DefKind::Track(_)
-            );
-            if is_placeholder || is_top_level {
+            let is_native_placeholder = matches!(def.kind, DefKind::Const(HirNode { node: HirExpr::Error, .. }));
+            if is_native_placeholder || top_level_ids.contains(id) {
                 self.builtin_names.insert(*id, def.name.clone());
             }
         }
@@ -923,12 +934,27 @@ impl Compiler {
                         self.def_slots.insert(*def_id, VarLocation::Upvalue(uv_slot as u16));
                         self.emit_byte(OpCode::GetUpvalue as u8, line);
                         self.emit_byte(uv_slot, line);
+                    } else if let Some(name) = self.builtin_names.get(def_id).cloned() {
+                        // Defined at global scope but not yet compiled into def_slots.
+                        // Emit GetGlobal so the runtime can resolve it.
+                        let idx = self.add_string_constant(&name);
+                        self.emit_byte(OpCode::GetGlobal as u8, line);
+                        self.emit_u16(idx, line);
                     } else {
-                        // Unknown variable - emit placeholder
+                        // Truly unknown — emit None so subsequent type errors surface.
                         self.emit_byte(OpCode::None as u8, line);
                     }
+                } else if let Some(name) = self.builtin_names.get(def_id).cloned() {
+                    // Top-level def referenced before its DefineGlobal has been emitted
+                    // (e.g. `let len = len(arr)` — the def id for `len` is pre-registered
+                    // by the first pass but not yet in def_slots).  Emit GetGlobal; by the
+                    // time this instruction actually runs, either the native or the
+                    // previously-DefineGlobal'd value will be present.
+                    let idx = self.add_string_constant(&name);
+                    self.emit_byte(OpCode::GetGlobal as u8, line);
+                    self.emit_u16(idx, line);
                 } else {
-                    // Unknown variable - emit error or placeholder
+                    // Truly unknown — emit None so subsequent type errors surface.
                     self.emit_byte(OpCode::None as u8, line);
                 }
             }

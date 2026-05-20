@@ -1498,12 +1498,16 @@ impl LowerCtx {
     fn lower_stmt(&mut self, item: &ast::Item, span: Span) -> Result<HirStmt, ResolveError> {
         match item {
             ast::Item::Let(decl) => {
+                // Lower the RHS *before* bringing the new name into scope.
+                // This matches the standard semantics for `let x = expr`: the
+                // binding is not visible inside its own initializer, so a program
+                // like `let len = len(arr)` correctly calls the outer/builtin `len`
+                // rather than shadowing it with an uninitialized local.
+                let value = self.lower_expr(&decl.value)?;
                 let id = self.resolve.define(&decl.name.node);
-                // Register a dummy HirDef so lower_expr's Ident handler (which checks
-                // self.defs.contains_key(&id)) treats this as a user-defined local rather
-                // than a builtin/global and emits HirExpr::Var(id) → GetLocal instead of
-                // HirExpr::ModRef(name) → GetGlobal.  The same pattern is used for function
-                // parameters in lower_params and for synth-graph nodes.
+                // Register a dummy HirDef so that subsequent references to this
+                // name (after the binding) emit HirExpr::Var(id) → GetLocal
+                // instead of HirExpr::ModRef(name) → GetGlobal.
                 self.defs.insert(id, HirDef {
                     id,
                     name: decl.name.node.clone(),
@@ -1518,13 +1522,14 @@ impl LowerCtx {
                     id,
                     name: decl.name.node.clone(),
                     mutable: false,
-                    value: self.lower_expr(&decl.value)?,
+                    value,
                 })
             }
             ast::Item::Var(decl) => {
+                // Same ordering as Let: evaluate the RHS in the scope that
+                // *precedes* the new binding, then bring the name into scope.
+                let value = self.lower_expr(&decl.value)?;
                 let id = self.resolve.define(&decl.name.node);
-                // Same as Let: register a dummy HirDef so the identifier resolves to
-                // HirExpr::Var(id) (→ GetLocal) rather than HirExpr::ModRef (→ GetGlobal).
                 self.defs.insert(id, HirDef {
                     id,
                     name: decl.name.node.clone(),
@@ -1539,7 +1544,7 @@ impl LowerCtx {
                     id,
                     name: decl.name.node.clone(),
                     mutable: true,
-                    value: self.lower_expr(&decl.value)?,
+                    value,
                 })
             }
             ast::Item::Expr(e) => Ok(HirStmt::Expr(self.lower_expr(e)?)),

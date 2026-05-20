@@ -9453,6 +9453,81 @@ fn feature_object_spread_syntax() {
     assert!((0.85..=1.15).contains(&ratio), "object spread: updated.vol=0.8 (ratio={ratio:.3})");
 }
 
+// ─── Sprint 487: let binding scope + codegen fallback ─────────────────────────
+
+/// `let x = expr` must evaluate `expr` in the scope *before* `x` is bound.
+/// When a new local shadows a builtin name (e.g. `let len = len(arr)`), the
+/// RHS must still call the outer/native `len`, not the uninitialized new binding.
+///
+/// Two bugs were fixed:
+///  (a) HIR lowering: `resolve.define` + `defs.insert` now happen AFTER
+///      `lower_expr` for both Let and Var statements at block scope.
+///  (b) Codegen: when `Var(id)` has no `def_slots` entry (top-level def
+///      referenced in its own initializer), emit `GetGlobal(name)` instead of
+///      `OpCode::None` by looking up the name in the `builtin_names` table.
+#[test]
+fn feature_let_binding_does_not_shadow_rhs_builtin() {
+    // `let len = len(msg)` — should call the native len, get 11, use as vol.
+    let source = r#"
+        let greeting = "hello"
+        let name_str = "world"
+        let msg = greeting + " " + name_str
+        let len = len(msg)
+        let vol = len / 100.0
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.11) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio),
+        "let len = len(msg): should use native len, get 11, vol=0.11 (ratio={ratio:.3})");
+}
+
+/// Same fix at block scope: inside a function, `let push = push(arr, x)`.
+#[test]
+fn feature_let_binding_does_not_shadow_rhs_at_block_scope() {
+    let source = r#"
+        fn make_vol() {
+            let arr = [0.3, 0.5, 0.7]
+            let push = push(arr, 0.9)
+            push[3]
+        }
+        let vol = make_vol()
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.9) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio),
+        "block-scope let push = push(...): should use native push (ratio={ratio:.3})");
+}
+
 // ─── Sprint 486: mutable upvalue (SetUpvalue on closed upvalue RefCell panic) ─
 
 /// A counter closure that mutates a captured `var` across multiple calls.
