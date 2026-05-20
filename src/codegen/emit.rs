@@ -171,13 +171,19 @@ impl Compiler {
             }
 
             DefKind::Function(func) => {
-                // Compile function as a closure
+                // Pre-register the function's name as a global *before* compiling
+                // its body so that self-references inside the body (recursion) emit
+                // `GetGlobal "<name>"` rather than resolving to None.  The
+                // `DefineGlobal` opcode below is what actually assigns the value at
+                // runtime, which always executes before the function is ever called.
+                self.def_slots
+                    .insert(def.id, VarLocation::Global(def.name.clone()));
+
+                // Compile function as a closure (leaves value on stack)
                 self.compile_function(&def.name, &func.params, &func.body, line)?;
                 let name_idx = self.add_string_constant(&def.name);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);
                 self.emit_u16(name_idx, line);
-                self.def_slots
-                    .insert(def.id, VarLocation::Global(def.name.clone()));
             }
 
             DefKind::Pattern(pat) => {
@@ -534,6 +540,15 @@ impl Compiler {
         self.parent_locals.push(old_locals.clone());
         self.parent_upvalues.push(std::mem::take(&mut self.upvalues));
 
+        // Save def_slots and expose only Global entries to the nested function.
+        // Local/Upvalue entries from the parent are frame-specific (they encode
+        // slot indices within the *parent's* call frame) and must NOT be visible
+        // when compiling a nested function — otherwise an inner reference to an
+        // outer variable would silently resolve to a wrong local slot instead of
+        // going through the upvalue-capture path.
+        let old_def_slots = self.def_slots.clone();
+        self.def_slots.retain(|_, loc| matches!(loc, VarLocation::Global(_)));
+
         // Start new scope for function
         self.scope_depth = 1;
 
@@ -570,6 +585,18 @@ impl Compiler {
         // Restore parent stacks
         self.upvalues = self.parent_upvalues.pop().unwrap_or_default();
         self.parent_locals.pop();
+
+        // Restore parent def_slots.  Merge in any new Global entries the nested
+        // function may have installed (e.g. top-level fn declarations compiled
+        // while processing the nested body), but reclaim all parent
+        // Local/Upvalue entries that were temporarily hidden.
+        let nested_globals: std::collections::HashMap<_, _> = self
+            .def_slots
+            .drain()
+            .filter(|(_, loc)| matches!(loc, VarLocation::Global(_)))
+            .collect();
+        self.def_slots = old_def_slots;
+        self.def_slots.extend(nested_globals);
 
         // Create function value and add to constants
         let func = crate::vm::Function {

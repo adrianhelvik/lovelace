@@ -8264,3 +8264,84 @@ fn feature_obj_prop_assign_affects_audio() {
         "obj.vol=0.6 should match volume(0.6) within 10% (ratio={ratio:.3}): rms_d={rms_d:.4} rms_r={rms_r:.4}",
     );
 }
+
+// ─── Sprint 463: closure upvalue capture + factory functions ──────────────────
+
+/// A factory function returning a closure that captures its argument via upvalue.
+///
+/// `make_scaler(f)` returns `fn(x) { x * f }`.  Calling the returned closure
+/// with 0.8 gives f * 0.8.  Two different factors should produce a measurable
+/// RMS ratio proportional to the factor ratio.
+#[test]
+fn feature_closure_captures_upvalue() {
+    let make = |factor: f64| {
+        format!(r#"
+            fn make_scaler(f) {{
+                fn(x) {{ x * f }}
+            }}
+            fn pick_vol() {{
+                var scaler = make_scaler({f});
+                scaler(0.8)
+            }}
+            synth S = sine(@pitch)
+            pattern p = {{ A4:2 }}
+            track t {{ S plays p |> volume(pick_vol()) }}
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#, f = factor)
+    };
+
+    let s05 = render(&make(0.5), 1.5);  // vol = 0.5 * 0.8 = 0.4
+    let s10 = render(&make(1.0), 1.5);  // vol = 1.0 * 0.8 = 0.8
+
+    let rms05 = rms(&s05);
+    let rms10 = rms(&s10);
+    assert!(rms05 > 1e-4, "closure(0.5) should be audible, rms={rms05:.6}");
+    assert!(rms10 > 1e-4, "closure(1.0) should be audible, rms={rms10:.6}");
+
+    // vol(0.8) / vol(0.4) should be ≈ 2.0 in RMS
+    let ratio = rms10 / rms05.max(1e-6);
+    assert!(
+        (1.5..=2.5).contains(&ratio),
+        "closure(1.0)/closure(0.5) ratio should be ≈ 2.0 (got {ratio:.3}): rms10={rms10:.4} rms05={rms05:.4}",
+    );
+}
+
+/// A recursive function computes a value correctly.
+///
+/// `pow(base, exp)` via recursion: pow(2.0, 3) = 8.0.
+/// Using this as a volume: track with vol=8.0/20.0=0.4 vs vol=0.2.
+#[test]
+fn feature_recursive_function() {
+    let source = r#"
+        fn pow(base, exp) {
+            if exp <= 0 { 1.0 } else { base * pow(base, exp - 1) }
+        }
+        fn computed_vol() {
+            pow(2.0, 3) * 0.05
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(computed_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    // pow(2.0,3) * 0.05 = 8.0 * 0.05 = 0.4
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.4) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "recursive pow(2,3)*0.05=0.4 should match static vol(0.4) ±15% (ratio={ratio:.3})",
+    );
+}

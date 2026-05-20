@@ -71,7 +71,18 @@ impl<'a> Parser<'a> {
             TokenKind::Let => self.parse_let_decl(),
             TokenKind::Var => self.parse_var_decl(),
             TokenKind::Ctx => self.parse_ctx_decl(),
-            TokenKind::Fn => self.parse_fn_decl(),
+            TokenKind::Fn => {
+                // If the token after `fn` is `(`, it's a lambda expression used as a
+                // statement (e.g. assigned via `let f = fn(x) { x }`), not a named
+                // function declaration.  Route through the expression parser so that
+                // `parse_primary` → `parse_lambda` handles it correctly.
+                if self.peek_nth(1).map(|t| &t.kind) == Some(&TokenKind::LParen) {
+                    let expr = self.parse_expr()?;
+                    Ok(Spanned::new(Item::Expr(expr.clone()), expr.span))
+                } else {
+                    self.parse_fn_decl()
+                }
+            }
             TokenKind::Type => self.parse_type_decl(),
             TokenKind::Synth => self.parse_synth_decl(),
             TokenKind::Instrument => self.parse_instrument_decl(),
