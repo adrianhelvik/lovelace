@@ -801,6 +801,78 @@ impl VM {
             Ok(Value::String(Rc::from(ty)))
         });
 
+        // ── String / type conversion ──────────────────────────────────────────
+
+        // to_string(x) — convert any value to its string representation.
+        // Complements `x as string`; useful as a higher-order function.
+        self.define_native("to_string", 1, |_, args| {
+            let s = match &args[0] {
+                Value::String(s) => s.to_string(),
+                Value::Int(n)    => n.to_string(),
+                Value::Float(f)  => {
+                    // Trim trailing zeros so 3.0 → "3" isn't confusing, but keep
+                    // at least one decimal digit so 3.5 → "3.5".
+                    let raw = format!("{f}");
+                    raw
+                }
+                Value::Bool(b)   => if *b { "true".into() } else { "false".into() },
+                Value::None      => "none".into(),
+                _                => format!("{:?}", args[0]),
+            };
+            Ok(Value::String(Rc::from(s.as_str())))
+        });
+
+        // parse_float(s) — convert a string to float, or none on failure.
+        self.define_native("parse_float", 1, |_, args| {
+            match &args[0] {
+                Value::String(s) => Ok(s.parse::<f64>()
+                    .map(Value::Float)
+                    .unwrap_or(Value::None)),
+                Value::Int(n) => Ok(Value::Float(*n as f64)),
+                Value::Float(f) => Ok(Value::Float(*f)),
+                _ => Ok(Value::None),
+            }
+        });
+
+        // parse_int(s) — convert a string to int (truncating floats), or none.
+        self.define_native("parse_int", 1, |_, args| {
+            match &args[0] {
+                Value::String(s) => Ok(s.parse::<i64>()
+                    .map(Value::Int)
+                    .unwrap_or(Value::None)),
+                Value::Int(n) => Ok(Value::Int(*n)),
+                Value::Float(f) => Ok(Value::Int(*f as i64)),
+                _ => Ok(Value::None),
+            }
+        });
+
+        // range(n) or range(start, end) — produce [start, start+1, ..., end-1].
+        // Single argument: range(n) = range(0, n).
+        // Note: variadic natives always receive `max_arity` slots; missing args arrive as
+        // Value::None, so we check for None rather than args.len().
+        self.define_native_variadic("range", 1, 2, |vm, args| {
+            let (start, end) = if matches!(&args[1], Value::None) {
+                // range(n) — one arg form
+                (0i64, args[0].as_int().unwrap_or(0))
+            } else {
+                // range(start, end) — two arg form
+                (args[0].as_int().unwrap_or(0), args[1].as_int().unwrap_or(0))
+            };
+            let v: Vec<Value> = (start..end).map(Value::Int).collect();
+            Ok(Value::Array(vm.heap.alloc(v)))
+        });
+
+        // index_of(arr, value) — return first index of value or -1.
+        self.define_native("index_of", 2, |_, args| {
+            let arr = match &args[0] { Value::Array(a) => a.clone(), _ => return Err(RuntimeError::new("index_of() requires an array")) };
+            for (i, item) in arr.iter().enumerate() {
+                if item == &args[1] {
+                    return Ok(Value::Int(i as i64));
+                }
+            }
+            Ok(Value::Int(-1))
+        });
+
         // Object spread / merge
         self.define_native("object_merge", 2, |vm, args| {
             let mut result: HashMap<String, Value> = HashMap::new();

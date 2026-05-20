@@ -9649,3 +9649,97 @@ fn feature_closure_nested_capture() {
     assert!(rms(&dynamic) > 0.001, "nested closure capture: expected audible output");
     let _ = ref_source; // reference only used to document intent
 }
+
+// ─── Sprint 488: to_string, parse_float, parse_int, range, index_of ──────────
+
+/// `to_string(x)` converts values of any type to their string representation.
+#[test]
+fn feature_to_string_native() {
+    let source = r#"
+        let n = 42
+        let s = to_string(n)
+        let vol = len(s) / 100.0
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song s2 { ctx tempo = 120; sec }
+        play(s2)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.02) }
+        section sec { t }
+        song s2 { ctx tempo = 120; sec }
+        play(s2)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio),
+        "to_string(42) → \"42\", len=2, vol=0.02 (ratio={ratio:.3})");
+}
+
+/// `range(n)` produces [0..n-1]; `range(a, b)` produces [a..b-1].
+#[test]
+fn feature_range_native() {
+    let source = r#"
+        fn sum_arr(arr) {
+            var total = 0
+            for x in arr { total = total + x }
+            total
+        }
+        let r = range(5)
+        let s = sum_arr(r)
+        let vol = s / 100.0
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song s2 { ctx tempo = 120; sec }
+        play(s2)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.1) }
+        section sec { t }
+        song s2 { ctx tempo = 120; sec }
+        play(s2)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio),
+        "range(5) sum=10, vol=0.1 (ratio={ratio:.3})");
+}
+
+/// `parse_int` and `parse_float` convert strings to numbers.
+#[test]
+fn feature_parse_int_parse_float() {
+    let source = r#"
+        let n = parse_int("3")
+        let f = parse_float("0.5")
+        let vol = f + (n as float / 100.0)
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song s2 { ctx tempo = 120; sec }
+        play(s2)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.53) }
+        section sec { t }
+        song s2 { ctx tempo = 120; sec }
+        play(s2)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio),
+        "parse_int(\"3\")=3, parse_float(\"0.5\")=0.5 → vol=0.53 (ratio={ratio:.3})");
+}
