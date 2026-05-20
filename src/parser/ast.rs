@@ -76,8 +76,34 @@ pub enum Item {
     Export(ExportDecl),
     /// Expression statement (for REPL or implicit returns)
     Expr(Spanned<Expr>),
+    /// Assignment: `lvalue = expr`
+    Assign(AssignStmt),
     /// Error recovery placeholder
     Error,
+}
+
+/// Assignment statement: `name = val`, `arr[i] = val`, `obj.field = val`
+#[derive(Debug, Clone)]
+pub struct AssignStmt {
+    pub target: AssignTarget,
+    pub value: Spanned<Expr>,
+}
+
+/// The lvalue target of an assignment.
+#[derive(Debug, Clone)]
+pub enum AssignTarget {
+    /// `name = val`
+    Var(Spanned<String>),
+    /// `name[idx] = val`
+    Index {
+        object: Spanned<String>,
+        index: Spanned<Expr>,
+    },
+    /// `name.field = val`
+    Prop {
+        object: Spanned<String>,
+        field: Spanned<String>,
+    },
 }
 
 // =============================================================================

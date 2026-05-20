@@ -148,6 +148,10 @@ impl CheckCtx {
                 self.check_expr(&expr.node)?;
                 Ok(())
             }
+            Item::Assign(stmt) => {
+                self.check_expr(&stmt.value.node)?;
+                Ok(())
+            }
             Item::Error => Ok(()),
         }
     }

@@ -1725,6 +1725,7 @@ fn item_summary(item: &lovelace::parser::ast::Item) -> String {
         Item::Import(i) => format!("import from \"{}\"", i.path.node),
         Item::Export(_) => "export".to_string(),
         Item::Expr(_) => "expr".to_string(),
+        Item::Assign(_) => "assign".to_string(),
         Item::Error => "error".to_string(),
     }
 }

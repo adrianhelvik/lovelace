@@ -92,9 +92,52 @@ impl<'a> Parser<'a> {
             TokenKind::Export => self.parse_export_decl(),
             TokenKind::Eof => Err(ParseError::unexpected_eof(start_span)),
             _ => {
-                // Try to parse as expression
                 let expr = self.parse_expr()?;
-                Ok(Spanned::new(Item::Expr(expr.clone()), expr.span))
+                // Check for assignment: `lvalue = expr`
+                if self.check(&TokenKind::Eq) {
+                    self.advance(); // consume '='
+                    let value = self.parse_expr()?;
+                    let span = self.span_from(expr.span, value.span);
+                    let target = match expr.node {
+                        Expr::Ident(ref name) => {
+                            AssignTarget::Var(Spanned::new(name.clone(), expr.span))
+                        }
+                        Expr::Index { ref object, ref index } => {
+                            match &object.node {
+                                Expr::Ident(name) => AssignTarget::Index {
+                                    object: Spanned::new(name.clone(), object.span),
+                                    index: *index.clone(),
+                                },
+                                _ => return Err(ParseError::custom(
+                                    "complex index lvalue not supported",
+                                    expr.span,
+                                )),
+                            }
+                        }
+                        Expr::Member { ref object, ref field } => {
+                            match &object.node {
+                                Expr::Ident(name) => AssignTarget::Prop {
+                                    object: Spanned::new(name.clone(), object.span),
+                                    field: field.clone(),
+                                },
+                                _ => return Err(ParseError::custom(
+                                    "complex member lvalue not supported",
+                                    expr.span,
+                                )),
+                            }
+                        }
+                        _ => return Err(ParseError::custom(
+                            "invalid assignment target",
+                            expr.span,
+                        )),
+                    };
+                    Ok(Spanned::new(
+                        Item::Assign(AssignStmt { target, value }),
+                        span,
+                    ))
+                } else {
+                    Ok(Spanned::new(Item::Expr(expr.clone()), expr.span))
+                }
             }
         }
     }

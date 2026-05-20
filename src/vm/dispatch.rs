@@ -7537,4 +7537,144 @@ mod tests {
             _ => panic!("kick() should return DrumSynth with pitch_env"),
         }
     }
+
+    // ─── Sprint 458: compound lvalue assignment ───────────────────────────────
+
+    /// `var x = 1; x = 42; x` evaluates to 42.
+    ///
+    /// Bytecode sequence:
+    ///   Const(1)           → push 1
+    ///   (local slot 0 = x via callee convention: value is already on stack)
+    ///   Const(42)          → push 42
+    ///   SetLocal(0)        → peek stack top (42), store in slot 0; stack stays [1, 42]
+    ///   Pop                → discard assignment result; stack = [1]
+    ///   GetLocal(0)        → push slot 0 (42); stack = [1, 42]
+    ///   Return             → return 42
+    ///
+    /// Note: locals live above the function base pointer (frame.slot).
+    /// In the main frame the base pointer is 1 (slot 0 = the closure itself).
+    #[test]
+    fn feature_var_simple_reassign() {
+        let mut vm = VM::new();
+        let mut chunk = Chunk::new("var_reassign");
+
+        let v1 = chunk.add_constant(Value::Int(1));
+        let v42 = chunk.add_constant(Value::Int(42));
+
+        // push 1 (this becomes local slot 0 relative to frame base)
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(v1 as u8, 1);
+
+        // push 42
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(v42 as u8, 1);
+
+        // SetLocal slot 0 — peek top (42), write to slot 0
+        chunk.write(OpCode::SetLocal as u8, 1);
+        chunk.write(0, 1);
+
+        // Pop — discard SetLocal's peeked value
+        chunk.write(OpCode::Pop as u8, 1);
+
+        // GetLocal slot 0 — read mutated value
+        chunk.write(OpCode::GetLocal as u8, 1);
+        chunk.write(0, 1);
+
+        chunk.write(OpCode::Return as u8, 1);
+
+        let result = vm.run(&chunk).expect("var reassign should succeed");
+        assert_eq!(result, Value::Int(42), "reassigned variable should return 42");
+    }
+
+    /// `var arr = [1, 2, 3]; arr[1] = 99; arr[1]` evaluates to 99.
+    ///
+    /// The VM call convention places the closure at `stack[bp+0]` and the first
+    /// user local at `stack[bp+1]`.  In the raw bytecode we push a dummy None at
+    /// slot 0 to mimic the compiler's `add_local("", None)` reservation, so the
+    /// array ends up at slot 1.
+    ///
+    /// Bytecode:
+    ///   None               → [closure, None]      (dummy closure slot)
+    ///   MakeArray(3)       → [closure, None, arr]  arr at bp+2? No — see below.
+    ///
+    /// Actually: the VM frame bp=0, stack[0]=closure (pushed in run()).
+    /// We push None as a placeholder (slot 0 relative to stack top before,
+    /// but actually at index 1 in the stack).
+    /// The array goes to stack[2] = bp+2.
+    ///
+    /// Simpler: don't use a placeholder. Just build the array and use slot 1
+    /// (stack index 1 = bp+1) since the array is pushed right after the closure.
+    #[test]
+    fn feature_array_index_assign() {
+        let mut vm = VM::new();
+        let mut chunk = Chunk::new("arr_index_assign");
+
+        let v1 = chunk.add_constant(Value::Int(1));
+        let v2 = chunk.add_constant(Value::Int(2));
+        let v3 = chunk.add_constant(Value::Int(3));
+        let idx1 = chunk.add_constant(Value::Int(1));
+        let v99 = chunk.add_constant(Value::Int(99));
+
+        // Build [1, 2, 3] — this becomes stack[1] (bp+1) since stack[0]=closure.
+        chunk.write(OpCode::Const as u8, 1); chunk.write(v1 as u8, 1);
+        chunk.write(OpCode::Const as u8, 1); chunk.write(v2 as u8, 1);
+        chunk.write(OpCode::Const as u8, 1); chunk.write(v3 as u8, 1);
+        chunk.write(OpCode::MakeArray as u8, 1); chunk.write_u16(3, 1);
+        // stack: [closure, [1,2,3]]  — arr is at bp+1 = slot 1
+
+        // arr[1] = 99  →  GetLocal(1), idx, val, SetIndex, SetLocal(1), Pop
+        chunk.write(OpCode::GetLocal as u8, 1); chunk.write(1, 1);
+        chunk.write(OpCode::Const as u8, 1);    chunk.write(idx1 as u8, 1);
+        chunk.write(OpCode::Const as u8, 1);    chunk.write(v99 as u8, 1);
+        chunk.write(OpCode::SetIndex as u8, 1);
+        chunk.write(OpCode::SetLocal as u8, 1); chunk.write(1, 1);
+        chunk.write(OpCode::Pop as u8, 1);
+
+        // arr[1]  →  GetLocal(1), idx, GetIndex
+        chunk.write(OpCode::GetLocal as u8, 1); chunk.write(1, 1);
+        chunk.write(OpCode::Const as u8, 1);    chunk.write(idx1 as u8, 1);
+        chunk.write(OpCode::GetIndex as u8, 1);
+
+        chunk.write(OpCode::Return as u8, 1);
+
+        let result = vm.run(&chunk).expect("array index assign should succeed");
+        assert_eq!(result, Value::Int(99), "arr[1] after arr[1]=99 should be 99");
+    }
+
+    /// `var obj = {a: 1}; obj.a = 42; obj.a` evaluates to 42.
+    ///
+    /// Same slot-1 convention as `feature_array_index_assign`: the object ends
+    /// up at `stack[bp+1]` immediately after the MakeObject, so we use slot 1.
+    #[test]
+    fn feature_obj_prop_assign() {
+        use std::rc::Rc;
+        let mut vm = VM::new();
+        let mut chunk = Chunk::new("obj_prop_assign");
+
+        let key_a = chunk.add_constant(Value::String(Rc::from("a")));
+        let v1 = chunk.add_constant(Value::Int(1));
+        let v42 = chunk.add_constant(Value::Int(42));
+
+        // Build {a: 1} — ends up at stack[1] = bp+1 = slot 1
+        chunk.write(OpCode::Const as u8, 1); chunk.write(key_a as u8, 1);
+        chunk.write(OpCode::Const as u8, 1); chunk.write(v1 as u8, 1);
+        chunk.write(OpCode::MakeObject as u8, 1); chunk.write_u16(1, 1);
+        // stack: [closure, {a:1}]
+
+        // obj.a = 42  →  GetLocal(1), val, SetProperty("a"), SetLocal(1), Pop
+        chunk.write(OpCode::GetLocal as u8, 1); chunk.write(1, 1);
+        chunk.write(OpCode::Const as u8, 1);    chunk.write(v42 as u8, 1);
+        chunk.write(OpCode::SetProperty as u8, 1); chunk.write_u16(key_a, 1);
+        chunk.write(OpCode::SetLocal as u8, 1); chunk.write(1, 1);
+        chunk.write(OpCode::Pop as u8, 1);
+
+        // obj.a  →  GetLocal(1), GetProperty("a")
+        chunk.write(OpCode::GetLocal as u8, 1); chunk.write(1, 1);
+        chunk.write(OpCode::GetProperty as u8, 1); chunk.write_u16(key_a, 1);
+
+        chunk.write(OpCode::Return as u8, 1);
+
+        let result = vm.run(&chunk).expect("object prop assign should succeed");
+        assert_eq!(result, Value::Int(42), "obj.a after obj.a=42 should be 42");
+    }
 }

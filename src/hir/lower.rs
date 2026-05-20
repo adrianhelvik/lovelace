@@ -531,6 +531,12 @@ impl LowerCtx {
                 Ok(HirItem::Expr(hir_expr))
             }
 
+            // Top-level assignment: treat as expression statement (value of the rhs)
+            ast::Item::Assign(stmt) => {
+                let hir_expr = self.lower_expr(&stmt.value)?;
+                Ok(HirItem::Expr(hir_expr))
+            }
+
             ast::Item::Error => Ok(HirItem::Def(DefId::fresh())),
         }
     }
@@ -1449,6 +1455,44 @@ impl LowerCtx {
                 })
             }
             ast::Item::Expr(e) => Ok(HirStmt::Expr(self.lower_expr(e)?)),
+            ast::Item::Assign(stmt) => {
+                let value = self.lower_expr(&stmt.value)?;
+                match &stmt.target {
+                    ast::AssignTarget::Var(name) => {
+                        if let Some(id) = self.resolve.resolve(&name.node, name.span) {
+                            Ok(HirStmt::Assign { id, value })
+                        } else {
+                            Err(ResolveError::new(format!("undefined variable: {}", name.node))
+                                .with_span(name.span))
+                        }
+                    }
+                    ast::AssignTarget::Index { object, index } => {
+                        if let Some(object_id) = self.resolve.resolve(&object.node, object.span) {
+                            let index_expr = self.lower_expr(index)?;
+                            Ok(HirStmt::IndexAssign {
+                                object_id,
+                                index: index_expr,
+                                value,
+                            })
+                        } else {
+                            Err(ResolveError::new(format!("undefined variable: {}", object.node))
+                                .with_span(object.span))
+                        }
+                    }
+                    ast::AssignTarget::Prop { object, field } => {
+                        if let Some(object_id) = self.resolve.resolve(&object.node, object.span) {
+                            Ok(HirStmt::PropAssign {
+                                object_id,
+                                field: field.node.clone(),
+                                value,
+                            })
+                        } else {
+                            Err(ResolveError::new(format!("undefined variable: {}", object.node))
+                                .with_span(object.span))
+                        }
+                    }
+                }
+            }
             _ => Err(ResolveError::new("unexpected item in block").with_span(span)),
         }
     }

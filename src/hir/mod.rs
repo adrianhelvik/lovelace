@@ -535,6 +535,23 @@ pub enum HirStmt {
         value: HirNode<HirExpr>,
     },
     Expr(HirNode<HirExpr>),
+    /// `name = val` — reassignment of a mutable local
+    Assign {
+        id: DefId,
+        value: HirNode<HirExpr>,
+    },
+    /// `arr[idx] = val` — index assignment (value written back to the object variable)
+    IndexAssign {
+        object_id: DefId,
+        index: HirNode<HirExpr>,
+        value: HirNode<HirExpr>,
+    },
+    /// `obj.field = val` — property assignment (value written back to the object variable)
+    PropAssign {
+        object_id: DefId,
+        field: String,
+        value: HirNode<HirExpr>,
+    },
 }
 
 /// Import declaration.

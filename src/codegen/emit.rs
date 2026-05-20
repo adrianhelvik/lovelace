@@ -1295,6 +1295,91 @@ impl Compiler {
                 self.compile_expr(&expr.node, expr.span.start.line)?;
                 self.emit_byte(OpCode::Pop as u8, line);
             }
+            HirStmt::Assign { id, value } => {
+                self.compile_expr(&value.node, value.span.start.line)?;
+                match self.def_slots.get(id).cloned() {
+                    Some(VarLocation::Local(slot)) => {
+                        self.emit_byte(OpCode::SetLocal as u8, line);
+                        self.emit_byte(slot as u8, line);
+                    }
+                    Some(VarLocation::Upvalue(slot)) => {
+                        self.emit_byte(OpCode::SetUpvalue as u8, line);
+                        self.emit_byte(slot as u8, line);
+                    }
+                    Some(VarLocation::Global(name)) => {
+                        let idx = self.add_string_constant(&name);
+                        self.emit_byte(OpCode::SetGlobal as u8, line);
+                        self.emit_u16(idx, line);
+                    }
+                    None => {
+                        return Err(CompileError::new(format!(
+                            "undefined variable in assignment: {:?}",
+                            id
+                        )));
+                    }
+                }
+                // All Set* opcodes peek (don't pop) — pop the result
+                self.emit_byte(OpCode::Pop as u8, line);
+            }
+            HirStmt::IndexAssign {
+                object_id,
+                index,
+                value,
+            } => {
+                // Stack sequence:
+                //   GetLocal(arr_slot) → [arr]
+                //   compile(index)     → [arr, idx]
+                //   compile(value)     → [arr, idx, val]
+                //   SetIndex           → [arr'] (pops all three, pushes updated arr)
+                //   SetLocal(arr_slot) → [arr'] (peeks, writes back to variable)
+                //   Pop                → []
+                match self.def_slots.get(object_id).cloned() {
+                    Some(VarLocation::Local(slot)) => {
+                        self.emit_byte(OpCode::GetLocal as u8, line);
+                        self.emit_byte(slot as u8, line);
+                        self.compile_expr(&index.node, index.span.start.line)?;
+                        self.compile_expr(&value.node, value.span.start.line)?;
+                        self.emit_byte(OpCode::SetIndex as u8, line);
+                        self.emit_byte(OpCode::SetLocal as u8, line);
+                        self.emit_byte(slot as u8, line);
+                        self.emit_byte(OpCode::Pop as u8, line);
+                    }
+                    _ => {
+                        // For non-local targets, just discard (best-effort)
+                        self.compile_expr(&value.node, value.span.start.line)?;
+                        self.emit_byte(OpCode::Pop as u8, line);
+                    }
+                }
+            }
+            HirStmt::PropAssign {
+                object_id,
+                field,
+                value,
+            } => {
+                // Stack sequence:
+                //   GetLocal(obj_slot)     → [obj]
+                //   compile(value)         → [obj, val]
+                //   SetProperty(field_idx) → [obj'] (pops both, pushes updated obj)
+                //   SetLocal(obj_slot)     → [obj'] (peeks, writes back)
+                //   Pop                    → []
+                match self.def_slots.get(object_id).cloned() {
+                    Some(VarLocation::Local(slot)) => {
+                        self.emit_byte(OpCode::GetLocal as u8, line);
+                        self.emit_byte(slot as u8, line);
+                        self.compile_expr(&value.node, value.span.start.line)?;
+                        let field_idx = self.add_string_constant(field);
+                        self.emit_byte(OpCode::SetProperty as u8, line);
+                        self.emit_u16(field_idx, line);
+                        self.emit_byte(OpCode::SetLocal as u8, line);
+                        self.emit_byte(slot as u8, line);
+                        self.emit_byte(OpCode::Pop as u8, line);
+                    }
+                    _ => {
+                        self.compile_expr(&value.node, value.span.start.line)?;
+                        self.emit_byte(OpCode::Pop as u8, line);
+                    }
+                }
+            }
         }
         Ok(())
     }
