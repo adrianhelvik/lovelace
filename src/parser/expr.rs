@@ -923,7 +923,12 @@ impl<'a> Parser<'a> {
 
         let guard = if self.check(&TokenKind::If) {
             self.advance();
-            Some(self.parse_expr()?)
+            // Parse the guard with a minimum precedence above Arrow so that
+            // `->` terminates the guard rather than being consumed as the
+            // signal-routing infix operator.  Without this, `n if n > 5 -> body`
+            // is parsed as `n if (n > 5 -> body)` and the subsequent
+            // `expect(Arrow)` fails.
+            Some(self.parse_expr_with_precedence(Precedence::Sequence)?)
         } else {
             None
         };

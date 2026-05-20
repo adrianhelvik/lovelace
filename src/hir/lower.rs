@@ -1316,6 +1316,19 @@ impl LowerCtx {
             } => {
                 self.resolve.enter_scope(ScopeKind::Block);
                 let binding_id = self.resolve.define(&binding.node);
+                // Register a placeholder HirDef so that references to the loop
+                // variable inside the body are resolved as HirExpr::Var(binding_id)
+                // rather than being treated as builtins/globals (ModRef).
+                self.defs.insert(binding_id, HirDef {
+                    id: binding_id,
+                    name: binding.node.clone(),
+                    kind: DefKind::Let {
+                        mutable: false,
+                        value: HirNode::new(HirExpr::Int(0), binding.span, Type::Any),
+                    },
+                    span: binding.span,
+                    ty: Type::Any,
+                });
                 let iterable_hir = self.lower_expr(iterable)?;
                 let body_hir = self.lower_expr(body)?;
                 self.resolve.exit_scope();
@@ -1598,6 +1611,19 @@ impl LowerCtx {
             ast::Pattern::Wildcard => HirMatchPattern::Wildcard,
             ast::Pattern::Ident(name) => {
                 let id = self.resolve.define(name);
+                // Register a placeholder HirDef so that references to the pattern
+                // variable inside the arm body are resolved as HirExpr::Var(id)
+                // rather than falling through to the ModRef (global) path.
+                self.defs.insert(id, HirDef {
+                    id,
+                    name: name.clone(),
+                    kind: DefKind::Let {
+                        mutable: false,
+                        value: HirNode::new(HirExpr::Int(0), pattern.span, Type::Any),
+                    },
+                    span: pattern.span,
+                    ty: Type::Any,
+                });
                 HirMatchPattern::Var(id)
             }
             ast::Pattern::Literal(expr) => {

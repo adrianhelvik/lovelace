@@ -8627,3 +8627,83 @@ fn feature_break_exits_loop_early() {
         "break should stop at sentinel giving count=3 vol=0.3 ≈ static 0.3 (ratio={ratio:.3})",
     );
 }
+
+/// Sprint 468: `for i in start..end` loop variable must be accessible in the body.
+///
+/// Previously `i` was lowered as a global ModRef ("undefined variable: i") because
+/// the for-loop binding was registered in the resolver scope but not in the `defs`
+/// map, causing it to be mistaken for a builtin reference.
+#[test]
+fn feature_for_range_variable_accessible() {
+    // sum of 0+1+2+3+4 = 10; vol = 10 * 0.05 = 0.5
+    let source = r#"
+        fn sum_range(n) {
+            var total = 0
+            for i in 0..n {
+                total = total + i
+            }
+            total
+        }
+        fn get_vol() { sum_range(5) * 0.05 }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.5) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "for-range loop variable should accumulate sum_range(5)=10, vol=0.5 (ratio={ratio:.3})",
+    );
+}
+
+/// Sprint 468b: match expression arm variable binding must be accessible in the arm body.
+///
+/// Previously the pattern-bound name was also lowered as ModRef instead of Var
+/// for the same reason as the for-loop variable.
+#[test]
+fn feature_match_arm_variable_binding() {
+    // classify(7) → matches `n` when n > 5 → returns n * 0.05 = 0.35
+    let source = r#"
+        fn classify(x) {
+            match x {
+                n if n > 5 -> n * 0.05
+                _ -> 0.1
+            }
+        }
+        fn get_vol() { classify(7) }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.35) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "match arm variable n should capture the scrutinee 7, vol=0.35 (ratio={ratio:.3})",
+    );
+}

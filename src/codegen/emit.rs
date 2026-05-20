@@ -1076,17 +1076,17 @@ impl Compiler {
                     match &arm.pattern.node {
                         HirMatchPattern::Wildcard | HirMatchPattern::Var(_) => {
                             // Wildcard / binding: always matches.
-                            // For Var, bind the scrutinee copy to a local so the arm
-                            // body can reference it via HirExpr::Var(def_id).
+                            //
+                            // For Var patterns, the scrutinee already sits on the stack at
+                            // slot `self.locals.len()` (relative to bp).  We register that
+                            // slot in def_slots so that the guard and body can read the
+                            // bound value via GetLocal without any extra Dup/SetLocal.
+                            // After the body, Slide(1) discards the scrutinee slot and
+                            // keeps the body result.
+                            let is_var = matches!(&arm.pattern.node, HirMatchPattern::Var(_));
                             if let HirMatchPattern::Var(def_id) = &arm.pattern.node {
-                                self.emit_byte(OpCode::Dup as u8, line);
-                                // Stack: [..., scrutinee, scrutinee_copy]
-                                let slot = self.add_local("_match_", Some(*def_id));
-                                self.emit_byte(OpCode::SetLocal as u8, line);
-                                self.emit_byte(slot as u8, line);
-                                // SetLocal peeks — pop the copy.
-                                self.emit_byte(OpCode::Pop as u8, line);
-                                // Stack: [..., scrutinee]
+                                let scrutinee_slot = self.locals.len() as u16;
+                                self.def_slots.insert(*def_id, VarLocation::Local(scrutinee_slot));
                             }
 
                             // Apply guard if present
@@ -1094,9 +1094,16 @@ impl Compiler {
                                 self.compile_expr(&guard.node, guard.span.start.line)?;
                                 let skip_jump = self.emit_jump(OpCode::JumpIfFalse, line);
                                 self.emit_byte(OpCode::Pop as u8, line); // pop true
-                                // Pop scrutinee before body (it's "consumed" by the wildcard).
-                                self.emit_byte(OpCode::Pop as u8, line);
+                                if !is_var {
+                                    // Wildcard: scrutinee no longer needed; pop before body.
+                                    self.emit_byte(OpCode::Pop as u8, line);
+                                }
                                 self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                                if is_var {
+                                    // Slide away the scrutinee slot that underlies the body result.
+                                    self.emit_byte(OpCode::Slide as u8, line);
+                                    self.emit_byte(1, line);
+                                }
                                 let end_j = self.emit_jump(OpCode::Jump, line);
                                 end_jumps.push(end_j);
                                 self.patch_jump(skip_jump);
@@ -1106,9 +1113,16 @@ impl Compiler {
                             }
 
                             // No guard: unconditional match.
-                            // Pop scrutinee; compile body as result.
-                            self.emit_byte(OpCode::Pop as u8, line);
+                            if !is_var {
+                                // Wildcard: pop scrutinee before body.
+                                self.emit_byte(OpCode::Pop as u8, line);
+                            }
                             self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                            if is_var {
+                                // Slide away the scrutinee slot.
+                                self.emit_byte(OpCode::Slide as u8, line);
+                                self.emit_byte(1, line);
+                            }
                             let end_j = self.emit_jump(OpCode::Jump, line);
                             end_jumps.push(end_j);
                             // Wildcard/var always matches; no subsequent arms are reachable.
