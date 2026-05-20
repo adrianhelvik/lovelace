@@ -8707,3 +8707,48 @@ fn feature_match_arm_variable_binding() {
         "match arm variable n should capture the scrutinee 7, vol=0.35 (ratio={ratio:.3})",
     );
 }
+
+/// Sprint 469: `for { } (expr)` must NOT be parsed as a call.
+///
+/// When a for-loop (or any block-terminated expression) is followed by a
+/// parenthesised expression on the next line, the parser was treating the `(`
+/// as a postfix call on the for result (None), producing "cannot call none".
+#[test]
+fn feature_block_expr_not_called_by_next_line_paren() {
+    // sum_a = 0+1+2 = 3, sum_b = 0+1+2 = 3, result = (3+3)*0.1 = 0.6
+    let source = r#"
+        fn double_sum() {
+            var a = 0
+            for i in 0..3 {
+                a = a + i
+            }
+            var b = 0
+            for j in 0..3 {
+                b = b + j
+            }
+            (a + b) * 0.1
+        }
+        fn get_vol() { double_sum() }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.6) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "double for-loop + parenthesised tail should give vol=0.6 (ratio={ratio:.3})",
+    );
+}

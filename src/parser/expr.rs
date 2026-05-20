@@ -141,6 +141,26 @@ impl<'a> Parser<'a> {
                 || self.check(&TokenKind::Colon)
             {
                 if min_prec <= Precedence::Postfix {
+                    // Block-terminated expressions (for, while, if, match, block
+                    // literals) must NOT be treated as callees when `(` appears on
+                    // the next line.  Without this guard, `for x in a { } (expr)`
+                    // is parsed as "call the for-result with (expr)", producing
+                    // a runtime "cannot call none" error.  Dot/bracket access and
+                    // same-line `(` are still allowed as normal postfix.
+                    let is_block_expr = matches!(
+                        &left.node,
+                        Expr::For { .. }
+                            | Expr::While { .. }
+                            | Expr::If { .. }
+                            | Expr::Match { .. }
+                            | Expr::Block { .. }
+                    );
+                    if is_block_expr
+                        && self.check(&TokenKind::LParen)
+                        && self.peek().span.start.line > left.span.end.line
+                    {
+                        break;
+                    }
                     left = self.parse_postfix(left)?;
                     continue;
                 }
