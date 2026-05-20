@@ -10038,3 +10038,83 @@ fn feature_or_pattern_with_guard() {
         "1|3 if n!=3: only 1 passes → vol=0.1 (ratio={ratio:.3})"
     );
 }
+
+// ─── Sprint 494: block-scope fn recursion / letrec ───────────────────────────
+
+/// Block-scope `fn f(n) { ... f(n-1) ... }` must be able to call itself.
+/// Before the fix, the upvalue slot for `f` was not pre-allocated before the
+/// lambda was compiled, so `resolve_upvalue` found nothing and emitted `None`.
+#[test]
+fn feature_block_scope_fn_recursion() {
+    // fact(n) defined inside a helper function — not at top level.
+    // fact(5) = 120 → vol = 120 / 1000.0 = 0.12
+    let source = r#"
+        fn run() {
+            fn fact(n) {
+                if n <= 1 { 1 } else { n * fact(n - 1) }
+            }
+            fact(5)
+        }
+        let vol = run() / 1000.0
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.12) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "fact(5)=120 → vol=0.12 (ratio={ratio:.3})"
+    );
+}
+
+/// `let f = fn(n) { ... f(n-1) ... }` (let-bound lambda recursion) works too.
+/// The HIR lowering now defines the name before lowering the lambda body when
+/// the RHS is a lambda expression.
+#[test]
+fn feature_let_lambda_self_recursion() {
+    // Fibonacci via let-bound recursive closure.
+    // fib(10) = 55 → vol = 55 / 1000.0 = 0.055
+    let source = r#"
+        fn run() {
+            let fib = fn(n) {
+                if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }
+            }
+            fib(10)
+        }
+        let vol = run() / 1000.0
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(vol) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.055) }
+        section sec { t }
+        song sg { ctx tempo = 120; sec }
+        play(sg)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "fib(10)=55 → vol=0.055 (ratio={ratio:.3})"
+    );
+}

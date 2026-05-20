@@ -1750,9 +1750,35 @@ impl Compiler {
                 mutable: _,
                 value,
             } => {
-                self.compile_expr(&value.node, value.span.start.line)?;
-                let slot = self.add_local(name, Some(*id));
-                self.def_slots.insert(*id, VarLocation::Local(slot));
+                // For lambda values, pre-allocate the local slot *before* compiling
+                // the lambda so that the closure body can capture itself as an upvalue
+                // (enabling block-scope recursive functions):
+                //
+                //   let fib = fn(n) { ... fib(n-1) ... }
+                //
+                // Stack layout after this block:
+                //   Normal:  [..., value]          (value pushed by compile_expr, add_local tags it)
+                //   Lambda:  [..., None, closure]  → SetLocal(N) + Pop → [..., closure]
+                //
+                // For non-lambda values (e.g. `let len = len(arr)`) we keep the
+                // existing "compile first, then register" order so the new name
+                // does not shadow same-spelled builtins in its own initializer.
+                if matches!(&value.node, HirExpr::Lambda { .. }) {
+                    // Pre-allocate: push None as placeholder, register the slot.
+                    self.emit_byte(OpCode::None as u8, line);
+                    let slot = self.add_local(name, Some(*id));
+                    self.def_slots.insert(*id, VarLocation::Local(slot));
+                    // Compile the lambda — parent_locals now includes this slot.
+                    self.compile_expr(&value.node, value.span.start.line)?;
+                    // Write the closure into the pre-allocated slot and remove extra copy.
+                    self.emit_byte(OpCode::SetLocal as u8, line);
+                    self.emit_byte(slot as u8, line);
+                    self.emit_byte(OpCode::Pop as u8, line);
+                } else {
+                    self.compile_expr(&value.node, value.span.start.line)?;
+                    let slot = self.add_local(name, Some(*id));
+                    self.def_slots.insert(*id, VarLocation::Local(slot));
+                }
             }
             HirStmt::Expr(expr) => {
                 self.compile_expr(&expr.node, expr.span.start.line)?;

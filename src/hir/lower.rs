@@ -1558,26 +1558,45 @@ impl LowerCtx {
     fn lower_stmt(&mut self, item: &ast::Item, span: Span) -> Result<HirStmt, ResolveError> {
         match item {
             ast::Item::Let(decl) => {
-                // Lower the RHS *before* bringing the new name into scope.
-                // This matches the standard semantics for `let x = expr`: the
-                // binding is not visible inside its own initializer, so a program
-                // like `let len = len(arr)` correctly calls the outer/builtin `len`
-                // rather than shadowing it with an uninitialized local.
-                let value = self.lower_expr(&decl.value)?;
-                let id = self.resolve.define(&decl.name.node);
-                // Register a dummy HirDef so that subsequent references to this
-                // name (after the binding) emit HirExpr::Var(id) → GetLocal
-                // instead of HirExpr::ModRef(name) → GetGlobal.
-                self.defs.insert(id, HirDef {
-                    id,
-                    name: decl.name.node.clone(),
-                    kind: DefKind::Let {
-                        mutable: false,
-                        value: HirNode::new(HirExpr::Int(0), decl.name.span, Type::Any),
-                    },
-                    span: decl.name.span,
-                    ty: Type::Any,
-                });
+                // When the RHS is a lambda, define the name *before* lowering the
+                // body so that the closure can recursively refer to itself.  This
+                // is the standard "letrec" semantic for named closures:
+                //   let fib = fn(n) { if n <= 1 { n } else { fib(n-1) + fib(n-2) } }
+                //
+                // For all other RHS shapes, define *after* lowering so that the
+                // new name does not shadow names of the same spelling already
+                // visible in the enclosing scope:
+                //   let len = len(arr)   ← outer `len` must be the builtin
+                let is_lambda = matches!(&decl.value.node, ast::Expr::Lambda { .. });
+                let (value, id) = if is_lambda {
+                    let id = self.resolve.define(&decl.name.node);
+                    self.defs.insert(id, HirDef {
+                        id,
+                        name: decl.name.node.clone(),
+                        kind: DefKind::Let {
+                            mutable: false,
+                            value: HirNode::new(HirExpr::Int(0), decl.name.span, Type::Any),
+                        },
+                        span: decl.name.span,
+                        ty: Type::Any,
+                    });
+                    let value = self.lower_expr(&decl.value)?;
+                    (value, id)
+                } else {
+                    let value = self.lower_expr(&decl.value)?;
+                    let id = self.resolve.define(&decl.name.node);
+                    self.defs.insert(id, HirDef {
+                        id,
+                        name: decl.name.node.clone(),
+                        kind: DefKind::Let {
+                            mutable: false,
+                            value: HirNode::new(HirExpr::Int(0), decl.name.span, Type::Any),
+                        },
+                        span: decl.name.span,
+                        ty: Type::Any,
+                    });
+                    (value, id)
+                };
                 Ok(HirStmt::Let {
                     id,
                     name: decl.name.node.clone(),
@@ -1586,20 +1605,38 @@ impl LowerCtx {
                 })
             }
             ast::Item::Var(decl) => {
-                // Same ordering as Let: evaluate the RHS in the scope that
-                // *precedes* the new binding, then bring the name into scope.
-                let value = self.lower_expr(&decl.value)?;
-                let id = self.resolve.define(&decl.name.node);
-                self.defs.insert(id, HirDef {
-                    id,
-                    name: decl.name.node.clone(),
-                    kind: DefKind::Let {
-                        mutable: true,
-                        value: HirNode::new(HirExpr::Int(0), decl.name.span, Type::Any),
-                    },
-                    span: decl.name.span,
-                    ty: Type::Any,
-                });
+                // Same semantics as Let — lambdas see their own name for recursion;
+                // non-lambda initializers see the outer scope.
+                let is_lambda = matches!(&decl.value.node, ast::Expr::Lambda { .. });
+                let (value, id) = if is_lambda {
+                    let id = self.resolve.define(&decl.name.node);
+                    self.defs.insert(id, HirDef {
+                        id,
+                        name: decl.name.node.clone(),
+                        kind: DefKind::Let {
+                            mutable: true,
+                            value: HirNode::new(HirExpr::Int(0), decl.name.span, Type::Any),
+                        },
+                        span: decl.name.span,
+                        ty: Type::Any,
+                    });
+                    let value = self.lower_expr(&decl.value)?;
+                    (value, id)
+                } else {
+                    let value = self.lower_expr(&decl.value)?;
+                    let id = self.resolve.define(&decl.name.node);
+                    self.defs.insert(id, HirDef {
+                        id,
+                        name: decl.name.node.clone(),
+                        kind: DefKind::Let {
+                            mutable: true,
+                            value: HirNode::new(HirExpr::Int(0), decl.name.span, Type::Any),
+                        },
+                        span: decl.name.span,
+                        ty: Type::Any,
+                    });
+                    (value, id)
+                };
                 Ok(HirStmt::Let {
                     id,
                     name: decl.name.node.clone(),
