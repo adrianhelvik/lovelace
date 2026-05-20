@@ -9787,3 +9787,47 @@ fn feature_assign_only_upvalue_capture() {
     assert!((0.85..=1.15).contains(&ratio),
         "assign-only closure: setter(0.7) → getter()=0.7 (ratio={ratio:.3})");
 }
+
+// ─── Sprint 490: object method closures + property-call fallback ──────────────
+
+/// `obj.method(args)` where `method` is a closure stored as an object field
+/// must call the closure directly (`(obj.method)(args)`), not try `method(obj, args)`.
+///
+/// Before the fix, the MethodCall lowering always desugared to `method(receiver, args)`.
+/// For names not in the resolver scope, this emitted GetGlobal(method) → runtime error.
+///
+/// Fix: when `resolve.lookup(method)` returns None, emit the callee as a Member
+/// access (`HirExpr::Member { object: receiver, field: method }`) and pass only
+/// the user-supplied args (no implicit receiver as first arg).  All VM-registered
+/// natives are now listed in register_builtins so they still route through
+/// GetGlobal (not the property fallback).
+#[test]
+fn feature_object_method_closure_call() {
+    let source = r#"
+        let obj = {
+            double: fn(x) { x * 2.0 },
+            half:   fn(x) { x * 0.5 }
+        }
+        let v1 = obj.double(0.4)
+        let v2 = obj.half(v1)
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(v2) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.4) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!((0.85..=1.15).contains(&ratio),
+        "obj.double(0.4)=0.8, obj.half(0.8)=0.4 (ratio={ratio:.3})");
+}

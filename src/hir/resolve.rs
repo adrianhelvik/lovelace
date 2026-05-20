@@ -195,10 +195,22 @@ impl ResolveCtx {
             // Math
             "sin", "cos", "tan", "sqrt", "abs", "floor", "ceil", "round",
             "min", "max", "pow", "clamp", "lerp",
+            "asin", "acos", "atan", "atan2", "log", "log2", "log10", "exp",
+            "sign", "fract", "trunc",
             // Random
             "random", "randomInt", "randomChoice", "seed",
-            // Array
-            "len", "push", "pop", "concat", "slice", "rev", "map", "filter", "reduce", "reverse",
+            // Array / collection
+            "len", "push", "pop", "concat", "slice", "rev", "map", "filter",
+            "reduce", "reverse", "sort", "flat", "first", "last", "find",
+            "zip", "index_of",
+            // String
+            "split", "join", "trim", "upper", "lower",
+            "starts_with", "ends_with", "contains",
+            // Object
+            "keys", "values", "object_merge",
+            // Type conversion / inspection
+            "to_string", "parse_int", "parse_float", "type_of",
+            "range",
             // Pattern
             "transpose", "humanize", "swing", "quantize", "volume", "pan",
             "fade_in", "fade_out", "reverse",

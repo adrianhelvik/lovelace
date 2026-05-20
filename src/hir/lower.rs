@@ -1289,29 +1289,60 @@ impl LowerCtx {
                     });
                 }
 
-                // Attempt to resolve the method name as a local/module-level function via
-                // error-free lookup; fall back to a global lookup (ModRef → GetGlobal) so
-                // that VM-registered native functions (split, join, sort, etc.) are callable
-                // as method syntax: `arr.map(f)` → `map(arr, f)`.
+                // Resolve the method name to decide how to desugar the call:
                 //
-                // IMPORTANT: apply the same `defs.contains_key` guard as the Ident path.
-                // `resolve.lookup("len")` can return a builtin's DefId, but that id is
-                // not in `defs` (it's a native, not a user def).  If we emit Var(id) for
-                // a builtin DefId the codegen falls through to `OpCode::None`, giving a
-                // runtime "cannot call none".  We must emit ModRef for builtins so the
-                // codegen uses GetGlobal instead.
-                let callee_hir = if let Some(id) = self.resolve.lookup(&method.node) {
-                    if self.defs.contains_key(&id) {
+                //  (a) Known user-defined function  → `method(receiver, args)`
+                //      (resolve finds a def-id that is in self.defs)
+                //
+                //  (b) Known builtin / native       → `method(receiver, args)`
+                //      (resolve finds a builtin def-id that is NOT in self.defs,
+                //       all native names are listed in register_builtins so
+                //       GetGlobal will find them at runtime)
+                //
+                //  (c) Unknown name (not in resolver scope at all) → property call
+                //      `(receiver.method)(args)`  WITHOUT receiver as first arg.
+                //      This handles closures stored as object fields, e.g.:
+                //          let obj = { double: fn(x) { x * 2.0 } }
+                //          obj.double(0.5)   // calls obj.double as a closure
+                //
+                // IMPORTANT: all VM-registered natives that can be used via method
+                // syntax (sort, join, split, …) MUST appear in register_builtins so
+                // that resolve.lookup() returns Some — otherwise they'd fall into
+                // case (c) and try a property lookup instead of a global call.
+                //
+                // `all_args[0]` is the lowered receiver; `all_args[1..]` are the
+                // user-provided arguments.  We split them here so case (c) can
+                // reuse the already-lowered receiver without double-evaluating it.
+                let receiver_arg = all_args.remove(0); // all_args now = [arg1, arg2, ...]
+
+                if let Some(id) = self.resolve.lookup(&method.node) {
+                    // Case (a) or (b): known function — desugar to method(receiver, args).
+                    let callee_hir = if self.defs.contains_key(&id) {
                         HirExpr::Var(id)
                     } else {
                         HirExpr::ModRef(method.node.clone())
+                    };
+                    // Rebuild all_args with receiver first.
+                    let mut call_args = vec![receiver_arg];
+                    call_args.extend(all_args);
+                    HirExpr::Call {
+                        callee: Box::new(HirNode::untyped(callee_hir, method.span)),
+                        args: call_args,
                     }
                 } else {
-                    HirExpr::ModRef(method.node.clone())
-                };
-                HirExpr::Call {
-                    callee: Box::new(HirNode::untyped(callee_hir, method.span)),
-                    args: all_args,
+                    // Case (c): unknown name — call the property as a closure.
+                    // The callee is `receiver.method`; args do NOT include receiver.
+                    let prop_access = HirNode::untyped(
+                        HirExpr::Member {
+                            object: Box::new(receiver_arg.value),
+                            field: method.node.clone(),
+                        },
+                        method.span,
+                    );
+                    HirExpr::Call {
+                        callee: Box::new(prop_access),
+                        args: all_args, // already excludes receiver
+                    }
                 }
             }
 
