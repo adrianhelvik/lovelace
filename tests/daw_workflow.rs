@@ -8473,6 +8473,46 @@ fn feature_early_return_short_circuits_function() {
     );
 }
 
+/// An empty object literal `{}` creates a usable object that can hold
+/// properties set by `obj.key = val`.  Verifies that `{}` is not parsed
+/// as an empty block (which would yield None).
+#[test]
+fn feature_empty_object_literal_is_mutable_record() {
+    let source = r#"
+        fn make_note(p, v) {
+            var obj = {}
+            obj.pitch = p
+            obj.vol = v
+            obj
+        }
+        fn get_vol() {
+            var note = make_note(440.0, 0.6)
+            note.vol
+        }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.6) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "empty object record {{}}.vol=0.6 should match static vol(0.6) (ratio={ratio:.3})",
+    );
+}
+
 /// `break` exits a while loop early.  Counting with break: the loop runs
 /// until a sentinel value is found in an array, and the count determines
 /// which of two volumes is used.

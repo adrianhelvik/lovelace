@@ -779,14 +779,13 @@ impl<'a> Parser<'a> {
         let start_token = self.expect(&TokenKind::LBrace)?;
         let start_span = start_token.span;
 
-        // Empty block/object
+        // `{}` is an empty object literal, not an empty block.  An empty block
+        // would evaluate to None (useless), whereas an empty object is a valid
+        // starting point for building up a record with property assignment.
         if self.check(&TokenKind::RBrace) {
             let end_token = self.advance();
             return Ok(Spanned::new(
-                Expr::Block {
-                    statements: Vec::new(),
-                    result: None,
-                },
+                Expr::Object(Vec::new()),
                 self.span_from(start_span, end_token.span),
             ));
         }
