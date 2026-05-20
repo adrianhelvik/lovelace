@@ -604,23 +604,33 @@ impl Compiler {
         // that body expressions using HirExpr::Var(def_id) can look them up.
         // Simultaneously compute min_arity (first param with a default) and
         // pre-evaluate any constant-foldable default expressions.
-        let mut min_arity = params.len();
+        //
+        // Variadic handling: the last param (if variadic) gets one local slot
+        // like any other param — the VM packs extra call args into a list and
+        // stores it there before executing the body.
+        let is_variadic = params.last().map(|p| p.variadic).unwrap_or(false);
+        let fixed_count = if is_variadic { params.len() - 1 } else { params.len() };
+        let mut min_arity = fixed_count; // defaults tracking only over fixed params
         let mut defaults: Vec<Option<Value>> = Vec::new();
         for (i, param) in params.iter().enumerate() {
             let slot = self.add_local(&param.name, Some(param.def_id));
             self.def_slots.insert(param.def_id, VarLocation::Local(slot));
 
-            if let Some(default_expr) = &param.default {
-                if min_arity == params.len() {
-                    min_arity = i; // mark the first optional param
+            if !param.variadic {
+                if let Some(default_expr) = &param.default {
+                    if min_arity == fixed_count {
+                        min_arity = i; // mark the first optional param
+                    }
+                    defaults.push(const_fold_default(&default_expr.node));
+                } else {
+                    defaults.push(None);
                 }
-                defaults.push(const_fold_default(&default_expr.node));
-            } else {
-                defaults.push(None);
             }
         }
-        self.chunk.arity = params.len() as u8;
-        self.chunk.locals = params.len() as u16 + 1; // +1 for closure slot
+        // arity = number of local slots (fixed params + 1 variadic slot if any)
+        let total_slots = params.len(); // fixed + variadic already = params.len()
+        self.chunk.arity = total_slots as u8;
+        self.chunk.locals = total_slots as u16 + 1; // +1 for closure slot
 
         // Compile body
         self.compile_expr(&body.node, body.span.start.line)?;
@@ -661,10 +671,11 @@ impl Compiler {
         let func = crate::vm::Function {
             chunk: func_chunk,
             name: name.to_string(),
-            arity: params.len() as u8,
+            arity: total_slots as u8,
             min_arity: min_arity as u8,
             defaults,
             upvalue_count: upvalue_count as u8,
+            is_variadic,
         };
 
         if upvalue_count == 0 {
@@ -2274,6 +2285,7 @@ impl Compiler {
             min_arity: 3,
             defaults: Vec::new(),
             upvalue_count: 0,
+            is_variadic: false,
         };
 
         let func_gc = crate::vm::gc::Gc::new(func);
@@ -2384,6 +2396,7 @@ impl Compiler {
             min_arity: total_params as u8,
             defaults: Vec::new(),
             upvalue_count: 0,
+            is_variadic: false,
         };
 
         let func_gc = crate::vm::gc::Gc::new(func);
@@ -2461,6 +2474,7 @@ impl Compiler {
             min_arity: total_params as u8,
             defaults: Vec::new(),
             upvalue_count: 0,
+            is_variadic: false,
         };
 
         let func_gc = crate::vm::gc::Gc::new(func);

@@ -147,6 +147,9 @@ pub struct HirParam {
     pub ty: Type,
     pub default: Option<HirNode<HirExpr>>,
     pub span: Span,
+    /// Whether this is a rest/variadic parameter (`...name`).
+    /// A variadic parameter collects all extra call arguments into a list.
+    pub variadic: bool,
 }
 
 /// A synth definition.

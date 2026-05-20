@@ -158,6 +158,10 @@ pub struct Param {
     pub name: Spanned<String>,
     pub ty: Option<Spanned<TypeExpr>>,
     pub default: Option<Spanned<Expr>>,
+    /// Whether this is a rest/variadic parameter (`...name`).
+    /// A variadic parameter collects all remaining arguments into a list.
+    /// It must be the last parameter and cannot have a default value.
+    pub variadic: bool,
 }
 
 #[derive(Debug, Clone)]

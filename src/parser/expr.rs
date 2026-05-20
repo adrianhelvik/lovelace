@@ -1199,7 +1199,13 @@ impl<'a> Parser<'a> {
 
         while !self.check(&TokenKind::RParen) && !self.is_at_end() {
             let param = self.parse_param()?;
+            let is_variadic = param.variadic;
             params.push(param);
+
+            if is_variadic {
+                // Variadic must be the last parameter; stop parsing after it
+                break;
+            }
 
             if !self.check(&TokenKind::RParen) {
                 self.expect(&TokenKind::Comma)?;
@@ -1212,6 +1218,14 @@ impl<'a> Parser<'a> {
 
     /// Parse a single parameter.
     pub fn parse_param(&mut self) -> Result<Param, ParseError> {
+        // Check for variadic prefix `...`
+        let variadic = if self.check(&TokenKind::DotDotDot) {
+            self.advance();
+            true
+        } else {
+            false
+        };
+
         let name_token = self.expect_ident()?;
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
 
@@ -1222,14 +1236,14 @@ impl<'a> Parser<'a> {
             None
         };
 
-        let default = if self.check(&TokenKind::Eq) {
+        let default = if !variadic && self.check(&TokenKind::Eq) {
             self.advance();
             Some(self.parse_expr()?)
         } else {
             None
         };
 
-        Ok(Param { name, ty, default })
+        Ok(Param { name, ty, default, variadic })
     }
 
     /// Parse a type expression.

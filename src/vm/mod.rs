@@ -77,12 +77,13 @@ impl Chunk {
 pub struct Function {
     pub chunk: Chunk,
     pub name: String,
-    /// Total parameter count (required + optional).
+    /// Total local-slot count for parameters (required + optional, +1 if variadic).
+    /// For variadic functions this equals `fixed_param_count + 1`.
     pub arity: u8,
-    /// Number of required (non-default) parameters.  Calls with fewer than
+    /// Number of required (non-default) fixed parameters.  Calls with fewer than
     /// `min_arity` arguments are a runtime error; calls with between
     /// `min_arity` and `arity` arguments fill in the remaining slots from
-    /// `defaults`.
+    /// `defaults`.  For variadic functions there is no upper bound on arg count.
     pub min_arity: u8,
     /// Pre-evaluated compile-time defaults for optional parameters.
     /// `defaults[i]` is `Some(value)` for the `i`-th parameter when it has a
@@ -90,6 +91,8 @@ pub struct Function {
     /// when the parameter is required or the default wasn't constant-foldable.
     pub defaults: Vec<Option<Value>>,
     pub upvalue_count: u8,
+    /// Whether the last parameter is a rest/variadic that collects extra args.
+    pub is_variadic: bool,
 }
 
 impl Function {
@@ -102,6 +105,7 @@ impl Function {
             min_arity: arity,
             defaults: Vec::new(),
             upvalue_count: 0,
+            is_variadic: false,
         }
     }
 }

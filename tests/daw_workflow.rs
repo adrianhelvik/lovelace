@@ -9072,3 +9072,76 @@ fn feature_mutual_recursion_and_forward_references() {
         "mutual recursion: is_even(10) should be true → vol=0.6 (ratio={ratio:.3})",
     );
 }
+
+// Sprint 479: Variadic function arguments (`...args` rest parameter)
+#[test]
+fn feature_variadic_function_arguments() {
+    // sum(...args) collects all extra call arguments into a list.
+    // When called with four values it returns their sum.
+    // sum(0.1, 0.2, 0.3, 0.4) = 1.0 → full volume.
+    let source = r#"
+        fn sum(...args) {
+            var total = 0
+            for x in args { total += x }
+            total
+        }
+        fn get_vol() { sum(0.1, 0.2, 0.3, 0.4) }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(1.0) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "variadic: sum(0.1+0.2+0.3+0.4)=1.0 should match vol=1.0 (ratio={ratio:.3})",
+    );
+}
+
+// Sprint 479b: Variadic with leading fixed params
+#[test]
+fn feature_variadic_with_fixed_params() {
+    // clamp_sum(lo, hi, ...vals) → sum of vals clamped to [lo, hi]
+    // clamp_sum(0.0, 1.0, 0.3, 0.3, 0.3) = 0.9
+    let source = r#"
+        fn clamp_sum(lo, hi, ...vals) {
+            var total = 0.0
+            for v in vals { total += v }
+            if total < lo { lo } else { if total > hi { hi } else { total } }
+        }
+        fn get_vol() { clamp_sum(0.0, 1.0, 0.3, 0.3, 0.3) }
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(get_vol()) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let ref_source = r#"
+        synth S = sine(@pitch)
+        pattern p = { A4:2 }
+        track t { S plays p |> volume(0.9) }
+        section sec { t }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let dynamic = render(source, 1.5);
+    let reference = render(ref_source, 1.5);
+    let ratio = rms(&dynamic) / rms(&reference).max(1e-6);
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "variadic+fixed: clamp_sum(0,1, 0.3,0.3,0.3)=0.9 should match vol=0.9 (ratio={ratio:.3})",
+    );
+}

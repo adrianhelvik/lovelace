@@ -588,6 +588,7 @@ impl LowerCtx {
                     ty: Type::Any,
                     default: p.default.as_ref().map(|d| self.lower_expr(d)).transpose()?,
                     span: p.name.span,
+                    variadic: p.variadic,
                 })
             })
             .collect()
@@ -800,6 +801,7 @@ impl LowerCtx {
                     ty: Type::Any,
                     default: p.default.as_ref().map(|d| self.lower_expr(d)).transpose()?,
                     span: p.name.span,
+                    variadic: false, // instrument params cannot be variadic
                 })
             })
             .collect()
