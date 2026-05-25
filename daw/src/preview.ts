@@ -7,9 +7,9 @@
 // (option-drag scrubbing, key clicks) uses this independent browser-side synth.
 //
 // It deliberately does *not* try to reproduce the track's instrument; it's a
-// neutral "what pitch is this" voice, the same role FL Studio's scrub preview
-// plays. One voice per sounding pitch, refcounted so overlapping notes of the
-// same pitch don't double-trigger or cut each other off.
+// neutral "what pitch is this" voice, the same role FL Studio's Playback/Scrub
+// preview plays. One voice per sounding pitch, refcounted so overlapping notes
+// of the same pitch don't double-trigger or cut each other off.
 
 /** MIDI note number → frequency in Hz (A4 = 69 = 440 Hz, equal temperament). */
 function midiToFreq(midi: number): number {
@@ -52,7 +52,7 @@ export function createNotePreview(): NotePreview {
 
   /** Lazily create (and resume) the AudioContext. Must be called from within a
    *  user-gesture handler the first time so the browser's autoplay policy lets
-   *  audio through — option-clicking the grid qualifies. */
+   *  audio through — the option+right-click scrub gesture qualifies. */
   function ensureCtx(): AudioContext | null {
     if (!ctx) {
       const Ctor =

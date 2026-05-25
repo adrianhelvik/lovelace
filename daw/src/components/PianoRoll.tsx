@@ -143,9 +143,10 @@ type Drag =
   // notes. `touched` is the set of cell keys we've already acted on so we
   // don't oscillate when the cursor wiggles inside one cell.
   | { kind: "stepPaint"; mode: "add" | "remove"; touched: Set<string> }
-  // Option (Alt) drag over empty grid: a scrub that auditions whatever notes
-  // sit under the cursor's time position, FL-Studio style. No notes are
-  // edited — it only drives the preview synth + the sounding-note highlight.
+  // Option (Alt) + right-button drag over the grid: a scrub that auditions
+  // whatever notes sit under the cursor's time position — FL Studio's
+  // Playback/Scrub gesture. No notes are edited; it only drives the preview
+  // synth + the sounding-note highlight.
   | { kind: "scrub" };
 
 export default function PianoRoll(props: Props): JSX.Element {
@@ -467,17 +468,19 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onGridPointerDown(e: PointerEvent) {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    if (e.altKey) {
-      // Option-click on empty grid: audition the notes at this time position,
-      // then scrub them as the cursor moves (clicks on notes never reach here —
-      // PianoNote stops propagation — so this is always "outside of notes").
+    if (e.button === 2 && e.altKey) {
+      // Option + right-button drag: audition the notes at this time position,
+      // then scrub them as the cursor moves — FL Studio's Playback/Scrub
+      // gesture. The matching onContextMenu suppresses the native menu while
+      // Alt is held so the right-drag isn't interrupted.
+      e.preventDefault();
       setDrag({ kind: "scrub" });
       updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       return;
     }
+    if (e.button !== 0) return;
+    e.preventDefault();
     if (e.shiftKey) {
       // Rubber-band select — adds intersecting notes to the current selection.
       const { x, y } = eventToGridXY(e);
@@ -1787,7 +1790,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           </div>
         </div>
         <div class="ml-auto flex items-center gap-3 text-xs text-(--color-text-muted)">
-          <span class="hidden 2xl:inline">click adds · drag moves · shift-drag selects · ⌥-drag auditions · ⌘A all · ⌫ deletes · esc closes</span>
+          <span class="hidden 2xl:inline">click adds · drag moves · shift-drag selects · ⌥-right-drag auditions · ⌘A all · ⌫ deletes · esc closes</span>
           <label class="flex items-center gap-1 font-mono">
             <span class="text-[10px] uppercase tracking-wider">Grid</span>
             <select
@@ -2149,6 +2152,11 @@ export default function PianoRoll(props: Props): JSX.Element {
             class="relative cursor-cell select-none"
             style={{ width: `${gridWidth()}px`, height: `${gridHeight()}px` }}
             onPointerDown={onGridPointerDown}
+            onContextMenu={(e) => {
+              // Suppress the native menu for the Alt+right-drag scrub gesture;
+              // the empty grid has no context menu of its own otherwise.
+              if (e.altKey) e.preventDefault();
+            }}
           >
             {/* Pitch row striping. With a scale active: in-scale rows get a
                 faint lift, the root row an accent tint, out-of-scale rows
