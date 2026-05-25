@@ -1,12 +1,21 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { INSTRUMENT_PRESETS, PRESET_CATEGORIES } from "../presets";
-import { pluginInstrumentPresets } from "../plugins";
+import {
+  instrumentDevice,
+  instrumentParamValues,
+  paramControls,
+  pluginInstrumentPresets,
+  withInstrumentParam,
+} from "../plugins";
 
 interface Props {
   currentExpression: string;
   trackName: string;
   trackColor: string;
+  /** Discrete change (picking a preset) — its own undo step. */
   onSelect: (expr: string) => void;
+  /** Live change (plugin param knob drag) — coalesces in undo history. */
+  onTweakInstrument: (expr: string) => void;
   onClose: () => void;
 }
 
@@ -36,6 +45,11 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
       );
     });
   });
+
+  // When the track's current instrument is a knobbable plugin instrument, the
+  // params panel shows real sliders for it (reactive to both the catalog
+  // loading and the expression changing as knobs move).
+  const knobDevice = createMemo(() => instrumentDevice(props.currentExpression));
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
@@ -115,6 +129,64 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         </div>
 
         <div class="flex-1 overflow-y-auto p-3">
+          <Show when={knobDevice()}>
+            {(device) => {
+              const controls = createMemo(() => paramControls(device()));
+              const values = createMemo(() =>
+                instrumentParamValues(props.currentExpression, device()),
+              );
+              return (
+                <div class="mb-3 bg-(--color-bg) border border-(--color-border) rounded p-3">
+                  <div class="flex items-center gap-2 mb-2">
+                    <span class="text-sm font-semibold">{device().name}</span>
+                    <span class="px-1 py-px rounded text-[9px] uppercase tracking-wider bg-(--color-accent)/20 text-(--color-accent-bright) border border-(--color-accent)/40">
+                      plugin
+                    </span>
+                    <span class="ml-auto text-[10px] text-(--color-text-muted) uppercase tracking-wider">
+                      parameters
+                    </span>
+                  </div>
+                  <div class="flex flex-col gap-1.5">
+                    <For each={controls()}>
+                      {(c, i) => {
+                        const v = () => values()[i()] ?? c.default;
+                        return (
+                          <div class="flex items-center gap-2 text-[10px] font-mono text-(--color-text-muted) tabular">
+                            <span class="w-24 shrink-0 truncate" title={c.name}>
+                              {c.name}
+                            </span>
+                            <input
+                              type="range"
+                              min={c.min}
+                              max={c.max}
+                              step={c.step}
+                              value={v()}
+                              onInput={(e) =>
+                                props.onTweakInstrument(
+                                  withInstrumentParam(props.currentExpression, device(), i(), Number(e.currentTarget.value)),
+                                )
+                              }
+                              onDblClick={() =>
+                                props.onTweakInstrument(
+                                  withInstrumentParam(props.currentExpression, device(), i(), c.default),
+                                )
+                              }
+                              class="flex-1 h-1 accent-(--color-accent)"
+                              title="drag to set · double-click to reset to default"
+                            />
+                            <span class="w-16 text-right shrink-0">
+                              {(c.step >= 1 ? v().toFixed(0) : v().toFixed(2))}
+                              {c.unit ? ` ${c.unit}` : ""}
+                            </span>
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </div>
+              );
+            }}
+          </Show>
           <Show
             when={filtered().length > 0}
             fallback={

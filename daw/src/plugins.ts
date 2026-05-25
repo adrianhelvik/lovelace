@@ -117,6 +117,127 @@ export function instrumentCall(device: PluginDevice): string {
   return `${device.name}(${args})`;
 }
 
+/** A resolved, slider-ready control spec for one plugin parameter. */
+export interface PluginParamControl {
+  name: string;
+  min: number;
+  max: number;
+  step: number;
+  default: number;
+  unit?: string;
+}
+
+/** Slider specs for a device's params, in declaration order. */
+export function paramControls(device: PluginDevice): PluginParamControl[] {
+  return device.params.map((p) => {
+    const r = paramRange(p);
+    return { name: p.name, min: r.min, max: r.max, step: r.step, default: r.def, unit: unitLabel(p.unit) };
+  });
+}
+
+/** Whether every param of a device carries numeric info (so it can be knobbed
+ *  without risking the rewrite mangling a string-valued param). */
+function allParamsNumeric(device: PluginDevice): boolean {
+  return device.params.every((p) => p.default != null || p.min != null || p.max != null);
+}
+
+/** Split a comma-separated arg list, respecting nested ()/[]/{} so a call like
+ *  `lpf(1000, 0.5)` passed as an argument isn't split mid-way. */
+function splitTopLevel(inner: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === "," && depth === 0) {
+      out.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(inner.slice(start));
+  return out.map((s) => s.trim()).filter((s) => s !== "");
+}
+
+interface ParsedCall {
+  name: string;
+  /** Index just after the opening `(`. */
+  argStart: number;
+  /** Index of the matching closing `)`. */
+  argEnd: number;
+  args: { key?: string; raw: string }[];
+}
+
+/** Parse the leading `name( … )` call of an expression, balancing parens so a
+ *  trailing chain (`-> lpf(…)`) is left untouched. Returns null if the
+ *  expression doesn't start with a call. */
+function parseCall(expr: string): ParsedCall | null {
+  const m = expr.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(/);
+  if (!m) return null;
+  const open = m[0].length - 1;
+  let depth = 0;
+  let end = -1;
+  for (let i = open; i < expr.length; i++) {
+    if (expr[i] === "(") depth++;
+    else if (expr[i] === ")" && --depth === 0) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) return null;
+  const args = splitTopLevel(expr.slice(open + 1, end)).map((a) => {
+    const km = a.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([\s\S]+)$/);
+    return km ? { key: km[1], raw: km[2].trim() } : { raw: a };
+  });
+  return { name: m[1], argStart: open + 1, argEnd: end, args };
+}
+
+/** If `expr` begins with a call to a knobbable plugin instrument, return that
+ *  device; otherwise undefined. "Knobbable" = the leading call names a plugin
+ *  instrument whose params are all numeric. */
+export function instrumentDevice(expr: string): PluginDevice | undefined {
+  const call = parseCall(expr);
+  if (!call) return undefined;
+  const device = packages()
+    .flatMap((p) => p.devices)
+    .find((d) => d.kind === "instrument" && d.name === call.name);
+  return device && allParamsNumeric(device) ? device : undefined;
+}
+
+/** Current value of each of `device`'s params as written in `expr` — named args
+ *  win, then positional by index, then the param's default. */
+export function instrumentParamValues(expr: string, device: PluginDevice): number[] {
+  const call = parseCall(expr);
+  const positional = call ? call.args.filter((a) => a.key == null) : [];
+  return device.params.map((p, i) => {
+    let raw: string | undefined;
+    if (call) {
+      const named = call.args.find((a) => a.key === p.name);
+      raw = named ? named.raw : positional[i]?.raw;
+    }
+    const v = raw != null ? Number(raw) : NaN;
+    return Number.isFinite(v) ? v : (p.default ?? p.min ?? 0);
+  });
+}
+
+/** Rewrite `expr` so `device`'s param at `paramIndex` becomes `value`, keeping
+ *  every other param at its current value and preserving any trailing chain
+ *  after the call. Args are normalised to named form. */
+export function withInstrumentParam(
+  expr: string,
+  device: PluginDevice,
+  paramIndex: number,
+  value: number,
+): string {
+  const values = instrumentParamValues(expr, device);
+  values[paramIndex] = value;
+  const inner = device.params.map((p, i) => `${p.name}: ${fmt(values[i]!)}`).join(", ");
+  const call = parseCall(expr);
+  if (!call) return `${device.name}(${inner})`;
+  return expr.slice(0, call.argStart) + inner + expr.slice(call.argEnd);
+}
+
 /** Plugin instruments as Instrument-Library presets (reactive). */
 export function pluginInstrumentPresets(): InstrumentPreset[] {
   return packages().flatMap((pkg) =>

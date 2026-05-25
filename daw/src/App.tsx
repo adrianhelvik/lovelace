@@ -3059,6 +3059,22 @@ export default function App() {
     );
   }
 
+  /** Live instrument edit (plugin param knob drags) — no `beginTransaction`, so
+   *  a continuous drag coalesces into a single undo step, mirroring the
+   *  EffectRack's param-tweak path. */
+  function handleTweakInstrument(trackId: number, instrument: string) {
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId ? { ...t, instrument } : t,
+            ),
+          }
+        : s,
+    );
+  }
+
   /** Prompt for a WAV file and set this track's instrument to a one-shot
    *  sample player. Lovelace's `file(path)` builtin re-pitches the sample
    *  per note pitch, so the piano roll plays the sample like a synth. The
@@ -5625,6 +5641,9 @@ export default function App() {
                     trackColor={resolveTrackColor(info().idx)}
                     onSelect={(expr) =>
                       handleChangeInstrument(info().track.id, expr)
+                    }
+                    onTweakInstrument={(expr) =>
+                      handleTweakInstrument(info().track.id, expr)
                     }
                     onClose={() => setLibraryTrackId(null)}
                   />
