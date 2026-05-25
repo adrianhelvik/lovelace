@@ -133,6 +133,24 @@ pub fn render_to_samples(source: &str, config: &RenderConfig) -> Result<Vec<f32>
     render_chunk_to_samples(&chunk, config, None, true)
 }
 
+/// Render in-memory Lovelace source whose `import` statements resolve relative
+/// to `base_path`.
+///
+/// [`render_to_samples`] compiles with no module loader, so any `import` in the
+/// source fails to resolve. A host that generates source which pulls in plugin
+/// packages (the DAW emitting `from "wobble" import { wobble }`) needs the
+/// imports anchored to a directory without first writing the source to a file —
+/// this is that entry point.
+pub fn render_to_samples_with_base<P: Into<PathBuf>>(
+    source: &str,
+    base_path: P,
+    config: &RenderConfig,
+) -> Result<Vec<f32>, RenderError> {
+    let base = base_path.into();
+    let chunk = source_to_chunk(source, Some(base.clone()))?;
+    render_chunk_to_samples(&chunk, config, Some(base), true)
+}
+
 /// Render Lovelace source from a file to samples.
 ///
 /// Handles module imports relative to the source file's location.

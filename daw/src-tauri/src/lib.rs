@@ -1,6 +1,7 @@
 mod audio;
 mod lace_import;
 mod midi;
+mod plugins;
 mod project;
 mod recents;
 mod session;
@@ -110,8 +111,9 @@ fn transport_play(
     }
     .map_err(|e| e.to_string())?;
     let duration_secs = estimate_duration_seconds(&session);
-    let samples = lovelace::render_to_samples(
+    let samples = lovelace::render_to_samples_with_base(
         &lace,
+        plugins::plugins_dir(),
         &lovelace::RenderConfig {
             sample_rate: SAMPLE_RATE as f64,
             duration_seconds: duration_secs,
@@ -252,10 +254,13 @@ fn bounce_session(
         && start_beat.is_finite()
         && start_beat >= 0.0
         && end_beat > start_beat;
+    // Render through the plugins base so any `import`ed plugin packages resolve.
+    let samples = lovelace::render_to_samples_with_base(&lace, plugins::plugins_dir(), &cfg)
+        .map_err(|e| format!("bounce: {e}"))?;
     if !region {
-        return lovelace::render(&lace, &path, cfg).map_err(|e| format!("bounce: {e}"));
+        return lovelace::write_wav(&path, &samples, SAMPLE_RATE, CHANNELS)
+            .map_err(|e| format!("bounce: {e}"));
     }
-    let samples = lovelace::render_to_samples(&lace, &cfg).map_err(|e| format!("bounce: {e}"))?;
     let frames_per_beat = SAMPLE_RATE as f64 * 60.0 / session.bpm.max(1.0);
     let ch = CHANNELS as usize;
     let lo = ((start_beat * frames_per_beat).round() as usize * ch).min(samples.len());
@@ -304,10 +309,10 @@ fn export_stems(session: Session, dir: String) -> Result<Vec<String>, String> {
             n += 1;
         }
         let path = dir.join(format!("{name}.wav"));
-        lovelace::render(
+        let samples = lovelace::render_to_samples_with_base(
             &lace,
-            &path,
-            lovelace::RenderConfig {
+            plugins::plugins_dir(),
+            &lovelace::RenderConfig {
                 sample_rate: SAMPLE_RATE as f64,
                 duration_seconds: duration,
                 channels: CHANNELS as usize,
@@ -315,6 +320,8 @@ fn export_stems(session: Session, dir: String) -> Result<Vec<String>, String> {
             },
         )
         .map_err(|e| format!("stem {name}: {e}"))?;
+        lovelace::write_wav(&path, &samples, SAMPLE_RATE, CHANNELS)
+            .map_err(|e| format!("stem {name}: {e}"))?;
         written.push(path.to_string_lossy().into_owned());
     }
     Ok(written)
@@ -390,8 +397,9 @@ fn analyze_levels_impl(session: &Session) -> Result<Vec<TrackLevels>, String> {
         }
         let stem = Session { tracks, ..session.clone() };
         let lace = stem.to_lace().map_err(|e| e.to_string())?;
-        let samples = lovelace::render_to_samples(
+        let samples = lovelace::render_to_samples_with_base(
             &lace,
+            plugins::plugins_dir(),
             &lovelace::RenderConfig {
                 sample_rate: SAMPLE_RATE as f64,
                 duration_seconds: duration,
@@ -459,6 +467,7 @@ pub fn run() {
             import_midi,
             audition_lace,
             import_lace,
+            plugins::list_plugins,
             recents::recents_get,
             recents::recents_push,
             recents::recents_clear,

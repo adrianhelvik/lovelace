@@ -1360,7 +1360,12 @@ impl<'a> Parser<'a> {
         // expression rather than as two literals separated by a `..` token.
         if matches!(
             self.peek().kind,
-            TokenKind::Integer(_) | TokenKind::Float(_) | TokenKind::Minus
+            TokenKind::Integer(_)
+                | TokenKind::Float(_)
+                | TokenKind::Minus
+                | TokenKind::Frequency { .. }
+                | TokenKind::Duration { .. }
+                | TokenKind::Decibel(_)
         ) {
             let start_expr = self.parse_expr()?;
             if let Expr::Binary {

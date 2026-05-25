@@ -396,6 +396,22 @@ mod tests {
     }
 
     #[test]
+    fn effect_param_with_unit_range_extracts_bounds() {
+        // Guards parse_type handling of unit-bearing range bounds (`2000hz..`),
+        // which only flows through the effect/fn param path.
+        let src = r#"
+            effect tone(cut: 2000hz..18000hz = 9000hz) = lpf(freq: cut)
+            export effect tone
+        "#;
+        let manifest = inspect_package(src).expect("should parse");
+        let p = &manifest.devices[0].params[0];
+        assert_eq!(p.min, Some(2000.0));
+        assert_eq!(p.max, Some(18000.0));
+        assert_eq!(p.default, Some(9000.0));
+        assert_eq!(p.unit.as_deref(), Some("hz"));
+    }
+
+    #[test]
     fn mixed_package_lists_instruments_and_effects() {
         let src = r#"
             instrument lead(cutoff: 200..4000 = 1200) { out = saw(freq: @pitch) }

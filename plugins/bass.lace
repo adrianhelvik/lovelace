@@ -1,0 +1,20 @@
+// Bass — a starter instrument plugin pack for Lovelace.
+//
+// Each instrument is note-driven via @pitch and exposes a few tweakable knobs
+// with ranges + units, so a host (the DAW) can render labelled controls.
+
+// Round, filtered saw bass. `cutoff` sets the low-pass corner, `res` its
+// resonance, and `punch` the amp decay (shorter = snappier).
+instrument round_bass(cutoff: 200hz..6000hz = 1200hz, res: 0.0..1.0 = 0.4, punch: 0.02..0.6 = 0.18) {
+  node osc = saw(freq: @pitch)
+  out = osc -> lpf(freq: cutoff, res: res) -> adsr(a: 0.005, d: punch, s: 0.6, r: 0.15)
+}
+
+// Clean sine sub for the very low end. `release` controls the tail length.
+instrument sub(release: 0.05..1.0 = 0.2) {
+  node osc = sine(freq: @pitch)
+  out = osc -> adsr(a: 0.01, d: 0.05, s: 1.0, r: release)
+}
+
+export instrument round_bass
+export instrument sub

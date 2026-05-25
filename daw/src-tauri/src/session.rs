@@ -85,6 +85,23 @@ pub struct Session {
     /// `Track.muted` but at the master / output stage.
     #[serde(default)]
     pub master_muted: bool,
+    /// Plugin packages this session pulls in. Each becomes a
+    /// `from "<path>" import { <names> }` line at the top of the emitted lace
+    /// program, resolved at render time against the plugins directory. The
+    /// frontend adds an entry when a track adopts a plugin instrument/effect.
+    /// `#[serde(default)]` keeps older project files loading.
+    #[serde(default)]
+    pub imports: Vec<LaceImport>,
+}
+
+/// A plugin package import: which package, and which exported names to bring in.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LaceImport {
+    /// Import path relative to the plugins directory — a package file stem such
+    /// as `"bass"`. Emitted verbatim inside the `from "…"` clause.
+    pub path: String,
+    /// The exported device names imported from that package.
+    pub names: Vec<String>,
 }
 
 /// Saved playback loop bracket. `start_beats < end_beats`; `enabled` may be
@@ -523,6 +540,25 @@ impl Session {
         let total_song_beats = max_bars as f64 * beats_per_bar;
 
         let mut buf = String::new();
+
+        // Plugin imports first, so the devices they bring in are in scope for
+        // every synth/effect reference below. Empty-name entries are skipped.
+        let mut emitted_import = false;
+        for imp in &self.imports {
+            if imp.names.is_empty() {
+                continue;
+            }
+            buf.push_str(&format!(
+                "from \"{}\" import {{ {} }}\n",
+                imp.path,
+                imp.names.join(", ")
+            ));
+            emitted_import = true;
+        }
+        if emitted_import {
+            buf.push('\n');
+        }
+
         buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
 
         for t in self.tracks.iter().filter(|t| !t.is_group) {
@@ -1026,6 +1062,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            imports: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -1099,6 +1136,43 @@ mod tests {
         assert_eq!(midi_to_pitch(69), "A4");
         assert_eq!(midi_to_pitch(61), "C#4");
         assert_eq!(midi_to_pitch(72), "C5");
+    }
+
+    #[test]
+    fn plugin_import_emits_and_renders() {
+        // A track that adopts a plugin instrument: the session records the
+        // import, the emitter writes the `from … import …` line, and the whole
+        // program renders to real audio against the bundled plugins directory.
+        let mut s = three_note_session();
+        s.imports = vec![LaceImport {
+            path: "bass".into(),
+            names: vec!["round_bass".into()],
+        }];
+        s.tracks[0].instrument = "round_bass(cutoff: 1500)".into();
+
+        let lace = s.to_lace().expect("emit");
+        assert!(
+            lace.contains("from \"bass\" import { round_bass }"),
+            "emitted program should import the plugin package:\n{lace}"
+        );
+
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 2.0,
+            channels: 2,
+            rng_seed: None,
+        };
+        let samples =
+            lovelace::render_to_samples_with_base(&lace, crate::plugins::plugins_dir(), &cfg)
+                .expect("render with plugin import should succeed");
+        let peak = samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.0, "plugin instrument should produce audio, got silence");
+    }
+
+    #[test]
+    fn no_imports_emits_no_import_line() {
+        let lace = three_note_session().to_lace().expect("emit");
+        assert!(!lace.contains("import"), "clean session must not emit imports:\n{lace}");
     }
 
     #[test]
@@ -1208,6 +1282,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            imports: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
@@ -1411,6 +1486,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            imports: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -1532,6 +1608,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            imports: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2201,6 +2278,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            imports: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2275,6 +2353,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            imports: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -3089,6 +3168,7 @@ mod tests {
             master_automation_view: None,
             master_fx_bypass: false,
             master_muted: false,
+            imports: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,

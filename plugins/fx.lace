@@ -1,0 +1,13 @@
+// FX — a starter effect plugin pack for Lovelace.
+//
+// Effects take the incoming signal and process it; params carry ranges so the
+// host can build controls automatically.
+
+// Tape-style warmth: gentle saturation into a high cut.
+effect warmth(drive: 0.0..1.0 = 0.3, tone: 2000hz..18000hz = 9000hz) = saturate(drive) -> lpf(freq: tone)
+
+// Lush stereo space.
+effect space(size: 0.0..1.0 = 0.6, mix: 0.0..1.0 = 0.3) = reverb(size: size, mix: mix)
+
+export effect warmth
+export effect space
