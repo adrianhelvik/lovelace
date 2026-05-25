@@ -25,6 +25,7 @@ import PianoKeys, { isBlackKey, midiToName } from "./PianoKeys";
 import Playhead from "./Playhead";
 import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, openContextMenu } from "../contextMenu";
+import { createNotePreview } from "../preview";
 
 const KEY_WIDTH = 64;
 const ROW_HEIGHT = 18;
@@ -141,7 +142,11 @@ type Drag =
   // at press time — "add" if the first cell was empty, "remove" if it had
   // notes. `touched` is the set of cell keys we've already acted on so we
   // don't oscillate when the cursor wiggles inside one cell.
-  | { kind: "stepPaint"; mode: "add" | "remove"; touched: Set<string> };
+  | { kind: "stepPaint"; mode: "add" | "remove"; touched: Set<string> }
+  // Option (Alt) drag over empty grid: a scrub that auditions whatever notes
+  // sit under the cursor's time position, FL-Studio style. No notes are
+  // edited — it only drives the preview synth + the sounding-note highlight.
+  | { kind: "scrub" };
 
 export default function PianoRoll(props: Props): JSX.Element {
   const totalBeats = () => props.clip.length_bars * props.beatsPerBar;
@@ -178,19 +183,6 @@ export default function PianoRoll(props: Props): JSX.Element {
   const chord = createMemo(() => chordByName(props.chordName));
   const chordOn = () => chordIsActive(chord());
 
-  /** Name of the chord currently formed by the selected notes — null when
-   *  fewer than 2 selected notes, or when the pitches don't match anything in
-   *  the catalog. Pure UI hint, not used by emit. */
-  const selectedChordName = createMemo(() => {
-    const sel = selection();
-    if (sel.size < 2) return null;
-    const pitches: number[] = [];
-    sel.forEach((i) => {
-      const n = props.clip.notes[i];
-      if (n && !n.muted) pitches.push(n.pitch);
-    });
-    return identifyChord(pitches);
-  });
   /** Lowest..highest pitch across non-muted notes, formatted "C3..G5".
    *  Empty / all-muted clips read as null (the indicator hides). For a
    *  single-pitch clip we just show that one pitch (no "..."). */
@@ -290,11 +282,87 @@ export default function PianoRoll(props: Props): JSX.Element {
     setSelection(new Set<number>(props.clip.notes.map((_, i) => i)));
   const soleSelectedIdx = () => (selection().size === 1 ? [...selection()][0]! : null);
 
+  /** Name of the chord currently formed by the selected notes — null when
+   *  fewer than 2 selected notes, or when the pitches don't match anything in
+   *  the catalog. Pure UI hint, not used by emit. */
+  const selectedChordName = createMemo(() => {
+    const sel = selection();
+    if (sel.size < 2) return null;
+    const pitches: number[] = [];
+    sel.forEach((i) => {
+      const n = props.clip.notes[i];
+      if (n && !n.muted) pitches.push(n.pitch);
+    });
+    return identifyChord(pitches);
+  });
+
   const [drag, setDrag] = createSignal<Drag | null>(null);
   const [marqueeRect, setMarqueeRect] = createSignal<
     { x: number; y: number; w: number; h: number } | null
   >(null);
   const [hoverPitch, setHoverPitch] = createSignal<number | null>(null);
+
+  // Note-preview synth (option-drag scrubbing). Browser-side and independent of
+  // the Rust engine — see preview.ts for why. Torn down with the component.
+  const preview = createNotePreview();
+  onCleanup(() => preview.dispose());
+  // While scrubbing: the cursor's beat position (drives the scrub line) and the
+  // indices of notes currently under it (drives the sounding-note highlight).
+  const [scrubBeat, setScrubBeat] = createSignal<number | null>(null);
+  const [scrubIndices, setScrubIndices] = createSignal<ReadonlySet<number>>(
+    new Set<number>(),
+  );
+  /** Non-muted notes sounding at `beat`: their indices (for the glow) plus a
+   *  pitch → loudest-velocity map (for the preview voices). */
+  function notesAtBeat(beat: number): {
+    indices: Set<number>;
+    active: Map<number, number>;
+  } {
+    const indices = new Set<number>();
+    const active = new Map<number, number>();
+    props.clip.notes.forEach((n, i) => {
+      if (n.muted) return;
+      if (beat >= n.start_beats - 1e-6 && beat < n.start_beats + n.length_beats) {
+        indices.add(i);
+        const prev = active.get(n.pitch);
+        if (prev === undefined || n.velocity > prev) active.set(n.pitch, n.velocity);
+      }
+    });
+    return { indices, active };
+  }
+  /** Move the scrub cursor to `beat`, auditioning the notes there. The preview
+   *  diff starts notes the cursor just entered and releases notes it left. */
+  function updateScrub(beat: number) {
+    const clamped = Math.max(0, Math.min(totalBeats(), beat));
+    setScrubBeat(clamped);
+    const { indices, active } = notesAtBeat(clamped);
+    setScrubIndices(indices);
+    preview.setSounding(active);
+  }
+  /** End a scrub: silence every preview voice and clear the highlight. */
+  function endScrub() {
+    preview.stopAll();
+    setScrubBeat(null);
+    setScrubIndices(new Set<number>());
+  }
+  /** Pitches currently under the scrub cursor — feeds the keys-lane highlight. */
+  const scrubPitches = createMemo<ReadonlySet<number>>(() => {
+    const out = new Set<number>();
+    scrubIndices().forEach((i) => {
+      const n = props.clip.notes[i];
+      if (n) out.add(n.pitch);
+    });
+    return out;
+  });
+  /** Pitches lit on the keys lane: the transport's sounding notes during
+   *  playback, plus whatever the scrub cursor is over. */
+  const litPitches = createMemo<ReadonlySet<number>>(() => {
+    const out = new Set<number>(playingPitches());
+    scrubPitches().forEach((p) => out.add(p));
+    return out;
+  });
+  /** Whether note `i` should glow — playing under the transport or scrubbed. */
+  const isLit = (i: number) => playingIndices().has(i) || scrubIndices().has(i);
 
   // Middle-click pan state. Mirrors Arrangement's hand-tool gesture (sprint
   // 324). Lives outside the Drag union because it concurrently coexists with
@@ -401,6 +469,15 @@ export default function PianoRoll(props: Props): JSX.Element {
   function onGridPointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
     e.preventDefault();
+    if (e.altKey) {
+      // Option-click on empty grid: audition the notes at this time position,
+      // then scrub them as the cursor moves (clicks on notes never reach here —
+      // PianoNote stops propagation — so this is always "outside of notes").
+      setDrag({ kind: "scrub" });
+      updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      return;
+    }
     if (e.shiftKey) {
       // Rubber-band select — adds intersecting notes to the current selection.
       const { x, y } = eventToGridXY(e);
@@ -694,10 +771,13 @@ export default function PianoRoll(props: Props): JSX.Element {
         commitNotes(notes);
         clearSelection();
       }
+    } else if (d.kind === "scrub") {
+      updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);
     }
   }
 
   function onPointerUp() {
+    if (drag()?.kind === "scrub") endScrub();
     setDrag(null);
     setMarqueeRect(null);
     panStart = null;
@@ -1707,7 +1787,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           </div>
         </div>
         <div class="ml-auto flex items-center gap-3 text-xs text-(--color-text-muted)">
-          <span class="hidden 2xl:inline">click adds · drag moves · shift-drag selects · ⌘A all · ⌫ deletes · esc closes</span>
+          <span class="hidden 2xl:inline">click adds · drag moves · shift-drag selects · ⌥-drag auditions · ⌘A all · ⌫ deletes · esc closes</span>
           <label class="flex items-center gap-1 font-mono">
             <span class="text-[10px] uppercase tracking-wider">Grid</span>
             <select
@@ -2016,7 +2096,7 @@ export default function PianoRoll(props: Props): JSX.Element {
               inScale={scaleOn() && !props.drumView ? inScale : undefined}
               labelOverride={props.drumView ? DRUM_LANES : undefined}
               onPitchContextMenu={onPitchContextMenu}
-              playingPitches={playingPitches()}
+              playingPitches={litPitches()}
             />
           </div>
         </div>
@@ -2177,7 +2257,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   trackColor={noteColor(note.pitch)}
                   pitchName={midiToName(note.pitch)}
                   selected={isSelected(idx())}
-                  playing={playingIndices().has(idx())}
+                  playing={isLit(idx())}
                   onPointerDown={(e, mode) => onNotePointerDown(e, idx(), mode)}
                   onContextMenu={(e) => onNoteContextMenu(e, idx())}
                   onWheel={(e) => onNoteWheel(e, idx())}
@@ -2198,6 +2278,17 @@ export default function PianoRoll(props: Props): JSX.Element {
                   }}
                 />
               )}
+            </Show>
+
+            {/* Scrub cursor — the option-drag audition position */}
+            <Show when={scrubBeat() != null}>
+              <div
+                class="absolute top-0 bottom-0 w-px bg-(--color-accent-bright) pointer-events-none z-20"
+                style={{
+                  left: `${scrubBeat()! * props.pixelsPerBeat}px`,
+                  "box-shadow": "0 0 6px var(--color-accent-bright)",
+                }}
+              />
             </Show>
 
             {/* Transport playhead, shown while it's within this clip's span */}
