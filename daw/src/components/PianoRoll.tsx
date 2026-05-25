@@ -147,7 +147,12 @@ type Drag =
   // whatever notes sit under the cursor's time position — FL Studio's
   // Playback/Scrub gesture. No notes are edited; it only drives the preview
   // synth + the sounding-note highlight.
-  | { kind: "scrub" };
+  | { kind: "scrub" }
+  // Right-button drag over the grid (no Alt): an eraser that deletes whatever
+  // note sits under the cursor as it moves — FL Studio's right-drag erase.
+  // Starts only from empty grid (right-click *on* a note opens the note menu,
+  // which stops propagation before this handler sees it).
+  | { kind: "erase" };
 
 export default function PianoRoll(props: Props): JSX.Element {
   const totalBeats = () => props.clip.length_bars * props.beatsPerBar;
@@ -365,6 +370,27 @@ export default function PianoRoll(props: Props): JSX.Element {
   /** Whether note `i` should glow — playing under the transport or scrubbed. */
   const isLit = (i: number) => playingIndices().has(i) || scrubIndices().has(i);
 
+  /** Delete every note whose body lies under the cursor (matching pitch row,
+   *  with a beat inside [start, start+length)). Drives the right-drag eraser —
+   *  called per move, recomputing from the live notes so deleted ones don't
+   *  come back and fast drags don't re-trigger on the same note. */
+  function eraseAt(e: PointerEvent) {
+    const { beat, pitch } = eventToCell(e);
+    const drop = new Set<number>();
+    props.clip.notes.forEach((n, i) => {
+      if (
+        n.pitch === pitch &&
+        beat >= n.start_beats - 1e-9 &&
+        beat < n.start_beats + n.length_beats
+      ) {
+        drop.add(i);
+      }
+    });
+    if (drop.size === 0) return;
+    commitNotes(props.clip.notes.filter((_, i) => !drop.has(i)));
+    clearSelection();
+  }
+
   // Middle-click pan state. Mirrors Arrangement's hand-tool gesture (sprint
   // 324). Lives outside the Drag union because it concurrently coexists with
   // hover-pitch tracking and shouldn't block other event handlers.
@@ -468,15 +494,22 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onGridPointerDown(e: PointerEvent) {
-    if (e.button === 2 && e.altKey) {
-      // Option + right-button drag: audition the notes at this time position,
-      // then scrub them as the cursor moves — FL Studio's Playback/Scrub
-      // gesture. The matching onContextMenu suppresses the native menu while
-      // Alt is held so the right-drag isn't interrupted.
+    if (e.button === 2) {
+      // Right-button drag on empty grid (right-clicks on notes are handled by
+      // the note itself and never reach here). The matching onContextMenu
+      // suppresses the native menu so the drag isn't interrupted.
       e.preventDefault();
-      setDrag({ kind: "scrub" });
-      updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      if (e.altKey) {
+        // ⌥ + right-drag → audition / scrub the notes under the cursor
+        // (FL Studio's Playback/Scrub gesture).
+        setDrag({ kind: "scrub" });
+        updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);
+      } else {
+        // Plain right-drag → erase notes the cursor passes over.
+        setDrag({ kind: "erase" });
+        eraseAt(e);
+      }
       return;
     }
     if (e.button !== 0) return;
@@ -604,7 +637,11 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onNotePointerDown(e: PointerEvent, idx: number, mode: "move" | "resize") {
+    // Stop the press reaching the grid (so a right-click on a note opens the
+    // note menu rather than starting the grid eraser). For the right button we
+    // start no drag at all — selection + menu are handled by onNoteContextMenu.
     e.stopPropagation();
+    if (e.button !== 0) return;
     e.preventDefault();
     if (e.shiftKey && mode === "move") {
       // Shift+click toggles a note in/out of the selection (no drag).
@@ -776,6 +813,8 @@ export default function PianoRoll(props: Props): JSX.Element {
       }
     } else if (d.kind === "scrub") {
       updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);
+    } else if (d.kind === "erase") {
+      eraseAt(e);
     }
   }
 
@@ -1790,7 +1829,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           </div>
         </div>
         <div class="ml-auto flex items-center gap-3 text-xs text-(--color-text-muted)">
-          <span class="hidden 2xl:inline">click adds · drag moves · shift-drag selects · ⌥-right-drag auditions · ⌘A all · ⌫ deletes · esc closes</span>
+          <span class="hidden 2xl:inline">click adds · drag moves · shift-drag selects · right-drag erases · ⌥-right-drag auditions · ⌘A all · ⌫ deletes · esc closes</span>
           <label class="flex items-center gap-1 font-mono">
             <span class="text-[10px] uppercase tracking-wider">Grid</span>
             <select
@@ -2153,9 +2192,10 @@ export default function PianoRoll(props: Props): JSX.Element {
             style={{ width: `${gridWidth()}px`, height: `${gridHeight()}px` }}
             onPointerDown={onGridPointerDown}
             onContextMenu={(e) => {
-              // Suppress the native menu for the Alt+right-drag scrub gesture;
-              // the empty grid has no context menu of its own otherwise.
-              if (e.altKey) e.preventDefault();
+              // Suppress the native menu so the right-drag gestures (erase, and
+              // ⌥-scrub) aren't interrupted. Right-clicks on a note open the
+              // note menu and stop propagation, so they never reach here.
+              e.preventDefault();
             }}
           >
             {/* Pitch row striping. With a scale active: in-scale rows get a
