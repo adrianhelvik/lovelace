@@ -1352,12 +1352,31 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        // Check for range constraint
+        // Check for range constraint, e.g. `0.0..1.0` or `20hz..18khz`.
+        //
+        // A leading `-` allows negative bounds (`-24db..6db`). Note that
+        // `parse_expr` treats `..` as a binary range operator, so a complete
+        // range arrives here folded into a single `Binary { op: Range, .. }`
+        // expression rather than as two literals separated by a `..` token.
         if matches!(
             self.peek().kind,
-            TokenKind::Integer(_) | TokenKind::Float(_)
+            TokenKind::Integer(_) | TokenKind::Float(_) | TokenKind::Minus
         ) {
             let start_expr = self.parse_expr()?;
+            if let Expr::Binary {
+                op: BinaryOp::Range | BinaryOp::RangeInclusive,
+                left,
+                right,
+            } = start_expr.node
+            {
+                let span = self.span_from(start_span, self.previous().span);
+                return Ok(Spanned::new(
+                    TypeExpr::Range { start: left, end: right },
+                    span,
+                ));
+            }
+            // Fallback for a bare `literal .. literal` that did not fold into a
+            // binary range (kept for robustness against precedence changes).
             if self.check(&TokenKind::DotDot) {
                 self.advance();
                 let end_expr = self.parse_expr()?;

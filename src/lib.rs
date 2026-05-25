@@ -8,6 +8,7 @@ pub mod audio;
 pub mod runtime;
 pub mod stdlib;
 pub mod module;
+pub mod plugin;
 pub mod debug;
 pub mod playback;
 
@@ -21,6 +22,7 @@ pub use audio::{AudioEngine, AudioConfig, SignalGraph, NodeId, Processor};
 pub use runtime::{Context, PatternEvaluator, Builtins};
 pub use stdlib::{Saw, Sine, Square, Triangle, Noise, Lpf, Hpf, Svf, Adsr, Delay, Reverb, Mixer, PitchShift};
 pub use module::{ModuleLoader, ModuleEntry, ModuleError};
+pub use plugin::{inspect_package, DeviceKind, DeviceSchema, PackageManifest, ParamSchema, InspectError};
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
