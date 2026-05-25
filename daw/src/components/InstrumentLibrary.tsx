@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { INSTRUMENT_PRESETS, PRESET_CATEGORIES } from "../presets";
+import { pluginInstrumentPresets } from "../plugins";
 
 interface Props {
   currentExpression: string;
@@ -13,9 +14,19 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   const [search, setSearch] = createSignal("");
   const [activeCategory, setActiveCategory] = createSignal<string | null>(null);
 
+  // Plugin instruments surface as presets under a "Plugins" category alongside
+  // the built-ins. Plugins are listed first so freshly-installed packages are
+  // easy to find.
+  const allPresets = createMemo(() => [...pluginInstrumentPresets(), ...INSTRUMENT_PRESETS]);
+  const allCategories = createMemo(() => {
+    const cats = [...PRESET_CATEGORIES];
+    if (pluginInstrumentPresets().length > 0) cats.unshift("Plugins");
+    return cats;
+  });
+
   const filtered = createMemo(() => {
     const q = search().trim().toLowerCase();
-    return INSTRUMENT_PRESETS.filter((p) => {
+    return allPresets().filter((p) => {
       if (activeCategory() && p.category !== activeCategory()) return false;
       if (!q) return true;
       return (
@@ -90,7 +101,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           >
             All
           </button>
-          <For each={PRESET_CATEGORIES}>
+          <For each={allCategories()}>
             {(cat) => (
               <button
                 class="chip-button text-xs"

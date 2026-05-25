@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import type { EffectSpec } from "../types";
-import { EFFECT_CATALOG, createDefaultEffect, effectDef, loadFxFavorites, loadFxRecent, pushFxRecent, toggleFxFavorite } from "../effects";
+import { effectCatalog, createDefaultEffect, effectDef, loadFxFavorites, loadFxRecent, pushFxRecent, toggleFxFavorite, type EffectDef } from "../effects";
 
 interface Props {
   trackName: string;
@@ -58,21 +58,22 @@ export default function EffectRack(props: Props): JSX.Element {
    *  the rest of the catalog in curated order. Filtered queries keep the
    *  catalog order strict so the user can read positionally. */
   const filteredCatalog = () => {
+    const catalog = effectCatalog();
     const q = pickerQuery().trim().toLowerCase();
     if (q === "") {
       const favs = fxFavorites();
       const recentKinds = fxRecent().filter((k) => !favs.has(k));
       const recentDefs = recentKinds
-        .map((k) => EFFECT_CATALOG.find((d) => d.kind === k))
-        .filter((d): d is (typeof EFFECT_CATALOG)[number] => d != null);
+        .map((k) => catalog.find((d) => d.kind === k))
+        .filter((d): d is EffectDef => d != null);
       const recentSet = new Set(recentKinds);
       return [
-        ...EFFECT_CATALOG.filter((def) => favs.has(def.kind)),
+        ...catalog.filter((def) => favs.has(def.kind)),
         ...recentDefs,
-        ...EFFECT_CATALOG.filter((def) => !favs.has(def.kind) && !recentSet.has(def.kind)),
+        ...catalog.filter((def) => !favs.has(def.kind) && !recentSet.has(def.kind)),
       ];
     }
-    return EFFECT_CATALOG.filter(
+    return catalog.filter(
       (def) =>
         def.kind.toLowerCase().includes(q) ||
         def.label.toLowerCase().includes(q) ||
@@ -430,9 +431,9 @@ export default function EffectRack(props: Props): JSX.Element {
               <Show when={pickerQuery().trim() !== ""}>
                 <span
                   class="text-(--color-text-dim) normal-case tracking-normal text-[10px]"
-                  title={`${filteredCatalog().length} match${filteredCatalog().length === 1 ? "" : "es"} of ${EFFECT_CATALOG.length}`}
+                  title={`${filteredCatalog().length} match${filteredCatalog().length === 1 ? "" : "es"} of ${effectCatalog().length}`}
                 >
-                  {filteredCatalog().length}/{EFFECT_CATALOG.length}
+                  {filteredCatalog().length}/{effectCatalog().length}
                 </span>
               </Show>
               <input
@@ -512,7 +513,14 @@ export default function EffectRack(props: Props): JSX.Element {
                         {isFav() ? "★" : "☆"}
                       </span>
                       <div class="flex-1 min-w-0">
-                        <div class="text-sm font-semibold">{def.label}</div>
+                        <div class="text-sm font-semibold flex items-center gap-1.5">
+                          {def.label}
+                          <Show when={def.isPlugin}>
+                            <span class="px-1 py-px rounded text-[9px] uppercase tracking-wider bg-(--color-accent)/20 text-(--color-accent-bright) border border-(--color-accent)/40">
+                              plugin
+                            </span>
+                          </Show>
+                        </div>
                         <div class="text-[11px] text-(--color-text-dim)">{def.description}</div>
                       </div>
                     </button>

@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import type { EffectSpec } from "./types";
 
 export interface EffectParam {
@@ -15,6 +16,10 @@ export interface EffectDef {
   label: string;
   description: string;
   params: EffectParam[];
+  /** True for effects contributed by a plugin package (see `plugins.ts`),
+   *  false/undefined for the built-in catalog below. The picker tags these so
+   *  it's clear which effects come from a plugin. */
+  isPlugin?: boolean;
 }
 
 /** Post-instrument effects the rack can add. Each renders as
@@ -261,8 +266,26 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
 ];
 
+// Effect defs contributed by plugin packages, populated by `plugins.ts` after
+// it fetches the catalog from the backend. Kept as a signal so the EffectRack's
+// picker updates reactively once plugins finish loading (they load async, and a
+// picker may already be open). Separate from the built-in `EFFECT_CATALOG` so
+// the curated order of built-ins is preserved and plugins are clearly tagged.
+const [pluginEffectDefs, setPluginEffectDefs] = createSignal<EffectDef[]>([]);
+
+/** Replace the registered plugin effect defs (called once on plugin load). */
+export function registerPluginEffects(defs: EffectDef[]): void {
+  setPluginEffectDefs(defs.map((d) => ({ ...d, isPlugin: true })));
+}
+
+/** The full picker catalog: built-ins first, then plugin effects (reactive). */
+export function effectCatalog(): EffectDef[] {
+  return [...EFFECT_CATALOG, ...pluginEffectDefs()];
+}
+
 export function effectDef(kind: string): EffectDef | undefined {
-  return EFFECT_CATALOG.find((e) => e.kind === kind);
+  return EFFECT_CATALOG.find((e) => e.kind === kind)
+    ?? pluginEffectDefs().find((e) => e.kind === kind);
 }
 
 export function effectLabel(kind: string): string {

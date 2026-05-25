@@ -11,6 +11,7 @@ import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectCh
 import type { UserEffectChain } from "./effects";
 import { addUserPreset, INSTRUMENT_PRESETS, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
 import { addUserPattern, loadUserPatterns, removeUserPattern } from "./patterns";
+import { loadPlugins } from "./plugins";
 import type { UserPattern } from "./patterns";
 import type { InstrumentPreset } from "./presets";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
@@ -471,6 +472,9 @@ export default function App() {
     setUserPatterns(loadUserPatterns());
     setUserEffectChains(loadUserEffectChains());
     setFavorites(loadFavorites());
+    // Discover plugin packages (instruments + effects). Fire-and-forget: the
+    // catalog is reactive, so the pickers fill in once it arrives.
+    void loadPlugins();
 
     // Auto-reopen the most-recent project. If it's gone / corrupt the load
     // throws; we swallow and stay on the default starter session. This means

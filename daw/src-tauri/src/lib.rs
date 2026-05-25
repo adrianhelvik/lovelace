@@ -12,8 +12,17 @@ use serde::Serialize;
 use session::{Session, Track};
 use tauri::{Manager, State};
 
+/// Resolve and stamp the session's plugin imports in place, so the subsequent
+/// `to_lace()` emits the `from "…" import { … }` lines for whatever plugin
+/// instruments/effects the session actually references. Called before every
+/// emit/render path so plugins resolve without the frontend tracking imports.
+fn apply_plugin_imports(session: &mut Session) {
+    session.imports = plugins::resolve_imports(session, &plugins::plugins_dir());
+}
+
 #[tauri::command]
-fn emit_lace(session: Session) -> Result<String, String> {
+fn emit_lace(mut session: Session) -> Result<String, String> {
+    apply_plugin_imports(&mut session);
     session.to_lace().map_err(|e| e.to_string())
 }
 
@@ -100,10 +109,11 @@ fn read_wav_peaks(path: String, buckets: u32) -> Result<Vec<f32>, String> {
 /// nothing has changed since the last render.
 #[tauri::command]
 fn transport_play(
-    session: Session,
+    mut session: Session,
     metronome: bool,
     engine: State<'_, AudioEngine>,
 ) -> Result<(), String> {
+    apply_plugin_imports(&mut session);
     let lace = if metronome {
         session.to_lace_with_metronome()
     } else {
@@ -237,11 +247,12 @@ async fn audition_lace(path: String, engine: State<'_, AudioEngine>) -> Result<(
 /// empty/negative range) to bounce the whole song.
 #[tauri::command]
 fn bounce_session(
-    session: Session,
+    mut session: Session,
     path: String,
     start_beat: f64,
     end_beat: f64,
 ) -> Result<(), String> {
+    apply_plugin_imports(&mut session);
     let lace = session.to_lace().map_err(|e| e.to_string())?;
     let duration = estimate_duration_seconds(&session);
     let cfg = lovelace::RenderConfig {
@@ -285,10 +296,11 @@ fn export_stems(session: Session, dir: String) -> Result<Vec<String>, String> {
         t.muted = false;
         t.solo = false;
         t.group_id = None;
-        let stem = Session {
+        let mut stem = Session {
             tracks: vec![t],
             ..session.clone()
         };
+        apply_plugin_imports(&mut stem);
         let lace = stem.to_lace().map_err(|e| e.to_string())?;
         // All stems share the full song's length so they line up on import.
         let duration = estimate_duration_seconds(&session);
@@ -395,7 +407,8 @@ fn analyze_levels_impl(session: &Session) -> Result<Vec<TrackLevels>, String> {
             g.solo = false;
             tracks.push(g);
         }
-        let stem = Session { tracks, ..session.clone() };
+        let mut stem = Session { tracks, ..session.clone() };
+        apply_plugin_imports(&mut stem);
         let lace = stem.to_lace().map_err(|e| e.to_string())?;
         let samples = lovelace::render_to_samples_with_base(
             &lace,
