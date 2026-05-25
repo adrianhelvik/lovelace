@@ -4656,6 +4656,20 @@ impl VM {
                             let result = (native.func)(self, &[left])?;
                             self.stack.push(result);
                         }
+                        // Metadata-only nodes (`adsr`, `ar`) evaluate to `None`:
+                        // they carry no graph node, their params are lifted to
+                        // synth metadata. They must be *transparent* to the
+                        // signal chain so `sine -> adsr -> lpf` still connects
+                        // sine -> lpf. Treat `None` as identity for the pipe:
+                        // pass the live operand through instead of dropping it
+                        // (which orphaned the downstream node and rendered it
+                        // silent).
+                        (_, Value::None) => {
+                            self.stack.push(left);
+                        }
+                        (Value::None, _) => {
+                            self.stack.push(right);
+                        }
                         _ => {
                             // Non-signal, non-callable pipe — push right
                             self.stack.push(right);

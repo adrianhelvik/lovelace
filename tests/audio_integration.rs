@@ -55,6 +55,37 @@ fn test_complex_production_example_render_smoke() {
     assert!(peak > 0.005, "smoke render should have non-trivial peaks: peak={:.6}", peak);
 }
 
+/// Regression: an `adsr` (metadata-only, evaluates to `None`) in the *middle*
+/// of a signal chain must stay transparent so the chain still connects end to
+/// end. Before the fix the `->` operator dropped the `None` operand, orphaning
+/// the node after the envelope — so `osc -> adsr -> effect` rendered digital
+/// silence (which silently broke every pad-style preset running a reverb after
+/// its amp envelope).
+#[test]
+fn test_adsr_midchain_stays_connected() {
+    for chain in [
+        "sine(440hz) -> adsr(0.01, 0.1, 0.7, 0.2) -> lpf(1000hz)",
+        "sine(440hz) -> adsr(0.01, 0.1, 0.7, 0.2) -> reverb(0.7, 0.5, 0.3)",
+        "sine(440hz) -> adsr(0.01, 0.1, 0.7, 0.2) -> delay(0.3, 0.4, 0.5)",
+        "sine(440hz) -> adsr(0.5, 0.5, 0.7, 1.0) -> lpf(1200hz) -> reverb(0.6, 0.5, 0.3)",
+    ] {
+        let source = format!(
+            "synth S = {chain}\n\
+             pattern p {{ C4:1 }}\n\
+             track t {{ S plays p }}\n\
+             section m {{ t }}\n\
+             song s {{ section m {{ t }} }}\n\
+             play(s)"
+        );
+        let samples = render_to_samples(&source, 2.0);
+        let peak = compute_peak(&samples);
+        assert!(
+            peak > 0.001,
+            "chain `{chain}` should produce audio, got peak={peak:.6}"
+        );
+    }
+}
+
 #[test]
 fn test_complete_song_structure() {
     // Render a complete multi-section song
