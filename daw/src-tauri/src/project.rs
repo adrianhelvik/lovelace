@@ -116,6 +116,7 @@ pub fn default_session() -> Session {
             fx_bypass: false,
             icon: None,
             drum_view: false,
+            swing: None,
                 notes: None,
             color: None,
             clips: vec![Clip {

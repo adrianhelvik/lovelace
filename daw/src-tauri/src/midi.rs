@@ -422,6 +422,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
             fx_bypass: false,
             icon: None,
             drum_view: false,
+            swing: None,
                 notes: None,
             color: None,
         });
@@ -589,6 +590,7 @@ mod tests {
                     fx_bypass: false,
                     icon: None,
                     drum_view: false,
+                    swing: None,
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -636,6 +638,7 @@ mod tests {
                     fx_bypass: false,
                     icon: None,
                     drum_view: false,
+                    swing: None,
                 notes: None,
                     color: None,
                     clips: vec![
@@ -738,6 +741,7 @@ mod tests {
                 fx_bypass: false,
                 icon: None,
                 drum_view: false,
+                swing: None,
                 notes: None,
                 color: None,
                 clips: vec![Clip {

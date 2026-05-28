@@ -374,6 +374,21 @@ pub struct Track {
     /// `#[serde(default)]` keeps older project files loading unchanged.
     #[serde(default)]
     pub drum_view: bool,
+    /// Per-track swing / shuffle override (Tier 1.4 of the lossless-shared-model
+    /// arc). `None` ⇒ inherit the session-global [`Session::swing`]; `Some(n)` ⇒
+    /// this track swings by `n` (0 = straight, 1 = max), overriding the global
+    /// default. Emitted as `|> swing(n)` on the track's section line.
+    ///
+    /// Before 1.4 swing was global only: the importer lifted the *first*
+    /// `|> swing(N)` it saw onto `Session.swing` and emitted it on every track,
+    /// so a file where only one track swings (e.g. `05_switchback.lace`'s
+    /// `hats_d_track |> swing(0.16)`) lost that per-track distinction. This
+    /// field carries each track's own swing through the round trip. `None` is
+    /// the common case (track follows the global); `#[serde(default)]` keeps
+    /// older project files loading unchanged. See
+    /// `planning/design-docs/tier1.4-per-track-swing.md`.
+    #[serde(default)]
+    pub swing: Option<f64>,
 }
 
 /// One breakpoint of a parameter-automation curve. `beat` is the absolute
@@ -1091,8 +1106,11 @@ impl Session {
                 } else if t.transpose != 0 {
                     line.push_str(&format!(" |> transpose({})", t.transpose));
                 }
-                if self.swing > 1e-6 {
-                    line.push_str(&format!(" |> swing({})", format_float(self.swing.min(1.0))));
+                // Tier 1.4: the track's own swing overrides the session global;
+                // `None` inherits `Session.swing`.
+                let track_swing = t.swing.unwrap_or(self.swing);
+                if track_swing > 1e-6 {
+                    line.push_str(&format!(" |> swing({})", format_float(track_swing.min(1.0))));
                 }
                 section_lines.push(line);
             }
@@ -1407,8 +1425,10 @@ impl Session {
                     if t.transpose != 0 {
                         line.push_str(&format!(" |> transpose({})", t.transpose));
                     }
-                    if self.swing > 1e-6 {
-                        line.push_str(&format!(" |> swing({})", format_float(self.swing.min(1.0))));
+                    // Tier 1.4: per-track swing override; `None` inherits global.
+                    let track_swing = t.swing.unwrap_or(self.swing);
+                    if track_swing > 1e-6 {
+                        line.push_str(&format!(" |> swing({})", format_float(track_swing.min(1.0))));
                     }
                     seg_section_lines.push(line);
                 }
@@ -2025,6 +2045,7 @@ mod tests {
                 fx_bypass: false,
                 icon: None,
                 drum_view: false,
+                swing: None,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -2294,6 +2315,7 @@ mod tests {
                     fx_bypass: false,
                     icon: None,
                     drum_view: false,
+                    swing: None,
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -2344,6 +2366,7 @@ mod tests {
                     fx_bypass: false,
                     icon: None,
                     drum_view: false,
+                    swing: None,
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -2507,6 +2530,7 @@ mod tests {
                 fx_bypass: false,
                 icon: None,
                 drum_view: false,
+                swing: None,
                 notes: None,
                 color: None,
                 clips: vec![
@@ -2637,6 +2661,7 @@ mod tests {
                 fx_bypass: false,
                 icon: None,
                 drum_view: false,
+                swing: None,
                 notes: None,
                 color: None,
                 clips: vec![
@@ -3346,6 +3371,7 @@ mod tests {
                 fx_bypass: false,
                 icon: None,
                 drum_view: false,
+                swing: None,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -3426,6 +3452,7 @@ mod tests {
                 fx_bypass: false,
                 icon: None,
                 drum_view: false,
+                swing: None,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -4036,6 +4063,30 @@ mod tests {
     }
 
     #[test]
+    fn per_track_swing_overrides_global() {
+        // Tier 1.4: `Track.swing = Some(n)` overrides the session global; `None`
+        // inherits it. A track set to Some(0.0) explicitly emits no swing.
+        let mut session = three_note_session();
+        session.swing = 0.3; // global default
+        session.tracks[0].swing = Some(0.6); // override
+        let lace = session.to_lace().expect("emit");
+        // The single track here should carry its own 0.6, not the global 0.3.
+        assert!(lace.contains("|> swing(0.6)"), "per-track override missing: {lace}");
+        assert!(!lace.contains("swing(0.3)"), "global should not leak when overridden: {lace}");
+        assert!(Parser::parse(&lace).errors.is_empty(), "must parse");
+
+        // None → inherit the global.
+        session.tracks[0].swing = None;
+        let lace2 = session.to_lace().expect("emit");
+        assert!(lace2.contains("|> swing(0.3)"), "None should inherit global: {lace2}");
+
+        // Some(0.0) → explicit straight, no transform.
+        session.tracks[0].swing = Some(0.0);
+        let lace3 = session.to_lace().expect("emit");
+        assert!(!lace3.contains("swing("), "explicit Some(0.0) should emit nothing: {lace3}");
+    }
+
+    #[test]
     fn track_delay_shifts_note_starts() {
         // A track with `delay_beats = 0.5` should push every event 0.5 beats
         // later. A track with `delay_beats = -0.25` should pull events earlier
@@ -4251,6 +4302,7 @@ mod tests {
                 fx_bypass: false,
                 icon: None,
                 drum_view: false,
+                swing: None,
                 notes: None,
                 color: None,
                 clips: vec![],

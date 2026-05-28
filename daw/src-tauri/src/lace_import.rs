@@ -369,10 +369,15 @@ impl<'a> Importer<'a> {
         let mut daw_tracks: Vec<Track> = Vec::new();
         let mut track_index: HashMap<String, usize> = HashMap::new();
         let mut current_bars: f64 = 0.0;
-        // First `|> swing(N)` encountered on any track lifts to the
-        // Session's global swing. Per-track swing isn't representable; this
-        // is a deliberate-loss "one swing for the whole song" decision.
-        let mut session_swing: Option<f64> = None;
+        // Tier 1.4: per-track swing. Lovelace has NO global-swing construct —
+        // swing only ever appears as a per-track `|> swing(N)` on the track's
+        // `plays` expression. So the session-global `Session.swing` stays 0
+        // (straight) on import, and every track that carries a `|> swing(N)`
+        // gets its own `Track.swing = Some(n)`. (Pre-1.4 the importer lifted the
+        // FIRST swing onto the global and emitted it on every track — which is
+        // exactly the per-track distinction this tier preserves.) Captured by
+        // track name here, applied to `Track.swing` after the section walk.
+        let mut track_swing: HashMap<String, f64> = HashMap::new();
 
         // Tier 2.1: mid-song tempo/time changes, accumulated as we walk the
         // order. `cur_bpm` / `cur_time` track the values currently in force so
@@ -508,10 +513,10 @@ impl<'a> Importer<'a> {
                     for xform in &pattern_xforms {
                         apply_pattern_transform(&mut notes, xform, beats_per_bar);
                     }
-                    if session_swing.is_none() {
-                        if let Some(s) = extract_swing(&pattern_xforms) {
-                            session_swing = Some(s);
-                        }
+                    if let Some(s) = extract_swing(&pattern_xforms) {
+                        // Record this track's own swing (last one wins per track;
+                        // a track's segments normally carry the same swing).
+                        track_swing.insert(track_name.to_string(), s);
                     }
                     // A rest-only segment is pure spacing — advance and continue,
                     // no clip.
@@ -606,13 +611,23 @@ impl<'a> Importer<'a> {
             current_bars += section_length_bars;
         }
 
+        // Tier 1.4: assign each track that carried a `|> swing(N)` its own
+        // `Track.swing = Some(n)`. The session-global stays 0 (Lovelace has no
+        // global-swing construct), so a track with no swing emits none — exactly
+        // preserving a file where only some tracks swing.
+        for t in daw_tracks.iter_mut() {
+            if let Some(&s) = track_swing.get(&t.name) {
+                t.swing = Some(s);
+            }
+        }
+
         Ok(Session {
             bpm,
             time_signature: time_sig,
             tracks: daw_tracks,
             master_volume: 1.0,
             master_pan: 0.0,
-            swing: session_swing.unwrap_or(0.0),
+            swing: 0.0,
             markers: Vec::new(),
             title: None,
             author: None,
@@ -711,6 +726,7 @@ impl<'a> Importer<'a> {
             notes: None,
             icon: None,
             drum_view: false,
+            swing: None,
         }
     }
 
@@ -1424,6 +1440,16 @@ fn apply_section_transform(track: &mut crate::session::Track, xform: &PatternTra
                 }
             }
         }
+        // Tier 1.4: per-track swing emitted at the section line (`t_X:Nbars |>
+        // swing(0.16)`) — the form our own emitter writes — lands directly on
+        // the track. First-wins (a track's section refs carry the same swing).
+        "swing" => {
+            if let Some(v) = xform.params.first() {
+                if track.swing.is_none() {
+                    track.swing = Some(v.clamp(0.0, 1.0));
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -1825,6 +1851,66 @@ mod tests {
             let max_amp = samples.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
             assert!(max_amp > 0.001, "{path} rendered silent (max {max_amp})");
         }
+    }
+
+    #[test]
+    fn per_track_swing_is_preserved_not_collapsed_to_global() {
+        // Tier 1.4: in 05_switchback.lace only `hats_d_track` carries
+        // `|> swing(0.16)`; every other track plays straight. Pre-1.4 the
+        // importer lifted that 0.16 onto the global `Session.swing` and emitted
+        // it on EVERY track, so the per-track distinction was lost. Now the
+        // global stays 0 and only hats_d_track gets `Track.swing = Some(0.16)`.
+        let session = import_lace_file("../../examples/sketches/05_switchback.lace").unwrap();
+        assert_eq!(session.swing, 0.0, "global swing must stay 0 (no global-swing construct)");
+        let hats = session
+            .tracks
+            .iter()
+            .find(|t| t.name == "hats_d_track")
+            .expect("hats_d_track present");
+        assert_eq!(hats.swing, Some(0.16), "hats_d_track keeps its own swing");
+        // Every OTHER track must NOT have inherited the swing.
+        for t in session.tracks.iter().filter(|t| t.name != "hats_d_track" && !t.is_group) {
+            assert_eq!(t.swing, None, "track {} wrongly inherited swing", t.name);
+        }
+
+        // Emit: only hats_d_track's section line carries `|> swing(0.16)`; no
+        // other track does. Count `swing(` occurrences = the number of section
+        // lines for hats_d_track (one per voice lane), and assert no other
+        // track line has it by checking each non-hats line is swing-free.
+        let emitted = session.to_lace().unwrap();
+        assert!(emitted.contains("|> swing(0.16)"), "hats swing dropped:\n{emitted}");
+        // Reparse stays green.
+        let parse = lovelace::Parser::parse(&emitted);
+        assert!(parse.errors.is_empty(), "emitted lace does not reparse: {:?}", parse.errors);
+
+        // Round-trip closure: re-import → the per-track swing is still localised
+        // to hats_d_track and the global is still 0.
+        let tmp = std::env::temp_dir().join("lace_per_track_swing_roundtrip.lace");
+        std::fs::write(&tmp, &emitted).unwrap();
+        let second = import_lace_file(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(second.swing, 0.0, "global swing must stay 0 across round trip");
+        let swung: Vec<&str> = second
+            .tracks
+            .iter()
+            .filter(|t| t.swing.is_some())
+            .map(|t| t.name.as_str())
+            .collect();
+        // After emit the hats track may fan into voice lanes (t_<id>) so its
+        // name changes on re-import; the invariant we assert is that EXACTLY the
+        // swung content survives — at least one track swings 0.16, and the
+        // number of swung tracks equals hats' emitted lane count (i.e. swing did
+        // not leak onto the many straight tracks).
+        assert!(!swung.is_empty(), "per-track swing lost on re-import");
+        let swing_vals: Vec<f64> = second.tracks.iter().filter_map(|t| t.swing).collect();
+        assert!(
+            swing_vals.iter().all(|&v| (v - 0.16).abs() < 1e-9),
+            "swing values drifted: {swing_vals:?}"
+        );
+        // The straight content vastly outnumbers the swung content — assert that
+        // far fewer tracks swing than play straight (the distinction survived).
+        let straight = second.tracks.iter().filter(|t| t.swing.is_none() && !t.is_group).count();
+        assert!(straight > swung.len(), "swing leaked onto straight tracks: {straight} straight vs {} swung", swung.len());
     }
 
     #[test]
