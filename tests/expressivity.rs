@@ -518,7 +518,7 @@ fn fade_in_dims_early_notes() {
     // The Transform is honoured when applied at the track level — at
     // runtime the Arrow/Pipe opcode dispatches through apply_pattern_transform.
     let faded = r#"
-        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        pattern raw = { C4:4 >> D4:4 >> E4:4 >> F4:4 }
         synth Test = sine(440hz)
         track t { Test plays (raw |> fade_in(2beats)) }
         section sec { t }
@@ -526,7 +526,7 @@ fn fade_in_dims_early_notes() {
         play(so)
     "#;
     let plain = r#"
-        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        pattern raw = { C4:4 >> D4:4 >> E4:4 >> F4:4 }
         synth Test = sine(440hz)
         track t { Test plays raw }
         section sec { t }
@@ -570,7 +570,7 @@ fn fade_in_dims_early_notes() {
 #[test]
 fn fade_in_works_in_pattern_decl() {
     let faded = r#"
-        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        pattern raw = { C4:4 >> D4:4 >> E4:4 >> F4:4 }
         pattern build = raw |> fade_in(2beats)
         synth Test = sine(440hz)
         track t { Test plays build }
@@ -579,7 +579,7 @@ fn fade_in_works_in_pattern_decl() {
         play(so)
     "#;
     let plain = r#"
-        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        pattern raw = { C4:4 >> D4:4 >> E4:4 >> F4:4 }
         synth Test = sine(440hz)
         track t { Test plays raw }
         section sec { t }
@@ -609,7 +609,7 @@ fn fade_in_works_in_pattern_decl() {
 #[test]
 fn fade_out_dims_late_notes() {
     let faded = r#"
-        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        pattern raw = { C4:4 >> D4:4 >> E4:4 >> F4:4 }
         synth Test = sine(440hz)
         track t { Test plays (raw |> fade_out(2beats)) }
         section sec { t }
@@ -617,7 +617,7 @@ fn fade_out_dims_late_notes() {
         play(so)
     "#;
     let plain = r#"
-        pattern raw = { C4:1 >> D4:1 >> E4:1 >> F4:1 }
+        pattern raw = { C4:4 >> D4:4 >> E4:4 >> F4:4 }
         synth Test = sine(440hz)
         track t { Test plays raw }
         section sec { t }

@@ -3881,8 +3881,12 @@ impl VM {
         match value {
             Value::Duration(repr) => Some(repr.to_seconds(tempo, time_sig, sample_rate) * tempo / 60.0),
             Value::Time { seconds } => Some(seconds * tempo / 60.0),
-            Value::Float(f) => Some(*f),
-            Value::Int(n) => Some(*n as f64),
+            // Musical notation (Tier 2.3): a bare number `:N` is a 1/N note.
+            // `:4` = a quarter note = 1 beat, `:1` = whole note = 4 beats,
+            // `:8` = 0.5 beats. So beats = 4/N. Guard N==0 (no div-by-zero /
+            // infinite duration); raw beats are still available via `Nbeats`.
+            Value::Float(f) if *f != 0.0 => Some(4.0 / *f),
+            Value::Int(n) if *n != 0 => Some(4.0 / *n as f64),
             Value::Ratio { num, denom } if *denom != 0 => {
                 // 1/4 = 1 beat, 1/8 = 0.5 beats, 1/2 = 2 beats.
                 Some((*num as f64 / *denom as f64) * 4.0)
@@ -6794,25 +6798,31 @@ mod tests {
     fn pattern_length_sums_event_offsets() {
         use crate::vm::value::{DurationRepr, PatternEvent, PatternValue};
 
-        // Pattern: C4:1 >> D4:2 >> r:1 — total = 4 beats.
+        // Musical notation (Tier 2.3): a bare integer `:N` is a 1/N note ⇒ 4/N
+        // beats. Pattern `C4:4 >> D4:2 >> r:4` is a quarter note (1 beat) then a
+        // half note (2 beats) then a quarter rest (1 beat) — total 4 beats. The
+        // offsets advance by each note's musical length. (Previously this used
+        // `:1 >> :2 >> :1` under the old "integer = N beats" convention, which
+        // also summed to 4; the integer values are updated to the musical
+        // tokens that yield the same 4-beat total.)
         let pattern = PatternValue {
             elements: vec![
                 PatternEvent::Note {
                     pitch: Value::Int(60),
-                    duration: Value::Int(1),
+                    duration: Value::Int(4), // quarter note = 1 beat
                     velocity: 0.8,
                     offset: 0.0,
                 pan: None,
                 },
                 PatternEvent::Note {
                     pitch: Value::Int(62),
-                    duration: Value::Int(2),
+                    duration: Value::Int(2), // half note = 2 beats
                     velocity: 0.8,
                     offset: 1.0,
                 pan: None,
                 },
                 PatternEvent::Rest {
-                    duration: Value::Int(1),
+                    duration: Value::Int(4), // quarter rest = 1 beat
                     offset: 3.0,
                 },
             ],

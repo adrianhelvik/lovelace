@@ -127,8 +127,10 @@ impl PatternEvaluator {
     fn value_to_beats(&self, value: &Value) -> f64 {
         match value {
             Value::Duration(repr) => self.duration_to_beats(repr),
-            Value::Float(f) => *f,
-            Value::Int(n) => *n as f64,
+            // Musical notation (Tier 2.3): a bare number `:N` is a 1/N note ⇒
+            // 4/N beats (`:4` = 1 beat). Matches the VM scheduler. Guard 0.
+            Value::Float(f) if *f != 0.0 => 4.0 / *f,
+            Value::Int(n) if *n != 0 => 4.0 / *n as f64,
             _ => 1.0, // Default to 1 beat
         }
     }

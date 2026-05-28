@@ -697,7 +697,7 @@ fn feature_seq_steps_at_correct_beat_interval() {
             node my_seq = seq([0.0, 1.0], 1)
             out = saw(@pitch) -> lpf_mod(200, my_seq, 800, 0.0)
         }
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -761,7 +761,7 @@ fn feature_mod_lfo() {
             node my_lfo = lfo(2, "sine")
             out = saw(@pitch) -> lpf_mod(1500, my_lfo, 500, 0.5)
         }
-        pattern p = { A3:8 }
+        pattern p = { A3:2/1 }
         track t { S plays p }
         section sec { t }
         song song1 { ctx tempo = 120; sec }
@@ -771,7 +771,7 @@ fn feature_mod_lfo() {
     // Static at LFO minimum cutoff (1500 - 500 = 1000 Hz).
     let lo_src = r#"
         synth S = saw(@pitch) -> lpf(1000hz, 0.5)
-        pattern p = { A3:8 }
+        pattern p = { A3:2/1 }
         track t { S plays p }
         section sec { t }
         song song1 { ctx tempo = 120; sec }
@@ -781,7 +781,7 @@ fn feature_mod_lfo() {
     // Static at LFO maximum cutoff (1500 + 500 = 2000 Hz).
     let hi_src = r#"
         synth S = saw(@pitch) -> lpf(2000hz, 0.5)
-        pattern p = { A3:8 }
+        pattern p = { A3:2/1 }
         track t { S plays p }
         section sec { t }
         song song1 { ctx tempo = 120; sec }
@@ -1433,8 +1433,8 @@ fn timing_sections_play_in_sequence() {
 fn timing_tempo_restore_between_sections() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p1 = { A4:4 }
-        pattern p2 = { E5:4 }
+        pattern p1 = { A4:1 }
+        pattern p2 = { E5:1 }
         track t1 { S plays p1 }
         track t2 { S plays p2 }
         section sec1 {
@@ -1489,8 +1489,8 @@ fn timing_tempo_restore_between_sections() {
 fn timing_cross_tempo_section_offset() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern silence = { r:4 }
-        pattern melody  = { A4:4 }
+        pattern silence = { r:1 }
+        pattern melody  = { A4:1 }
         track quiet  { S plays silence }
         track melodic { S plays melody  }
         section sec1 {
@@ -1523,7 +1523,8 @@ fn timing_cross_tempo_section_offset() {
 
 /// Same section played multiple times in a song must be correctly offset.
 ///
-/// Pattern: A4:1 (0.5 s) followed by a 1-beat rest (0.5 s) at 120 BPM.
+/// Pattern: A4:4 (a quarter note = 1 beat = 0.5 s) followed by a 1-beat rest
+/// (r:4, 0.5 s) at 120 BPM. (`:4` is musical notation: a 1/4 note = 1 beat.)
 /// When the section is repeated three times the expected layout is:
 ///
 ///   0.0–0.5 s : audible (note 1)
@@ -1539,7 +1540,7 @@ fn timing_cross_tempo_section_offset() {
 fn timing_repeated_section_offset() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { A4:1 >> r:1 }
+        pattern p = { A4:4 >> r:4 }
         track t { S plays p }
         section sec { t }
         song s { ctx tempo = 120; sec >> sec >> sec }
@@ -1640,7 +1641,7 @@ fn composition_per_section_time_sig() {
 fn composition_per_section_tempo() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p_long = { A4:4 }
+        pattern p_long = { A4:1 } // whole note = 4 beats (musical notation)
         track t1 { S plays p_long }
         section sec1 {
             ctx tempo = 80
@@ -1802,15 +1803,17 @@ fn error_pan_non_numeric_argument() {
 /// `fade_in(N)` scales each note's velocity by `offset / N` (clamped to 1).
 /// To be detectable we need multiple notes spread across time:
 ///   8 quarter-notes at 120 BPM → offsets 0..7 beats (0..3.5 s).
-///   fade_in(4) → notes at offset 0 get velocity×0, at offset 4+ get velocity×1.
+///   fade_in(4beats) → notes at offset 0 get velocity×0, offset 4+ get velocity×1.
+///   (Notes are quarter notes `:4` = 1 beat; the fade window uses the explicit
+///   `4beats` unit so it stays 4 beats wide under musical notation.)
 ///
 /// We compare per-beat RMS windows: first beat (~silent) vs last 2 beats (full).
 #[test]
 fn feature_pattern_fade_in() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { C4:1 >> D4:1 >> E4:1 >> F4:1 >> G4:1 >> A4:1 >> B4:1 >> C5:1 }
-        pattern pf = p |> fade_in(4)
+        pattern p = { C4:4 >> D4:4 >> E4:4 >> F4:4 >> G4:4 >> A4:4 >> B4:4 >> C5:4 }
+        pattern pf = p |> fade_in(4beats)
         track t { S plays pf }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -1838,14 +1841,16 @@ fn feature_pattern_fade_in() {
 
 /// fade_out — the end of a faded-out pattern must be quieter than the start.
 ///
-/// `fade_out(N)` scales velocity by `(pattern_end - offset) / N`.
-/// Same 8-note pattern; fade_out(4) makes the LAST beats near-silent.
+/// `fade_out(N beats)` scales velocity by `(pattern_end - offset) / N`.
+/// Same 8-note pattern (quarter notes `:4`); fade_out(4beats) makes the LAST
+/// 4 beats near-silent. (`:4` = a 1/4 note = 1 beat in musical notation; the
+/// fade argument uses the explicit `4beats` unit so it stays 4 beats wide.)
 #[test]
 fn feature_pattern_fade_out() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { C4:1 >> D4:1 >> E4:1 >> F4:1 >> G4:1 >> A4:1 >> B4:1 >> C5:1 }
-        pattern pf = p |> fade_out(4)
+        pattern p = { C4:4 >> D4:4 >> E4:4 >> F4:4 >> G4:4 >> A4:4 >> B4:4 >> C5:4 }
+        pattern pf = p |> fade_out(4beats)
         track t { S plays pf }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -1910,13 +1915,13 @@ fn feature_env_adsr_release() {
             node amp_env = adsr(0.01, 0.05, 0.8, 0.4)
             out = sine(@pitch)
         }
-        pattern p = { A4:1 }
+        pattern p = { A4:4 }
         track t { S plays p }
         section sec { t }
         song s { ctx tempo = 120; sec }
         play(s)
     "#;
-    // At 120 BPM: 1-beat note = 0.5 s, then release (0.4 s)
+    // At 120 BPM: 1-beat note (a quarter note `:4`) = 0.5 s, then release (0.4 s)
     let s = render(source, 2.0);
 
     let ch = 2usize;
@@ -1945,8 +1950,9 @@ fn feature_env_adsr_release() {
 /// shift the off-beat notes, producing a signal measurably different from the
 /// straight (unswung) version.
 ///
-/// Uses `:0.5`-beat notes so every other note falls on an odd eighth position
-/// (offsets 0.5, 1.5, …) and gets delayed by `0.8 * 0.25 = 0.2` beats.
+/// Uses eighth notes (`:8` = a 1/8 note = 0.5 beats in musical notation) so
+/// every other note falls on an odd eighth position (offsets 0.5, 1.5, …) and
+/// gets delayed by `0.8 * 0.25 = 0.2` beats.
 #[test]
 fn feature_pattern_swing() {
     let make = |use_swing: bool| {
@@ -1954,7 +1960,7 @@ fn feature_pattern_swing() {
                         else          { "track t { S plays p }" };
         format!(r#"
             synth S = sine(@pitch)
-            pattern p = {{ A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 }}
+            pattern p = {{ A4:8 >> B4:8 >> A4:8 >> B4:8 >> A4:8 >> B4:8 >> A4:8 >> B4:8 }}
             {transform}
             section sec {{ t }}
             song s {{ ctx tempo = 120; sec }}
@@ -1991,7 +1997,7 @@ fn feature_pattern_quantize() {
     // then quantize back.  The quantized render must differ from the swing-only.
     let make = |transforms: &str| format!(r#"
         synth S = sine(@pitch)
-        pattern p = {{ A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 >> A4:0.5 >> B4:0.5 }}
+        pattern p = {{ A4:8 >> B4:8 >> A4:8 >> B4:8 >> A4:8 >> B4:8 >> A4:8 >> B4:8 }}
         {transforms}
         section sec {{ t }}
         song s {{ ctx tempo = 120; sec }}
@@ -2892,7 +2898,7 @@ fn feature_fx_bitcrush() {
 fn feature_fx_bitcrush_bit_depth_reduces_crest_factor() {
     let make = |bits: u32| format!(r#"
         synth S = sine(@pitch) -> bitcrush({bits}, 1, 1.0)
-        pattern p = {{ A4:4 }}
+        pattern p = {{ A4:1 }}
         track t {{ S plays p }}
         section sec {{ t }}
         song s {{ ctx tempo = 120; sec }}
@@ -3370,7 +3376,7 @@ fn feature_chord_attribute_pan() {
 fn feature_volume_curve_fade_out() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { A4:1 >> A4:1 >> A4:1 >> A4:1 }
+        pattern p = { A4:4 >> A4:4 >> A4:4 >> A4:4 }
         track t { S plays p }
         section sec { t |> volume(line { 0: 1.0, 1bars: 0.0 }) }
         song s { ctx tempo = 120; sec }
@@ -3409,7 +3415,7 @@ fn feature_volume_curve_fade_out() {
 fn feature_pan_curve_sweep() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { A4:1 >> A4:1 >> A4:1 >> A4:1 }
+        pattern p = { A4:4 >> A4:4 >> A4:4 >> A4:4 }
         track t { S plays p }
         section sec { t |> pan(line { 0: -1.0, 1bars: 1.0 }) }
         song s { ctx tempo = 120; sec }
@@ -3527,7 +3533,7 @@ fn feature_track_level_delay_feedback_accumulates() {
     // Short note (1 beat at 120 BPM = 0.5 s), 80 ms delay.
     let make = |feedback: f32| format!(r#"
         synth S = sine(@pitch)
-        pattern p = {{ A4:1 }}
+        pattern p = {{ A4:4 }}
         track t {{ S plays p -> delay(0.080, {feedback}, 0.5) }}
         section sec {{ t }}
         song s {{ ctx tempo = 120; sec }}
@@ -3620,7 +3626,7 @@ fn feature_pattern_silence_mutes_first_n_beats() {
     // beats 0 and 1 (the first two notes) and leaves beats 2 and 3 audible.
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { A4:1 * 4 }
+        pattern p = { A4:4 * 4 }
         pattern ps = p |> silence(2)
         track t { S plays ps }
         section sec { t }
@@ -4120,7 +4126,7 @@ fn feature_env_adsr_decay_and_sustain() {
             node amp_env = adsr(0.1, 0.4, 0.3, 0.3)
             out = sine(@pitch)
         }
-        pattern p = { A4:4 }
+        pattern p = { A4:1 } // whole note = 4 beats = 2 s at 120 BPM (musical notation)
         track t { S plays p }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -4718,7 +4724,7 @@ fn feature_rapid_same_pitch_retrigger() {
 fn feature_lfo_rate_controls_modulation_frequency() {
     let make = |rate: u32| format!(r#"
         synth S = sine(@pitch)
-        pattern p = {{ A4:8 }}
+        pattern p = {{ A4:2/1 }}
         track t {{ S plays p -> tremolo({rate}, 1.0, 1.0) }}
         section sec {{ t }}
         song s {{ ctx tempo = 60; sec }}
@@ -4923,7 +4929,7 @@ fn feature_pitch_transpose_octave_up() {
 fn timing_rest_duration_at_60_bpm() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { r:1 >> A4:1 }
+        pattern p = { r:4 >> A4:4 }
         track t { S plays p }
         section sec { t }
         song s { ctx tempo = 60; sec }
@@ -5197,7 +5203,8 @@ fn feature_voice_pool_pitch_changes() {
 
 /// Notes in a melodic sequence are placed at the correct sample positions.
 ///
-/// At 120 BPM each beat = 0.5 s. A pattern { A4:1 >> r:1 >> C5:1 } places:
+/// At 120 BPM each beat = 0.5 s. A pattern { A4:4 >> r:4 >> C5:4 } places three
+/// quarter notes (`:4` = a 1/4 note = 1 beat each, musical notation):
 ///   - A4 at 0.0 s
 ///   - rest at 0.5 s
 ///   - C5 at 1.0 s
@@ -5206,7 +5213,7 @@ fn feature_voice_pool_pitch_changes() {
 fn feature_melodic_sequence_timing() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { A4:1 >> r:1 >> C5:1 }
+        pattern p = { A4:4 >> r:4 >> C5:4 }
         track t { S plays p }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -5394,10 +5401,11 @@ fn feature_eq_peak_boosts_target_band() {
 /// just after the echo is expected and verify it's clearly above silence.
 #[test]
 fn feature_delay_echo_timing() {
-    // 240 BPM → 1 beat = 0.25 s. A4:1 = 0.25 s note. Delay = 100 ms.
+    // 240 BPM → 1 beat = 0.25 s. A4:4 (a quarter note = 1 beat) = 0.25 s note,
+    // then a 7-beat rest (r:7/4). Delay = 100 ms.
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { A4:1 >> r:7 }
+        pattern p = { A4:4 >> r:7/4 }
         track t { S plays p -> delay(0.100, 0.0, 0.9) }
         section sec { t }
         song s { ctx tempo = 240; sec }
@@ -5633,7 +5641,7 @@ fn feature_bpf_passes_center_rejects_offcenter() {
 fn feature_fade_in_velocities_ramp_up() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { A4:1 >> A4:1 >> A4:1 >> A4:1 }
+        pattern p = { A4:4 >> A4:4 >> A4:4 >> A4:4 }
         track t { S plays p }
         section sec { t |> fade_in(2beats) }
         song s { ctx tempo = 120; sec }
@@ -5694,7 +5702,7 @@ fn feature_fade_in_velocities_ramp_up() {
 fn feature_transpose_curve_pitch_sweep() {
     let source = r#"
         synth S = sine(@pitch) -> hpf(700hz, 0.0)
-        pattern p = { A4:1 >> A4:1 >> A4:1 >> A4:1 }
+        pattern p = { A4:4 >> A4:4 >> A4:4 >> A4:4 }
         track t { S plays p }
         section sec { t |> transpose(line { 0: 0, 1bars: 24 }) }
         song s { ctx tempo = 120; sec }
@@ -5774,7 +5782,7 @@ fn feature_melodic_sequence_pitch_change() {
 fn feature_delay_feedback_decaying_echoes() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { A4:1 >> r:15 }
+        pattern p = { A4:4 >> r:15/4 }
         track t { S plays p -> delay(0.200, 0.8, 0.8) }
         section sec { t }
         song s { ctx tempo = 240; sec }
@@ -5865,7 +5873,7 @@ fn feature_two_tracks_independent_effects() {
 fn feature_reverb_room_size_tail_length() {
     let large_room = r#"
         synth S = sine(@pitch)
-        pattern p = { A4:1 >> r:7 }
+        pattern p = { A4:4 >> r:7/4 }
         track t { S plays p -> reverb(0.95, 0.1, 0.9) }
         section sec { t }
         song s { ctx tempo = 200; sec }
@@ -5873,7 +5881,7 @@ fn feature_reverb_room_size_tail_length() {
     "#;
     let small_room = r#"
         synth S = sine(@pitch)
-        pattern p = { A4:1 >> r:7 }
+        pattern p = { A4:4 >> r:7/4 }
         track t { S plays p -> reverb(0.2, 0.1, 0.9) }
         section sec { t }
         song s { ctx tempo = 200; sec }
@@ -5904,12 +5912,13 @@ fn feature_reverb_room_size_tail_length() {
 /// A note gated for 4 beats at 60 BPM (= 4 s) must still be audible at 3.5 s.
 ///
 /// The gate should remain open for the full 4-beat duration. A bug that closes
-/// the gate early (e.g., at 1 beat) would produce silence at 3.5 s.
+/// the gate early (e.g., at 1 beat) would produce silence at 3.5 s. The note is
+/// a whole note `A4:1` (= 4 beats in musical notation).
 #[test]
 fn feature_note_gate_full_duration() {
     let source = r#"
         synth S = sine(@pitch)
-        pattern p = { A4:4 }
+        pattern p = { A4:1 }
         track t { S plays p }
         section sec { t }
         song s { ctx tempo = 60; sec }
@@ -5925,7 +5934,7 @@ fn feature_note_gate_full_duration() {
 
     assert!(
         rms_mid > 0.002,
-        "A4:4 at 60 BPM should be audible at 3.5 s (gate has not closed yet); \
+        "A4:1 (4-beat whole note) at 60 BPM should be audible at 3.5 s (gate not closed yet); \
          rms={rms_mid:.5}"
     );
 }
@@ -6048,7 +6057,7 @@ fn feature_chorus_depth_creates_variation() {
     // depth=0, mix=0.5: fixed 20-sample delay — static comb filter.
     let no_chorus = r#"
         synth S = saw(@pitch)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p -> chorus(3, 0, 0.5) }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6057,7 +6066,7 @@ fn feature_chorus_depth_creates_variation() {
     // depth=20, mix=0.5: LFO sweeps delay 20→40 samples at 3 Hz — moving comb.
     let deep_chorus = r#"
         synth S = saw(@pitch)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p -> chorus(3, 20, 0.5) }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6113,7 +6122,7 @@ fn feature_flanger_depth_changes_signal() {
     // depth=0: fixed delay (no LFO sweep)
     let flat = r#"
         synth S = saw(@pitch)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p -> flanger(0.5, 0.0, 0.0) }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6122,7 +6131,7 @@ fn feature_flanger_depth_changes_signal() {
     // depth=1.0: full sweep, feedback=0 so only the delay varies
     let swept = r#"
         synth S = saw(@pitch)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p -> flanger(0.5, 1.0, 0.0) }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6224,7 +6233,7 @@ fn feature_phaser_modifies_signal() {
     // Dry reference: saw with no phaser.
     let dry_src = r#"
         synth S = saw(@pitch)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6233,7 +6242,7 @@ fn feature_phaser_modifies_signal() {
     // Phased: 6 stages, 0.5 Hz sweep, depth=0.8 — noticeable effect.
     let wet_src = r#"
         synth S = saw(@pitch) -> phaser(0.5, 0.8, 6)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6381,7 +6390,7 @@ fn feature_doubler_depth_changes_signal() {
     // depth=0: both delay taps fixed (only the ±1.5 ms static spread).
     let flat = r#"
         synth S = saw(@pitch)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p -> doubler(0.024, 0.0, 0.5, 1.0) }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6390,7 +6399,7 @@ fn feature_doubler_depth_changes_signal() {
     // depth=0.01: LFO sweeps taps by ±10 ms → clearly modulated.
     let deep = r#"
         synth S = saw(@pitch)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p -> doubler(0.024, 0.01, 0.5, 1.0) }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6485,7 +6494,7 @@ fn feature_stutter_reverse_differs_from_forward() {
     // Forward stutter: segment plays in its original order.
     let fwd = r#"
         synth S = saw(@pitch)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p -> stutter(0.05, 0.1, 0, 1.0) }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6494,7 +6503,7 @@ fn feature_stutter_reverse_differs_from_forward() {
     // Reverse stutter (direction=1): segment plays backwards.
     let rev = r#"
         synth S = saw(@pitch)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p -> stutter(0.05, 0.1, 1, 1.0) }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6541,7 +6550,7 @@ fn feature_bitcrush_rate_reduction_changes_signal() {
     // No rate reduction: clean 44.1 kHz processing, 16-bit resolution.
     let clean = r#"
         synth S = saw(@pitch)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p -> bitcrush(16, 1, 1.0) }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6550,7 +6559,7 @@ fn feature_bitcrush_rate_reduction_changes_signal() {
     // Heavy rate reduction: effective SR ≈ 5512 Hz → aliasing of saw harmonics.
     let crushed = r#"
         synth S = saw(@pitch)
-        pattern p = { A4:8 }
+        pattern p = { A4:2/1 }
         track t { S plays p -> bitcrush(16, 8, 1.0) }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6644,15 +6653,16 @@ fn feature_rng_seed_determinism() {
 /// few milliseconds.  At 120 BPM there are 2 beats per second, so beat 2 is at
 /// 0.5 s and beat 3 is at 1.0 s.
 ///
-/// The kick pattern `{ kick:1 }` fires on beat 1.  With a `>> r:3` rest the
-/// kick is silent for the remaining 3 beats.  We verify:
+/// The kick pattern `{ C2:4 }` (a quarter note = 1 beat) fires on beat 1.  With
+/// a `>> r:3/4` (3-beat) rest the kick is silent for the remaining 3 beats.
+/// We verify:
 ///   (a) Peak energy in the first 50 ms (beat 1 attack transient).
 ///   (b) Near-silence at 0.6–0.9 s (well inside the rest period).
 #[test]
 fn feature_drum_kick_fires_at_beat_one() {
     let source = r#"
         synth K = sine(@pitch) -> lpf(200hz, 0.3)
-        pattern k = { C2:1 >> r:3 }
+        pattern k = { C2:4 >> r:3/4 }
         track t { K plays k }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -6860,8 +6870,8 @@ fn feature_duck_reduces_target_on_trigger() {
     let src = r#"
         synth Kick = sine(@pitch)
         synth Bass = saw(@pitch) -> lpf(600hz, 0.0)
-        pattern kp = { C2:1 >> r:3 }
-        pattern bp = { C4:4 }
+        pattern kp = { C2:4 >> r:3/4 }
+        pattern bp = { C4:1 }
         track kick_track { Kick plays kp }
         track bass_track { Bass plays bp }
         bus kick_bus {
@@ -7022,7 +7032,7 @@ fn feature_seq_glide_smooths_step_transitions() {
                 node step = seq([0.0, 1.0], 1, {glide})
                 out = saw(@pitch) -> lpf_mod(200, step, 800, 0.0)
             }}
-            pattern p = {{ A4:8 }}
+            pattern p = {{ A4:2/1 }}
             track t {{ S plays p }}
             section sec {{ t }}
             song s {{ ctx tempo = 120; sec }}
@@ -7143,7 +7153,7 @@ fn feature_seq_oneshot_holds_final_value() {
             node step = seq([0.0, 1.0, 0.0, 1.0], 0.5, 0.0, 3)
             out = saw(@pitch) -> lpf_mod(200, step, 800, 0.0)
         }
-        pattern p = { A4:16 }
+        pattern p = { A4:2/1 }
         track t { S plays p }
         section sec { t }
         song s { ctx tempo = 120; sec }
