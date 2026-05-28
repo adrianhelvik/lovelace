@@ -16,6 +16,9 @@ pub enum EnvCurve {
     Exponential,
     /// Logarithmic curve (slow start, fast end for attack; slow start for decay/release).
     Logarithmic,
+    /// Step (sample-and-hold): the value HOLDS at the earlier breakpoint until
+    /// the next breakpoint's time, then jumps. No interpolation between points.
+    Step,
 }
 
 impl EnvCurve {
@@ -23,6 +26,7 @@ impl EnvCurve {
         match s.to_lowercase().as_str() {
             "exp" | "exponential" => EnvCurve::Exponential,
             "log" | "logarithmic" => EnvCurve::Logarithmic,
+            "step" | "hold" => EnvCurve::Step,
             _ => EnvCurve::Linear,
         }
     }
@@ -169,6 +173,14 @@ impl Adsr {
                     let scaled = (1.0 - t) * (TAU.exp() - 1.0) + 1.0;
                     scaled.ln() / TAU
                 }
+            }
+            EnvCurve::Step => {
+                // Sample-and-hold: hold the starting level for the whole stage,
+                // jumping only when the stage completes. Attack returns the
+                // level-fraction (held at 0); decay/release returns the
+                // remaining amount (held at 1.0 = no movement). The stage-end
+                // logic in `process` snaps to the target level on completion.
+                if is_attack { 0.0 } else { 1.0 }
             }
         }
     }
@@ -749,6 +761,14 @@ impl CurveEnvelope {
             let (t0, v0) = self.points[i];
             let (t1, v1) = self.points[i + 1];
             if time >= t0 && time < t1 {
+                // Step (sample-and-hold): the value HOLDS at the earlier
+                // breakpoint for the whole segment, jumping to the next value
+                // exactly at the next breakpoint's time. `time < t1` above means
+                // we never reach `t1` here, so holding at `v0` gives the jump at
+                // `t1` (handled by the `time >= last.0` / next-segment branches).
+                if self.easing == EnvCurve::Step {
+                    return v0;
+                }
                 let linear_t = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (time - t0) / (t1 - t0) };
                 let shaped_t = self.shape(linear_t, v1 >= v0);
                 return v0 + (v1 - v0) * shaped_t;
@@ -778,6 +798,10 @@ impl CurveEnvelope {
                     1.0 - scaled.ln() / TAU
                 }
             }
+            // Step is short-circuited in `interpolate` (returns `v0` directly,
+            // never reaching here), but handle it for exhaustiveness: a shaped
+            // fraction of 0.0 holds the value at the earlier breakpoint.
+            EnvCurve::Step => 0.0,
         }
     }
 }
@@ -851,6 +875,52 @@ mod tests {
 
         // After 100ms attack, should be at or near 1.0
         assert!(output[4409] > 0.9);
+    }
+
+    #[test]
+    fn test_curve_step_holds_then_jumps() {
+        // Two breakpoints: t=0 -> 0.0, t=1.0s -> 1.0. Step easing must HOLD at
+        // the earlier value (0.0) for the whole open interval [0, 1.0), then
+        // jump to 1.0 exactly at t=1.0 — never the linear midpoint (0.5).
+        let env = CurveEnvelope::new(vec![(0.0, 0.0), (1.0, 1.0)], EnvCurve::Step);
+
+        // Strictly between breakpoints: held at the earlier value, NOT 0.5.
+        assert_eq!(env.value_at(0.25), 0.0, "step holds at earlier value at 25%");
+        assert_eq!(env.value_at(0.5), 0.0, "step holds at earlier value at midpoint (not 0.5 linear)");
+        assert_eq!(env.value_at(0.999), 0.0, "step still held just before the next breakpoint");
+
+        // At and after the next breakpoint: jumped to the later value.
+        assert_eq!(env.value_at(1.0), 1.0, "step jumps exactly at the breakpoint time");
+        assert_eq!(env.value_at(2.0), 1.0, "step holds the last value after the end");
+
+        // At the very start it sits on the first value.
+        assert_eq!(env.value_at(0.0), 0.0, "step starts on the first value");
+
+        // Contrast: Linear at the midpoint interpolates to 0.5 — proving the
+        // step branch genuinely changes behaviour and isn't a no-op.
+        let lin = CurveEnvelope::new(vec![(0.0, 0.0), (1.0, 1.0)], EnvCurve::Linear);
+        assert_eq!(lin.value_at(0.5), 0.5, "linear interpolates to the midpoint");
+    }
+
+    #[test]
+    fn test_curve_step_multi_segment() {
+        // Three breakpoints, each segment holds its own left value.
+        let env = CurveEnvelope::new(
+            vec![(0.0, 0.2), (1.0, 0.8), (2.0, 0.5)],
+            EnvCurve::Step,
+        );
+        assert_eq!(env.value_at(0.5), 0.2, "first segment holds 0.2");
+        assert_eq!(env.value_at(1.0), 0.8, "jumps to 0.8 at t=1.0");
+        assert_eq!(env.value_at(1.5), 0.8, "second segment holds 0.8");
+        assert_eq!(env.value_at(2.0), 0.5, "jumps to 0.5 at t=2.0");
+    }
+
+    #[test]
+    fn test_env_curve_from_str_step() {
+        assert_eq!(EnvCurve::from_str("step"), EnvCurve::Step);
+        assert_eq!(EnvCurve::from_str("hold"), EnvCurve::Step);
+        assert_eq!(EnvCurve::from_str("STEP"), EnvCurve::Step);
+        assert_eq!(EnvCurve::from_str("linear"), EnvCurve::Linear);
     }
 
     #[test]

@@ -535,6 +535,10 @@ pub enum CurveKind {
     /// Logarithmic easing (`curve(logarithmic) { … }`): slow start, fast end
     /// when rising. Runtime: `EnvCurve::Logarithmic`.
     Logarithmic,
+    /// Step / sample-and-hold (`curve(step) { … }`): the value HOLDS at this
+    /// breakpoint until the next breakpoint's time, then jumps. Runtime:
+    /// `EnvCurve::Step`. Used for stepped/quantised automation.
+    Step,
 }
 
 impl CurveKind {
@@ -545,6 +549,7 @@ impl CurveKind {
             CurveKind::Linear => None,
             CurveKind::Exponential => Some("exponential"),
             CurveKind::Logarithmic => Some("logarithmic"),
+            CurveKind::Step => Some("step"),
         }
     }
 }
@@ -4930,5 +4935,48 @@ mod tests {
         ];
         let env = automation_curve_lace(Some(&pts), 1.0, 4.0).unwrap();
         assert!(env.starts_with("curve(\"logarithmic\") {"), "first non-linear segment wins: {env}");
+    }
+
+    /// Step automation (Tier 2.4, sample-and-hold): must emit `curve("step")`,
+    /// parse under the lovelace parser, and render non-silent. The runtime's
+    /// `EnvCurve::from_str("step")` holds each value until the next breakpoint.
+    #[test]
+    fn step_curve_emits_and_renders() {
+        let mut s = three_note_session();
+        s.tracks[0].automation.insert(
+            "volume".into(),
+            vec![
+                AutoPoint { beat: 0.0, value: 0.3, curve: CurveKind::Step },
+                AutoPoint { beat: 4.0, value: 0.9, curve: CurveKind::Step },
+                AutoPoint { beat: 8.0, value: 0.6, curve: CurveKind::Step },
+            ],
+        );
+        let lace = s.to_lace().expect("emit must succeed");
+        assert!(
+            lace.contains("|> volume(curve(\"step\") {"),
+            "step automation must emit a curve(step) envelope:\n{lace}"
+        );
+        assert!(!lace.contains("volume(line {"), "step must NOT degrade to line: {lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "curve(step) must parse: {:#?}\n{lace}", parsed.errors);
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None };
+        let out = render_to_samples(&lace, &cfg).unwrap();
+        assert!(out.iter().any(|x| x.abs() > 0.01), "step-curve render silent:\n{lace}");
+    }
+
+    /// `.lvld` round-trip for Step: serde emits `"curve":"step"`, re-imports
+    /// back to `CurveKind::Step`, and a legacy blob (no `curve` field) still
+    /// defaults to `Linear` — no `.lvld` break.
+    #[test]
+    fn step_curve_kind_survives_lvld_serde() {
+        let p = AutoPoint { beat: 1.0, value: 0.5, curve: CurveKind::Step };
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"curve\":\"step\""), "step must serialize snake_case: {json}");
+        let back: AutoPoint = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.curve, CurveKind::Step, "step kind must round-trip through serde");
+
+        // Legacy blob without the `curve` field → defaults to Linear (no break).
+        let legacy: AutoPoint = serde_json::from_str(r#"{"beat":2.0,"value":0.9}"#).unwrap();
+        assert_eq!(legacy.curve, CurveKind::Linear, "older .lvld points must default to Linear");
     }
 }
