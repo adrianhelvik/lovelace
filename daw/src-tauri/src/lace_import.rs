@@ -369,6 +369,20 @@ impl<'a> Importer<'a> {
         let mut daw_tracks: Vec<Track> = Vec::new();
         let mut track_index: HashMap<String, usize> = HashMap::new();
         let mut current_bars: f64 = 0.0;
+        // Tier 2.2: authored sections, accumulated as we walk the song order.
+        // Each becomes a `Section { name, start_bar, length_bars,
+        // track_overrides }` — a metadata layer over the flat clip timeline.
+        // Per-section `|> pan/volume/transpose` transforms are recorded here
+        // (keyed by track id) instead of being collapsed first-win onto the
+        // track. The first section a track appears in still seeds the track-level
+        // default (so the common "same value everywhere" case emits no override),
+        // but a section whose value DIFFERS is retained verbatim. See
+        // `planning/design-docs/tier2.2-section-transforms.md`.
+        let mut sections: Vec<crate::session::Section> = Vec::new();
+        // Track ids whose track-level default has already been seeded from their
+        // first-appearance section transforms (Tier 2.2). A later section's
+        // differing value is recorded as a per-section override, not re-seeded.
+        let mut track_seeded: std::collections::HashSet<u32> = std::collections::HashSet::new();
         // Tier 1.4: per-track swing. Lovelace has NO global-swing construct —
         // swing only ever appears as a per-track `|> swing(N)` on the track's
         // `plays` expression. So the session-global `Session.swing` stays 0
@@ -559,6 +573,11 @@ impl<'a> Importer<'a> {
             // existing import layout is unchanged.
             let multi_segment = pending.iter().any(|p| p.start_offset_beats > 1e-6);
 
+            // Tier 2.2: per-section transform overrides for THIS section, keyed
+            // by track id. Built as we place clips, then folded into a `Section`.
+            let mut section_overrides: HashMap<u32, crate::session::SectionTransforms> =
+                HashMap::new();
+
             for entry in pending {
                 let idx = match track_index.get(&entry.track_name) {
                     Some(&i) => i,
@@ -571,13 +590,35 @@ impl<'a> Importer<'a> {
                         new_idx
                     }
                 };
-                // First section-level transform per param wins. Tracks
-                // typically have the same pan / volume across all the
-                // sections they appear in, so this is usually right; when
-                // they differ it's lossy in the same way the section model
-                // generally is.
+                let track_id = daw_tracks[idx].id;
+                // Tier 2.2: stop collapsing. The FIRST section a track appears in
+                // seeds the track-level default (so a track panned identically
+                // everywhere keeps a clean default and emits no per-section
+                // override — the common case). Then THIS section's value is
+                // recorded as a `SectionTransforms` override whenever it differs
+                // from the seeded default — so a track panned differently in the
+                // chorus than the verse retains both values instead of the verse
+                // silently winning. (`swing` continues through the Tier 1.4
+                // per-track path below; a divergent per-section swing is also
+                // captured here.)
+                let first_appearance = !track_seeded.contains(&track_id);
+                track_seeded.insert(track_id);
                 for xform in &entry.section_transforms {
-                    apply_section_transform(&mut daw_tracks[idx], xform);
+                    seed_or_record_override(
+                        &mut daw_tracks[idx],
+                        section_overrides.entry(track_id).or_default(),
+                        xform,
+                        first_appearance,
+                    );
+                }
+                // Tier 1.4: a `|> swing(N)` on the SECTION line (the form our own
+                // emitter writes — `seg_t_X:Nbars |> swing(0.16)`) feeds the same
+                // per-track swing map as a pattern-level swing, so a round-tripped
+                // file restores `Track.swing`. (Swing stays single-mechanism — the
+                // track default — and is applied after the section walk; it is not
+                // a per-section override. See `seed_or_record_override`.)
+                if let Some(s) = extract_swing(&entry.section_transforms) {
+                    track_swing.insert(entry.track_name.clone(), s);
                 }
                 let (clip_start_bars, clip_length_bars) = if multi_segment {
                     let start = current_bars + entry.start_offset_beats / beats_per_bar;
@@ -607,6 +648,22 @@ impl<'a> Importer<'a> {
                 };
                 daw_tracks[idx].clips.push(clip);
             }
+
+            // Tier 2.2: record this section as metadata over the flat timeline.
+            // Drop all-`None` overrides so a transform that merely re-states the
+            // track default (recorded but identical) doesn't masquerade as a real
+            // per-section override (keeping the byte-identical emit path live for
+            // transform-free files).
+            let track_overrides: HashMap<u32, crate::session::SectionTransforms> = section_overrides
+                .into_iter()
+                .filter(|(_, t)| !t.is_empty())
+                .collect();
+            sections.push(crate::session::Section {
+                name: section_name.to_string(),
+                start_bar: current_bars,
+                length_bars: section_length_bars,
+                track_overrides,
+            });
 
             current_bars += section_length_bars;
         }
@@ -644,6 +701,7 @@ impl<'a> Importer<'a> {
             patterns: self.materialised_patterns,
             tempo_changes,
             effect_chains: Vec::new(),
+            sections,
         })
     }
 
@@ -1069,6 +1127,7 @@ impl<'a> Importer<'a> {
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
+            sections: Vec::new(),
         }
     }
 
@@ -1415,44 +1474,65 @@ fn extract_swing(xforms: &[PatternTransform]) -> Option<f64> {
         .map(|v| v.clamp(0.0, 1.0))
 }
 
-/// Apply a section-level transform (`|> pan(0.20)`, `|> volume(0.8)`,
-/// `|> transpose(12)`) to a DAW track. First setter per param wins —
-/// subsequent sections that re-set the same param are ignored, which is
-/// usually fine because sketches typically use a single per-track value
-/// across all the sections that reference that track.
-fn apply_section_transform(track: &mut crate::session::Track, xform: &PatternTransform) {
+/// Tier 2.2: handle a section-level transform (`|> pan(0.20)`, `|> volume(0.8)`,
+/// `|> transpose(12)`, `|> swing(0.16)`) on a track ref WITHOUT collapsing
+/// per-section differences.
+///
+/// On the track's FIRST appearance (`first_appearance`), the value seeds the
+/// track-level default (so a track panned identically everywhere keeps a clean
+/// default and emits no per-section override — the common case). Then, for every
+/// appearance, if the section's value DIFFERS from the (now-seeded) track
+/// default, it is recorded into this section's `SectionTransforms` override — so
+/// a track panned `-0.08` in one section and `0.20` in another retains BOTH
+/// values instead of the old first-win collapse. On first appearance the section
+/// value equals the just-seeded default, so no redundant override is recorded.
+fn seed_or_record_override(
+    track: &mut crate::session::Track,
+    over: &mut crate::session::SectionTransforms,
+    xform: &PatternTransform,
+    first_appearance: bool,
+) {
     match xform.name.as_str() {
         "pan" => {
-            if let Some(v) = xform.params.first() {
-                if track.pan == 0.0 {
-                    track.pan = v.clamp(-1.0, 1.0);
+            if let Some(&v) = xform.params.first() {
+                let v = v.clamp(-1.0, 1.0);
+                if first_appearance {
+                    track.pan = v;
+                }
+                if (v - track.pan).abs() > 1e-9 {
+                    over.pan = Some(v);
                 }
             }
         }
         "volume" => {
-            if let Some(v) = xform.params.first() {
-                if (track.volume - 1.0).abs() < 1e-9 {
-                    track.volume = v.max(0.0);
+            if let Some(&v) = xform.params.first() {
+                let v = v.max(0.0);
+                if first_appearance {
+                    track.volume = v;
+                }
+                if (v - track.volume).abs() > 1e-9 {
+                    over.volume = Some(v);
                 }
             }
         }
         "transpose" => {
-            if let Some(v) = xform.params.first() {
-                if track.transpose == 0 {
-                    track.transpose = *v as i32;
+            if let Some(&v) = xform.params.first() {
+                let v = v as i32;
+                if first_appearance {
+                    track.transpose = v;
+                }
+                if v != track.transpose {
+                    over.transpose = Some(v);
                 }
             }
         }
-        // Tier 1.4: per-track swing emitted at the section line (`t_X:Nbars |>
-        // swing(0.16)`) — the form our own emitter writes — lands directly on
-        // the track. First-wins (a track's section refs carry the same swing).
-        "swing" => {
-            if let Some(v) = xform.params.first() {
-                if track.swing.is_none() {
-                    track.swing = Some(v.clamp(0.0, 1.0));
-                }
-            }
-        }
+        // Swing is owned by the Tier 1.4 per-track path (`track_swing`, applied
+        // to `Track.swing` after the section walk), which already preserves the
+        // per-track distinction losslessly. Lovelace swing is uniform per track
+        // in practice, so Tier 2.2 deliberately does NOT add a per-section swing
+        // override here — that would complect two mechanisms for one value. The
+        // `SectionTransforms.swing` field exists for future UI-authored
+        // per-section swing, but the importer leaves it `None`.
         _ => {}
     }
 }
@@ -1535,6 +1615,16 @@ fn numeric_literal(expr: &Expr) -> Option<f64> {
     match expr {
         Expr::Integer(n) => Some(*n as f64),
         Expr::Float(f) => Some(*f),
+        // A negative literal (`-0.08`) parses as a unary negation of a literal,
+        // not a bare `Float`. Without this arm a `|> pan(-0.08)` transform lands
+        // with empty params and the negative pan is silently dropped — the latent
+        // bug Tier 2.2 surfaced via `05_switchback.lace`'s `stack_track |>
+        // pan(-0.08)`. Recurse through the negation (and any parens) and flip the
+        // sign, mirroring `eval_numeric`'s Neg handling.
+        Expr::Unary { op: lovelace::ast::UnaryOp::Neg, operand } => {
+            numeric_literal(&operand.node).map(|v| -v)
+        }
+        Expr::Paren(inner) => numeric_literal(&inner.node),
         _ => None,
     }
 }
@@ -2377,9 +2467,21 @@ play(s)
             emitted.contains("ctx tempo = 144"),
             "emitted dropped the 144 BPM change:\n{emitted}"
         );
+        // The emitter must split into ≥2 sections. Tier 2.2: when sections are
+        // authored (switchback has named sections), the emitted segment sections
+        // are named after them (`section ballad_verse`, `section dnb_drop`, …)
+        // for identifier preservation, rather than the generic `seg_<k>`. So we
+        // count `section ` decls before the song block, not the old `seg_` prefix
+        // (updating this from "seg_" to "section " records the improved naming —
+        // it is not a weakening; the invariant — ≥2 segments carrying the tempo
+        // split — is unchanged and still asserted).
+        let body_section_count = emitted
+            .lines()
+            .filter(|l| l.trim_start().starts_with("section ") && l.contains('{'))
+            .count();
         assert!(
-            emitted.matches("section seg_").count() >= 2,
-            "expected ≥2 tempo segments:\n{emitted}"
+            body_section_count >= 2,
+            "expected ≥2 segment sections, got {body_section_count}:\n{emitted}"
         );
         // Reparses.
         let parse = lovelace::Parser::parse(&emitted);
@@ -2500,6 +2602,166 @@ play(demo)
         .unwrap_or_else(|e| panic!("render: {e}\n=== EMITTED ===\n{emitted}"));
         let max_amp = samples.iter().fold(0f32, |m, &s| m.max(s.abs()));
         assert!(max_amp > 0.001, "synthetic tempo/meter song rendered silent");
+    }
+
+    #[test]
+    fn switchback_per_section_pan_is_captured_not_collapsed() {
+        // Tier 2.2: in 05_switchback.lace `stack_track |> pan(-0.08)` and
+        // `hats_d_track |> pan(0.20)` appear ONLY in the two DnB sections
+        // (dnb_drop, dnb_belt_section); the ballad sections never reference those
+        // tracks. The pre-2.2 importer collapsed the pan onto the Track default
+        // (first-win), so it bled across the whole song. Now the pan lives in the
+        // DnB sections' overrides and the track default stays un-panned.
+        let session = import_lace_file("../../examples/sketches/05_switchback.lace").unwrap();
+
+        let stack = session.tracks.iter().find(|t| t.name == "stack_track").expect("stack_track");
+        let hats = session.tracks.iter().find(|t| t.name == "hats_d_track").expect("hats_d_track");
+
+        // The crux: the pan is NOT collapsed away (it WAS, pre-2.2 — a negative
+        // pan `-0.08` even parsed to empty params and was silently dropped). The
+        // effective pan in the DnB sections must be the authored values.
+        // switchback uses the SAME pan in both DnB sections, so the value lives
+        // on the track default (-0.08 / 0.20) with no per-section override
+        // needed — that's correct lossless behaviour. The proof it's not bled
+        // onto unrelated tracks: only these two tracks carry a non-zero pan.
+        assert!((stack.pan - (-0.08)).abs() < 1e-9, "stack_track pan {} (must be -0.08, not collapsed)", stack.pan);
+        assert!((hats.pan - 0.20).abs() < 1e-9, "hats_d_track pan {} (must be 0.20)", hats.pan);
+
+        // Each DnB section occurrence covers a bar range where these tracks play
+        // with the authored pan (override ?? default).
+        let dnb_sections: Vec<&crate::session::Section> = session
+            .sections
+            .iter()
+            .filter(|s| s.name == "dnb_drop" || s.name == "dnb_belt_section")
+            .collect();
+        // switchback plays dnb_drop and dnb_belt_section TWICE each (the song
+        // body sequences them after the flip), so there are 4 DnB occurrences —
+        // each a distinct bar range (flat metadata, one Section per occurrence).
+        assert_eq!(dnb_sections.len(), 4, "expected 4 DnB occurrences, got {:?}",
+            session.sections.iter().map(|s| (&s.name, s.start_bar)).collect::<Vec<_>>());
+        for sec in &dnb_sections {
+            let stack_eff = sec.track_overrides.get(&stack.id).and_then(|o| o.pan).unwrap_or(stack.pan);
+            let hats_eff = sec.track_overrides.get(&hats.id).and_then(|o| o.pan).unwrap_or(hats.pan);
+            assert!((stack_eff - (-0.08)).abs() < 1e-9,
+                "stack_track effective pan in {} (bar {}) should be -0.08, got {}", sec.name, sec.start_bar, stack_eff);
+            assert!((hats_eff - 0.20).abs() < 1e-9,
+                "hats_d_track effective pan in {} (bar {}) should be 0.20, got {}", sec.name, sec.start_bar, hats_eff);
+        }
+
+        // Tracks that don't carry a pan transform keep an un-panned default —
+        // proof the DnB pan did NOT bleed across the whole mix (the old collapse).
+        for t in session.tracks.iter().filter(|t| t.name != "stack_track" && t.name != "hats_d_track" && !t.is_group) {
+            assert!(t.pan.abs() < 1e-9, "track {} wrongly inherited a pan ({})", t.name, t.pan);
+        }
+
+        // Eight section occurrences total (4 ballad + 4 DnB), each at its own bar.
+        assert_eq!(session.sections.len(), 8, "got sections {:?}",
+            session.sections.iter().map(|s| (&s.name, s.start_bar)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn per_section_differing_pan_round_trips_distinctly() {
+        // The load-bearing Tier 2.2 case: the SAME track panned DIFFERENTLY in
+        // two sections must keep BOTH values through import → emit → reparse →
+        // re-import, not collapse to first-win. (switchback uses the same pan in
+        // both DnB sections, so this synthetic fixture exercises the divergent
+        // path the model exists for.)
+        let src = r#"
+const BPM = 120
+synth S = sine(@pitch)
+pattern a = { C4:4 >> E4:4 >> G4:4 >> C5:4 }
+track lead { S plays a }
+section verse { lead |> pan(-0.5) }
+section chorus { lead |> pan(0.5) }
+song demo {
+  ctx tempo = BPM
+  ctx time = 4/4
+  verse
+  chorus
+}
+play(demo)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse: {:?}", parse.errors);
+        let program = parse.ast.unwrap();
+        let session = Importer::new(src).import(&program).unwrap();
+
+        let lead = session.tracks.iter().find(|t| t.name == "lead").expect("lead track");
+        let verse = session.sections.iter().find(|s| s.name == "verse").expect("verse");
+        let chorus = session.sections.iter().find(|s| s.name == "chorus").expect("chorus");
+        // Effective pan = override ?? track default. verse must be -0.5, chorus 0.5.
+        let verse_pan = verse.track_overrides.get(&lead.id).and_then(|o| o.pan).unwrap_or(lead.pan);
+        let chorus_pan = chorus.track_overrides.get(&lead.id).and_then(|o| o.pan).unwrap_or(lead.pan);
+        assert!((verse_pan - (-0.5)).abs() < 1e-9, "verse pan {verse_pan}");
+        assert!((chorus_pan - 0.5).abs() < 1e-9, "chorus pan {chorus_pan}");
+        // The two sections must differ — proof the chorus did NOT inherit the verse.
+        assert!((verse_pan - chorus_pan).abs() > 1e-6, "per-section pan collapsed to one value");
+
+        // Emit: each section's line carries its own pan, in the right section.
+        let emitted = session.to_lace().unwrap();
+        let parse2 = lovelace::Parser::parse(&emitted);
+        assert!(parse2.errors.is_empty(), "reparse: {:?}\n{emitted}", parse2.errors);
+        assert!(emitted.contains("|> pan(-0.5)"), "emit dropped verse pan:\n{emitted}");
+        assert!(emitted.contains("|> pan(0.5)"), "emit dropped chorus pan:\n{emitted}");
+        // The verse/chorus section names survive (identifier preservation).
+        assert!(emitted.contains("section verse"), "verse name lost:\n{emitted}");
+        assert!(emitted.contains("section chorus"), "chorus name lost:\n{emitted}");
+
+        // Re-import: both per-section pans reconstruct distinctly. The segmented
+        // emit path fragments a track into per-segment tracks (seg0_t_<id> etc.),
+        // so the round trip does NOT preserve the original `lead` track *name* —
+        // that's the documented Tier 2.1/2.2 segmented-path behaviour. The
+        // load-bearing invariant is that each section's EFFECTIVE pan is retained
+        // and distinct, so we look it up by section bar range rather than by a
+        // fixed track name: for each section, the pan that the track playing in
+        // its range carries (override ?? that track's default).
+        let tmp = std::env::temp_dir().join("tier22_persection_rt.lace");
+        std::fs::write(&tmp, &emitted).unwrap();
+        let re = import_lace_file(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        // Effective pan within a bar range: find a track with a clip starting in
+        // [start, end) and report (section override ?? track default).
+        let eff_pan_in = |sec: &crate::session::Section| -> Option<f64> {
+            re.tracks.iter().find_map(|t| {
+                let plays_here = t.clips.iter().any(|c| {
+                    c.start_bars + 1e-9 >= sec.start_bar
+                        && c.start_bars < sec.start_bar + sec.length_bars - 1e-9
+                });
+                plays_here.then(|| {
+                    sec.track_overrides.get(&t.id).and_then(|o| o.pan).unwrap_or(t.pan)
+                })
+            })
+        };
+        let re_verse = re.sections.iter().find(|s| s.name == "verse").expect("re verse");
+        let re_chorus = re.sections.iter().find(|s| s.name == "chorus").expect("re chorus");
+        let re_verse_pan = eff_pan_in(re_verse).expect("a track plays in re verse");
+        let re_chorus_pan = eff_pan_in(re_chorus).expect("a track plays in re chorus");
+        assert!((re_verse_pan - (-0.5)).abs() < 1e-9, "re verse pan {re_verse_pan}");
+        assert!((re_chorus_pan - 0.5).abs() < 1e-9, "re chorus pan {re_chorus_pan}");
+        assert!((re_verse_pan - re_chorus_pan).abs() > 1e-6, "per-section pan collapsed on round trip");
+    }
+
+    #[test]
+    fn switchback_emit_pans_dnb_sections_only() {
+        // The emitted switchback must carry the DnB pans in the DnB segments and
+        // NOT pan the ballad segments (where those tracks don't play). And it
+        // still reparses + renders non-silent.
+        let session = import_lace_file("../../examples/sketches/05_switchback.lace").unwrap();
+        let emitted = session.to_lace().unwrap();
+        let parse = lovelace::Parser::parse(&emitted);
+        assert!(parse.errors.is_empty(), "reparse errors: {:?}\n{emitted}", parse.errors);
+        assert!(emitted.contains("|> pan(-0.08)"), "stack pan lost on emit:\n{emitted}");
+        assert!(emitted.contains("|> pan(0.2)") || emitted.contains("|> pan(0.20)"),
+            "hats pan lost on emit:\n{emitted}");
+        // The DnB section name survives.
+        assert!(emitted.contains("section dnb_drop"), "dnb_drop name lost:\n{emitted}");
+        let samples = lovelace::render_to_samples(
+            &emitted,
+            &lovelace::RenderConfig { sample_rate: 22050.0, duration_seconds: 4.0, channels: 2, rng_seed: None },
+        )
+        .unwrap_or_else(|e| panic!("render: {e}\n{emitted}"));
+        let max_amp = samples.iter().fold(0f32, |m, &s| m.max(s.abs()));
+        assert!(max_amp > 0.001, "switchback per-section emit rendered silent");
     }
 
     #[test]

@@ -138,6 +138,86 @@ pub struct Session {
     /// `planning/design-docs/tier1.3-effect-chains.md`.
     #[serde(default)]
     pub effect_chains: Vec<EffectChain>,
+    /// Authored sections (Tier 2.2 of the lossless-shared-model arc). A
+    /// `Section` is a *metadata layer over the flat clip timeline*: a named bar
+    /// range plus per-track transform overrides. The clips stay flat on the
+    /// timeline exactly as before — a section just records "in bars
+    /// `[start_bar, start_bar+length_bars)`, track `T` is panned/levelled/etc.
+    /// like *this*". `Track.pan`/`volume`/`transpose`/`swing` remain the
+    /// track-level defaults; a section override layers on top within its range.
+    ///
+    /// This is what makes per-section mixing intent survive: a track panned one
+    /// way in the verse and another in the chorus (e.g. `05_switchback.lace`'s
+    /// `stack_track |> pan(-0.08)` / `hats_d_track |> pan(0.20)` in the DnB
+    /// sections only) records each section's own value instead of the old
+    /// "first-win" collapse that bled one section's pan onto the whole track.
+    ///
+    /// Composes with Tier 2.1 tempo changes at emit time: the emitter splits the
+    /// timeline at the *union* of section boundaries and tempo-change bars, so a
+    /// tempo segment and a section are reconciled (never duplicated in storage —
+    /// `tempo_changes` stays a flat sidecar). Empty for sessions with no authored
+    /// per-section transforms; `#[serde(default)]` keeps older project files
+    /// loading unchanged. See
+    /// `planning/design-docs/tier2.2-section-transforms.md`.
+    #[serde(default)]
+    pub sections: Vec<Section>,
+}
+
+/// A named region of the arrangement (Tier 2.2). Pure metadata over the flat
+/// clip timeline — it does NOT own clips; it records a bar range and per-track
+/// transform overrides that apply within that range. See [`Session::sections`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Section {
+    /// The `.lace` `section <name>` identifier, carried through for the round
+    /// trip (the emitter reuses it as the segment section name where it can).
+    pub name: String,
+    /// 0-based bar this section starts on. Matches `Clip.start_bars` /
+    /// `TempoChange.bar` / `Marker.bar`.
+    pub start_bar: f64,
+    /// Length of the section in bars.
+    pub length_bars: f64,
+    /// Per-track transform overrides, keyed by `Track.id`. A track absent from
+    /// the map (or present with all-`None` fields) uses its track-level defaults
+    /// for this section's bar range — so the common "same pan everywhere" case
+    /// stores nothing here and emits the track default.
+    #[serde(default)]
+    pub track_overrides: std::collections::HashMap<u32, SectionTransforms>,
+}
+
+impl Section {
+    /// Does this section carry any real per-track override? (An empty map, or a
+    /// map of all-`None` entries, means "nothing to honour beyond the track
+    /// defaults" — the emitter can ignore it.) Drives whether the presence of
+    /// sections forces the segmented emit path.
+    pub fn has_overrides(&self) -> bool {
+        self.track_overrides.values().any(|t| !t.is_empty())
+    }
+}
+
+/// Per-section overrides of a track's mix transforms (Tier 2.2). Each field is
+/// `Option`: `None` = "no override here, fall back to the `Track`-level default
+/// for this section's bar range"; `Some(v)` = "use `v` within this section".
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SectionTransforms {
+    /// Stereo pan override (-1 left … 1 right). `None` → track default.
+    #[serde(default)]
+    pub pan: Option<f64>,
+    /// Linear gain override (1.0 = unity). `None` → track default.
+    #[serde(default)]
+    pub volume: Option<f64>,
+    /// Transpose override (semitones). `None` → track default.
+    #[serde(default)]
+    pub transpose: Option<i32>,
+    /// Swing override (0 straight … 1 max). `None` → track default.
+    #[serde(default)]
+    pub swing: Option<f64>,
+}
+
+impl SectionTransforms {
+    /// True when every field is `None` — i.e. this carries no override at all.
+    pub fn is_empty(&self) -> bool {
+        self.pan.is_none() && self.volume.is_none() && self.transpose.is_none() && self.swing.is_none()
+    }
 }
 
 /// A named, reusable effect chain (Tier 1.3): an ordered list of
@@ -743,12 +823,17 @@ impl Session {
             return Err(EmitError::NoTracks);
         }
 
-        // Tier 2.1: a song with mid-song tempo / time changes is emitted as one
-        // constant-tempo section per segment (each carrying its own `ctx tempo`
-        // / `ctx time`), which the runtime honours per-section. A constant-tempo
-        // song takes the original single-section path below unchanged — so a
-        // session with no tempo changes round-trips byte-for-byte as before.
-        if !self.tempo_changes.is_empty() {
+        // Tier 2.1 / 2.2: a song with mid-song tempo/time changes OR with
+        // authored per-section transform overrides is emitted as one section per
+        // segment, where the timeline is split at the union of tempo-change bars
+        // and section boundaries. Each segment carries its own `ctx tempo`/`ctx
+        // time` (Tier 2.1) and per-track pan/volume/transpose resolved from the
+        // covering section's overrides (Tier 2.2). A song with neither takes the
+        // original single-section path below unchanged — so a session with no
+        // tempo changes and no per-section overrides round-trips byte-for-byte
+        // as before (the legacy + Tier 1.1 reuse paths are untouched).
+        let has_section_overrides = self.sections.iter().any(|s| s.has_overrides());
+        if !self.tempo_changes.is_empty() || has_section_overrides {
             return self.emit_segmented(metronome);
         }
 
@@ -1301,8 +1386,13 @@ impl Session {
             .unwrap_or(1)
             .max(1) as f64;
 
-        // Segment boundaries: 0, each in-range change bar (snapped to a whole
-        // bar so segments align to the grid), and max_bars. Sorted + deduped.
+        // Segment boundaries: the UNION (Tier 2.2) of 0, max_bars, each in-range
+        // tempo-change bar (Tier 2.1), AND each in-range authored-section
+        // boundary (start and end). Splitting at section boundaries too lets a
+        // per-section transform apply to exactly its bar range; reconciling the
+        // two boundary sources here is how sections and tempo segments compose
+        // without either being duplicated in storage. Snapped to whole bars so
+        // segments align to the grid. Sorted + deduped.
         let mut boundaries: Vec<f64> = vec![0.0, max_bars];
         let mut seg_meta: std::collections::BTreeMap<i64, (f64, Option<(u8, u8)>)> =
             std::collections::BTreeMap::new();
@@ -1313,8 +1403,38 @@ impl Session {
             }
             seg_meta.insert(bar.round() as i64, (ch.bpm, ch.time_signature));
         }
+        for sec in &self.sections {
+            for edge in [sec.start_bar, sec.start_bar + sec.length_bars] {
+                let bar = edge.round().clamp(0.0, max_bars);
+                if bar > 0.0 && bar < max_bars {
+                    boundaries.push(bar);
+                }
+            }
+        }
         boundaries.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         boundaries.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+
+        // Tier 2.2: the authored `Section` covering a given segment-start bar (if
+        // any). Used to resolve per-track transform overrides and to name the
+        // emitted section. A segment within a section returns that section; a
+        // tempo-only split outside any section returns `None` (→ `seg_<k>` name,
+        // track defaults).
+        let section_at = |start_bar: f64| -> Option<&Section> {
+            self.sections.iter().find(|s| {
+                start_bar + 1e-9 >= s.start_bar && start_bar < s.start_bar + s.length_bars - 1e-9
+            })
+        };
+        // Resolve a track's effective (pan, volume, transpose) for a segment:
+        // the covering section's override for that track id, falling back to the
+        // track-level default per field. This is the Tier 2.2 layering — the
+        // per-section value wins within its range, the track default elsewhere.
+        let resolve_track_xform = |sec: Option<&Section>, t: &Track| -> (f64, f64, i32) {
+            let over = sec.and_then(|s| s.track_overrides.get(&t.id));
+            let pan = over.and_then(|o| o.pan).unwrap_or(t.pan);
+            let volume = over.and_then(|o| o.volume).unwrap_or(t.volume);
+            let transpose = over.and_then(|o| o.transpose).unwrap_or(t.transpose);
+            (pan, volume, transpose)
+        };
 
         // Resolve the (bpm, time_sig) in force at a given segment-start bar:
         // walk the changes whose bar ≤ start, last one wins; default to the
@@ -1431,6 +1551,13 @@ impl Session {
         // segment's `ctx tempo` / `ctx time`.
         let mut section_names: Vec<String> = Vec::new();
         let mut any_section_has_content = false;
+        // Tier 2.2: dedupe emitted section names. The authored section name is
+        // reused where it can be (Phase-0-style identifier preservation); if a
+        // section is split into >1 segment (a tempo change lands inside it) or a
+        // name collides, later uses get a `_<n>` suffix so the `.lace` stays
+        // valid (one section decl per emitted segment).
+        let mut used_section_names: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         for (si, win) in boundaries.windows(2).enumerate() {
             let seg_start_bar = win[0];
             let seg_end_bar = win[1];
@@ -1439,6 +1566,9 @@ impl Session {
             let seg_end_beats = seg_end_bar * beats_per_bar;
             let seg_total_beats = seg_bars * beats_per_bar;
             let (seg_bpm, seg_ts) = resolve(seg_start_bar);
+            // Tier 2.2: the authored section covering this segment (drives the
+            // per-track override resolution and the emitted section name).
+            let seg_section = section_at(seg_start_bar);
 
             let mut seg_section_lines: Vec<String> = Vec::new();
             for t in self.tracks.iter().filter(|t| !t.is_group) {
@@ -1470,20 +1600,26 @@ impl Session {
                         "track {} {{\n  {} plays {}\n}}\n\n",
                         tid, synth_ident, pid
                     ));
-                    // Static volume / pan / transpose folded into the line.
+                    // Volume / pan / transpose folded into the line. Tier 2.2:
+                    // the per-section override (from the covering section) wins
+                    // over the track default per field; absent → the track
+                    // default — so a track panned `-0.08` in the DnB sections and
+                    // un-panned in the ballad sections emits `|> pan(-0.08)` only
+                    // in the DnB-segment lines.
+                    let (sec_pan, sec_volume, sec_transpose) = resolve_track_xform(seg_section, t);
                     let vol_scale = group_volume(t)
                         * if self.master_muted { 0.0 } else { self.master_volume };
-                    let eff_volume = t.volume * vol_scale;
+                    let eff_volume = sec_volume * vol_scale;
                     let mut line = format!("{}:{}bars", tid, seg_bars as u32);
                     if (eff_volume - 1.0).abs() > 1e-6 {
                         line.push_str(&format!(" |> volume({})", format_float(eff_volume)));
                     }
-                    let eff_pan = (t.pan + self.master_pan).clamp(-1.0, 1.0);
+                    let eff_pan = (sec_pan + self.master_pan).clamp(-1.0, 1.0);
                     if eff_pan.abs() > 1e-6 {
                         line.push_str(&format!(" |> pan({})", format_float(eff_pan)));
                     }
-                    if t.transpose != 0 {
-                        line.push_str(&format!(" |> transpose({})", t.transpose));
+                    if sec_transpose != 0 {
+                        line.push_str(&format!(" |> transpose({})", sec_transpose));
                     }
                     // Tier 1.4: per-track swing override; `None` inherits global.
                     let track_swing = t.swing.unwrap_or(self.swing);
@@ -1510,7 +1646,23 @@ impl Session {
                 ));
             }
 
-            let seg_name = format!("seg_{}", si);
+            // Tier 2.2: name the emitted section after the authored section
+            // covering it (sanitised to a valid ident), deduped; fall back to
+            // `seg_<k>` for a tempo-only split outside any section.
+            let seg_name = {
+                let base = seg_section
+                    .map(|s| sanitize_section_ident(&s.name))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("seg_{}", si));
+                let mut name = base.clone();
+                let mut n = 2;
+                while used_section_names.contains(&name) {
+                    name = format!("{}_{}", base, n);
+                    n += 1;
+                }
+                used_section_names.insert(name.clone());
+                name
+            };
             // A segment with no content still needs a body so the song stays
             // valid; emit a silent placeholder spanning the segment.
             let body = if seg_section_lines.is_empty() {
@@ -1583,6 +1735,21 @@ impl Session {
         buf.push_str(&format!("play({})\n", song_name));
         Ok(buf)
     }
+}
+
+/// Tier 2.2: sanitise an authored section name into a valid Lovelace ident for
+/// emission — keep `[A-Za-z0-9_]`, map anything else to `_`, and ensure it
+/// doesn't start with a digit (prefix `s_`). An empty/all-invalid name yields
+/// `""`, which the caller replaces with the `seg_<k>` fallback.
+fn sanitize_section_ident(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    if out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        out.insert_str(0, "s_");
+    }
+    out
 }
 
 /// Lane-ident suffix shared by the segmented emitter: `<id>` for a single-lane
@@ -2082,6 +2249,7 @@ mod tests {
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
+            sections: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2353,6 +2521,7 @@ mod tests {
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
+            sections: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
@@ -2572,6 +2741,7 @@ mod tests {
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
+            sections: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2705,6 +2875,7 @@ mod tests {
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
+            sections: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -3417,6 +3588,7 @@ mod tests {
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
+            sections: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -3500,6 +3672,7 @@ mod tests {
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
+            sections: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -4424,6 +4597,7 @@ mod tests {
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
+            sections: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,

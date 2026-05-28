@@ -93,6 +93,7 @@ pub fn default_session() -> Session {
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
+            sections: Vec::new(),
             master_automation: std::collections::HashMap::new(),
         tracks: vec![Track {
             id: 1,
