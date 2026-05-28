@@ -515,14 +515,56 @@ pub struct Track {
     pub swing: Option<f64>,
 }
 
+/// Interpolation shape of an automation segment (Tier 2.4). Mirrors EXACTLY the
+/// envelope easings the Lovelace runtime honors for `curve(easing) { … }`
+/// (`EnvCurve` in `src/stdlib/env.rs:11-28`): `Linear` (the default and the
+/// `line { … }` form), `Exponential` (`curve(exponential)`), `Logarithmic`
+/// (`curve(logarithmic)`). The runtime resolves the easing per-envelope, not
+/// per-segment, and supports no step/bezier shape — so this enum carries only
+/// what `to_lace` can emit without the runtime silently flattening it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CurveKind {
+    /// Straight line between this point and the next (`line { … }`). Default,
+    /// matching every pre-Tier-2.4 project (`#[serde(default)]` on `AutoPoint`).
+    #[default]
+    Linear,
+    /// Exponential easing (`curve(exponential) { … }`): fast start, slow end
+    /// when rising. Runtime: `EnvCurve::Exponential`.
+    Exponential,
+    /// Logarithmic easing (`curve(logarithmic) { … }`): slow start, fast end
+    /// when rising. Runtime: `EnvCurve::Logarithmic`.
+    Logarithmic,
+}
+
+impl CurveKind {
+    /// The Lovelace `curve(...)` easing keyword, or `None` for `Linear` (which
+    /// emits the bare `line { … }` form instead of a `curve(linear) { … }`).
+    fn lace_easing(self) -> Option<&'static str> {
+        match self {
+            CurveKind::Linear => None,
+            CurveKind::Exponential => Some("exponential"),
+            CurveKind::Logarithmic => Some("logarithmic"),
+        }
+    }
+}
+
 /// One breakpoint of a parameter-automation curve. `beat` is the absolute
 /// position on the timeline (in beats, 0-based); `value` is the parameter's
-/// value there. Points are linearly interpolated; the curve holds the first
-/// value before the first point and the last value after the last.
+/// value there. The curve holds the first value before the first point and the
+/// last value after the last.
+///
+/// `curve` (Tier 2.4) is the interpolation shape FROM this point toward the
+/// next; it defaults to [`CurveKind::Linear`] so older `.lvld` files (which
+/// have no `curve` field) load with today's exact behaviour. The runtime
+/// resolves easing per-envelope, so the emitter derives one envelope easing
+/// from the point set — see [`automation_curve_lace`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AutoPoint {
     pub beat: f64,
     pub value: f64,
+    #[serde(default)]
+    pub curve: CurveKind,
 }
 
 /// One effect in a track's post-instrument chain. `kind` is a Lovelace effect
@@ -641,7 +683,24 @@ fn automation_curve_lace(points: Option<&Vec<AutoPoint>>, scale: f64, beats_per_
         })
         .collect::<Vec<_>>()
         .join(", ");
-    Some(format!("line {{ {body} }}"))
+    // Tier 2.4: the runtime carries ONE easing per envelope (`CurveEnvelope`),
+    // so derive a single envelope easing from the point set. All-Linear (the
+    // default) → the bare `line { … }` form, byte-identical to pre-Tier-2.4
+    // output. The last point's `curve` never matters (nothing interpolates past
+    // it), so it's excluded; the first non-Linear shape among the remaining
+    // segments wins.
+    let easing = pts
+        .iter()
+        .take(pts.len().saturating_sub(1))
+        .find_map(|p| p.curve.lace_easing());
+    match easing {
+        None => Some(format!("line {{ {body} }}")),
+        // The runtime resolves the easing arg as a STRING via
+        // `EnvCurve::from_str` (`src/vm/dispatch.rs:5651`); a bare identifier
+        // (`curve(exponential)`) would be an undefined-variable error, so emit
+        // a quoted literal: `curve("exponential") { … }`.
+        Some(name) => Some(format!("curve({name:?}) {{ {body} }}")),
+    }
 }
 
 /// Format a note velocity for the `(velocity: …)` attribute. Velocities are
@@ -1198,6 +1257,10 @@ impl Session {
                         AutoPoint {
                             beat: p.beat,
                             value: (p.value + master_at).clamp(-1.0, 1.0),
+                            // Preserve the track curve's segment shape; the
+                            // combine only shifts the value (master pan added
+                            // per breakpoint), not the interpolation kind.
+                            curve: p.curve,
                         }
                     })
                     .collect();
@@ -1212,6 +1275,8 @@ impl Session {
                     .map(|p| AutoPoint {
                         beat: p.beat,
                         value: (p.value + t.pan).clamp(-1.0, 1.0),
+                        // Carry the master curve's segment shape through.
+                        curve: p.curve,
                     })
                     .collect();
                 automation_curve_lace(Some(&shifted), 1.0, beats_per_bar)
@@ -3159,8 +3224,8 @@ mod tests {
         s.tracks[0]
             .automation
             .insert("transpose".to_string(), vec![
-                AutoPoint { beat: 0.0, value: 0.0 },
-                AutoPoint { beat: 8.0, value: 12.0 },
+                AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear },
+                AutoPoint { beat: 8.0, value: 12.0, curve: CurveKind::Linear },
             ]);
         let lace = s.to_lace().expect("emit");
         assert!(
@@ -3328,8 +3393,8 @@ mod tests {
         s.master_automation.insert(
             "volume".to_string(),
             vec![
-                AutoPoint { beat: 0.0, value: 0.25 },
-                AutoPoint { beat: 16.0, value: 0.25 },
+                AutoPoint { beat: 0.0, value: 0.25, curve: CurveKind::Linear },
+                AutoPoint { beat: 16.0, value: 0.25, curve: CurveKind::Linear },
             ],
         );
 
@@ -3379,8 +3444,8 @@ mod tests {
         s.master_automation.insert(
             "pan".to_string(),
             vec![
-                AutoPoint { beat: 0.0, value: -1.0 },
-                AutoPoint { beat: 16.0, value: -1.0 },
+                AutoPoint { beat: 0.0, value: -1.0, curve: CurveKind::Linear },
+                AutoPoint { beat: 16.0, value: -1.0, curve: CurveKind::Linear },
             ],
         );
         let lace = s.to_lace().expect("emit");
@@ -3961,7 +4026,7 @@ mod tests {
         let mut pa = std::collections::HashMap::new();
         pa.insert(
             0usize,
-            vec![AutoPoint { beat: 0.0, value: 8000.0 }, AutoPoint { beat: 8.0, value: 200.0 }],
+            vec![AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Linear }, AutoPoint { beat: 8.0, value: 200.0, curve: CurveKind::Linear }],
         );
         session.tracks[0].effects = vec![EffectSpec {
             kind: "lpf".into(),
@@ -3983,7 +4048,7 @@ mod tests {
         .expect("render");
         assert!(samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max) > 0.01, "produced silence");
         // A curve with <2 points is ignored — the static value stays.
-        session.tracks[0].effects[0].param_automation.insert(0, vec![AutoPoint { beat: 0.0, value: 8000.0 }]);
+        session.tracks[0].effects[0].param_automation.insert(0, vec![AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Linear }]);
         let lace2 = session.to_lace().expect("emit");
         assert!(lace2.contains("lpf(8000.0, 0.4)") && !lace2.contains("line {"), "single-point curve must not emit a line:\n{lace2}");
     }
@@ -4715,9 +4780,9 @@ mod tests {
         s.tracks[0].automation.insert(
             "volume".into(),
             vec![
-                AutoPoint { beat: 0.0, value: 0.0 },
-                AutoPoint { beat: 4.0, value: 1.0 },
-                AutoPoint { beat: 8.0, value: 0.5 },
+                AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear },
+                AutoPoint { beat: 4.0, value: 1.0, curve: CurveKind::Linear },
+                AutoPoint { beat: 8.0, value: 0.5, curve: CurveKind::Linear },
             ],
         );
         let lace = s.to_lace().expect("emit must succeed");
@@ -4733,7 +4798,7 @@ mod tests {
         s.tracks[0].pan = -0.7; // should be ignored once a curve exists
         s.tracks[0].automation.insert(
             "pan".into(),
-            vec![AutoPoint { beat: 0.0, value: -1.0 }, AutoPoint { beat: 16.0, value: 1.0 }],
+            vec![AutoPoint { beat: 0.0, value: -1.0, curve: CurveKind::Linear }, AutoPoint { beat: 16.0, value: 1.0, curve: CurveKind::Linear }],
         );
         let lace = s.to_lace().expect("emit must succeed");
         assert!(lace.contains("|> pan(line {"), "expected a pan line envelope: {lace}");
@@ -4745,9 +4810,125 @@ mod tests {
     fn one_point_automation_falls_back_to_static() {
         let mut s = three_note_session();
         s.tracks[0].volume = 0.5;
-        s.tracks[0].automation.insert("volume".into(), vec![AutoPoint { beat: 2.0, value: 0.9 }]);
+        s.tracks[0].automation.insert("volume".into(), vec![AutoPoint { beat: 2.0, value: 0.9, curve: CurveKind::Linear }]);
         let lace = s.to_lace().expect("emit must succeed");
         assert!(!lace.contains("line {"), "a single point can't be interpolated: {lace}");
         assert!(lace.contains("volume(0.5)"), "should use the static value: {lace}");
+    }
+
+    // ---- Tier 2.4: curve shapes -------------------------------------------
+
+    /// Default `CurveKind::Linear` on every point must emit the bare
+    /// `line { … }` form, character-for-character what pre-Tier-2.4 code did.
+    /// (`automation_curve_lace` is the single emit path; if this drifts, every
+    /// golden/line test downstream breaks too.)
+    #[test]
+    fn all_linear_points_emit_identical_line_form() {
+        let pts = vec![
+            AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear },
+            AutoPoint { beat: 4.0, value: 1.0, curve: CurveKind::Linear },
+            AutoPoint { beat: 8.0, value: 0.5, curve: CurveKind::Linear },
+        ];
+        let env = automation_curve_lace(Some(&pts), 1.0, 4.0).unwrap();
+        assert_eq!(env, "line { 0: 0.0, 1.0bars: 1.0, 2.0bars: 0.5 }", "Linear must stay byte-identical to the historic line form: {env}");
+    }
+
+    /// A non-linear segment must emit `curve(exponential) { … }` — the surface
+    /// form the runtime honors (`EnvCurve::from_str("exponential")`) — parse
+    /// cleanly, and render non-silent.
+    #[test]
+    fn exponential_curve_emits_and_renders() {
+        let mut s = three_note_session();
+        s.tracks[0].automation.insert(
+            "volume".into(),
+            vec![
+                AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Exponential },
+                AutoPoint { beat: 8.0, value: 1.0, curve: CurveKind::Exponential },
+            ],
+        );
+        let lace = s.to_lace().expect("emit must succeed");
+        assert!(
+            lace.contains("|> volume(curve(\"exponential\") {"),
+            "non-linear volume automation must emit a curve(exponential) envelope:\n{lace}"
+        );
+        assert!(!lace.contains("volume(line {"), "exponential must NOT degrade to line: {lace}");
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "curve(exponential) must parse: {:#?}\n{lace}", parsed.errors);
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None };
+        let out = render_to_samples(&lace, &cfg).unwrap();
+        assert!(out.iter().any(|x| x.abs() > 0.01), "exponential-curve render silent:\n{lace}");
+    }
+
+    /// Same for a logarithmic curve (`EnvCurve::from_str("logarithmic")`).
+    #[test]
+    fn logarithmic_curve_emits_and_renders() {
+        let mut s = three_note_session();
+        s.tracks[0].automation.insert(
+            "pan".into(),
+            vec![
+                AutoPoint { beat: 0.0, value: -1.0, curve: CurveKind::Logarithmic },
+                AutoPoint { beat: 8.0, value: 1.0, curve: CurveKind::Logarithmic },
+            ],
+        );
+        let lace = s.to_lace().expect("emit must succeed");
+        assert!(
+            lace.contains("|> pan(curve(\"logarithmic\") {"),
+            "non-linear pan automation must emit a curve(logarithmic) envelope:\n{lace}"
+        );
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "curve(logarithmic) must parse: {:#?}\n{lace}", parsed.errors);
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None };
+        let out = render_to_samples(&lace, &cfg).unwrap();
+        assert!(out.iter().any(|x| x.abs() > 0.01), "logarithmic-curve render silent:\n{lace}");
+    }
+
+    /// An effect-param curve carries its kind too (`EffectSpec::to_call`
+    /// shares `automation_curve_lace`).
+    #[test]
+    fn effect_param_curve_emits_curve_form() {
+        let mut s = three_note_session();
+        let mut fx = EffectSpec { kind: "lpf".into(), params: vec![8000.0, 0.4], ..Default::default() };
+        fx.param_automation.insert(
+            0,
+            vec![
+                AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Exponential },
+                AutoPoint { beat: 8.0, value: 200.0, curve: CurveKind::Exponential },
+            ],
+        );
+        s.tracks[0].effects.push(fx);
+        let lace = s.to_lace().expect("emit must succeed");
+        assert!(
+            lace.contains("lpf(curve(\"exponential\") {"),
+            "effect-param curve must emit curve(exponential) as the first arg:\n{lace}"
+        );
+        assert!(Parser::parse(&lace).errors.is_empty(), "must parse: {lace}");
+    }
+
+    /// `.lvld` round-trip: a `CurveKind` survives serde, and an older blob with
+    /// no `curve` field defaults to `Linear` (no serialization break).
+    #[test]
+    fn curve_kind_survives_lvld_serde_and_defaults_linear() {
+        let p = AutoPoint { beat: 1.0, value: 0.5, curve: CurveKind::Exponential };
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"curve\":\"exponential\""), "curve must serialize: {json}");
+        let back: AutoPoint = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.curve, CurveKind::Exponential, "curve kind must round-trip through serde");
+
+        // Legacy blob without the `curve` field → defaults to Linear.
+        let legacy: AutoPoint = serde_json::from_str(r#"{"beat":2.0,"value":0.9}"#).unwrap();
+        assert_eq!(legacy.curve, CurveKind::Linear, "older .lvld points must default to Linear");
+    }
+
+    /// Mixed point kinds: the runtime carries ONE easing per envelope, so the
+    /// emitter picks the first non-Linear segment shape for the whole envelope.
+    #[test]
+    fn mixed_kinds_pick_first_non_linear_easing() {
+        let pts = vec![
+            AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear },
+            AutoPoint { beat: 4.0, value: 1.0, curve: CurveKind::Logarithmic },
+            AutoPoint { beat: 8.0, value: 0.5, curve: CurveKind::Linear },
+        ];
+        let env = automation_curve_lace(Some(&pts), 1.0, 4.0).unwrap();
+        assert!(env.starts_with("curve(\"logarithmic\") {"), "first non-linear segment wins: {env}");
     }
 }
