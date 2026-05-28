@@ -89,11 +89,13 @@ pub fn default_session() -> Session {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
         tracks: vec![Track {
             id: 1,
             name: "lead".into(),
             instrument: "saw(@pitch) -> lpf(1000, 0.5)".into(),
+            source_synth: None,
             muted: false,
             solo: false,
             volume: 1.0,

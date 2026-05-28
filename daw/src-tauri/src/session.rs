@@ -92,6 +92,77 @@ pub struct Session {
     /// `#[serde(default)]` keeps older project files loading.
     #[serde(default)]
     pub imports: Vec<LaceImport>,
+    /// Lossless round-trip sidecar (Phase 0 of the lossless-shared-model arc).
+    /// Carries verbatim source for `.lace` constructs the editable model does
+    /// not yet represent (`bus`/`master`/`duck`/`send`/graph synths/mid-song
+    /// tempo/`random(…)` consts) plus the original `song` identifier, so an
+    /// import → save round trip re-emits those regions character-for-character
+    /// instead of dropping or corrupting them. Empty for sessions authored
+    /// entirely in the UI; `#[serde(default)]` keeps older project files
+    /// loading unchanged.
+    #[serde(default)]
+    pub preserved: PreservedLace,
+}
+
+/// Verbatim `.lace` source the editable Session model can't represent yet,
+/// plus the original `song` name. The keystone of the non-destructive round
+/// trip: anything we can't (yet) turn into first-class UI state survives import
+/// → save unchanged, as a read-only region. See
+/// `planning/design-docs/phase0-preserved-regions.md`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PreservedLace {
+    /// Unmapped top-level items, sliced verbatim from the imported source, in
+    /// source order. Re-emitted character-for-character (after the generated
+    /// synths/patterns/tracks, before `play(…)`) so name references like
+    /// `send(track, bus)` still resolve.
+    #[serde(default)]
+    pub regions: Vec<PreservedRegion>,
+    /// The original `song <name> { … }` identifier. The emitter uses it instead
+    /// of regenerating `daw_session`, so a round trip keeps the song's identity.
+    /// `None` for UI-authored sessions (emitter falls back to `daw_session`).
+    #[serde(default)]
+    pub song_name: Option<String>,
+}
+
+/// One verbatim-preserved top-level `.lace` item.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PreservedRegion {
+    /// What kind of construct this was (drives UI display + lets the emitter
+    /// order regions sensibly). Cosmetic to the round trip itself — the source
+    /// is the load-bearing field.
+    pub kind: PreservedKind,
+    /// The exact source text of the item, sliced from the imported `.lace`
+    /// (keyword through the closing brace / end of statement). Re-emitted
+    /// byte-for-byte.
+    pub source: String,
+    /// The construct's name where it has one (`bus`/graph `synth` name, etc.),
+    /// for UI display. `None` for anonymous items like `master`/`send`.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// The category of a [`PreservedRegion`]. Used for display + ordering; the
+/// `source` string is what actually round-trips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PreservedKind {
+    /// `bus name { … }`
+    Bus,
+    /// `master { … }`
+    Master,
+    /// `duck { … }`
+    Duck,
+    /// A `send(track, bus)` routing statement.
+    Send,
+    /// A graph-form `synth name { node…; out = … }` body we can't yet model as
+    /// a structured graph (0.3: must not corrupt into `saw(@pitch)`).
+    GraphSynth,
+    /// A top-level `const NAME = random(…)` (or other non-reducible VM const)
+    /// (0.3: must not bake to a midpoint).
+    RandomConst,
+    /// Mid-song `ctx tempo = …` / `ctx time = …` changes the Session can't model.
+    MidSongCtx,
+    /// Any other unmapped top-level item.
+    Other,
 }
 
 /// A plugin package import: which package, and which exported names to bring in.
@@ -138,6 +209,15 @@ pub struct Track {
     /// Lovelace synth body inserted into `synth s_<id> { out = <body> }`.
     /// Example: `saw(@pitch) -> lpf(1000, 0.5)`.
     pub instrument: String,
+    /// The original `synth` identifier this track's instrument came from, when
+    /// the track maps 1:1 to a named synth in the imported `.lace` (Phase 0.2 —
+    /// preserve user identifiers). The emitter uses it to name the per-track
+    /// synth instead of regenerating `s_<id>`, so a round trip keeps the
+    /// instrument's name. `None` for UI-authored tracks or inline instruments
+    /// (emitter falls back to `s_<id>`). `#[serde(default)]` keeps older
+    /// project files loading unchanged.
+    #[serde(default)]
+    pub source_synth: Option<String>,
     pub clips: Vec<Clip>,
     #[serde(default)]
     pub muted: bool,
@@ -561,7 +641,54 @@ impl Session {
 
         buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
 
+        // Phase 0.2/0.1: resolve each non-group track to the synth identifier it
+        // should reference. A track that was imported from a named `synth`
+        // carries `source_synth`; we reuse that identifier (so the round trip
+        // keeps the user's name) when it's unique among the tracks that claim
+        // it. When the referenced synth was preserved verbatim (a graph synth,
+        // 0.3), we must NOT also emit a generated `synth` decl for it — the
+        // preserved region already declares it. `synth_ident_for` returns the
+        // name to reference; `tracks_owning_generated_synth` lists the tracks we
+        // still need to emit a generated `synth … { out = … }` for.
+        let preserved_synth_names: std::collections::HashSet<&str> = self
+            .preserved
+            .regions
+            .iter()
+            .filter(|r| r.kind == PreservedKind::GraphSynth)
+            .filter_map(|r| r.label.as_deref())
+            .collect();
+        // How many tracks claim each `source_synth` name — only a uniquely-owned
+        // name is safe to reuse verbatim (otherwise two tracks would emit two
+        // `synth Foo { … }` decls with the same name).
+        let mut synth_name_claims: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
         for t in self.tracks.iter().filter(|t| !t.is_group) {
+            if let Some(name) = t.source_synth.as_deref() {
+                *synth_name_claims.entry(name).or_insert(0) += 1;
+            }
+        }
+        let synth_ident_for = |t: &Track| -> String {
+            match t.source_synth.as_deref() {
+                // Reuse the preserved identifier when it's a preserved
+                // (graph) synth, or when exactly one track claims this name.
+                Some(name)
+                    if preserved_synth_names.contains(name)
+                        || synth_name_claims.get(name).copied() == Some(1) =>
+                {
+                    name.to_string()
+                }
+                _ => format!("s_{}", t.id),
+            }
+        };
+
+        for t in self.tracks.iter().filter(|t| !t.is_group) {
+            let synth_ident = synth_ident_for(t);
+            // The synth is already declared by a preserved verbatim region
+            // (graph synth, 0.3) — don't emit a generated decl that would
+            // shadow / duplicate it.
+            if preserved_synth_names.contains(synth_ident.as_str()) {
+                continue;
+            }
             let mut body = t.instrument.clone();
             if !t.fx_bypass {
                 for fx in t.effects.iter().filter(|fx| fx.enabled) {
@@ -569,7 +696,7 @@ impl Session {
                     body.push_str(&fx.to_call(beats_per_bar));
                 }
             }
-            buf.push_str(&format!("synth s_{} {{\n  out = {}\n}}\n\n", t.id, body));
+            buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, body));
         }
 
         // Each (non-folder) track is decomposed into one or more monophonic
@@ -604,11 +731,12 @@ impl Session {
 
         for (t, lanes) in &track_lanes {
             let lane_count = lanes.len();
+            let synth_ident = synth_ident_for(t);
             for li in 0..lane_count {
                 buf.push_str(&format!(
-                    "track {} {{\n  s_{} plays {}\n}}\n\n",
+                    "track {} {{\n  {} plays {}\n}}\n\n",
                     lane_ident("t", t.id, li, lane_count),
-                    t.id,
+                    synth_ident,
                     lane_ident("p", t.id, li, lane_count),
                 ));
             }
@@ -764,13 +892,34 @@ impl Session {
             section_body
         ));
 
-        buf.push_str("song daw_session {\n");
+        // Phase 0.2: keep the song's original identifier on a round trip
+        // instead of regenerating `daw_session`. Falls back to `daw_session`
+        // for UI-authored sessions that never had a `.lace` song name.
+        let song_name = self.preserved.song_name.as_deref().unwrap_or("daw_session");
+        buf.push_str(&format!("song {} {{\n", song_name));
         buf.push_str("  ctx tempo = BPM\n");
         buf.push_str(&format!(
             "  ctx time = {}/{}\n\n",
             self.time_signature.0, self.time_signature.1
         ));
         buf.push_str("  structure { main }\n}\n\n");
+
+        // Phase 0.1: re-emit preserved verbatim regions (bus / master / duck /
+        // send / graph synths / mid-song ctx / random consts) character-for-
+        // character. They live at top level alongside the generated program so
+        // their name references still resolve syntactically. These are the
+        // read-only regions the non-destructive round trip protects — emitted
+        // after the song so any `master`/`bus`/`send` sees the tracks declared
+        // above, before `play(…)` runs.
+        for region in &self.preserved.regions {
+            buf.push_str(&region.source);
+            // Each preserved item is sliced without its trailing newline; keep
+            // them visually separated and on their own lines.
+            if !region.source.ends_with('\n') {
+                buf.push('\n');
+            }
+            buf.push('\n');
+        }
 
         // Master FX rack — `master { mix -> fx1 -> fx2 -> ... }`. Emitted
         // before `play(daw_session)` so the engine sees the chain at the
@@ -779,6 +928,9 @@ impl Session {
         //
         // `master_fx_bypass` shortcuts the whole chain — kept in the rack
         // so it can be flipped back on, mirroring per-track `fx_bypass`.
+        // NOTE: when a `master { … }` block was preserved verbatim above (an
+        // imported file's master chain), `master_effects` is empty, so we do
+        // not emit a second, conflicting `master` block here.
         let active_master_fx: Vec<&EffectSpec> = if self.master_fx_bypass {
             Vec::new()
         } else {
@@ -793,7 +945,7 @@ impl Session {
             buf.push_str(&format!("master {{ mix -> {} }}\n\n", chain));
         }
 
-        buf.push_str("play(daw_session)\n");
+        buf.push_str(&format!("play({})\n", song_name));
 
         Ok(buf)
     }
@@ -1008,14 +1160,34 @@ fn midi_to_pitch(midi: u8) -> String {
     format!("{}{}", PITCH_CLASSES[pc], octave)
 }
 
+/// Format a duration **in beats** as a Lovelace duration literal that reads
+/// back as the same number of beats — under the *runtime's* `:N` convention
+/// (and the DAW importer's, which matches it):
+///
+/// - a bare integer `:N` means **N beats**
+///   (`PatternEvaluator::value_to_beats` → `Int(n) => n`);
+/// - a ratio `:a/b` means **`(a/b) · 4` beats**
+///   (a quarter note `1/4` = 1 beat).
+///
+/// So a 4-beat note must emit `4`, NOT `1`. The earlier implementation divided
+/// by 4 unconditionally and collapsed whole results to an integer, emitting
+/// `:1` for 4 beats — which the runtime then played as a single beat, so an
+/// import → emit round trip shrank every long note 4×. We now emit whole beats
+/// directly as `:N` and reserve the `/4`-based ratio form for sub-beat /
+/// non-integer durations (eighths, sixteenths, triplets, …).
 fn beats_to_dur(beats: f64) -> Result<String, EmitError> {
     if beats <= 0.0 {
         return Err(EmitError::UnsupportedDuration(beats));
     }
+    // Whole number of beats → emit the integer-beats form `:N` directly.
+    if (beats - beats.round()).abs() < 1e-6 {
+        return Ok((beats.round() as u32).to_string());
+    }
+    // Fractional beats → ratio form, where `num/denom = beats / 4` so the
+    // runtime's `×4` recovers the beat count. Denominators cover powers of two
+    // plus triplet (and finer) subdivisions, smallest first.
     let whole_fraction = beats / 4.0;
-    // Powers of two plus triplet (and finer) denominators, smallest first so a
-    // power-of-two duration still reduces to its usual `1/8`, `1/16`, … form.
-    for &den in &[1u32, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 256] {
+    for &den in &[2u32, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 256] {
         let num_f = whole_fraction * den as f64;
         if (num_f - num_f.round()).abs() < 1e-6 && num_f >= 1.0 {
             let num = num_f.round() as u32;
@@ -1023,7 +1195,9 @@ fn beats_to_dur(beats: f64) -> Result<String, EmitError> {
             let n = num / g;
             let d = den / g;
             return Ok(if d == 1 {
-                n.to_string()
+                // Reduced to a whole number of whole-notes (e.g. beats=8 →
+                // 2/1) — emit as integer beats so it reads back correctly.
+                (n * 4).to_string()
             } else {
                 format!("{}/{}", n, d)
             });
@@ -1063,11 +1237,13 @@ mod tests {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
                 instrument: "saw(@pitch) -> lpf(1000, 0.5)".into(),
+                source_synth: None,
                 muted: false,
                 solo: false,
                 volume: 1.0,
@@ -1175,18 +1351,48 @@ mod tests {
         assert!(!lace.contains("import"), "clean session must not emit imports:\n{lace}");
     }
 
+    /// Read a Lovelace duration literal back to beats the same way the runtime
+    /// (`PatternEvaluator::value_to_beats`) and the DAW importer do: a bare
+    /// integer `N` is N beats; a ratio `a/b` is `(a/b)·4` beats. This is the
+    /// inverse of [`beats_to_dur`], used to assert the emitter round-trips.
+    fn parse_dur_to_beats(s: &str) -> f64 {
+        if let Some((n, d)) = s.split_once('/') {
+            (n.parse::<f64>().unwrap() / d.parse::<f64>().unwrap()) * 4.0
+        } else {
+            s.parse::<f64>().unwrap()
+        }
+    }
+
     #[test]
     fn beats_to_dur_clean_fractions() {
-        assert_eq!(beats_to_dur(1.0).unwrap(), "1/4");
-        assert_eq!(beats_to_dur(2.0).unwrap(), "1/2");
-        assert_eq!(beats_to_dur(4.0).unwrap(), "1");
-        assert_eq!(beats_to_dur(0.5).unwrap(), "1/8");
+        // Whole-beat durations emit as integer-beats (`:N`), NOT as `/4`-scaled
+        // ratios. Previously a 4-beat note emitted `:1` — which the runtime
+        // plays as ONE beat (integer = beats), shrinking every long note 4× on
+        // an import → emit round trip. The emitter must agree with the runtime's
+        // `:N` = N-beats convention, so:
+        assert_eq!(beats_to_dur(1.0).unwrap(), "1"); // 1 beat (was "1/4")
+        assert_eq!(beats_to_dur(2.0).unwrap(), "2"); // 2 beats (was "1/2")
+        assert_eq!(beats_to_dur(4.0).unwrap(), "4"); // 4 beats (was the buggy "1")
+        assert_eq!(beats_to_dur(8.0).unwrap(), "8"); // 8 beats (reduced-whole branch)
+        // Sub-beat durations keep the ratio form (`a/b` = (a/b)·4 beats).
+        assert_eq!(beats_to_dur(0.5).unwrap(), "1/8"); // 1/8·4 = 0.5 beat
         assert_eq!(beats_to_dur(0.25).unwrap(), "1/16");
-        assert_eq!(beats_to_dur(1.5).unwrap(), "3/8");
-        // Triplets and finer divisions are now representable.
+        assert_eq!(beats_to_dur(1.5).unwrap(), "3/8"); // 3/8·4 = 1.5 beats
+        // Triplets and finer divisions are still representable.
         assert_eq!(beats_to_dur(1.0 / 3.0).unwrap(), "1/12"); // an 1/8-note triplet
         assert_eq!(beats_to_dur(2.0 / 3.0).unwrap(), "1/6"); // two of them
         assert_eq!(beats_to_dur(1.0 / 6.0).unwrap(), "1/24"); // a 1/16-note triplet
+
+        // The load-bearing invariant: every emitted duration reads back to the
+        // exact beat count it was generated from.
+        for &b in &[0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 1.0 / 3.0, 2.0 / 3.0] {
+            let emitted = beats_to_dur(b).unwrap();
+            let round_tripped = parse_dur_to_beats(&emitted);
+            assert!(
+                (round_tripped - b).abs() < 1e-6,
+                "{b} beats emitted as {emitted:?} reads back as {round_tripped} beats",
+            );
+        }
     }
 
     #[test]
@@ -1283,12 +1489,14 @@ mod tests {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
                     id: 1,
                     name: "lead".into(),
                     instrument: "saw(@pitch) -> lpf(1000, 0.5)".into(),
+                    source_synth: None,
                     muted: false,
                     solo: false,
                     volume: 1.0,
@@ -1336,6 +1544,7 @@ mod tests {
                     id: 2,
                     name: "bass".into(),
                     instrument: "sine(@pitch)".into(),
+                    source_synth: None,
                     muted: false,
                     solo: false,
                     volume: 1.0,
@@ -1487,11 +1696,13 @@ mod tests {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
                 instrument: "saw(@pitch) -> lpf(1500, 0.4)".into(),
+                source_synth: None,
                 muted: false,
                 solo: false,
                 volume: 1.0,
@@ -1609,11 +1820,13 @@ mod tests {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "lead".into(),
                 instrument: "saw(@pitch) -> lpf(1500, 0.4) -> adsr(0.01, 0.1, 0.6, 0.2)".into(),
+                source_synth: None,
                 muted: false,
                 solo: false,
                 volume: 1.0,
@@ -2244,10 +2457,11 @@ mod tests {
         session.tracks[0].clips[0].notes[1].velocity = 1.0;
         session.tracks[0].clips[0].notes[2].velocity = 0.25;
         let lace = session.to_lace().expect("emit");
-        // C4 (default) has no attribute; E4 and G4 do.
-        assert!(lace.contains("C4:1/4 "), "default-velocity note must be bare: {lace}");
-        assert!(lace.contains("E4:1/4(velocity: 1.0)"), "loud note attr missing: {lace}");
-        assert!(lace.contains("G4:1/2(velocity: 0.25)"), "quiet note attr missing: {lace}");
+        // C4 (default) has no attribute; E4 and G4 do. Durations are in
+        // integer beats now (`:N` = N beats): C4/E4 are 1-beat, G4 is 2-beat.
+        assert!(lace.contains("C4:1 "), "default-velocity note must be bare: {lace}");
+        assert!(lace.contains("E4:1(velocity: 1.0)"), "loud note attr missing: {lace}");
+        assert!(lace.contains("G4:2(velocity: 0.25)"), "quiet note attr missing: {lace}");
         let parsed = Parser::parse(&lace);
         assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{lace}", parsed.errors);
         let samples = render_to_samples(
@@ -2279,11 +2493,13 @@ mod tests {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
                 instrument: "sine(@pitch)".into(),
+                source_synth: None,
                 muted: false,
                 solo: false,
                 volume: 1.0,
@@ -2354,11 +2570,13 @@ mod tests {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "test".into(),
                 instrument: expr.to_string(),
+                source_synth: None,
                 muted: false,
                 solo: false,
                 volume: 1.0,
@@ -3169,11 +3387,13 @@ mod tests {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "empty".into(),
                 instrument: "sine(@pitch)".into(),
+                source_synth: None,
                 muted: false,
                 solo: false,
                 volume: 1.0,
@@ -3201,7 +3421,10 @@ mod tests {
         let result = Parser::parse(&lace);
         assert!(result.errors.is_empty(), "parse errors: {:#?}", result.errors);
         assert!(lace.contains("pattern p_1"));
-        assert!(lace.contains("r:1")); // rest spanning the (1-bar default) song
+        // Rest spanning the 1-bar default song = 4 beats. Emitted as `r:4`
+        // (integer beats) so the runtime plays a full bar of silence; the old
+        // `r:1` was a single beat — the same 4× duration bug `beats_to_dur` had.
+        assert!(lace.contains("r:4"), "expected full-bar rest, got: {lace}");
     }
 
     #[test]
@@ -3209,7 +3432,9 @@ mod tests {
         let mut session = three_note_session();
         session.tracks[0].clips[0].notes.clear();
         let lace = session.to_lace().expect("emit must succeed");
-        assert!(lace.contains("r:1"), "expected rest, got: {}", lace);
+        // 1-bar clip = 4 beats → `r:4` (integer beats). See the round-trip fix
+        // in `beats_to_dur`: `r:1` would be a single beat, not a full bar.
+        assert!(lace.contains("r:4"), "expected full-bar rest, got: {}", lace);
         let result = Parser::parse(&lace);
         assert!(result.errors.is_empty(), "errors: {:#?}", result.errors);
     }

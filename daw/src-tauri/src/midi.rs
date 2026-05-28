@@ -381,6 +381,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
                 .unwrap_or_else(|| format!("track {track_id}")),
             instrument: DEFAULT_INSTRUMENTS[(track_id as usize - 1) % DEFAULT_INSTRUMENTS.len()]
                 .to_string(),
+            source_synth: None,
             clips: vec![Clip {
                 id: {
                     let id = next_clip_id;
@@ -445,6 +446,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
         tracks: session_tracks,
     })
@@ -555,12 +557,14 @@ mod tests {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
                     id: 1,
                     name: "lead".into(),
                     instrument: "saw(@pitch)".into(),
+                    source_synth: None,
                     muted: false,
                     solo: false,
                     volume: 1.0,
@@ -606,6 +610,7 @@ mod tests {
                     id: 2,
                     name: "bass".into(),
                     instrument: "sine(@pitch)".into(),
+                    source_synth: None,
                     muted: false,
                     solo: false,
                     volume: 1.0,
@@ -697,11 +702,13 @@ mod tests {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
                 name: "t".into(),
                 instrument: "sine(@pitch)".into(),
+                source_synth: None,
                 muted: false,
                 solo: false,
                 volume: 1.0,
@@ -791,6 +798,7 @@ mod tests {
             master_fx_bypass: false,
             master_muted: false,
             imports: Vec::new(),
+            preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![],
         };
