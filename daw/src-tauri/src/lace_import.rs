@@ -117,6 +117,11 @@ struct Importer<'a> {
     /// Verbatim source for `.lace` constructs the Session model can't represent
     /// yet (Phase 0.1/0.3). Re-emitted character-for-character on save.
     preserved: PreservedLace,
+    /// Tier 4.1: structured graph-form synth bodies. Each `synth NAME { node…;
+    /// out = … }` becomes one [`crate::session::GraphSynth`] (node/mod names +
+    /// value source-text + out), populated alongside the verbatim preserved
+    /// region so a future node-graph UI can read/edit it.
+    graph_synths: Vec<crate::session::GraphSynth>,
 }
 
 impl<'a> Importer<'a> {
@@ -134,6 +139,47 @@ impl<'a> Importer<'a> {
             materialised_patterns: Vec::new(),
             pattern_ids: HashMap::new(),
             preserved: PreservedLace::default(),
+            graph_synths: Vec::new(),
+        }
+    }
+
+    /// Tier 4.1: build a structured [`crate::session::GraphSynth`] from a parsed
+    /// graph-form `synth` decl. Node/mod values and the `out` are sliced from
+    /// their spans as source text (the language allows arbitrary exprs; a full
+    /// structured expr AST model is deferred — see the design doc). `verbatim` is
+    /// the whole `synth NAME { … }` source (the EMIT AUTHORITY while unmodified).
+    fn build_graph_synth(
+        &self,
+        decl: &SynthDecl,
+        graph: &lovelace::ast::SynthGraph,
+        verbatim: Option<String>,
+    ) -> crate::session::GraphSynth {
+        let slice = |span: lovelace::lexer::Span| -> String {
+            self.source_slice(span.start.offset, span.end.offset)
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        };
+        crate::session::GraphSynth {
+            name: decl.name.node.clone(),
+            nodes: graph
+                .nodes
+                .iter()
+                .map(|n| crate::session::GraphNode {
+                    name: n.name.node.clone(),
+                    value: slice(n.value.span),
+                })
+                .collect(),
+            mods: graph
+                .mods
+                .iter()
+                .map(|m| crate::session::GraphMod {
+                    name: m.name.node.clone(),
+                    value: slice(m.value.span),
+                })
+                .collect(),
+            out: slice(graph.out.span),
+            source: verbatim,
+            modified: false,
         }
     }
 
@@ -159,10 +205,17 @@ impl<'a> Importer<'a> {
                 Item::Bus(d) => Some((PreservedKind::Bus, Some(d.name.node.clone()))),
                 Item::Master(_) => Some((PreservedKind::Master, None)),
                 Item::Duck(_) => Some((PreservedKind::Duck, None)),
-                // Graph-form synths can't be modelled as a single instrument
-                // string — preserve the whole decl and let the referencing
-                // track point at it by name (0.3).
+                // Graph-form synths: preserve the whole decl verbatim (0.3) AND
+                // build the Tier-4.1 structured model so a future node-graph UI
+                // can read/edit it. The referencing track points at it by name.
                 Item::Synth(d) if matches!(d.body, SynthBody::Graph(_)) => {
+                    if let SynthBody::Graph(graph) = &d.body {
+                        let verbatim = self
+                            .source_slice(span.start.offset, span.end.offset)
+                            .map(|s| s.to_string());
+                        let model = self.build_graph_synth(d, graph, verbatim);
+                        self.graph_synths.push(model);
+                    }
                     Some((PreservedKind::GraphSynth, Some(d.name.node.clone())))
                 }
                 // A top-level const whose value we couldn't reduce to a number
@@ -721,6 +774,7 @@ impl<'a> Importer<'a> {
             buses,
             master_mix,
             ducks,
+            graph_synths: self.graph_synths,
         })
     }
 
@@ -1330,6 +1384,7 @@ impl<'a> Importer<'a> {
             buses: Vec::new(),
             master_mix: Vec::new(),
             ducks: Vec::new(),
+            graph_synths: Vec::new(),
         }
     }
 
@@ -2573,6 +2628,167 @@ play(s)
     }
 
     // -------------------------------------------------------------------------
+    // Tier 4.1 — structured graph-synth model.
+    // -------------------------------------------------------------------------
+
+    #[test]
+    fn tier41_graph_synth_model_populated_on_import() {
+        // The corpus file `dubstep_test.lace` has one graph synth, `wobble`,
+        // with nodes `my_lfo` / `my_osc` and an out expression. The Tier-4.1
+        // structured model must capture all of it (names, count, values, out) —
+        // not just the opaque preserved string.
+        let session = import_lace_file("../../examples/dubstep_test.lace").unwrap();
+        let wobble = session
+            .graph_synths
+            .iter()
+            .find(|g| g.name == "wobble")
+            .expect("wobble graph synth modelled");
+
+        // Node names + count.
+        let node_names: Vec<&str> = wobble.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(node_names, vec!["my_lfo", "my_osc"], "node names/order");
+        assert!(wobble.mods.is_empty(), "no mod decls in wobble");
+
+        // Node value source text survives.
+        assert_eq!(wobble.nodes[0].value, r#"lfo(4, "sine")"#);
+        assert_eq!(wobble.nodes[1].value, "saw(@pitch)");
+
+        // The out expression is captured as source text.
+        assert_eq!(wobble.out, "my_osc -> lpf_mod(400, my_lfo, 1200, 0.7)");
+
+        // It carries its verbatim source (the EMIT AUTHORITY) and is unmodified.
+        assert!(!wobble.modified);
+        assert!(
+            wobble.source.as_deref().unwrap().contains("out = my_osc -> lpf_mod"),
+            "verbatim source retained: {:?}",
+            wobble.source
+        );
+
+        // The referencing track still points at it by name (unchanged contract).
+        let bass = session.tracks.iter().find(|t| t.name == "bass").unwrap();
+        assert_eq!(bass.source_synth.as_deref(), Some("wobble"));
+    }
+
+    #[test]
+    fn tier41_unmodified_graph_synth_emits_verbatim() {
+        // An imported, unmodified graph synth re-emits its source byte-identically
+        // (the Phase-0 byte-identity contract, now routed through the model emit).
+        let session = import_lace_file("../../examples/dubstep_test.lace").unwrap();
+        let region = session
+            .preserved
+            .regions
+            .iter()
+            .find(|r| r.kind == crate::session::PreservedKind::GraphSynth)
+            .expect("graph synth region");
+        let emitted = session.to_lace().unwrap();
+        assert!(
+            emitted.contains(&region.source),
+            "unmodified graph synth not byte-identical:\n--- expected ---\n{}\n--- emitted ---\n{}",
+            region.source,
+            emitted,
+        );
+        // And exactly once — the model emit must not also generate a duplicate
+        // `synth wobble { … }` decl alongside the verbatim region.
+        assert_eq!(
+            emitted.matches("synth wobble").count(),
+            1,
+            "graph synth declared exactly once:\n{emitted}"
+        );
+    }
+
+    #[test]
+    fn tier41_modified_graph_synth_synthesizes_parses_and_renders() {
+        // A model-edited graph synth (modified = true) must emit a SYNTHESIZED
+        // `synth NAME { node…; out = … }` block from the fields (not the verbatim
+        // source), and that emitted `.lace` must parse + render. A track must
+        // reference it so the synth is actually exercised by the renderer.
+        let mut session = import_lace_file("../../examples/dubstep_test.lace").unwrap();
+
+        // Edit the model: flip modified, tweak a node value. This forces the
+        // synthesized emit path.
+        {
+            let g = session
+                .graph_synths
+                .iter_mut()
+                .find(|g| g.name == "wobble")
+                .unwrap();
+            g.modified = true;
+            // Change the LFO rate so the synthesized form differs from the source.
+            g.nodes[0].value = r#"lfo(6, "sine")"#.to_string();
+        }
+
+        let emitted = session.to_lace().unwrap();
+
+        // The synthesized form is present (edited node value), and the verbatim
+        // source's old value is gone (we took the model path, not verbatim).
+        assert!(
+            emitted.contains(r#"node my_lfo = lfo(6, "sine")"#),
+            "synthesized node not emitted:\n{emitted}"
+        );
+        assert!(
+            !emitted.contains(r#"lfo(4, "sine")"#),
+            "verbatim source leaked into a modified graph synth emit:\n{emitted}"
+        );
+        // Still exactly one decl (no double-emit).
+        assert_eq!(emitted.matches("synth wobble").count(), 1, "one decl:\n{emitted}");
+
+        // It parses.
+        let parse = lovelace::Parser::parse(&emitted);
+        assert!(
+            parse.errors.is_empty(),
+            "synthesized graph synth does not reparse: {:?}\n{emitted}",
+            parse.errors
+        );
+
+        // It renders (non-silent) — the track references `wobble`, so the
+        // synthesized graph synth is on the audio path.
+        let samples = lovelace::render_to_samples(
+            &emitted,
+            &lovelace::RenderConfig {
+                sample_rate: 44100.0,
+                duration_seconds: 2.0,
+                channels: 2,
+                rng_seed: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("synthesized graph synth render failed: {e}\n{emitted}"));
+        let max_amp = samples.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(max_amp > 0.001, "synthesized graph synth rendered silent (max {max_amp})");
+    }
+
+    #[test]
+    fn tier41_synthesized_graph_synth_emits_node_and_mod_forms() {
+        // The synthesized path must emit BOTH `node` and `mod` decls (the corpus
+        // has no `mod` decls, so exercise it directly on a model). A UI-authored
+        // graph synth (source: None) always synthesizes. The result must parse.
+        use crate::session::{GraphMod, GraphNode, GraphSynth};
+        let g = GraphSynth {
+            name: "patch".to_string(),
+            nodes: vec![GraphNode { name: "osc".to_string(), value: "saw(@pitch)".to_string() }],
+            mods: vec![GraphMod { name: "wob".to_string(), value: r#"lfo(3, "sine")"#.to_string() }],
+            out: "osc -> lpf_mod(500, wob, 2000, 0.5)".to_string(),
+            source: None,
+            modified: false,
+        };
+        let mut session = import_lace_file("../../examples/dubstep_test.lace").unwrap();
+        // Repoint the existing track at the new UI-authored synth and replace the
+        // imported graph synth so emit takes the synthesized (source-less) path.
+        session.graph_synths = vec![g];
+        session.preserved.regions.retain(|r| r.kind != crate::session::PreservedKind::GraphSynth);
+        for t in &mut session.tracks {
+            if t.source_synth.as_deref() == Some("wobble") {
+                t.source_synth = Some("patch".to_string());
+            }
+        }
+        let emitted = session.to_lace().unwrap();
+        assert!(emitted.contains("node osc = saw(@pitch)"), "node form:\n{emitted}");
+        assert!(emitted.contains(r#"mod wob = lfo(3, "sine")"#), "mod form:\n{emitted}");
+        assert!(emitted.contains("out = osc -> lpf_mod(500, wob, 2000, 0.5)"), "out form:\n{emitted}");
+        let parse = lovelace::Parser::parse(&emitted);
+        assert!(parse.errors.is_empty(), "synthesized patch reparse: {:?}\n{emitted}", parse.errors);
+    }
+
+    // -------------------------------------------------------------------------
     // 0.4 — Golden round-trip harness over the corpus.
     //
     // Two grades (the verification spine in the arc doc):
@@ -2593,6 +2809,10 @@ play(s)
         "../../examples/sketches/06_circle.lace",
         "../../complex.lovelace",
         "../../examples/pop_song/neon_heartbeat.lace",
+        // Tier 4.1: a graph-form synth (`wobble`, with real nodes) so the
+        // structured graph-synth model + its byte-identical round trip are
+        // actually exercised by the harness.
+        "../../examples/dubstep_test.lace",
     ];
 
     /// A normalised musical fingerprint of a Session: for each track, the

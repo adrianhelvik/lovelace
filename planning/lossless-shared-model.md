@@ -114,7 +114,7 @@ Phase 0 preserves these verbatim in the meantime.
 
 | # | `.lace` construct | Current | Needed | Effort | Severity |
 |---|-------------------|---------|--------|--------|----------|
-| 4.1 | **Graph-form synth bodies** (`synth S { node…; out=… }`) | string only; import falls back to saw | structured graph model, not a string blob | L | high (0.1/0.3 already stop the corruption) |
+| 4.1 | **Graph-form synth bodies** (`synth S { node…; out=… }`) | ~~string only; import falls back to saw~~ → **done (sprint 520)**: structured `GraphSynth` model (node/mod names + value source-text + out), additive — verbatim while unmodified, synthesized when edited | L | high (0.1/0.3 already stop the corruption) |
 
 ---
 

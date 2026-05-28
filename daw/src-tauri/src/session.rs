@@ -201,6 +201,71 @@ pub struct Session {
     /// See `planning/design-docs/tier3.2-3.3-sends-duck.md`.
     #[serde(default)]
     pub ducks: Vec<Duck>,
+    /// Graph-form synth bodies (Tier 4.1). A `.lace`
+    /// `synth NAME { node…; mod…; out = … }` graph synth becomes one
+    /// [`GraphSynth`]: a first-class, introspectable, editable node graph
+    /// (node/mod names + each value's source-text expression + the `out`
+    /// expression). The referencing track keeps pointing at it by name via
+    /// [`Track::source_synth`]. While unmodified each graph synth re-emits its
+    /// verbatim `source` byte-identically (exactly as the Phase-0 preserved
+    /// region did); a UI-authored / edited graph synth synthesizes the
+    /// `synth NAME { … }` block from the model fields. Empty for sessions with
+    /// no graph synths; `#[serde(default)]` keeps older project files loading
+    /// unchanged. See `planning/design-docs/tier4.1-graph-synths.md`.
+    #[serde(default)]
+    pub graph_synths: Vec<GraphSynth>,
+}
+
+/// A graph-form synth body (Tier 4.1): a structured, editable node graph parsed
+/// from a `.lace` `synth NAME { node…; mod…; out = … }` declaration. Each node /
+/// mod value and the `out` are kept as **source-text expressions** (the language
+/// allows arbitrary exprs; a full structured expr AST model is deferred — see the
+/// design doc) — enough for an editable node graph AND a lossless emit. See
+/// [`Session::graph_synths`] for the verbatim-vs-model emit rule. (No `PartialEq`:
+/// kept symmetric with `Bus`, and graph-synth equality isn't needed.)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GraphSynth {
+    /// The `.lace` `synth <name>` identifier. Also the key the referencing
+    /// track's [`Track::source_synth`] points at, and the preserved-region label
+    /// the emit path matches against.
+    pub name: String,
+    /// `node <name> = <value>` declarations, in source order.
+    #[serde(default)]
+    pub nodes: Vec<GraphNode>,
+    /// `mod <name> = <value>` declarations, in source order. Kept distinct from
+    /// nodes so the `node` vs `mod` keyword survives the synthesized emit.
+    #[serde(default)]
+    pub mods: Vec<GraphMod>,
+    /// The `out = <expr>` expression as source text.
+    #[serde(default)]
+    pub out: String,
+    /// Verbatim `.lace` source of the original `synth NAME { … }` decl, captured
+    /// on import. While `modified` is false this is the EMIT AUTHORITY —
+    /// re-emitted byte-for-byte (the Phase-0 byte-identical round trip). `None`
+    /// for a UI-authored graph synth (always synthesized from the fields).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Set true when the graph synth has been edited away from its imported
+    /// source, so emit switches from verbatim `source` to synthesized-from-
+    /// fields. Older `.lvld` files and UI-authored graph synths default false.
+    #[serde(default)]
+    pub modified: bool,
+}
+
+/// One `node <name> = <value>` declaration inside a [`GraphSynth`]. `value` is
+/// the node's expression as source text (see the Tier 4.1 design-doc decision).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GraphNode {
+    pub name: String,
+    pub value: String,
+}
+
+/// One `mod <name> = <value>` declaration inside a [`GraphSynth`]. Same shape as
+/// [`GraphNode`]; a distinct type so the `mod` keyword survives synthesized emit.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GraphMod {
+    pub name: String,
+    pub value: String,
 }
 
 /// A bus (Tier 3.1): a named summing node over input tracks that owns an FX
@@ -833,6 +898,22 @@ fn synthesize_duck(duck: &Duck) -> String {
     out
 }
 
+/// Tier 4.1: render a model [`GraphSynth`] as a `synth NAME { node…; mod…; out =
+/// … }` block (the synthesized / future-edit path). Node/mod values and the `out`
+/// are written from their stored source-text expressions. Used when a graph synth
+/// has been edited or was authored in the UI (no verbatim source).
+fn synthesize_graph_synth(g: &GraphSynth) -> String {
+    let mut out = format!("synth {} {{\n", g.name);
+    for node in &g.nodes {
+        out.push_str(&format!("  node {} = {}\n", node.name, node.value));
+    }
+    for m in &g.mods {
+        out.push_str(&format!("  mod {} = {}\n", m.name, m.value));
+    }
+    out.push_str(&format!("  out = {}\n}}", g.out));
+    out
+}
+
 fn format_float(v: f64) -> String {
     if (v - v.round()).abs() < 1e-6 {
         format!("{:.1}", v)
@@ -1078,6 +1159,22 @@ impl Session {
         &track.effects
     }
 
+    /// Tier 4.1: the set of names that are declared by a graph-synth decl —
+    /// either a preserved `PreservedKind::GraphSynth` region (imported, verbatim)
+    /// or a model [`GraphSynth`] (UI-authored / edited). The generated synth-decl
+    /// loop uses this to (a) reuse the name as a track's synth ident and (b) skip
+    /// emitting a duplicate `synth NAME { out = … }` decl — the graph-synth decl
+    /// is emitted by `emit_model_graph_synths` in the synth-decl section.
+    fn graph_synth_names(&self) -> std::collections::HashSet<&str> {
+        self.preserved
+            .regions
+            .iter()
+            .filter(|r| r.kind == PreservedKind::GraphSynth)
+            .filter_map(|r| r.label.as_deref())
+            .chain(self.graph_synths.iter().map(|g| g.name.as_str()))
+            .collect()
+    }
+
     /// Tier 3.1: emit one preserved top-level region. Bus / Master regions are
     /// emitted **from the first-class model** (verbatim source while unmodified,
     /// synthesized-from-fields once edited) so the model is the single source of
@@ -1151,6 +1248,10 @@ impl Session {
                     None => push_region_text(buf, &region.source),
                 }
             }
+            // Tier 4.1: GraphSynth regions are NOT dispatched here — the caller
+            // skips them and emits graph synths from the model in the synth-decl
+            // section (so tracks can reference them). Kept verbatim as a safety
+            // net if a caller ever passes one through.
             _ => push_region_text(buf, &region.source),
         }
     }
@@ -1245,6 +1346,24 @@ impl Session {
                 duck.source.clone().unwrap()
             } else {
                 synthesize_duck(duck)
+            };
+            push_region_text(buf, &text);
+        }
+    }
+
+    /// Tier 4.1: emit every model graph synth FROM THE MODEL, in the synth-decl
+    /// section (so the tracks below can reference it — fixing the Phase-0
+    /// forward-reference where a verbatim region landed after its referencing
+    /// track). `!modified && source.is_some()` → verbatim source (byte-identical
+    /// round trip); else → synthesized from the fields. The matching
+    /// `PreservedKind::GraphSynth` region is SKIPPED by the region loop (it would
+    /// otherwise double-emit), exactly as Tier 3.1 skips bus/master regions.
+    fn emit_model_graph_synths(&self, buf: &mut String) {
+        for g in &self.graph_synths {
+            let text = if !g.modified && g.source.is_some() {
+                g.source.clone().unwrap()
+            } else {
+                synthesize_graph_synth(g)
             };
             push_region_text(buf, &text);
         }
@@ -1397,18 +1516,13 @@ impl Session {
         // should reference. A track that was imported from a named `synth`
         // carries `source_synth`; we reuse that identifier (so the round trip
         // keeps the user's name) when it's unique among the tracks that claim
-        // it. When the referenced synth was preserved verbatim (a graph synth,
-        // 0.3), we must NOT also emit a generated `synth` decl for it — the
-        // preserved region already declares it. `synth_ident_for` returns the
-        // name to reference; `tracks_owning_generated_synth` lists the tracks we
-        // still need to emit a generated `synth … { out = … }` for.
-        let preserved_synth_names: std::collections::HashSet<&str> = self
-            .preserved
-            .regions
-            .iter()
-            .filter(|r| r.kind == PreservedKind::GraphSynth)
-            .filter_map(|r| r.label.as_deref())
-            .collect();
+        // it. When the referenced synth is a graph synth (preserved verbatim
+        // and/or a Tier-4.1 model `GraphSynth`), we must NOT also emit a
+        // generated `synth` decl for it — the graph-synth decl is emitted by
+        // `emit_model_graph_synths` (just below this loop, in the synth section).
+        // `synth_ident_for` returns the name to reference; the loop below emits
+        // the generated `synth … { out = … }` only for non-graph synths.
+        let graph_synth_names = self.graph_synth_names();
         // How many tracks claim each `source_synth` name — only a uniquely-owned
         // name is safe to reuse verbatim (otherwise two tracks would emit two
         // `synth Foo { … }` decls with the same name).
@@ -1421,10 +1535,10 @@ impl Session {
         }
         let synth_ident_for = |t: &Track| -> String {
             match t.source_synth.as_deref() {
-                // Reuse the preserved identifier when it's a preserved
-                // (graph) synth, or when exactly one track claims this name.
+                // Reuse the preserved identifier when it's a graph
+                // synth, or when exactly one track claims this name.
                 Some(name)
-                    if preserved_synth_names.contains(name)
+                    if graph_synth_names.contains(name)
                         || synth_name_claims.get(name).copied() == Some(1) =>
                 {
                     name.to_string()
@@ -1435,10 +1549,10 @@ impl Session {
 
         for t in self.tracks.iter().filter(|t| !t.is_group) {
             let synth_ident = synth_ident_for(t);
-            // The synth is already declared by a preserved verbatim region
-            // (graph synth, 0.3) — don't emit a generated decl that would
-            // shadow / duplicate it.
-            if preserved_synth_names.contains(synth_ident.as_str()) {
+            // The synth is already declared by a graph-synth decl (preserved
+            // verbatim region and/or Tier-4.1 model) — don't emit a generated
+            // decl that would shadow / duplicate it.
+            if graph_synth_names.contains(synth_ident.as_str()) {
                 continue;
             }
             let mut body = t.instrument.clone();
@@ -1450,6 +1564,12 @@ impl Session {
             }
             buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, body));
         }
+
+        // Tier 4.1: graph synths WITHOUT a preserved region (UI-authored / added
+        // after import) are emitted here, in the synth-decl section, so the
+        // tracks below can reference them. Graph synths WITH a region are emitted
+        // by the preserved-region loop (verbatim / synthesized) further down.
+        self.emit_model_graph_synths(&mut buf);
 
         // Tier 1.1 — pattern reuse. Index the shared patterns by id and decide,
         // per track, whether it can take the *reuse path* (its clips are all
@@ -1811,7 +1931,13 @@ impl Session {
         // everything else emits from its verbatim slice. `emit_preserved_region`
         // makes this dispatch in source order, preserving interleaving with
         // duck / send regions.
+        // Tier 4.1: GraphSynth regions are SKIPPED here — graph synths are
+        // emitted from the model in the synth-decl section above (so the tracks
+        // can reference them), exactly as Tier 3.1 skips bus/master regions.
         for region in &self.preserved.regions {
+            if region.kind == PreservedKind::GraphSynth {
+                continue;
+            }
             self.emit_preserved_region(region, &mut buf, beats_per_bar);
         }
 
@@ -2016,15 +2142,10 @@ impl Session {
         buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
 
         // Synths (shared across segments). Mirrors the single-section path:
-        // honour `source_synth` when it's a uniquely-claimed / preserved name,
-        // else `s_<id>`; never re-declare a preserved graph synth.
-        let preserved_synth_names: std::collections::HashSet<&str> = self
-            .preserved
-            .regions
-            .iter()
-            .filter(|r| r.kind == PreservedKind::GraphSynth)
-            .filter_map(|r| r.label.as_deref())
-            .collect();
+        // honour `source_synth` when it's a uniquely-claimed / graph-synth name,
+        // else `s_<id>`; never re-declare a graph synth (its decl is emitted by
+        // its own path).
+        let graph_synth_names = self.graph_synth_names();
         let mut synth_name_claims: std::collections::HashMap<&str, usize> =
             std::collections::HashMap::new();
         for t in self.tracks.iter().filter(|t| !t.is_group) {
@@ -2035,7 +2156,7 @@ impl Session {
         let synth_ident_for = |t: &Track| -> String {
             match t.source_synth.as_deref() {
                 Some(name)
-                    if preserved_synth_names.contains(name)
+                    if graph_synth_names.contains(name)
                         || synth_name_claims.get(name).copied() == Some(1) =>
                 {
                     name.to_string()
@@ -2045,7 +2166,7 @@ impl Session {
         };
         for t in self.tracks.iter().filter(|t| !t.is_group) {
             let synth_ident = synth_ident_for(t);
-            if preserved_synth_names.contains(synth_ident.as_str()) {
+            if graph_synth_names.contains(synth_ident.as_str()) {
                 continue;
             }
             let mut body = t.instrument.clone();
@@ -2057,6 +2178,7 @@ impl Session {
             }
             buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, body));
         }
+        self.emit_model_graph_synths(&mut buf);
         if metronome {
             buf.push_str(
                 "synth s_metro {\n  out = sine(@pitch) -> adsr(0.001, 0.03, 0.0, 0.02)\n}\n\n",
@@ -2227,6 +2349,11 @@ impl Session {
         // verbatim ctx too would double the change. We filter those out.
         for region in &self.preserved.regions {
             if region.kind == PreservedKind::MidSongCtx {
+                continue;
+            }
+            // Tier 4.1: GraphSynth regions are emitted from the model in the
+            // synth-decl section above (so tracks can reference them); skip here.
+            if region.kind == PreservedKind::GraphSynth {
                 continue;
             }
             // Tier 3.1: Bus / Master from the model (verbatim while unmodified),
@@ -2759,6 +2886,7 @@ mod tests {
             buses: Vec::new(),
             master_mix: Vec::new(),
             ducks: Vec::new(),
+            graph_synths: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -3272,6 +3400,7 @@ mod tests {
             buses: Vec::new(),
             master_mix: Vec::new(),
             ducks: Vec::new(),
+            graph_synths: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
@@ -3497,6 +3626,7 @@ mod tests {
             buses: Vec::new(),
             master_mix: Vec::new(),
             ducks: Vec::new(),
+            graph_synths: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -3635,6 +3765,7 @@ mod tests {
             buses: Vec::new(),
             master_mix: Vec::new(),
             ducks: Vec::new(),
+            graph_synths: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -4352,6 +4483,7 @@ mod tests {
             buses: Vec::new(),
             master_mix: Vec::new(),
             ducks: Vec::new(),
+            graph_synths: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -4440,6 +4572,7 @@ mod tests {
             buses: Vec::new(),
             master_mix: Vec::new(),
             ducks: Vec::new(),
+            graph_synths: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -5369,6 +5502,7 @@ mod tests {
             buses: Vec::new(),
             master_mix: Vec::new(),
             ducks: Vec::new(),
+            graph_synths: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,

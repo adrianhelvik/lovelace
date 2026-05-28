@@ -97,6 +97,7 @@ pub fn default_session() -> Session {
             buses: Vec::new(),
             master_mix: Vec::new(),
             ducks: Vec::new(),
+            graph_synths: Vec::new(),
             master_automation: std::collections::HashMap::new(),
         tracks: vec![Track {
             id: 1,
