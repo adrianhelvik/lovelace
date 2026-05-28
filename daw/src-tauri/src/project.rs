@@ -91,6 +91,7 @@ pub fn default_session() -> Session {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
         tracks: vec![Track {
             id: 1,

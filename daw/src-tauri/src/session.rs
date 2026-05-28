@@ -113,6 +113,38 @@ pub struct Session {
     /// `planning/design-docs/tier1.1-named-patterns.md`.
     #[serde(default)]
     pub patterns: Vec<Pattern>,
+    /// Mid-song tempo / time-signature changes (Tier 2.1 of the
+    /// lossless-shared-model arc). The static `bpm` / `time_signature` are the
+    /// values in force at bar 0; this timeline holds every *subsequent* change,
+    /// each pinned to the 0-based `bar` it takes effect on. Empty for a
+    /// constant-tempo song. The importer captures every mid-song `ctx tempo` /
+    /// `ctx time` inside the `song { … }` block (which Phase 0's top-level
+    /// passthrough couldn't reach); the emitter splits the timeline into one
+    /// constant-tempo section per segment, each carrying its own `ctx tempo` /
+    /// `ctx time`, which the runtime honours per-section (verified — see the
+    /// design doc). `#[serde(default)]` keeps older project files loading
+    /// unchanged. See `planning/design-docs/tier2.1-tempo-time-changes.md`.
+    #[serde(default)]
+    pub tempo_changes: Vec<TempoChange>,
+}
+
+/// One mid-song tempo (and optionally time-signature) change (Tier 2.1).
+/// `bar` is the 0-based bar where the new values take effect; from that bar
+/// until the next change (or the end of the song) the song plays at `bpm`.
+/// `time_signature` is `Some` only when this change also switches the meter —
+/// otherwise the meter in force before the change carries on.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+pub struct TempoChange {
+    /// 0-based bar this change takes effect on. Matches `Clip.start_bars` /
+    /// `Marker.bar`. A change at bar 0 is redundant with the static
+    /// `bpm`/`time_signature` and is not produced by the importer.
+    pub bar: f64,
+    /// Beats-per-minute from `bar` onward.
+    pub bpm: f64,
+    /// New time signature from `bar` onward, when this change also switches the
+    /// meter. `None` ⇒ the current meter continues.
+    #[serde(default)]
+    pub time_signature: Option<(u8, u8)>,
 }
 
 /// A named, reusable pattern: a self-contained musical cell shared by one or
@@ -619,6 +651,15 @@ impl Session {
     fn emit(&self, metronome: bool) -> Result<String, EmitError> {
         if self.tracks.is_empty() {
             return Err(EmitError::NoTracks);
+        }
+
+        // Tier 2.1: a song with mid-song tempo / time changes is emitted as one
+        // constant-tempo section per segment (each carrying its own `ctx tempo`
+        // / `ctx time`), which the runtime honours per-section. A constant-tempo
+        // song takes the original single-section path below unchanged — so a
+        // session with no tempo changes round-trips byte-for-byte as before.
+        if !self.tempo_changes.is_empty() {
+            return self.emit_segmented(metronome);
         }
 
         let beats_per_bar = self.time_signature.0 as f64;
@@ -1133,6 +1174,334 @@ impl Session {
 
         Ok(buf)
     }
+
+    /// Tier 2.1 emit path for a song with mid-song tempo / time changes.
+    ///
+    /// The single-section emitter above can express only one tempo. Here the
+    /// timeline `[0, max_bars)` is partitioned into contiguous *tempo segments*
+    /// at the change bars, and each segment becomes its own `section` carrying a
+    /// `ctx tempo` (and `ctx time`) in its body — a form the runtime honours
+    /// per-section (it tracks an absolute sample cursor across sections, so a
+    /// tempo change between two segments scales seconds-per-bar without
+    /// corrupting cross-segment timing; verified in the design doc's spike).
+    ///
+    /// Note positions: clips were laid out (by the importer / UI) in *bars*
+    /// against the song's initial beats-per-bar; we use that same factor to map
+    /// bars→beats here, so a note at absolute bar B in a segment `[s, e)` is
+    /// emitted at `(B - s)` bars into the segment. A change only alters
+    /// seconds-per-bar, never which beat a bar starts on, so each segment is a
+    /// clean partition of every track's events by absolute bar.
+    fn emit_segmented(&self, metronome: bool) -> Result<String, EmitError> {
+        // Bar→beat factor: the song's initial meter numerator. Held constant so
+        // the segment slicing matches the importer's single-meter layout. (A
+        // mid-song *meter* change still emits its `ctx time` for the runtime,
+        // but does not re-grid clip layout — a documented Tier 2.1 limitation;
+        // the critical case, switchback, is a pure tempo flip in constant 4/4.)
+        let beats_per_bar = self.time_signature.0 as f64;
+
+        let max_bars = self
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .map(|c| (c.start_bars + c.length_bars).ceil() as u32)
+            .max()
+            .unwrap_or(1)
+            .max(1) as f64;
+
+        // Segment boundaries: 0, each in-range change bar (snapped to a whole
+        // bar so segments align to the grid), and max_bars. Sorted + deduped.
+        let mut boundaries: Vec<f64> = vec![0.0, max_bars];
+        let mut seg_meta: std::collections::BTreeMap<i64, (f64, Option<(u8, u8)>)> =
+            std::collections::BTreeMap::new();
+        for ch in &self.tempo_changes {
+            let bar = ch.bar.round().clamp(0.0, max_bars);
+            if bar > 0.0 && bar < max_bars {
+                boundaries.push(bar);
+            }
+            seg_meta.insert(bar.round() as i64, (ch.bpm, ch.time_signature));
+        }
+        boundaries.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        boundaries.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+
+        // Resolve the (bpm, time_sig) in force at a given segment-start bar:
+        // walk the changes whose bar ≤ start, last one wins; default to the
+        // session's bar-0 values.
+        let resolve = |start_bar: f64| -> (f64, (u8, u8)) {
+            let mut bpm = self.bpm;
+            let mut ts = self.time_signature;
+            for ch in &self.tempo_changes {
+                if ch.bar.round() <= start_bar + 1e-9 {
+                    bpm = ch.bpm;
+                    if let Some(t) = ch.time_signature {
+                        ts = t;
+                    }
+                }
+            }
+            let _ = &seg_meta;
+            (bpm, ts)
+        };
+
+        // Group (folder) tracks + active/volume helpers — same semantics as the
+        // single-section emitter (mute / solo / solo_defeat / folder volume).
+        let groups: std::collections::HashMap<u32, &Track> = self
+            .tracks
+            .iter()
+            .filter(|t| t.is_group)
+            .map(|t| (t.id, t))
+            .collect();
+        let group_of = |t: &Track| -> Option<&Track> { t.group_id.and_then(|gid| groups.get(&gid).copied()) };
+        let any_solo = self.tracks.iter().any(|t| t.solo);
+        let track_active = |t: &Track| -> bool {
+            if t.muted {
+                return false;
+            }
+            if t.solo_defeat {
+                return !group_of(t).is_some_and(|g| g.muted);
+            }
+            let g = group_of(t);
+            if any_solo {
+                t.solo || g.is_some_and(|g| g.solo)
+            } else {
+                !g.is_some_and(|g| g.muted)
+            }
+        };
+        let group_volume = |t: &Track| -> f64 { group_of(t).map_or(1.0, |g| g.volume) };
+
+        let mut buf = String::new();
+
+        // Plugin imports (shared across segments).
+        let mut emitted_import = false;
+        for imp in &self.imports {
+            if imp.names.is_empty() {
+                continue;
+            }
+            buf.push_str(&format!("from \"{}\" import {{ {} }}\n", imp.path, imp.names.join(", ")));
+            emitted_import = true;
+        }
+        if emitted_import {
+            buf.push('\n');
+        }
+
+        buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
+
+        // Synths (shared across segments). Mirrors the single-section path:
+        // honour `source_synth` when it's a uniquely-claimed / preserved name,
+        // else `s_<id>`; never re-declare a preserved graph synth.
+        let preserved_synth_names: std::collections::HashSet<&str> = self
+            .preserved
+            .regions
+            .iter()
+            .filter(|r| r.kind == PreservedKind::GraphSynth)
+            .filter_map(|r| r.label.as_deref())
+            .collect();
+        let mut synth_name_claims: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for t in self.tracks.iter().filter(|t| !t.is_group) {
+            if let Some(name) = t.source_synth.as_deref() {
+                *synth_name_claims.entry(name).or_insert(0) += 1;
+            }
+        }
+        let synth_ident_for = |t: &Track| -> String {
+            match t.source_synth.as_deref() {
+                Some(name)
+                    if preserved_synth_names.contains(name)
+                        || synth_name_claims.get(name).copied() == Some(1) =>
+                {
+                    name.to_string()
+                }
+                _ => format!("s_{}", t.id),
+            }
+        };
+        for t in self.tracks.iter().filter(|t| !t.is_group) {
+            let synth_ident = synth_ident_for(t);
+            if preserved_synth_names.contains(synth_ident.as_str()) {
+                continue;
+            }
+            let mut body = t.instrument.clone();
+            if !t.fx_bypass {
+                for fx in t.effects.iter().filter(|fx| fx.enabled) {
+                    body.push_str(" -> ");
+                    body.push_str(&fx.to_call(beats_per_bar));
+                }
+            }
+            buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, body));
+        }
+        if metronome {
+            buf.push_str(
+                "synth s_metro {\n  out = sine(@pitch) -> adsr(0.001, 0.03, 0.0, 0.02)\n}\n\n",
+            );
+        }
+
+        // Per segment: slice each active track's events into the segment window,
+        // re-base to segment-local beats, allocate lanes, emit patterns/tracks.
+        // Section bodies list the lane tracks summed with `+`, prefixed by the
+        // segment's `ctx tempo` / `ctx time`.
+        let mut section_names: Vec<String> = Vec::new();
+        let mut any_section_has_content = false;
+        for (si, win) in boundaries.windows(2).enumerate() {
+            let seg_start_bar = win[0];
+            let seg_end_bar = win[1];
+            let seg_bars = (seg_end_bar - seg_start_bar).max(1.0);
+            let seg_start_beats = seg_start_bar * beats_per_bar;
+            let seg_end_beats = seg_end_bar * beats_per_bar;
+            let seg_total_beats = seg_bars * beats_per_bar;
+            let (seg_bpm, seg_ts) = resolve(seg_start_bar);
+
+            let mut seg_section_lines: Vec<String> = Vec::new();
+            for t in self.tracks.iter().filter(|t| !t.is_group) {
+                if !track_active(t) {
+                    continue;
+                }
+                // Full-song events, then keep only those whose start lands in
+                // this segment, re-based so the segment starts at beat 0.
+                let events: Vec<NoteEvent> = track_note_events(t, beats_per_bar)
+                    .into_iter()
+                    .filter(|(start, _len, _p, _v)| {
+                        *start >= seg_start_beats - 1e-9 && *start < seg_end_beats - 1e-9
+                    })
+                    .map(|(start, len, p, v)| (start - seg_start_beats, len, p, v))
+                    .collect();
+                if events.is_empty() {
+                    continue;
+                }
+                let lanes = allocate_voice_lanes(events);
+                let lane_count = lanes.len();
+                let synth_ident = synth_ident_for(t);
+                for (li, lane) in lanes.iter().enumerate() {
+                    let pid = format!("seg{}_p_{}", si, lane_ident_suffix(t.id, li, lane_count));
+                    let tid = format!("seg{}_t_{}", si, lane_ident_suffix(t.id, li, lane_count));
+                    buf.push_str(&format!(
+                        "pattern {} = {{\n  {}\n}}\n\n",
+                        pid,
+                        lane_pattern_body(lane, seg_total_beats)?
+                    ));
+                    buf.push_str(&format!(
+                        "track {} {{\n  {} plays {}\n}}\n\n",
+                        tid, synth_ident, pid
+                    ));
+                    // Static volume / pan / transpose folded into the line.
+                    let vol_scale = group_volume(t)
+                        * if self.master_muted { 0.0 } else { self.master_volume };
+                    let eff_volume = t.volume * vol_scale;
+                    let mut line = format!("{}:{}bars", tid, seg_bars as u32);
+                    if (eff_volume - 1.0).abs() > 1e-6 {
+                        line.push_str(&format!(" |> volume({})", format_float(eff_volume)));
+                    }
+                    let eff_pan = (t.pan + self.master_pan).clamp(-1.0, 1.0);
+                    if eff_pan.abs() > 1e-6 {
+                        line.push_str(&format!(" |> pan({})", format_float(eff_pan)));
+                    }
+                    if t.transpose != 0 {
+                        line.push_str(&format!(" |> transpose({})", t.transpose));
+                    }
+                    if self.swing > 1e-6 {
+                        line.push_str(&format!(" |> swing({})", format_float(self.swing.min(1.0))));
+                    }
+                    seg_section_lines.push(line);
+                }
+            }
+
+            if metronome {
+                buf.push_str(&format!(
+                    "pattern seg{}_p_metro = {{\n  {}\n}}\n\ntrack seg{}_t_metro {{\n  s_metro plays seg{}_p_metro\n}}\n\n",
+                    si,
+                    metronome_pattern_body(seg_total_beats as u32, beats_per_bar as u32),
+                    si,
+                    si,
+                ));
+                seg_section_lines.push(format!(
+                    "seg{}_t_metro:{}bars |> volume({})",
+                    si,
+                    seg_bars as u32,
+                    format_float(self.metronome_volume.clamp(0.0, 1.5)),
+                ));
+            }
+
+            let seg_name = format!("seg_{}", si);
+            // A segment with no content still needs a body so the song stays
+            // valid; emit a silent placeholder spanning the segment.
+            let body = if seg_section_lines.is_empty() {
+                buf.push_str(&format!(
+                    "synth seg{}_s_silent {{\n  out = sine(@pitch)\n}}\n\n\
+                     pattern seg{}_p_silent = {{\n  r:{}bars\n}}\n\n\
+                     track seg{}_t_silent {{\n  seg{}_s_silent plays seg{}_p_silent\n}}\n\n",
+                    si, si, seg_bars as u32, si, si, si
+                ));
+                format!("seg{}_t_silent:{}bars", si, seg_bars as u32)
+            } else {
+                any_section_has_content = true;
+                seg_section_lines.join("\n  + ")
+            };
+            buf.push_str(&format!(
+                "section {} {{\n  ctx tempo = {}\n  ctx time = {}/{}\n\n  {}\n}}\n\n",
+                seg_name,
+                seg_bpm.round() as i64,
+                seg_ts.0,
+                seg_ts.1,
+                body
+            ));
+            section_names.push(seg_name);
+        }
+        let _ = any_section_has_content;
+
+        // Song block: bar-0 tempo/time, then the segment sections in order.
+        let song_name = self.preserved.song_name.as_deref().unwrap_or("daw_session");
+        buf.push_str(&format!("song {} {{\n", song_name));
+        buf.push_str("  ctx tempo = BPM\n");
+        buf.push_str(&format!(
+            "  ctx time = {}/{}\n\n",
+            self.time_signature.0, self.time_signature.1
+        ));
+        for name in &section_names {
+            buf.push_str(&format!("  {}\n", name));
+        }
+        buf.push_str("}\n\n");
+
+        // Preserved verbatim regions (bus / master / duck / send / graph synths
+        // / random consts). NOTE: a preserved MidSongCtx region, if any, is
+        // NOT re-emitted here — the tempo changes are now first-class on the
+        // timeline and emitted as per-segment `ctx` above; re-emitting the old
+        // verbatim ctx too would double the change. We filter those out.
+        for region in &self.preserved.regions {
+            if region.kind == PreservedKind::MidSongCtx {
+                continue;
+            }
+            buf.push_str(&region.source);
+            if !region.source.ends_with('\n') {
+                buf.push('\n');
+            }
+            buf.push('\n');
+        }
+
+        let active_master_fx: Vec<&EffectSpec> = if self.master_fx_bypass {
+            Vec::new()
+        } else {
+            self.master_effects.iter().filter(|fx| fx.enabled).collect()
+        };
+        if !active_master_fx.is_empty() {
+            let chain = active_master_fx
+                .iter()
+                .map(|fx| fx.to_call(beats_per_bar))
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            buf.push_str(&format!("master {{ mix -> {} }}\n\n", chain));
+        }
+
+        buf.push_str(&format!("play({})\n", song_name));
+        Ok(buf)
+    }
+}
+
+/// Lane-ident suffix shared by the segmented emitter: `<id>` for a single-lane
+/// track, `<id>_<lane>` for a polyphonic one. (The single-section emitter has
+/// its own `lane_ident`/`lane_ident` helpers; this keeps the segmented names
+/// distinct and self-describing.)
+fn lane_ident_suffix(track_id: u32, lane_idx: usize, lane_count: usize) -> String {
+    if lane_count <= 1 {
+        format!("{track_id}")
+    } else {
+        format!("{track_id}_{lane_idx}")
+    }
 }
 
 /// A click on every beat — `C6` on the first beat of each bar, `C5` otherwise —
@@ -1516,6 +1885,7 @@ mod tests {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -1780,6 +2150,7 @@ mod tests {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
@@ -1990,6 +2361,7 @@ mod tests {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2117,6 +2489,7 @@ mod tests {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2796,6 +3169,7 @@ mod tests {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2875,6 +3249,7 @@ mod tests {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -3697,6 +4072,7 @@ mod tests {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,

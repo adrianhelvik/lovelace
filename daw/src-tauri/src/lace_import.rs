@@ -289,18 +289,71 @@ impl<'a> Importer<'a> {
         //
         // Both ultimately resolve to an ordered list of section references
         // plus tempo / time changes — `flatten_song_order` does that.
-        let mut order: Vec<SongOrderEntry<'a>> = Vec::new();
+        // Build an order of (source_offset, entry) so section refs and mid-song
+        // `ctx` changes can be interleaved by their position in the *source*.
+        //
+        // This span-based merge is the key to Tier 2.1: the parser hoists EVERY
+        // `ctx` decl in a song body into a single flat `song.body.ctx` list,
+        // discarding where each one sat relative to the section refs (which live
+        // separately in `body.structure` as an Array of idents, or in
+        // `body.sections` as inline Items). The structured AST therefore can't
+        // tell us a mid-song tempo change's position — but the source spans can.
+        // We collect section refs and ctx changes each tagged with their source
+        // offset, then sort, reconstructing the original interleaving. (That is
+        // also why Phase 0's top-level passthrough couldn't capture this: the
+        // change isn't a top-level item, it's buried inside the song block.)
+        let mut tagged: Vec<(usize, SongOrderEntry<'a>)> = Vec::new();
+        // Inline-section / bare-ident path (`body.sections`).
         for item in &song.body.sections {
             match &item.node {
-                Item::Section(s) => order.push(SongOrderEntry::SectionByName(&s.name.node)),
-                Item::Ctx(_) => continue,
-                Item::Expr(expr) => self.flatten_song_expr(&expr.node, &mut order),
+                Item::Section(s) => {
+                    tagged.push((item.span.start.offset, SongOrderEntry::SectionByName(&s.name.node)));
+                }
+                Item::Expr(expr) => {
+                    let mut tmp: Vec<SongOrderEntry<'a>> = Vec::new();
+                    self.flatten_song_expr(&expr.node, &mut tmp);
+                    for e in tmp {
+                        tagged.push((item.span.start.offset, e));
+                    }
+                }
+                // Inline ctx handled below via `body.ctx` (the parser routes all
+                // ctx there); skip here to avoid double-counting.
                 _ => {}
             }
         }
+        // Named-structure path (`structure { … }` / Array of section idents).
         if let Some(structure) = &song.body.structure {
-            self.flatten_song_expr(&structure.node, &mut order);
+            self.flatten_song_expr_tagged(structure, &mut tagged);
         }
+        // Mid-song ctx changes: every `ctx tempo`/`ctx time` in the song body,
+        // tagged with its source offset. Leading ones (before the first section
+        // ref) are dropped here — they already seeded the bar-0 `bpm`/`time_sig`.
+        for c in &song.body.ctx {
+            if let Some(entry) = self.ctx_to_order_entry(c) {
+                tagged.push((c.name.span.start.offset, entry));
+            }
+        }
+        // Reconstruct source order. A stable sort keeps a section and a ctx that
+        // share a start offset in their insertion order (sections first), which
+        // is the right tie-break: a `ctx` at a section's offset applies to that
+        // section onward.
+        tagged.sort_by_key(|(off, _)| *off);
+        // Drop any ctx changes that precede the first section ref — those are
+        // the leading tempo/time already folded into the bar-0 values.
+        let first_section = tagged
+            .iter()
+            .position(|(_, e)| matches!(e, SongOrderEntry::SectionByName(_)));
+        let order: Vec<SongOrderEntry<'a>> = match first_section {
+            Some(i) => tagged
+                .into_iter()
+                .enumerate()
+                .filter(|(j, (_, e))| {
+                    *j >= i || matches!(e, SongOrderEntry::SectionByName(_))
+                })
+                .map(|(_, (_, e))| e)
+                .collect(),
+            None => tagged.into_iter().map(|(_, e)| e).collect(),
+        };
 
         // Pass 3: walk the resolved order, computing each section's start
         // position in bars. For each track referenced inside a section,
@@ -316,11 +369,66 @@ impl<'a> Importer<'a> {
         // is a deliberate-loss "one swing for the whole song" decision.
         let mut session_swing: Option<f64> = None;
 
+        // Tier 2.1: mid-song tempo/time changes, accumulated as we walk the
+        // order. `cur_bpm` / `cur_time` track the values currently in force so
+        // a lone `ctx time` change carries the live tempo (and vice versa), and
+        // so a redundant restatement (same bpm AND same meter) is skipped.
+        let mut tempo_changes: Vec<crate::session::TempoChange> = Vec::new();
+        let mut cur_bpm = bpm;
+        let mut cur_time = time_sig;
+
         for entry in order {
             let section_name = match entry {
                 SongOrderEntry::SectionByName(n) => n,
+                SongOrderEntry::TempoChange { bpm: ch_bpm, time_sig: ch_time } => {
+                    record_tempo_change(
+                        &mut tempo_changes,
+                        &mut cur_bpm,
+                        &mut cur_time,
+                        current_bars,
+                        ch_bpm,
+                        ch_time,
+                    );
+                    continue;
+                }
             };
             let Some(section) = self.sections.get(section_name).copied() else { continue };
+
+            // A per-section `ctx tempo` / `ctx time` (in the section's own body,
+            // which is how the Tier 2.1 emitter writes each segment) takes effect
+            // at this section's start bar. This is the re-import counterpart of
+            // the emitter splitting tempo segments into sections — without it a
+            // round trip would lose the change (the song body would carry only
+            // bare section refs). The runtime reads the same per-section ctx.
+            for c in &section.body.ctx {
+                match c.name.node.as_str() {
+                    "tempo" => {
+                        if let Some(v) = self.eval_numeric(&c.value.node) {
+                            record_tempo_change(
+                                &mut tempo_changes,
+                                &mut cur_bpm,
+                                &mut cur_time,
+                                current_bars,
+                                Some(v),
+                                None,
+                            );
+                        }
+                    }
+                    "time" => {
+                        if let Some(ts) = self.eval_time_signature(&c.value.node) {
+                            record_tempo_change(
+                                &mut tempo_changes,
+                                &mut cur_bpm,
+                                &mut cur_time,
+                                current_bars,
+                                None,
+                                Some(ts),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
 
             // For each track referenced in the section, expand its pattern
             // into notes and figure out how long the resulting clip is.
@@ -513,6 +621,7 @@ impl<'a> Importer<'a> {
             preserved: self.preserved,
             master_automation: std::collections::HashMap::new(),
             patterns: self.materialised_patterns,
+            tempo_changes,
         })
     }
 
@@ -929,6 +1038,7 @@ impl<'a> Importer<'a> {
             preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
         }
     }
 
@@ -966,6 +1076,9 @@ impl<'a> Importer<'a> {
                 self.flatten_song_expr(&right.node, out);
             }
             Expr::Block { statements, result } => {
+                // Section refs only — mid-song `ctx` interleaving is handled by
+                // the span-tagged path (`flatten_song_expr_tagged`), which reads
+                // ctx off `song.body.ctx` and merges by source offset.
                 for stmt in statements {
                     if let Item::Expr(e) = &stmt.node {
                         self.flatten_song_expr(&e.node, out);
@@ -978,12 +1091,119 @@ impl<'a> Importer<'a> {
             _ => {}
         }
     }
+
+    /// Span-tagged flatten of a song-structure expression: like
+    /// [`flatten_song_expr`] but records each section ref's *source offset* so
+    /// mid-song `ctx` changes (hoisted into a separate flat list by the parser)
+    /// can be re-interleaved by source position (Tier 2.1). The offset for a
+    /// nested expression is the span of the [`Spanned`] node that carried it.
+    fn flatten_song_expr_tagged(
+        &self,
+        expr: &'a Spanned<Expr>,
+        out: &mut Vec<(usize, SongOrderEntry<'a>)>,
+    ) {
+        match &expr.node {
+            Expr::Array(items) | Expr::Tuple(items) => {
+                for item in items {
+                    self.flatten_song_expr_tagged(item, out);
+                }
+            }
+            Expr::Paren(inner) => self.flatten_song_expr_tagged(inner, out),
+            Expr::Binary { op: lovelace::ast::BinaryOp::Sequence, left, right } => {
+                self.flatten_song_expr_tagged(left, out);
+                self.flatten_song_expr_tagged(right, out);
+            }
+            Expr::Block { statements, result } => {
+                for stmt in statements {
+                    match &stmt.node {
+                        Item::Expr(e) => self.flatten_song_expr_tagged(e, out),
+                        Item::Ctx(c) => {
+                            if let Some(entry) = self.ctx_to_order_entry(c) {
+                                out.push((c.name.span.start.offset, entry));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(r) = result {
+                    self.flatten_song_expr_tagged(r, out);
+                }
+            }
+            // A leaf (`Ident`) resolves to one section ref tagged with its own
+            // source offset. Reuse the existing non-tagged resolver so the
+            // section-name lookup stays in one place.
+            _ => {
+                let mut tmp: Vec<SongOrderEntry<'a>> = Vec::new();
+                self.flatten_song_expr(&expr.node, &mut tmp);
+                for e in tmp {
+                    out.push((expr.span.start.offset, e));
+                }
+            }
+        }
+    }
+
+    /// Turn a mid-song `ctx tempo = …` / `ctx time = …` decl into a
+    /// [`SongOrderEntry::TempoChange`]. Returns `None` for any other `ctx` key
+    /// (e.g. `ctx key = …`) or an unreducible value — those aren't tempo/time
+    /// and the Session model doesn't carry them on the timeline.
+    fn ctx_to_order_entry(&self, c: &lovelace::ast::CtxDecl) -> Option<SongOrderEntry<'a>> {
+        match c.name.node.as_str() {
+            "tempo" => self
+                .eval_numeric(&c.value.node)
+                .map(|bpm| SongOrderEntry::TempoChange { bpm: Some(bpm), time_sig: None }),
+            "time" => self
+                .eval_time_signature(&c.value.node)
+                .map(|ts| SongOrderEntry::TempoChange { bpm: None, time_sig: Some(ts) }),
+            _ => None,
+        }
+    }
 }
 
-/// One entry in the resolved playback order of a song.
+/// Fold one tempo / time change onto the running values and, when it actually
+/// changes something, record a [`crate::session::TempoChange`] at `bar` (Tier
+/// 2.1). A change sets at most one of {tempo, meter}; the other carries forward
+/// from `cur_bpm` / `cur_time`. A redundant restatement (same bpm AND same
+/// meter as currently in force) is skipped, and back-to-back changes landing on
+/// the same `bar` are merged into one entry rather than duplicated.
+fn record_tempo_change(
+    out: &mut Vec<crate::session::TempoChange>,
+    cur_bpm: &mut f64,
+    cur_time: &mut (u8, u8),
+    bar: f64,
+    new_bpm: Option<f64>,
+    new_time: Option<(u8, u8)>,
+) {
+    let bpm = new_bpm.unwrap_or(*cur_bpm);
+    let time = new_time.unwrap_or(*cur_time);
+    let changed = (bpm - *cur_bpm).abs() > 1e-9 || time != *cur_time;
+    if !changed {
+        return;
+    }
+    let meter = (time != *cur_time).then_some(time);
+    if let Some(last) = out.last_mut().filter(|c| (c.bar - bar).abs() < 1e-9) {
+        last.bpm = bpm;
+        if meter.is_some() {
+            last.time_signature = meter;
+        }
+    } else {
+        out.push(crate::session::TempoChange { bar, bpm, time_signature: meter });
+    }
+    *cur_bpm = bpm;
+    *cur_time = time;
+}
+
+/// One entry in the resolved playback order of a song. A song body interleaves
+/// section refs with mid-song `ctx tempo` / `ctx time` changes; both survive
+/// into this order so the Pass-3 walk can pin a tempo change to the bar the
+/// following section starts on (Tier 2.1).
 #[derive(Debug, Clone, Copy)]
 enum SongOrderEntry<'a> {
     SectionByName(&'a str),
+    /// A mid-song `ctx tempo = …` / `ctx time = …` change. `bpm` is `Some` when
+    /// this entry set the tempo, `time_sig` `Some` when it set the meter — a
+    /// single `ctx` decl sets exactly one (the importer emits one entry per
+    /// `ctx` line). The entry takes effect at the current bar cursor.
+    TempoChange { bpm: Option<f64>, time_sig: Option<(u8, u8)> },
 }
 
 /// True if the expression tree contains a `random(…)` / `randomInt(…)` /
@@ -1421,10 +1641,43 @@ mod tests {
     fn imports_switchback() {
         let session = import_lace_file("../../examples/sketches/05_switchback.lace")
             .expect("import switchback");
-        // First `ctx tempo` wins — 72, the ballad half. The DnB-half tempo
-        // change is dropped (Session has no mid-song tempo).
+        // The bar-0 tempo is the ballad half (72). Tier 2.1: the DnB-half flip
+        // to 144 is now CAPTURED as a mid-song tempo change (it used to be
+        // dropped — the Session had no mid-song tempo). Updating this assertion
+        // from "144 is dropped" to "144 is captured at the flip bar" records the
+        // new, lossless behaviour; it is not a weakening (CLAUDE.md): the old
+        // assertion encoded the lossy round trip we are explicitly fixing.
         assert_eq!(session.bpm.round() as i64, 72);
         assert!(session.tracks.len() >= 5, "got {} tracks", session.tracks.len());
+
+        // Exactly one mid-song change: the 72→144 flip.
+        assert_eq!(
+            session.tempo_changes.len(),
+            1,
+            "expected one tempo change, got {:?}",
+            session.tempo_changes
+        );
+        let flip = session.tempo_changes[0];
+        assert_eq!(flip.bpm.round() as i64, 144, "flip tempo");
+        // The flip lands after the four ballad sections. The change maps to the
+        // bar where the FIRST DnB section starts, computed by the same
+        // section-layout math the emitter uses, so the boundary stays
+        // self-consistent across import → emit. The ballad sections are sized by
+        // their longest track (the melody / motif patterns, not the 1-bar
+        // chord stab), so the four of them occupy bars 0..22 and the flip takes
+        // effect at bar 22. Asserting the *exact* bar is the load-bearing part
+        // of Tier 2.1: the change must map to the bar where it actually occurs.
+        assert!(
+            flip.bar > 0.0,
+            "flip must be mid-song, not bar 0 (that's the static bpm)"
+        );
+        assert!(
+            (flip.bar - 22.0).abs() < 1e-9,
+            "flip should land at bar 22 (after the four ballad sections), got bar {}",
+            flip.bar
+        );
+        // Pure tempo flip — same 4/4 meter, so no time-signature change recorded.
+        assert_eq!(flip.time_signature, None, "switchback keeps 4/4");
     }
 
     #[test]
@@ -1855,9 +2108,21 @@ play(s)
     fn pattern_reuse_emits_declared_once_referenced_n_times() {
         // Tier 1.1: the emitter must declare a reused pattern's body ONCE and
         // reference it N times — the structural reuse, preserved on save.
+        //
+        // Tier 2.1 note: `05_switchback.lace` was previously in this list, but it
+        // has a mid-song tempo change, so its emit now takes the tempo-SEGMENT
+        // path (`emit_segmented`), which slices each track into per-segment
+        // monophonic lanes rather than re-emitting named shared patterns — a
+        // pattern instance that straddles a tempo boundary can't be a single
+        // `pattern <name>` reference. Named-pattern reuse and tempo segmentation
+        // are mutually exclusive *by design* (documented in
+        // `planning/design-docs/tier2.1-tempo-time-changes.md`); switchback now
+        // exercises the segment path (covered by `switchback_tempo_change_*`),
+        // so it is removed here rather than asserting reuse the segment path
+        // deliberately does not do. `northern_light` (no tempo change) still
+        // proves the Tier 1.1 reuse round trip.
         for path in [
             "../../examples/sketches/01_northern_light.lace",
-            "../../examples/sketches/05_switchback.lace",
         ] {
             let session = import_lace_file(path).unwrap_or_else(|e| panic!("import {path}: {e}"));
             let emitted = session.to_lace().unwrap_or_else(|e| panic!("emit {path}: {e}"));
@@ -1897,6 +2162,152 @@ play(s)
                 );
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Tier 2.1 — mid-song tempo / time changes.
+    // -------------------------------------------------------------------------
+
+    #[test]
+    fn switchback_tempo_change_round_trips() {
+        // import → emit → reparse, and the 72→144 flip survives: the emitted
+        // .lace carries the second `ctx tempo = 144`, in its own segment
+        // section, and the change reappears on re-import.
+        let session = import_lace_file("../../examples/sketches/05_switchback.lace").unwrap();
+        assert_eq!(session.tempo_changes.len(), 1);
+        assert_eq!(session.tempo_changes[0].bpm.round() as i64, 144);
+        let flip_bar = session.tempo_changes[0].bar;
+
+        let emitted = session.to_lace().unwrap();
+        // The emitter must split into ≥2 segment sections and emit the second
+        // tempo as its own `ctx tempo`.
+        assert!(
+            emitted.contains("ctx tempo = 144"),
+            "emitted dropped the 144 BPM change:\n{emitted}"
+        );
+        assert!(
+            emitted.matches("section seg_").count() >= 2,
+            "expected ≥2 tempo segments:\n{emitted}"
+        );
+        // Reparses.
+        let parse = lovelace::Parser::parse(&emitted);
+        assert!(parse.errors.is_empty(), "reparse errors: {:?}\n{emitted}", parse.errors);
+
+        // Re-import: the change survives the full round trip at the same bar.
+        let tmp = std::env::temp_dir().join("switchback_tempo_rt.lace");
+        std::fs::write(&tmp, &emitted).unwrap();
+        let reimported = import_lace_file(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(
+            reimported.tempo_changes.len(),
+            1,
+            "tempo change lost on re-import: {:?}",
+            reimported.tempo_changes
+        );
+        assert_eq!(reimported.tempo_changes[0].bpm.round() as i64, 144);
+        assert!(
+            (reimported.tempo_changes[0].bar - flip_bar).abs() < 1e-9,
+            "flip bar drifted on round trip: {} → {}",
+            flip_bar,
+            reimported.tempo_changes[0].bar
+        );
+    }
+
+    #[test]
+    fn switchback_emitted_audio_changes_tempo() {
+        // Sanity check that 144 actually applies. We compare the real emitted
+        // song (flip to 144) against an otherwise IDENTICAL emit whose change is
+        // re-pinned to 72 — same segment structure, same notes, same section
+        // boundaries; only the back-half tempo differs. The 144 version must end
+        // measurably earlier because its second segment plays at double speed.
+        //
+        // (We deliberately keep the segment structure constant rather than
+        // comparing against the single-section flat emit: the flat path collapses
+        // the whole song into one note-extent-driven section, which is not a
+        // like-for-like baseline for an honest tempo comparison.)
+        let session = import_lace_file("../../examples/sketches/05_switchback.lace").unwrap();
+        let flip_lace = session.to_lace().unwrap();
+
+        let mut slow = session.clone();
+        for ch in &mut slow.tempo_changes {
+            ch.bpm = 72.0; // same structure, no speed-up
+        }
+        let slow_lace = slow.to_lace().unwrap();
+
+        let render = |src: &str| -> f64 {
+            let samples = lovelace::render_to_samples(
+                src,
+                &lovelace::RenderConfig {
+                    sample_rate: 22050.0,
+                    duration_seconds: 400.0,
+                    channels: 1,
+                    rng_seed: None,
+                },
+            )
+            .unwrap_or_else(|e| panic!("render: {e}\n{src}"));
+            samples.iter().rposition(|&s| s.abs() > 0.001).unwrap_or(0) as f64 / 22050.0
+        };
+
+        let flip_secs = render(&flip_lace);
+        let slow_secs = render(&slow_lace);
+        assert!(flip_secs > 0.5, "flip render was silent ({flip_secs}s)");
+        assert!(slow_secs > 0.5, "slow render was silent ({slow_secs}s)");
+        // The DnB segment at 144 vs 72 halves the back half's real-time length.
+        assert!(
+            flip_secs < slow_secs - 5.0,
+            "tempo flip did not speed up the back half: flip={flip_secs:.2}s slow={slow_secs:.2}s"
+        );
+    }
+
+    #[test]
+    fn synthetic_tempo_and_meter_change_round_trips() {
+        // A focused fixture: 4/4 @120 for two bars, then 3/4 @90. Exercises BOTH
+        // a tempo and a meter change in one go, and the time-sig capture path.
+        let src = r#"
+const BPM = 120
+synth S = sine(@pitch)
+pattern a = { C4:4 >> C4:4 >> C4:4 >> C4:4 }
+pattern b = { E4:4 >> E4:4 >> E4:4 }
+track ta { S plays a }
+track tb { S plays b }
+section one { ta }
+section two { tb }
+song demo {
+  ctx tempo = BPM
+  ctx time = 4/4
+  one
+  one
+  ctx tempo = 90
+  ctx time = 3/4
+  two
+}
+play(demo)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse: {:?}", parse.errors);
+        let program = parse.ast.unwrap();
+        let session = Importer::new(src).import(&program).unwrap();
+        assert_eq!(session.bpm.round() as i64, 120);
+        assert_eq!(session.time_signature, (4, 4));
+        assert_eq!(session.tempo_changes.len(), 1, "one combined change");
+        let ch = session.tempo_changes[0];
+        assert_eq!(ch.bpm.round() as i64, 90);
+        assert_eq!(ch.time_signature, Some((3, 4)), "meter change captured");
+        assert!(ch.bar > 0.0, "change is mid-song");
+
+        // Round-trips: emits both the tempo and the meter, reparses, non-silent.
+        let emitted = session.to_lace().unwrap();
+        assert!(emitted.contains("ctx tempo = 90"), "{emitted}");
+        assert!(emitted.contains("ctx time = 3/4"), "{emitted}");
+        let parse2 = lovelace::Parser::parse(&emitted);
+        assert!(parse2.errors.is_empty(), "reparse: {:?}\n{emitted}", parse2.errors);
+        let samples = lovelace::render_to_samples(
+            &emitted,
+            &lovelace::RenderConfig { sample_rate: 22050.0, duration_seconds: 10.0, channels: 1, rng_seed: None },
+        )
+        .unwrap_or_else(|e| panic!("render: {e}\n=== EMITTED ===\n{emitted}"));
+        let max_amp = samples.iter().fold(0f32, |m, &s| m.max(s.abs()));
+        assert!(max_amp > 0.001, "synthetic tempo/meter song rendered silent");
     }
 
     #[test]

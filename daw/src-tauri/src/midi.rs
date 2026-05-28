@@ -449,6 +449,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
         tracks: session_tracks,
     })
@@ -561,6 +562,7 @@ mod tests {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
@@ -710,6 +712,7 @@ mod tests {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -808,6 +811,7 @@ mod tests {
             imports: Vec::new(),
             preserved: Default::default(),
             patterns: Vec::new(),
+            tempo_changes: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![],
         };
