@@ -1433,29 +1433,31 @@ fn midi_to_pitch(midi: u8) -> String {
 }
 
 /// Format a duration **in beats** as a Lovelace duration literal that reads
-/// back as the same number of beats — under the *runtime's* `:N` convention
-/// (and the DAW importer's, which matches it):
+/// back as the same number of beats — under the *musical* `:N` convention
+/// (Tier 2.3), shared by the runtime scheduler (`duration_value_to_beats`) and
+/// the DAW importer (`duration_to_beats`):
 ///
-/// - a bare integer `:N` means **N beats**
-///   (`PatternEvaluator::value_to_beats` → `Int(n) => n`);
-/// - a ratio `:a/b` means **`(a/b) · 4` beats**
-///   (a quarter note `1/4` = 1 beat).
+/// - a bare integer `:N` is a **1/N note** ⇒ **`4/N` beats** (`:4` = 1 beat,
+///   a quarter note; `:1` = 4 beats; `:8` = 0.5 beats);
+/// - a ratio `:a/b` is **`(a/b) · 4` beats** (so `:1/4` = 1 beat, coinciding
+///   with `:4`).
 ///
-/// So a 4-beat note must emit `4`, NOT `1`. The earlier implementation divided
-/// by 4 unconditionally and collapsed whole results to an integer, emitting
-/// `:1` for 4 beats — which the runtime then played as a single beat, so an
-/// import → emit round trip shrank every long note 4×. We now emit whole beats
-/// directly as `:N` and reserve the `/4`-based ratio form for sub-beat /
-/// non-integer durations (eighths, sixteenths, triplets, …).
+/// So to emit `X` beats we prefer the integer note value `N = 4/X` when that is
+/// a clean positive integer (`X ∈ {4, 2, 1, 0.5, 0.25, …}` → `:1, :2, :4, :8,
+/// :16, …`); otherwise we emit the reduced ratio `a/b` with `a/b = X/4`, so the
+/// importer's `·4` recovers `X` exactly. This keeps the import↔emit round trip
+/// invariant: `parse(beats_to_dur(X)) == X`.
 fn beats_to_dur(beats: f64) -> Result<String, EmitError> {
     if beats <= 0.0 {
         return Err(EmitError::UnsupportedDuration(beats));
     }
-    // Whole number of beats → emit the integer-beats form `:N` directly.
-    if (beats - beats.round()).abs() < 1e-6 {
-        return Ok((beats.round() as u32).to_string());
+    // Prefer the integer note form `:N` where N = 4/beats is a clean positive
+    // integer (whole / half / quarter / eighth / … notes).
+    let note_value = 4.0 / beats;
+    if (note_value - note_value.round()).abs() < 1e-6 && note_value.round() >= 1.0 {
+        return Ok((note_value.round() as u32).to_string());
     }
-    // Fractional beats → ratio form, where `num/denom = beats / 4` so the
+    // Otherwise emit the ratio form `a/b` where `a/b = beats / 4` so the
     // runtime's `×4` recovers the beat count. Denominators cover powers of two
     // plus triplet (and finer) subdivisions, smallest first.
     let whole_fraction = beats / 4.0;
@@ -1467,9 +1469,12 @@ fn beats_to_dur(beats: f64) -> Result<String, EmitError> {
             let n = num / g;
             let d = den / g;
             return Ok(if d == 1 {
-                // Reduced to a whole number of whole-notes (e.g. beats=8 →
-                // 2/1) — emit as integer beats so it reads back correctly.
-                (n * 4).to_string()
+                // Multi-whole-note durations (e.g. 8 beats) have note value
+                // 4/beats < 1, so they aren't expressible as an integer `:N`.
+                // Emit the ratio `n/1`, which the importer reads as
+                // `(n/1)·4 = 4n` beats. (`2/1` → 8 beats.) `2/1` lexes as a
+                // ratio token, so this round-trips.
+                format!("{}/1", n)
             } else {
                 format!("{}/{}", n, d)
             });
@@ -1626,36 +1631,43 @@ mod tests {
     }
 
     /// Read a Lovelace duration literal back to beats the same way the runtime
-    /// (`PatternEvaluator::value_to_beats`) and the DAW importer do: a bare
-    /// integer `N` is N beats; a ratio `a/b` is `(a/b)·4` beats. This is the
-    /// inverse of [`beats_to_dur`], used to assert the emitter round-trips.
+    /// (`duration_value_to_beats`) and the DAW importer do under MUSICAL
+    /// notation (Tier 2.3): a bare integer `N` is a 1/N note ⇒ `4/N` beats; a
+    /// ratio `a/b` is `(a/b)·4` beats. This is the inverse of [`beats_to_dur`],
+    /// used to assert the emitter round-trips.
     fn parse_dur_to_beats(s: &str) -> f64 {
         if let Some((n, d)) = s.split_once('/') {
             (n.parse::<f64>().unwrap() / d.parse::<f64>().unwrap()) * 4.0
         } else {
-            s.parse::<f64>().unwrap()
+            4.0 / s.parse::<f64>().unwrap()
         }
     }
 
     #[test]
     fn beats_to_dur_clean_fractions() {
-        // Whole-beat durations emit as integer-beats (`:N`), NOT as `/4`-scaled
-        // ratios. Previously a 4-beat note emitted `:1` — which the runtime
-        // plays as ONE beat (integer = beats), shrinking every long note 4× on
-        // an import → emit round trip. The emitter must agree with the runtime's
-        // `:N` = N-beats convention, so:
-        assert_eq!(beats_to_dur(1.0).unwrap(), "1"); // 1 beat (was "1/4")
-        assert_eq!(beats_to_dur(2.0).unwrap(), "2"); // 2 beats (was "1/2")
-        assert_eq!(beats_to_dur(4.0).unwrap(), "4"); // 4 beats (was the buggy "1")
-        assert_eq!(beats_to_dur(8.0).unwrap(), "8"); // 8 beats (reduced-whole branch)
-        // Sub-beat durations keep the ratio form (`a/b` = (a/b)·4 beats).
-        assert_eq!(beats_to_dur(0.5).unwrap(), "1/8"); // 1/8·4 = 0.5 beat
-        assert_eq!(beats_to_dur(0.25).unwrap(), "1/16");
-        assert_eq!(beats_to_dur(1.5).unwrap(), "3/8"); // 3/8·4 = 1.5 beats
-        // Triplets and finer divisions are still representable.
-        assert_eq!(beats_to_dur(1.0 / 3.0).unwrap(), "1/12"); // an 1/8-note triplet
-        assert_eq!(beats_to_dur(2.0 / 3.0).unwrap(), "1/6"); // two of them
-        assert_eq!(beats_to_dur(1.0 / 6.0).unwrap(), "1/24"); // a 1/16-note triplet
+        // MUSICAL notation (Tier 2.3): a bare integer `:N` is a 1/N note, i.e.
+        // 4/N beats. So a 1-beat note (a quarter note) emits `:4`, NOT `:1`.
+        // These assertions are updated DELIBERATELY from the old "integer = N
+        // beats" convention to the new musical truth — they pin correct
+        // behaviour, not a weakened one. The round-trip invariant below proves
+        // they are self-consistent with the importer.
+        assert_eq!(beats_to_dur(1.0).unwrap(), "4"); // 1 beat = quarter note `:4`
+        assert_eq!(beats_to_dur(2.0).unwrap(), "2"); // 2 beats = half note `:2`
+        assert_eq!(beats_to_dur(4.0).unwrap(), "1"); // 4 beats = whole note `:1`
+        assert_eq!(beats_to_dur(0.5).unwrap(), "8"); // 0.5 beat = eighth note `:8`
+        assert_eq!(beats_to_dur(0.25).unwrap(), "16"); // sixteenth note `:16`
+        // 8 beats has note value 4/8 = 0.5 (not an integer `:N`) → ratio `2/1`.
+        assert_eq!(beats_to_dur(8.0).unwrap(), "2/1"); // (2/1)·4 = 8 beats
+        // Dotted / non-power-of-two durations use the ratio form (`a/b`·4 beats).
+        assert_eq!(beats_to_dur(1.5).unwrap(), "3/8"); // 3/8·4 = 1.5 beats (dotted quarter)
+        assert_eq!(beats_to_dur(3.0).unwrap(), "3/4"); // 3/4·4 = 3 beats (dotted half)
+        // Triplets and finer divisions: 1/3 beat is a 1/12 note (note value
+        // 4/(1/3) = 12), an exact integer, so the emitter prefers the integer
+        // note form `:12` — the canonical musical spelling — over the ratio
+        // `1/12`. Both round-trip (4/12 = 1/3 beat); the integer is preferred.
+        assert_eq!(beats_to_dur(1.0 / 3.0).unwrap(), "12"); // 1/8-note triplet = a 1/12 note
+        assert_eq!(beats_to_dur(2.0 / 3.0).unwrap(), "6"); // two of them = a 1/6 note
+        assert_eq!(beats_to_dur(1.0 / 6.0).unwrap(), "24"); // 1/16-note triplet = a 1/24 note
 
         // The load-bearing invariant: every emitted duration reads back to the
         // exact beat count it was generated from.
@@ -1680,7 +1692,10 @@ mod tests {
             Note { pitch: 67, start_beats: 2.0 * third, length_beats: third, velocity: 0.8, muted: false },
         ];
         let lace = session.to_lace().expect("emit");
-        assert!(lace.contains("1/12"), "expected a triplet duration in the lace:\n{lace}");
+        // A 1/3-beat note is a 1/12 note → emitted as the integer note `:12`
+        // (musical notation, Tier 2.3). Match on `:12` to confirm the triplet
+        // duration appears (the colon disambiguates it from any stray "12").
+        assert!(lace.contains(":12"), "expected a triplet duration (:12) in the lace:\n{lace}");
         let parsed = Parser::parse(&lace);
         assert!(parsed.errors.is_empty(), "triplet durations should parse: {:#?}", parsed.errors);
         let cfg = RenderConfig {
@@ -2741,10 +2756,12 @@ mod tests {
         session.tracks[0].clips[0].notes[1].velocity = 1.0;
         session.tracks[0].clips[0].notes[2].velocity = 0.25;
         let lace = session.to_lace().expect("emit");
-        // C4 (default) has no attribute; E4 and G4 do. Durations are in
-        // integer beats now (`:N` = N beats): C4/E4 are 1-beat, G4 is 2-beat.
-        assert!(lace.contains("C4:1 "), "default-velocity note must be bare: {lace}");
-        assert!(lace.contains("E4:1(velocity: 1.0)"), "loud note attr missing: {lace}");
+        // C4 (default) has no attribute; E4 and G4 do. Durations use musical
+        // notation now (Tier 2.3): a 1-beat note is a quarter note `:4`, a
+        // 2-beat note is a half note `:2`. C4/E4 are 1-beat → `:4`, G4 is
+        // 2-beat → `:2`.
+        assert!(lace.contains("C4:4 "), "default-velocity note must be bare: {lace}");
+        assert!(lace.contains("E4:4(velocity: 1.0)"), "loud note attr missing: {lace}");
         assert!(lace.contains("G4:2(velocity: 0.25)"), "quiet note attr missing: {lace}");
         let parsed = Parser::parse(&lace);
         assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{lace}", parsed.errors);
@@ -3713,10 +3730,10 @@ mod tests {
         let result = Parser::parse(&lace);
         assert!(result.errors.is_empty(), "parse errors: {:#?}", result.errors);
         assert!(lace.contains("pattern p_1"));
-        // Rest spanning the 1-bar default song = 4 beats. Emitted as `r:4`
-        // (integer beats) so the runtime plays a full bar of silence; the old
-        // `r:1` was a single beat — the same 4× duration bug `beats_to_dur` had.
-        assert!(lace.contains("r:4"), "expected full-bar rest, got: {lace}");
+        // Rest spanning the 1-bar default song = 4 beats. Under musical
+        // notation (Tier 2.3) a 4-beat rest is a whole-note rest `r:1`
+        // (`:1` = a 1/1 note = 4 beats). The runtime reads it back as 4 beats.
+        assert!(lace.contains("r:1"), "expected full-bar rest (r:1 = 4 beats), got: {lace}");
     }
 
     #[test]
@@ -3724,9 +3741,10 @@ mod tests {
         let mut session = three_note_session();
         session.tracks[0].clips[0].notes.clear();
         let lace = session.to_lace().expect("emit must succeed");
-        // 1-bar clip = 4 beats → `r:4` (integer beats). See the round-trip fix
-        // in `beats_to_dur`: `r:1` would be a single beat, not a full bar.
-        assert!(lace.contains("r:4"), "expected full-bar rest, got: {}", lace);
+        // 1-bar clip = 4 beats → a whole-note rest `r:1` under musical notation
+        // (Tier 2.3): `:1` = a 1/1 note = 4 beats. The importer reads it back
+        // as 4 beats, so the round trip preserves the full-bar silence.
+        assert!(lace.contains("r:1"), "expected full-bar rest (r:1 = 4 beats), got: {}", lace);
         let result = Parser::parse(&lace);
         assert!(result.errors.is_empty(), "errors: {:#?}", result.errors);
     }

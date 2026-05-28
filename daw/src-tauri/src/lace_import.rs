@@ -889,12 +889,15 @@ impl<'a> Importer<'a> {
         }
     }
 
-    /// Resolve a duration expression to beats. `:N` integer = N beats;
-    /// `:1/N` ratio = (1/N)·4 beats (so `:1/4` = 1 beat).
+    /// Resolve a duration expression to beats under musical notation (Tier 2.3).
+    /// A bare integer `:N` is a 1/N note ⇒ `4/N` beats (`:4` = 1 beat, a quarter
+    /// note); a float `:x` follows the same `4/x` rule; a ratio `:a/b` = `(a/b)·4`
+    /// beats (so `:1/4` = 1 beat, coinciding with `:4`). Zero is guarded.
+    /// Matches the runtime scheduler (`duration_value_to_beats`).
     fn duration_to_beats(&self, expr: &Expr) -> Option<f64> {
         match expr {
-            Expr::Integer(n) => Some(*n as f64),
-            Expr::Float(f) => Some(*f),
+            Expr::Integer(n) => if *n == 0 { None } else { Some(4.0 / *n as f64) },
+            Expr::Float(f) => if *f == 0.0 { None } else { Some(4.0 / *f) },
             Expr::Ratio { num, denom } => {
                 if *denom == 0 { None } else { Some(4.0 * (*num as f64) / (*denom as f64)) }
             }
@@ -1440,16 +1443,21 @@ mod tests {
         // twice, chorus three times, so 5 clips total.
         assert_eq!(bass.clips.len(), 5, "got {} clips", bass.clips.len());
 
-        // Each clip should hold exactly the 4 notes of bass_line.
+        // Each clip should hold exactly the 4 notes of bass_line. Under musical
+        // notation (Tier 2.3) `:4` is a quarter note = 1 beat (it used to mean
+        // 4 beats), so the four notes run back-to-back at beats 0, 1, 2, 3 with
+        // length 1 beat each. The sketch reinterprets — the layout (4 notes,
+        // sequential, equal length) is unchanged; only the absolute beat count
+        // scales by the new convention.
         for clip in &bass.clips {
             assert_eq!(clip.notes.len(), 4, "clip notes: {:?}", clip.notes);
-            // First note: E2 = MIDI 40, starts at beat 0, lasts 4 beats.
+            // First note: E2 = MIDI 40, starts at beat 0, lasts 1 beat (`:4`).
             assert_eq!(clip.notes[0].pitch, 40);
             assert!((clip.notes[0].start_beats - 0.0).abs() < 1e-6);
-            assert!((clip.notes[0].length_beats - 4.0).abs() < 1e-6);
-            // Second note: C2 = MIDI 36, starts at beat 4.
+            assert!((clip.notes[0].length_beats - 1.0).abs() < 1e-6);
+            // Second note: C2 = MIDI 36, starts at beat 1.
             assert_eq!(clip.notes[1].pitch, 36);
-            assert!((clip.notes[1].start_beats - 4.0).abs() < 1e-6);
+            assert!((clip.notes[1].start_beats - 1.0).abs() < 1e-6);
             // Third: A1 = MIDI 33.
             assert_eq!(clip.notes[2].pitch, 33);
             // Fourth: B1 = MIDI 35.
