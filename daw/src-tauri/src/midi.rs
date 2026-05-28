@@ -424,6 +424,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
             drum_view: false,
             swing: None,
             effect_chain_id: None,
+            sends: Vec::new(),
                 notes: None,
             color: None,
         });
@@ -601,6 +602,7 @@ mod tests {
                     drum_view: false,
                     swing: None,
                     effect_chain_id: None,
+                    sends: Vec::new(),
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -650,6 +652,7 @@ mod tests {
                     drum_view: false,
                     swing: None,
                     effect_chain_id: None,
+                    sends: Vec::new(),
                 notes: None,
                     color: None,
                     clips: vec![
@@ -758,6 +761,7 @@ mod tests {
                 drum_view: false,
                 swing: None,
                 effect_chain_id: None,
+                sends: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![Clip {

@@ -585,7 +585,48 @@ pub struct Track {
     /// `planning/design-docs/tier1.4-per-track-swing.md`.
     #[serde(default)]
     pub swing: Option<f64>,
+    /// Aux sends from this track into named buses (Tier 3.2). A `.lace`
+    /// top-level `send(track, bus)` routes an additional copy of `track`'s
+    /// signal into `bus`; each such statement whose source is THIS track becomes
+    /// one [`Send`] here. References the bus by NAME (matching [`Bus::name`] /
+    /// [`MasterMixEntry::bus`]). While unmodified each send re-emits its verbatim
+    /// `source` byte-identically; a UI-authored / edited send synthesizes
+    /// `send(t_<id>, bus)` from the fields. Empty for tracks with no sends;
+    /// `#[serde(default)]` keeps older project files loading unchanged. See
+    /// `planning/design-docs/tier3.2-3.3-sends-duck.md`.
+    #[serde(default)]
+    pub sends: Vec<Send>,
 }
+
+/// An aux send from a track into a bus (Tier 3.2): the first-class,
+/// introspectable form of a `.lace` `send(track, bus)` statement. See
+/// [`Track::sends`] for the verbatim-vs-model emit rule. (No `PartialEq`: kept
+/// uniform with [`Bus`], which can't derive it.)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Send {
+    /// The destination bus NAME (matches a [`Bus::name`]). Kept as a name (not an
+    /// id) because that's the bus's `.lace` identity — same convention as
+    /// [`MasterMixEntry::bus`] and [`Duck`].
+    pub bus: String,
+    /// Optional send gain in dB. `None` for every corpus send (the `send(t, b)`
+    /// syntax carries no gain); reserved for a future UI / language extension.
+    /// The synthesized emit omits it while `None`, so the corpus round trip is
+    /// unaffected. `#[serde(default)]` keeps older project files loading.
+    #[serde(default)]
+    pub gain_db: Option<f64>,
+    /// Verbatim `.lace` source of the original `send(...)` statement, captured on
+    /// import. While `modified` is false this is the EMIT AUTHORITY — re-emitted
+    /// byte-for-byte. `None` for a UI-authored send (always synthesized).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Set true when the send has been edited away from its imported source, so
+    /// emit switches from verbatim `source` to synthesized-from-fields. Older
+    /// `.lvld` files and UI-authored sends default false.
+    #[serde(default)]
+    pub modified: bool,
+}
+
+// (Tier 3.3 `Duck` added in the next sprint.)
 
 /// Interpolation shape of an automation segment (Tier 2.4). Mirrors EXACTLY the
 /// envelope easings the Lovelace runtime honors for `curve(easing) { … }`
@@ -712,6 +753,20 @@ fn push_region_text(buf: &mut String, text: &str) {
         buf.push('\n');
     }
     buf.push('\n');
+}
+
+/// Tier 3.2: render a model [`Send`] as `send(t_<track_id>, <bus>)` (the
+/// synthesized / future-edit path). The owning track is emitted as `track
+/// t_<id>`, so the send must reference that ident (same load-bearing reason
+/// Tier 3.1 synthesizes bus inputs as `t_<id>` — the human `Track.name` is not
+/// what the emitted program declares). An optional `gain_db` is appended as a
+/// third arg when present (corpus sends have none, so it's omitted).
+fn synthesize_send(track_id: u32, send: &Send) -> String {
+    let gain = send
+        .gain_db
+        .map(|g| format!(", {}db", format_float(g)))
+        .unwrap_or_default();
+    format!("send(t_{track_id}, {}{gain})", send.bus)
 }
 
 fn format_float(v: f64) -> String {
@@ -1000,9 +1055,38 @@ impl Session {
                 // `master_effects`, not here.
                 push_region_text(buf, &region.source);
             }
+            PreservedKind::Send => {
+                // Tier 3.2: match this Send region to its model `Send` by
+                // verbatim source equality (a send region's source is the unique
+                // `send(t, b)` line). Unmodified + has source → byte-identical
+                // verbatim; modified / source-less → synthesize from the fields.
+                let model = self.find_send_for_region(&region.source);
+                match model {
+                    Some((_, send)) if !send.modified && send.source.is_some() => {
+                        push_region_text(buf, send.source.as_deref().unwrap());
+                    }
+                    Some((track_id, send)) => {
+                        push_region_text(buf, &synthesize_send(track_id, send));
+                    }
+                    None => push_region_text(buf, &region.source),
+                }
+            }
             _ => push_region_text(buf, &region.source),
         }
     }
+
+    /// Tier 3.2: find the model [`Send`] (with its owning track id) whose
+    /// verbatim `source` matches a Send preserved region's source. The send
+    /// statement text is unique per send, so source-equality is an exact match.
+    fn find_send_for_region(&self, region_source: &str) -> Option<(u32, &Send)> {
+        self.tracks.iter().find_map(|t| {
+            t.sends
+                .iter()
+                .find(|s| s.source.as_deref() == Some(region_source))
+                .map(|s| (t.id, s))
+        })
+    }
+
 
     /// Tier 3.1: emit model buses that have NO preserved region (UI-authored, or
     /// added after import). Buses that DO have a region are emitted in-place by
@@ -1022,6 +1106,41 @@ impl Session {
                 bus.source.clone().unwrap()
             } else {
                 self.synthesize_bus(bus, beats_per_bar)
+            };
+            push_region_text(buf, &text);
+        }
+    }
+
+    /// Tier 3.2: emit model sends that have NO preserved region (UI-authored, or
+    /// added after import). Sends that DO have a region are emitted in-place by
+    /// the region loop via `emit_preserved_region` (verbatim or synthesized); we
+    /// must not double-emit those, so we skip any whose verbatim `source` is
+    /// carried by a preserved Send region.
+    fn emit_model_sends_without_region(&self, buf: &mut String) {
+        let send_region_sources: std::collections::HashSet<&str> = self
+            .preserved
+            .regions
+            .iter()
+            .filter(|r| r.kind == PreservedKind::Send)
+            .map(|r| r.source.as_str())
+            .collect();
+        for (track_id, send) in self
+            .tracks
+            .iter()
+            .flat_map(|t| t.sends.iter().map(move |s| (t.id, s)))
+        {
+            // A send with a matching preserved region was already emitted above.
+            if send
+                .source
+                .as_deref()
+                .is_some_and(|s| send_region_sources.contains(s))
+            {
+                continue;
+            }
+            let text = if !send.modified && send.source.is_some() {
+                send.source.clone().unwrap()
+            } else {
+                synthesize_send(track_id, send)
             };
             push_region_text(buf, &text);
         }
@@ -1603,6 +1722,7 @@ impl Session {
         // imported file's master chain), `master_effects` is empty, so we do
         // not emit a second, conflicting `master` block here.
         self.emit_model_buses_without_region(&mut buf, beats_per_bar);
+        self.emit_model_sends_without_region(&mut buf);
         self.emit_master_tail(&mut buf, beats_per_bar);
 
         buf.push_str(&format!("play({})\n", song_name));
@@ -2011,6 +2131,7 @@ impl Session {
         }
 
         self.emit_model_buses_without_region(&mut buf, beats_per_bar);
+        self.emit_model_sends_without_region(&mut buf);
         self.emit_master_tail(&mut buf, beats_per_bar);
 
         buf.push_str(&format!("play({})\n", song_name));
@@ -2559,6 +2680,7 @@ mod tests {
                 drum_view: false,
                 swing: None,
                 effect_chain_id: None,
+                sends: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -2691,6 +2813,55 @@ mod tests {
         assert!(lace.contains("inputs: [t_1]"), "modified bus should re-resolve inputs to t_id:\n{lace}");
         let parse = Parser::parse(&lace);
         assert!(parse.errors.is_empty(), "modified-bus lace failed to parse: {:?}", parse.errors);
+    }
+
+    #[test]
+    fn tier32_synthesized_send_emits_parses_and_renders() {
+        // Tier 3.2: a MODEL-authored send (source: None ⇒ always synthesized)
+        // emits `send(t_<id>, bus)` — the future-edit path. With its target bus
+        // declared (also model-synthesized), the whole program parses + renders.
+        let mut s = three_note_session();
+        // A bus to receive the send (synthesized; sums the one track + reverb so
+        // the send has somewhere audible to go).
+        s.buses = vec![Bus {
+            id: 1,
+            name: "lead_bus".into(),
+            inputs: vec![1],
+            effects: vec![EffectSpec {
+                kind: "reverb".into(),
+                params: vec![0.3, 0.5],
+                ..Default::default()
+            }],
+            source: None,
+            modified: false,
+        }];
+        s.master_mix = vec![MasterMixEntry { bus: "lead_bus".into(), gain_db: 0.0 }];
+        // The model send: track 1 → lead_bus, no verbatim source.
+        s.tracks[0].sends = vec![Send {
+            bus: "lead_bus".into(),
+            gain_db: None,
+            source: None,
+            modified: false,
+        }];
+
+        let lace = s.to_lace().expect("emit synthesized send");
+        // Synthesized form references the emitted track ident `t_1`, not the
+        // human name — so the send resolves at render time.
+        assert!(lace.contains("send(t_1, lead_bus)"), "missing synthesized send:\n{lace}");
+
+        let parse = Parser::parse(&lace);
+        assert!(parse.errors.is_empty(), "synthesized-send lace failed to parse: {:?}\n{lace}", parse.errors);
+
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 2.0,
+            channels: 2,
+            rng_seed: None,
+        };
+        let samples = render_to_samples(&lace, &cfg)
+            .unwrap_or_else(|e| panic!("render synthesized send: {e}\n--- emitted ---\n{lace}"));
+        let max_amp = samples.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(max_amp > 0.001, "synthesized-send program rendered silent (max {max_amp})");
     }
 
     #[test]
@@ -2920,6 +3091,7 @@ mod tests {
                     drum_view: false,
                     swing: None,
                     effect_chain_id: None,
+                    sends: Vec::new(),
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -2972,6 +3144,7 @@ mod tests {
                     drum_view: false,
                     swing: None,
                     effect_chain_id: None,
+                    sends: Vec::new(),
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -3141,6 +3314,7 @@ mod tests {
                 drum_view: false,
                 swing: None,
                 effect_chain_id: None,
+                sends: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![
@@ -3277,6 +3451,7 @@ mod tests {
                 drum_view: false,
                 swing: None,
                 effect_chain_id: None,
+                sends: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![
@@ -3992,6 +4167,7 @@ mod tests {
                 drum_view: false,
                 swing: None,
                 effect_chain_id: None,
+                sends: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -4078,6 +4254,7 @@ mod tests {
                 drum_view: false,
                 swing: None,
                 effect_chain_id: None,
+                sends: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -5005,6 +5182,7 @@ mod tests {
                 drum_view: false,
                 swing: None,
                 effect_chain_id: None,
+                sends: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![],

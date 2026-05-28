@@ -122,6 +122,7 @@ pub fn default_session() -> Session {
             drum_view: false,
             swing: None,
             effect_chain_id: None,
+            sends: Vec::new(),
                 notes: None,
             color: None,
             clips: vec![Clip {

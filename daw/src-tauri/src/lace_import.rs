@@ -33,7 +33,7 @@ use std::path::Path;
 
 use crate::session::{
     Bus, Clip, EffectSpec, MasterMixEntry, Note, PreservedKind, PreservedLace, PreservedRegion,
-    Session, Track,
+    Send, Session, Track,
 };
 
 /// Read a `.lace` file, parse it, and convert it to a Session.
@@ -686,6 +686,10 @@ impl<'a> Importer<'a> {
         // emitter re-emits it byte-identically while unmodified.
         let (buses, master_mix) = self.build_buses(program, &daw_tracks);
 
+        // Tier 3.2: attach each top-level `send(track, bus)` to its SOURCE
+        // track's `sends`, IN PARALLEL with the verbatim Send preserved regions.
+        self.apply_sends(program, &mut daw_tracks);
+
         Ok(Session {
             bpm,
             time_signature: time_sig,
@@ -817,6 +821,48 @@ impl<'a> Importer<'a> {
         Some(entries)
     }
 
+    /// Tier 3.2: attach each top-level `send(track, bus)` statement to its
+    /// SOURCE track's `sends` list, IN PARALLEL with the verbatim Send preserved
+    /// regions (Phase 0). Each [`Send`] keeps its verbatim `source` so an
+    /// unmodified send re-emits byte-identically, while the structured fields
+    /// make it introspectable / editable.
+    ///
+    /// A `send(track, bus)` whose `track` ident doesn't resolve to a built track
+    /// is dropped from the model (the verbatim `source` still round-trips it) —
+    /// the same documented seam Tier 3.1 has for unresolved bus inputs.
+    fn apply_sends(&self, program: &'a Program, daw_tracks: &mut [Track]) {
+        // Track-name → index, so we can push the send onto the source track.
+        // Owned keys (not `&str` into `daw_tracks`) so the map doesn't borrow
+        // the slice we mutate below.
+        let idx_by_name: HashMap<String, usize> = daw_tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.name.clone(), i))
+            .collect();
+
+        for item in &program.items {
+            let Item::Expr(e) = &item.node else { continue };
+            if call_callee_name(&e.node) != Some("send") {
+                continue;
+            }
+            // `send(track, bus)` — exactly two positional ident args.
+            let Expr::Call { args, .. } = &e.node else { continue };
+            let track_name = args.first().and_then(|a| ident_name(&a.value.node));
+            let bus_name = args.get(1).and_then(|a| ident_name(&a.value.node));
+            let (Some(track_name), Some(bus_name)) = (track_name, bus_name) else { continue };
+            let Some(&idx) = idx_by_name.get(track_name) else { continue };
+            let source = self
+                .source_slice(item.span.start.offset, item.span.end.offset)
+                .map(str::to_string);
+            daw_tracks[idx].sends.push(Send {
+                bus: bus_name.to_string(),
+                gain_db: None,
+                source,
+                modified: false,
+            });
+        }
+    }
+
     /// Tier 1.1: get (or lazily create) the shared `Pattern` id for a `.lace`
     /// `pattern <name>` decl, materialising its raw (un-transformed) note
     /// content once. A pattern referenced from N sections / tracks resolves to
@@ -899,6 +945,7 @@ impl<'a> Importer<'a> {
             drum_view: false,
             swing: None,
             effect_chain_id: None,
+            sends: Vec::new(),
         }
     }
 
@@ -2338,6 +2385,53 @@ play(s)
             .find(|e| e.bus == "air_bus")
             .expect("air_bus in master mix");
         assert_eq!(air_row.gain_db, -11.0, "air_bus gain");
+    }
+
+    #[test]
+    fn tier32_sends_populated_on_complex_import() {
+        // Tier 3.2: complex.lovelace has 7 `send(track, low_bus)` statements.
+        // Each lands on its SOURCE track's `sends`, pointing at `low_bus`, and
+        // keeps a verbatim source for byte-identical re-emit while unmodified.
+        let session = import_lace_file("../../complex.lovelace").unwrap();
+
+        // Collect (source_track_name, dest_bus) across all tracks.
+        let sends: Vec<(&str, &str)> = session
+            .tracks
+            .iter()
+            .flat_map(|t| t.sends.iter().map(move |s| (t.name.as_str(), s.bus.as_str())))
+            .collect();
+        assert_eq!(sends.len(), 7, "expected 7 sends, got {sends:?}");
+
+        // Every send points at low_bus (the send-only bus).
+        assert!(
+            sends.iter().all(|(_, bus)| *bus == "low_bus"),
+            "every send targets low_bus: {sends:?}"
+        );
+
+        // The 7 sends land on exactly these source tracks.
+        let mut source_tracks: Vec<&str> = sends.iter().map(|(t, _)| *t).collect();
+        source_tracks.sort_unstable();
+        assert_eq!(
+            source_tracks,
+            vec![
+                "bass_chorus_track",
+                "bass_dropout_track",
+                "bass_pre_track",
+                "bass_verse_track",
+                "sub_break_track",
+                "sub_chorus_track",
+                "sub_track",
+            ],
+            "sends land on the right source tracks"
+        );
+
+        // Every send retains its verbatim source and is unmodified (no gain).
+        for t in &session.tracks {
+            for s in &t.sends {
+                assert!(s.source.is_some() && !s.modified, "{}: verbatim send", t.name);
+                assert!(s.gain_db.is_none(), "corpus sends carry no gain");
+            }
+        }
     }
 
     #[test]
