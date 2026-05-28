@@ -139,6 +139,7 @@ pub fn default_session() -> Session {
                         length_beats: 1.0,
                         velocity: 0.8,
                         muted: false,
+                        attributes: Default::default(),
                     },
                     Note {
                         pitch: 64,
@@ -146,6 +147,7 @@ pub fn default_session() -> Session {
                         length_beats: 1.0,
                         velocity: 0.8,
                         muted: false,
+                        attributes: Default::default(),
                     },
                     Note {
                         pitch: 67,
@@ -153,6 +155,7 @@ pub fn default_session() -> Session {
                         length_beats: 2.0,
                         velocity: 0.8,
                         muted: false,
+                        attributes: Default::default(),
                     },
                 ],
                 comment: None,

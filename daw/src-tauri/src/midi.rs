@@ -370,6 +370,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
                 length_beats: (len.max(1) as f64 / division).max(1.0 / 64.0),
                 velocity: (vel as f32 / 127.0).clamp(0.0, 1.0),
                 muted: false,
+                attributes: Default::default(),
             })
             .collect();
         session_tracks.push(Track {
@@ -605,9 +606,9 @@ mod tests {
                         color: None,
                         muted: false,
                         notes: vec![
-                            Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false },
-                            Note { pitch: 64, start_beats: 1.0, length_beats: 0.5, velocity: 1.0, muted: false },
-                            Note { pitch: 67, start_beats: 2.0, length_beats: 2.0, velocity: 0.25, muted: false },
+                            Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
+                            Note { pitch: 64, start_beats: 1.0, length_beats: 0.5, velocity: 1.0, muted: false, attributes: std::collections::BTreeMap::new() },
+                            Note { pitch: 67, start_beats: 2.0, length_beats: 2.0, velocity: 0.25, muted: false, attributes: std::collections::BTreeMap::new() },
                         ],
                         comment: None,
                     }],
@@ -652,7 +653,7 @@ mod tests {
                             locked: false,
                             color: None,
                             muted: false,
-                            notes: vec![Note { pitch: 36, start_beats: 0.0, length_beats: 4.0, velocity: 0.9, muted: false }],
+                            notes: vec![Note { pitch: 36, start_beats: 0.0, length_beats: 4.0, velocity: 0.9, muted: false, attributes: std::collections::BTreeMap::new() }],
                             comment: None,
                         },
                         Clip {
@@ -669,7 +670,7 @@ mod tests {
                             locked: false,
                             color: None,
                             muted: true, // muted clip → its note must be skipped
-                            notes: vec![Note { pitch: 38, start_beats: 0.0, length_beats: 4.0, velocity: 0.9, muted: false }],
+                            notes: vec![Note { pitch: 38, start_beats: 0.0, length_beats: 4.0, velocity: 0.9, muted: false, attributes: std::collections::BTreeMap::new() }],
                             comment: None,
                         },
                     ],
@@ -753,7 +754,7 @@ mod tests {
                     locked: false,
                     color: None,
                     muted: false,
-                    notes: vec![Note { pitch: 69, start_beats: 0.5, length_beats: 0.5, velocity: 0.5, muted: false }],
+                    notes: vec![Note { pitch: 69, start_beats: 0.5, length_beats: 0.5, velocity: 0.5, muted: false, attributes: std::collections::BTreeMap::new() }],
                     comment: None,
                 }],
             }],

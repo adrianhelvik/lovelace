@@ -615,6 +615,21 @@ pub struct Note {
     /// fills it in for older project files.)
     #[serde(default)]
     pub muted: bool,
+    /// Per-note attributes beyond `velocity` (Tier 1.2 of the
+    /// lossless-shared-model arc). A `.lace` note may carry arbitrary
+    /// `(name: value, …)` attributes; the parser accepts any name and the
+    /// runtime honours `velocity` (its own typed field above) and `pan`,
+    /// silently ignoring the rest as forward-compat authored intent (e.g.
+    /// `(dirt: 0.5)` in `examples/electronic/track.lace`). Previously only
+    /// `velocity` survived import — every other attribute was dropped. This map
+    /// captures all the *non-velocity* numeric attributes so they round-trip
+    /// import → emit → reparse intact. A `BTreeMap` (not `HashMap`) so the
+    /// emit order is deterministic (stable round trip + stable golden tests).
+    /// Empty for the common no-attribute note; `#[serde(default)]` keeps older
+    /// project files loading unchanged. See
+    /// `planning/design-docs/tier1.2-note-attributes.md`.
+    #[serde(default)]
+    pub attributes: std::collections::BTreeMap<String, f64>,
 }
 
 #[derive(Debug)]
@@ -1356,10 +1371,8 @@ impl Session {
                 // this segment, re-based so the segment starts at beat 0.
                 let events: Vec<NoteEvent> = track_note_events(t, beats_per_bar)
                     .into_iter()
-                    .filter(|(start, _len, _p, _v)| {
-                        *start >= seg_start_beats - 1e-9 && *start < seg_end_beats - 1e-9
-                    })
-                    .map(|(start, len, p, v)| (start - seg_start_beats, len, p, v))
+                    .filter(|ev| ev.start >= seg_start_beats - 1e-9 && ev.start < seg_end_beats - 1e-9)
+                    .map(|ev| NoteEvent { start: ev.start - seg_start_beats, ..ev })
                     .collect();
                 if events.is_empty() {
                     continue;
@@ -1518,7 +1531,19 @@ fn metronome_pattern_body(total_beats: u32, beats_per_bar: u32) -> String {
 }
 
 /// `(absolute start in beats, length in beats, MIDI pitch, velocity 0..1)`.
-type NoteEvent = (f64, f64, u8, f32);
+/// One note event on the emitter's per-track timeline. Carries the per-note
+/// attributes (Tier 1.2) alongside position/pitch/velocity so the legacy
+/// lane-split emit path can re-emit them. The MIDI exporter uses the leaner
+/// [`clip_note_events`] 4-tuple (it has no use for `(dirt: …)` etc.); the
+/// emitter uses [`clip_note_events_attr`] which fills `attributes`.
+#[derive(Debug, Clone, PartialEq)]
+struct NoteEvent {
+    start: f64,
+    length: f64,
+    pitch: u8,
+    velocity: f32,
+    attributes: std::collections::BTreeMap<String, f64>,
+}
 
 /// The notes a single clip contributes, positioned **relative to the clip's
 /// start** (in beats), with the per-clip `transpose` applied and looping
@@ -1594,6 +1619,78 @@ pub(crate) fn clip_note_events(clip: &Clip, beats_per_bar: f64) -> Vec<(f64, f64
     out
 }
 
+/// Attribute-aware sibling of [`clip_note_events`] (Tier 1.2). Same geometry —
+/// per-clip transpose / loop / gain / fade applied, notes clamped to the clip
+/// span — but each event also carries the source note's `(name: value, …)`
+/// attribute map so the emitter's lane path can re-emit them. The MIDI exporter
+/// keeps using the leaner [`clip_note_events`] (it has no use for the
+/// attributes). Returns `(start_beats, length_beats, pitch, velocity, attrs)`.
+fn clip_note_events_attr(
+    clip: &Clip,
+    beats_per_bar: f64,
+) -> Vec<(f64, f64, u8, f32, std::collections::BTreeMap<String, f64>)> {
+    const EPS: f64 = 1e-9;
+    let clip_len_beats = clip.length_bars * beats_per_bar;
+    let pitch_of = |p: u8| (p as i32 + clip.transpose).clamp(0, 127) as u8;
+    let gain = clip.gain.clamp(0.0, 1.0);
+    let fade_in = clip.fade_in_beats.max(0.0);
+    let fade_out = clip.fade_out_beats.max(0.0);
+    let fade_at = |start: f64| -> f64 {
+        let mut f = 1.0_f64;
+        if fade_in > EPS && start < fade_in {
+            f *= (start / fade_in).clamp(0.0, 1.0);
+        }
+        if fade_out > EPS {
+            let to_end = clip_len_beats - start;
+            if to_end < fade_out {
+                f *= (to_end / fade_out).clamp(0.0, 1.0);
+            }
+        }
+        f
+    };
+    let vel_of = |v: f32, start: f64| ((v as f64) * gain * fade_at(start)).clamp(0.0, 1.0) as f32;
+
+    let push_copy = |offset: f64,
+                     out: &mut Vec<(f64, f64, u8, f32, std::collections::BTreeMap<String, f64>)>| {
+        for n in &clip.notes {
+            if n.muted {
+                continue;
+            }
+            let start = offset + n.start_beats.max(0.0);
+            if start >= clip_len_beats - EPS {
+                continue;
+            }
+            let end = (start + n.length_beats).min(clip_len_beats);
+            let len = (end - start).max(0.0);
+            if len > EPS {
+                out.push((start, len, pitch_of(n.pitch), vel_of(n.velocity, start), n.attributes.clone()));
+            }
+        }
+    };
+
+    let mut out = Vec::new();
+    if !clip.loop_clip {
+        push_copy(0.0, &mut out);
+        return out;
+    }
+    let content_end = clip
+        .notes
+        .iter()
+        .filter(|n| !n.muted)
+        .map(|n| n.start_beats.max(0.0) + n.length_beats.max(0.0))
+        .fold(0.0_f64, f64::max);
+    if content_end <= EPS {
+        return out;
+    }
+    let unit_beats = ((content_end / beats_per_bar).ceil() * beats_per_bar).max(beats_per_bar);
+    let mut k = 0usize;
+    while (k as f64) * unit_beats < clip_len_beats - EPS && k < 100_000 {
+        push_copy(k as f64 * unit_beats, &mut out);
+        k += 1;
+    }
+    out
+}
+
 /// Flatten all of a track's non-muted clips into one timeline of note events
 /// with absolute beat positions, sorted by start (then by length). Applies the
 /// track's `delay_beats` (clamping the resulting absolute start at 0).
@@ -1611,7 +1708,7 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
             continue;
         }
         let clip_start_beats = clip.start_bars * beats_per_bar;
-        for (rel_start, len, pitch, vel) in clip_note_events(clip, beats_per_bar) {
+        for (rel_start, len, pitch, vel, attributes) in clip_note_events_attr(clip, beats_per_bar) {
             let raw = clip_start_beats + rel_start + delay;
             let start = raw.max(0.0);
             // A negative delay shaves any length that would have spilled into
@@ -1620,13 +1717,14 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
             if len <= 1e-9 {
                 continue;
             }
-            events.push((start, len, pitch, vel));
+            events.push(NoteEvent { start, length: len, pitch, velocity: vel, attributes });
         }
     }
     events.sort_by(|a, b| {
-        a.0.partial_cmp(&b.0)
+        a.start
+            .partial_cmp(&b.start)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.length.partial_cmp(&b.length).unwrap_or(std::cmp::Ordering::Equal))
     });
     events
 }
@@ -1639,18 +1737,14 @@ fn allocate_voice_lanes(events: Vec<NoteEvent>) -> Vec<Vec<NoteEvent>> {
     const EPS: f64 = 1e-6;
     let mut lanes: Vec<Vec<NoteEvent>> = Vec::new();
     for ev in events {
-        let start = ev.0;
-        let mut placed = false;
-        for lane in lanes.iter_mut() {
-            let lane_end = lane.last().map(|e| e.0 + e.1).unwrap_or(0.0);
-            if lane_end <= start + EPS {
-                lane.push(ev);
-                placed = true;
-                break;
-            }
-        }
-        if !placed {
-            lanes.push(vec![ev]);
+        let start = ev.start;
+        // Index of the first lane that has already ended by `start`, if any.
+        let target = lanes.iter().position(|lane| {
+            lane.last().map(|e| e.start + e.length).unwrap_or(0.0) <= start + EPS
+        });
+        match target {
+            Some(i) => lanes[i].push(ev),
+            None => lanes.push(vec![ev]),
         }
     }
     lanes
@@ -1663,30 +1757,21 @@ fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String
         return Ok(format!("r:{}", beats_to_dur(total_song_beats)?));
     }
     const EPS: f64 = 1e-6;
-    // Lovelace's default note velocity (codegen `emit_note_event`) — notes at
-    // this velocity emit no `(velocity: …)` attribute, keeping the .lace tidy.
-    const DEFAULT_VELOCITY: f32 = 0.8;
     let mut parts = Vec::with_capacity(lane.len() * 2 + 1);
     let mut cursor = 0.0_f64;
-    for &(abs_start, length, pitch, velocity) in lane {
+    for ev in lane {
         // Lanes are non-overlapping by construction; clamp defensively so a
         // stray overlap nudges the note later rather than panicking.
-        let start = abs_start.max(cursor);
+        let start = ev.start.max(cursor);
         if start > cursor + EPS {
             parts.push(format!("r:{}", beats_to_dur(start - cursor)?));
         }
-        let dur = beats_to_dur(length)?;
-        if (velocity - DEFAULT_VELOCITY).abs() > 1e-3 {
-            parts.push(format!(
-                "{}:{}(velocity: {})",
-                midi_to_pitch(pitch),
-                dur,
-                format_velocity(velocity)
-            ));
-        } else {
-            parts.push(format!("{}:{}", midi_to_pitch(pitch), dur));
-        }
-        cursor = start + length;
+        let dur = beats_to_dur(ev.length)?;
+        // Tier 1.2: a single note's velocity + extra attributes share one
+        // `(velocity: …, name: …)` suffix (`note_or_chord_token` does the same
+        // for the shared-pattern path).
+        parts.push(note_or_chord_token(&[ev.pitch], &dur, ev.velocity, &ev.attributes));
+        cursor = start + ev.length;
     }
     if cursor + EPS < total_song_beats {
         parts.push(format!("r:{}", beats_to_dur(total_song_beats - cursor)?));
@@ -1698,21 +1783,47 @@ fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String
 /// `(velocity: …)` attribute (matches `lane_pattern_body`).
 const DEFAULT_VELOCITY: f32 = 0.8;
 
-/// Format one note/chord token at a given velocity. `pitches` with >1 entry is
-/// a chord `[P1 P2 …]:dur`; a single pitch is `P:dur`. A non-default velocity
-/// is appended as `(velocity: …)`.
-fn note_or_chord_token(pitches: &[u8], dur: &str, velocity: f32) -> String {
+/// Render a note's attribute list (Tier 1.2) as `(velocity: …, name: …, …)`,
+/// or `""` when there's nothing to emit. `velocity` is included only when it
+/// differs from Lovelace's default 0.8 (keeps the `.lace` tidy, matches the
+/// pre-1.2 behaviour). The extra `attributes` (already deterministically
+/// ordered by `BTreeMap`) follow, each formatted as a float. The parser
+/// accepts any attribute name, so emitting them verbatim round-trips.
+fn note_attribute_suffix(
+    velocity: f32,
+    attributes: &std::collections::BTreeMap<String, f64>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if (velocity - DEFAULT_VELOCITY).abs() > 1e-3 {
+        parts.push(format!("velocity: {}", format_velocity(velocity)));
+    }
+    for (name, value) in attributes {
+        parts.push(format!("{}: {}", name, format_float(*value)));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("({})", parts.join(", "))
+    }
+}
+
+/// Format one note/chord token at a given velocity + attributes. `pitches` with
+/// >1 entry is a chord `[P1 P2 …]:dur`; a single pitch is `P:dur`. A
+/// non-default velocity and any extra per-note attributes are appended as
+/// `(velocity: …, name: …)` (Tier 1.2).
+fn note_or_chord_token(
+    pitches: &[u8],
+    dur: &str,
+    velocity: f32,
+    attributes: &std::collections::BTreeMap<String, f64>,
+) -> String {
     let body = if pitches.len() == 1 {
         format!("{}:{}", midi_to_pitch(pitches[0]), dur)
     } else {
         let names: Vec<String> = pitches.iter().map(|&p| midi_to_pitch(p)).collect();
         format!("[{}]:{}", names.join(" "), dur)
     };
-    if (velocity - DEFAULT_VELOCITY).abs() > 1e-3 {
-        format!("{}(velocity: {})", body, format_velocity(velocity))
-    } else {
-        body
-    }
+    format!("{}{}", body, note_attribute_suffix(velocity, attributes))
 }
 
 /// Tier 1.1: render a [`Pattern`]'s notes as a *flat* Lovelace pattern body
@@ -1737,16 +1848,20 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
             .unwrap_or(std::cmp::Ordering::Equal)
             .then(a.length_beats.partial_cmp(&b.length_beats).unwrap_or(std::cmp::Ordering::Equal))
     });
-    // Build groups keyed by (q(start), q(length), q(velocity)).
-    let mut groups: Vec<(f64, f64, f32, Vec<u8>)> = Vec::new();
+    // Build groups keyed by (q(start), q(length), q(velocity), attributes).
+    // Tier 1.2: notes that share a start/length/velocity but carry *different*
+    // attributes must NOT be merged into one chord token (a chord emits a single
+    // attribute list), so the attribute map is part of the chord-grouping key.
+    type AttrMap = std::collections::BTreeMap<String, f64>;
+    let mut groups: Vec<(f64, f64, f32, AttrMap, Vec<u8>)> = Vec::new();
     for n in &active {
         let key = (q(n.start_beats), q(n.length_beats), (n.velocity * 1000.0).round() as i64);
         if let Some(g) = groups.iter_mut().find(|g| {
-            (q(g.0), q(g.1), (g.2 * 1000.0).round() as i64) == key
+            (q(g.0), q(g.1), (g.2 * 1000.0).round() as i64) == key && g.3 == n.attributes
         }) {
-            g.3.push(n.pitch);
+            g.4.push(n.pitch);
         } else {
-            groups.push((n.start_beats, n.length_beats, n.velocity, vec![n.pitch]));
+            groups.push((n.start_beats, n.length_beats, n.velocity, n.attributes.clone(), vec![n.pitch]));
         }
     }
     groups.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -1754,7 +1869,7 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
     // group's end. If two distinct groups overlap, this isn't flat-representable.
     let mut cursor = 0.0_f64;
     let mut parts: Vec<String> = Vec::new();
-    for (start, length, velocity, mut pitches) in groups {
+    for (start, length, velocity, attributes, mut pitches) in groups {
         if start + EPS < cursor {
             return None; // overlap — needs real lane splitting
         }
@@ -1764,7 +1879,7 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
         }
         pitches.sort_unstable();
         let dur = beats_to_dur(length).ok()?;
-        parts.push(note_or_chord_token(&pitches, &dur, velocity));
+        parts.push(note_or_chord_token(&pitches, &dur, velocity, &attributes));
         cursor = start + length;
     }
     if parts.is_empty() {
@@ -1933,6 +2048,7 @@ mod tests {
                             length_beats: 1.0,
                             velocity: 0.8,
                             muted: false,
+                            attributes: std::collections::BTreeMap::new(),
                         },
                         Note {
                             pitch: 64,
@@ -1940,6 +2056,7 @@ mod tests {
                             length_beats: 1.0,
                             velocity: 0.8,
                             muted: false,
+                            attributes: std::collections::BTreeMap::new(),
                         },
                         Note {
                             pitch: 67,
@@ -1947,6 +2064,7 @@ mod tests {
                             length_beats: 2.0,
                             velocity: 0.8,
                             muted: false,
+                            attributes: std::collections::BTreeMap::new(),
                         },
                     ],
                     comment: None,
@@ -2057,9 +2175,9 @@ mod tests {
         let mut session = three_note_session();
         let third = 1.0 / 3.0;
         session.tracks[0].clips[0].notes = vec![
-            Note { pitch: 60, start_beats: 0.0, length_beats: third, velocity: 0.8, muted: false },
-            Note { pitch: 64, start_beats: third, length_beats: third, velocity: 0.8, muted: false },
-            Note { pitch: 67, start_beats: 2.0 * third, length_beats: third, velocity: 0.8, muted: false },
+            Note { pitch: 60, start_beats: 0.0, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
+            Note { pitch: 64, start_beats: third, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
+            Note { pitch: 67, start_beats: 2.0 * third, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
         ];
         let lace = session.to_lace().expect("emit");
         // A 1/3-beat note is a 1/12 note → emitted as the integer note `:12`
@@ -2198,6 +2316,7 @@ mod tests {
                             length_beats: 4.0,
                             velocity: 0.7,
                             muted: false,
+                            attributes: std::collections::BTreeMap::new(),
                         }],
                         comment: None,
                     }],
@@ -2248,6 +2367,7 @@ mod tests {
                                 length_beats: 2.0,
                                 velocity: 0.9,
                                 muted: false,
+                                attributes: std::collections::BTreeMap::new(),
                             },
                             Note {
                                 pitch: 38,
@@ -2255,6 +2375,7 @@ mod tests {
                                 length_beats: 2.0,
                                 velocity: 0.9,
                                 muted: false,
+                                attributes: std::collections::BTreeMap::new(),
                             },
                         ],
                         comment: None,
@@ -2409,6 +2530,7 @@ mod tests {
                             length_beats: 1.0,
                             velocity: 0.8,
                             muted: false,
+                            attributes: std::collections::BTreeMap::new(),
                         }],
                         comment: None,
                     },
@@ -2432,6 +2554,7 @@ mod tests {
                             length_beats: 1.0,
                             velocity: 0.8,
                             muted: false,
+                            attributes: std::collections::BTreeMap::new(),
                         }],
                         comment: None,
                     },
@@ -2537,6 +2660,7 @@ mod tests {
                             length_beats: 8.0, // C4 held for both bars
                             velocity: 0.8,
                             muted: false,
+                            attributes: std::collections::BTreeMap::new(),
                         }],
                         comment: None,
                     },
@@ -2560,6 +2684,7 @@ mod tests {
                             length_beats: 4.0, // E4 over the second bar
                             velocity: 0.8,
                             muted: false,
+                            attributes: std::collections::BTreeMap::new(),
                         }],
                         comment: None,
                     },
@@ -2608,10 +2733,10 @@ mod tests {
             color: None,
             muted: false,
             notes: vec![
-                Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false },
-                Note { pitch: 64, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false },
-                Note { pitch: 67, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false },
-                Note { pitch: 72, start_beats: 1.0, length_beats: 1.0, velocity: 0.8, muted: false },
+                Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
+                Note { pitch: 64, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
+                Note { pitch: 67, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
+                Note { pitch: 72, start_beats: 1.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
             ],
             comment: None,
         }];
@@ -2650,14 +2775,17 @@ mod tests {
     #[test]
     fn allocate_voice_lanes_minimal_colouring() {
         // [0,2) overlaps [1,3); [3,4) fits back in lane 0.
-        let lanes = allocate_voice_lanes(vec![
-            (0.0, 2.0, 60, 0.8),
-            (1.0, 2.0, 64, 0.8),
-            (3.0, 1.0, 67, 0.8),
-        ]);
+        let ev = |start: f64, length: f64, pitch: u8| NoteEvent {
+            start,
+            length,
+            pitch,
+            velocity: 0.8,
+            attributes: std::collections::BTreeMap::new(),
+        };
+        let lanes = allocate_voice_lanes(vec![ev(0.0, 2.0, 60), ev(1.0, 2.0, 64), ev(3.0, 1.0, 67)]);
         assert_eq!(lanes.len(), 2);
-        assert_eq!(lanes[0], vec![(0.0, 2.0, 60, 0.8), (3.0, 1.0, 67, 0.8)]);
-        assert_eq!(lanes[1], vec![(1.0, 2.0, 64, 0.8)]);
+        assert_eq!(lanes[0], vec![ev(0.0, 2.0, 60), ev(3.0, 1.0, 67)]);
+        assert_eq!(lanes[1], vec![ev(1.0, 2.0, 64)]);
     }
 
     /// Master FX rack — when the session has `master_effects`, the emitter
@@ -3146,6 +3274,30 @@ mod tests {
         assert!(samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max) > 0.01);
     }
 
+    #[test]
+    fn note_attributes_emit_alongside_velocity_and_parse() {
+        // Tier 1.2: a non-velocity per-note attribute (here `dirt`, as used in
+        // examples/electronic/track.lace) must be emitted as part of the note's
+        // `(…)` attribute list — combined with a non-default velocity in one
+        // suffix — and must reparse.
+        let mut session = three_note_session();
+        session.tracks[0].clips[0].notes[0].attributes.insert("dirt".into(), 0.5);
+        // Second note: a non-default velocity AND an attribute → one combined
+        // suffix `(velocity: …, dirt: …)`.
+        session.tracks[0].clips[0].notes[1].velocity = 1.0;
+        session.tracks[0].clips[0].notes[1].attributes.insert("dirt".into(), 0.7);
+        let lace = session.to_lace().expect("emit");
+        // First note (default velocity 0.8) → only the dirt attribute.
+        assert!(lace.contains("C4:4(dirt: 0.5)"), "note attribute missing: {lace}");
+        // Second note → velocity first, then dirt, comma-separated.
+        assert!(
+            lace.contains("E4:4(velocity: 1.0, dirt: 0.7)"),
+            "combined velocity+attribute suffix missing: {lace}"
+        );
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{lace}", parsed.errors);
+    }
+
     /// Lowering note velocity must actually lower that note's rendered peak —
     /// the whole point of PL-000018 being fixed.
     #[test]
@@ -3210,7 +3362,7 @@ mod tests {
                     locked: false,
                     color: None,
                     muted: false,
-                    notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel, muted: false }],
+                    notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel, muted: false, attributes: std::collections::BTreeMap::new() }],
                     comment: None,
                 }],
             }],
@@ -3296,6 +3448,7 @@ mod tests {
                         length_beats: 1.0,
                         velocity: 0.7,
                         muted: false,
+                        attributes: std::collections::BTreeMap::new(),
                     }],
                     comment: None,
                 }],
@@ -3594,7 +3747,7 @@ mod tests {
                 start_bars: 0.0,
                 length_bars: 1.0,
                 pattern_id: None,
-                notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false }],
+                notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() }],
                 name: None,
                 transpose: 0,
                 loop_clip: false,
@@ -3611,7 +3764,7 @@ mod tests {
                 start_bars: 1.0,
                 length_bars: 1.0,
                 pattern_id: None,
-                notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false }],
+                notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() }],
                 name: None,
                 transpose: 0,
                 loop_clip: false,
@@ -3804,6 +3957,7 @@ mod tests {
             length_beats: 1.0,
             velocity: 0.8,
             muted: false,
+            attributes: std::collections::BTreeMap::new(),
         }];
         session.tracks[0].clips[0].transpose = 24;
         let lace = session.to_lace().expect("emit");
@@ -3891,14 +4045,14 @@ mod tests {
         let evs = track_note_events(&s.tracks[0], 4.0);
         // Each clip starts at bar 0 → original first note at beat 0; with
         // +0.5 delay it should now be at 0.5.
-        assert!(evs.iter().any(|e| (e.0 - 0.5).abs() < 1e-6), "events:\n{evs:?}");
+        assert!(evs.iter().any(|e| (e.start - 0.5).abs() < 1e-6), "events:\n{evs:?}");
 
         let mut s = three_note_session();
         s.tracks[0].delay_beats = -0.25;
         let evs = track_note_events(&s.tracks[0], 4.0);
-        assert!(evs.iter().all(|e| e.0 >= 0.0), "negative delay must clamp to 0: {evs:?}");
+        assert!(evs.iter().all(|e| e.start >= 0.0), "negative delay must clamp to 0: {evs:?}");
         // The first event should now be at 0 (was at 0; -0.25 clamps to 0).
-        assert!(evs.iter().any(|e| e.0 < 1e-6), "events:\n{evs:?}");
+        assert!(evs.iter().any(|e| e.start < 1e-6), "events:\n{evs:?}");
     }
 
     #[test]
@@ -3985,7 +4139,7 @@ mod tests {
             fade_in_beats: 2.0,
             fade_out_beats: 2.0,
             notes: (0..8)
-                .map(|i| Note { pitch: 60, start_beats: i as f64, length_beats: 0.5, velocity: 0.8, muted: false })
+                .map(|i| Note { pitch: 60, start_beats: i as f64, length_beats: 0.5, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() })
                 .collect(),
             ..Default::default()
         };

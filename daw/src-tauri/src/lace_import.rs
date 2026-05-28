@@ -55,6 +55,11 @@ struct NoteEvent {
     start_beats: f64,
     length_beats: f64,
     velocity: f32,
+    /// Per-note attributes beyond velocity (Tier 1.2): every numeric
+    /// `(name: value)` attribute on the source note/chord *except* `velocity`
+    /// (which has its own field). Captured so they round-trip into the emitted
+    /// `.lace` instead of being dropped on import.
+    attributes: std::collections::BTreeMap<String, f64>,
 }
 
 /// A `|> name(args)` transform extracted from a track or pattern expression.
@@ -590,6 +595,7 @@ impl<'a> Importer<'a> {
                             length_beats: n.length_beats,
                             velocity: n.velocity,
                             muted: false,
+                            attributes: n.attributes,
                         })
                         .collect(),
                     ..Default::default()
@@ -650,6 +656,7 @@ impl<'a> Importer<'a> {
                     length_beats: n.length_beats,
                     velocity: n.velocity,
                     muted: false,
+                    attributes: n.attributes.clone(),
                 })
                 .collect(),
             length_beats,
@@ -918,13 +925,15 @@ impl<'a> Importer<'a> {
                 let len = self.duration_to_beats(&note.duration.node).unwrap_or(1.0);
                 if let Some(pitch) = pitch_to_midi(&note.pitch.node) {
                     let velocity = note_velocity(note);
-                    out.push(NoteEvent { pitch, start_beats, length_beats: len, velocity });
+                    let attributes = note_attributes(&note.attributes);
+                    out.push(NoteEvent { pitch, start_beats, length_beats: len, velocity, attributes });
                 }
                 len
             }
             PatternElement::Chord(chord) => {
                 let len = self.duration_to_beats(&chord.duration.node).unwrap_or(1.0);
                 let velocity = chord_velocity(chord);
+                let attributes = note_attributes(&chord.attributes);
                 for p in &chord.pitches {
                     if let Some(pitch) = pitch_to_midi(&p.node) {
                         out.push(NoteEvent {
@@ -932,6 +941,7 @@ impl<'a> Importer<'a> {
                             start_beats,
                             length_beats: len,
                             velocity,
+                            attributes: attributes.clone(),
                         });
                     }
                 }
@@ -960,6 +970,7 @@ impl<'a> Importer<'a> {
                         start_beats: start_beats + n.start_beats,
                         length_beats: n.length_beats,
                         velocity: n.velocity,
+                        attributes: n.attributes.clone(),
                     });
                 }
                 max_end
@@ -1467,6 +1478,30 @@ fn chord_velocity(chord: &ChordExpr) -> f32 {
     0.8
 }
 
+/// Tier 1.2: capture every *non-velocity* numeric note/chord attribute into a
+/// map, so attributes like `(pan: -0.3)` or `(dirt: 0.5)` survive import →
+/// emit instead of being dropped. `velocity` is excluded — it has its own typed
+/// `Note.velocity` field (and is load-bearing for gain/fade/MIDI). Non-numeric
+/// attribute values (none occur in the corpus; the parser allows arbitrary
+/// expressions) are skipped — they can't be represented in the `f64` map and
+/// would need the Phase-0 preserved-region machinery, out of scope here.
+/// A `BTreeMap` keeps emit order deterministic. The shared shape between notes
+/// and chords is `&[(Spanned<String>, Spanned<Expr>)]`.
+fn note_attributes(
+    attrs: &[(Spanned<String>, Spanned<Expr>)],
+) -> std::collections::BTreeMap<String, f64> {
+    let mut out = std::collections::BTreeMap::new();
+    for (name, value) in attrs {
+        if name.node == "velocity" {
+            continue;
+        }
+        if let Some(v) = numeric_literal(&value.node) {
+            out.insert(name.node.clone(), v);
+        }
+    }
+    out
+}
+
 fn numeric_literal(expr: &Expr) -> Option<f64> {
     match expr {
         Expr::Integer(n) => Some(*n as f64),
@@ -1850,6 +1885,74 @@ mod tests {
             .filter(|t| t.source_synth.as_deref() == Some("Sub"))
             .count();
         assert_eq!(sub_named, 2, "both Sub tracks carry the source name");
+    }
+
+    #[test]
+    fn note_attributes_survive_import_emit_reparse() {
+        // Tier 1.2: a per-note attribute beyond velocity must survive the round
+        // trip. The real-world motivation is `F1:1/8(dirt: 0.3)` in
+        // examples/electronic/track.lace — but that file leans on importer
+        // features (fn/layer/over) outside the supported subset, so we use a
+        // self-contained fixture (same shape as the graph-synth test) to keep
+        // this test scoped to 1.2: before 1.2 the importer kept only `velocity`
+        // and dropped `dirt`; now it captures it on `Note.attributes` and the
+        // emitter writes it back.
+        let src = r#"
+const BPM = 120
+synth Bass { out = saw(@pitch) }
+pattern grime = { F1:1/8(dirt: 0.3) >> A1:1/8(dirt: 0.7) >> C2:1/4(velocity: 0.5, dirt: 0.9) }
+track bass_track { Bass plays grime }
+section main_sec { bass_track }
+song s { ctx tempo = BPM
+  main_sec
+}
+play(s)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        let program = parse.ast.unwrap();
+        let session = Importer::new(src).import(&program).unwrap();
+
+        // The `dirt` attribute survives import on the shared pattern's notes.
+        let dirt_values: Vec<f64> = session
+            .patterns
+            .iter()
+            .flat_map(|p| p.notes.iter())
+            .filter_map(|n| n.attributes.get("dirt").copied())
+            .collect();
+        assert_eq!(dirt_values.len(), 3, "all three dirt notes survive: {dirt_values:?}");
+        assert!(dirt_values.iter().any(|&v| (v - 0.3).abs() < 1e-6), "dirt:0.3 lost: {dirt_values:?}");
+        assert!(dirt_values.iter().any(|&v| (v - 0.9).abs() < 1e-6), "dirt:0.9 lost: {dirt_values:?}");
+        // velocity stays its own typed field — NOT in the attribute map.
+        let velocity_in_attrs = session
+            .patterns
+            .iter()
+            .flat_map(|p| p.notes.iter())
+            .any(|n| n.attributes.contains_key("velocity"));
+        assert!(!velocity_in_attrs, "velocity must stay its own field, not in the attribute map");
+
+        // Emit → attributes written back (combined with velocity in one suffix),
+        // and reparses.
+        let emitted = session.to_lace().unwrap();
+        assert!(emitted.contains("(dirt: 0.3)"), "emitted lace dropped dirt:0.3:\n{emitted}");
+        assert!(
+            emitted.contains("(velocity: 0.5, dirt: 0.9)"),
+            "combined velocity+dirt suffix missing:\n{emitted}"
+        );
+        let reparse = lovelace::Parser::parse(&emitted);
+        assert!(reparse.errors.is_empty(), "emitted lace does not reparse: {:?}", reparse.errors);
+
+        // Re-import → the attributes are still there (full round trip closure).
+        let program2 = reparse.ast.unwrap();
+        let second = Importer::new(&emitted).import(&program2).unwrap();
+        let still_dirty: Vec<f64> = second
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .flat_map(|c| c.notes.iter())
+            .filter_map(|n| n.attributes.get("dirt").copied())
+            .collect();
+        assert_eq!(still_dirty.len(), 3, "dirt attributes lost across round trip: {still_dirty:?}");
     }
 
     #[test]
