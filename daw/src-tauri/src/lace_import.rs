@@ -73,6 +73,19 @@ struct PendingClip {
     track_name: String,
     notes: Vec<NoteEvent>,
     section_transforms: Vec<PatternTransform>,
+    /// Tier 1.1: the shared [`crate::session::Pattern`] this clip is an instance
+    /// of, when the reference uses the pattern's raw content (no divergent
+    /// per-reference transform). `None` → a standalone clip whose notes are its
+    /// own (the per-reference transform changed the notes, so it's detached).
+    pattern_id: Option<u32>,
+    /// Offset of this clip from the section start, in beats. 0 for a plain
+    /// single-pattern track; non-zero for the later instances when a track
+    /// plays a `>>`-sequence of patterns (the reuse-emitter's round-trip form).
+    start_offset_beats: f64,
+    /// This clip's own length in beats (the pattern's length). For a
+    /// single-pattern track this equals the section length; for a sequence each
+    /// instance keeps its own pattern length.
+    length_beats: f64,
 }
 
 struct Importer<'a> {
@@ -86,6 +99,15 @@ struct Importer<'a> {
     next_track_id: u32,
     /// Next clip id to assign.
     next_clip_id: u32,
+    /// Next pattern id to assign.
+    next_pattern_id: u32,
+    /// Tier 1.1: shared patterns materialised so far, in creation order. A
+    /// `.lace` `pattern <name>` decl becomes ONE entry here the first time it is
+    /// referenced; every clip built from it carries the same `pattern_id`.
+    materialised_patterns: Vec<crate::session::Pattern>,
+    /// `.lace` pattern name → the `Pattern.id` already materialised for it, so a
+    /// pattern reused across sections resolves to the same shared id.
+    pattern_ids: HashMap<String, u32>,
     /// Verbatim source for `.lace` constructs the Session model can't represent
     /// yet (Phase 0.1/0.3). Re-emitted character-for-character on save.
     preserved: PreservedLace,
@@ -102,6 +124,9 @@ impl<'a> Importer<'a> {
             sections: HashMap::new(),
             next_track_id: 1,
             next_clip_id: 1,
+            next_pattern_id: 1,
+            materialised_patterns: Vec::new(),
+            pattern_ids: HashMap::new(),
             preserved: PreservedLace::default(),
         }
     }
@@ -326,40 +351,95 @@ impl<'a> Importer<'a> {
                     None => continue,
                 };
                 let Some(track_decl) = self.tracks.get(track_name) else { continue };
-                // Pattern: the leftmost ident under any `|>` chain. The
-                // transforms (swing, humanize, quantize, …) are runtime ops
-                // we bake into the expanded notes where possible.
-                let (pattern_name, pattern_xforms) =
-                    match split_pattern_ref(&track_decl.body.pattern.node) {
-                        Some(x) => x,
-                        None => continue,
+                // The track's `plays` expression: a single pattern, or — in our
+                // reuse-emitter's round-trip form — a `>>`-sequence of pattern
+                // references (with `gap_*` rest-patterns positioning instances).
+                // Flatten it into ordered segments; each note-bearing segment
+                // becomes its own clip, each rest-only segment advances the
+                // cursor. A track that isn't a clean ident/sequence (e.g. a
+                // parallel `+` body) leaves `segments` empty and we skip it.
+                let mut segments: Vec<(&str, Vec<PatternTransform>)> = Vec::new();
+                if !flatten_pattern_sequence(&track_decl.body.pattern.node, &mut segments) {
+                    segments.clear();
+                }
+                if segments.is_empty() {
+                    continue;
+                }
+                // Cursor (beats) within this section, advanced by each segment's
+                // length so sequenced instances land at the right offset.
+                let mut seg_cursor = 0.0_f64;
+                for (pattern_name, pattern_xforms) in segments {
+                    let Some(pattern_decl) = self.patterns.get(pattern_name) else { continue };
+                    // Raw pattern content — the canonical shared `Pattern` notes,
+                    // before any per-reference transform. Tier 1.1: this is what
+                    // gets reused across sections.
+                    let raw_notes =
+                        self.expand_pattern_elements(&pattern_decl.body, &mut Vec::new());
+                    // The pattern's own musical length (note span). A rest-only
+                    // pattern (a `gap_*`) has no notes — its length is the rest
+                    // duration, which we read from the pattern body directly so
+                    // the cursor advances past the silence.
+                    let note_len = raw_notes
+                        .iter()
+                        .map(|n| n.start_beats + n.length_beats)
+                        .fold(0.0_f64, f64::max);
+                    let seg_len = if note_len > 0.0 {
+                        note_len
+                    } else {
+                        self.pattern_total_beats(&pattern_decl.body)
                     };
-                let Some(pattern_decl) = self.patterns.get(pattern_name) else { continue };
-                let mut notes = self.expand_pattern_elements(&pattern_decl.body, &mut Vec::new());
-                for xform in &pattern_xforms {
-                    apply_pattern_transform(&mut notes, xform, beats_per_bar);
-                }
-                if session_swing.is_none() {
-                    if let Some(s) = extract_swing(&pattern_xforms) {
-                        session_swing = Some(s);
+                    // Per-reference transforms (swing / humanize / …) baked into
+                    // the clip's note cache where we can. They do NOT mutate the
+                    // shared pattern.
+                    let mut notes = raw_notes.clone();
+                    for xform in &pattern_xforms {
+                        apply_pattern_transform(&mut notes, xform, beats_per_bar);
                     }
+                    if session_swing.is_none() {
+                        if let Some(s) = extract_swing(&pattern_xforms) {
+                            session_swing = Some(s);
+                        }
+                    }
+                    // A rest-only segment is pure spacing — advance and continue,
+                    // no clip.
+                    if raw_notes.is_empty() {
+                        seg_cursor += seg_len;
+                        continue;
+                    }
+                    let seg_end = seg_cursor
+                        + notes
+                            .iter()
+                            .map(|n| n.start_beats + n.length_beats)
+                            .fold(0.0_f64, f64::max);
+                    section_length_beats = section_length_beats.max(seg_end);
+                    // Materialise (or reuse) the shared pattern from RAW content.
+                    let pid = self.pattern_id_for(pattern_name, &raw_notes, note_len);
+                    // Instance of the shared pattern only when the per-reference
+                    // transform didn't change the notes — else it's detached
+                    // (the import-time "make unique" gesture).
+                    let pattern_id = note_events_equal(&raw_notes, &notes).then_some(pid);
+                    pending.push(PendingClip {
+                        track_name: track_name.to_string(),
+                        notes,
+                        section_transforms: section_xforms.clone(),
+                        pattern_id,
+                        start_offset_beats: seg_cursor,
+                        length_beats: note_len,
+                    });
+                    seg_cursor += seg_len;
                 }
-                let length_beats = notes
-                    .iter()
-                    .map(|n| n.start_beats + n.length_beats)
-                    .fold(0.0_f64, f64::max);
-                section_length_beats = section_length_beats.max(length_beats);
-                pending.push(PendingClip {
-                    track_name: track_name.to_string(),
-                    notes,
-                    section_transforms: section_xforms,
-                });
             }
 
             // Snap section length up to a whole bar so the next section
             // starts on a bar boundary (the DAW grid expects clips aligned
             // to bars).
             let section_length_bars = (section_length_beats / beats_per_bar).max(1.0).ceil();
+            // Does any track in this section play more than one segment? Only
+            // then do we place clips at per-segment offsets / lengths (the
+            // round-tripped reuse form). For the plain single-pattern sketch
+            // shape, every clip keeps the original full-section span so the
+            // existing import layout is unchanged.
+            let multi_segment = pending.iter().any(|p| p.start_offset_beats > 1e-6);
 
             for entry in pending {
                 let idx = match track_index.get(&entry.track_name) {
@@ -381,10 +461,18 @@ impl<'a> Importer<'a> {
                 for xform in &entry.section_transforms {
                     apply_section_transform(&mut daw_tracks[idx], xform);
                 }
+                let (clip_start_bars, clip_length_bars) = if multi_segment {
+                    let start = current_bars + entry.start_offset_beats / beats_per_bar;
+                    let len = (entry.length_beats / beats_per_bar).max(1.0).ceil();
+                    (start, len)
+                } else {
+                    (current_bars, section_length_bars)
+                };
                 let clip = Clip {
                     id: self.next_clip_id(),
-                    start_bars: current_bars,
-                    length_bars: section_length_bars,
+                    start_bars: clip_start_bars,
+                    length_bars: clip_length_bars,
+                    pattern_id: entry.pattern_id,
                     notes: entry
                         .notes
                         .into_iter()
@@ -424,7 +512,41 @@ impl<'a> Importer<'a> {
             imports: Vec::new(),
             preserved: self.preserved,
             master_automation: std::collections::HashMap::new(),
+            patterns: self.materialised_patterns,
         })
+    }
+
+    /// Tier 1.1: get (or lazily create) the shared `Pattern` id for a `.lace`
+    /// `pattern <name>` decl, materialising its raw (un-transformed) note
+    /// content once. A pattern referenced from N sections / tracks resolves to
+    /// the same id every time → one `Pattern`, N referencing clips.
+    ///
+    /// `raw_notes` is the pattern's content with NO per-reference transforms
+    /// applied — that's the canonical shared content. Per-clip overlays
+    /// (transpose, gain, …) and detach-on-divergence live on the `Clip`.
+    fn pattern_id_for(&mut self, name: &str, raw_notes: &[NoteEvent], length_beats: f64) -> u32 {
+        if let Some(&id) = self.pattern_ids.get(name) {
+            return id;
+        }
+        let id = self.next_pattern_id;
+        self.next_pattern_id += 1;
+        self.materialised_patterns.push(crate::session::Pattern {
+            id,
+            source_name: Some(name.to_string()),
+            notes: raw_notes
+                .iter()
+                .map(|n| Note {
+                    pitch: n.pitch,
+                    start_beats: n.start_beats,
+                    length_beats: n.length_beats,
+                    velocity: n.velocity,
+                    muted: false,
+                })
+                .collect(),
+            length_beats,
+        });
+        self.pattern_ids.insert(name.to_string(), id);
+        id
     }
 
     fn build_track(&mut self, decl: &TrackDecl) -> Track {
@@ -658,6 +780,20 @@ impl<'a> Importer<'a> {
         out
     }
 
+    /// Total musical length of a pattern body in beats, INCLUDING trailing /
+    /// leading rests (unlike the note span, which stops at the last note's
+    /// end). Used to advance the cursor past a rest-only `gap_*` pattern when
+    /// re-importing the reuse-emitter's sequenced track form.
+    fn pattern_total_beats(&self, elements: &[Spanned<PatternElement>]) -> f64 {
+        let mut total = 0.0_f64;
+        let mut buf = Vec::new();
+        for elem in elements {
+            total += self.expand_element(&elem.node, total, &mut buf, &mut Vec::new());
+            buf.clear();
+        }
+        total
+    }
+
     /// Expand one PatternElement starting at `start_beats`. Returns the
     /// element's duration in beats (so the caller can advance the cursor for
     /// sequence semantics).
@@ -789,6 +925,7 @@ impl<'a> Importer<'a> {
             imports: Vec::new(),
             preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
+            patterns: Vec::new(),
         }
     }
 
@@ -921,6 +1058,37 @@ fn split_track_ref(expr: &Expr) -> Option<(&str, Vec<PatternTransform>)> {
 /// the `Synth plays <pattern>` slot.
 fn split_pattern_ref(expr: &Expr) -> Option<(&str, Vec<PatternTransform>)> {
     split_track_ref(expr)
+}
+
+/// Tier 1.1 round-trip: flatten a track's `plays` expression into its sequence
+/// of pattern references. A single pattern (`Synth plays p`) yields one entry;
+/// our reuse-emitter's form (`Synth plays gap_a >> p >> p >> gap_b >> p`) yields
+/// one entry per `>>`-separated pattern ident, in order. Each entry carries the
+/// pattern name and any `|>` transforms attached to that ref. `Sequence`s are
+/// flattened left-to-right so the clips reconstruct in source order.
+///
+/// Returns `None` if the expression isn't a clean ident / sequence-of-idents
+/// (e.g. a parallel `+` body) — the caller then falls back to single-pattern
+/// resolution or skips, exactly as before.
+fn flatten_pattern_sequence<'a>(
+    expr: &'a Expr,
+    out: &mut Vec<(&'a str, Vec<PatternTransform>)>,
+) -> bool {
+    match expr {
+        Expr::Binary { op: lovelace::ast::BinaryOp::Sequence, left, right } => {
+            flatten_pattern_sequence(&left.node, out) && flatten_pattern_sequence(&right.node, out)
+        }
+        Expr::Paren(inner) => flatten_pattern_sequence(&inner.node, out),
+        Expr::DurationSuffix { expr: inner, .. } => flatten_pattern_sequence(&inner.node, out),
+        _ => {
+            if let Some((name, xforms)) = split_pattern_ref(expr) {
+                out.push((name, xforms));
+                true
+            } else {
+                false
+            }
+        }
+    }
 }
 
 /// Walk a `a |> f1(...) |> f2(...)` chain. Pushes each transform call into
@@ -1142,6 +1310,23 @@ fn looks_like_frequency_literal(s: &str) -> bool {
 // Suppress unused-import warning until we wire effects-from-effect-decls back in.
 #[allow(dead_code)]
 fn _placeholder_effect_body(_b: &EffectBody) {}
+
+/// Whether two NoteEvent sequences carry the same music (pitch / start / length
+/// / velocity), tolerant of float noise. Used at import to decide whether a
+/// clip is a true *instance* of its shared pattern (notes unchanged by a
+/// per-reference transform) or has diverged and must detach (Tier 1.1).
+fn note_events_equal(a: &[NoteEvent], b: &[NoteEvent]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    const EPS: f64 = 1e-9;
+    a.iter().zip(b.iter()).all(|(x, y)| {
+        x.pitch == y.pitch
+            && (x.start_beats - y.start_beats).abs() < EPS
+            && (x.length_beats - y.length_beats).abs() < EPS
+            && (x.velocity - y.velocity).abs() < 1e-6
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -1627,6 +1812,82 @@ play(s)
                 b.len()
             );
             assert_eq!(a, b, "{path}: note content changed across round trip");
+        }
+    }
+
+    #[test]
+    fn pattern_reuse_survives_import_one_pattern_many_clips() {
+        // Tier 1.1: `bass_line` in northern_light is played by `bass_track`,
+        // which appears in verse (×2) and chorus (×3) = 5 section instances.
+        // The importer must materialise it as ONE shared `Pattern` that all 5
+        // clips reference by id — not 5 independent note copies.
+        let session = import_lace_file("../../examples/sketches/01_northern_light.lace").unwrap();
+
+        let bass_patterns: Vec<&crate::session::Pattern> = session
+            .patterns
+            .iter()
+            .filter(|p| p.source_name.as_deref() == Some("bass_line"))
+            .collect();
+        assert_eq!(bass_patterns.len(), 1, "bass_line should be ONE shared pattern");
+        let bass_pid = bass_patterns[0].id;
+        assert_eq!(bass_patterns[0].notes.len(), 4, "bass_line content");
+
+        let bass = session.tracks.iter().find(|t| t.name == "bass_track").unwrap();
+        assert_eq!(bass.clips.len(), 5, "5 clips (verse×2 + chorus×3)");
+        for clip in &bass.clips {
+            assert_eq!(
+                clip.pattern_id,
+                Some(bass_pid),
+                "every bass clip references the shared bass_line pattern"
+            );
+        }
+    }
+
+    #[test]
+    fn pattern_reuse_emits_declared_once_referenced_n_times() {
+        // Tier 1.1: the emitter must declare a reused pattern's body ONCE and
+        // reference it N times — the structural reuse, preserved on save.
+        for path in [
+            "../../examples/sketches/01_northern_light.lace",
+            "../../examples/sketches/05_switchback.lace",
+        ] {
+            let session = import_lace_file(path).unwrap_or_else(|e| panic!("import {path}: {e}"));
+            let emitted = session.to_lace().unwrap_or_else(|e| panic!("emit {path}: {e}"));
+            // Tally how many clips reference each pattern id.
+            let mut reuse_counts: std::collections::HashMap<u32, usize> =
+                std::collections::HashMap::new();
+            for t in &session.tracks {
+                for c in &t.clips {
+                    if let Some(pid) = c.pattern_id {
+                        *reuse_counts.entry(pid).or_insert(0) += 1;
+                    }
+                }
+            }
+            let reused: Vec<u32> = reuse_counts
+                .iter()
+                .filter(|(_, &n)| n > 1)
+                .map(|(&id, _)| id)
+                .collect();
+            assert!(
+                !reused.is_empty(),
+                "{path}: expected at least one pattern reused across >1 clip"
+            );
+            for pid in reused {
+                let p = session.patterns.iter().find(|p| p.id == pid).unwrap();
+                let name = p.source_name.clone().unwrap_or_else(|| format!("pat_{pid}"));
+                let decls = emitted.matches(&format!("pattern {name} = {{")).count();
+                assert_eq!(
+                    decls, 1,
+                    "{path}: pattern `{name}` should be declared exactly once (got {decls})\n{emitted}"
+                );
+                // declaration (1) + plays (≥2) ⇒ ≥3 textual occurrences.
+                let total = emitted.matches(name.as_str()).count();
+                assert!(
+                    total >= 3,
+                    "{path}: pattern `{name}` declared once but referenced {} time(s); expected ≥2\n{emitted}",
+                    total.saturating_sub(1)
+                );
+            }
         }
     }
 

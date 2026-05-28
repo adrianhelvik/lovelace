@@ -390,6 +390,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
                 },
                 start_bars: 0.0,
                 length_bars,
+                pattern_id: None,
                 name: None,
                 transpose: 0,
                 loop_clip: false,
@@ -447,6 +448,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
         tracks: session_tracks,
     })
@@ -558,6 +560,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
@@ -589,6 +592,7 @@ mod tests {
                         id: 1,
                         start_bars: 0.0,
                         length_bars: 1.0,
+                        pattern_id: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -636,6 +640,7 @@ mod tests {
                             id: 2,
                             start_bars: 0.0,
                             length_bars: 1.0,
+                            pattern_id: None,
                             name: None,
                             transpose: 0,
                             loop_clip: false,
@@ -652,6 +657,7 @@ mod tests {
                             id: 3,
                             start_bars: 1.0,
                             length_bars: 1.0,
+                            pattern_id: None,
                             name: None,
                             transpose: 0,
                             loop_clip: false,
@@ -703,6 +709,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -733,6 +740,7 @@ mod tests {
                     id: 1,
                     start_bars: 2.0,
                     length_bars: 1.0,
+                    pattern_id: None,
                     name: None,
                     transpose: 0,
                     loop_clip: false,
@@ -799,6 +807,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![],
         };

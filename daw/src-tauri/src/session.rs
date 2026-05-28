@@ -102,6 +102,42 @@ pub struct Session {
     /// loading unchanged.
     #[serde(default)]
     pub preserved: PreservedLace,
+    /// Named, reusable patterns (Tier 1.1 of the lossless-shared-model arc).
+    /// A `.lace` `pattern <name> = { … }` decl reused across N sections becomes
+    /// ONE `Pattern` here plus N [`Clip`]s that reference it by id
+    /// (`Clip.pattern_id`) — instead of N independent copies of the notes. This
+    /// is the structural reuse the language exists to express, made first-class
+    /// so the frontend can implement edit-once-update-all. Empty for sessions
+    /// with no shared patterns (every clip standalone); `#[serde(default)]`
+    /// keeps older project files loading unchanged. See
+    /// `planning/design-docs/tier1.1-named-patterns.md`.
+    #[serde(default)]
+    pub patterns: Vec<Pattern>,
+}
+
+/// A named, reusable pattern: a self-contained musical cell shared by one or
+/// more [`Clip`]s (Tier 1.1). The unit of structural reuse — editing a
+/// `Pattern` updates every clip that references it (edit-once-update-all).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Pattern {
+    /// Stable id referenced by `Clip.pattern_id`.
+    pub id: u32,
+    /// The original `.lace` `pattern <name>` identifier, carried through so a
+    /// round trip keeps the pattern's name (Phase-0-style identifier
+    /// preservation). `None` for UI-authored patterns — the emitter falls back
+    /// to `pat_<id>`. `#[serde(default)]` keeps older project files loading.
+    #[serde(default)]
+    pub source_name: Option<String>,
+    /// The shared note content, positioned relative to the pattern's own start
+    /// (in beats). Polyphony (chords / overlapping notes) is expressed directly
+    /// — Lovelace patterns are natively polyphonic, so the emitter renders this
+    /// as a single polyphonic pattern body rather than splitting it into voice
+    /// lanes (see the design doc's voice-lane decision).
+    pub notes: Vec<Note>,
+    /// The pattern's musical length in beats (content length snapped to the
+    /// grid by the importer). Drives the trailing rest in the emitted body and
+    /// the default span of a referencing clip.
+    pub length_beats: f64,
 }
 
 /// Verbatim `.lace` source the editable Session model can't represent yet,
@@ -456,6 +492,19 @@ pub struct Clip {
     pub start_bars: f64,
     pub length_bars: f64,
     pub notes: Vec<Note>,
+    /// When set, this clip is an *instance* of a shared [`Pattern`]
+    /// (`Session.patterns`) — its musical content is defined by that pattern,
+    /// not by its own `notes` field (Tier 1.1). The `notes` field is still kept
+    /// populated as a denormalised cache (so the MIDI exporter, the legacy
+    /// emitter path, and the golden harness's semantic grade keep working), but
+    /// the `Pattern` is the source of truth: editing the pattern updates every
+    /// clip that references it. `None` → a standalone clip whose `notes` are
+    /// authoritative (every UI-authored clip and every older `.lvld` project).
+    /// A destructive per-instance note edit detaches the clip by clearing this
+    /// (`pattern_id = None`, the "make unique" gesture). `#[serde(default)]`
+    /// keeps older project files loading unchanged.
+    #[serde(default)]
+    pub pattern_id: Option<u32>,
     /// Optional display name (shown on the clip in the arrangement).
     #[serde(default)]
     pub name: Option<String>,
@@ -507,6 +556,7 @@ impl Default for Clip {
             start_bars: 0.0,
             length_bars: 1.0,
             notes: Vec::new(),
+            pattern_id: None,
             name: None,
             muted: false,
             transpose: 0,
@@ -521,7 +571,7 @@ impl Default for Clip {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Note {
     /// MIDI pitch (60 = C4, 69 = A4 = 440 Hz).
     pub pitch: u8,
@@ -699,22 +749,121 @@ impl Session {
             buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, body));
         }
 
-        // Each (non-folder) track is decomposed into one or more monophonic
-        // "voice lanes" (greedy interval colouring) so overlapping / simultaneous
-        // notes render as real polyphony — one `track` per lane, summed in the
-        // section with `+`. A note-free track still gets one silent lane.
-        let track_lanes: Vec<(&Track, Vec<Vec<NoteEvent>>)> = self
+        // Tier 1.1 — pattern reuse. Index the shared patterns by id and decide,
+        // per track, whether it can take the *reuse path* (its clips are all
+        // flat-representable instances of shared patterns, non-overlapping,
+        // bar-aligned, no per-clip/track overlays the flat form can't carry).
+        // Qualifying tracks emit each distinct referenced pattern ONCE and play
+        // it N times; everything else takes the legacy whole-track lane path.
+        let patterns_by_id: std::collections::HashMap<u32, &Pattern> =
+            self.patterns.iter().map(|p| (p.id, p)).collect();
+        // The reuse plan for a track: an ordered list of (gap_before_beats,
+        // pattern_id) segments forming the track's play expression. `None` ⇒
+        // legacy path.
+        let reuse_plan = |t: &Track| -> Option<Vec<(f64, u32)>> {
+            if t.clips.is_empty() || t.delay_beats.abs() > 1e-9 {
+                return None;
+            }
+            let mut clips: Vec<&Clip> = t.clips.iter().collect();
+            clips.sort_by(|a, b| a.start_bars.partial_cmp(&b.start_bars).unwrap_or(std::cmp::Ordering::Equal));
+            let mut segments: Vec<(f64, u32)> = Vec::new();
+            let mut cursor_beats = 0.0_f64;
+            for c in &clips {
+                let pid = c.pattern_id?; // every clip must reference a pattern
+                if c.muted || c.loop_clip || c.transpose != 0 || (c.gain - 1.0).abs() > 1e-9
+                    || c.fade_in_beats.abs() > 1e-9 || c.fade_out_beats.abs() > 1e-9
+                {
+                    return None; // overlay the flat reuse form can't carry → legacy
+                }
+                let pat = patterns_by_id.get(&pid)?;
+                // The shared pattern must be flat-representable.
+                if flat_pattern_body(&pat.notes, pat.length_beats).is_none() {
+                    return None;
+                }
+                let start_beats = c.start_bars * beats_per_bar;
+                if start_beats + 1e-6 < cursor_beats {
+                    return None; // overlapping clips → legacy lane path
+                }
+                let gap = (start_beats - cursor_beats).max(0.0);
+                segments.push((gap, pid));
+                cursor_beats = start_beats + pat.length_beats;
+            }
+            Some(segments)
+        };
+
+        // Which tracks take the reuse path, and their segment plans.
+        let track_plans: Vec<(&Track, Option<Vec<(f64, u32)>>)> = self
             .tracks
             .iter()
             .filter(|t| !t.is_group)
-            .map(|t| {
+            .map(|t| (t, reuse_plan(t)))
+            .collect();
+
+        // Emit each shared pattern referenced by at least one reuse-path track
+        // EXACTLY ONCE, plus the rest-patterns used to position instances.
+        let mut used_pattern_ids: Vec<u32> = Vec::new();
+        let mut gap_durations: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        for (_t, plan) in &track_plans {
+            if let Some(segs) = plan {
+                for &(gap, pid) in segs {
+                    if !used_pattern_ids.contains(&pid) {
+                        used_pattern_ids.push(pid);
+                    }
+                    if gap > 1e-6 {
+                        gap_durations.insert((gap * 1920.0).round() as i64);
+                    }
+                }
+            }
+        }
+        // Pattern identifier: the preserved source name where it's unique among
+        // the used patterns, else a synthetic `pat_<id>` (mirrors synth naming).
+        let mut pattern_name_claims: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for &pid in &used_pattern_ids {
+            if let Some(name) = patterns_by_id.get(&pid).and_then(|p| p.source_name.as_deref()) {
+                *pattern_name_claims.entry(name).or_insert(0) += 1;
+            }
+        }
+        let pattern_ident = |pid: u32| -> String {
+            match patterns_by_id.get(&pid).and_then(|p| p.source_name.as_deref()) {
+                Some(name) if pattern_name_claims.get(name).copied() == Some(1) => name.to_string(),
+                _ => format!("pat_{pid}"),
+            }
+        };
+        let gap_ident = |ticks: i64| -> String { format!("gap_{ticks}") };
+        for &pid in &used_pattern_ids {
+            let pat = patterns_by_id[&pid];
+            let body = flat_pattern_body(&pat.notes, pat.length_beats)
+                .expect("reuse-path patterns are flat-representable by construction");
+            buf.push_str(&format!("pattern {} = {{\n  {}\n}}\n\n", pattern_ident(pid), body));
+        }
+        let mut gap_ticks_sorted: Vec<i64> = gap_durations.into_iter().collect();
+        gap_ticks_sorted.sort_unstable();
+        for &ticks in &gap_ticks_sorted {
+            let beats = ticks as f64 / 1920.0;
+            buf.push_str(&format!(
+                "pattern {} = {{\n  r:{}\n}}\n\n",
+                gap_ident(ticks),
+                beats_to_dur(beats)?
+            ));
+        }
+
+        // Each legacy-path (non-folder) track is decomposed into one or more
+        // monophonic "voice lanes" (greedy interval colouring) so overlapping /
+        // simultaneous notes render as real polyphony — one `track` per lane,
+        // summed in the section with `+`. A note-free track still gets one silent
+        // lane. Reuse-path tracks are skipped here (handled above + below).
+        let track_lanes: Vec<(&Track, Vec<Vec<NoteEvent>>)> = track_plans
+            .iter()
+            .filter(|(_t, plan)| plan.is_none())
+            .map(|(t, _)| {
                 let events = track_note_events(t, beats_per_bar);
                 let lanes = if events.is_empty() {
                     vec![Vec::new()]
                 } else {
                     allocate_voice_lanes(events)
                 };
-                (t, lanes)
+                (*t, lanes)
             })
             .collect();
 
@@ -727,6 +876,27 @@ impl Session {
                     lane_pattern_body(lane, total_song_beats)?
                 ));
             }
+        }
+
+        // Reuse-path tracks: ONE `track t_<id>` that plays a `>>`-sequence of
+        // shared pattern references (with rest-patterns for the gaps), so a
+        // pattern referenced K times is declared once and played K times.
+        for (t, plan) in &track_plans {
+            let Some(segs) = plan else { continue };
+            let synth_ident = synth_ident_for(t);
+            let mut refs: Vec<String> = Vec::new();
+            for &(gap, pid) in segs {
+                if gap > 1e-6 {
+                    refs.push(gap_ident((gap * 1920.0).round() as i64));
+                }
+                refs.push(pattern_ident(pid));
+            }
+            buf.push_str(&format!(
+                "track t_{} {{\n  {} plays {}\n}}\n\n",
+                t.id,
+                synth_ident,
+                refs.join(" >> "),
+            ));
         }
 
         for (t, lanes) in &track_lanes {
@@ -756,8 +926,13 @@ impl Session {
         // beat, so the runtime sees a single combined envelope.
         let master_pan_curve = self.master_automation.get("pan").filter(|pts| pts.len() >= 2);
 
+        // Lookup of legacy lane counts by track id (reuse-path tracks emit a
+        // single section line referencing their one `t_<id>`).
+        let legacy_lane_counts: std::collections::HashMap<u32, usize> =
+            track_lanes.iter().map(|(t, lanes)| (t.id, lanes.len())).collect();
+
         let mut section_lines: Vec<String> = Vec::new();
-        for (t, lanes) in &track_lanes {
+        for (t, plan) in &track_plans {
             if !track_active(t) {
                 continue;
             }
@@ -829,10 +1004,19 @@ impl Session {
                 let eff_pan = (t.pan + pan_offset).clamp(-1.0, 1.0);
                 (eff_pan.abs() > 1e-6).then(|| format!(" |> pan({})", format_float(eff_pan)))
             };
-            let lane_count = lanes.len();
-            for li in 0..lane_count {
-                let mut line =
-                    format!("{}:{}bars", lane_ident("t", t.id, li, lane_count), max_bars);
+            // The track ident(s) to reference this section: a reuse-path track
+            // contributes its single `t_<id>`; a legacy track contributes one
+            // ident per voice lane. Transforms are appended identically to each.
+            let track_idents: Vec<String> = if plan.is_some() {
+                vec![format!("t_{}", t.id)]
+            } else {
+                let lane_count = legacy_lane_counts.get(&t.id).copied().unwrap_or(1);
+                (0..lane_count)
+                    .map(|li| lane_ident("t", t.id, li, lane_count))
+                    .collect()
+            };
+            for ident in track_idents {
+                let mut line = format!("{}:{}bars", ident, max_bars);
                 if let Some(v) = &volume_transform {
                     line.push_str(v);
                 }
@@ -1141,6 +1325,94 @@ fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String
     Ok(parts.join(" >> "))
 }
 
+/// Lovelace's default note velocity — notes at this velocity emit no
+/// `(velocity: …)` attribute (matches `lane_pattern_body`).
+const DEFAULT_VELOCITY: f32 = 0.8;
+
+/// Format one note/chord token at a given velocity. `pitches` with >1 entry is
+/// a chord `[P1 P2 …]:dur`; a single pitch is `P:dur`. A non-default velocity
+/// is appended as `(velocity: …)`.
+fn note_or_chord_token(pitches: &[u8], dur: &str, velocity: f32) -> String {
+    let body = if pitches.len() == 1 {
+        format!("{}:{}", midi_to_pitch(pitches[0]), dur)
+    } else {
+        let names: Vec<String> = pitches.iter().map(|&p| midi_to_pitch(p)).collect();
+        format!("[{}]:{}", names.join(" "), dur)
+    };
+    if (velocity - DEFAULT_VELOCITY).abs() > 1e-3 {
+        format!("{}(velocity: {})", body, format_velocity(velocity))
+    } else {
+        body
+    }
+}
+
+/// Tier 1.1: render a [`Pattern`]'s notes as a *flat* Lovelace pattern body
+/// (sequence of single-notes / chords / rests) trimmed to the pattern's own
+/// length, or `None` when the notes aren't flat-representable (true overlapping
+/// polyphony of unequal length — those tracks fall back to the legacy lane
+/// emitter; see the design doc). A "chord" is a maximal set of notes that share
+/// the same start AND the same length AND the same velocity.
+///
+/// `notes` are positioned relative to the pattern start; `length_beats` is the
+/// pattern's musical length (a trailing rest pads out to it).
+fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
+    const EPS: f64 = 1e-6;
+    let q = |b: f64| (b * 1920.0).round() as i64; // shared grid for grouping
+    // Group notes by (start, length, velocity). Within a group the pitches form
+    // a chord. Groups must not overlap (each group's [start, start+len) is
+    // disjoint from the next) for the flat form to be faithful.
+    let mut active: Vec<&Note> = notes.iter().filter(|n| !n.muted).collect();
+    active.sort_by(|a, b| {
+        a.start_beats
+            .partial_cmp(&b.start_beats)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.length_beats.partial_cmp(&b.length_beats).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    // Build groups keyed by (q(start), q(length), q(velocity)).
+    let mut groups: Vec<(f64, f64, f32, Vec<u8>)> = Vec::new();
+    for n in &active {
+        let key = (q(n.start_beats), q(n.length_beats), (n.velocity * 1000.0).round() as i64);
+        if let Some(g) = groups.iter_mut().find(|g| {
+            (q(g.0), q(g.1), (g.2 * 1000.0).round() as i64) == key
+        }) {
+            g.3.push(n.pitch);
+        } else {
+            groups.push((n.start_beats, n.length_beats, n.velocity, vec![n.pitch]));
+        }
+    }
+    groups.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    // Verify non-overlap: each group must start at or after the previous
+    // group's end. If two distinct groups overlap, this isn't flat-representable.
+    let mut cursor = 0.0_f64;
+    let mut parts: Vec<String> = Vec::new();
+    for (start, length, velocity, mut pitches) in groups {
+        if start + EPS < cursor {
+            return None; // overlap — needs real lane splitting
+        }
+        if start > cursor + EPS {
+            let dur = beats_to_dur(start - cursor).ok()?;
+            parts.push(format!("r:{}", dur));
+        }
+        pitches.sort_unstable();
+        let dur = beats_to_dur(length).ok()?;
+        parts.push(note_or_chord_token(&pitches, &dur, velocity));
+        cursor = start + length;
+    }
+    if parts.is_empty() {
+        // No notes — a pure rest pattern of the given length.
+        if length_beats <= EPS {
+            return None;
+        }
+        return Some(format!("r:{}", beats_to_dur(length_beats).ok()?));
+    }
+    if cursor + EPS < length_beats {
+        if let Ok(dur) = beats_to_dur(length_beats - cursor) {
+            parts.push(format!("r:{}", dur));
+        }
+    }
+    Some(parts.join(" >> "))
+}
+
 /// `p_3` for a single-lane track, `p_3_0` / `p_3_1` / … for a polyphonic one.
 fn lane_ident(prefix: &str, track_id: u32, lane_idx: usize, lane_count: usize) -> String {
     if lane_count <= 1 {
@@ -1238,6 +1510,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -1268,6 +1541,7 @@ mod tests {
                     id: 1,
                     start_bars: 0.0,
                     length_bars: 1.0,
+                    pattern_id: None,
                     name: None,
                     transpose: 0,
                     loop_clip: false,
@@ -1490,6 +1764,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
@@ -1521,6 +1796,7 @@ mod tests {
                         id: 1,
                         start_bars: 0.0,
                         length_bars: 1.0,
+                        pattern_id: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -1569,6 +1845,7 @@ mod tests {
                         id: 2,
                         start_bars: 0.0,
                         length_bars: 1.0,
+                        pattern_id: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -1697,6 +1974,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -1728,6 +2006,7 @@ mod tests {
                         id: 1,
                         start_bars: 0.0,
                         length_bars: 1.0,
+                        pattern_id: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -1750,6 +2029,7 @@ mod tests {
                         id: 2,
                         start_bars: 1.0,
                         length_bars: 1.0,
+                        pattern_id: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -1821,6 +2101,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -1852,6 +2133,7 @@ mod tests {
                         id: 1,
                         start_bars: 0.0,
                         length_bars: 2.0,
+                        pattern_id: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -1874,6 +2156,7 @@ mod tests {
                         id: 2,
                         start_bars: 1.0, // overlaps clip 1 (which ends at bar 2)
                         length_bars: 1.0,
+                        pattern_id: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -1926,6 +2209,7 @@ mod tests {
             id: 1,
             start_bars: 0.0,
             length_bars: 1.0,
+            pattern_id: None,
             name: None,
             transpose: 0,
             loop_clip: false,
@@ -2494,6 +2778,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2524,6 +2809,7 @@ mod tests {
                     id: 1,
                     start_bars: 0.0,
                     length_bars: 1.0,
+                    pattern_id: None,
                     name: None,
                     transpose: 0,
                     loop_clip: false,
@@ -2571,6 +2857,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2601,6 +2888,7 @@ mod tests {
                     id: 1,
                     start_bars: 0.0,
                     length_bars: 1.0,
+                    pattern_id: None,
                     name: None,
                     transpose: 0,
                     loop_clip: false,
@@ -2913,6 +3201,7 @@ mod tests {
                 id: 1,
                 start_bars: 0.0,
                 length_bars: 1.0,
+                pattern_id: None,
                 notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false }],
                 name: None,
                 transpose: 0,
@@ -2929,6 +3218,7 @@ mod tests {
                 id: 2,
                 start_bars: 1.0,
                 length_bars: 1.0,
+                pattern_id: None,
                 notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false }],
                 name: None,
                 transpose: 0,
@@ -3299,6 +3589,7 @@ mod tests {
             id: 1,
             start_bars: 0.0,
             length_bars: 2.0,
+            pattern_id: None,
             fade_in_beats: 2.0,
             fade_out_beats: 2.0,
             notes: (0..8)
@@ -3388,6 +3679,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,

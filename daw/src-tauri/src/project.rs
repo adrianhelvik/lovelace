@@ -90,6 +90,7 @@ pub fn default_session() -> Session {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            patterns: Vec::new(),
             master_automation: std::collections::HashMap::new(),
         tracks: vec![Track {
             id: 1,
@@ -120,6 +121,7 @@ pub fn default_session() -> Session {
                 id: 1,
                 start_bars: 0.0,
                 length_bars: 1.0,
+                pattern_id: None,
                 name: None,
                 transpose: 0,
                 loop_clip: false,
