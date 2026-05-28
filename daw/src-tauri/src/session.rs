@@ -191,6 +191,16 @@ pub struct Session {
     /// project files loading unchanged.
     #[serde(default)]
     pub master_mix: Vec<MasterMixEntry>,
+    /// Sidechain duck rules (Tier 3.3). A `.lace` `duck { trigger: … target: …
+    /// amount: …db attack: …ms release: …ms }` block becomes one [`Duck`]: a
+    /// first-class, introspectable sidechain rule referencing buses/tracks BY
+    /// NAME (anchored by the Tier 3.1 `buses` model). While unmodified each duck
+    /// re-emits its verbatim `source` byte-identically; a UI-authored / edited
+    /// duck synthesizes the block from the fields. Empty for sessions with no
+    /// ducking; `#[serde(default)]` keeps older project files loading unchanged.
+    /// See `planning/design-docs/tier3.2-3.3-sends-duck.md`.
+    #[serde(default)]
+    pub ducks: Vec<Duck>,
 }
 
 /// A bus (Tier 3.1): a named summing node over input tracks that owns an FX
@@ -626,7 +636,39 @@ pub struct Send {
     pub modified: bool,
 }
 
-// (Tier 3.3 `Duck` added in the next sprint.)
+/// A sidechain duck rule (Tier 3.3): the first-class, introspectable form of a
+/// `.lace` `duck { trigger: … target: … amount: …db attack: …ms release: …ms }`
+/// block. The `trigger` signal drives a gain reduction (`amount_db`) on the
+/// `target`, shaped by the attack/release envelope. See [`Session::ducks`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Duck {
+    /// The bus/track NAME whose signal drives the ducking. Kept as a name (not an
+    /// id) — that's its `.lace` identity, and a duck may reference either a bus
+    /// or a track in the same name space.
+    pub trigger: String,
+    /// The bus/track NAME whose level is reduced when `trigger` is loud.
+    pub target: String,
+    /// Gain reduction in dB (e.g. `-4db` → `-4.0`).
+    pub amount_db: f64,
+    /// Envelope attack in milliseconds (`6ms` → `6.0`). `None` when the source
+    /// omitted `attack:`.
+    #[serde(default)]
+    pub attack_ms: Option<f64>,
+    /// Envelope release in milliseconds (`120ms` → `120.0`). `None` when the
+    /// source omitted `release:`.
+    #[serde(default)]
+    pub release_ms: Option<f64>,
+    /// Verbatim `.lace` source of the original `duck { … }` block, captured on
+    /// import. While `modified` is false this is the EMIT AUTHORITY — re-emitted
+    /// byte-for-byte. `None` for a UI-authored duck (always synthesized).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Set true when the duck has been edited away from its imported source, so
+    /// emit switches from verbatim `source` to synthesized-from-fields. Older
+    /// `.lvld` files and UI-authored ducks default false.
+    #[serde(default)]
+    pub modified: bool,
+}
 
 /// Interpolation shape of an automation segment (Tier 2.4). Mirrors EXACTLY the
 /// envelope easings the Lovelace runtime honors for `curve(easing) { … }`
@@ -767,6 +809,28 @@ fn synthesize_send(track_id: u32, send: &Send) -> String {
         .map(|g| format!(", {}db", format_float(g)))
         .unwrap_or_default();
     format!("send(t_{track_id}, {}{gain})", send.bus)
+}
+
+/// Tier 3.3: render a model [`Duck`] as a `duck { trigger: … target: … amount:
+/// …db attack: …ms release: …ms }` block (the synthesized / future-edit path).
+/// trigger/target emit by NAME (their `.lace` identity); the attack/release
+/// lines are omitted when `None`. Used when a duck has been edited or was
+/// authored in the UI (no verbatim source).
+fn synthesize_duck(duck: &Duck) -> String {
+    let mut out = format!(
+        "duck {{\n  trigger: {}\n  target: {}\n  amount: {}db",
+        duck.trigger,
+        duck.target,
+        format_float(duck.amount_db),
+    );
+    if let Some(a) = duck.attack_ms {
+        out.push_str(&format!("\n  attack: {}ms", format_float(a)));
+    }
+    if let Some(r) = duck.release_ms {
+        out.push_str(&format!("\n  release: {}ms", format_float(r)));
+    }
+    out.push_str("\n}");
+    out
 }
 
 fn format_float(v: f64) -> String {
@@ -1071,6 +1135,22 @@ impl Session {
                     None => push_region_text(buf, &region.source),
                 }
             }
+            PreservedKind::Duck => {
+                // Tier 3.3: match this Duck region to its model `Duck` by verbatim
+                // source equality. Unmodified → verbatim (byte-identical);
+                // modified / source-less → synthesize the `duck { … }` block.
+                let model = self
+                    .ducks
+                    .iter()
+                    .find(|d| d.source.as_deref() == Some(region.source.as_str()));
+                match model {
+                    Some(duck) if !duck.modified && duck.source.is_some() => {
+                        push_region_text(buf, duck.source.as_deref().unwrap());
+                    }
+                    Some(duck) => push_region_text(buf, &synthesize_duck(duck)),
+                    None => push_region_text(buf, &region.source),
+                }
+            }
             _ => push_region_text(buf, &region.source),
         }
     }
@@ -1111,12 +1191,12 @@ impl Session {
         }
     }
 
-    /// Tier 3.2: emit model sends that have NO preserved region (UI-authored, or
-    /// added after import). Sends that DO have a region are emitted in-place by
-    /// the region loop via `emit_preserved_region` (verbatim or synthesized); we
-    /// must not double-emit those, so we skip any whose verbatim `source` is
-    /// carried by a preserved Send region.
-    fn emit_model_sends_without_region(&self, buf: &mut String) {
+    /// Tier 3.2 / 3.3: emit model sends + ducks that have NO preserved region
+    /// (UI-authored, or added after import). Sends/ducks that DO have a region
+    /// are emitted in-place by the region loop via `emit_preserved_region`
+    /// (verbatim or synthesized); we must not double-emit those, so we skip any
+    /// whose verbatim `source` is carried by a preserved Send/Duck region.
+    fn emit_model_sends_ducks_without_region(&self, buf: &mut String) {
         let send_region_sources: std::collections::HashSet<&str> = self
             .preserved
             .regions
@@ -1141,6 +1221,30 @@ impl Session {
                 send.source.clone().unwrap()
             } else {
                 synthesize_send(track_id, send)
+            };
+            push_region_text(buf, &text);
+        }
+
+        let duck_region_sources: std::collections::HashSet<&str> = self
+            .preserved
+            .regions
+            .iter()
+            .filter(|r| r.kind == PreservedKind::Duck)
+            .map(|r| r.source.as_str())
+            .collect();
+        for duck in &self.ducks {
+            // A duck with a matching preserved region was already emitted above.
+            if duck
+                .source
+                .as_deref()
+                .is_some_and(|s| duck_region_sources.contains(s))
+            {
+                continue;
+            }
+            let text = if !duck.modified && duck.source.is_some() {
+                duck.source.clone().unwrap()
+            } else {
+                synthesize_duck(duck)
             };
             push_region_text(buf, &text);
         }
@@ -1722,7 +1826,7 @@ impl Session {
         // imported file's master chain), `master_effects` is empty, so we do
         // not emit a second, conflicting `master` block here.
         self.emit_model_buses_without_region(&mut buf, beats_per_bar);
-        self.emit_model_sends_without_region(&mut buf);
+        self.emit_model_sends_ducks_without_region(&mut buf);
         self.emit_master_tail(&mut buf, beats_per_bar);
 
         buf.push_str(&format!("play({})\n", song_name));
@@ -2131,7 +2235,7 @@ impl Session {
         }
 
         self.emit_model_buses_without_region(&mut buf, beats_per_bar);
-        self.emit_model_sends_without_region(&mut buf);
+        self.emit_model_sends_ducks_without_region(&mut buf);
         self.emit_master_tail(&mut buf, beats_per_bar);
 
         buf.push_str(&format!("play({})\n", song_name));
@@ -2654,6 +2758,7 @@ mod tests {
             sections: Vec::new(),
             buses: Vec::new(),
             master_mix: Vec::new(),
+            ducks: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2865,6 +2970,108 @@ mod tests {
     }
 
     #[test]
+    fn tier33_synthesized_duck_emits_parses_and_renders() {
+        // Tier 3.3: a MODEL-authored duck (source: None ⇒ always synthesized)
+        // emits a `duck { trigger: … target: … amount: …db attack: …ms release:
+        // …ms }` block — the future-edit path. With its trigger/target buses
+        // declared, the program parses + renders.
+        let mut s = three_note_session();
+        // Two buses for the duck to reference (trigger + target).
+        s.buses = vec![
+            Bus {
+                id: 1,
+                name: "drum_bus".into(),
+                inputs: vec![1],
+                effects: vec![],
+                source: None,
+                modified: false,
+            },
+            Bus {
+                id: 2,
+                name: "music_bus".into(),
+                inputs: vec![1],
+                effects: vec![],
+                source: None,
+                modified: false,
+            },
+        ];
+        s.master_mix = vec![
+            MasterMixEntry { bus: "drum_bus".into(), gain_db: 0.0 },
+            MasterMixEntry { bus: "music_bus".into(), gain_db: 0.0 },
+        ];
+        s.ducks = vec![Duck {
+            trigger: "drum_bus".into(),
+            target: "music_bus".into(),
+            amount_db: -4.0,
+            attack_ms: Some(6.0),
+            release_ms: Some(120.0),
+            source: None,
+            modified: false,
+        }];
+
+        let lace = s.to_lace().expect("emit synthesized duck");
+        assert!(lace.contains("duck {"), "missing duck block:\n{lace}");
+        assert!(lace.contains("trigger: drum_bus"), "missing trigger:\n{lace}");
+        assert!(lace.contains("target: music_bus"), "missing target:\n{lace}");
+        assert!(lace.contains("amount: -4.0db"), "missing amount:\n{lace}");
+        assert!(lace.contains("attack: 6.0ms"), "missing attack:\n{lace}");
+        assert!(lace.contains("release: 120.0ms"), "missing release:\n{lace}");
+
+        let parse = Parser::parse(&lace);
+        assert!(parse.errors.is_empty(), "synthesized-duck lace failed to parse: {:?}\n{lace}", parse.errors);
+
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 2.0,
+            channels: 2,
+            rng_seed: None,
+        };
+        let samples = render_to_samples(&lace, &cfg)
+            .unwrap_or_else(|e| panic!("render synthesized duck: {e}\n--- emitted ---\n{lace}"));
+        let max_amp = samples.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(max_amp > 0.001, "synthesized-duck program rendered silent (max {max_amp})");
+    }
+
+    #[test]
+    fn tier33_modified_duck_emits_from_model_not_verbatim() {
+        // Tier 3.3: a duck imported with a verbatim `source` but flagged
+        // `modified` must emit from the MODEL fields, not the stale source.
+        let mut s = three_note_session();
+        s.buses = vec![
+            Bus { id: 1, name: "drum_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false },
+            Bus { id: 2, name: "low_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false },
+        ];
+        s.master_mix = vec![
+            MasterMixEntry { bus: "drum_bus".into(), gain_db: 0.0 },
+            MasterMixEntry { bus: "low_bus".into(), gain_db: 0.0 },
+        ];
+        let stale = "duck {\n  trigger: drum_bus\n  target: low_bus\n  amount: -1db\n}";
+        s.ducks = vec![Duck {
+            trigger: "drum_bus".into(),
+            target: "low_bus".into(),
+            amount_db: -7.0, // edited away from the stale -1db
+            attack_ms: Some(5.0),
+            release_ms: None,
+            source: Some(stale.into()),
+            modified: true,
+        }];
+        s.preserved.regions = vec![PreservedRegion {
+            kind: PreservedKind::Duck,
+            source: stale.into(),
+            label: None,
+        }];
+
+        let lace = s.to_lace().expect("emit modified duck");
+        assert!(lace.contains("amount: -7.0db"), "modified duck should emit model amount:\n{lace}");
+        assert!(lace.contains("attack: 5.0ms"), "modified duck should emit model attack:\n{lace}");
+        assert!(!lace.contains("amount: -1db"), "modified duck must NOT emit stale source:\n{lace}");
+        // release omitted (None) — no release line.
+        assert!(!lace.contains("release:"), "modified duck with no release emits no release line:\n{lace}");
+        let parse = Parser::parse(&lace);
+        assert!(parse.errors.is_empty(), "modified-duck lace failed to parse: {:?}", parse.errors);
+    }
+
+    #[test]
     fn midi_to_pitch_round_numbers() {
         assert_eq!(midi_to_pitch(60), "C4");
         assert_eq!(midi_to_pitch(69), "A4");
@@ -3064,6 +3271,7 @@ mod tests {
             sections: Vec::new(),
             buses: Vec::new(),
             master_mix: Vec::new(),
+            ducks: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
@@ -3288,6 +3496,7 @@ mod tests {
             sections: Vec::new(),
             buses: Vec::new(),
             master_mix: Vec::new(),
+            ducks: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -3425,6 +3634,7 @@ mod tests {
             sections: Vec::new(),
             buses: Vec::new(),
             master_mix: Vec::new(),
+            ducks: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -4141,6 +4351,7 @@ mod tests {
             sections: Vec::new(),
             buses: Vec::new(),
             master_mix: Vec::new(),
+            ducks: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -4228,6 +4439,7 @@ mod tests {
             sections: Vec::new(),
             buses: Vec::new(),
             master_mix: Vec::new(),
+            ducks: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -5156,6 +5368,7 @@ mod tests {
             sections: Vec::new(),
             buses: Vec::new(),
             master_mix: Vec::new(),
+            ducks: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,

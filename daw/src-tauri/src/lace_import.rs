@@ -32,8 +32,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::session::{
-    Bus, Clip, EffectSpec, MasterMixEntry, Note, PreservedKind, PreservedLace, PreservedRegion,
-    Send, Session, Track,
+    Bus, Clip, Duck, EffectSpec, MasterMixEntry, Note, PreservedKind, PreservedLace,
+    PreservedRegion, Send, Session, Track,
 };
 
 /// Read a `.lace` file, parse it, and convert it to a Session.
@@ -690,6 +690,10 @@ impl<'a> Importer<'a> {
         // track's `sends`, IN PARALLEL with the verbatim Send preserved regions.
         self.apply_sends(program, &mut daw_tracks);
 
+        // Tier 3.3: build the first-class duck model from the parsed `duck { … }`
+        // decls, IN PARALLEL with the verbatim Duck preserved regions.
+        let ducks = self.build_ducks(program);
+
         Ok(Session {
             bpm,
             time_signature: time_sig,
@@ -716,6 +720,7 @@ impl<'a> Importer<'a> {
             sections,
             buses,
             master_mix,
+            ducks,
         })
     }
 
@@ -861,6 +866,41 @@ impl<'a> Importer<'a> {
                 modified: false,
             });
         }
+    }
+
+    /// Tier 3.3: build the first-class `Duck` model from the parsed `duck { … }`
+    /// decls, IN PARALLEL with the verbatim Duck preserved regions (Phase 0).
+    /// trigger/target stay NAMES (a duck references a bus or track by its `.lace`
+    /// identity); amount/attack/release evaluate through `eval_numeric` (which
+    /// already handles `Decibel`, `Duration`, and `Unary{Neg}`). Each [`Duck`]
+    /// keeps its verbatim `source` for byte-identical re-emit while unmodified.
+    fn build_ducks(&self, program: &'a Program) -> Vec<Duck> {
+        let mut ducks = Vec::new();
+        for item in &program.items {
+            let Item::Duck(decl) = &item.node else { continue };
+            // trigger / target are bare idents (bus or track names).
+            let (Some(trigger), Some(target)) =
+                (ident_name(&decl.trigger.node), ident_name(&decl.target.node))
+            else {
+                continue;
+            };
+            let Some(amount_db) = self.eval_numeric(&decl.amount.node) else { continue };
+            let attack_ms = decl.attack.as_ref().and_then(|e| self.eval_numeric(&e.node));
+            let release_ms = decl.release.as_ref().and_then(|e| self.eval_numeric(&e.node));
+            let source = self
+                .source_slice(item.span.start.offset, item.span.end.offset)
+                .map(str::to_string);
+            ducks.push(Duck {
+                trigger: trigger.to_string(),
+                target: target.to_string(),
+                amount_db,
+                attack_ms,
+                release_ms,
+                source,
+                modified: false,
+            });
+        }
+        ducks
     }
 
     /// Tier 1.1: get (or lazily create) the shared `Pattern` id for a `.lace`
@@ -1289,6 +1329,7 @@ impl<'a> Importer<'a> {
             sections: Vec::new(),
             buses: Vec::new(),
             master_mix: Vec::new(),
+            ducks: Vec::new(),
         }
     }
 
@@ -2432,6 +2473,45 @@ play(s)
                 assert!(s.gain_db.is_none(), "corpus sends carry no gain");
             }
         }
+    }
+
+    #[test]
+    fn tier33_ducks_populated_on_complex_import() {
+        // Tier 3.3: complex.lovelace has 6 `duck { … }` rules. Each becomes one
+        // `Duck` with the right trigger/target/amount/attack/release, keeping a
+        // verbatim source for byte-identical re-emit while unmodified.
+        let session = import_lace_file("../../complex.lovelace").unwrap();
+        assert_eq!(session.ducks.len(), 6, "expected 6 ducks");
+
+        // The first duck: trigger drum_bus → target low_bus, -4db, 6ms / 120ms.
+        let d0 = &session.ducks[0];
+        assert_eq!(d0.trigger, "drum_bus");
+        assert_eq!(d0.target, "low_bus");
+        assert_eq!(d0.amount_db, -4.0);
+        assert_eq!(d0.attack_ms, Some(6.0));
+        assert_eq!(d0.release_ms, Some(120.0));
+
+        // The second duck: drum_bus → music_bus, -2db, 8ms / 140ms.
+        let d1 = &session.ducks[1];
+        assert_eq!(d1.trigger, "drum_bus");
+        assert_eq!(d1.target, "music_bus");
+        assert_eq!(d1.amount_db, -2.0);
+        assert_eq!(d1.attack_ms, Some(8.0));
+        assert_eq!(d1.release_ms, Some(140.0));
+
+        // A vocal_bus → music_bus duck exists with -1db.
+        let vocal_duck = session
+            .ducks
+            .iter()
+            .find(|d| d.trigger == "vocal_bus" && d.target == "music_bus")
+            .expect("vocal_bus → music_bus duck");
+        assert_eq!(vocal_duck.amount_db, -1.0);
+
+        // Every duck retains its verbatim source and is unmodified.
+        assert!(
+            session.ducks.iter().all(|d| d.source.is_some() && !d.modified),
+            "every imported duck keeps a verbatim source and is unmodified"
+        );
     }
 
     #[test]
