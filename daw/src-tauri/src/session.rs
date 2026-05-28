@@ -126,6 +126,39 @@ pub struct Session {
     /// unchanged. See `planning/design-docs/tier2.1-tempo-time-changes.md`.
     #[serde(default)]
     pub tempo_changes: Vec<TempoChange>,
+    /// Named, reusable effect chains (Tier 1.3 of the lossless-shared-model
+    /// arc). A chain is a `Vec<EffectSpec>` that one or more tracks can
+    /// REFERENCE by id (`Track.effect_chain_id`) instead of each carrying its
+    /// own positional `Track.effects` copy — giving the same edit-once-update-all
+    /// reuse Tier 1.1 gives patterns. Lovelace has no shared-effect-chain syntax
+    /// (effects are an inline `-> fx -> fx` tail per track), so the emitter
+    /// still emits the chain *inline* on every referencing track — that inline
+    /// form is the lossless emission. Empty for sessions with no shared chains;
+    /// `#[serde(default)]` keeps older project files loading unchanged. See
+    /// `planning/design-docs/tier1.3-effect-chains.md`.
+    #[serde(default)]
+    pub effect_chains: Vec<EffectChain>,
+}
+
+/// A named, reusable effect chain (Tier 1.3): an ordered list of
+/// [`EffectSpec`]s that one or more [`Track`]s share by reference
+/// (`Track.effect_chain_id`). Editing the chain updates every track that
+/// references it — the effect-chain analogue of the shared [`Pattern`]
+/// (Tier 1.1). Because Lovelace has no shared-chain syntax, the emitter renders
+/// the chain inline (`-> fx1 -> fx2 -> …`) on each referencing track's synth
+/// body; the sharing lives in the model, not the `.lace` text.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EffectChain {
+    /// Stable id referenced by `Track.effect_chain_id`.
+    pub id: u32,
+    /// Optional human label for the chain (shown in the UI; e.g. "Vocal Bus").
+    /// Cosmetic — the emitter never writes it (no `.lace` construct carries it).
+    /// `#[serde(default)]` keeps older project files loading.
+    #[serde(default)]
+    pub source_name: Option<String>,
+    /// The shared effect chain, emitted inline (in order) on every referencing
+    /// track exactly as `Track.effects` would be.
+    pub effects: Vec<EffectSpec>,
 }
 
 /// One mid-song tempo (and optionally time-signature) change (Tier 2.1).
@@ -301,9 +334,20 @@ pub struct Track {
     #[serde(default)]
     pub transpose: i32,
     /// Post-instrument effect chain, appended to the synth body as
-    /// `… -> kind(p1, p2, …)` in declaration order.
+    /// `… -> kind(p1, p2, …)` in declaration order. Used when the track has no
+    /// shared `effect_chain_id` (Tier 1.3) — i.e. the track owns its own chain.
     #[serde(default)]
     pub effects: Vec<EffectSpec>,
+    /// When set, this track REFERENCES a shared [`EffectChain`]
+    /// (`Session.effect_chains`) instead of its own `effects` (Tier 1.3). The
+    /// referenced chain's effects are emitted inline on this track's synth body
+    /// (Lovelace has no shared-chain syntax, so inline emission is the lossless
+    /// form), and editing the shared chain updates every referencing track —
+    /// edit-once-update-all, like Tier 1.1 patterns. `None` → the track uses its
+    /// own `effects` (every UI-authored track and every older `.lvld` project).
+    /// `#[serde(default)]` keeps older project files loading unchanged.
+    #[serde(default)]
+    pub effect_chain_id: Option<u32>,
     /// Optional CSS-hex colour overriding the positional auto-colour in the
     /// UI. Purely cosmetic — the emitter ignores it.
     #[serde(default)]
@@ -671,6 +715,22 @@ impl Session {
         self.emit(false)
     }
 
+    /// Tier 1.3: the effect chain a track emits. A track that references a
+    /// shared [`EffectChain`] (`effect_chain_id`) uses that chain's effects;
+    /// otherwise it uses its own `Track.effects`. A dangling reference (the
+    /// chain id doesn't resolve — shouldn't happen in a consistent session)
+    /// falls back to the track's own effects so emission never silently drops
+    /// the whole chain. The shared chain is the single source of truth: editing
+    /// it updates every referencing track (edit-once-update-all).
+    fn track_effects<'a>(&'a self, track: &'a Track) -> &'a [EffectSpec] {
+        if let Some(cid) = track.effect_chain_id {
+            if let Some(chain) = self.effect_chains.iter().find(|c| c.id == cid) {
+                return &chain.effects;
+            }
+        }
+        &track.effects
+    }
+
     /// Same as [`to_lace`], but prepends a metronome track (accent click on the
     /// first beat of each bar, a quieter click on the rest). Used for playback
     /// only — `bounce` and the preview use [`to_lace`].
@@ -812,7 +872,7 @@ impl Session {
             }
             let mut body = t.instrument.clone();
             if !t.fx_bypass {
-                for fx in t.effects.iter().filter(|fx| fx.enabled) {
+                for fx in self.track_effects(t).iter().filter(|fx| fx.enabled) {
                     body.push_str(" -> ");
                     body.push_str(&fx.to_call(beats_per_bar));
                 }
@@ -1352,7 +1412,7 @@ impl Session {
             }
             let mut body = t.instrument.clone();
             if !t.fx_bypass {
-                for fx in t.effects.iter().filter(|fx| fx.enabled) {
+                for fx in self.track_effects(t).iter().filter(|fx| fx.enabled) {
                     body.push_str(" -> ");
                     body.push_str(&fx.to_call(beats_per_bar));
                 }
@@ -2021,6 +2081,7 @@ mod tests {
             preserved: Default::default(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
+            effect_chains: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2046,6 +2107,7 @@ mod tests {
                 icon: None,
                 drum_view: false,
                 swing: None,
+                effect_chain_id: None,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -2290,6 +2352,7 @@ mod tests {
             preserved: Default::default(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
+            effect_chains: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
@@ -2316,6 +2379,7 @@ mod tests {
                     icon: None,
                     drum_view: false,
                     swing: None,
+                    effect_chain_id: None,
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -2367,6 +2431,7 @@ mod tests {
                     icon: None,
                     drum_view: false,
                     swing: None,
+                    effect_chain_id: None,
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -2506,6 +2571,7 @@ mod tests {
             preserved: Default::default(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
+            effect_chains: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2531,6 +2597,7 @@ mod tests {
                 icon: None,
                 drum_view: false,
                 swing: None,
+                effect_chain_id: None,
                 notes: None,
                 color: None,
                 clips: vec![
@@ -2637,6 +2704,7 @@ mod tests {
             preserved: Default::default(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
+            effect_chains: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2662,6 +2730,7 @@ mod tests {
                 icon: None,
                 drum_view: false,
                 swing: None,
+                effect_chain_id: None,
                 notes: None,
                 color: None,
                 clips: vec![
@@ -3347,6 +3416,7 @@ mod tests {
             preserved: Default::default(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
+            effect_chains: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -3372,6 +3442,7 @@ mod tests {
                 icon: None,
                 drum_view: false,
                 swing: None,
+                effect_chain_id: None,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -3428,6 +3499,7 @@ mod tests {
             preserved: Default::default(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
+            effect_chains: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -3453,6 +3525,7 @@ mod tests {
                 icon: None,
                 drum_view: false,
                 swing: None,
+                effect_chain_id: None,
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -3632,6 +3705,78 @@ mod tests {
         .expect("render must succeed");
         let max_abs = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
         assert!(max_abs > 0.01, "effect chain produced silence: peak {max_abs}");
+    }
+
+    #[test]
+    fn shared_effect_chain_emits_inline_on_every_referencing_track() {
+        // Tier 1.3: two tracks reference ONE shared EffectChain. The emitter
+        // resolves the reference and emits the chain inline on each track's
+        // synth body (Lovelace has no shared-chain syntax — inline is the
+        // lossless emission). The model holds one chain + two refs
+        // (edit-once-update-all); the `.lace` text has the chain twice.
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "saw(@pitch)".into();
+        session.tracks[0].effects = vec![]; // own effects empty
+        session.tracks[0].effect_chain_id = Some(7);
+        // Second track: a clone of the first, different id/name, same chain ref.
+        let mut t2 = session.tracks[0].clone();
+        t2.id = 2;
+        t2.name = "lead2".into();
+        t2.instrument = "square(@pitch)".into();
+        session.tracks.push(t2);
+        session.effect_chains = vec![EffectChain {
+            id: 7,
+            source_name: Some("Reverb Bus".into()),
+            effects: vec![
+                EffectSpec { kind: "reverb".into(), params: vec![0.3, 0.5], ..Default::default() },
+                EffectSpec { kind: "lpf".into(), params: vec![2000.0, 0.4], ..Default::default() },
+            ],
+        }];
+
+        let lace = session.to_lace().expect("emit");
+        // The shared chain is emitted inline on BOTH tracks' synth bodies.
+        assert!(
+            lace.contains("out = saw(@pitch) -> reverb(0.3, 0.5) -> lpf(2000.0, 0.4)"),
+            "chain not inline on track 1:\n{lace}"
+        );
+        assert!(
+            lace.contains("out = square(@pitch) -> reverb(0.3, 0.5) -> lpf(2000.0, 0.4)"),
+            "chain not inline on track 2:\n{lace}"
+        );
+        // The chain decl appears once in the MODEL (one EffectChain, two refs).
+        assert_eq!(session.effect_chains.len(), 1, "one shared chain in the model");
+        assert_eq!(
+            session.tracks.iter().filter(|t| t.effect_chain_id == Some(7)).count(),
+            2,
+            "two tracks reference the shared chain"
+        );
+        let parsed = Parser::parse(&lace);
+        assert!(parsed.errors.is_empty(), "emitted lace must parse: {:#?}\n{lace}", parsed.errors);
+    }
+
+    #[test]
+    fn effect_chain_ref_takes_precedence_over_own_effects_and_dangling_falls_back() {
+        // A track that references a chain ignores its own `effects`; a dangling
+        // ref (no matching chain) falls back to the track's own effects so we
+        // never silently drop the whole chain.
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "saw(@pitch)".into();
+        session.tracks[0].effects =
+            vec![EffectSpec { kind: "drive".into(), params: vec![0.9], ..Default::default() }];
+        session.tracks[0].effect_chain_id = Some(3);
+        session.effect_chains = vec![EffectChain {
+            id: 3,
+            source_name: None,
+            effects: vec![EffectSpec { kind: "lpf".into(), params: vec![800.0, 0.5], ..Default::default() }],
+        }];
+        let lace = session.to_lace().expect("emit");
+        assert!(lace.contains("-> lpf(800.0, 0.5)"), "chain ref should win: {lace}");
+        assert!(!lace.contains("drive("), "own effects must be ignored when a chain is referenced: {lace}");
+
+        // Dangling reference → fall back to own effects.
+        session.tracks[0].effect_chain_id = Some(999);
+        let lace2 = session.to_lace().expect("emit");
+        assert!(lace2.contains("-> drive(0.9)"), "dangling ref should fall back to own effects: {lace2}");
     }
 
     #[test]
@@ -4278,6 +4423,7 @@ mod tests {
             preserved: Default::default(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
+            effect_chains: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -4303,6 +4449,7 @@ mod tests {
                 icon: None,
                 drum_view: false,
                 swing: None,
+                effect_chain_id: None,
                 notes: None,
                 color: None,
                 clips: vec![],

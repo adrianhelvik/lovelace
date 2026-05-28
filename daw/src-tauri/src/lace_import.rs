@@ -643,6 +643,7 @@ impl<'a> Importer<'a> {
             master_automation: std::collections::HashMap::new(),
             patterns: self.materialised_patterns,
             tempo_changes,
+            effect_chains: Vec::new(),
         })
     }
 
@@ -727,6 +728,7 @@ impl<'a> Importer<'a> {
             icon: None,
             drum_view: false,
             swing: None,
+            effect_chain_id: None,
         }
     }
 
@@ -1066,6 +1068,7 @@ impl<'a> Importer<'a> {
             master_automation: std::collections::HashMap::new(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
+            effect_chains: Vec::new(),
         }
     }
 

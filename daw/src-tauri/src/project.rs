@@ -92,6 +92,7 @@ pub fn default_session() -> Session {
             preserved: Default::default(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
+            effect_chains: Vec::new(),
             master_automation: std::collections::HashMap::new(),
         tracks: vec![Track {
             id: 1,
@@ -117,6 +118,7 @@ pub fn default_session() -> Session {
             icon: None,
             drum_view: false,
             swing: None,
+            effect_chain_id: None,
                 notes: None,
             color: None,
             clips: vec![Clip {
