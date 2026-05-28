@@ -161,6 +161,78 @@ pub struct Session {
     /// `planning/design-docs/tier2.2-section-transforms.md`.
     #[serde(default)]
     pub sections: Vec<Section>,
+    /// Buses (Tier 3.1 of the lossless-shared-model arc). A `.lace`
+    /// `bus NAME { inputs: [...] -> fx -> fx }` block becomes one [`Bus`]: a
+    /// named summing node over a set of input tracks (by [`Track::id`]) that
+    /// owns its own FX chain. This is the first-class, *introspectable* form of
+    /// what Phase 0 could only keep as an opaque preserved region.
+    ///
+    /// EMIT AUTHORITY: while a bus is unmodified (`Bus::modified == false` and
+    /// `Bus::source` is `Some`), it re-emits **verbatim from its source span** —
+    /// byte-identical, exactly as Phase 0 did. The model fields are populated in
+    /// parallel for introspection / future editing. A bus with no source span
+    /// (UI-authored) or flagged `modified` synthesizes its `.lace` from the
+    /// fields. Because there is no bus-editing UI yet, every imported bus stays
+    /// unmodified ⇒ the byte-identical round trip is preserved.
+    ///
+    /// Empty for sessions with no buses; `#[serde(default)]` keeps older project
+    /// files loading unchanged. See `planning/design-docs/tier3.1-buses.md`.
+    #[serde(default)]
+    pub buses: Vec<Bus>,
+    /// The master mix-matrix (Tier 3.1). A `.lace`
+    /// `master { mix [bus_a: -1db, …] -> fx }` block's `mix [...]` becomes this
+    /// list of (bus-name, gain-dB) pairs — the master sums the named buses at the
+    /// given per-bus gains, then applies [`Session::master_effects`]. Distinct
+    /// from the DAW's simpler implicit "sum everything" master: an explicit
+    /// per-bus matrix. Empty when the imported `master` had no `mix [...]` matrix
+    /// (or the session is UI-authored with the implicit master). While the
+    /// original `master` block is preserved + unmodified it re-emits verbatim;
+    /// `master_mix` drives the synthesized path. `#[serde(default)]` keeps older
+    /// project files loading unchanged.
+    #[serde(default)]
+    pub master_mix: Vec<MasterMixEntry>,
+}
+
+/// A bus (Tier 3.1): a named summing node over input tracks that owns an FX
+/// chain. See [`Session::buses`] for the verbatim-vs-model emit rule. (No
+/// `PartialEq`: `EffectSpec` carries `f64` automation curves and doesn't derive
+/// it; bus equality isn't needed.)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Bus {
+    pub id: u32,
+    /// The `.lace` `bus <name>` identifier. Also the key the master mix-matrix
+    /// (and future `duck`) reference this bus by.
+    pub name: String,
+    /// [`Track::id`] of each input track summed into this bus, in source order.
+    /// Empty for a send-only bus (`inputs: []`), fed later by `send()` (3.2).
+    #[serde(default)]
+    pub inputs: Vec<u32>,
+    /// The bus FX chain, in order. Emitted as `-> kind(p1, p2, …)` per effect on
+    /// the synthesized path; the verbatim path emits the original `source`
+    /// instead. Populated for introspection even while emit is verbatim.
+    #[serde(default)]
+    pub effects: Vec<EffectSpec>,
+    /// Verbatim `.lace` source of the original `bus { … }` block, captured on
+    /// import (keyword through closing brace). While `modified` is false this is
+    /// the EMIT AUTHORITY — re-emitted byte-for-byte. `None` for a UI-authored
+    /// bus (always synthesized from the fields).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Set true when the bus has been edited away from its imported source, so
+    /// emit switches from verbatim `source` to synthesized-from-fields. Older
+    /// `.lvld` files and UI-authored buses default false.
+    #[serde(default)]
+    pub modified: bool,
+}
+
+/// One row of the master mix-matrix (Tier 3.1): a bus summed into the master at
+/// a given gain. See [`Session::master_mix`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct MasterMixEntry {
+    /// The referenced bus name (matches a [`Bus::name`]).
+    pub bus: String,
+    /// Per-bus gain in decibels (e.g. `-1db` → `-1.0`).
+    pub gain_db: f64,
 }
 
 /// A named region of the arrangement (Tier 2.2). Pure metadata over the flat
@@ -2320,6 +2392,8 @@ mod tests {
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
             sections: Vec::new(),
+            buses: Vec::new(),
+            master_mix: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2592,6 +2666,8 @@ mod tests {
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
             sections: Vec::new(),
+            buses: Vec::new(),
+            master_mix: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![
                 Track {
@@ -2812,6 +2888,8 @@ mod tests {
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
             sections: Vec::new(),
+            buses: Vec::new(),
+            master_mix: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -2946,6 +3024,8 @@ mod tests {
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
             sections: Vec::new(),
+            buses: Vec::new(),
+            master_mix: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -3659,6 +3739,8 @@ mod tests {
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
             sections: Vec::new(),
+            buses: Vec::new(),
+            master_mix: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -3743,6 +3825,8 @@ mod tests {
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
             sections: Vec::new(),
+            buses: Vec::new(),
+            master_mix: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,
@@ -4668,6 +4752,8 @@ mod tests {
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
             sections: Vec::new(),
+            buses: Vec::new(),
+            master_mix: Vec::new(),
             master_automation: std::collections::HashMap::new(),
             tracks: vec![Track {
                 id: 1,

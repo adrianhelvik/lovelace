@@ -32,7 +32,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::session::{
-    Clip, EffectSpec, Note, PreservedKind, PreservedLace, PreservedRegion, Session, Track,
+    Bus, Clip, EffectSpec, MasterMixEntry, Note, PreservedKind, PreservedLace, PreservedRegion,
+    Session, Track,
 };
 
 /// Read a `.lace` file, parse it, and convert it to a Session.
@@ -678,6 +679,13 @@ impl<'a> Importer<'a> {
             }
         }
 
+        // Tier 3.1: populate the first-class Bus model + master mix-matrix from
+        // the parsed `bus`/`master` decls, IN PARALLEL with the verbatim
+        // preserved regions. Resolves input track names → ids via the names just
+        // built into `daw_tracks`. Each bus keeps its verbatim source so the
+        // emitter re-emits it byte-identically while unmodified.
+        let (buses, master_mix) = self.build_buses(program, &daw_tracks);
+
         Ok(Session {
             bpm,
             time_signature: time_sig,
@@ -702,7 +710,111 @@ impl<'a> Importer<'a> {
             tempo_changes,
             effect_chains: Vec::new(),
             sections,
+            buses,
+            master_mix,
         })
+    }
+
+    /// Tier 3.1: build the first-class `Bus` model + master mix-matrix from the
+    /// parsed `bus`/`master` decls. Runs IN PARALLEL with the verbatim preserved
+    /// regions (Phase 0) — each bus keeps its verbatim `source` so an unmodified
+    /// bus still re-emits byte-identically, while the structured fields make it
+    /// introspectable / editable.
+    ///
+    /// Input track names resolve to [`Track::id`] via the names already built
+    /// into `daw_tracks` (which preserve the original `.lace` track identifiers).
+    /// An input naming a track that didn't materialise is dropped from
+    /// `Bus::inputs` (the verbatim `source` still round-trips it); this is the
+    /// documented seam for a future stable-track-id routing key.
+    fn build_buses(
+        &self,
+        program: &'a Program,
+        daw_tracks: &[Track],
+    ) -> (Vec<Bus>, Vec<MasterMixEntry>) {
+        // Track-name → id. Built from the final tracks so it sees lane-split /
+        // reused tracks under their preserved names.
+        let track_id_by_name: HashMap<&str, u32> =
+            daw_tracks.iter().map(|t| (t.name.as_str(), t.id)).collect();
+
+        let mut buses = Vec::new();
+        let mut master_mix = Vec::new();
+        let mut next_bus_id: u32 = 1;
+
+        for item in &program.items {
+            match &item.node {
+                Item::Bus(decl) => {
+                    // Inputs: an `Expr::Array` of bare track idents. Resolve each
+                    // through the track-name map; drop unresolved (verbatim source
+                    // still carries them).
+                    let inputs = match &decl.inputs.node {
+                        Expr::Array(elems) => elems
+                            .iter()
+                            .filter_map(|e| ident_name(&e.node))
+                            .filter_map(|name| track_id_by_name.get(name).copied())
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    // FX arrow chain: reuse the same walker tracks use.
+                    let effects = decl
+                        .effects
+                        .as_ref()
+                        .map(|e| self.collect_effect_calls(&e.node))
+                        .unwrap_or_default();
+                    // Verbatim source for byte-identical re-emit while unmodified.
+                    let source = self
+                        .source_slice(item.span.start.offset, item.span.end.offset)
+                        .map(str::to_string);
+                    buses.push(Bus {
+                        id: next_bus_id,
+                        name: decl.name.node.clone(),
+                        inputs,
+                        effects,
+                        source,
+                        modified: false,
+                    });
+                    next_bus_id += 1;
+                }
+                Item::Master(decl) => {
+                    // `mix [bus: gain, …]` parses as `mix(Object([(name, gain)…]))`.
+                    // (First master wins; the master block as a whole is preserved
+                    // verbatim and re-emitted byte-identically while unmodified.)
+                    if master_mix.is_empty() {
+                        if let Some(entries) = self.parse_master_mix(&decl.mix.node) {
+                            master_mix = entries;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        (buses, master_mix)
+    }
+
+    /// Parse a `master`'s `mix [bus: gain, …]` matrix expr into (bus, gain-dB)
+    /// pairs. The parser shapes it as `Call{ callee: mix, args: [Object([(name,
+    /// gainExpr)…])] }`; gains evaluate through `eval_numeric` (handling `-Ndb`).
+    fn parse_master_mix(&self, expr: &Expr) -> Option<Vec<MasterMixEntry>> {
+        let Expr::Call { callee, args } = expr else {
+            return None;
+        };
+        if ident_name(&callee.node) != Some("mix") {
+            return None;
+        }
+        let obj = args.iter().find_map(|a| match &a.value.node {
+            Expr::Object(pairs) => Some(pairs),
+            _ => None,
+        })?;
+        let entries = obj
+            .iter()
+            .filter_map(|(name, gain)| {
+                self.eval_numeric(&gain.node).map(|gain_db| MasterMixEntry {
+                    bus: name.node.clone(),
+                    gain_db,
+                })
+            })
+            .collect();
+        Some(entries)
     }
 
     /// Tier 1.1: get (or lazily create) the shared `Pattern` id for a `.lace`
@@ -1128,6 +1240,8 @@ impl<'a> Importer<'a> {
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
             sections: Vec::new(),
+            buses: Vec::new(),
+            master_mix: Vec::new(),
         }
     }
 
@@ -2169,6 +2283,61 @@ play(s)
         assert!(count(Master) >= 1, "master: {}", count(Master));
         assert!(count(Duck) >= 1, "duck: {}", count(Duck));
         assert!(count(Send) >= 1, "send: {}", count(Send));
+    }
+
+    #[test]
+    fn tier31_bus_model_populated_on_complex_import() {
+        // Tier 3.1: the first-class Bus model is populated IN PARALLEL with the
+        // verbatim preserved regions. complex.lovelace has 11 buses + 1 rich
+        // master mix-matrix.
+        let session = import_lace_file("../../complex.lovelace").unwrap();
+
+        assert_eq!(session.buses.len(), 11, "expected 11 buses");
+
+        let names: Vec<&str> = session.buses.iter().map(|b| b.name.as_str()).collect();
+        assert!(names.contains(&"drum_bus"), "buses: {names:?}");
+        assert!(names.contains(&"low_bus"), "buses: {names:?}");
+        assert!(names.contains(&"air_bus"), "buses: {names:?}");
+
+        // drum_bus: 12 input tracks, 2 FX (transient, compress).
+        let drum = session.buses.iter().find(|b| b.name == "drum_bus").unwrap();
+        assert_eq!(drum.inputs.len(), 12, "drum_bus inputs");
+        assert_eq!(drum.effects.len(), 2, "drum_bus effects");
+        assert_eq!(drum.effects[0].kind, "transient");
+        assert_eq!(drum.effects[1].kind, "compress");
+        // Every resolved input is a real track id.
+        let track_ids: std::collections::HashSet<u32> =
+            session.tracks.iter().map(|t| t.id).collect();
+        assert!(
+            drum.inputs.iter().all(|id| track_ids.contains(id)),
+            "drum_bus inputs resolve to real tracks"
+        );
+
+        // low_bus is the send-only bus: empty inputs, 2 FX.
+        let low = session.buses.iter().find(|b| b.name == "low_bus").unwrap();
+        assert_eq!(low.inputs.len(), 0, "low_bus is send-only");
+        assert_eq!(low.effects.len(), 2, "low_bus effects");
+
+        // Every bus retains its verbatim source for byte-identical re-emit.
+        assert!(
+            session.buses.iter().all(|b| b.source.is_some() && !b.modified),
+            "every imported bus keeps a verbatim source and is unmodified"
+        );
+
+        // Master mix-matrix: 11 (bus, gain) rows.
+        assert_eq!(session.master_mix.len(), 11, "master mix rows");
+        let drum_row = session
+            .master_mix
+            .iter()
+            .find(|e| e.bus == "drum_bus")
+            .expect("drum_bus in master mix");
+        assert_eq!(drum_row.gain_db, -1.0, "drum_bus gain");
+        let air_row = session
+            .master_mix
+            .iter()
+            .find(|e| e.bus == "air_bus")
+            .expect("air_bus in master mix");
+        assert_eq!(air_row.gain_db, -11.0, "air_bus gain");
     }
 
     #[test]
