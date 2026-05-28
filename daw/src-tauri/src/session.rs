@@ -702,6 +702,18 @@ fn default_true() -> bool {
     true
 }
 
+/// Append a top-level region's text to the emit buffer, matching the historical
+/// trailing-newline behaviour: regions are sliced without their trailing newline,
+/// so add one if missing, then a blank line to separate items. Used by both emit
+/// paths so verbatim and synthesized regions space identically.
+fn push_region_text(buf: &mut String, text: &str) {
+    buf.push_str(text);
+    if !text.ends_with('\n') {
+        buf.push('\n');
+    }
+    buf.push('\n');
+}
+
 fn format_float(v: f64) -> String {
     if (v - v.round()).abs() < 1e-6 {
         format!("{:.1}", v)
@@ -945,6 +957,121 @@ impl Session {
             }
         }
         &track.effects
+    }
+
+    /// Tier 3.1: emit one preserved top-level region. Bus / Master regions are
+    /// emitted **from the first-class model** (verbatim source while unmodified,
+    /// synthesized-from-fields once edited) so the model is the single source of
+    /// truth for routing — every other kind (Duck / Send / GraphSynth /
+    /// RandomConst / Other) is still emitted from its verbatim slice. This keeps
+    /// the byte-identical round trip: an unmodified corpus bus/master re-emits
+    /// the exact same bytes the verbatim-region loop used to.
+    ///
+    /// `MidSongCtx` is the caller's responsibility to filter (it differs between
+    /// the flat and segmented paths); everything passed here is emitted.
+    fn emit_preserved_region(&self, region: &PreservedRegion, buf: &mut String, beats_per_bar: f64) {
+        match region.kind {
+            PreservedKind::Bus => {
+                // Match the model bus by name (the preserved region's label).
+                let model = region
+                    .label
+                    .as_deref()
+                    .and_then(|name| self.buses.iter().find(|b| b.name == name));
+                match model {
+                    // Unmodified + has source → byte-identical verbatim emit.
+                    Some(bus) if !bus.modified && bus.source.is_some() => {
+                        push_region_text(buf, bus.source.as_deref().unwrap());
+                    }
+                    // Modified (a future edit) → synthesize from the model fields.
+                    Some(bus) => {
+                        let text = self.synthesize_bus(bus, beats_per_bar);
+                        push_region_text(buf, &text);
+                    }
+                    // No model bus (shouldn't happen for imported files) → keep
+                    // the verbatim slice rather than drop the bus.
+                    None => push_region_text(buf, &region.source),
+                }
+            }
+            PreservedKind::Master => {
+                // The master block has no per-block "modified" flag yet; while it
+                // round-trips verbatim we emit its source unchanged. The
+                // synthesized master path (UI-authored sessions with no preserved
+                // master) is emitted by the caller from `master_mix` /
+                // `master_effects`, not here.
+                push_region_text(buf, &region.source);
+            }
+            _ => push_region_text(buf, &region.source),
+        }
+    }
+
+    /// Tier 3.1: emit model buses that have NO preserved region (UI-authored, or
+    /// added after import). Buses that DO have a region are emitted in-place by
+    /// the region loop via `emit_preserved_region` (verbatim or synthesized); we
+    /// must not double-emit those, so we skip any whose name is carried by a
+    /// preserved Bus region's label.
+    fn emit_model_buses_without_region(&self, buf: &mut String, beats_per_bar: f64) {
+        let region_bus_names: std::collections::HashSet<&str> = self
+            .preserved
+            .regions
+            .iter()
+            .filter(|r| r.kind == PreservedKind::Bus)
+            .filter_map(|r| r.label.as_deref())
+            .collect();
+        for bus in self.buses.iter().filter(|b| !region_bus_names.contains(b.name.as_str())) {
+            let text = if !bus.modified && bus.source.is_some() {
+                bus.source.clone().unwrap()
+            } else {
+                self.synthesize_bus(bus, beats_per_bar)
+            };
+            push_region_text(buf, &text);
+        }
+    }
+
+    /// Tier 3.1: render a model `Bus` as `.lace` (the synthesized / future-edit
+    /// path). Inputs reference tracks by their EMITTED identifier (`t_<id>`) —
+    /// the DAW emitter names every track `track t_<id>`, so the bus must use the
+    /// same ident for `inputs:` to resolve at render time (NOT the human
+    /// `Track.name`, which is not what the emitted program declares). The FX
+    /// chain reuses `EffectSpec::to_call`. Used when a bus has been edited or was
+    /// authored in the UI (no verbatim source).
+    fn synthesize_bus(&self, bus: &Bus, beats_per_bar: f64) -> String {
+        let inputs = bus
+            .inputs
+            .iter()
+            .map(|id| format!("t_{id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut out = format!("bus {} {{\n  inputs: [{}]", bus.name, inputs);
+        for fx in bus.effects.iter().filter(|fx| fx.enabled) {
+            out.push_str(&format!("\n  -> {}", fx.to_call(beats_per_bar)));
+        }
+        out.push_str("\n}");
+        out
+    }
+
+    /// Tier 3.1: render a model master mix-matrix as
+    /// `master { mix [bus: gaindb, …] -> fx -> fx }` (the synthesized path, used
+    /// for a UI-authored master with no preserved verbatim block). Gains emit in
+    /// dB. Returns `None` when there's nothing to emit (no matrix and no FX).
+    fn synthesize_master_mix(&self, beats_per_bar: f64) -> Option<String> {
+        let active_fx: Vec<&EffectSpec> = if self.master_fx_bypass {
+            Vec::new()
+        } else {
+            self.master_effects.iter().filter(|fx| fx.enabled).collect()
+        };
+        if self.master_mix.is_empty() && active_fx.is_empty() {
+            return None;
+        }
+        let mut out = String::from("master {\n  mix [\n");
+        for entry in &self.master_mix {
+            out.push_str(&format!("    {}: {}db,\n", entry.bus, format_float(entry.gain_db)));
+        }
+        out.push_str("  ]");
+        for fx in &active_fx {
+            out.push_str(&format!("\n  -> {}", fx.to_call(beats_per_bar)));
+        }
+        out.push_str("\n}");
+        Some(out)
     }
 
     /// Same as [`to_lace`], but prepends a metronome track (accent click on the
@@ -1456,14 +1583,13 @@ impl Session {
         // read-only regions the non-destructive round trip protects — emitted
         // after the song so any `master`/`bus`/`send` sees the tracks declared
         // above, before `play(…)` runs.
+        // Tier 3.1: Bus / Master regions emit from the first-class model
+        // (verbatim while unmodified — byte-identical — else synthesized);
+        // everything else emits from its verbatim slice. `emit_preserved_region`
+        // makes this dispatch in source order, preserving interleaving with
+        // duck / send regions.
         for region in &self.preserved.regions {
-            buf.push_str(&region.source);
-            // Each preserved item is sliced without its trailing newline; keep
-            // them visually separated and on their own lines.
-            if !region.source.ends_with('\n') {
-                buf.push('\n');
-            }
-            buf.push('\n');
+            self.emit_preserved_region(region, &mut buf, beats_per_bar);
         }
 
         // Master FX rack — `master { mix -> fx1 -> fx2 -> ... }`. Emitted
@@ -1476,6 +1602,36 @@ impl Session {
         // NOTE: when a `master { … }` block was preserved verbatim above (an
         // imported file's master chain), `master_effects` is empty, so we do
         // not emit a second, conflicting `master` block here.
+        self.emit_model_buses_without_region(&mut buf, beats_per_bar);
+        self.emit_master_tail(&mut buf, beats_per_bar);
+
+        buf.push_str(&format!("play({})\n", song_name));
+
+        Ok(buf)
+    }
+
+    /// Emit the trailing `master { … }` block for both emit paths, choosing one
+    /// of three forms in priority order:
+    ///   1. A `master` block was preserved verbatim above → already emitted; emit
+    ///      nothing here (no second, conflicting block).
+    ///   2. Tier 3.1 model master mix-matrix (`master_mix` populated, UI-authored)
+    ///      → synthesize `master { mix [bus: gaindb, …] -> fx }`.
+    ///   3. The DAW's implicit master FX rack → `master { mix -> fx -> … }`.
+    fn emit_master_tail(&self, buf: &mut String, beats_per_bar: f64) {
+        let has_preserved_master = self
+            .preserved
+            .regions
+            .iter()
+            .any(|r| r.kind == PreservedKind::Master);
+        if has_preserved_master {
+            return;
+        }
+        if !self.master_mix.is_empty() {
+            if let Some(text) = self.synthesize_master_mix(beats_per_bar) {
+                push_region_text(buf, &text);
+            }
+            return;
+        }
         let active_master_fx: Vec<&EffectSpec> = if self.master_fx_bypass {
             Vec::new()
         } else {
@@ -1489,10 +1645,6 @@ impl Session {
                 .join(" -> ");
             buf.push_str(&format!("master {{ mix -> {} }}\n\n", chain));
         }
-
-        buf.push_str(&format!("play({})\n", song_name));
-
-        Ok(buf)
     }
 
     /// Tier 2.1 emit path for a song with mid-song tempo / time changes.
@@ -1853,26 +2005,13 @@ impl Session {
             if region.kind == PreservedKind::MidSongCtx {
                 continue;
             }
-            buf.push_str(&region.source);
-            if !region.source.ends_with('\n') {
-                buf.push('\n');
-            }
-            buf.push('\n');
+            // Tier 3.1: Bus / Master from the model (verbatim while unmodified),
+            // everything else verbatim — same dispatch as the flat path.
+            self.emit_preserved_region(region, &mut buf, beats_per_bar);
         }
 
-        let active_master_fx: Vec<&EffectSpec> = if self.master_fx_bypass {
-            Vec::new()
-        } else {
-            self.master_effects.iter().filter(|fx| fx.enabled).collect()
-        };
-        if !active_master_fx.is_empty() {
-            let chain = active_master_fx
-                .iter()
-                .map(|fx| fx.to_call(beats_per_bar))
-                .collect::<Vec<_>>()
-                .join(" -> ");
-            buf.push_str(&format!("master {{ mix -> {} }}\n\n", chain));
-        }
+        self.emit_model_buses_without_region(&mut buf, beats_per_bar);
+        self.emit_master_tail(&mut buf, beats_per_bar);
 
         buf.push_str(&format!("play({})\n", song_name));
         Ok(buf)
@@ -2466,6 +2605,92 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    #[test]
+    fn tier31_synthesized_bus_emits_parses_and_renders() {
+        // Tier 3.1: a MODEL-authored bus (no verbatim source) emits valid `.lace`
+        // via the synthesized path — this is what a future frontend edit uses.
+        // It must parse and render. Also exercise the synthesized master
+        // mix-matrix.
+        let mut s = three_note_session();
+        // A bus summing the one track, with its own FX chain, authored in the
+        // model (source: None ⇒ always synthesized).
+        s.buses = vec![Bus {
+            id: 1,
+            name: "lead_bus".into(),
+            inputs: vec![1], // Track id 1 ("lead")
+            effects: vec![
+                EffectSpec { kind: "compress".into(), params: vec![2.0, -12.0], ..Default::default() },
+                EffectSpec { kind: "reverb".into(), params: vec![0.3, 0.5], ..Default::default() },
+            ],
+            source: None,
+            modified: false,
+        }];
+        s.master_mix = vec![MasterMixEntry { bus: "lead_bus".into(), gain_db: -3.0 }];
+
+        let lace = s.to_lace().expect("emit synthesized bus");
+
+        // The synthesized bus names its input by the track's human name (not
+        // `t_1`) and includes both FX in chain order.
+        assert!(lace.contains("bus lead_bus {"), "missing bus block:\n{lace}");
+        assert!(lace.contains("inputs: [t_1]"), "missing emitted-ident input:\n{lace}");
+        assert!(lace.contains("-> compress(2.0, -12.0)"), "missing bus fx:\n{lace}");
+        assert!(lace.contains("-> reverb(0.3, 0.5)"), "missing bus fx:\n{lace}");
+        // The synthesized master mix-matrix.
+        assert!(lace.contains("master {"), "missing master block:\n{lace}");
+        assert!(lace.contains("mix ["), "missing mix matrix:\n{lace}");
+        assert!(lace.contains("lead_bus: -3.0db"), "missing master mix row:\n{lace}");
+
+        // It parses cleanly...
+        let parse = Parser::parse(&lace);
+        assert!(parse.errors.is_empty(), "synthesized lace failed to parse: {:?}\n{lace}", parse.errors);
+
+        // ...and renders to real (non-silent) audio.
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 2.0,
+            channels: 2,
+            rng_seed: None,
+        };
+        let samples = render_to_samples(&lace, &cfg)
+            .unwrap_or_else(|e| panic!("render synthesized bus: {e}\n--- emitted ---\n{lace}"));
+        let max_amp = samples.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(max_amp > 0.001, "synthesized-bus program rendered silent (max {max_amp})");
+    }
+
+    #[test]
+    fn tier31_modified_bus_emits_from_model_not_verbatim() {
+        // Tier 3.1: a bus that came from import (has a verbatim `source`) but was
+        // flagged `modified` must emit from the MODEL fields, not the stale
+        // source — the editable surface is real, not cosmetic.
+        let mut s = three_note_session();
+        s.buses = vec![Bus {
+            id: 1,
+            name: "lead_bus".into(),
+            inputs: vec![1],
+            effects: vec![EffectSpec {
+                kind: "delay".into(),
+                params: vec![0.25, 0.4],
+                ..Default::default()
+            }],
+            // Stale source the emitter must IGNORE because `modified` is set.
+            source: Some("bus lead_bus { inputs: [] -> lpf(800, 0.7) }".into()),
+            modified: true,
+        }];
+        // A preserved Bus region marks the position (importer always adds one).
+        s.preserved.regions = vec![PreservedRegion {
+            kind: PreservedKind::Bus,
+            source: "bus lead_bus { inputs: [] -> lpf(800, 0.7) }".into(),
+            label: Some("lead_bus".into()),
+        }];
+
+        let lace = s.to_lace().expect("emit modified bus");
+        assert!(lace.contains("-> delay(0.25, 0.4)"), "modified bus should emit model fx:\n{lace}");
+        assert!(!lace.contains("lpf(800, 0.7)"), "modified bus must NOT emit stale source:\n{lace}");
+        assert!(lace.contains("inputs: [t_1]"), "modified bus should re-resolve inputs to t_id:\n{lace}");
+        let parse = Parser::parse(&lace);
+        assert!(parse.errors.is_empty(), "modified-bus lace failed to parse: {:?}", parse.errors);
     }
 
     #[test]

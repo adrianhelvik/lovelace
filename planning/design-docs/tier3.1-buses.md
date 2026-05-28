@@ -111,12 +111,26 @@ bus NAME {
 }
 ```
 
-Inputs are emitted as `t_<track_id>` referencing the per-track synth-less… —
-actually inputs reference **tracks by their emitted track identifier**. The
-synthesized form names inputs by `Track.name` when available (round-trips the
-human name), falling back to `t_<id>`. Master synthesizes `master { mix [busname:
-gaindb] -> fx }`. The synthesized output is valid `.lace` that parses + renders
-(covered by a focused test).
+Inputs are emitted as `t_<track_id>` — and this is **load-bearing, not a
+fallback**: the DAW emitter declares every track as `track t_<id>`, so a bus
+referencing the human `Track.name` would dangle (`undefined variable: lead`) at
+render time. The synthesized form must use the same `t_<id>` ident the emitted
+program declares. Master synthesizes `master { mix [busname: gaindb] -> fx }`.
+The synthesized output is valid `.lace` that parses + renders (covered by a
+focused test: `tier31_synthesized_bus_emits_parses_and_renders`).
+
+**Emit dispatch.** Buses with a preserved region emit in-place at the region's
+position (`emit_preserved_region`) so they interleave correctly with
+duck/send regions; source-less (UI-authored) buses emit afterwards
+(`emit_model_buses_without_region`), guarded by bus name so a bus is never
+double-emitted.
+
+**Master `modified` asymmetry (known, deferred).** `Bus` has a `modified` flag;
+the master block does not yet. While a preserved `master` region exists it always
+emits verbatim; the synthesized `master { mix […] }` path is reached only for a
+UI-authored session with no preserved master (covered indirectly). A future
+master-edit UI will need a `master_modified` flag (or to clear the preserved
+master region on edit) symmetric with `Bus::modified`.
 
 ## How Send / Duck slot in next (3.2 / 3.3)
 
