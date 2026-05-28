@@ -1,0 +1,33 @@
+// =============================================================================
+// Musical notation demo — `:N` is a 1/N note (Tier 2.3)
+// =============================================================================
+// In Lovelace the bare-number note-duration `:N` reads like standard music
+// notation: it is a *1/N note*, which lasts 4/N beats in 4/4 time.
+//
+//   :1  = whole note    = 4 beats
+//   :2  = half note     = 2 beats
+//   :4  = quarter note  = 1 beat
+//   :8  = eighth note   = 0.5 beats
+//   :16 = sixteenth     = 0.25 beats
+//
+// The ratio form `:a/b` means (a/b)·4 beats, so `:1/4` == `:4` == 1 beat.
+//
+// This sketch plays ONE 4/4 bar of four quarter notes (C D E F). At 120 BPM a
+// quarter note is 0.5 s, so the whole bar lasts exactly 2.0 s.
+// =============================================================================
+
+synth Lead = sine(@pitch)
+
+// Four quarter notes, written `:4` each — a full 4/4 bar (4 × 1 beat = 4 beats).
+pattern bar_of_quarters = { C4:4 >> D4:4 >> E4:4 >> F4:4 }
+
+track lead { Lead plays bar_of_quarters }
+
+section one_bar { lead }
+
+song demo {
+  ctx tempo = 120
+  one_bar
+}
+
+play(demo)
