@@ -101,6 +101,11 @@ struct Importer<'a> {
     patterns: HashMap<String, &'a PatternDecl>,
     tracks: HashMap<String, &'a TrackDecl>,
     sections: HashMap<String, &'a SectionDecl>,
+    /// `sample NAME = <expr>` decls: name → the verbatim source text of `<expr>`
+    /// (a `file("…")` optionally wrapped in the edit chain). Used to rebuild
+    /// audio clips from `NAME at beat(n)` placements, preserving the exact edit
+    /// expression on the round trip.
+    sample_sources: HashMap<String, String>,
     /// Next track id to assign. Incremented as we discover tracks.
     next_track_id: u32,
     /// Next clip id to assign.
@@ -133,6 +138,7 @@ impl<'a> Importer<'a> {
             patterns: HashMap::new(),
             tracks: HashMap::new(),
             sections: HashMap::new(),
+            sample_sources: HashMap::new(),
             next_track_id: 1,
             next_clip_id: 1,
             next_pattern_id: 1,
@@ -273,6 +279,17 @@ impl<'a> Importer<'a> {
                 }
                 Item::Section(decl) => {
                     self.sections.insert(decl.name.node.clone(), decl);
+                }
+                Item::Sample(decl) => {
+                    // Capture the source expression verbatim so the exact edit
+                    // chain (trim/fade/normalize/…) round-trips into the clip.
+                    let span = decl.source.span;
+                    if let Some(src) = self
+                        .source_slice(span.start.offset, span.end.offset)
+                        .map(str::to_string)
+                    {
+                        self.sample_sources.insert(decl.name.node.clone(), src);
+                    }
                 }
                 _ => {}
             }
@@ -422,6 +439,10 @@ impl<'a> Importer<'a> {
         // tracks in the result matches the order they appear in the song.
         let mut daw_tracks: Vec<Track> = Vec::new();
         let mut track_index: HashMap<String, usize> = HashMap::new();
+        // Audio-clip placements (`<sample> at beat(n)`) discovered while walking
+        // sections: (sample name, absolute start bars). Built into audio tracks
+        // after the walk so they don't disturb the note-track machinery.
+        let mut audio_recs: Vec<(String, f64)> = Vec::new();
         let mut current_bars: f64 = 0.0;
         // Tier 2.2: authored sections, accumulated as we walk the song order.
         // Each becomes a `Section { name, start_bar, length_bars,
@@ -521,6 +542,16 @@ impl<'a> Importer<'a> {
             // would resolve no tracks and silently drop every note.
             let mut ref_exprs: Vec<&Expr> = Vec::new();
             for content_expr in &section.body.content {
+                // An audio-clip placement (`<sample> at beat(n)`) is its own
+                // section-body statement (NOT `+`-joined). Capture it and skip
+                // the track-ref machinery. `beat(n)` is song-start-relative, so
+                // start_bars is absolute, not section-relative.
+                if let Some((sample_name, beats)) =
+                    self.match_sample_placement(&content_expr.node, beats_per_bar)
+                {
+                    audio_recs.push((sample_name.to_string(), beats / beats_per_bar));
+                    continue;
+                }
                 flatten_section_sum(&content_expr.node, &mut ref_exprs);
             }
             for ref_expr in ref_exprs {
@@ -720,6 +751,35 @@ impl<'a> Importer<'a> {
             });
 
             current_bars += section_length_bars;
+        }
+
+        // Audio clips: one track per distinct sample source (first-seen order),
+        // each clip carrying that sample's verbatim edit expression at its
+        // absolute position. A re-emit dedups them back to the same `sample`
+        // decls + `at` placements, so the round trip is stable. `length_bars`
+        // defaults to 1 (the WAV's true length isn't known without loading it;
+        // it isn't emitted for audio clips, so the round trip is unaffected).
+        let mut audio_track_index: HashMap<String, usize> = HashMap::new();
+        for (name, start_bars) in audio_recs {
+            let src = self.sample_sources.get(&name).cloned().unwrap_or_default();
+            let idx = match audio_track_index.get(&name) {
+                Some(&i) => i,
+                None => {
+                    let i = daw_tracks.len();
+                    let track = self.build_audio_track(&name);
+                    daw_tracks.push(track);
+                    audio_track_index.insert(name.clone(), i);
+                    i
+                }
+            };
+            let clip = Clip {
+                id: self.next_clip_id(),
+                start_bars,
+                length_bars: 1.0,
+                audio: Some(src),
+                ..Default::default()
+            };
+            daw_tracks[idx].clips.push(clip);
         }
 
         // Tier 1.4: assign each track that carried a `|> swing(N)` its own
@@ -1023,6 +1083,76 @@ impl<'a> Importer<'a> {
             pan: 0.0,
             transpose: 0,
             effects,
+            color: None,
+            collapsed: false,
+            height: None,
+            locked: false,
+            is_group: false,
+            group_id: None,
+            automation: HashMap::new(),
+            automation_view: None,
+            delay_beats: 0.0,
+            solo_defeat: false,
+            fx_bypass: false,
+            notes: None,
+            icon: None,
+            drum_view: false,
+            swing: None,
+            effect_chain_id: None,
+            sends: Vec::new(),
+        }
+    }
+
+    /// Evaluate a placement's time expression to absolute beats. Handles the
+    /// emitter's `beat(N)` / `bar(N)` calls and bare numerics; `None` for
+    /// shapes we don't model (the placement is then treated as a non-clip expr).
+    fn time_to_beats(&self, expr: &Expr, beats_per_bar: f64) -> Option<f64> {
+        if let Expr::Call { callee, args } = expr {
+            if let Some(name) = ident_name(&callee.node) {
+                let n = self.eval_numeric(&args.first()?.value.node)?;
+                return match name {
+                    "beat" => Some(n),
+                    "bar" => Some(n * beats_per_bar),
+                    _ => None,
+                };
+            }
+        }
+        self.eval_numeric(expr)
+    }
+
+    /// If `expr` is `<sample> at <time>` where `<sample>` names a known `sample`
+    /// decl, return (sample name, absolute start beats) — the shape the emitter
+    /// writes for an audio clip and that SPEC §4.12 documents for hand-authoring.
+    fn match_sample_placement<'e>(
+        &self,
+        expr: &'e Expr,
+        beats_per_bar: f64,
+    ) -> Option<(&'e str, f64)> {
+        let Expr::At { expr: inner, time } = expr else {
+            return None;
+        };
+        let name = ident_name(&inner.node)?;
+        if !self.sample_sources.contains_key(name) {
+            return None;
+        }
+        let beats = self.time_to_beats(&time.node, beats_per_bar)?;
+        Some((name, beats))
+    }
+
+    /// Build a pure-audio Track (empty instrument; holds only audio clips).
+    fn build_audio_track(&mut self, name: &str) -> Track {
+        Track {
+            id: self.next_track_id(),
+            name: name.to_string(),
+            instrument: String::new(),
+            source_synth: None,
+            clips: Vec::new(),
+            muted: false,
+            solo: false,
+            volume: 1.0,
+            pan: 0.0,
+            transpose: 0,
+            effects: Vec::new(),
             color: None,
             collapsed: false,
             height: None,
@@ -3348,5 +3478,61 @@ play(demo)
             let max_amp = samples.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
             assert!(max_amp > 0.001, "{path} rendered silent (max {max_amp})");
         }
+    }
+
+    #[test]
+    fn imports_audio_clips_and_round_trips() {
+        // A hand-authored `.lace` with audio clips: distinct `sample` decls
+        // (one bare, one edited) placed with `at beat(n)`. Import must rebuild
+        // them as audio clips carrying the VERBATIM edit expression, and a
+        // re-emit must preserve the decls + placements (stable round trip).
+        let src = "sample clip_0 = file(\"vox.wav\")\n\
+                   sample clip_1 = normalize(trim(file(\"vox.wav\"), 1, 3))\n\
+                   section main {\n\
+                     clip_0 at beat(0)\n\
+                     clip_1 at beat(8)\n\
+                   }\n\
+                   song s {\n\
+                     structure { main }\n\
+                   }\n\
+                   play(s)\n";
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "parse: {:?}", parse.errors);
+        let program = parse.ast.unwrap();
+        let session = Importer::new(src).import(&program).unwrap();
+
+        let audio_clips: Vec<&Clip> = session
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter(|c| c.audio.is_some())
+            .collect();
+        assert_eq!(audio_clips.len(), 2, "expected 2 audio clips, got {}", audio_clips.len());
+        let exprs: Vec<&str> = audio_clips.iter().map(|c| c.audio.as_deref().unwrap()).collect();
+        assert!(exprs.contains(&"file(\"vox.wav\")"), "missing bare clip: {exprs:?}");
+        assert!(
+            exprs.contains(&"normalize(trim(file(\"vox.wav\"), 1, 3))"),
+            "edit expression must round-trip verbatim: {exprs:?}"
+        );
+        // beat(8) at 4 beats/bar → bar 2.
+        let edited = audio_clips
+            .iter()
+            .find(|c| c.audio.as_deref() == Some("normalize(trim(file(\"vox.wav\"), 1, 3))"))
+            .unwrap();
+        assert!((edited.start_bars - 2.0).abs() < 1e-9, "start_bars = {}", edited.start_bars);
+
+        // Re-emit preserves the decls + placements.
+        let lace = session.to_lace().expect("emit");
+        assert!(lace.contains("= file(\"vox.wav\")"), "missing bare decl:\n{lace}");
+        assert!(
+            lace.contains("normalize(trim(file(\"vox.wav\"), 1, 3))"),
+            "missing edited decl:\n{lace}"
+        );
+        assert!(lace.contains("at beat(0"), "missing placement at 0:\n{lace}");
+        assert!(lace.contains("at beat(8"), "missing placement at 8:\n{lace}");
+
+        // And the re-emitted program parses cleanly.
+        let reparse = lovelace::Parser::parse(&lace);
+        assert!(reparse.errors.is_empty(), "re-emit failed to parse: {:?}\n{lace}", reparse.errors);
     }
 }
