@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { AutoPoint, Clip, EffectSpec, Marker, Note, Pattern, Session, Track } from "./types";
+import type { AutoPoint, Clip, EffectSpec, Marker, Note, Pattern, Session, TempoChange, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createTrackMeters } from "./trackMeters";
@@ -4121,6 +4121,48 @@ export default function App() {
     return s.tracks.reduce((m, t) => m + t.clips.filter((c) => c.pattern_id === patternId).length, 0);
   }
 
+  // --- Tier 2.1: mid-song tempo / time-signature changes -----------------
+  /** Write a tempo-change list back, kept sorted by bar and free of any bar-0
+   *  entry (bar 0 is the static base tempo). One undo step. */
+  function commitTempoChanges(next: TempoChange[]) {
+    history.beginTransaction();
+    const cleaned = next
+      .filter((t) => t.bar > 0)
+      .sort((a, b) => a.bar - b.bar);
+    setSession((s) => (s ? { ...s, tempo_changes: cleaned } : s));
+  }
+
+  function handleAddTempoChange(bar: number, bpm: number, timeSig: [number, number] | undefined) {
+    if (bar <= 0) return;
+    const cur = session()?.tempo_changes ?? [];
+    // Replace any existing change at the same bar (one tempo per bar).
+    const next: TempoChange[] = [
+      ...cur.filter((t) => t.bar !== bar),
+      { bar, bpm, time_signature: timeSig },
+    ];
+    commitTempoChanges(next);
+  }
+
+  function handleEditTempoChange(bar: number, bpm: number, timeSig: [number, number] | undefined) {
+    const cur = session()?.tempo_changes ?? [];
+    commitTempoChanges(cur.map((t) => (t.bar === bar ? { ...t, bpm, time_signature: timeSig } : t)));
+  }
+
+  function handleDeleteTempoChange(bar: number) {
+    const cur = session()?.tempo_changes ?? [];
+    commitTempoChanges(cur.filter((t) => t.bar !== bar));
+  }
+
+  function handleMoveTempoChange(oldBar: number, newBar: number) {
+    if (newBar <= 0) return;
+    const cur = session()?.tempo_changes ?? [];
+    const moving = cur.find((t) => t.bar === oldBar);
+    if (!moving) return;
+    // Drop any change already sitting on the destination bar, then move.
+    const next = cur.filter((t) => t.bar !== oldBar && t.bar !== newBar).concat({ ...moving, bar: newBar });
+    commitTempoChanges(next);
+  }
+
   function handleToggleClipMute(clipId: number) {
     history.beginTransaction();
     setSession((s) =>
@@ -5244,6 +5286,12 @@ export default function App() {
                 onDeleteMarker={handleDeleteMarker}
                 onMoveMarker={handleMoveMarker}
                 onChangeMarkerColor={handleChangeMarkerColor}
+                tempoChanges={session()?.tempo_changes ?? []}
+                baseBpm={bpm()}
+                onAddTempoChange={handleAddTempoChange}
+                onEditTempoChange={handleEditTempoChange}
+                onDeleteTempoChange={handleDeleteTempoChange}
+                onMoveTempoChange={handleMoveTempoChange}
                 onAddTrack={handleAddTrack}
                 onAddSampleTrack={handleAddSampleTrack}
                 onRenameTrack={handleRenameTrack}

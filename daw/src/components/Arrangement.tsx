@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, type JSX } from "solid-js";
-import type { AutoPoint, EffectSpec, Marker, Session, Track } from "../types";
+import type { AutoPoint, EffectSpec, Marker, Session, TempoChange, Track } from "../types";
 import { sessionLengthBeats } from "../types";
 import { SNAP_OPTIONS } from "../snap";
 import Ruler from "./Ruler";
@@ -70,6 +70,13 @@ interface Props {
   onDeleteMarker: (id: number) => void;
   onMoveMarker: (id: number, bar: number) => void;
   onChangeMarkerColor: (id: number, color: string | undefined) => void;
+  /** Tier 2.1 tempo map (drawn on the ruler). */
+  tempoChanges: TempoChange[];
+  baseBpm: number;
+  onAddTempoChange: (bar: number, bpm: number, timeSig: [number, number] | undefined) => void;
+  onEditTempoChange: (bar: number, bpm: number, timeSig: [number, number] | undefined) => void;
+  onDeleteTempoChange: (bar: number) => void;
+  onMoveTempoChange: (oldBar: number, newBar: number) => void;
   onAddTrack: () => void;
   /** Append a new track preloaded with a sample (file picker). */
   onAddSampleTrack: () => void;
@@ -389,6 +396,12 @@ export default function Arrangement(props: Props): JSX.Element {
             onMoveMarker={props.onMoveMarker}
             onChangeMarkerColor={props.onChangeMarkerColor}
             playheadBeats={props.positionBeats}
+            tempoChanges={props.tempoChanges}
+            baseBpm={props.baseBpm}
+            onAddTempoChange={props.onAddTempoChange}
+            onEditTempoChange={props.onEditTempoChange}
+            onDeleteTempoChange={props.onDeleteTempoChange}
+            onMoveTempoChange={props.onMoveTempoChange}
           />
         </div>
 

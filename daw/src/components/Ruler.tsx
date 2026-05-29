@@ -1,5 +1,5 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
-import type { Marker } from "../types";
+import type { Marker, TempoChange } from "../types";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { timeRangeLabels } from "../timeEdit";
 import { CLIP_COLORS } from "./PianoRoll";
@@ -37,10 +37,41 @@ interface Props {
    *  "Move marker to playhead" item — when the user re-aligns a section flag
    *  to where the song is currently sitting. */
   playheadBeats: number;
+  /** Mid-song tempo / time changes (Tier 2.1), drawn as flags along the ruler's
+   *  bottom. The static base tempo lives at bar 0 (`baseBpm`/`baseTimeSig`). */
+  tempoChanges: TempoChange[];
+  baseBpm: number;
+  /** Add / replace a tempo change at a 0-based bar (>0). `timeSig` undefined ⇒
+   *  the meter carries on. */
+  onAddTempoChange: (bar: number, bpm: number, timeSig: [number, number] | undefined) => void;
+  /** Edit the bpm / time-sig of the change at `bar`. */
+  onEditTempoChange: (bar: number, bpm: number, timeSig: [number, number] | undefined) => void;
+  onDeleteTempoChange: (bar: number) => void;
+  onMoveTempoChange: (oldBar: number, newBar: number) => void;
+}
+
+/** Parse a `"n/d"` time-signature string → `[n, d]`, or `undefined` if blank /
+ *  malformed. Empty input means "keep the current meter". */
+function parseTimeSig(s: string): [number, number] | undefined {
+  const t = s.trim();
+  if (t === "") return undefined;
+  const m = /^(\d+)\s*\/\s*(\d+)$/.exec(t);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  const d = Number(m[2]);
+  if (n >= 1 && n <= 64 && [1, 2, 4, 8, 16, 32].includes(d)) return [n, d];
+  return undefined;
 }
 
 const DRAG_THRESHOLD_PX = 3;
 const MARKER_COLOR = "#b886e8";
+const TEMPO_COLOR = "#3fb6a8";
+
+/** Format a BPM compactly: integers as-is, fractions to ≤2 dp without trailing
+ *  zeros (so 120 → "120", 128.5 → "128.5"). */
+function formatBpm(bpm: number): string {
+  return Number.isInteger(bpm) ? String(bpm) : bpm.toFixed(2).replace(/\.?0+$/, "");
+}
 
 export default function Ruler(props: Props): JSX.Element {
   const totalBeats = () => props.totalBars * props.beatsPerBar;
@@ -115,6 +146,15 @@ export default function Ruler(props: Props): JSX.Element {
         if (!Number.isFinite(n) || n <= 0) return;
         for (let b = bar; b < props.totalBars; b += n) props.onAddMarker(b);
       }, { hint: "section grid" }),
+      bar > 0 && menuItem(`Add tempo change at bar ${bar + 1}…`, () => {
+        const raw = window.prompt(`BPM from bar ${bar + 1} onward`, String(Math.round(props.baseBpm)));
+        if (raw == null) return;
+        const bpm = Number(raw.trim());
+        if (!Number.isFinite(bpm) || bpm < 20 || bpm > 300) return;
+        const tsRaw = window.prompt(`Time signature from bar ${bar + 1} (e.g. 3/4; empty = keep current)`, "");
+        if (tsRaw == null) return;
+        props.onAddTempoChange(bar, bpm, parseTimeSig(tsRaw));
+      }, { hint: "♩ tempo map" }),
       menuSeparator,
       menuButtons(
         `Loop from bar ${bar + 1}`,
@@ -195,6 +235,42 @@ export default function Ruler(props: Props): JSX.Element {
       }),
       menuSeparator,
       menuItem("Delete marker", () => props.onDeleteMarker(m.id), { danger: true }),
+    ]);
+  }
+
+  /** Format a tempo change's flag label: "120" or "120 · 3/4". */
+  const tempoLabel = (t: TempoChange) =>
+    t.time_signature ? `${formatBpm(t.bpm)} · ${t.time_signature[0]}/${t.time_signature[1]}` : formatBpm(t.bpm);
+
+  function onTempoContextMenu(e: MouseEvent, t: TempoChange) {
+    e.preventDefault();
+    e.stopPropagation();
+    const playheadBar = Math.max(1, Math.round(props.playheadBeats / props.beatsPerBar));
+    openContextMenu(e, [
+      menuItem(`Tempo change at bar ${t.bar + 1}`, () => {}, { disabled: true }),
+      menuItem("Edit BPM…", () => {
+        const raw = window.prompt(`BPM from bar ${t.bar + 1} onward`, String(t.bpm));
+        if (raw == null) return;
+        const bpm = Number(raw.trim());
+        if (Number.isFinite(bpm) && bpm >= 20 && bpm <= 300) props.onEditTempoChange(t.bar, bpm, t.time_signature);
+      }),
+      menuItem(t.time_signature ? "Edit / clear time signature…" : "Set time signature…", () => {
+        const raw = window.prompt(
+          `Time signature from bar ${t.bar + 1} (e.g. 3/4; empty = inherit current meter)`,
+          t.time_signature ? `${t.time_signature[0]}/${t.time_signature[1]}` : "",
+        );
+        if (raw == null) return;
+        props.onEditTempoChange(t.bar, t.bpm, parseTimeSig(raw));
+      }),
+      menuItem("Move to bar…", () => {
+        const raw = window.prompt(`Move tempo change to which bar? (1-based, > 1)`, String(t.bar + 1));
+        if (raw == null) return;
+        const b = Math.floor(Number(raw.trim())) - 1;
+        if (Number.isFinite(b) && b > 0) props.onMoveTempoChange(t.bar, b);
+      }),
+      menuItem("Move to playhead", () => props.onMoveTempoChange(t.bar, playheadBar), { hint: `bar ${playheadBar + 1}` }),
+      menuSeparator,
+      menuItem("Delete tempo change", () => props.onDeleteTempoChange(t.bar), { danger: true }),
     ]);
   }
 
@@ -336,6 +412,31 @@ export default function Ruler(props: Props): JSX.Element {
               }}
             >
               <span class="truncate">{m.name}</span>
+            </div>
+          </>
+        )}
+      </For>
+      {/* Tempo / time-signature change flags (Tier 2.1) — along the bottom so
+          they don't collide with marker flags at the top. */}
+      <For each={props.tempoChanges}>
+        {(t) => (
+          <>
+            <div
+              class="absolute top-3.5 bottom-0 w-px pointer-events-none opacity-70"
+              style={{ left: `${t.bar * pxPerBar()}px`, "background-color": TEMPO_COLOR }}
+            />
+            <div
+              class="absolute bottom-0 h-3 flex items-center pl-1 pr-1.5 text-[8px] leading-none font-mono font-semibold text-[#06201d] rounded-tr cursor-pointer tabular whitespace-nowrap"
+              style={{ left: `${t.bar * pxPerBar()}px`, "background-color": TEMPO_COLOR }}
+              title={`tempo change at bar ${t.bar + 1}: ${tempoLabel(t)} — right-click to edit`}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onSeekBeat(t.bar * props.beatsPerBar);
+              }}
+              onContextMenu={(e) => onTempoContextMenu(e, t)}
+            >
+              ♩{tempoLabel(t)}
             </div>
           </>
         )}
