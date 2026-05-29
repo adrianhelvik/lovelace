@@ -16,6 +16,9 @@ interface Props {
   onShowProjectInfo: () => void;
   onShowSections: () => void;
   onShowBuses: () => void;
+  /** Whether the project has any graph synths (gates the 'Synths' button). */
+  hasGraphSynths: boolean;
+  onShowGraphSynths: () => void;
   /** Most-recent-first list of project file paths. Empty hides the menu. */
   recents: string[];
   /** Open a recent project at `path` (no file dialog). */
@@ -176,10 +179,19 @@ export default function Header(props: Props): JSX.Element {
         <button
           class="chip-button hover:chip-button-hover"
           onClick={props.onShowBuses}
-          title="buses & master mix — summing groups with their own FX"
+          title="buses & master mix — summing groups with their own FX, sends, sidechain ducking"
         >
           Buses
         </button>
+        <Show when={props.hasGraphSynths}>
+          <button
+            class="chip-button hover:chip-button-hover"
+            onClick={props.onShowGraphSynths}
+            title="graph synths — edit node-graph synth bodies"
+          >
+            Synths
+          </button>
+        </Show>
         <button
           class="chip-button hover:chip-button-hover w-7"
           onClick={props.onShowShortcuts}

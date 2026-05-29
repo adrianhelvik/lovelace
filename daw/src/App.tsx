@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, Marker, MasterMixEntry, Note, Pattern, Section, Send, Session, TempoChange, Track } from "./types";
+import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Marker, MasterMixEntry, Note, Pattern, Section, Send, Session, TempoChange, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createTrackMeters } from "./trackMeters";
@@ -44,6 +44,7 @@ import AutomationOverlay from "./components/AutomationOverlay";
 import ProjectInfoOverlay from "./components/ProjectInfoOverlay";
 import SectionsPanel from "./components/SectionsPanel";
 import BusesPanel from "./components/BusesPanel";
+import GraphSynthPanel from "./components/GraphSynthPanel";
 import ClipFinder from "./components/ClipFinder";
 import PatternManager from "./components/PatternManager";
 import Mixer from "./components/Mixer";
@@ -238,6 +239,7 @@ export default function App() {
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
   const [showSections, setShowSections] = createSignal(false);
   const [showBuses, setShowBuses] = createSignal(false);
+  const [showGraphSynths, setShowGraphSynths] = createSignal(false);
   /** Which bus's FX chain is open in the shared EffectRack (Tier 3.1), or null. */
   const [busRackId, setBusRackId] = createSignal<number | null>(null);
   const [showClipFinder, setShowClipFinder] = createSignal(false);
@@ -4262,6 +4264,12 @@ export default function App() {
     setSession((s) => (s ? { ...s, ducks } : s));
   }
 
+  // --- Tier 4.1: graph synths --------------------------------------------
+  function handleChangeGraphSynths(graphSynths: GraphSynth[]) {
+    history.beginTransaction();
+    setSession((s) => (s ? { ...s, graph_synths: graphSynths } : s));
+  }
+
   /** Replace a bus's FX chain (from the shared EffectRack), flagging it modified
    *  so emit synthesizes from the model instead of the verbatim source. */
   function handleBusEffectsChange(busId: number, effects: EffectSpec[]) {
@@ -5214,6 +5222,8 @@ export default function App() {
         onShowProjectInfo={() => setShowProjectInfo(true)}
         onShowSections={() => setShowSections(true)}
         onShowBuses={() => setShowBuses(true)}
+        hasGraphSynths={(session()?.graph_synths?.length ?? 0) > 0}
+        onShowGraphSynths={() => setShowGraphSynths(true)}
         recents={recents()}
         onOpenRecent={handleOpenRecent}
         mixerOpen={showMixer()}
@@ -6110,6 +6120,14 @@ export default function App() {
           onChangeTrackSends={handleChangeTrackSends}
           onChangeDucks={handleChangeDucks}
           onClose={() => setShowBuses(false)}
+        />
+      </Show>
+      {/* Graph-synth node editor (Tier 4.1). */}
+      <Show when={showGraphSynths() && session()}>
+        <GraphSynthPanel
+          session={session()!}
+          onChange={handleChangeGraphSynths}
+          onClose={() => setShowGraphSynths(false)}
         />
       </Show>
       {/* Bus FX rack (Tier 3.1) — the shared EffectRack bound to a bus's chain. */}
