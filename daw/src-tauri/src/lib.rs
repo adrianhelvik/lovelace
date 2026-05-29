@@ -522,4 +522,52 @@ mod tests {
         let muted = levels.iter().find(|l| l.track_id == muted_id).unwrap();
         assert!(muted.peaks.iter().all(|&p| p == 0.0));
     }
+
+    /// The waveform a DAW audio clip draws comes from `read_wav_peaks`. Verify
+    /// it reflects a known envelope: a WAV that is loud in its first half and
+    /// silent in its second must produce high early buckets and ~0 late ones.
+    #[test]
+    fn read_wav_peaks_tracks_the_envelope() {
+        let sr = 44100u32;
+        let half = sr as usize; // 1s loud + 1s silent
+        let mut data: Vec<u8> = Vec::with_capacity((half * 2) * 2);
+        for i in 0..(half * 2) {
+            let v: i16 = if i < half {
+                let t = i as f64 / sr as f64;
+                (0.9 * (2.0 * std::f64::consts::PI * 220.0 * t).sin() * 32767.0) as i16
+            } else {
+                0
+            };
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        let data_len = data.len() as u32;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // mono
+        bytes.extend_from_slice(&sr.to_le_bytes());
+        bytes.extend_from_slice(&(sr * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.extend_from_slice(&data);
+
+        let path = std::env::temp_dir().join(format!("lovelace_peaks_{}.wav", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let peaks = read_wav_peaks(path.to_string_lossy().to_string(), 64).expect("peaks");
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(peaks.len(), 64);
+        // Early buckets (loud half) are near full scale...
+        assert!(peaks[5] > 0.5, "early bucket should be loud, got {}", peaks[5]);
+        // ...late buckets (silent half) are ~0.
+        assert!(peaks[60] < 0.05, "late bucket should be silent, got {}", peaks[60]);
+        // Every value is normalised to [0, 1].
+        assert!(peaks.iter().all(|&p| (0.0..=1.0).contains(&p)));
+    }
 }
