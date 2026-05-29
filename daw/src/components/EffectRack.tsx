@@ -22,6 +22,14 @@ interface Props {
   /** Toggle the bypass flag from inside the rack. Optional — when absent,
    *  the banner is read-only. */
   onSetChainBypass?: (bypass: boolean) => void;
+  /** Tier 1.3 — when this track is linked to a shared effect chain, the number
+   *  of tracks sharing it (blast radius). `undefined` / ≤1 ⇒ not shown as
+   *  shared. */
+  sharedChainCount?: number;
+  /** Link this track (+ selection) to a new shared chain. */
+  onLinkChain?: () => void;
+  /** Detach from the shared chain (keep the effects locally). */
+  onUnlinkChain?: () => void;
   onClose: () => void;
 }
 
@@ -220,6 +228,27 @@ export default function EffectRack(props: Props): JSX.Element {
               </span>
             </Show>
           </h2>
+          {/* Tier 1.3 — shared effect chain: when linked, editing this rack
+              updates every track sharing the chain. The badge makes the blast
+              radius visible; the chip links / detaches. */}
+          <Show when={(props.sharedChainCount ?? 0) > 1}>
+            <span
+              class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-(--color-accent)/20 text-(--color-accent-bright) border border-(--color-accent)/40"
+              title={`shared effect chain — edits here update all ${props.sharedChainCount} linked tracks`}
+            >
+              🔗 {props.sharedChainCount} tracks
+            </span>
+          </Show>
+          <Show when={(props.sharedChainCount ?? 0) > 1 && props.onUnlinkChain}>
+            <button class="chip-button hover:chip-button-hover text-[11px]" onClick={() => props.onUnlinkChain!()} title="detach this track from the shared chain (keeps its effects locally)">
+              Make unique
+            </button>
+          </Show>
+          <Show when={(props.sharedChainCount ?? 0) <= 1 && props.onLinkChain && props.effects.length > 0}>
+            <button class="chip-button hover:chip-button-hover text-[11px]" onClick={() => props.onLinkChain!()} title="share this chain — link the selected tracks so editing one updates all">
+              Share chain
+            </button>
+          </Show>
           {/* Inline automation-count badge — sums every param across every
               effect in the chain that carries a ≥2-point curve. Quick read-out
               of "how much automation lives here" without scrolling. */}

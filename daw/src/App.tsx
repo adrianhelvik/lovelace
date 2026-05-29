@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { AutoPoint, Clip, EffectSpec, Marker, Note, Pattern, Section, Session, TempoChange, Track } from "./types";
+import type { AutoPoint, Clip, EffectChain, EffectSpec, Marker, Note, Pattern, Section, Session, TempoChange, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createTrackMeters } from "./trackMeters";
@@ -102,6 +102,27 @@ function propagatePatternNotes(session: Session, patternId: number, notes: Note[
       ...t,
       clips: t.clips.map((c) => (c.pattern_id === patternId ? { ...c, notes } : c)),
     })),
+  };
+}
+
+/** Write `effects` to track `trackId`, chain-aware (Tier 1.3). If the track is
+ *  linked to a shared {@link EffectChain} (`effect_chain_id`), the chain is
+ *  updated and every track referencing it has its `effects` cache re-synced —
+ *  edit-once-update-all for FX, the chain analogue of {@link propagatePatternNotes}.
+ *  Otherwise only the track's own `effects` change. */
+function applyTrackEffects(session: Session, trackId: number, effects: EffectSpec[]): Session {
+  const track = session.tracks.find((t) => t.id === trackId);
+  const cid = track?.effect_chain_id;
+  if (cid != null) {
+    return {
+      ...session,
+      effect_chains: (session.effect_chains ?? []).map((c) => (c.id === cid ? { ...c, effects } : c)),
+      tracks: session.tracks.map((t) => (t.effect_chain_id === cid ? { ...t, effects } : t)),
+    };
+  }
+  return {
+    ...session,
+    tracks: session.tracks.map((t) => (t.id === trackId ? { ...t, effects } : t)),
   };
 }
 
@@ -3176,14 +3197,7 @@ export default function App() {
   }
 
   function setTrackEffects(trackId: number, effects: EffectSpec[]) {
-    setSession((s) =>
-      s
-        ? {
-            ...s,
-            tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, effects } : t)),
-          }
-        : s,
-    );
+    setSession((s) => (s ? applyTrackEffects(s, trackId, effects) : s));
   }
   /** Param tweaks coalesce in undo history. */
   function handleEffectsParamChange(trackId: number, effects: EffectSpec[]) {
@@ -3193,22 +3207,68 @@ export default function App() {
    *  automation view on that track (its `fx:<i>:<j>` index may now be stale). */
   function handleEffectsChainChange(trackId: number, effects: EffectSpec[]) {
     history.beginTransaction();
-    setSession((s) =>
-      s
+    setSession((s) => {
+      if (!s) return s;
+      const next = applyTrackEffects(s, trackId, effects);
+      // Drop a now-stale fx:<i>:<j> automation view on the edited track.
+      return {
+        ...next,
+        tracks: next.tracks.map((t) =>
+          t.id === trackId && t.automation_view?.startsWith("fx:")
+            ? { ...t, automation_view: undefined }
+            : t,
+        ),
+      };
+    });
+  }
+
+  /** Link the current track selection to ONE shared effect chain (Tier 1.3):
+   *  mints an {@link EffectChain} from the focused track's effects and points
+   *  every selected track at it. Editing the chain (via any linked track's rack)
+   *  then updates them all. */
+  function handleLinkTracksToChain(trackId: number) {
+    const s = session();
+    if (!s) return;
+    const ids = new Set<number>(targetTrackIds(trackId));
+    const seed = s.tracks.find((t) => t.id === trackId);
+    if (!seed) return;
+    const cid = nextId((s.effect_chains ?? []).map((c) => c.id));
+    const effects = seed.effects ?? [];
+    const chain: EffectChain = { id: cid, source_name: seed.name, effects };
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
         ? {
-            ...s,
-            tracks: s.tracks.map((t) =>
-              t.id === trackId
-                ? {
-                    ...t,
-                    effects,
-                    automation_view: t.automation_view?.startsWith("fx:") ? undefined : t.automation_view,
-                  }
-                : t,
+            ...cur,
+            effect_chains: [...(cur.effect_chains ?? []), chain],
+            tracks: cur.tracks.map((t) => (ids.has(t.id) ? { ...t, effect_chain_id: cid, effects } : t)),
+          }
+        : cur,
+    );
+    showToast(`Linked ${ids.size} track${ids.size === 1 ? "" : "s"} to a shared FX chain — editing one updates all`, "success");
+  }
+
+  /** Detach a track from its shared chain (Tier 1.3 "make unique"): clears
+   *  `effect_chain_id`, keeping the chain's effects copied on the track so
+   *  subsequent edits stay local. Fans out to the selection. */
+  function handleUnlinkTrackChain(trackId: number) {
+    const ids = new Set<number>(targetTrackIds(trackId));
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              ids.has(t.id) && t.effect_chain_id != null ? { ...t, effect_chain_id: undefined } : t,
             ),
           }
-        : s,
+        : cur,
     );
+  }
+
+  /** How many tracks reference the given effect-chain id (blast-radius label). */
+  function chainTrackCount(chainId: number): number {
+    return session()?.tracks.filter((t) => t.effect_chain_id === chainId).length ?? 0;
   }
 
   function handleToggleMute(trackId: number) {
@@ -5896,6 +5956,17 @@ export default function App() {
                             : cur,
                         );
                       }}
+                      sharedChainCount={
+                        (info() as { master: false; track: Track; idx: number }).track.effect_chain_id != null
+                          ? chainTrackCount((info() as { master: false; track: Track; idx: number }).track.effect_chain_id!)
+                          : 0
+                      }
+                      onLinkChain={() => handleLinkTracksToChain((info() as { master: false; track: Track; idx: number }).track.id)}
+                      onUnlinkChain={
+                        (info() as { master: false; track: Track; idx: number }).track.effect_chain_id != null
+                          ? () => handleUnlinkTrackChain((info() as { master: false; track: Track; idx: number }).track.id)
+                          : undefined
+                      }
                       onClose={() => setEffectRackTrackId(null)}
                     />
                   </Show>
