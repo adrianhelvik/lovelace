@@ -1066,6 +1066,16 @@ pub struct Clip {
     /// older project files loading unchanged.
     #[serde(default)]
     pub locked: bool,
+    /// When set, this is a TRUE audio clip: the string is a sample-valued
+    /// expression — a `file("…")` optionally wrapped in the edit chain
+    /// (trim/fade/normalize/gain/reverse/stretch/pitch) — that plays once,
+    /// linearly, at its recorded pitch, starting at the clip's position. It is
+    /// emitted as `sample <id> = <audio>` + `<id> at beat(start)`, NOT as a
+    /// note-triggered pattern, so `notes` is ignored for an audio clip. `None`
+    /// → an ordinary note/MIDI clip. `#[serde(default)]` keeps older projects
+    /// loading unchanged.
+    #[serde(default)]
+    pub audio: Option<String>,
 }
 
 impl Default for Clip {
@@ -1086,6 +1096,7 @@ impl Default for Clip {
             color: None,
             comment: None,
             locked: false,
+            audio: None,
         }
     }
 }
@@ -1490,6 +1501,54 @@ impl Session {
 
         let total_song_beats = max_bars as f64 * beats_per_bar;
 
+        // ── Audio clips (Clip.audio) → deduped `sample` decls + `at` placements.
+        // Each audio clip is a sample-valued expression (a `file("…")` optionally
+        // wrapped in the trim/fade/normalize/gain/reverse/stretch/pitch edit
+        // chain) played once, linearly, at its recorded pitch. Identical source
+        // expressions share one `sample` decl — a take placed at several
+        // positions becomes one decl and many `at`s, mirroring the language
+        // model. The decls are emitted with the synths below; the placements are
+        // appended to the section body on their OWN lines (a `track + sample` is
+        // a type error, so they are not `+`-joined with track refs). Muted /
+        // un-soloed tracks contribute nothing.
+        // A track is "pure audio" when it has clips and every one is an audio
+        // clip: it emits ONLY `sample` decls + `at` placements, and is excluded
+        // from the synth/pattern/track/section-ref machinery (which would emit a
+        // `track` referencing a synth we never declared). A track that MIXES
+        // note and audio clips is not pure-audio: its note clips take the normal
+        // path and its audio clips are still placed by the pass below.
+        let is_pure_audio = |t: &Track| -> bool {
+            !t.clips.is_empty() && t.clips.iter().all(|c| c.audio.is_some())
+        };
+        let mut audio_sample_decls: Vec<(String, String)> = Vec::new();
+        let mut audio_expr_ident: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let mut audio_placements: Vec<String> = Vec::new();
+        for t in self.tracks.iter().filter(|t| !t.is_group && track_active(t)) {
+            let mut clips: Vec<&Clip> = t.clips.iter().filter(|c| c.audio.is_some()).collect();
+            clips.sort_by(|a, b| {
+                a.start_bars
+                    .partial_cmp(&b.start_bars)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for c in clips {
+                let expr = c.audio.as_deref().unwrap_or("").trim();
+                if expr.is_empty() {
+                    continue;
+                }
+                let ident = if let Some(id) = audio_expr_ident.get(expr) {
+                    id.clone()
+                } else {
+                    let id = format!("clip_{}", audio_sample_decls.len());
+                    audio_expr_ident.insert(expr.to_string(), id.clone());
+                    audio_sample_decls.push((id.clone(), expr.to_string()));
+                    id
+                };
+                let start_beats = c.start_bars * beats_per_bar;
+                audio_placements.push(format!("{} at beat({})", ident, format_float(start_beats)));
+            }
+        }
+
         let mut buf = String::new();
 
         // Plugin imports first, so the devices they bring in are in scope for
@@ -1555,6 +1614,12 @@ impl Session {
             if graph_synth_names.contains(synth_ident.as_str()) {
                 continue;
             }
+            // A pure-audio track has no instrument to emit — its clips become
+            // `sample` decls + `at` placements below. Emitting `synth s_X { out
+            // = }` for it would be invalid.
+            if is_pure_audio(t) {
+                continue;
+            }
             let mut body = t.instrument.clone();
             if !t.fx_bypass {
                 for fx in self.track_effects(t).iter().filter(|fx| fx.enabled) {
@@ -1563,6 +1628,15 @@ impl Session {
                 }
             }
             buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, body));
+        }
+
+        // Audio-clip sources: one `sample <id> = <expr>` per distinct source
+        // (collected/deduped above), declared before the section that places it.
+        for (ident, expr) in &audio_sample_decls {
+            buf.push_str(&format!("sample {} = {}\n", ident, expr));
+        }
+        if !audio_sample_decls.is_empty() {
+            buf.push('\n');
         }
 
         // Tier 4.1: graph synths WITHOUT a preserved region (UI-authored / added
@@ -1617,7 +1691,7 @@ impl Session {
         let track_plans: Vec<(&Track, Option<Vec<(f64, u32)>>)> = self
             .tracks
             .iter()
-            .filter(|t| !t.is_group)
+            .filter(|t| !t.is_group && !is_pure_audio(t))
             .map(|t| (t, reuse_plan(t)))
             .collect();
 
@@ -1890,7 +1964,7 @@ impl Session {
         // Build a placeholder synth+pattern+track for an all-silent section
         // so the parser still has something to render when everything is
         // muted (and no track is soloed) and the metronome is off.
-        let section_body = if section_lines.is_empty() {
+        let mut section_body = if section_lines.is_empty() && audio_placements.is_empty() {
             buf.push_str(&format!(
                 "synth s_silent {{\n  out = sine(@pitch)\n}}\n\n\
                  pattern p_silent = {{\n  r:{}bars\n}}\n\n\
@@ -1901,6 +1975,16 @@ impl Session {
         } else {
             section_lines.join("\n  + ")
         };
+        // Audio-clip placements follow the `+`-joined track refs on their own
+        // lines (a `track + sample` is a type error, so they can't be joined
+        // with `+`). For a pure-audio section, `section_body` starts empty and
+        // becomes just the placements.
+        for placement in &audio_placements {
+            if !section_body.is_empty() {
+                section_body.push_str("\n  ");
+            }
+            section_body.push_str(placement);
+        }
 
         buf.push_str(&format!(
             "section main {{\n  {}\n}}\n\n",
@@ -2860,6 +2944,36 @@ mod tests {
     use super::*;
     use lovelace::{render_to_samples, Parser, RenderConfig};
 
+    /// Write a short mono 16-bit sine WAV so audio-clip emit tests can render
+    /// `file("…")` through the real runtime.
+    fn write_test_wav(path: &std::path::Path, freq: f64, secs: f64) {
+        let sr = 44100.0;
+        let n = (sr * secs) as usize;
+        let mut data = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            let t = i as f64 / sr;
+            let v = (0.5 * (2.0 * std::f64::consts::PI * freq * t).sin() * 32767.0) as i16;
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        let data_len = data.len() as u32;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&(sr as u32).to_le_bytes());
+        bytes.extend_from_slice(&(sr as u32 * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.extend_from_slice(&data);
+        std::fs::write(path, bytes).expect("write test wav");
+    }
+
     fn three_note_session() -> Session {
         Session {
             bpm: 120.0,
@@ -2957,6 +3071,7 @@ mod tests {
                         },
                     ],
                     comment: None,
+                    audio: None,
                 }],
             }],
         }
@@ -3012,6 +3127,83 @@ mod tests {
             .unwrap_or_else(|e| panic!("render synthesized bus: {e}\n--- emitted ---\n{lace}"));
         let max_amp = samples.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
         assert!(max_amp > 0.001, "synthesized-bus program rendered silent (max {max_amp})");
+    }
+
+    #[test]
+    fn audio_clips_emit_as_deduped_sample_decls_and_at_placements() {
+        // A pure-audio track with TWO clips of the SAME source at different bars
+        // must emit ONE `sample` decl (deduped) + two `at beat(...)` placements,
+        // and NOT emit a synth for the track. It must parse and render.
+        let dir = std::env::temp_dir().join(format!("lovelace_emit_clip_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_test_wav(&dir.join("tone.wav"), 330.0, 0.2);
+
+        let mut s = three_note_session();
+        s.tracks[0].clips = vec![
+            Clip { id: 10, start_bars: 0.0, length_bars: 1.0, audio: Some("file(\"tone.wav\")".into()), ..Default::default() },
+            Clip { id: 11, start_bars: 1.0, length_bars: 1.0, audio: Some("file(\"tone.wav\")".into()), ..Default::default() },
+        ];
+
+        let lace = s.to_lace().expect("emit audio clips");
+        assert_eq!(lace.matches("sample clip_0 =").count(), 1, "expected one deduped sample decl:\n{lace}");
+        assert!(!lace.contains("clip_1"), "identical sources must share one decl:\n{lace}");
+        assert!(lace.contains("sample clip_0 = file(\"tone.wav\")"), "missing sample decl:\n{lace}");
+        // 1 bar = 4 beats, so the two clips land at beat 0 and beat 4.
+        assert!(lace.contains("clip_0 at beat(0"), "missing placement at beat 0:\n{lace}");
+        assert!(lace.contains("clip_0 at beat(4"), "missing placement at beat 4:\n{lace}");
+        // The pure-audio track's instrument must NOT be emitted as a synth.
+        assert!(!lace.contains("lpf(1000, 0.5)"), "pure-audio track must not emit its instrument:\n{lace}");
+
+        let parse = Parser::parse(&lace);
+        assert!(parse.errors.is_empty(), "emitted lace failed to parse: {:?}\n{lace}", parse.errors);
+
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None };
+        let samples = lovelace::render_to_samples_with_base(&lace, &dir, &cfg)
+            .unwrap_or_else(|e| panic!("render audio clips: {e}\n{lace}"));
+        let max_amp = samples.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+        assert!(max_amp > 0.001, "audio clips rendered silent\n{lace}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_clip_coexists_with_a_note_track() {
+        // A note track AND a pure-audio track in one session: the note track
+        // emits its synth+pattern, the audio track emits a sample decl +
+        // placement, the section body `+`-joins the note track then carries the
+        // placement on its own line. Parses and renders to non-silent audio.
+        let dir = std::env::temp_dir().join(format!("lovelace_emit_mixed_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_test_wav(&dir.join("tone.wav"), 330.0, 0.2);
+
+        let mut s = three_note_session(); // track 1 = note track ("lead")
+        let mut audio_track = s.tracks[0].clone();
+        audio_track.id = 2;
+        audio_track.name = "vox".into();
+        audio_track.instrument = String::new();
+        audio_track.clips = vec![Clip {
+            id: 20,
+            start_bars: 0.0,
+            length_bars: 1.0,
+            audio: Some("file(\"tone.wav\")".into()),
+            ..Default::default()
+        }];
+        s.tracks.push(audio_track);
+
+        let lace = s.to_lace().expect("emit mixed");
+        assert!(lace.contains("sample clip_0 = file(\"tone.wav\")"), "missing audio clip decl:\n{lace}");
+        assert!(lace.contains("clip_0 at beat(0"), "missing placement:\n{lace}");
+        // The note track still emits its pattern-driven content.
+        assert!(lace.contains("lpf(1000, 0.5)"), "note track instrument should still emit:\n{lace}");
+
+        let parse = Parser::parse(&lace);
+        assert!(parse.errors.is_empty(), "mixed lace failed to parse: {:?}\n{lace}", parse.errors);
+
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None };
+        let samples = lovelace::render_to_samples_with_base(&lace, &dir, &cfg)
+            .unwrap_or_else(|e| panic!("render mixed: {e}\n{lace}"));
+        let max_amp = samples.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+        assert!(max_amp > 0.001, "mixed program rendered silent\n{lace}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3454,6 +3646,7 @@ mod tests {
                             attributes: std::collections::BTreeMap::new(),
                         }],
                         comment: None,
+                        audio: None,
                     }],
                 },
                 Track {
@@ -3517,6 +3710,7 @@ mod tests {
                             },
                         ],
                         comment: None,
+                        audio: None,
                     }],
                 },
             ],
@@ -3680,6 +3874,7 @@ mod tests {
                             attributes: std::collections::BTreeMap::new(),
                         }],
                         comment: None,
+                        audio: None,
                     },
                     Clip {
                         id: 2,
@@ -3704,6 +3899,7 @@ mod tests {
                             attributes: std::collections::BTreeMap::new(),
                         }],
                         comment: None,
+                        audio: None,
                     },
                 ],
             }],
@@ -3819,6 +4015,7 @@ mod tests {
                             attributes: std::collections::BTreeMap::new(),
                         }],
                         comment: None,
+                        audio: None,
                     },
                     Clip {
                         id: 2,
@@ -3843,6 +4040,7 @@ mod tests {
                             attributes: std::collections::BTreeMap::new(),
                         }],
                         comment: None,
+                        audio: None,
                     },
                 ],
             }],
@@ -3895,6 +4093,7 @@ mod tests {
                 Note { pitch: 72, start_beats: 1.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
             ],
             comment: None,
+            audio: None,
         }];
         let lace = session.to_lace().expect("polyphonic clip must emit");
         // At least 4 lanes: the 3-note chord forces 3, and the C5 melody note
@@ -4529,6 +4728,7 @@ mod tests {
                     muted: false,
                     notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel, muted: false, attributes: std::collections::BTreeMap::new() }],
                     comment: None,
+                    audio: None,
                 }],
             }],
         };
@@ -4625,6 +4825,7 @@ mod tests {
                         attributes: std::collections::BTreeMap::new(),
                     }],
                     comment: None,
+                    audio: None,
                 }],
             }],
         };
@@ -5004,6 +5205,7 @@ mod tests {
                 color: None,
                 muted: false,
                 comment: None,
+                audio: None,
             },
             Clip {
                 id: 2,
@@ -5021,6 +5223,7 @@ mod tests {
                 color: None,
                 muted: true,
                 comment: None,
+                audio: None,
             },
         ];
         let lace = session.to_lace().expect("emit");

@@ -160,3 +160,24 @@ fn clip_composes_with_the_edit_chain() {
         "editing must preserve the clip's pitch"
     );
 }
+
+#[test]
+fn clip_coexists_with_a_note_track_in_one_section() {
+    // Pins the emit contract the DAW relies on: in one section, note-track refs
+    // are `+`-joined, and audio-clip `at` placements follow on their OWN lines
+    // (NOT `+`-joined — `track + sample` is a type error). The emitter must
+    // produce exactly this shape.
+    let dir = temp_dir("mixed");
+    write_sine_wav(&dir, "tone.wav", 330.0, 0.2);
+    let prog = "synth Bass = saw(110hz) -> adsr(0.01, 0.05, 0.7, 0.1)\n\
+                pattern p = { C2:1 C2:1 }\n\
+                track t { Bass plays p }\n\
+                sample v = file(\"tone.wav\")\n\
+                song s { section m { t:1bars\n  v at beat(2) } }\n\
+                play(s)\n";
+    let cfg = RenderConfig { sample_rate: SR, duration_seconds: 2.0, channels: 2, rng_seed: None };
+    let samples = render_to_samples_with_base(prog, &dir, &cfg).expect("mixed section should render");
+    // Note track sounds early; audio clip at beat 2 (t=1.0s).
+    assert!(window_rms(&samples, 0.0, 0.4) > 0.005, "note track should sound");
+    assert!(window_rms(&samples, 1.0, 1.18) > 0.005, "audio clip should sound at beat 2");
+}

@@ -57,6 +57,13 @@ export interface Clip {
    *  with the track-level lock; either being set freezes the clip. Cosmetic
    *  flag; playback is unaffected. */
   locked?: boolean;
+  /** When set, this is a TRUE audio clip: a sample-valued expression — a
+   *  `file("…")` optionally wrapped in the edit chain (trim/fade/normalize/
+   *  gain/reverse/stretch/pitch, see {@link file ./warp.ts}) — that plays once,
+   *  linearly, at its recorded pitch, starting at the clip's position. Emitted
+   *  as `sample <id> = <audio>` + `<id> at beat(start)`, NOT as a note pattern,
+   *  so `notes` is ignored for an audio clip. `undefined` → a note/MIDI clip. */
+  audio?: string;
 }
 
 export interface EffectSpec {

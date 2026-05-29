@@ -168,6 +168,7 @@ pub fn default_session() -> Session {
                     },
                 ],
                 comment: None,
+                audio: None,
             }],
         }],
     }

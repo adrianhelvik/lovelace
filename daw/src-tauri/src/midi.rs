@@ -403,6 +403,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
                 muted: false,
                 notes,
                 comment: None,
+                audio: None,
             }],
             muted: false,
             solo: false,
@@ -629,6 +630,7 @@ mod tests {
                             Note { pitch: 67, start_beats: 2.0, length_beats: 2.0, velocity: 0.25, muted: false, attributes: std::collections::BTreeMap::new() },
                         ],
                         comment: None,
+                        audio: None,
                     }],
                 },
                 Track {
@@ -676,6 +678,7 @@ mod tests {
                             muted: false,
                             notes: vec![Note { pitch: 36, start_beats: 0.0, length_beats: 4.0, velocity: 0.9, muted: false, attributes: std::collections::BTreeMap::new() }],
                             comment: None,
+                            audio: None,
                         },
                         Clip {
                             id: 3,
@@ -693,6 +696,7 @@ mod tests {
                             muted: true, // muted clip → its note must be skipped
                             notes: vec![Note { pitch: 38, start_beats: 0.0, length_beats: 4.0, velocity: 0.9, muted: false, attributes: std::collections::BTreeMap::new() }],
                             comment: None,
+                            audio: None,
                         },
                     ],
                 },
@@ -786,6 +790,7 @@ mod tests {
                     muted: false,
                     notes: vec![Note { pitch: 69, start_beats: 0.5, length_beats: 0.5, velocity: 0.5, muted: false, attributes: std::collections::BTreeMap::new() }],
                     comment: None,
+                    audio: None,
                 }],
             }],
         };
