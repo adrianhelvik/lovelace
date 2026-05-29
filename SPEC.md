@@ -520,19 +520,45 @@ piece name {
 
 ### 4.11 Audio Files
 
-Load and process audio files:
+Load an audio file with `file("path")`. The result is a *sample* value that can
+be used as a track instrument (each note retriggers it) or warped.
 
 ```lovelace
-audio name = file("path")
-
-// With processing chain
-audio vocal_sliced = file("samples/vocal.wav")
-  -> slice(mode: transient, sensitivity: 0.6)
-
-audio pad_layer = file("samples/pad.wav")
-  -> stretch(factor: 2.0)
-  -> reverb(size: 0.8)
+// A vocal take bounced out of a DAW, played as an instrument.
+synth Vox = file("samples/vocal.wav") -> adsr(0.0, 0.0, 1.0, 0.1)
 ```
+
+When a sample is used as an instrument it plays back **re-pitched per note,
+relative to C4** (MIDI 60): a note at C4 sounds at the sample's recorded pitch,
+C5 an octave up, C3 an octave down. This lets an imported clip be played
+melodically from the piano roll (and chopped/flipped).
+
+#### Warping — `stretch` and `pitch`
+
+Two functions transform a sample into a new sample, the building blocks for
+fitting a recording into a song. Both take the sample first and compose freely:
+
+```lovelace
+stretch(sample, factor)    // change length, PRESERVE pitch (WSOLA)
+pitch(sample, semitones)   // change pitch, PRESERVE length
+```
+
+- `stretch(s, 2.0)` plays twice as long without dropping in pitch — fit a vocal
+  to tempo without "chipmunking" it. `factor > 1` is longer/slower, `< 1`
+  shorter/faster. Clamped to `0.25`–`4.0`.
+- `pitch(s, -3)` transposes down three semitones while keeping the same length;
+  `+12` is an octave up. Clamped to `±24` semitones.
+
+```lovelace
+// Slow a loop to 1.5× and drop it a tone, then play it as an instrument.
+synth Loop = pitch(stretch(file("samples/loop.wav"), 1.5), -2)
+  -> adsr(0.0, 0.0, 1.0, 0.1)
+```
+
+`stretch` uses WSOLA time-scale modification (Verhelst & Roelands, ICASSP 1993;
+DAFX 2nd ed. §7.4); `pitch` is the stretch-then-resample combination (DAFX
+§7.2). In the DAW, a sample track's context menu exposes both as **Transpose**
+and **Stretch** rows that rewrite the instrument expression.
 
 ### 4.12 One-Shot Samples
 

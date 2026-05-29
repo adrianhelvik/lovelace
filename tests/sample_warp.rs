@@ -98,6 +98,29 @@ fn sample_instrument_plays_imported_audio_at_its_own_pitch() {
 }
 
 #[test]
+fn sample_repitches_per_note_relative_to_c4() {
+    // A 220 Hz clip triggered at C4 plays at its recorded pitch; an octave up
+    // (C5) doubles it to ~440 Hz. This is what makes a sample playable like an
+    // instrument from the piano roll (and underpins chop-and-flip).
+    let dir = temp_dir("repitch");
+    write_sine_wav(&dir, "tone.wav", 220.0, 1.0);
+
+    let cfg = RenderConfig { sample_rate: SR, duration_seconds: 1.0, channels: 2, rng_seed: None };
+    let prog = "synth Vox = file(\"tone.wav\") -> adsr(0.0, 0.0, 1.0, 0.0)\n\
+                pattern p = { C5:1 }\n\
+                track t { Vox plays p }\n\
+                song s { section m { t } }\n\
+                play(s)\n";
+    let samples = render_to_samples_with_base(prog, &dir, &cfg).expect("render");
+    let mono = left_channel(&samples);
+    let spectrum = compute_spectrum(&mono, SR);
+    assert!(
+        find_dominant_near(&spectrum, 440.0, 30.0).is_some(),
+        "a 220 Hz clip played an octave above its C4 root should sound ~440 Hz"
+    );
+}
+
+#[test]
 fn pitch_shift_transposes_without_changing_length() {
     let dir = temp_dir("pitch");
     write_sine_wav(&dir, "tone.wav", 220.0, 1.0);

@@ -21,7 +21,17 @@ pub struct Sampler {
     looping: bool,
     /// Sample rate for resampling.
     target_sample_rate: f64,
+    /// Frequency (Hz) at which the sample plays back unaltered (rate 1.0).
+    /// When a voice sets `"freq"` per note, the playback rate becomes
+    /// `freq / root_freq`, so the sample is re-pitched relative to this root —
+    /// letting an imported clip be played melodically across the keyboard.
+    /// Defaults to C4 (MIDI 60), the note the DAW pre-fills as a sample's
+    /// trigger, so a clip triggered at C4 sounds at its recorded pitch.
+    root_freq: f64,
 }
+
+/// C4 (MIDI 60) in Hz: `440 * 2^((60 - 69) / 12)`.
+const ROOT_C4_HZ: f64 = 261.625_565_300_598_6;
 
 impl Sampler {
     /// Create a new sampler with the given sample data.
@@ -34,6 +44,7 @@ impl Sampler {
             rate: 1.0,
             looping: false,
             target_sample_rate: 44100.0,
+            root_freq: ROOT_C4_HZ,
         }
     }
 
@@ -118,6 +129,13 @@ impl Processor for Sampler {
             }
             "gain" | "volume" => self.gain = value as f64,
             "rate" | "speed" => self.rate = value as f64,
+            // Per-note pitch: a voice sets the note frequency; re-pitch the
+            // sample relative to its root so it plays melodically.
+            "freq" => {
+                if value > 0.0 {
+                    self.rate = value as f64 / self.root_freq;
+                }
+            }
             "loop" | "looping" => self.looping = value > 0.5,
             "stop" => {
                 if value > 0.5 {

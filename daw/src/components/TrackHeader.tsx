@@ -4,6 +4,12 @@ import type { UserEffectChain } from "../effects";
 import type { EffectSpec, Track } from "../types";
 import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
+import {
+  parseSampleWarp,
+  nudgeSampleTranspose,
+  resetSampleTranspose,
+  setSampleStretch,
+} from "../warp";
 import { showToast } from "../toasts";
 
 /** Quick-pick emoji icons for the track-header icon menu. Curated for music
@@ -177,14 +183,19 @@ export default function TrackHeader(props: Props): JSX.Element {
    *  `file(` — the shape produced by 'Load sample…'. The header swaps the
    *  generic '♪' chip for a 🎵 badge and the menu offers 'Replace sample…'
    *  instead of 'Load sample…'. */
+  // The warp state (path + transpose + stretch) parsed from the instrument
+  // expression, or null when this isn't a sample track. Routed through the
+  // shared `parseSampleWarp` so it still recognises warped instruments —
+  // `pitch(stretch(file("…"), F), S)` — not just a bare leading `file(`.
+  const sampleWarp = () => parseSampleWarp(props.track.instrument);
   const sampleFilename = () => {
-    const m = props.track.instrument.match(/^\s*file\s*\(\s*"((?:[^"\\]|\\.)+)"/);
-    if (!m) return null;
-    const path = m[1]!.replace(/\\(.)/g, "$1");
+    const w = sampleWarp();
+    if (!w) return null;
+    const path = w.path.replace(/\\(.)/g, "$1");
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     return slash >= 0 ? path.slice(slash + 1) : path;
   };
-  const isSampleInstrument = () => sampleFilename() !== null;
+  const isSampleInstrument = () => sampleWarp() !== null;
   // A param is "automated" once its curve has ≥2 points — the emitter then uses
   // the curve instead of the static slider value, so the slider is shown dim.
   const volAutomated = () => (props.track.automation?.volume?.length ?? 0) >= 2;
@@ -287,6 +298,38 @@ export default function TrackHeader(props: Props): JSX.Element {
         isSampleInstrument() ? "Replace sample…" : "Load sample…",
         () => props.onLoadSample(),
         { hint: isSampleInstrument() ? (sampleFilename() ?? "WAV") : "WAV" },
+      ),
+      // Warp controls — only for a single sample track. `pitch` transposes the
+      // clip without changing its length; `stretch` fits it to tempo without
+      // changing pitch (WSOLA in the runtime). Both rewrite the instrument
+      // expression via the shared warp helper, which round-trips cleanly.
+      !multi && isSampleInstrument() && menuButtons(
+        "Transpose",
+        [
+          { label: "−12", title: "octave down", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -12)) },
+          { label: "−7", title: "down a fifth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -7)) },
+          { label: "−5", title: "down a fourth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -5)) },
+          { label: "−2", title: "down a tone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -2)) },
+          { label: "−1", title: "down a semitone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -1)) },
+          { label: "0", title: "reset to recorded pitch", onSelect: () => props.onChangeInstrument(resetSampleTranspose(props.track.instrument)) },
+          { label: "+1", title: "up a semitone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 1)) },
+          { label: "+2", title: "up a tone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 2)) },
+          { label: "+5", title: "up a fourth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 5)) },
+          { label: "+7", title: "up a fifth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 7)) },
+          { label: "+12", title: "octave up", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 12)) },
+        ],
+        { hint: (() => { const s = sampleWarp()?.semitones ?? 0; return s === 0 ? "recorded pitch" : `${s > 0 ? "+" : ""}${s} st`; })() },
+      ),
+      !multi && isSampleInstrument() && menuButtons(
+        "Stretch",
+        [
+          { label: "0.5×", title: "half length (faster), pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 0.5)) },
+          { label: "0.75×", title: "shorter, pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 0.75)) },
+          { label: "1×", title: "original length", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 1)) },
+          { label: "1.5×", title: "longer, pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 1.5)) },
+          { label: "2×", title: "double length (slower), pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 2)) },
+        ],
+        { hint: (() => { const f = sampleWarp()?.factor ?? 1; return f === 1 ? "original length" : `${f}×`; })() },
       ),
       !multi && menuItem("Save instrument as preset…", () => props.onSaveAsPreset()),
       !multi && clipCount > 0 && menuItem(
