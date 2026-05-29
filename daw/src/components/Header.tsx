@@ -14,6 +14,7 @@ interface Props {
   onExportMidi: () => void;
   onShowShortcuts: () => void;
   onShowProjectInfo: () => void;
+  onShowSections: () => void;
   /** Most-recent-first list of project file paths. Empty hides the menu. */
   recents: string[];
   /** Open a recent project at `path` (no file dialog). */
@@ -163,6 +164,13 @@ export default function Header(props: Props): JSX.Element {
           title="show the mixer (M)"
         >
           Mixer
+        </button>
+        <button
+          class="chip-button hover:chip-button-hover"
+          onClick={props.onShowSections}
+          title="sections — per-section mix overrides (verse/chorus levels, pans, transpose, swing)"
+        >
+          Sections
         </button>
         <button
           class="chip-button hover:chip-button-hover w-7"

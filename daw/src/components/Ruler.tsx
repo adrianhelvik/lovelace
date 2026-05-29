@@ -1,5 +1,5 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
-import type { Marker, TempoChange } from "../types";
+import type { Marker, Section, TempoChange } from "../types";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { timeRangeLabels } from "../timeEdit";
 import { CLIP_COLORS } from "./PianoRoll";
@@ -48,6 +48,11 @@ interface Props {
   onEditTempoChange: (bar: number, bpm: number, timeSig: [number, number] | undefined) => void;
   onDeleteTempoChange: (bar: number) => void;
   onMoveTempoChange: (oldBar: number, newBar: number) => void;
+  /** Authored sections (Tier 2.2), drawn as faint named bands. Read-only here;
+   *  editing happens in the Sections panel. */
+  sections: Section[];
+  /** Open the Sections panel (clicking a section band). */
+  onOpenSections: () => void;
 }
 
 /** Parse a `"n/d"` time-signature string → `[n, d]`, or `undefined` if blank /
@@ -387,6 +392,25 @@ export default function Ruler(props: Props): JSX.Element {
         }}
       </Show>
 
+      {/* Section bands (Tier 2.2) — faint named spans; click opens the Sections
+          panel. Drawn before markers/tempo so flags sit on top. */}
+      <For each={props.sections}>
+        {(sec) => (
+          <div
+            class="absolute top-3.5 bottom-3 flex items-end pointer-events-auto cursor-pointer border-l border-(--color-accent)/40 bg-(--color-accent)/8 hover:bg-(--color-accent)/15"
+            style={{ left: `${sec.start_bar * pxPerBar()}px`, width: `${sec.length_bars * pxPerBar()}px` }}
+            title={`section "${sec.name}" — bars ${sec.start_bar + 1}–${sec.start_bar + sec.length_bars} (click to edit per-section mix)`}
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onOpenSections();
+            }}
+          >
+            <span class="px-1 text-[9px] leading-tight text-(--color-accent-bright) font-medium truncate pointer-events-none">
+              {sec.name}
+            </span>
+          </div>
+        )}
+      </For>
       {/* Marker flags */}
       <For each={props.markers}>
         {(m) => (

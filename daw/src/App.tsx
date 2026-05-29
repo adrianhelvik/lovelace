@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { AutoPoint, Clip, EffectSpec, Marker, Note, Pattern, Session, TempoChange, Track } from "./types";
+import type { AutoPoint, Clip, EffectSpec, Marker, Note, Pattern, Section, Session, TempoChange, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createTrackMeters } from "./trackMeters";
@@ -42,6 +42,7 @@ import EffectRack from "./components/EffectRack";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import AutomationOverlay from "./components/AutomationOverlay";
 import ProjectInfoOverlay from "./components/ProjectInfoOverlay";
+import SectionsPanel from "./components/SectionsPanel";
 import ClipFinder from "./components/ClipFinder";
 import PatternManager from "./components/PatternManager";
 import Mixer from "./components/Mixer";
@@ -213,6 +214,7 @@ export default function App() {
   }
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
+  const [showSections, setShowSections] = createSignal(false);
   const [showClipFinder, setShowClipFinder] = createSignal(false);
   const [showPatternManager, setShowPatternManager] = createSignal(false);
   const [followPlayhead, setFollowPlayhead] = createSignal(true);
@@ -4163,6 +4165,15 @@ export default function App() {
     commitTempoChanges(next);
   }
 
+  // --- Tier 2.2: sections (per-section mix overrides) --------------------
+  /** Persist the section list (the panel owns all mutation), kept sorted by
+   *  start bar. One undo step. */
+  function handleChangeSections(next: Section[]) {
+    history.beginTransaction();
+    const sorted = [...next].sort((a, b) => a.start_bar - b.start_bar);
+    setSession((s) => (s ? { ...s, sections: sorted } : s));
+  }
+
   function handleToggleClipMute(clipId: number) {
     history.beginTransaction();
     setSession((s) =>
@@ -5099,6 +5110,7 @@ export default function App() {
         onExportMidi={handleExportMidi}
         onShowShortcuts={() => setShowShortcuts(true)}
         onShowProjectInfo={() => setShowProjectInfo(true)}
+        onShowSections={() => setShowSections(true)}
         recents={recents()}
         onOpenRecent={handleOpenRecent}
         mixerOpen={showMixer()}
@@ -5292,6 +5304,8 @@ export default function App() {
                 onEditTempoChange={handleEditTempoChange}
                 onDeleteTempoChange={handleDeleteTempoChange}
                 onMoveTempoChange={handleMoveTempoChange}
+                sections={session()?.sections ?? []}
+                onOpenSections={() => setShowSections(true)}
                 onAddTrack={handleAddTrack}
                 onAddSampleTrack={handleAddSampleTrack}
                 onRenameTrack={handleRenameTrack}
@@ -5961,6 +5975,15 @@ export default function App() {
               arrangementScrollEl.scrollLeft = Math.max(0, targetBeat * pixelsPerBeat());
             });
           }}
+        />
+      </Show>
+      {/* Sections panel (Tier 2.2) — per-section mix overrides. */}
+      <Show when={showSections() && session()}>
+        <SectionsPanel
+          session={session()!}
+          onChange={handleChangeSections}
+          onSeekBar={(bar) => handleSeek(bar * beatsPerBar())}
+          onClose={() => setShowSections(false)}
         />
       </Show>
       {/* Master automation panel — a floating curve editor scoped to a master
