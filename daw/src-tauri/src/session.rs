@@ -3207,6 +3207,55 @@ mod tests {
     }
 
     #[test]
+    fn audio_clip_gesture_outcome_renders_at_its_position() {
+        // The end-to-end backend outcome of the DAW "Add audio clip…" gesture:
+        // it builds exactly this Session — a pure-audio track holding one clip
+        // whose `audio` is `file("<abs path>")` (escaped as the UI escapes it),
+        // placed at a bar. Here we assert that Session emits and RENDERS to
+        // real audio at the clip's position (silent before, sounding from it).
+        // The only parts not exercised are the OS file dialog and the on-screen
+        // waveform draw — both verified separately (read_wav_peaks test + live
+        // menu check).
+        let dir = std::env::temp_dir().join(format!("lovelace_gesture_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("take.wav");
+        write_test_wav(&wav, 330.0, 0.3);
+
+        // Mirror handleAddAudioClip: absolute path, escaped, wrapped in file().
+        let path = wav.to_string_lossy().to_string();
+        let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+        let audio = format!("file(\"{escaped}\")");
+
+        let mut s = three_note_session();
+        // Place the clip at bar 0.5 → beat 2 → t=1.0s at 120 BPM.
+        s.tracks[0].clips = vec![Clip {
+            id: 30,
+            start_bars: 0.5,
+            length_bars: 1.0,
+            audio: Some(audio),
+            ..Default::default()
+        }];
+
+        let lace = s.to_lace().expect("emit gesture session");
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None };
+        let samples = render_to_samples(&lace, &cfg)
+            .unwrap_or_else(|e| panic!("render gesture session: {e}\n{lace}"));
+
+        let sr = 44100.0_f64;
+        let rms = |from_s: f64, to_s: f64| -> f32 {
+            let from = (from_s * sr) as usize * 2;
+            let to = ((to_s * sr) as usize * 2).min(samples.len());
+            if from >= to { return 0.0; }
+            let win = &samples[from..to];
+            (win.iter().map(|&x| x * x).sum::<f32>() / win.len() as f32).sqrt()
+        };
+        // Silent before the clip (t<1.0s), audible right after it starts.
+        assert!(rms(0.1, 0.9) < 1e-3, "should be silent before the clip, got {}", rms(0.1, 0.9));
+        assert!(rms(1.0, 1.28) > 0.01, "clip should sound from its position, got {}", rms(1.0, 1.28));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn tier31_modified_bus_emits_from_model_not_verbatim() {
         // Tier 3.1: a bus that came from import (has a verbatim `source`) but was
         // flagged `modified` must emit from the MODEL fields, not the stale
