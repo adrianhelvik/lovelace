@@ -118,6 +118,10 @@ interface Props {
   onSetAutomationView: (trackId: number, param: string | undefined) => void;
   /** Set per-track timing offset (beats; -ve = earlier, +ve = later). */
   onChangeTrackDelay: (trackId: number, delayBeats: number) => void;
+  /** Set / clear a track's swing override (0..1; `undefined` inherits global). */
+  onChangeTrackSwing: (trackId: number, swing: number | undefined) => void;
+  /** Session-global swing (0..1) — the inherited default shown per track. */
+  sessionSwing: number;
   /** When true, page-flip horizontal scroll to keep the playhead in view
    *  during playback. When false, the user owns the scroll position. */
   followPlayhead: boolean;
@@ -453,6 +457,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         onSetAutomationView={(param) => props.onSetAutomationView(track.id, param)}
                         automationView={track.automation_view}
                         onChangeDelay={(b) => props.onChangeTrackDelay(track.id, b)}
+                        onChangeSwing={(s) => props.onChangeTrackSwing(track.id, s)}
+                        sessionSwing={props.sessionSwing}
                         bpm={props.bpm}
                         onDropInstrument={(expr) => props.onDropInstrument(track.id, expr)}
                         onDropEffect={(kind) => props.onDropEffect(track.id, kind)}

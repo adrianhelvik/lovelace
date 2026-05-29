@@ -3367,6 +3367,14 @@ export default function App() {
     patchTracks(targetTrackIds(trackId), () => ({ delay_beats: v }));
   }
 
+  /** Set / clear a track's per-track swing override (Tier 1.4). `undefined`
+   *  clears it so the track inherits the session-global swing. Fans out to the
+   *  whole selection when the clicked track is part of one. */
+  function handleChangeTrackSwing(trackId: number, swing: number | undefined) {
+    history.beginTransaction();
+    patchTracks(targetTrackIds(trackId), () => ({ swing }));
+  }
+
   function handleChangeTranspose(trackId: number, transpose: number) {
     history.beginTransaction();
     const clamped = Math.max(-48, Math.min(48, Math.round(transpose)));
@@ -5192,6 +5200,8 @@ export default function App() {
                 onChangeAutomation={handleChangeAutomation}
                 onSetAutomationView={handleSetAutomationView}
                 onChangeTrackDelay={handleChangeTrackDelay}
+                onChangeTrackSwing={handleChangeTrackSwing}
+                sessionSwing={session()?.swing ?? 0}
                 bpm={bpm()}
                 followPlayhead={followPlayhead()}
                 onDropInstrument={handleChangeInstrument}

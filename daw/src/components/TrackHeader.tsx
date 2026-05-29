@@ -103,6 +103,13 @@ interface Props {
   /** Set the per-track timing offset (beats; -ve = earlier, +ve = later).
    *  Pass `0` to clear. Fans out to the whole selection at the App layer. */
   onChangeDelay: (delayBeats: number) => void;
+  /** Set / clear the per-track swing override (0..1). `undefined` clears it so
+   *  the track inherits the session-global swing (Tier 1.4). Fans out to the
+   *  selection at the App layer. */
+  onChangeSwing: (swing: number | undefined) => void;
+  /** Session-global swing (0..1) — the inherited default shown when the track
+   *  has no override of its own. */
+  sessionSwing: number;
   /** Browser sidebar dropped an instrument expression on this header. */
   onDropInstrument: (expression: string) => void;
   /** Browser sidebar dropped an effect kind on this header (append to chain). */
@@ -434,6 +441,35 @@ export default function TrackHeader(props: Props): JSX.Element {
       ...(Math.abs(props.track.delay_beats ?? 0) > 1e-6
         ? [menuItem(multi ? `Reset delay (${n})` : "Reset delay", () => props.onChangeDelay(0))]
         : []),
+      // Per-track swing (groove). Tri-state: a 0–100% override, or empty to
+      // inherit the session-global swing. Entered as a percentage for ease.
+      ((): MenuItem => {
+        const cur = props.track.swing;
+        const label = cur == null
+          ? "Set track swing…"
+          : `Set track swing… (${Math.round(cur * 100)}%)`;
+        return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, () => {
+          const next = window.prompt(
+            `Track swing 0–100% (empty = inherit global ${Math.round(props.sessionSwing * 100)}%)`,
+            cur == null ? "" : Math.round(cur * 100).toString(),
+          );
+          if (next == null) return;
+          const trimmed = next.trim();
+          if (trimmed === "") {
+            props.onChangeSwing(undefined);
+            return;
+          }
+          const val = Number(trimmed);
+          if (!Number.isFinite(val)) return;
+          props.onChangeSwing(Math.max(0, Math.min(1, val / 100)));
+        });
+      })(),
+      ...(props.track.swing != null
+        ? [menuItem(
+            multi ? `Clear swing override (${n})` : "Clear swing override (inherit global)",
+            () => props.onChangeSwing(undefined),
+          )]
+        : []),
       menuSeparator,
       menuItem(multi ? `Group ${n} tracks` : "Group track", () => props.onGroup()),
       ...(props.track.group_id != null
@@ -625,6 +661,14 @@ export default function TrackHeader(props: Props): JSX.Element {
               title={`track delay: ${(((props.track.delay_beats ?? 0) / props.bpm) * 60_000).toFixed(0)} ms`}
             >
               ⏰
+            </span>
+          </Show>
+          <Show when={props.track.swing != null}>
+            <span
+              class="shrink-0 text-[9px] font-mono text-(--color-text-muted) tabular"
+              title={`per-track swing: ${Math.round((props.track.swing ?? 0) * 100)}% (overrides global ${Math.round(props.sessionSwing * 100)}%)`}
+            >
+              ⇄{Math.round((props.track.swing ?? 0) * 100)}
             </span>
           </Show>
           <Show when={isSampleInstrument()}>
