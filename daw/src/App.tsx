@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { AutoPoint, Clip, EffectChain, EffectSpec, Marker, Note, Pattern, Section, Session, TempoChange, Track } from "./types";
+import type { AutoPoint, Bus, Clip, EffectChain, EffectSpec, Marker, MasterMixEntry, Note, Pattern, Section, Session, TempoChange, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createTrackMeters } from "./trackMeters";
@@ -43,6 +43,7 @@ import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import AutomationOverlay from "./components/AutomationOverlay";
 import ProjectInfoOverlay from "./components/ProjectInfoOverlay";
 import SectionsPanel from "./components/SectionsPanel";
+import BusesPanel from "./components/BusesPanel";
 import ClipFinder from "./components/ClipFinder";
 import PatternManager from "./components/PatternManager";
 import Mixer from "./components/Mixer";
@@ -236,6 +237,9 @@ export default function App() {
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
   const [showSections, setShowSections] = createSignal(false);
+  const [showBuses, setShowBuses] = createSignal(false);
+  /** Which bus's FX chain is open in the shared EffectRack (Tier 3.1), or null. */
+  const [busRackId, setBusRackId] = createSignal<number | null>(null);
   const [showClipFinder, setShowClipFinder] = createSignal(false);
   const [showPatternManager, setShowPatternManager] = createSignal(false);
   const [followPlayhead, setFollowPlayhead] = createSignal(true);
@@ -4234,6 +4238,31 @@ export default function App() {
     setSession((s) => (s ? { ...s, sections: sorted } : s));
   }
 
+  // --- Tier 3.1: buses + master mix-matrix -------------------------------
+  function handleChangeBuses(next: Bus[]) {
+    history.beginTransaction();
+    setSession((s) => (s ? { ...s, buses: next } : s));
+  }
+
+  function handleChangeMasterMix(next: MasterMixEntry[]) {
+    history.beginTransaction();
+    setSession((s) => (s ? { ...s, master_mix: next } : s));
+  }
+
+  /** Replace a bus's FX chain (from the shared EffectRack), flagging it modified
+   *  so emit synthesizes from the model instead of the verbatim source. */
+  function handleBusEffectsChange(busId: number, effects: EffectSpec[]) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            buses: (s.buses ?? []).map((b) => (b.id === busId ? { ...b, effects, modified: true } : b)),
+          }
+        : s,
+    );
+  }
+
   function handleToggleClipMute(clipId: number) {
     history.beginTransaction();
     setSession((s) =>
@@ -5171,6 +5200,7 @@ export default function App() {
         onShowShortcuts={() => setShowShortcuts(true)}
         onShowProjectInfo={() => setShowProjectInfo(true)}
         onShowSections={() => setShowSections(true)}
+        onShowBuses={() => setShowBuses(true)}
         recents={recents()}
         onOpenRecent={handleOpenRecent}
         mixerOpen={showMixer()}
@@ -6056,6 +6086,35 @@ export default function App() {
           onSeekBar={(bar) => handleSeek(bar * beatsPerBar())}
           onClose={() => setShowSections(false)}
         />
+      </Show>
+      {/* Buses & master mix panel (Tier 3.1). */}
+      <Show when={showBuses() && session()}>
+        <BusesPanel
+          session={session()!}
+          onChangeBuses={handleChangeBuses}
+          onChangeMasterMix={handleChangeMasterMix}
+          onEditBusFx={(busId) => setBusRackId(busId)}
+          onClose={() => setShowBuses(false)}
+        />
+      </Show>
+      {/* Bus FX rack (Tier 3.1) — the shared EffectRack bound to a bus's chain. */}
+      <Show when={busRackId() != null && session()?.buses?.some((b) => b.id === busRackId())}>
+        {(() => {
+          const bus = () => session()!.buses!.find((b) => b.id === busRackId())!;
+          return (
+            <div class="absolute inset-0 z-50">
+              <EffectRack
+                trackName={`Bus · ${bus().name}`}
+                trackColor="var(--color-accent)"
+                effects={bus().effects ?? []}
+                onChangeParams={(fx) => handleBusEffectsChange(bus().id, fx)}
+                onChangeChain={(fx) => handleBusEffectsChange(bus().id, fx)}
+                onAutomateParam={() => {}}
+                onClose={() => setBusRackId(null)}
+              />
+            </div>
+          );
+        })()}
       </Show>
       {/* Master automation panel — a floating curve editor scoped to a master
           FX param. Opened from the master EffectRack's ⌇ button; the engine

@@ -15,6 +15,7 @@ interface Props {
   onShowShortcuts: () => void;
   onShowProjectInfo: () => void;
   onShowSections: () => void;
+  onShowBuses: () => void;
   /** Most-recent-first list of project file paths. Empty hides the menu. */
   recents: string[];
   /** Open a recent project at `path` (no file dialog). */
@@ -171,6 +172,13 @@ export default function Header(props: Props): JSX.Element {
           title="sections — per-section mix overrides (verse/chorus levels, pans, transpose, swing)"
         >
           Sections
+        </button>
+        <button
+          class="chip-button hover:chip-button-hover"
+          onClick={props.onShowBuses}
+          title="buses & master mix — summing groups with their own FX"
+        >
+          Buses
         </button>
         <button
           class="chip-button hover:chip-button-hover w-7"
