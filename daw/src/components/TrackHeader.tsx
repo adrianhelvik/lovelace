@@ -6,9 +6,15 @@ import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import {
   parseSampleWarp,
+  parseSampleEdit,
   nudgeSampleTranspose,
   resetSampleTranspose,
   setSampleStretch,
+  toggleSampleReverse,
+  toggleSampleNormalize,
+  nudgeSampleGain,
+  resetSampleGain,
+  setSampleFade,
 } from "../warp";
 import { showToast } from "../toasts";
 
@@ -196,6 +202,9 @@ export default function TrackHeader(props: Props): JSX.Element {
     return slash >= 0 ? path.slice(slash + 1) : path;
   };
   const isSampleInstrument = () => sampleWarp() !== null;
+  // Full edit chain (trim/reverse/fade/normalize/gain on top of the warp), for
+  // the clip-editing menu rows and their on/off + value hints.
+  const sampleEdit = () => parseSampleEdit(props.track.instrument);
   // A param is "automated" once its curve has ≥2 points — the emitter then uses
   // the curve instead of the static slider value, so the slider is shown dim.
   const volAutomated = () => (props.track.automation?.volume?.length ?? 0) >= 2;
@@ -330,6 +339,42 @@ export default function TrackHeader(props: Props): JSX.Element {
           { label: "2×", title: "double length (slower), pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 2)) },
         ],
         { hint: (() => { const f = sampleWarp()?.factor ?? 1; return f === 1 ? "original length" : `${f}×`; })() },
+      ),
+      // Clip-editing toolkit (audio::edit in the runtime): level, edge fades,
+      // normalize, reverse. The "raw take → usable clip" steps a producer runs
+      // on a vocal bounced out of GarageBand. All rewrite the instrument
+      // expression via the shared, round-tripping edit helpers.
+      !multi && isSampleInstrument() && menuButtons(
+        "Gain",
+        [
+          { label: "−6", title: "−6 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, -6)) },
+          { label: "−3", title: "−3 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, -3)) },
+          { label: "0", title: "reset to recorded level", onSelect: () => props.onChangeInstrument(resetSampleGain(props.track.instrument)) },
+          { label: "+3", title: "+3 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, 3)) },
+          { label: "+6", title: "+6 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, 6)) },
+        ],
+        { hint: (() => { const g = sampleEdit()?.gainDb ?? 0; return g === 0 ? "recorded level" : `${g > 0 ? "+" : ""}${g} dB`; })() },
+      ),
+      !multi && isSampleInstrument() && menuButtons(
+        "Fade",
+        [
+          { label: "off", title: "no edge fades", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0, 0)) },
+          { label: "5ms", title: "5 ms in/out — declick", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.005, 0.005)) },
+          { label: "20ms", title: "20 ms in/out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.02, 0.02)) },
+          { label: "50ms", title: "50 ms in/out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.05, 0.05)) },
+          { label: "0.1s", title: "100 ms in/out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.1, 0.1)) },
+        ],
+        { hint: (() => { const e = sampleEdit(); const f = Math.max(e?.fadeIn ?? 0, e?.fadeOut ?? 0); return f === 0 ? "no fade" : `${Math.round(f * 1000)} ms`; })() },
+      ),
+      !multi && isSampleInstrument() && menuItem(
+        sampleEdit()?.normalize ? "Normalize ✓" : "Normalize",
+        () => props.onChangeInstrument(toggleSampleNormalize(props.track.instrument)),
+        { hint: sampleEdit()?.normalize ? "peak → 0 dBFS" : "off" },
+      ),
+      !multi && isSampleInstrument() && menuItem(
+        sampleEdit()?.reverse ? "Reverse ✓" : "Reverse",
+        () => props.onChangeInstrument(toggleSampleReverse(props.track.instrument)),
+        { hint: sampleEdit()?.reverse ? "backwards" : "off" },
       ),
       !multi && menuItem("Save instrument as preset…", () => props.onSaveAsPreset()),
       !multi && clipCount > 0 && menuItem(
