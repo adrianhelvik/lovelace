@@ -1,5 +1,5 @@
 import { For, Show, onCleanup, onMount, type JSX } from "solid-js";
-import type { Bus, MasterMixEntry, Session } from "../types";
+import type { Bus, Duck, MasterMixEntry, Send, Session } from "../types";
 
 interface Props {
   session: Session;
@@ -10,6 +10,10 @@ interface Props {
   onChangeMasterMix: (mix: MasterMixEntry[]) => void;
   /** Open the shared EffectRack bound to this bus's FX chain. */
   onEditBusFx: (busId: number) => void;
+  /** Persist a track's aux sends (Tier 3.2). Edits flip Send.modified. */
+  onChangeTrackSends: (trackId: number, sends: Send[]) => void;
+  /** Persist the sidechain duck rules (Tier 3.3). Edits flip Duck.modified. */
+  onChangeDucks: (ducks: Duck[]) => void;
   onClose: () => void;
 }
 
@@ -68,6 +72,46 @@ export default function BusesPanel(props: Props): JSX.Element {
   function setMixGain(busName: string, gainDb: number | null) {
     const rest = masterMix().filter((m) => m.bus !== busName);
     props.onChangeMasterMix(gainDb == null ? rest : [...rest, { bus: busName, gain_db: gainDb }]);
+  }
+
+  // --- Sends (Tier 3.2) --------------------------------------------------
+  const ducks = () => props.session.ducks ?? [];
+  /** All routing target names: buses (preferred) then tracks. */
+  const busNames = () => buses().map((b) => b.name);
+  /** All names a duck can reference (buses + tracks). */
+  const routableNames = () => [...busNames(), ...tracks().map((t) => t.name)];
+
+  function addSend(trackId: number) {
+    const t = props.session.tracks.find((x) => x.id === trackId);
+    const firstBus = busNames()[0];
+    if (!t || !firstBus) return;
+    props.onChangeTrackSends(trackId, [...(t.sends ?? []), { bus: firstBus, modified: true }]);
+  }
+  function updateSend(trackId: number, idx: number, patch: Partial<Send>) {
+    const t = props.session.tracks.find((x) => x.id === trackId);
+    if (!t) return;
+    props.onChangeTrackSends(trackId, (t.sends ?? []).map((s, i) => (i === idx ? { ...s, ...patch, modified: true } : s)));
+  }
+  function removeSend(trackId: number, idx: number) {
+    const t = props.session.tracks.find((x) => x.id === trackId);
+    if (!t) return;
+    props.onChangeTrackSends(trackId, (t.sends ?? []).filter((_, i) => i !== idx));
+  }
+
+  // --- Ducks (Tier 3.3) --------------------------------------------------
+  function addDuck() {
+    const names = routableNames();
+    if (names.length < 1) return;
+    props.onChangeDucks([
+      ...ducks(),
+      { trigger: names[0]!, target: names[Math.min(1, names.length - 1)]!, amount_db: -6, modified: true },
+    ]);
+  }
+  function updateDuck(idx: number, patch: Partial<Duck>) {
+    props.onChangeDucks(ducks().map((d, i) => (i === idx ? { ...d, ...patch, modified: true } : d)));
+  }
+  function removeDuck(idx: number) {
+    props.onChangeDucks(ducks().filter((_, i) => i !== idx));
   }
 
   return (
@@ -176,6 +220,91 @@ export default function BusesPanel(props: Props): JSX.Element {
               Master mix-matrix: {masterMix().map((m) => `${m.bus} ${m.gain_db >= 0 ? "+" : ""}${m.gain_db}dB`).join(" · ")}
             </div>
           </Show>
+
+          {/* Sends (Tier 3.2) — route an aux copy of a track into a bus. */}
+          <div class="mt-4 border-t border-(--color-border) pt-3">
+            <div class="text-xs font-semibold text-(--color-text) mb-1">Sends</div>
+            <Show
+              when={busNames().length > 0}
+              fallback={<div class="text-[11px] text-(--color-text-muted)">Add a bus first — sends route an aux copy of a track into a bus.</div>}
+            >
+              <div class="flex flex-col gap-1.5">
+                <For each={tracks()}>
+                  {(t) => (
+                    <div class="flex items-center gap-2 text-[11px]">
+                      <span class="w-32 shrink-0 truncate text-(--color-text)" title={t.name}>{t.name}</span>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <For each={t.sends ?? []}>
+                          {(s, i) => (
+                            <span class="flex items-center gap-1 px-1.5 py-0.5 rounded bg-(--color-panel) border border-(--color-border) font-mono">
+                              →
+                              <select
+                                class="bg-transparent text-(--color-text) outline-none"
+                                value={s.bus}
+                                onChange={(e) => updateSend(t.id, i(), { bus: e.currentTarget.value })}
+                              >
+                                <For each={busNames()}>{(bn) => <option value={bn}>{bn}</option>}</For>
+                              </select>
+                              <input
+                                type="number"
+                                step="0.5"
+                                class="w-12 bg-(--color-bg) border border-(--color-border) rounded px-1 text-right tabular"
+                                value={s.gain_db ?? 0}
+                                title="send gain (dB)"
+                                onChange={(e) => {
+                                  const v = Number(e.currentTarget.value);
+                                  updateSend(t.id, i(), { gain_db: Number.isFinite(v) ? v : undefined });
+                                }}
+                              />
+                              <span class="text-(--color-text-muted)">dB</span>
+                              <button class="text-(--color-text-muted) hover:text-red-300" title="remove send" onClick={() => removeSend(t.id, i())}>×</button>
+                            </span>
+                          )}
+                        </For>
+                        <button class="chip-button hover:chip-button-hover px-1.5" onClick={() => addSend(t.id)} title={`route ${t.name} into a bus`}>+ send</button>
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+
+          {/* Ducks (Tier 3.3) — sidechain: trigger ducks target's level. */}
+          <div class="mt-4 border-t border-(--color-border) pt-3">
+            <div class="flex items-center gap-2 mb-1">
+              <span class="text-xs font-semibold text-(--color-text)">Sidechain ducking</span>
+              <button class="ml-auto chip-button hover:chip-button-hover px-1.5" onClick={addDuck} disabled={routableNames().length === 0} title="add a sidechain duck rule">+ Add duck</button>
+            </div>
+            <Show
+              when={ducks().length > 0}
+              fallback={<div class="text-[11px] text-(--color-text-muted)">No ducks. A duck reduces the target's level whenever the trigger is loud (classic kick→bass pumping).</div>}
+            >
+              <div class="flex flex-col gap-1.5">
+                <For each={ducks()}>
+                  {(d, i) => (
+                    <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                      <span class="text-(--color-text-muted)">trigger</span>
+                      <select class="bg-(--color-panel) border border-(--color-border) rounded px-1 text-(--color-text)" value={d.trigger} onChange={(e) => updateDuck(i(), { trigger: e.currentTarget.value })}>
+                        <For each={routableNames()}>{(nm) => <option value={nm}>{nm}</option>}</For>
+                      </select>
+                      <span class="text-(--color-text-muted)">→ ducks</span>
+                      <select class="bg-(--color-panel) border border-(--color-border) rounded px-1 text-(--color-text)" value={d.target} onChange={(e) => updateDuck(i(), { target: e.currentTarget.value })}>
+                        <For each={routableNames()}>{(nm) => <option value={nm}>{nm}</option>}</For>
+                      </select>
+                      <input type="number" step="0.5" class="w-14 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.amount_db} title="gain reduction (dB)" onChange={(e) => { const v = Number(e.currentTarget.value); if (Number.isFinite(v)) updateDuck(i(), { amount_db: v }); }} />
+                      <span class="text-(--color-text-muted)">dB</span>
+                      <span class="text-(--color-text-muted) ml-1">atk</span>
+                      <input type="number" min="0" class="w-12 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.attack_ms ?? ""} placeholder="—" title="attack (ms)" onChange={(e) => { const t = e.currentTarget.value.trim(); updateDuck(i(), { attack_ms: t === "" ? undefined : Number(t) }); }} />
+                      <span class="text-(--color-text-muted)">rel</span>
+                      <input type="number" min="0" class="w-12 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.release_ms ?? ""} placeholder="—" title="release (ms)" onChange={(e) => { const t = e.currentTarget.value.trim(); updateDuck(i(), { release_ms: t === "" ? undefined : Number(t) }); }} />
+                      <button class="text-(--color-text-muted) hover:text-red-300 ml-1" title="delete duck" onClick={() => removeDuck(i())}>×</button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
         </div>
       </div>
     </div>

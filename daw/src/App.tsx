@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { AutoPoint, Bus, Clip, EffectChain, EffectSpec, Marker, MasterMixEntry, Note, Pattern, Section, Session, TempoChange, Track } from "./types";
+import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, Marker, MasterMixEntry, Note, Pattern, Section, Send, Session, TempoChange, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createTrackMeters } from "./trackMeters";
@@ -4249,6 +4249,19 @@ export default function App() {
     setSession((s) => (s ? { ...s, master_mix: next } : s));
   }
 
+  // --- Tier 3.2 / 3.3: sends + ducks -------------------------------------
+  function handleChangeTrackSends(trackId: number, sends: Send[]) {
+    history.beginTransaction();
+    setSession((s) =>
+      s ? { ...s, tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, sends } : t)) } : s,
+    );
+  }
+
+  function handleChangeDucks(ducks: Duck[]) {
+    history.beginTransaction();
+    setSession((s) => (s ? { ...s, ducks } : s));
+  }
+
   /** Replace a bus's FX chain (from the shared EffectRack), flagging it modified
    *  so emit synthesizes from the model instead of the verbatim source. */
   function handleBusEffectsChange(busId: number, effects: EffectSpec[]) {
@@ -6094,6 +6107,8 @@ export default function App() {
           onChangeBuses={handleChangeBuses}
           onChangeMasterMix={handleChangeMasterMix}
           onEditBusFx={(busId) => setBusRackId(busId)}
+          onChangeTrackSends={handleChangeTrackSends}
+          onChangeDucks={handleChangeDucks}
           onClose={() => setShowBuses(false)}
         />
       </Show>
