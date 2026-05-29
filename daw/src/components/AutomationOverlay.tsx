@@ -1,6 +1,36 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
-import type { AutoPoint } from "../types";
+import type { AutoPoint, CurveKind } from "../types";
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
+
+/** The interpolation-shape choices, in picker order. */
+const CURVE_SHAPES: ReadonlyArray<{ kind: CurveKind; glyph: string; label: string }> = [
+  { kind: "linear", glyph: "╱", label: "Linear" },
+  { kind: "exponential", glyph: "⌐", label: "Exponential" },
+  { kind: "logarithmic", glyph: "⌎", label: "Logarithmic" },
+  { kind: "step", glyph: "⊓", label: "Step (hold)" },
+];
+
+/** Shaped fraction 0..1 across a segment, ported verbatim from the runtime
+ *  `CurveEnvelope::shape` (`src/stdlib/env.rs`) so the drawn curve matches what
+ *  the engine renders. `step` is handled in the path builder (sample-and-hold),
+ *  not here. `TAU = 5` exactly as the runtime. */
+function shapeFrac(easing: CurveKind, t: number, rising: boolean): number {
+  const TAU = 5.0;
+  if (easing === "exponential") {
+    return rising
+      ? 1 - Math.exp(-t * TAU)
+      : 1 - (1 / Math.exp(-(1 - t) * TAU)) * Math.exp(-t * TAU);
+  }
+  if (easing === "logarithmic") {
+    if (rising) {
+      const scaled = t * (Math.exp(TAU) - 1) + 1;
+      return Math.log(scaled) / TAU;
+    }
+    const scaled = (1 - t) * (Math.exp(TAU) - 1) + 1;
+    return 1 - Math.log(scaled) / TAU;
+  }
+  return t; // linear (step never reaches here)
+}
 
 /** The value range / labelling of an automatable parameter. */
 export interface AutoRange {
@@ -68,21 +98,36 @@ export default function AutomationOverlay(props: Props): JSX.Element {
   // is being moved, plus its live position. `null` when idle.
   const [drag, setDrag] = createSignal<{ key: number; beat: number; value: number } | null>(null);
 
+  /** The single easing shared by the whole envelope. The emitter collapses to
+   *  one envelope-level easing (first non-Linear point wins — see the Tier 2.4
+   *  doc), so the honest UI is a per-curve shape, not per-point. We keep every
+   *  point's `curve` in lockstep, so reading the first non-Linear is exact. */
+  const activeCurve = (): CurveKind =>
+    props.points.find((p) => p.curve && p.curve !== "linear")?.curve ?? "linear";
+
+  /** Set the envelope shape — writes it to every point (Linear stored as absent
+   *  so the JSON / emit stays byte-identical to a plain linear curve). */
+  const setShape = (kind: CurveKind) => {
+    props.onChange(
+      props.points.map((p) => ({ beat: p.beat, value: p.value, curve: kind === "linear" ? undefined : kind })),
+    );
+  };
+
   /** The points to render — the committed curve, with the dragged one replaced
-   *  by its live position, re-sorted. */
+   *  by its live position, re-sorted. `curve` is preserved through the drag. */
   const livePoints = (): Array<AutoPoint & { key: number }> => {
     const d = drag();
     const out = props.points.map((p, i) => ({ ...p, key: i }));
     if (d) {
       const idx = out.findIndex((p) => p.key === d.key);
-      if (idx >= 0) out[idx] = { beat: d.beat, value: d.value, key: d.key };
+      if (idx >= 0) out[idx] = { beat: d.beat, value: d.value, curve: out[idx]!.curve, key: d.key };
     }
     return out.sort((a, b) => a.beat - b.beat);
   };
   const commitLive = () => {
     const d = drag();
     if (!d) return;
-    props.onChange(livePoints().map(({ beat, value }) => ({ beat, value })));
+    props.onChange(livePoints().map(({ beat, value, curve }) => ({ beat, value, curve })));
     setDrag(null);
   };
 
@@ -106,10 +151,13 @@ export default function AutomationOverlay(props: Props): JSX.Element {
       if (p) setDrag({ key, beat: p.beat, value: p.value });
       return;
     }
-    // Empty space → add a new point here, then drag it.
+    // Empty space → add a new point here, then drag it. The new point inherits
+    // the envelope's active shape so the whole curve stays in lockstep.
     const beat = beatFromX(x);
     const value = valueFromY(y);
-    const next = [...props.points, { beat, value }];
+    const cur = activeCurve();
+    const stamp = cur === "linear" ? undefined : cur;
+    const next = [...props.points, { beat, value, curve: stamp }];
     props.onChange(next.slice().sort((a, b) => a.beat - b.beat));
     // The new point's index after sorting:
     const sortedNext = next.slice().sort((a, b) => a.beat - b.beat);
@@ -146,8 +194,16 @@ export default function AutomationOverlay(props: Props): JSX.Element {
     const { x, y } = localXY(e, svg);
     openContextMenu(e, [
       menuItem("Add point here", () => {
-        props.onChange([...props.points, { beat: beatFromX(x), value: valueFromY(y) }].sort((a, b) => a.beat - b.beat));
+        const cur = activeCurve();
+        const stamp = cur === "linear" ? undefined : cur;
+        props.onChange([...props.points, { beat: beatFromX(x), value: valueFromY(y), curve: stamp }].sort((a, b) => a.beat - b.beat));
       }),
+      menuSeparator,
+      ...CURVE_SHAPES.map((s) =>
+        menuItem(`${s.glyph}  ${s.label}${activeCurve() === s.kind ? "  ✓" : ""}`, () => setShape(s.kind), {
+          disabled: props.points.length < 2,
+        }),
+      ),
       menuSeparator,
       menuItem("Clear automation", () => props.onChange([]), { disabled: props.points.length === 0 }),
       menuItem(`Hide ${range().label.toLowerCase()} automation`, () => props.onClose()),
@@ -155,12 +211,38 @@ export default function AutomationOverlay(props: Props): JSX.Element {
   }
 
   const pts = () => livePoints();
+  /** Render the curve as a polyline, sampling the active easing so exp/log read
+   *  as real curves and step reads as a staircase. Matches `shapeFrac` (and
+   *  hence the runtime). The pre-first / post-last holds are flat, exactly as
+   *  the runtime clamps outside the breakpoint range. */
   const polyPoints = () => {
     const p = pts();
     if (p.length === 0) return `0,${yOf(props.staticValue)} ${xOf(props.songBeats)},${yOf(props.staticValue)}`;
-    // Hold the first value before the first point, the last value after the last.
-    const segs: string[] = [`0,${yOf(p[0]!.value)}`];
-    for (const q of p) segs.push(`${xOf(q.beat)},${yOf(q.value)}`);
+    const easing = activeCurve();
+    const segs: string[] = [`0,${yOf(p[0]!.value)}`, `${xOf(p[0]!.beat)},${yOf(p[0]!.value)}`];
+    for (let i = 0; i < p.length - 1; i++) {
+      const a = p[i]!;
+      const b = p[i + 1]!;
+      if (easing === "step") {
+        // Hold a's value across the segment, then jump at b's beat.
+        segs.push(`${xOf(b.beat)},${yOf(a.value)}`);
+        segs.push(`${xOf(b.beat)},${yOf(b.value)}`);
+        continue;
+      }
+      if (easing === "linear") {
+        segs.push(`${xOf(b.beat)},${yOf(b.value)}`);
+        continue;
+      }
+      // exp / log: sample the shaped fraction across the segment.
+      const rising = b.value >= a.value;
+      const STEPS = 18;
+      for (let k = 1; k <= STEPS; k++) {
+        const t = k / STEPS;
+        const beat = a.beat + t * (b.beat - a.beat);
+        const value = a.value + (b.value - a.value) * shapeFrac(easing, t, rising);
+        segs.push(`${xOf(beat)},${yOf(value)}`);
+      }
+    }
     segs.push(`${xOf(props.songBeats)},${yOf(p[p.length - 1]!.value)}`);
     return segs.join(" ");
   };
@@ -210,11 +292,33 @@ export default function AutomationOverlay(props: Props): JSX.Element {
           )}
         </For>
       </svg>
-      {/* top-left label / close affordance */}
+      {/* top-left label / shape picker / close affordance */}
       <div class="absolute top-0.5 left-1 flex items-center gap-1 pointer-events-auto">
         <span class="text-[9px] font-mono px-1 rounded bg-(--color-bg)/70" style={{ color: props.trackColor }}>
           {range().label}
         </span>
+        <Show when={pts().length >= 2}>
+          <div class="flex items-center rounded bg-(--color-bg)/70 overflow-hidden" title="curve shape (applies to the whole envelope)">
+            <For each={CURVE_SHAPES}>
+              {(s) => (
+                <button
+                  class="text-[10px] leading-none w-4 h-3.5 font-mono"
+                  classList={{
+                    "bg-(--color-accent) text-[#18130a]": activeCurve() === s.kind,
+                    "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)": activeCurve() !== s.kind,
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShape(s.kind);
+                  }}
+                  title={s.label}
+                >
+                  {s.glyph}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
         <button
           class="text-[9px] leading-none w-3.5 h-3.5 rounded bg-(--color-bg)/70 text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
           onClick={(e) => {
