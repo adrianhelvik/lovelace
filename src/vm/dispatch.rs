@@ -3239,6 +3239,44 @@ impl VM {
             Ok(Value::Sample(vm.heap.alloc(sample_value)))
         });
 
+        // Warp a sample's tempo without changing its pitch (WSOLA).
+        // stretch(sample, factor): factor > 1 = slower/longer, < 1 = faster/shorter.
+        self.define_native("stretch", 2, |vm, args| {
+            use crate::audio::warp;
+            use std::sync::Arc;
+
+            let sample = args[0].as_sample()
+                .ok_or_else(|| RuntimeError::new("stretch() requires a Sample as its first argument"))?;
+            let factor = args[1].as_float()
+                .ok_or_else(|| RuntimeError::new("stretch() requires a number factor (e.g. stretch(s, 1.5))"))?;
+
+            let warped = warp::time_stretch(&sample.data, factor);
+            let value = SampleValue {
+                data: Arc::new(warped),
+                name: sample.name.clone(),
+            };
+            Ok(Value::Sample(vm.heap.alloc(value)))
+        });
+
+        // Transpose a sample without changing its length (stretch + resample).
+        // pitch(sample, semitones): +12 = octave up, -12 = octave down.
+        self.define_native("pitch", 2, |vm, args| {
+            use crate::audio::warp;
+            use std::sync::Arc;
+
+            let sample = args[0].as_sample()
+                .ok_or_else(|| RuntimeError::new("pitch() requires a Sample as its first argument"))?;
+            let semitones = args[1].as_float()
+                .ok_or_else(|| RuntimeError::new("pitch() requires a number of semitones (e.g. pitch(s, -3))"))?;
+
+            let shifted = warp::pitch_shift(&sample.data, semitones);
+            let value = SampleValue {
+                data: Arc::new(shifted),
+                name: sample.name.clone(),
+            };
+            Ok(Value::Sample(vm.heap.alloc(value)))
+        });
+
         self.define_native("trigger_sample", 1, |vm, args| {
             use crate::stdlib::OneShotSampler;
 
@@ -3904,6 +3942,28 @@ impl VM {
                 Value::Float(0.8),
             ],
         );
+
+        // Sample-bodied instrument (`synth Vox = file("vox.wav") -> adsr(...)`,
+        // or a warped `stretch(file(...), 1.5)` / `pitch(file(...), -3)`): the
+        // body evaluates to a Sample rather than a Signal graph. Build a voice
+        // pool of one-shot samplers so each note retriggers the (already warped)
+        // buffer, played at its natural pitch and shaped by the voice ADSR +
+        // velocity. Without this branch the track falls through to the default
+        // saw oscillator and the imported audio is silently ignored.
+        if let Ok(Value::Sample(sample)) = &result {
+            let data = sample.data.clone();
+            let audio = self.audio.as_mut().unwrap();
+            let block_size = audio.config.block_size;
+            let sample_rate = audio.config.sample_rate;
+            let template: Vec<Box<dyn crate::audio::Processor>> =
+                vec![Box::new(crate::stdlib::OneShotSampler::new(data))];
+            if let Some(pool) =
+                crate::audio::SynthVoicePool::new(&template, 8, block_size, sample_rate)
+            {
+                audio.set_track_synth_voices(track_id, pool);
+            }
+            return Ok(());
+        }
 
         if let Ok(Value::Signal(output_id)) = result {
             let audio = self.audio.as_mut().unwrap();

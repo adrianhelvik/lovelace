@@ -9,6 +9,7 @@ pub mod graph;
 pub mod modulation;
 pub mod sample;
 pub mod scheduler;
+pub mod warp;
 pub mod synth_voice;
 pub mod voice;
 
