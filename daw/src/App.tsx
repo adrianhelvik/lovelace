@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { AutoPoint, Clip, EffectSpec, Marker, Note, Session, Track } from "./types";
+import type { AutoPoint, Clip, EffectSpec, Marker, Note, Pattern, Session, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createTrackMeters } from "./trackMeters";
@@ -75,6 +75,31 @@ function updateClipInSession(
     tracks: session.tracks.map((t) => ({
       ...t,
       clips: t.clips.map((c) => (c.id === clipId ? next : c)),
+    })),
+  };
+}
+
+/** True when two note lists differ in any musical field (Tier 1.1). Used to
+ *  decide whether a clip edit is a *note* edit (propagates to its shared
+ *  pattern) vs an overlay edit (transpose / gain / fade — stays per-clip). */
+function notesDiffer(a: readonly Note[], b: readonly Note[]): boolean {
+  return JSON.stringify(a) !== JSON.stringify(b);
+}
+
+/** Propagate an edited clip's notes to its shared {@link Pattern} and re-sync the
+ *  denormalised `notes` cache of every other clip that references it — the
+ *  edit-once-update-all heart of Tier 1.1. Per-clip overlays (transpose / gain /
+ *  fade / loop / mute) are untouched: they compose on top of the shared notes at
+ *  emit. The edited clip itself already carries the new notes. */
+function propagatePatternNotes(session: Session, patternId: number, notes: Note[]): Session {
+  return {
+    ...session,
+    patterns: (session.patterns ?? []).map((p) =>
+      p.id === patternId ? { ...p, notes } : p,
+    ),
+    tracks: session.tracks.map((t) => ({
+      ...t,
+      clips: t.clips.map((c) => (c.pattern_id === patternId ? { ...c, notes } : c)),
     })),
   };
 }
@@ -2465,6 +2490,26 @@ export default function App() {
       menuItem("Edit notes", () => handleOpenClip(clipId)),
       !multi && menuItem("Rename clip…", () => handleRenameClip(clipId), { hint: "F2" }),
       menuSeparator,
+      // Tier 1.1 — shared patterns (edit-once-update-all). A linked clip shows
+      // its instance count + a detach ("make unique"); an unlinked selection can
+      // be minted into one shared pattern.
+      ...(clip.pattern_id != null
+        ? [
+            menuItem(
+              `🔗 ${patternInstanceCount(clip.pattern_id)} linked instance${patternInstanceCount(clip.pattern_id) === 1 ? "" : "s"} — editing notes updates all`,
+              () => {},
+              { disabled: true },
+            ),
+            menuItem(multi ? `Make ${n} unique` : "Make unique (detach pattern)", () => handleMakeClipUnique(clipId)),
+          ]
+        : [
+            menuItem(
+              multi ? `Link ${n} clips as a shared pattern` : "Link as a shared pattern",
+              () => handleLinkClipsAsPattern(clipId),
+              { hint: "edit-once-update-all" },
+            ),
+          ]),
+      menuSeparator,
       menuItem(multi ? `Duplicate ${n} clips` : "Duplicate", () => handleDuplicateSelectedClips(), {
         hint: "⌘D",
       }),
@@ -3998,7 +4043,82 @@ export default function App() {
   }
 
   function handleClipChange(next: Clip) {
-    setSession((s) => (s ? updateClipInSession(s, next.id, next) : s));
+    setSession((s) => {
+      if (!s) return s;
+      // Tier 1.1: editing the notes of a clip that's an instance of a shared
+      // pattern is an edit of the *pattern* — it propagates to every sibling
+      // instance (edit-once-update-all). Overlay-only edits (transpose / gain /
+      // resize, where notes are unchanged) just update this clip.
+      if (next.pattern_id != null) {
+        const prev = findClipAndTrackIndex(s, next.id)?.clip;
+        if (prev && notesDiffer(prev.notes, next.notes)) {
+          return propagatePatternNotes(updateClipInSession(s, next.id, next), next.pattern_id, next.notes);
+        }
+      }
+      return updateClipInSession(s, next.id, next);
+    });
+  }
+
+  /** Link the current clip selection into ONE shared pattern (Tier 1.1): mints a
+   *  new {@link Pattern} from the focused clip's notes and points every selected
+   *  clip at it, so editing any one updates them all. The clips' own overlays
+   *  (transpose / gain / …) are preserved. */
+  function handleLinkClipsAsPattern(clipId: number) {
+    const s = session();
+    if (!s) return;
+    const ids = new Set<number>(selectedClipIds().has(clipId) && selectedClipIds().size > 1 ? [...selectedClipIds()] : [clipId]);
+    const seed = findClipAndTrackIndex(s, clipId)?.clip;
+    if (!seed) return;
+    const beatsPerBar = s.time_signature[0];
+    const existingPatternIds = (s.patterns ?? []).map((p) => p.id);
+    const pid = nextId(existingPatternIds);
+    const notes = seed.notes;
+    const pattern: Pattern = {
+      id: pid,
+      source_name: seed.name ?? undefined,
+      notes,
+      length_beats: Math.max(beatsPerBar, seed.length_bars * beatsPerBar),
+    };
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            patterns: [...(cur.patterns ?? []), pattern],
+            tracks: cur.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.map((c) => (ids.has(c.id) ? { ...c, pattern_id: pid, notes } : c)),
+            })),
+          }
+        : cur,
+    );
+    showToast(`Linked ${ids.size} clip${ids.size === 1 ? "" : "s"} as a shared pattern — editing one updates all`, "success");
+  }
+
+  /** Detach a clip from its shared pattern (Tier 1.1 "make unique"): clears
+   *  `pattern_id` so subsequent edits stay local. The clip keeps its current
+   *  notes. Fans out to the whole clip selection. */
+  function handleMakeClipUnique(clipId: number) {
+    const ids = new Set<number>(selectedClipIds().has(clipId) && selectedClipIds().size > 1 ? [...selectedClipIds()] : [clipId]);
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.map((c) => (ids.has(c.id) && c.pattern_id != null ? { ...c, pattern_id: undefined } : c)),
+            })),
+          }
+        : cur,
+    );
+  }
+
+  /** How many clips reference the given pattern id (for "N instances" labels). */
+  function patternInstanceCount(patternId: number): number {
+    const s = session();
+    if (!s) return 0;
+    return s.tracks.reduce((m, t) => m + t.clips.filter((c) => c.pattern_id === patternId).length, 0);
   }
 
   function handleToggleClipMute(clipId: number) {
@@ -5327,6 +5447,8 @@ export default function App() {
                     }}
                     onChangeChord={setChordName}
                     onChange={handleClipChange}
+                    patternInstances={info().clip.pattern_id != null ? patternInstanceCount(info().clip.pattern_id!) : 0}
+                    onMakeUnique={info().clip.pattern_id != null ? () => handleMakeClipUnique(info().clip.id) : undefined}
                     onSeekBeat={handleSeek}
                     onClose={handlePianoRollClose}
                     onStepClip={(dir) => {

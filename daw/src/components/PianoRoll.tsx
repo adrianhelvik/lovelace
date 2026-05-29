@@ -102,6 +102,12 @@ interface Props {
   onChangeScale: (rootPc: number, scaleName: string) => void;
   onChangeChord: (chordName: string) => void;
   onChange: (next: Clip) => void;
+  /** Number of clips sharing this clip's pattern (Tier 1.1), when it's a linked
+   *  instance — drives the "editing updates N clips" banner. 0 / absent when the
+   *  clip is standalone. */
+  patternInstances?: number;
+  /** Detach this clip from its shared pattern ("make unique"). */
+  onMakeUnique?: () => void;
   /** Move the transport to an absolute beat (the ruler converts clip-relative). */
   onSeekBeat: (beat: number) => void;
   onClose: () => void;
@@ -1668,6 +1674,26 @@ export default function PianoRoll(props: Props): JSX.Element {
       role="dialog"
       aria-label="Piano roll"
     >
+      {/* Tier 1.1: linked-pattern banner — makes edit-once-update-all explicit
+          so note edits propagating to sibling clips is never a surprise. */}
+      <Show when={(props.patternInstances ?? 0) > 1}>
+        <div class="flex items-center gap-2 px-5 py-1 bg-(--color-accent)/15 border-b border-(--color-accent)/40 text-[11px] text-(--color-text-dim) shrink-0">
+          <span>🔗</span>
+          <span>
+            Shared pattern — edits here update{" "}
+            <span class="text-(--color-text) font-semibold">{props.patternInstances} linked clips</span>.
+          </span>
+          <Show when={props.onMakeUnique}>
+            <button
+              class="ml-auto chip-button hover:chip-button-hover px-2"
+              onClick={() => props.onMakeUnique!()}
+              title="detach this clip so further edits stay local to it"
+            >
+              Make unique
+            </button>
+          </Show>
+        </div>
+      </Show>
       <header
         class="flex items-center gap-3 px-5 bg-(--color-surface) border-b border-(--color-border-strong) shrink-0"
         style={{ height: `${HEADER_HEIGHT}px` }}
