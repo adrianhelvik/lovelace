@@ -493,6 +493,23 @@ export default function PianoRoll(props: Props): JSX.Element {
     props.onChange({ ...props.clip, notes });
   }
 
+  /** Merge `patch` into the note at `idx` (one commit / undo step). */
+  function patchNote(idx: number, patch: Partial<Note>) {
+    commitNotes(props.clip.notes.map((n, i) => (i === idx ? { ...n, ...patch } : n)));
+  }
+
+  /** Set / clear one per-note attribute (Tier 1.2). `undefined` removes the key;
+   *  an emptied map is dropped so the note round-trips byte-identically to a
+   *  plain note. `velocity` keeps its own typed field — it never lives here. */
+  function setNoteAttr(idx: number, key: string, value: number | undefined) {
+    const n = props.clip.notes[idx];
+    if (!n) return;
+    const attrs: Record<string, number> = { ...(n.attributes ?? {}) };
+    if (value === undefined) delete attrs[key];
+    else attrs[key] = value;
+    patchNote(idx, { attributes: Object.keys(attrs).length ? attrs : undefined });
+  }
+
   function onGridPointerDown(e: PointerEvent) {
     if (e.button === 2) {
       // Right-button drag on empty grid (right-clicks on notes are handled by
@@ -2401,7 +2418,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       </div>
 
       <Show when={soleSelectedIdx() !== null && props.clip.notes[soleSelectedIdx()!]}>
-        <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0 flex gap-4">
+        <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0 flex gap-4 items-center flex-wrap">
           <span>
             pitch <span class="text-(--color-text)">{midiToName(props.clip.notes[soleSelectedIdx()!].pitch)}</span>
           </span>
@@ -2414,6 +2431,72 @@ export default function PianoRoll(props: Props): JSX.Element {
           <span>
             vel <span class="text-(--color-text)">{props.clip.notes[soleSelectedIdx()!].velocity.toFixed(2)}</span>
           </span>
+          {/* Per-note pan (Tier 1.2) — the one extra attribute the runtime
+              honours. Stored in note.attributes.pan; 0 / centre clears the key
+              so a centred note stays attribute-free. */}
+          <span class="flex items-center gap-1" title="per-note stereo pan (−1 L … +1 R) — runtime-honoured; centre clears it">
+            pan
+            <input
+              type="number"
+              min="-1"
+              max="1"
+              step="0.05"
+              value={props.clip.notes[soleSelectedIdx()!].attributes?.pan ?? 0}
+              onChange={(e) => {
+                const v = Number(e.currentTarget.value);
+                if (!Number.isFinite(v)) return;
+                const clamped = Math.max(-1, Math.min(1, v));
+                setNoteAttr(soleSelectedIdx()!, "pan", Math.abs(clamped) < 1e-9 ? undefined : clamped);
+              }}
+              class="w-14 bg-(--color-panel) border border-(--color-border) rounded px-1 text-(--color-text) text-right tabular"
+            />
+          </span>
+          {/* Advanced attributes — every numeric attribute except pan (which has
+              its own control above). Open map: anything the author wrote (or a
+              future runtime honours) round-trips. */}
+          <For each={Object.entries(props.clip.notes[soleSelectedIdx()!].attributes ?? {}).filter(([k]) => k !== "pan").sort((a, b) => a[0].localeCompare(b[0]))}>
+            {([k, v]) => (
+              <span class="flex items-center gap-0.5 px-1 rounded bg-(--color-panel) border border-(--color-border)">
+                <button
+                  class="text-(--color-text) hover:text-(--color-accent)"
+                  title={`edit attribute "${k}"`}
+                  onClick={() => {
+                    const next = window.prompt(`Value for note attribute "${k}" (empty to remove)`, String(v));
+                    if (next == null) return;
+                    const t = next.trim();
+                    if (t === "") { setNoteAttr(soleSelectedIdx()!, k, undefined); return; }
+                    const num = Number(t);
+                    if (Number.isFinite(num)) setNoteAttr(soleSelectedIdx()!, k, num);
+                  }}
+                >
+                  {k}:{v}
+                </button>
+                <button
+                  class="text-(--color-text-muted) hover:text-red-300 leading-none"
+                  title={`remove attribute "${k}"`}
+                  onClick={() => setNoteAttr(soleSelectedIdx()!, k, undefined)}
+                >
+                  ×
+                </button>
+              </span>
+            )}
+          </For>
+          <button
+            class="text-(--color-text-muted) hover:text-(--color-accent)"
+            title="add a custom numeric note attribute (e.g. dirt, glide) — preserved through the .lace round trip"
+            onClick={() => {
+              const name = window.prompt("New note attribute name (e.g. dirt)");
+              if (name == null) return;
+              const key = name.trim();
+              if (!key || key === "velocity" || key === "pan") return;
+              const valStr = window.prompt(`Value for "${key}"`, "0");
+              if (valStr == null) return;
+              const num = Number(valStr.trim());
+              if (Number.isFinite(num)) setNoteAttr(soleSelectedIdx()!, key, num);
+            }}
+          >
+            + attr
+          </button>
           <Show when={props.clip.notes[soleSelectedIdx()!].muted}>
             <span class="text-(--color-text-muted)">· muted</span>
           </Show>
