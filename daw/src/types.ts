@@ -6,6 +6,12 @@ export interface Note {
   /** When true, the note is skipped at emit/export time (still kept in the
    *  clip so it can be un-muted). Default false. */
   muted?: boolean;
+  /** Per-note attributes beyond `velocity` (Tier 1.2). A `.lace` note may carry
+   *  arbitrary `(name: value, …)` numeric attributes; the runtime honours
+   *  `velocity` (its own field) and `pan`, ignoring the rest as forward-compat
+   *  authored intent. This map holds the *non-velocity* numeric attributes so
+   *  they round-trip. Mirrors the Rust `BTreeMap<String, f64>`. */
+  attributes?: Record<string, number>;
 }
 
 export interface Clip {
@@ -13,6 +19,15 @@ export interface Clip {
   start_bars: number;
   length_bars: number;
   notes: Note[];
+  /** When set, this clip is an *instance* of a shared {@link Pattern}
+   *  (`Session.patterns`) — its musical content is defined by that pattern,
+   *  not by its own `notes` (Tier 1.1). `notes` is kept as a denormalised cache
+   *  (so MIDI export / the legacy emit path keep working) but the pattern is the
+   *  source of truth: editing the pattern updates every clip that references it.
+   *  A destructive per-instance edit detaches the clip ("make unique") by
+   *  clearing this. `undefined` → a standalone clip whose `notes` are
+   *  authoritative. */
+  pattern_id?: number;
   /** Optional display name shown on the clip. */
   name?: string;
   /** When true, the clip's notes are skipped on playback (its span is a rest). */
@@ -62,6 +77,12 @@ export interface Track {
   id: number;
   name: string;
   instrument: string;
+  /** The original `synth` identifier this track's instrument came from when the
+   *  track maps 1:1 to a named synth in the imported `.lace` (Phase 0.2). The
+   *  emitter names the per-track synth after it instead of regenerating
+   *  `s_<id>`. For a graph synth it points at a {@link GraphSynth} by name.
+   *  `undefined` for UI-authored tracks / inline instruments. */
+  source_synth?: string;
   clips: Clip[];
   muted?: boolean;
   solo?: boolean;
@@ -71,8 +92,20 @@ export interface Track {
   pan?: number;
   /** Transpose all the track's notes by this many semitones. */
   transpose?: number;
-  /** Post-instrument effect chain, applied in order. */
+  /** Post-instrument effect chain, applied in order. When `effect_chain_id` is
+   *  set, this is ignored in favour of the shared chain. */
   effects?: EffectSpec[];
+  /** When set, the track uses a shared {@link EffectChain} (`Session.effect_chains`)
+   *  by reference instead of its own positional `effects` copy (Tier 1.3) —
+   *  edit-once-update-all. Detaching copies the chain back into `effects` and
+   *  clears this. `undefined` → the track owns its own `effects`. */
+  effect_chain_id?: number;
+  /** Per-track swing override (Tier 1.4). `undefined` → inherit the session-global
+   *  {@link Session.swing}; a number (0 straight … 1 max) overrides it for this
+   *  track. Emitted as `|> swing(n)` on the track's section line. */
+  swing?: number;
+  /** Aux sends routing a copy of this track's signal into buses (Tier 3.2). */
+  sends?: Send[];
   /** Optional colour (CSS hex) overriding the positional auto-colour in the
    *  arrangement / mixer / piano roll. Cosmetic — not used by the emitter. */
   color?: string;
@@ -126,12 +159,23 @@ export interface Track {
   drum_view?: boolean;
 }
 
+/** Interpolation shape of an automation segment (Tier 2.4). Mirrors exactly the
+ *  envelope easings the Lovelace runtime honours for `curve(easing) { … }`:
+ *  `linear` (the `line { … }` form, default), `exponential`, `logarithmic`, and
+ *  `step` (sample-and-hold). The runtime supports no other shape, so this is the
+ *  complete set the emitter can render without silent flattening. (Bezier is a
+ *  deferred separable item per the design doc.) Serialized snake_case to match
+ *  the Rust `CurveKind`. */
+export type CurveKind = "linear" | "exponential" | "logarithmic" | "step";
+
 /** One breakpoint of a parameter-automation curve. `beat` is the absolute
- *  timeline position (in beats, 0-based); `value` is the parameter value
- *  there. Points are linearly interpolated. */
+ *  timeline position (in beats, 0-based); `value` is the parameter value there.
+ *  `curve` is the interpolation shape *from this point to the next* (Tier 2.4);
+ *  absent ⇒ `"linear"`. */
 export interface AutoPoint {
   beat: number;
   value: number;
+  curve?: CurveKind;
 }
 
 /** A named position on the arrangement timeline (a "locator"). Cosmetic /
@@ -142,6 +186,215 @@ export interface Marker {
   name: string;
   /** Optional flag colour (CSS hex) overriding the shared default. Cosmetic. */
   color?: string;
+}
+
+/** A named, reusable pattern (Tier 1.1): a self-contained musical cell shared by
+ *  one or more {@link Clip}s. The unit of structural reuse — editing a pattern
+ *  updates every clip that references it (edit-once-update-all). */
+export interface Pattern {
+  /** Stable id referenced by `Clip.pattern_id`. */
+  id: number;
+  /** The original `.lace` `pattern <name>` identifier, carried for the round
+   *  trip. `undefined` for UI-authored patterns (emitter falls back to
+   *  `pat_<id>`). */
+  source_name?: string;
+  /** Shared note content, positioned relative to the pattern's own start (in
+   *  beats). Natively polyphonic. */
+  notes: Note[];
+  /** Musical length in beats (drives the trailing rest in the emitted body and
+   *  the default span of a referencing clip). */
+  length_beats: number;
+}
+
+/** One mid-song tempo (and optionally time-signature) change (Tier 2.1). From
+ *  `bar` until the next change (or the song end) the song plays at `bpm`. */
+export interface TempoChange {
+  /** 0-based bar this change takes effect on. A change at bar 0 is redundant
+   *  with the static `bpm`/`time_signature` and is not produced. */
+  bar: number;
+  /** Beats-per-minute from `bar` onward. */
+  bpm: number;
+  /** New time signature from `bar` onward, when this change also switches the
+   *  meter. `undefined` ⇒ the current meter continues. */
+  time_signature?: [number, number];
+}
+
+/** A named, reusable effect chain (Tier 1.3): an ordered list of effects that
+ *  one or more tracks share by reference (`Track.effect_chain_id`). Editing the
+ *  chain updates every referencing track. Emitted inline per track (Lovelace has
+ *  no shared-chain syntax) — the sharing lives in the model, not the `.lace`. */
+export interface EffectChain {
+  /** Stable id referenced by `Track.effect_chain_id`. */
+  id: number;
+  /** Optional human label (e.g. "Vocal Bus"). Cosmetic. */
+  source_name?: string;
+  /** The shared effect chain, emitted inline on every referencing track. */
+  effects: EffectSpec[];
+}
+
+/** Per-section overrides of a track's mix transforms (Tier 2.2). Each field is
+ *  optional: absent ⇒ fall back to the `Track`-level default within this
+ *  section's bar range; present ⇒ use it. */
+export interface SectionTransforms {
+  /** Stereo pan override (-1 left … 1 right). */
+  pan?: number;
+  /** Linear gain override (1.0 = unity). */
+  volume?: number;
+  /** Transpose override (semitones). */
+  transpose?: number;
+  /** Swing override (0 straight … 1 max). */
+  swing?: number;
+}
+
+/** A named region of the arrangement (Tier 2.2) — pure metadata over the flat
+ *  clip timeline. It does NOT own clips; it records a bar range plus per-track
+ *  transform overrides that apply within that range, so per-section mixing
+ *  intent (verse vs chorus pan/level) survives. */
+export interface Section {
+  /** The `.lace` `section <name>` identifier, carried through the round trip. */
+  name: string;
+  /** 0-based bar this section starts on. */
+  start_bar: number;
+  /** Length of the section in bars. */
+  length_bars: number;
+  /** Per-track transform overrides, keyed by stringified `Track.id` (JSON object
+   *  keys are strings — mirrors the Rust `HashMap<u32, SectionTransforms>`). A
+   *  track absent here (or all-`undefined`) uses its track-level defaults. */
+  track_overrides?: Record<string, SectionTransforms>;
+}
+
+/** A bus (Tier 3.1): a named summing node over input tracks that owns an FX
+ *  chain. While unmodified it re-emits verbatim from `source` (byte-identical);
+ *  once a UI edits it (`modified = true`, or a UI-authored bus with no `source`)
+ *  it synthesizes from the fields. */
+export interface Bus {
+  id: number;
+  /** The `.lace` `bus <name>` identifier — the key master-mix / duck reference. */
+  name: string;
+  /** `Track.id` of each input track summed into this bus, in source order. Empty
+   *  for a send-only bus fed by `send()`. */
+  inputs?: number[];
+  /** The bus FX chain, in order. */
+  effects?: EffectSpec[];
+  /** Verbatim `.lace` source of the original `bus { … }` block. EMIT AUTHORITY
+   *  while `modified` is false. `undefined` for a UI-authored bus. */
+  source?: string;
+  /** Set true once a UI edits the bus, flipping emit from verbatim `source` to
+   *  synthesized-from-fields. */
+  modified?: boolean;
+}
+
+/** One row of the master mix-matrix (Tier 3.1): a bus summed into the master at
+ *  a given gain. */
+export interface MasterMixEntry {
+  /** The referenced bus name (matches a `Bus.name`). */
+  bus: string;
+  /** Per-bus gain in decibels (e.g. -1db → -1.0). */
+  gain_db: number;
+}
+
+/** An aux send (Tier 3.2): routes a copy of the owning track's signal into a
+ *  bus. Lives on the source track (`Track.sends`). Verbatim while unmodified. */
+export interface Send {
+  /** Destination bus NAME (matches a `Bus.name`). */
+  bus: string;
+  /** Optional send gain in dB. `undefined` ⇒ no gain syntax (omitted on emit). */
+  gain_db?: number;
+  /** Verbatim `.lace` `send(...)` source. EMIT AUTHORITY while `modified` false. */
+  source?: string;
+  /** Set true once a UI edits the send. */
+  modified?: boolean;
+}
+
+/** A sidechain duck rule (Tier 3.3): `trigger`'s signal drives a gain reduction
+ *  (`amount_db`) on `target`, shaped by attack/release. References buses/tracks
+ *  by name. Verbatim while unmodified. */
+export interface Duck {
+  /** Bus/track NAME whose signal drives the ducking. */
+  trigger: string;
+  /** Bus/track NAME whose level is reduced when `trigger` is loud. */
+  target: string;
+  /** Gain reduction in dB (e.g. -4db → -4.0). */
+  amount_db: number;
+  /** Envelope attack in ms. `undefined` when omitted in source. */
+  attack_ms?: number;
+  /** Envelope release in ms. `undefined` when omitted in source. */
+  release_ms?: number;
+  /** Verbatim `.lace` `duck { … }` source. EMIT AUTHORITY while `modified` false. */
+  source?: string;
+  /** Set true once a UI edits the duck. */
+  modified?: boolean;
+}
+
+/** One `node <name> = <value>` declaration inside a {@link GraphSynth}. `value`
+ *  is the node's expression as source text (Tier 4.1 decision). */
+export interface GraphNode {
+  name: string;
+  value: string;
+}
+
+/** One `mod <name> = <value>` declaration inside a {@link GraphSynth}. Same shape
+ *  as {@link GraphNode}; distinct so the `mod` keyword survives synthesized emit. */
+export interface GraphMod {
+  name: string;
+  value: string;
+}
+
+/** A graph-form synth body (Tier 4.1): `synth NAME { node…; mod…; out = … }`,
+ *  modelled as an editable node graph (names + per-node source-text expressions
+ *  + the `out` expression). The referencing track points at it via
+ *  `Track.source_synth`. Verbatim while unmodified; synthesizes from fields once
+ *  edited. */
+export interface GraphSynth {
+  /** The `synth <name>` identifier; matches a `Track.source_synth`. */
+  name: string;
+  /** `node <name> = <value>` declarations, in source order. */
+  nodes?: GraphNode[];
+  /** `mod <name> = <value>` declarations, in source order. */
+  mods?: GraphMod[];
+  /** The `out = <expr>` expression as source text. */
+  out?: string;
+  /** Verbatim `.lace` source of the `synth NAME { … }` decl. EMIT AUTHORITY
+   *  while `modified` false. `undefined` for a UI-authored graph synth. */
+  source?: string;
+  /** Set true once a UI edits the graph synth. */
+  modified?: boolean;
+}
+
+/** The category of a {@link PreservedRegion}. Used for display + ordering; the
+ *  `source` string is what round-trips. Serialized as the Rust enum variant
+ *  names (PascalCase, no `rename_all`). */
+export type PreservedKind =
+  | "Bus"
+  | "Master"
+  | "Duck"
+  | "Send"
+  | "GraphSynth"
+  | "RandomConst"
+  | "MidSongCtx"
+  | "Other";
+
+/** One verbatim-preserved top-level `.lace` item (Phase 0). */
+export interface PreservedRegion {
+  kind: PreservedKind;
+  /** Exact source text of the item, re-emitted byte-for-byte. */
+  source: string;
+  /** The construct's name where it has one (bus / graph synth name, etc.). */
+  label?: string;
+}
+
+/** Lossless round-trip sidecar (Phase 0): verbatim source for `.lace` constructs
+ *  the editable model doesn't yet represent, plus the original `song` name. */
+export interface PreservedLace {
+  regions?: PreservedRegion[];
+  /** The original `song <name> { … }` identifier (else `daw_session`). */
+  song_name?: string;
+}
+
+/** A plugin-package import emitted as a `from "<path>" import { <names> }` line. */
+export interface LaceImport {
+  path: string;
+  names: string[];
 }
 
 export interface Session {
@@ -197,6 +450,33 @@ export interface Session {
    *  `master_volume`; the emitter appends an extra `|> volume(line {…})`
    *  to every track's transforms. */
   master_automation?: Record<string, AutoPoint[]>;
+  /** Plugin packages this session pulls in (emitted as `from "…" import {…}`). */
+  imports?: LaceImport[];
+  /** Lossless round-trip sidecar (Phase 0) — verbatim source for `.lace`
+   *  constructs not yet first-classed, plus the original song name. */
+  preserved?: PreservedLace;
+  /** Named, reusable patterns (Tier 1.1). Clips reference them by
+   *  `Clip.pattern_id` for edit-once-update-all. */
+  patterns?: Pattern[];
+  /** Mid-song tempo / time-signature changes (Tier 2.1). The static
+   *  `bpm`/`time_signature` are the values at bar 0; this holds every
+   *  subsequent change. */
+  tempo_changes?: TempoChange[];
+  /** Named, reusable effect chains (Tier 1.3), referenced by
+   *  `Track.effect_chain_id`. */
+  effect_chains?: EffectChain[];
+  /** Authored sections (Tier 2.2) — named bar ranges with per-track transform
+   *  overrides, a metadata layer over the flat clip timeline. */
+  sections?: Section[];
+  /** Buses (Tier 3.1) — named summing nodes over input tracks, each owning an
+   *  FX chain. */
+  buses?: Bus[];
+  /** The master mix-matrix (Tier 3.1): per-bus gains summed into the master. */
+  master_mix?: MasterMixEntry[];
+  /** Sidechain duck rules (Tier 3.3). */
+  ducks?: Duck[];
+  /** Graph-form synth bodies (Tier 4.1) — editable node graphs. */
+  graph_synths?: GraphSynth[];
 }
 
 export interface LoopRegion {
