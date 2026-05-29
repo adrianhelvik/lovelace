@@ -19,6 +19,9 @@ interface Props {
   /** Whether the project has any graph synths (gates the 'Synths' button). */
   hasGraphSynths: boolean;
   onShowGraphSynths: () => void;
+  /** Whether the project has any preserved verbatim .lace regions. */
+  hasPreserved: boolean;
+  onShowPreserved: () => void;
   /** Most-recent-first list of project file paths. Empty hides the menu. */
   recents: string[];
   /** Open a recent project at `path` (no file dialog). */
@@ -190,6 +193,16 @@ export default function Header(props: Props): JSX.Element {
             title="graph synths — edit node-graph synth bodies"
           >
             Synths
+          </button>
+        </Show>
+        <Show when={props.hasPreserved}>
+          <button
+            class="chip-button hover:chip-button-hover w-7"
+            onClick={props.onShowPreserved}
+            title="preserved .lace regions — verbatim source that round-trips byte-for-byte"
+            aria-label="show preserved .lace regions"
+          >
+            ⓘ
           </button>
         </Show>
         <button

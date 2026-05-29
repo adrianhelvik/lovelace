@@ -45,6 +45,7 @@ import ProjectInfoOverlay from "./components/ProjectInfoOverlay";
 import SectionsPanel from "./components/SectionsPanel";
 import BusesPanel from "./components/BusesPanel";
 import GraphSynthPanel from "./components/GraphSynthPanel";
+import PreservedPanel from "./components/PreservedPanel";
 import ClipFinder from "./components/ClipFinder";
 import PatternManager from "./components/PatternManager";
 import Mixer from "./components/Mixer";
@@ -240,6 +241,7 @@ export default function App() {
   const [showSections, setShowSections] = createSignal(false);
   const [showBuses, setShowBuses] = createSignal(false);
   const [showGraphSynths, setShowGraphSynths] = createSignal(false);
+  const [showPreserved, setShowPreserved] = createSignal(false);
   /** Which bus's FX chain is open in the shared EffectRack (Tier 3.1), or null. */
   const [busRackId, setBusRackId] = createSignal<number | null>(null);
   const [showClipFinder, setShowClipFinder] = createSignal(false);
@@ -5224,6 +5226,8 @@ export default function App() {
         onShowBuses={() => setShowBuses(true)}
         hasGraphSynths={(session()?.graph_synths?.length ?? 0) > 0}
         onShowGraphSynths={() => setShowGraphSynths(true)}
+        hasPreserved={(session()?.preserved?.regions?.length ?? 0) > 0}
+        onShowPreserved={() => setShowPreserved(true)}
         recents={recents()}
         onOpenRecent={handleOpenRecent}
         mixerOpen={showMixer()}
@@ -6121,6 +6125,10 @@ export default function App() {
           onChangeDucks={handleChangeDucks}
           onClose={() => setShowBuses(false)}
         />
+      </Show>
+      {/* Preserved-regions viewer (Phase 0) — read-only verbatim .lace. */}
+      <Show when={showPreserved() && session()}>
+        <PreservedPanel session={session()!} onClose={() => setShowPreserved(false)} />
       </Show>
       {/* Graph-synth node editor (Tier 4.1). */}
       <Show when={showGraphSynths() && session()}>
