@@ -182,3 +182,98 @@ fn time_stretch_lengthens_without_changing_pitch() {
         "2x stretch should still be sounding past 1.2s; tail was silent"
     );
 }
+
+// ── Clip-editing toolkit (trim / fade / normalize / gain / reverse) ─────────
+// The "raw take → usable clip" pipeline a producer runs on a vocal bounced out
+// of GarageBand. These exercise the natives through the real compile→VM→audio
+// path, not just the pure DSP unit tests.
+
+#[test]
+fn gain_attenuates_the_clip() {
+    let dir = temp_dir("gain");
+    write_sine_wav(&dir, "tone.wav", 220.0, 1.0);
+    let cfg = RenderConfig { sample_rate: SR, duration_seconds: 1.0, channels: 2, rng_seed: None };
+
+    let dry = render_to_samples_with_base(&program("file(\"tone.wav\")"), &dir, &cfg).expect("render dry");
+    let cut = render_to_samples_with_base(&program("gain(file(\"tone.wav\"), -20)"), &dir, &cfg).expect("render gain");
+
+    let (rms_dry, rms_cut) = (compute_rms(&dry), compute_rms(&cut));
+    // -20 dB is ×0.1; allow generous slack but it must be clearly quieter.
+    assert!(
+        rms_cut < rms_dry * 0.3,
+        "gain(-20) should drop level well below dry: dry={rms_dry:.5} cut={rms_cut:.5}"
+    );
+    assert!(rms_cut > 0.0, "attenuated clip should not be fully silent");
+}
+
+#[test]
+fn normalize_boosts_a_quiet_clip() {
+    // write_sine_wav records at 0.5 amplitude, so peak-normalize lifts it ~×2.
+    let dir = temp_dir("normalize");
+    write_sine_wav(&dir, "tone.wav", 220.0, 1.0);
+    let cfg = RenderConfig { sample_rate: SR, duration_seconds: 1.0, channels: 2, rng_seed: None };
+
+    let dry = render_to_samples_with_base(&program("file(\"tone.wav\")"), &dir, &cfg).expect("render dry");
+    let norm = render_to_samples_with_base(&program("normalize(file(\"tone.wav\"))"), &dir, &cfg).expect("render normalize");
+
+    assert!(
+        compute_rms(&norm) > compute_rms(&dry) * 1.5,
+        "normalize should noticeably raise a 0.5-amplitude take: dry={:.5} norm={:.5}",
+        compute_rms(&dry),
+        compute_rms(&norm)
+    );
+}
+
+#[test]
+fn trim_to_an_empty_region_is_silent() {
+    // An inverted range yields an empty clip — and thus silence — rather than an
+    // error, so a UI drag that crosses itself stays safe.
+    let dir = temp_dir("trimempty");
+    write_sine_wav(&dir, "tone.wav", 220.0, 1.0);
+    let cfg = RenderConfig { sample_rate: SR, duration_seconds: 1.0, channels: 2, rng_seed: None };
+
+    let samples = render_to_samples_with_base(&program("trim(file(\"tone.wav\"), 0.7, 0.3)"), &dir, &cfg)
+        .expect("render should succeed even with an empty clip");
+    assert!(
+        compute_rms(&samples) < 1e-4,
+        "an empty trimmed region should be silent, got rms={:.6}",
+        compute_rms(&samples)
+    );
+}
+
+#[test]
+fn clip_edit_pipeline_renders_audibly_at_pitch() {
+    // The canonical chain: cut the phrase, fade the edges, bring it up to level.
+    let dir = temp_dir("pipeline");
+    write_sine_wav(&dir, "tone.wav", 220.0, 1.0);
+    let cfg = RenderConfig { sample_rate: SR, duration_seconds: 1.0, channels: 2, rng_seed: None };
+
+    let instrument = "normalize(fade(trim(file(\"tone.wav\"), 0.1, 0.8), 0.02, 0.05))";
+    let samples = render_to_samples_with_base(&program(instrument), &dir, &cfg).expect("render pipeline");
+
+    assert!(compute_rms(&samples) > 0.001, "edited clip must be audible");
+    let spectrum = compute_spectrum(&left_channel(&samples), SR);
+    assert!(
+        find_dominant_near(&spectrum, 220.0, 25.0).is_some(),
+        "editing must not alter pitch — expected ~220 Hz to survive trim/fade/normalize"
+    );
+}
+
+#[test]
+fn reverse_preserves_pitch() {
+    // A reversed sine is still a sine of the same frequency: the decisive proof
+    // that reverse(sample) ran the audio path (not the pattern-transform path).
+    let dir = temp_dir("reverse");
+    write_sine_wav(&dir, "tone.wav", 220.0, 1.0);
+    let cfg = RenderConfig { sample_rate: SR, duration_seconds: 1.0, channels: 2, rng_seed: None };
+
+    let samples = render_to_samples_with_base(&program("reverse(file(\"tone.wav\"))"), &dir, &cfg)
+        .expect("render reverse");
+
+    assert!(compute_rms(&samples) > 0.001, "reversed clip must be audible");
+    let spectrum = compute_spectrum(&left_channel(&samples), SR);
+    assert!(
+        find_dominant_near(&spectrum, 220.0, 25.0).is_some(),
+        "a reversed 220 Hz sine should still read ~220 Hz"
+    );
+}

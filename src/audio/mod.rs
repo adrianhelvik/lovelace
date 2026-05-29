@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 pub mod buffer;
 pub mod ducker;
+pub mod edit;
 pub mod graph;
 pub mod modulation;
 pub mod sample;

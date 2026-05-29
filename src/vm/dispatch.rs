@@ -650,10 +650,26 @@ impl VM {
             Ok(Value::String(Rc::from(parts.join(&sep).as_str())))
         });
 
-        self.define_native("trim", 1, |_, args| {
+        // trim() is polymorphic: trim a string's whitespace, or cut the region
+        // [start_sec, end_sec) out of a sample (comp a phrase from a long take).
+        self.define_native_variadic("trim", 1, 3, |vm, args| {
+            use crate::audio::edit;
+            use std::sync::Arc;
             match &args[0] {
                 Value::String(s) => Ok(Value::String(Rc::from(s.trim()))),
-                _ => Err(RuntimeError::new("trim() requires a string")),
+                Value::Sample(_) => {
+                    let sample = args[0].as_sample().expect("matched Sample");
+                    let start = args[1].as_float().ok_or_else(|| {
+                        RuntimeError::new("trim(sample, start_sec, end_sec) requires a start time in seconds")
+                    })?;
+                    let end = args[2].as_float().ok_or_else(|| {
+                        RuntimeError::new("trim(sample, start_sec, end_sec) requires an end time in seconds")
+                    })?;
+                    let clip = edit::trim(&sample.data, start, end);
+                    let value = SampleValue { data: Arc::new(clip), name: sample.name.clone() };
+                    Ok(Value::Sample(vm.heap.alloc(value)))
+                }
+                _ => Err(RuntimeError::new("trim() requires a string or a Sample")),
             }
         });
 
@@ -3277,6 +3293,56 @@ impl VM {
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
 
+        // ── Clip editing: raw take → usable clip (see audio::edit) ──────────
+        // (trim() and reverse() are polymorphic — defined with their string /
+        // pattern-transform counterparts above.)
+
+        // Equal-power edge fades to kill clicks at a clip's boundaries.
+        // fade(sample, fade_in_sec, fade_out_sec)
+        self.define_native("fade", 3, |vm, args| {
+            use crate::audio::edit;
+            use std::sync::Arc;
+
+            let sample = args[0].as_sample()
+                .ok_or_else(|| RuntimeError::new("fade() requires a Sample as its first argument"))?;
+            let fade_in = args[1].as_float()
+                .ok_or_else(|| RuntimeError::new("fade() requires a fade-in time in seconds (e.g. fade(s, 0.02, 0.1))"))?;
+            let fade_out = args[2].as_float()
+                .ok_or_else(|| RuntimeError::new("fade() requires a fade-out time in seconds (e.g. fade(s, 0.02, 0.1))"))?;
+
+            let faded = edit::fade(&sample.data, fade_in, fade_out);
+            let value = SampleValue { data: Arc::new(faded), name: sample.name.clone() };
+            Ok(Value::Sample(vm.heap.alloc(value)))
+        });
+
+        // Peak-normalize a sample to full scale (0 dBFS). normalize(sample)
+        self.define_native("normalize", 1, |vm, args| {
+            use crate::audio::edit;
+            use std::sync::Arc;
+
+            let sample = args[0].as_sample()
+                .ok_or_else(|| RuntimeError::new("normalize() requires a Sample argument"))?;
+
+            let out = edit::normalize(&sample.data);
+            let value = SampleValue { data: Arc::new(out), name: sample.name.clone() };
+            Ok(Value::Sample(vm.heap.alloc(value)))
+        });
+
+        // Apply a fixed gain in decibels. gain(sample, db): +6 ≈ ×2, -6 ≈ ×0.5.
+        self.define_native("gain", 2, |vm, args| {
+            use crate::audio::edit;
+            use std::sync::Arc;
+
+            let sample = args[0].as_sample()
+                .ok_or_else(|| RuntimeError::new("gain() requires a Sample as its first argument"))?;
+            let db = args[1].as_float()
+                .ok_or_else(|| RuntimeError::new("gain() requires a number of decibels (e.g. gain(s, -3))"))?;
+
+            let out = edit::gain(&sample.data, db);
+            let value = SampleValue { data: Arc::new(out), name: sample.name.clone() };
+            Ok(Value::Sample(vm.heap.alloc(value)))
+        });
+
         self.define_native("trigger_sample", 1, |vm, args| {
             use crate::stdlib::OneShotSampler;
 
@@ -3437,7 +3503,17 @@ impl VM {
         //   total_duration − oᵢ − dᵢ
         // where total_duration = max(oᵢ + dᵢ).
         // This preserves the total pattern length and all note durations.
-        self.define_native("reverse", 0, |vm, _args| {
+        // reverse() is polymorphic: with a Sample argument it reverses the audio
+        // in time (reverse swells/cymbals); with no argument it yields a pattern
+        // transform for `|> reverse` (reverse the note order in time).
+        self.define_native_variadic("reverse", 0, 1, |vm, args| {
+            use crate::audio::edit;
+            use std::sync::Arc;
+            if let Some(sample) = args.first().and_then(|v| v.as_sample()) {
+                let out = edit::reverse(&sample.data);
+                let value = SampleValue { data: Arc::new(out), name: sample.name.clone() };
+                return Ok(Value::Sample(vm.heap.alloc(value)));
+            }
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("reverse")));
             let gc = vm.heap.alloc(obj);

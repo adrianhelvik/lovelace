@@ -560,6 +560,40 @@ DAFX 2nd ed. §7.4); `pitch` is the stretch-then-resample combination (DAFX
 §7.2). In the DAW, a sample track's context menu exposes both as **Transpose**
 and **Stretch** rows that rewrite the instrument expression.
 
+#### Clip editing — `trim`, `fade`, `normalize`, `gain`, `reverse`
+
+Where warping changes a sample's *time and pitch*, these change its *extent and
+level* — the steps that turn a raw take into a usable clip. Each takes a sample
+and returns a new one, so they chain freely with `stretch`/`pitch`:
+
+```lovelace
+trim(sample, start_sec, end_sec)   // keep only [start, end) — cut a phrase out
+fade(sample, in_sec, out_sec)      // equal-power edge fades (kill boundary clicks)
+normalize(sample)                  // scale peak to full scale (0 dBFS)
+gain(sample, db)                   // fixed level: +6 ≈ ×2, -6 ≈ ×0.5
+reverse(sample)                    // play the clip backwards
+```
+
+- `trim` bounds are clamped to the sample; an empty or inverted range yields an
+  empty (silent) clip rather than an error, so it is safe to drive from a UI drag.
+- `fade` uses an equal-power (`sin`/`cos`) curve so a fade reads as an even change
+  in loudness, not the midpoint dip a linear ramp gives (Reiss & McPherson,
+  *Audio Effects*, 2014, §2; J. O. Smith, CCRMA). Overlapping fades multiply into
+  a smooth bell.
+- `gain` is *not* clamped to `[-1, 1]` — boosting past full scale is your call,
+  exactly like a fader. The dB value itself is clamped to a finite range.
+
+```lovelace
+// The canonical "raw take → clip" chain: cut the phrase out of a long vocal
+// take, fade the edges, bring it up to level.
+synth Vox = normalize(fade(trim(file("takes/verse_take3.wav"), 2.5, 6.0), 0.02, 0.1))
+  -> adsr(0.0, 0.0, 1.0, 0.1)
+```
+
+Both `trim` and `reverse` are polymorphic: `trim` also trims a string's
+whitespace, and `reverse` with no argument is the pattern transform for
+`|> reverse` (§on transforms) — with a sample argument it reverses audio.
+
 ### 4.12 One-Shot Samples
 
 Declare samples for triggered playback:
