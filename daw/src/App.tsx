@@ -31,6 +31,16 @@ import {
   saveProjectAs,
   saveProjectTo,
 } from "./project";
+import {
+  parseSampleEdit,
+  nudgeSampleGain,
+  resetSampleGain,
+  setSampleFade,
+  toggleSampleNormalize,
+  toggleSampleReverse,
+  nudgeSampleTranspose,
+  setSampleStretch,
+} from "./warp";
 
 import Header from "./components/Header";
 import TransportBar from "./components/TransportBar";
@@ -200,6 +210,11 @@ export default function App() {
   /** Get the cached peaks for a track id, or `undefined`. */
   const samplePeaksFor = (trackId: number): number[] | undefined =>
     samplePeaks()[trackId]?.peaks;
+  /** Per-CLIP waveform peaks, keyed by clip id, for audio clips (`clip.audio`).
+   *  Separate from the per-track cache above because each audio clip carries its
+   *  own source expression. */
+  const [clipPeaks, setClipPeaks] = createSignal<Record<number, { path: string; peaks: number[] }>>({});
+  const clipPeaksFor = (clipId: number): number[] | undefined => clipPeaks()[clipId]?.peaks;
   /** Read a track's `file("path")` from its instrument expression. */
   function samplePathFromInstrument(expr: string): string | null {
     const m = expr.match(/^\s*file\s*\(\s*"((?:[^"\\]|\\.)+)"/);
@@ -213,9 +228,26 @@ export default function App() {
   createEffect(() => {
     const s = session();
     if (!s) return;
+    const liveClipIds = new Set<number>();
     for (const t of s.tracks) {
       void maybeFetchPeaks(t.id, t.instrument);
+      for (const c of t.clips) {
+        if (c.audio) {
+          liveClipIds.add(c.id);
+          void maybeFetchClipPeaks(c.id, c.audio);
+        }
+      }
     }
+    // Drop peaks for clips that no longer exist or stopped being audio clips.
+    setClipPeaks((cur) => {
+      let changed = false;
+      const next: Record<number, { path: string; peaks: number[] }> = {};
+      for (const [k, v] of Object.entries(cur)) {
+        if (liveClipIds.has(Number(k))) next[Number(k)] = v;
+        else changed = true;
+      }
+      return changed ? next : cur;
+    });
   });
 
   /** Kick off a peaks fetch for `trackId` if its instrument references a
@@ -235,6 +267,17 @@ export default function App() {
     const peaks = await readWavPeaks(path, SAMPLE_PEAKS_BUCKETS);
     if (!peaks) return;
     setSamplePeaks((cur) => ({ ...cur, [trackId]: { path, peaks } }));
+  }
+
+  /** Like `maybeFetchPeaks`, but for an audio clip's own `clip.audio` source,
+   *  cached per clip id. */
+  async function maybeFetchClipPeaks(clipId: number, audio: string) {
+    const path = samplePathFromInstrument(audio);
+    if (!path) return;
+    if (clipPeaks()[clipId]?.path === path) return;
+    const peaks = await readWavPeaks(path, SAMPLE_PEAKS_BUCKETS);
+    if (!peaks) return;
+    setClipPeaks((cur) => ({ ...cur, [clipId]: { path, peaks } }));
   }
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
@@ -2503,6 +2546,14 @@ export default function App() {
     const n = sel.size;
     const multi = n > 1;
     const bpb = beatsPerBar();
+    // An audio clip carries a sample-valued `audio` expression; its parsed edit
+    // chain drives the audio-specific menu rows (and suppresses the note-only
+    // Transpose / Fade rows, which do nothing on a clip with no notes).
+    const audioEdit = clip.audio ? parseSampleEdit(clip.audio) : null;
+    const isAudioClip = !multi && audioEdit !== null;
+    // Apply a warp helper to the (single) audio clip's `audio` expression.
+    const editAudio = (fn: (expr: string) => string) =>
+      patchSelectedClips((c) => (c.audio ? { audio: fn(c.audio) } : {}));
     const oneBarFade = (c: Clip) => Math.min(bpb, c.length_bars * bpb); // 1 bar, capped at the clip length
     const anyFades = s.tracks
       .flatMap((t) => t.clips)
@@ -2617,7 +2668,9 @@ export default function App() {
         handleColorSelectedClips(trimmed);
       }),
       menuSeparator,
-      menuButtons(
+      // Note-only transpose: hidden for a single audio clip (no notes to shift;
+      // use "Pitch" below to repitch the audio instead).
+      (multi || !isAudioClip) && menuButtons(
         multi ? `Transpose (${n})` : "Transpose",
         [
           { label: "−12", title: "octave down", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 12 })) },
@@ -2634,8 +2687,71 @@ export default function App() {
         ],
         { hint: !multi && (clip.transpose ?? 0) !== 0 ? `${(clip.transpose ?? 0) >= 0 ? "+" : ""}${clip.transpose} st` : undefined },
       ),
+      // ── Audio-clip editing (single audio clip): the sprint-536 toolkit on
+      // this clip's own `audio` expression, round-tripping via warp.ts. ──────
+      isAudioClip && menuSeparator,
+      isAudioClip && menuButtons(
+        "Pitch",
+        [
+          { label: "−12", title: "octave down", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -12)) },
+          { label: "−7", title: "down a fifth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -7)) },
+          { label: "−5", title: "down a fourth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -5)) },
+          { label: "−2", title: "down a tone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -2)) },
+          { label: "−1", title: "down a semitone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -1)) },
+          { label: "0", title: "recorded pitch", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -(audioEdit?.semitones ?? 0))) },
+          { label: "+1", title: "up a semitone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 1)) },
+          { label: "+2", title: "up a tone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 2)) },
+          { label: "+5", title: "up a fourth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 5)) },
+          { label: "+7", title: "up a fifth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 7)) },
+          { label: "+12", title: "octave up", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 12)) },
+        ],
+        { hint: (audioEdit?.semitones ?? 0) !== 0 ? `${(audioEdit?.semitones ?? 0) >= 0 ? "+" : ""}${audioEdit?.semitones ?? 0} st` : "recorded pitch" },
+      ),
+      isAudioClip && menuButtons(
+        "Time-stretch",
+        [
+          { label: "0.5×", title: "half length, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 0.5)) },
+          { label: "0.75×", title: "shorter, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 0.75)) },
+          { label: "1×", title: "original length", onSelect: () => editAudio((x) => setSampleStretch(x, 1)) },
+          { label: "1.5×", title: "longer, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 1.5)) },
+          { label: "2×", title: "double length, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 2)) },
+        ],
+        { hint: (audioEdit?.factor ?? 1) !== 1 ? `${audioEdit?.factor ?? 1}×` : "original" },
+      ),
+      isAudioClip && menuButtons(
+        "Gain",
+        [
+          { label: "−6", title: "−6 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, -6)) },
+          { label: "−3", title: "−3 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, -3)) },
+          { label: "0", title: "recorded level", onSelect: () => editAudio(resetSampleGain) },
+          { label: "+3", title: "+3 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, 3)) },
+          { label: "+6", title: "+6 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, 6)) },
+        ],
+        { hint: (audioEdit?.gainDb ?? 0) !== 0 ? `${(audioEdit?.gainDb ?? 0) >= 0 ? "+" : ""}${audioEdit?.gainDb ?? 0} dB` : "0 dB" },
+      ),
+      isAudioClip && menuButtons(
+        "Edge fade",
+        [
+          { label: "off", title: "no edge fades", onSelect: () => editAudio((x) => setSampleFade(x, 0, 0)) },
+          { label: "5ms", title: "5 ms declick", onSelect: () => editAudio((x) => setSampleFade(x, 0.005, 0.005)) },
+          { label: "20ms", title: "20 ms in/out", onSelect: () => editAudio((x) => setSampleFade(x, 0.02, 0.02)) },
+          { label: "50ms", title: "50 ms in/out", onSelect: () => editAudio((x) => setSampleFade(x, 0.05, 0.05)) },
+          { label: "0.1s", title: "100 ms in/out", onSelect: () => editAudio((x) => setSampleFade(x, 0.1, 0.1)) },
+        ],
+        { hint: Math.max(audioEdit?.fadeIn ?? 0, audioEdit?.fadeOut ?? 0) > 0 ? `${Math.round(Math.max(audioEdit?.fadeIn ?? 0, audioEdit?.fadeOut ?? 0) * 1000)} ms` : "none" },
+      ),
+      isAudioClip && menuItem(
+        audioEdit?.normalize ? "Normalize ✓" : "Normalize",
+        () => editAudio(toggleSampleNormalize),
+        { hint: audioEdit?.normalize ? "peak → 0 dBFS" : "off" },
+      ),
+      isAudioClip && menuItem(
+        audioEdit?.reverse ? "Reverse ✓" : "Reverse",
+        () => editAudio(toggleSampleReverse),
+        { hint: audioEdit?.reverse ? "backwards" : "off" },
+      ),
       menuSeparator,
-      menuButtons(
+      (multi || !isAudioClip) && menuButtons(
         multi ? `Fade in (${n})` : "Fade in",
         [
           { label: "1/4", title: "fade in over a quarter-bar", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: Math.min(bpb / 4, c.length_bars * bpb) })) },
@@ -2645,7 +2761,7 @@ export default function App() {
         ],
         { hint: !multi && (clip.fade_in_beats ?? 0) > 0 ? `${((clip.fade_in_beats ?? 0) / bpb).toFixed(2)} bar` : undefined },
       ),
-      menuButtons(
+      (multi || !isAudioClip) && menuButtons(
         multi ? `Fade out (${n})` : "Fade out",
         [
           { label: "1/4", title: "fade out over a quarter-bar", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: Math.min(bpb / 4, c.length_bars * bpb) })) },
@@ -4346,6 +4462,47 @@ export default function App() {
     selectClips([newId]);
   }
 
+  /** Import a WAV as a TRUE audio clip on `trackId` at the playhead: a clip
+   *  carrying `audio: file("path")` that plays linearly. Its length is sized to
+   *  the WAV's real duration so the waveform fills the clip. */
+  async function handleAddAudioClip(trackId: number) {
+    const path = await pickSampleFile();
+    if (!path) return;
+    const cur = session();
+    if (!cur) return;
+    const bpb = cur.time_signature[0];
+    const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const audio = `file("${escaped}")`;
+    const secs = (await readWavDuration(path)) ?? 0;
+    const secPerBeat = 60 / bpm();
+    const lengthBars = secs > 0 ? Math.max(0.25, secs / (secPerBeat * bpb)) : 1;
+    const startBars = Math.max(0, transport.positionBeats(bpm()) / bpb);
+    const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    const base = (slash >= 0 ? path.slice(slash + 1) : path).replace(/\.[^.]+$/, "");
+    const newId = nextId(cur.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) =>
+              t.id === trackId
+                ? {
+                    ...t,
+                    clips: [
+                      ...t.clips,
+                      { id: newId, start_bars: startBars, length_bars: lengthBars, notes: [], audio, name: base },
+                    ],
+                  }
+                : t,
+            ),
+          }
+        : s,
+    );
+    selectClips([newId]);
+    void maybeFetchClipPeaks(newId, audio);
+  }
+
   // --- Arrangement clip move-drag (deferred commit) -------------------------
   // While a clip is dragged we don't touch the session — that would replace
   // the track array and tear down the clip elements via `<For>` reconciliation
@@ -5363,6 +5520,7 @@ export default function App() {
               <Arrangement
                 session={s()}
                 samplePeaks={samplePeaksFor}
+                clipPeaks={clipPeaksFor}
                 registerScrollEl={(el) => {
                   arrangementScrollEl = el ?? undefined;
                   if (!el) return;
@@ -5431,6 +5589,7 @@ export default function App() {
                 onToggleSolo={handleToggleSolo}
                 onOpenLibrary={(trackId) => setLibraryTrackId(trackId)}
                 onLoadSample={handleLoadSampleAsInstrument}
+                onAddAudioClip={handleAddAudioClip}
                 onOpenEffectRack={(trackId) => setEffectRackTrackId(trackId)}
                 onChangeVolume={handleChangeVolume}
                 onChangePan={handleChangePan}

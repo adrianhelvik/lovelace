@@ -64,6 +64,10 @@ interface Props {
   /** Open a file dialog and replace the track's instrument with a one-shot
    *  sample player (`file("path") -> adsr(...)`). */
   onLoadSample: () => void;
+  /** Open a file dialog and add a TRUE audio clip (a `file("…")` linear clip)
+   *  to this track at the playhead — distinct from `onLoadSample`, which makes
+   *  the WAV the track's note-triggered instrument. */
+  onAddAudioClip: () => void;
   onOpenEffectRack: () => void;
   onChangeVolume: (next: number) => void;
   onChangePan: (next: number) => void;
@@ -307,6 +311,11 @@ export default function TrackHeader(props: Props): JSX.Element {
         isSampleInstrument() ? "Replace sample…" : "Load sample…",
         () => props.onLoadSample(),
         { hint: isSampleInstrument() ? (sampleFilename() ?? "WAV") : "WAV" },
+      ),
+      !multi && menuItem(
+        "Add audio clip…",
+        () => props.onAddAudioClip(),
+        { hint: "WAV → timeline" },
       ),
       // Warp controls — only for a single sample track. `pitch` transposes the
       // clip without changing its length; `stretch` fits it to tempo without

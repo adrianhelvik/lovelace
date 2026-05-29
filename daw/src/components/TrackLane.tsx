@@ -85,6 +85,10 @@ interface Props {
    *  a `file("…")` chain). When set, every clip on this lane renders its
    *  body as a waveform thumbnail instead of MIDI-note rectangles. */
   samplePeaks?: number[];
+  /** Per-clip waveform peaks for TRUE audio clips (`clip.audio`), keyed by clip
+   *  id. Takes precedence over `samplePeaks` for a clip that carries its own
+   *  audio source. */
+  clipPeaks?: (clipId: number) => number[] | undefined;
 }
 
 export default function TrackLane(props: Props): JSX.Element {
@@ -195,7 +199,7 @@ export default function TrackLane(props: Props): JSX.Element {
                 onResize={props.onResizeClip}
                 onResizeLeft={props.onResizeClipLeft}
                 onDropPattern={props.onDropPattern}
-                samplePeaks={props.samplePeaks}
+                samplePeaks={clip.audio ? props.clipPeaks?.(clip.id) : props.samplePeaks}
               />
             </div>
           );

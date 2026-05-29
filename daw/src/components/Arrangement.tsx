@@ -89,6 +89,7 @@ interface Props {
   onToggleSolo: (trackId: number) => void;
   onOpenLibrary: (trackId: number) => void;
   onLoadSample: (trackId: number) => void;
+  onAddAudioClip: (trackId: number) => void;
   onOpenEffectRack: (trackId: number) => void;
   onChangeVolume: (trackId: number, volume: number) => void;
   onChangePan: (trackId: number, pan: number) => void;
@@ -178,6 +179,7 @@ interface Props {
    *  sample (for `file("…")` instruments). Returns `undefined` for
    *  non-sample tracks. */
   samplePeaks?: (trackId: number) => number[] | undefined;
+  clipPeaks?: (clipId: number) => number[] | undefined;
   /** Tempo in BPM — passed through so the track context menu can render the
    *  per-track delay value as ms. */
   bpm: number;
@@ -454,6 +456,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onToggleSolo={() => props.onToggleSolo(track.id)}
                         onOpenLibrary={() => props.onOpenLibrary(track.id)}
                         onLoadSample={() => props.onLoadSample(track.id)}
+                        onAddAudioClip={() => props.onAddAudioClip(track.id)}
                         onOpenEffectRack={() => props.onOpenEffectRack(track.id)}
                         onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
                         onChangePan={(p) => props.onChangePan(track.id, p)}
@@ -532,6 +535,7 @@ export default function Arrangement(props: Props): JSX.Element {
                             : null
                         }
                         samplePeaks={props.samplePeaks?.(track.id)}
+                        clipPeaks={props.clipPeaks}
                       />
                     </>
                   }
