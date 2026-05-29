@@ -594,18 +594,42 @@ Both `trim` and `reverse` are polymorphic: `trim` also trims a string's
 whitespace, and `reverse` with no argument is the pattern transform for
 `|> reverse` (§on transforms) — with a sample argument it reverses audio.
 
-### 4.12 One-Shot Samples
+### 4.12 One-Shot Samples (audio clips)
 
-Declare samples for triggered playback:
+Declare a sample, then place it on the timeline with `at`. Each placement plays
+the whole buffer **once, start to end, at its recorded pitch** — a true linear
+audio clip (think Ableton audio clip), as opposed to a sample used as a track
+*instrument*, which retriggers and re-pitches per note (§4.11).
 
 ```lovelace
 sample crash = file("samples/fx/crash.wav")
 sample riser = file("samples/fx/riser_8bar.wav")
 
-// Usage in sections with `at` keyword
-crash at beat(0)
-riser at beat(7.5bars)
+// Place clips at musical positions inside a section:
+song s {
+  section main {
+    crash at beat(0)        // at the downbeat
+    riser at beat(7.5bars)  // 7.5 bars in
+  }
+}
 ```
+
+Because the `sample` source is any sample-valued expression, a clip can carry
+the full edit chain (§4.11) — trim a phrase out of a long take, fade the edges,
+normalize — and still be placed as a one-shot:
+
+```lovelace
+sample verse = normalize(fade(trim(file("takes/verse3.wav"), 2.5, 6.0), 0.02, 0.1))
+song s { section main { verse at beat(16) } }
+```
+
+**Timing.** `at beat(n)` / `at bar(n)` position the clip `n` beats/bars from the
+**song start**, on the same sample grid as note patterns (`sample_rate · 60 /
+tempo` samples per beat) at the song's base tempo. The render automatically
+extends to cover a trailing clip. (Stereo clips currently play centered, mixed
+to mono like the per-note sampler path; section-relative placement and stereo
+clip imaging are future work.) This is the canonical form the DAW emits and
+re-imports, so hand-authored `.lace` and DAW edits round-trip losslessly.
 
 ### 4.13 Ducking
 

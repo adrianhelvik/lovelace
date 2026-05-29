@@ -177,6 +177,24 @@ pub struct AudioEngine {
     bus_fx_buffer: Vec<f32>,
     /// Song duration in samples (computed from scheduled events).
     pub song_duration_samples: Option<u64>,
+    /// Linear one-shot sample voices scheduled via `sample x = …; x at beat(n)`.
+    /// Unlike the per-note sampler path, each plays its buffer once, start to
+    /// end, at its recorded pitch, beginning at `start_sample`. This is what
+    /// makes a recorded take a true timeline audio clip rather than a
+    /// note-triggered instrument. Prepared from `scheduled_oneshots` by
+    /// `prepare_scheduled_oneshots()` once playback timing is known.
+    oneshots: Vec<ScheduledSample>,
+    /// Scratch buffer for rendering one-shots (sized to the block).
+    oneshot_buffer: Vec<f32>,
+}
+
+/// A linear one-shot sample voice with a sample-accurate start time.
+struct ScheduledSample {
+    sampler: crate::stdlib::Sampler,
+    /// Engine time (in samples) at which playback begins.
+    start_sample: u64,
+    /// Whether `trigger()` has fired yet (set the block its start is reached).
+    started: bool,
 }
 
 impl AudioEngine {
@@ -223,7 +241,33 @@ impl AudioEngine {
             bus_fx_right: HashMap::new(),
             bus_fx_buffer: vec![0.0; block_size],
             song_duration_samples: None,
+            oneshots: Vec::new(),
+            oneshot_buffer: vec![0.0; block_size],
         }
+    }
+
+    /// Turn the `(sample, beat)` pairs collected by the `Schedule` opcode into
+    /// delayed-start one-shot voices, using `tempo` (BPM) to place each beat on
+    /// the sample grid exactly as the note scheduler does
+    /// (`samples_per_beat = sample_rate * 60 / tempo`). Non-sample scheduled
+    /// values (e.g. signals) are ignored here. Returns the latest end sample,
+    /// so the caller can extend the song duration to cover a trailing clip.
+    pub fn prepare_scheduled_oneshots(&mut self, tempo: f64) -> u64 {
+        let samples_per_beat = self.config.sample_rate * 60.0 / tempo.max(1e-9);
+        let scheduled = std::mem::take(&mut self.scheduled_oneshots);
+        let mut end = 0u64;
+        for (value, beat) in scheduled {
+            let Some(sample) = value.as_sample() else { continue };
+            let start_sample = (beat.max(0.0) * samples_per_beat).round() as u64;
+            let len_samples = sample.data.length_samples as u64;
+            end = end.max(start_sample + len_samples);
+            self.oneshots.push(ScheduledSample {
+                sampler: crate::stdlib::Sampler::new(sample.data.clone()),
+                start_sample,
+                started: false,
+            });
+        }
+        end
     }
 
     /// Replace the master FX chain with `processors`. Called from
@@ -652,6 +696,60 @@ impl AudioEngine {
                     }
                 }
             }
+        }
+
+        // Linear one-shot samples (`sample x = …; x at beat(n)`): play each
+        // buffer once, start to end, at its recorded pitch, beginning at its
+        // scheduled sample. Summed into the track mix here so it shares the
+        // master FX + final-output path with everything else. Centered in
+        // stereo (a clip carries its own stereo content, mixed to mono by the
+        // engine's mono-internal sampler path, like the per-note sampler).
+        if !self.oneshots.is_empty() {
+            let block_start = self.time_samples;
+            let block_end = block_start + block_size as u64;
+            self.oneshot_buffer.resize(block_size, 0.0);
+            let mut oneshots = std::mem::take(&mut self.oneshots);
+            for os in &mut oneshots {
+                // Not yet reached this block, or already played out.
+                if os.start_sample >= block_end {
+                    continue;
+                }
+                // Sample within the block where this voice first sounds.
+                let local = os.start_sample.saturating_sub(block_start) as usize;
+                if local >= block_size {
+                    continue;
+                }
+                if !os.started {
+                    os.sampler.trigger();
+                    os.started = true;
+                }
+                let sub_len = block_size - local;
+                let ctx = ProcessContext {
+                    sample_rate,
+                    block_size: sub_len,
+                    channels: 1,
+                    buffers: &mut self.buffers,
+                    time_samples: block_start + local as u64,
+                    tempo: self.tempo,
+                    time_sig: self.time_sig,
+                    mod_sources: None,
+                };
+                self.oneshot_buffer[..sub_len].fill(0.0);
+                os.sampler
+                    .process(&ctx, &[], &mut self.oneshot_buffer[..sub_len]);
+                if stereo_output {
+                    for i in 0..sub_len {
+                        let v = self.oneshot_buffer[i];
+                        self.track_mix_left_buffer[local + i] += v;
+                        self.track_mix_right_buffer[local + i] += v;
+                    }
+                } else {
+                    for i in 0..sub_len {
+                        self.track_mix_buffer[local + i] += self.oneshot_buffer[i];
+                    }
+                }
+            }
+            self.oneshots = oneshots;
         }
 
         // Process untracked voices (legacy path: voices without track_id).

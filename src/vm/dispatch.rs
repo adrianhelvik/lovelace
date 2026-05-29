@@ -3777,7 +3777,10 @@ impl VM {
         // therefore be ≤ 0.4 s (< one 0.5 s window) to stay within the allowed
         // budget of one silent tail window.
         let audio = self.audio.as_mut().unwrap();
-        let last_event = audio.scheduler.last_event_time();
+        // Turn `x at beat(n)` one-shots into linear voices, timed against the
+        // song's base tempo, and let a trailing clip extend the render.
+        let oneshot_end = audio.prepare_scheduled_oneshots(song.tempo);
+        let last_event = audio.scheduler.last_event_time().max(oneshot_end);
         let release_tail = (audio.config.sample_rate as f64 * 0.4) as u64;
         audio.song_duration_samples = Some(last_event + release_tail);
         Ok(Value::None)
