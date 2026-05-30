@@ -9,6 +9,7 @@ import {
   xToFreq,
   withChainArg,
   withEnvelope,
+  withVelocityFilter,
   firstOscFn,
   withOscType,
   waveformPath,
@@ -39,12 +40,14 @@ export default function SynthShape(props: Props): JSX.Element {
   const hz = (f: number) => (f >= 1000 ? `${(f / 1000).toFixed(1)}k` : `${Math.round(f)}`);
   const secs = (s: number) => (s >= 1 ? `${s.toFixed(2)}s` : `${Math.round(s * 1000)}ms`);
 
-  /** Write a cutoff + resonance into the filter call. */
+  /** Write a cutoff + resonance into the filter call. Targets the real source
+   *  call (`lpf` / `lpf_vel`) and the resonance arg at its correct index. */
   function setFilter(cutoff: number, res: number) {
     const f = filter();
     if (!f || !props.onChange) return;
-    let next = withChainArg(props.expression, f.kind, "freq", 0, Math.round(cutoff));
-    next = withChainArg(next, f.kind, f.resKey ?? "res", 1, Math.round(res * 100) / 100);
+    const fn = f.srcFn ?? f.kind;
+    let next = withChainArg(props.expression, fn, "freq", 0, Math.round(cutoff));
+    next = withChainArg(next, fn, f.resKey ?? "res", f.resIndex ?? 1, Math.round(res * 100) / 100);
     props.onChange(next);
   }
 
@@ -276,6 +279,23 @@ export default function SynthShape(props: Props): JSX.Element {
                 <figcaption class="text-[8px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
                   <span class="uppercase">{f().kind}</span> · {hz(f().cutoff)}Hz · res {(f().res ?? 0).toFixed(2)}
                 </figcaption>
+                <Show when={props.onChange && f().kind === "lpf"}>
+                  <button
+                    class="mt-1 w-full rounded-sm py-0.5 text-[8px] uppercase tracking-wider transition-colors border"
+                    classList={{
+                      "bg-(--color-accent)/25 border-(--color-accent) text-(--color-accent-bright)": f().velTracking,
+                      "bg-(--color-panel) border-transparent text-(--color-text-muted) hover:bg-(--color-panel-hi)": !f().velTracking,
+                    }}
+                    title={
+                      f().velTracking
+                        ? "velocity opens the filter — harder notes are brighter (lpf_vel). Click to make it fixed."
+                        : "make harder notes brighter — velocity opens the cutoff (lpf_vel)"
+                    }
+                    onClick={() => props.onChange?.(withVelocityFilter(props.expression, !f().velTracking))}
+                  >
+                    {f().velTracking ? `vel→cutoff ${f().velDepth ? `+${hz(f().velDepth!)}Hz` : "on"}` : "vel→cutoff"}
+                  </button>
+                </Show>
               </figure>
             );
           }}

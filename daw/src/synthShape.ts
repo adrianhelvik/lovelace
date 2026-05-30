@@ -320,9 +320,22 @@ export interface Filter {
   /** the named key the resonance arg uses (`res`/`q`/`resonance`), or undefined
    *  when it's positional — so write-back edits the right token. */
   resKey?: string;
+  /** The actual source call name (`lpf`, `lpf_vel`, …) — `kind` collapses
+   *  `lpf_vel`→`lpf` for the response curve, but write-back must target the
+   *  real call. Populated by {@link extractFilter}. */
+  srcFn?: string;
+  /** Positional index of the resonance arg in `srcFn` (1 for lpf/hpf/bpf/
+   *  ladder, 2 for lpf_vel where arg 1 is the velocity depth). */
+  resIndex?: number;
+  /** True for `lpf_vel`: the cutoff opens with note velocity (engine sprint
+   *  549). `velDepth` is how many Hz a full-velocity note adds. */
+  velTracking?: boolean;
+  velDepth?: number;
 }
 
-const FILTER_KINDS: ReadonlySet<string> = new Set(["lpf", "hpf", "bpf", "ladder"]);
+const FILTER_KINDS: ReadonlySet<string> = new Set(["lpf", "hpf", "bpf", "ladder", "lpf_vel"]);
+/** Default velocity depth (Hz) when toggling a plain lpf into lpf_vel. */
+export const DEFAULT_VEL_DEPTH = 4000;
 
 /** The engine's resonance→Q curve (src/stdlib/filter.rs `resonance_to_q`):
  *  Butterworth 0.707 at res=0, rising to ≈10 at res=1. Reused verbatim so the
@@ -338,14 +351,52 @@ export function resonanceToQ(res: number): number {
 export function extractFilter(expr: string): Filter | null {
   for (const call of parseChain(expr)) {
     if (!FILTER_KINDS.has(call.fn)) continue;
+    const velTracking = call.fn === "lpf_vel";
+    // lpf_vel is (base_freq, vel_depth, res); the others are (freq, res).
+    const resIndex = velTracking ? 2 : 1;
     const cutoff = arg(call, "freq", 0);
     if (cutoff == null || cutoff <= 0) return null;
     const resKey = ["res", "q", "resonance"].find((k) => call.args.some((a) => a.key === k));
-    const res = arg(call, "res", 1) ?? arg(call, "q", 1) ?? arg(call, "resonance", 1);
+    const res =
+      arg(call, "res", resIndex) ?? arg(call, "q", resIndex) ?? arg(call, "resonance", resIndex);
     const q = res == null ? 0.707 : resonanceToQ(res);
-    return { kind: call.fn as FilterKind, cutoff, q, res: res ?? 0, resKey };
+    const velDepth = velTracking ? arg(call, "depth", 1) ?? arg(call, "vel", 1) ?? undefined : undefined;
+    const kind = (velTracking ? "lpf" : call.fn) as FilterKind;
+    return {
+      kind,
+      srcFn: call.fn,
+      cutoff,
+      q,
+      res: res ?? 0,
+      resKey,
+      resIndex,
+      velTracking,
+      velDepth: velDepth ?? undefined,
+    };
   }
   return null;
+}
+
+/** Toggle the first lpf/lpf_vel filter between velocity-tracking and plain.
+ *  `lpf(freq, res)` ⇄ `lpf_vel(freq, depth, res)`, preserving the cutoff and
+ *  resonance tokens (and their units). No-op if the leading filter isn't an
+ *  lpf-family one. */
+export function withVelocityFilter(expr: string, on: boolean): string {
+  const loc = locateCall(expr, "lpf_vel") ?? locateCall(expr, "lpf");
+  if (!loc) return expr;
+  const raws = loc.spans.map((s) => s.raw);
+  const isVel = loc.fn === "lpf_vel";
+  let next: string;
+  if (on && !isVel) {
+    const [freq = "1000", res = "0.4"] = raws;
+    next = `lpf_vel(${freq}, ${formatWithUnit(DEFAULT_VEL_DEPTH, freq)}, ${res})`;
+  } else if (!on && isVel) {
+    const [freq = "1000", , res = "0.4"] = raws;
+    next = `lpf(${freq}, ${res})`;
+  } else {
+    return expr; // already in the requested state
+  }
+  return expr.slice(0, loc.nameStart) + next + expr.slice(loc.close + 1);
 }
 
 /** Analog 2-pole magnitude response at frequency `f` for a filter with corner
@@ -456,12 +507,16 @@ interface ArgSpan {
 /** Locate the first chain-stage call to `fn` (start-of-expr or after `->`,
  *  never a call nested as another call's argument) and the absolute spans of
  *  its arguments. */
-function locateCall(expr: string, fn: string): { open: number; close: number; spans: ArgSpan[] } | null {
+function locateCall(
+  expr: string,
+  fn: string,
+): { fn: string; nameStart: number; open: number; close: number; spans: ArgSpan[] } | null {
   const re = new RegExp(`(^|[^A-Za-z0-9_])${fn}\\s*\\(`, "g");
   let m: RegExpExecArray | null;
   while ((m = re.exec(expr))) {
     // Stage boundary check: the char before `fn` must be start or part of `->`.
-    const before = expr.slice(0, m.index + m[1].length).trimEnd();
+    const nameStart = m.index + m[1].length;
+    const before = expr.slice(0, nameStart).trimEnd();
     if (before !== "" && !before.endsWith("->")) continue;
     const open = m.index + m[0].length - 1;
     let depth = 0;
@@ -474,7 +529,7 @@ function locateCall(expr: string, fn: string): { open: number; close: number; sp
       }
     }
     if (close < 0) return null;
-    return { open, close, spans: argSpans(expr, open + 1, close) };
+    return { fn, nameStart, open, close, spans: argSpans(expr, open + 1, close) };
   }
   return null;
 }

@@ -17,6 +17,7 @@ import {
   firstOscFn,
   withOscType,
   waveformPath,
+  withVelocityFilter,
 } from "./synthShape";
 
 describe("extractOscType", () => {
@@ -148,6 +149,28 @@ describe("extractFilter", () => {
   });
   it("defaults Q to Butterworth when resonance is absent", () => {
     expect(extractFilter("saw(@pitch) -> lpf(800hz)")?.q).toBeCloseTo(0.707, 6);
+  });
+  it("reads lpf_vel's (base, depth, res) layout and flags velocity tracking", () => {
+    const f = extractFilter("saw(@pitch) -> lpf_vel(300hz, 6000hz, 0.5)");
+    expect(f).toMatchObject({ kind: "lpf", srcFn: "lpf_vel", cutoff: 300, resIndex: 2, velTracking: true, velDepth: 6000 });
+    expect(f?.q).toBeCloseTo(resonanceToQ(0.5), 6); // res read from index 2, not the depth
+  });
+});
+
+describe("withVelocityFilter", () => {
+  it("turns a plain lpf into lpf_vel, preserving cutoff + res (and units)", () => {
+    expect(withVelocityFilter("saw(@pitch) -> lpf(2000hz, 0.5) -> adsr(0.01, 0.1, 0.6, 0.2)", true)).toBe(
+      "saw(@pitch) -> lpf_vel(2000hz, 4000hz, 0.5) -> adsr(0.01, 0.1, 0.6, 0.2)",
+    );
+  });
+  it("turns lpf_vel back into a plain lpf, dropping the depth", () => {
+    expect(withVelocityFilter("saw(@pitch) -> lpf_vel(300hz, 6000hz, 0.5)", false)).toBe(
+      "saw(@pitch) -> lpf(300hz, 0.5)",
+    );
+  });
+  it("is a no-op when already in the requested state or there's no lpf", () => {
+    expect(withVelocityFilter("saw(@pitch) -> lpf(2000, 0.5)", false)).toBe("saw(@pitch) -> lpf(2000, 0.5)");
+    expect(withVelocityFilter("saw(@pitch) -> ladder(1200, 0.5)", true)).toBe("saw(@pitch) -> ladder(1200, 0.5)");
   });
 });
 
