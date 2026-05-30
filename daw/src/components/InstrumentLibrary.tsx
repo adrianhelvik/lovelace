@@ -130,7 +130,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         </div>
 
         <div class="flex-1 overflow-y-auto p-3">
-          <SynthShape expression={props.currentExpression} />
+          <SynthShape expression={props.currentExpression} onChange={props.onTweakInstrument} />
           <Show when={knobDevice()}>
             {(device) => {
               const controls = createMemo(() => paramControls(device()));

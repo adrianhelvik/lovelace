@@ -9,6 +9,8 @@ import {
   envelopePath,
   filterResponsePath,
   freqToX,
+  xToFreq,
+  withChainArg,
 } from "./synthShape";
 
 describe("parseScalar", () => {
@@ -148,5 +150,55 @@ describe("svg path generators", () => {
   it("freqToX is monotonic on the log axis", () => {
     expect(freqToX(20, 100)).toBeLessThan(freqToX(1000, 100));
     expect(freqToX(1000, 100)).toBeLessThan(freqToX(20000, 100));
+  });
+  it("xToFreq inverts freqToX", () => {
+    for (const f of [50, 440, 1000, 8000]) {
+      expect(xToFreq(freqToX(f, 130), 130)).toBeCloseTo(f, 0);
+    }
+    expect(xToFreq(-100, 130)).toBeCloseTo(20, 0); // clamped low
+    expect(xToFreq(9999, 130)).toBeCloseTo(20000, 0); // clamped high
+  });
+});
+
+describe("withChainArg", () => {
+  it("sets a positional arg, preserving the rest of the chain byte-for-byte", () => {
+    const expr = "saw(@pitch) -> lpf(1200, 0.8) -> adsr(0.005, 0.18, 0.3, 0.12)";
+    expect(withChainArg(expr, "lpf", "freq", 0, 2000)).toBe(
+      "saw(@pitch) -> lpf(2000, 0.8) -> adsr(0.005, 0.18, 0.3, 0.12)",
+    );
+    expect(withChainArg(expr, "lpf", "res", 1, 0.5)).toBe(
+      "saw(@pitch) -> lpf(1200, 0.5) -> adsr(0.005, 0.18, 0.3, 0.12)",
+    );
+  });
+  it("preserves a unit suffix on the edited literal", () => {
+    expect(withChainArg("saw(@pitch) -> lpf(2000hz, 0.4)", "lpf", "freq", 0, 800)).toBe(
+      "saw(@pitch) -> lpf(800hz, 0.4)",
+    );
+    expect(withChainArg("osc -> lpf(1.5khz, 0.4)", "lpf", "freq", 0, 3000)).toBe(
+      "osc -> lpf(3khz, 0.4)",
+    );
+  });
+  it("edits a named arg without disturbing siblings", () => {
+    const expr = "osc -> lpf(freq: 1200hz, res: 0.4) -> adsr(a: 0.005, d: 0.1, s: 0.6, r: 0.2)";
+    expect(withChainArg(expr, "lpf", "freq", 0, 2400)).toBe(
+      "osc -> lpf(freq: 2400hz, res: 0.4) -> adsr(a: 0.005, d: 0.1, s: 0.6, r: 0.2)",
+    );
+  });
+  it("appends an omitted positional arg", () => {
+    expect(withChainArg("saw(@pitch) -> lpf(800hz)", "lpf", "res", 1, 0.6)).toBe(
+      "saw(@pitch) -> lpf(800hz, 0.6)",
+    );
+  });
+  it("targets the right call when a name repeats and skips nested calls", () => {
+    // `lfo` appears nested as an arg — must not be matched as a chain stage.
+    const expr = "saw(@pitch) -> lpf_mod(400, lfo(4, \"sine\"), 1200, 0.7) -> lpf(2000, 0.3)";
+    expect(withChainArg(expr, "lpf", "freq", 0, 900)).toBe(
+      "saw(@pitch) -> lpf_mod(400, lfo(4, \"sine\"), 1200, 0.7) -> lpf(900, 0.3)",
+    );
+  });
+  it("returns the expression unchanged when the call is absent", () => {
+    expect(withChainArg("sine(@pitch) -> adsr(0.01, 0.1, 1, 0.2)", "lpf", "freq", 0, 1000)).toBe(
+      "sine(@pitch) -> adsr(0.01, 0.1, 1, 0.2)",
+    );
   });
 });

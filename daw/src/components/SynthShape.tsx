@@ -5,11 +5,16 @@ import {
   envelopePath,
   filterResponsePath,
   freqToX,
+  xToFreq,
+  withChainArg,
 } from "../synthShape";
 
 interface Props {
   /** The instrument / synth-out expression to visualize. */
   expression: string;
+  /** When given, the filter curve becomes a draggable XY pad (x = cutoff,
+   *  y = resonance) that rewrites the expression. Omit for a read-only view. */
+  onChange?: (expression: string) => void;
 }
 
 const W = 132;
@@ -22,6 +27,21 @@ const H = 46;
 export default function SynthShape(props: Props): JSX.Element {
   const env = createMemo(() => extractEnvelope(props.expression));
   const filter = createMemo(() => extractFilter(props.expression));
+
+  /** Map a pointer event over the filter SVG to a new cutoff (from x) and
+   *  resonance (from y, top = full), and rewrite both into the expression. */
+  function dragFilter(e: PointerEvent, svg: SVGSVGElement) {
+    const f = filter();
+    if (!f || !props.onChange) return;
+    const r = svg.getBoundingClientRect();
+    const x = ((e.clientX - r.left) / r.width) * W;
+    const y = (e.clientY - r.top) / r.height; // 0 top … 1 bottom
+    const cutoff = Math.round(xToFreq(x, W));
+    const res = Math.max(0, Math.min(1, 1 - y));
+    let next = withChainArg(props.expression, f.kind, "freq", 0, cutoff);
+    next = withChainArg(next, f.kind, f.resKey ?? "res", 1, Math.round(res * 100) / 100);
+    props.onChange(next);
+  }
 
   return (
     <Show when={env() || filter()}>
@@ -67,8 +87,25 @@ export default function SynthShape(props: Props): JSX.Element {
                   height={H}
                   viewBox={`0 0 ${W} ${H}`}
                   class="block"
+                  classList={{ "cursor-ew-resize touch-none": !!props.onChange }}
                   role="img"
                   aria-label={`${f().kind} response, cutoff ${hz()} Hz`}
+                  on:pointerdown={
+                    props.onChange
+                      ? (e: PointerEvent & { currentTarget: SVGSVGElement }) => {
+                          e.preventDefault();
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          dragFilter(e, e.currentTarget);
+                        }
+                      : undefined
+                  }
+                  on:pointermove={
+                    props.onChange
+                      ? (e: PointerEvent & { currentTarget: SVGSVGElement }) => {
+                          if (e.currentTarget.hasPointerCapture(e.pointerId)) dragFilter(e, e.currentTarget);
+                        }
+                      : undefined
+                  }
                 >
                   {/* 0 dB reference line (dbMin -36, dbMax 18 → 0 dB at this y) */}
                   <line
@@ -87,9 +124,12 @@ export default function SynthShape(props: Props): JSX.Element {
                     stroke="none"
                   />
                   <path d={filterResponsePath(f(), W, H)} fill="none" stroke="var(--color-accent-bright)" stroke-width="1.5" />
+                  <Show when={props.onChange}>
+                    <circle cx={cx()} cy="5" r="3" fill="var(--color-accent-bright)" stroke="var(--color-bg)" stroke-width="1" />
+                  </Show>
                 </svg>
                 <figcaption class="text-[8px] text-(--color-text-muted) uppercase tracking-wider text-center mt-0.5">
-                  {f().kind} · {hz()}Hz
+                  {f().kind} · {hz()}Hz{props.onChange ? " · drag" : ""}
                 </figcaption>
               </figure>
             );

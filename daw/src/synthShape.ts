@@ -195,6 +195,11 @@ export interface Filter {
   cutoff: number;
   /** mapped Q (see resonanceToQ) */
   q: number;
+  /** raw resonance param 0..1 as written (before the Q mapping) */
+  res?: number;
+  /** the named key the resonance arg uses (`res`/`q`/`resonance`), or undefined
+   *  when it's positional — so write-back edits the right token. */
+  resKey?: string;
 }
 
 const FILTER_KINDS: ReadonlySet<string> = new Set(["lpf", "hpf", "bpf", "ladder"]);
@@ -215,9 +220,10 @@ export function extractFilter(expr: string): Filter | null {
     if (!FILTER_KINDS.has(call.fn)) continue;
     const cutoff = arg(call, "freq", 0);
     if (cutoff == null || cutoff <= 0) return null;
+    const resKey = ["res", "q", "resonance"].find((k) => call.args.some((a) => a.key === k));
     const res = arg(call, "res", 1) ?? arg(call, "q", 1) ?? arg(call, "resonance", 1);
     const q = res == null ? 0.707 : resonanceToQ(res);
-    return { kind: call.fn as FilterKind, cutoff, q };
+    return { kind: call.fn as FilterKind, cutoff, q, res: res ?? 0, resKey };
   }
   return null;
 }
@@ -287,6 +293,131 @@ export function freqToX(f: number, w: number, pad = 2): number {
   return pad + t * (w - 2 * pad);
 }
 
+/** Inverse of {@link freqToX}: an x within the box → its frequency (Hz),
+ *  clamped to 20 Hz–20 kHz. Used to turn a horizontal drag into a cutoff. */
+export function xToFreq(x: number, w: number, pad = 2): number {
+  const logLo = Math.log10(20);
+  const logHi = Math.log10(20000);
+  const t = clamp((x - pad) / (w - 2 * pad), 0, 1);
+  return 10 ** (logLo + t * (logHi - logLo));
+}
+
+// ── writing back into the expression ────────────────────────────────────────
+
+/** Format a numeric `value` (canonical: Hz for frequency, seconds for time) in
+ *  the same unit `existing` was written with, so a drag preserves `2khz` /
+ *  `250ms` style instead of normalising it. */
+function formatWithUnit(value: number, existing: string | undefined): string {
+  const unit = existing?.trim().match(/(khz|hz|ms|s|db)$/i)?.[1]?.toLowerCase();
+  switch (unit) {
+    case "khz":
+      return `${fmt(value / 1000)}khz`;
+    case "hz":
+      return `${fmt(value)}hz`;
+    case "ms":
+      return `${fmt(value * 1000)}ms`;
+    case "s":
+      return `${fmt(value)}s`;
+    case "db":
+      return `${fmt(value)}db`;
+    default:
+      return fmt(value);
+  }
+}
+
+interface ArgSpan {
+  key?: string;
+  raw: string;
+  /** absolute offsets of the value (post-`key:`) within the whole expression */
+  valStart: number;
+  valEnd: number;
+}
+
+/** Locate the first chain-stage call to `fn` (start-of-expr or after `->`,
+ *  never a call nested as another call's argument) and the absolute spans of
+ *  its arguments. */
+function locateCall(expr: string, fn: string): { open: number; close: number; spans: ArgSpan[] } | null {
+  const re = new RegExp(`(^|[^A-Za-z0-9_])${fn}\\s*\\(`, "g");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(expr))) {
+    // Stage boundary check: the char before `fn` must be start or part of `->`.
+    const before = expr.slice(0, m.index + m[1].length).trimEnd();
+    if (before !== "" && !before.endsWith("->")) continue;
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (let i = open; i < expr.length; i++) {
+      if (expr[i] === "(") depth++;
+      else if (expr[i] === ")" && --depth === 0) {
+        close = i;
+        break;
+      }
+    }
+    if (close < 0) return null;
+    return { open, close, spans: argSpans(expr, open + 1, close) };
+  }
+  return null;
+}
+
+/** Absolute arg spans within `expr[innerStart, innerEnd)`. */
+function argSpans(expr: string, innerStart: number, innerEnd: number): ArgSpan[] {
+  const spans: ArgSpan[] = [];
+  let depth = 0;
+  let segStart = innerStart;
+  const push = (s: number, e: number) => {
+    // trim leading/trailing whitespace of the segment
+    while (s < e && /\s/.test(expr[s])) s++;
+    while (e > s && /\s/.test(expr[e - 1])) e--;
+    if (e <= s) return;
+    const seg = expr.slice(s, e);
+    const km = seg.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*/);
+    let valStart = s;
+    let key: string | undefined;
+    if (km) {
+      key = km[1];
+      valStart = s + km[0].length;
+    }
+    spans.push({ key, raw: expr.slice(valStart, e), valStart, valEnd: e });
+  };
+  for (let i = innerStart; i < innerEnd; i++) {
+    const c = expr[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === "," && depth === 0) {
+      push(segStart, i);
+      segStart = i + 1;
+    }
+  }
+  push(segStart, innerEnd);
+  return spans;
+}
+
+/** Rewrite `expr` so the first chain call to `fn` has its argument — named
+ *  `key` if present, else the `index`-th positional — set to `value`
+ *  (formatted in the arg's existing unit). An omitted positional is appended.
+ *  Everything outside the single edited token is preserved byte-for-byte, so
+ *  the rest of the chain and any modulated siblings are untouched. Returns the
+ *  input unchanged if the call isn't found. */
+export function withChainArg(
+  expr: string,
+  fn: string,
+  key: string,
+  index: number,
+  value: number,
+): string {
+  const loc = locateCall(expr, fn);
+  if (!loc) return expr;
+  const byKey = loc.spans.find((s) => s.key === key);
+  const positional = loc.spans.filter((s) => s.key == null);
+  const target = byKey ?? positional[index];
+  if (target) {
+    return expr.slice(0, target.valStart) + formatWithUnit(value, target.raw) + expr.slice(target.valEnd);
+  }
+  // Positional arg omitted (e.g. `lpf(800)` setting resonance) → append it.
+  const insert = (loc.spans.length > 0 ? ", " : "") + formatWithUnit(value, undefined);
+  return expr.slice(0, loc.close) + insert + expr.slice(loc.close);
+}
+
 // ── helpers ────────────────────────────────────────────────────────────────
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -297,4 +428,8 @@ function clamp01(n: number): number {
 }
 function round(n: number): number {
   return Math.round(n * 100) / 100;
+}
+/** Compact numeric literal: integers bare, others to ≤4 dp (mirrors plugins.ts). */
+function fmt(n: number): string {
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(4)));
 }
