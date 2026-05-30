@@ -100,6 +100,19 @@ describe("note preview reflects the instrument", () => {
     expect(FakeCtx.last!.oscs[FakeCtx.last!.oscs.length-1]!.type).toBe("sawtooth");
   });
 
+  it("opens an lpf_vel cutoff with velocity (brighter hard notes)", () => {
+    const preview = createNotePreview();
+    preview.setInstrument("saw(@pitch) -> lpf_vel(300hz, 6000hz, 0.4)");
+    preview.setSounding(new Map([[60, 0.2]]));
+    const quiet = FakeCtx.last!.biquads[FakeCtx.last!.biquads.length - 1]!.frequency.value;
+    preview.setSounding(new Map()); // release
+    preview.setSounding(new Map([[60, 1.0]]));
+    const loud = FakeCtx.last!.biquads[FakeCtx.last!.biquads.length - 1]!.frequency.value;
+    expect(quiet).toBeCloseTo(300 + 0.2 * 6000, 0); // 1500 Hz
+    expect(loud).toBeCloseTo(300 + 1.0 * 6000, 0); // 6300 Hz
+    expect(loud).toBeGreaterThan(quiet * 2);
+  });
+
   it("falls back to a gentle lowpass when the instrument has no filter", () => {
     const preview = createNotePreview();
     preview.setInstrument("sine(@pitch) -> adsr(0.01, 0.1, 1, 0.2)");

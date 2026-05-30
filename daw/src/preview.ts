@@ -118,7 +118,13 @@ export function createNotePreview(): NotePreview {
     const filter = c.createBiquadFilter();
     if (spec.filter) {
       filter.type = biquadType(spec.filter.kind);
-      filter.frequency.value = Math.max(20, Math.min(20000, spec.filter.cutoff));
+      // lpf_vel opens the cutoff with velocity (base + velocity*depth), exactly
+      // as the engine does at note-on, so a hard-struck preview note is brighter.
+      const cutoff =
+        spec.filter.velTracking && spec.filter.velDepth
+          ? spec.filter.cutoff + Math.max(0, Math.min(1, velocity)) * spec.filter.velDepth
+          : spec.filter.cutoff;
+      filter.frequency.value = Math.max(20, Math.min(20000, cutoff));
       filter.Q.value = Math.max(0.0001, Math.min(30, spec.filter.q));
     } else {
       filter.type = "lowpass";
