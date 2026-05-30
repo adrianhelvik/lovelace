@@ -26,6 +26,7 @@ import Playhead from "./Playhead";
 import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import { createNotePreview } from "../preview";
+import SynthShape from "./SynthShape";
 
 const KEY_WIDTH = 64;
 const ROW_HEIGHT = 18;
@@ -128,6 +129,9 @@ interface Props {
   /** The edited track's instrument expression, so the note preview auditions
    *  with its oscillator / filter / envelope rather than a generic saw. */
   instrument?: string;
+  /** Continuous instrument edit (coalesced undo) — drives the in-roll "Sound"
+   *  sculpting popover. Absent for tracks whose instrument isn't tweakable. */
+  onTweakInstrument?: (expr: string) => void;
 }
 
 type Drag =
@@ -266,6 +270,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [stepMode, setStepMode] = createSignal(false);
   const [pcColors, setPcColors] = createSignal(false);
   const [showGhosts, setShowGhosts] = createSignal(true);
+  const [soundOpen, setSoundOpen] = createSignal(false);
 
   /** Distinct hue per pitch class (C, C♯, … B). Picked to be visually
    *  distinguishable on the dark panel; not paired with the standard 12-tone
@@ -1890,6 +1895,30 @@ export default function PianoRoll(props: Props): JSX.Element {
               ))}
             </select>
           </label>
+          <Show when={props.onTweakInstrument}>
+            <div class="relative shrink-0">
+              <button
+                class="chip-button hover:chip-button-hover px-2"
+                classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": soundOpen() }}
+                onClick={() => setSoundOpen((v) => !v)}
+                title="sculpt this track's sound — waveform, filter, envelope — without leaving the melody"
+              >
+                Sound
+              </button>
+              <Show when={soundOpen()}>
+                <div
+                  class="absolute top-full right-0 mt-1 z-30 bg-(--color-surface) border border-(--color-border-strong) rounded-lg shadow-2xl p-3"
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <div class="text-[10px] text-(--color-text-muted) uppercase tracking-wider mb-2">
+                    {props.instrument ? "sculpt · drag the shapes" : "no sculptable sound"}
+                  </div>
+                  <SynthShape expression={props.instrument ?? ""} onChange={props.onTweakInstrument} />
+                  <div class="font-mono text-[10px] text-(--color-text-dim) max-w-[300px] break-all">{props.instrument}</div>
+                </div>
+              </Show>
+            </div>
+          </Show>
           <button
             class="chip-button hover:chip-button-hover px-2"
             classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": stepMode() }}

@@ -5770,6 +5770,10 @@ export default function App() {
                     pixelsPerBeat={pixelsPerBeat()}
                     trackColor={resolveTrackColor(info().trackIdx)}
                     instrument={session()?.tracks[info().trackIdx]?.instrument}
+                    onTweakInstrument={(expr) => {
+                      const id = session()?.tracks[info().trackIdx]?.id;
+                      if (id != null) handleTweakInstrument(id, expr);
+                    }}
                     ghostNotes={ghostNotes()}
                     gridSubdivisions={gridSubdivisions()}
                     scaleRootPc={scaleRootPc()}
