@@ -140,6 +140,63 @@ export function extractOscType(expr: string): OscillatorType {
   return "sawtooth";
 }
 
+/** The four basic, arg-compatible oscillators the waveform picker swaps between
+ *  — each takes the same `(freq)` first argument, so a swap preserves the rest
+ *  of the call (and the chain). */
+export type BasicWave = "sine" | "saw" | "square" | "triangle";
+export const BASIC_WAVES: readonly BasicWave[] = ["sine", "saw", "square", "triangle"];
+
+/** The source name of the first oscillator call in the chain when it's one of
+ *  the four basic waves, else null (supersaw/pluck/etc. have other arities and
+ *  aren't freely swappable). */
+export function firstOscFn(expr: string): BasicWave | null {
+  for (const call of parseChain(expr)) {
+    if ((BASIC_WAVES as readonly string[]).includes(call.fn)) return call.fn as BasicWave;
+    if (call.fn in OSC_TYPE) return null; // a non-basic oscillator leads — don't offer a swap
+  }
+  return null;
+}
+
+/** Swap the leading basic oscillator's function name to `to`, preserving its
+ *  arguments and the rest of the expression. No-op if the leading oscillator
+ *  isn't a basic, swappable one. */
+export function withOscType(expr: string, to: BasicWave): string {
+  const from = firstOscFn(expr);
+  if (!from) return expr;
+  return expr.replace(new RegExp(`\\b${from}\\s*\\(`), `${to}(`);
+}
+
+/** One cycle of a waveform as an SVG path inside a `w`×`h` box (y down). Used
+ *  for the oscillator picker's at-a-glance shape. */
+export function waveformPath(type: BasicWave, w: number, h: number, pad = 2): string {
+  const top = pad;
+  const bottom = h - pad;
+  const mid = (top + bottom) / 2;
+  const amp = (bottom - top) / 2;
+  const left = pad;
+  const span = w - 2 * pad;
+  const yOf = (v: number) => mid - v * amp; // v in [-1, 1]
+  if (type === "square") {
+    const x = (t: number) => round(left + t * span);
+    return `M ${x(0)} ${round(yOf(1))} L ${x(0.5)} ${round(yOf(1))} L ${x(0.5)} ${round(yOf(-1))} L ${x(1)} ${round(yOf(-1))}`;
+  }
+  if (type === "saw") {
+    return `M ${round(left)} ${round(yOf(-1))} L ${round(left + span)} ${round(yOf(1))} L ${round(left + span)} ${round(yOf(-1))}`;
+  }
+  if (type === "triangle") {
+    const x = (t: number) => round(left + t * span);
+    return `M ${x(0)} ${round(yOf(0))} L ${x(0.25)} ${round(yOf(1))} L ${x(0.75)} ${round(yOf(-1))} L ${x(1)} ${round(yOf(0))}`;
+  }
+  // sine
+  const n = 32;
+  const pts: string[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    pts.push(`${round(left + t * span)} ${round(yOf(Math.sin(t * 2 * Math.PI)))}`);
+  }
+  return `M ${pts.join(" L ")}`;
+}
+
 // ── envelope ───────────────────────────────────────────────────────────────
 
 export interface Envelope {

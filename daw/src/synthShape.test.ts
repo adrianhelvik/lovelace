@@ -14,6 +14,9 @@ import {
   envelopePoints,
   withEnvelope,
   extractOscType,
+  firstOscFn,
+  withOscType,
+  waveformPath,
 } from "./synthShape";
 
 describe("extractOscType", () => {
@@ -27,6 +30,31 @@ describe("extractOscType", () => {
   it("falls back to sawtooth for unrecognised / physical sources", () => {
     expect(extractOscType("pluck(@pitch, 0.99, 0.5, 1)")).toBe("sawtooth");
     expect(extractOscType("osc -> lpf(1000, 0.5)")).toBe("sawtooth");
+  });
+});
+
+describe("oscillator swapping", () => {
+  it("firstOscFn reports a swappable basic oscillator, else null", () => {
+    expect(firstOscFn("saw(@pitch) -> lpf(1000, 0.5)")).toBe("saw");
+    expect(firstOscFn("sine(@pitch)")).toBe("sine");
+    expect(firstOscFn("supersaw(@pitch, 7, 20)")).toBeNull(); // not freely swappable
+    expect(firstOscFn("osc -> lpf(1000, 0.5)")).toBeNull(); // modulated/graph node
+  });
+  it("withOscType swaps only the leading oscillator name, args + chain intact", () => {
+    expect(withOscType("saw(@pitch) -> lpf(2000hz, 0.4) -> adsr(0.01, 0.1, 0.6, 0.2)", "square")).toBe(
+      "square(@pitch) -> lpf(2000hz, 0.4) -> adsr(0.01, 0.1, 0.6, 0.2)",
+    );
+    expect(withOscType("sine(freq: @pitch)", "triangle")).toBe("triangle(freq: @pitch)");
+  });
+  it("withOscType is a no-op for a non-basic leading oscillator", () => {
+    expect(withOscType("supersaw(@pitch, 7, 20)", "saw")).toBe("supersaw(@pitch, 7, 20)");
+  });
+  it("waveformPath draws a single cycle for each basic wave", () => {
+    for (const w of ["sine", "saw", "square", "triangle"] as const) {
+      const d = waveformPath(w, 40, 20);
+      expect(d.startsWith("M")).toBe(true);
+      expect(d.length).toBeGreaterThan(5);
+    }
   });
 });
 

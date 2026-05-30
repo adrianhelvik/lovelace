@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import {
   extractEnvelope,
   extractFilter,
@@ -9,6 +9,10 @@ import {
   xToFreq,
   withChainArg,
   withEnvelope,
+  firstOscFn,
+  withOscType,
+  waveformPath,
+  BASIC_WAVES,
   type Envelope,
 } from "../synthShape";
 
@@ -30,6 +34,7 @@ const H = 46;
 export default function SynthShape(props: Props): JSX.Element {
   const env = createMemo(() => extractEnvelope(props.expression));
   const filter = createMemo(() => extractFilter(props.expression));
+  const osc = createMemo(() => firstOscFn(props.expression));
 
   /** Map a pointer event over the filter SVG to a new cutoff (from x) and
    *  resonance (from y, top = full), and rewrite both into the expression. */
@@ -82,8 +87,46 @@ export default function SynthShape(props: Props): JSX.Element {
   const endEnv = () => setEnvDrag(null);
 
   return (
-    <Show when={env() || filter()}>
+    <Show when={env() || filter() || osc()}>
       <div class="flex gap-2 flex-wrap mb-3">
+        <Show when={osc()}>
+          {(o) => (
+            <figure class="bg-(--color-bg) border border-(--color-border) rounded p-1.5">
+              <svg width="44" height="46" viewBox="0 0 44 30" class="block mx-auto" role="img" aria-label={`waveform: ${o()}`}>
+                <line x1="2" y1="15" x2="42" y2="15" stroke="var(--color-border)" stroke-width="0.5" />
+                <path d={waveformPath(o(), 44, 30, 3)} fill="none" stroke="var(--color-accent-bright)" stroke-width="1.5" />
+              </svg>
+              <Show when={props.onChange} fallback={
+                <figcaption class="text-[8px] text-(--color-text-muted) uppercase tracking-wider text-center mt-0.5">{o()}</figcaption>
+              }>
+                <div class="flex gap-0.5 mt-1 justify-center">
+                  <For each={BASIC_WAVES}>
+                    {(w) => (
+                      <button
+                        class="rounded-sm p-px transition-colors border"
+                        classList={{
+                          "bg-(--color-accent)/25 border-(--color-accent)": o() === w,
+                          "bg-(--color-panel) border-transparent hover:bg-(--color-panel-hi)": o() !== w,
+                        }}
+                        title={w}
+                        onClick={() => props.onChange?.(withOscType(props.expression, w))}
+                      >
+                        <svg width="16" height="10" viewBox="0 0 16 10" class="block">
+                          <path
+                            d={waveformPath(w, 16, 10, 1)}
+                            fill="none"
+                            stroke={o() === w ? "var(--color-accent-bright)" : "var(--color-text-muted)"}
+                            stroke-width="1"
+                          />
+                        </svg>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </figure>
+          )}
+        </Show>
         <Show when={env()}>
           {(e) => {
             const fmt = (s: number) => (s >= 1 ? `${s.toFixed(2)}s` : `${Math.round(s * 1000)}ms`);
