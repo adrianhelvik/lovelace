@@ -113,29 +113,40 @@ export function createNotePreview(): NotePreview {
     const osc = c.createOscillator();
     osc.type = spec.osc;
     osc.frequency.value = midiToFreq(pitch);
-    // Reproduce the instrument's filter; without one, a gentle lowpass still
-    // tames a raw saw/square's fizz into a rounder preview tone.
-    const filter = c.createBiquadFilter();
-    if (spec.filter) {
-      filter.type = biquadType(spec.filter.kind);
-      // lpf_vel opens the cutoff with velocity (base + velocity*depth), exactly
-      // as the engine does at note-on, so a hard-struck preview note is brighter.
-      const cutoff =
-        spec.filter.velTracking && spec.filter.velDepth
-          ? spec.filter.cutoff + Math.max(0, Math.min(1, velocity)) * spec.filter.velDepth
-          : spec.filter.cutoff;
-      filter.frequency.value = Math.max(20, Math.min(20000, cutoff));
-      filter.Q.value = Math.max(0.0001, Math.min(30, spec.filter.q));
-    } else {
-      filter.type = "lowpass";
-      filter.frequency.value = 3200;
-      filter.Q.value = 0.7;
-    }
     // Amplitude envelope: the instrument's ADSR attack/decay/sustain when it has
     // one, else the short click-free default attack.
     const env = spec.env;
     const attack = env ? Math.max(0.001, env.attack) : ATTACK;
     const sustainLevel = env ? level * env.sustain : level;
+    const clampHz = (f: number) => Math.max(20, Math.min(20000, f));
+
+    // Reproduce the instrument's filter; without one, a gentle lowpass still
+    // tames a raw saw/square's fizz into a rounder preview tone.
+    const filter = c.createBiquadFilter();
+    if (spec.filter) {
+      filter.type = biquadType(spec.filter.kind);
+      filter.Q.value = Math.max(0.0001, Math.min(30, spec.filter.q));
+      const base = spec.filter.cutoff;
+      const depth = spec.filter.velDepth ?? 0;
+      if (spec.filter.velTracking && depth) {
+        // lpf_vel: cutoff opens with velocity at note-on (engine sprint 549).
+        filter.frequency.value = clampHz(base + Math.max(0, Math.min(1, velocity)) * depth);
+      } else if (spec.filter.envTracking && depth && env) {
+        // lpf_env: cutoff sweeps with the amp envelope (sprint 552) — ramp the
+        // filter frequency on the same A/D/S shape as the gain.
+        filter.frequency.setValueAtTime(clampHz(base), now);
+        filter.frequency.linearRampToValueAtTime(clampHz(base + depth), now + attack);
+        if (env.decay > 0) {
+          filter.frequency.linearRampToValueAtTime(clampHz(base + depth * env.sustain), now + attack + env.decay);
+        }
+      } else {
+        filter.frequency.value = clampHz(base);
+      }
+    } else {
+      filter.type = "lowpass";
+      filter.frequency.value = 3200;
+      filter.Q.value = 0.7;
+    }
     const gain = c.createGain();
     gain.gain.setValueAtTime(0, now);
     gain.gain.linearRampToValueAtTime(level, now + attack);

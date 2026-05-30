@@ -9,7 +9,7 @@ import {
   xToFreq,
   withChainArg,
   withEnvelope,
-  withVelocityFilter,
+  withFilterMode,
   firstOscFn,
   withOscType,
   waveformPath,
@@ -280,21 +280,30 @@ export default function SynthShape(props: Props): JSX.Element {
                   <span class="uppercase">{f().kind}</span> · {hz(f().cutoff)}Hz · res {(f().res ?? 0).toFixed(2)}
                 </figcaption>
                 <Show when={props.onChange && f().kind === "lpf"}>
-                  <button
-                    class="mt-1 w-full rounded-sm py-0.5 text-[8px] uppercase tracking-wider transition-colors border"
-                    classList={{
-                      "bg-(--color-accent)/25 border-(--color-accent) text-(--color-accent-bright)": f().velTracking,
-                      "bg-(--color-panel) border-transparent text-(--color-text-muted) hover:bg-(--color-panel-hi)": !f().velTracking,
-                    }}
-                    title={
-                      f().velTracking
-                        ? "velocity opens the filter — harder notes are brighter (lpf_vel). Click to make it fixed."
-                        : "make harder notes brighter — velocity opens the cutoff (lpf_vel)"
-                    }
-                    onClick={() => props.onChange?.(withVelocityFilter(props.expression, !f().velTracking))}
-                  >
-                    {f().velTracking ? `vel→cutoff ${f().velDepth ? `+${hz(f().velDepth!)}Hz` : "on"}` : "vel→cutoff"}
-                  </button>
+                  {(() => {
+                    const mode = (): "fixed" | "vel" | "env" =>
+                      f().velTracking ? "vel" : f().envTracking ? "env" : "fixed";
+                    const opt = (m: "fixed" | "vel" | "env", label: string, title: string) => (
+                      <button
+                        class="flex-1 rounded-sm py-0.5 text-[8px] uppercase tracking-wider transition-colors border"
+                        classList={{
+                          "bg-(--color-accent)/25 border-(--color-accent) text-(--color-accent-bright)": mode() === m,
+                          "bg-(--color-panel) border-transparent text-(--color-text-muted) hover:bg-(--color-panel-hi)": mode() !== m,
+                        }}
+                        title={title}
+                        onClick={() => props.onChange?.(withFilterMode(props.expression, m))}
+                      >
+                        {label}
+                      </button>
+                    );
+                    return (
+                      <div class="mt-1 flex gap-0.5" title="how the cutoff moves">
+                        {opt("fixed", "fix", "fixed cutoff")}
+                        {opt("vel", "vel", "velocity opens the cutoff — harder notes brighter (lpf_vel)")}
+                        {opt("env", "env", "the amp envelope sweeps the cutoff — plucky / breathing (lpf_env)")}
+                      </div>
+                    );
+                  })()}
                 </Show>
               </figure>
             );

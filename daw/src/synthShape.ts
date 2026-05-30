@@ -328,14 +328,24 @@ export interface Filter {
    *  ladder, 2 for lpf_vel where arg 1 is the velocity depth). */
   resIndex?: number;
   /** True for `lpf_vel`: the cutoff opens with note velocity (engine sprint
-   *  549). `velDepth` is how many Hz a full-velocity note adds. */
+   *  549). `velDepth` is how many Hz a full-velocity note / envelope peak adds. */
   velTracking?: boolean;
+  /** True for `lpf_env`: the cutoff sweeps with the amp envelope (sprint 552). */
+  envTracking?: boolean;
   velDepth?: number;
 }
 
-const FILTER_KINDS: ReadonlySet<string> = new Set(["lpf", "hpf", "bpf", "ladder", "lpf_vel"]);
-/** Default velocity depth (Hz) when toggling a plain lpf into lpf_vel. */
+const FILTER_KINDS: ReadonlySet<string> = new Set(["lpf", "hpf", "bpf", "ladder", "lpf_vel", "lpf_env"]);
+/** Default modulation depth (Hz) when turning a plain lpf into lpf_vel/lpf_env. */
 export const DEFAULT_VEL_DEPTH = 4000;
+
+/** How the lpf-family filter's cutoff is driven. `lpf` = fixed, `lpf_vel` =
+ *  opens with note velocity, `lpf_env` = sweeps with the amp envelope. */
+export type FilterMode = "fixed" | "vel" | "env";
+const MODE_FN: Record<FilterMode, string> = { fixed: "lpf", vel: "lpf_vel", env: "lpf_env" };
+function filterMode(fn: string): FilterMode {
+  return fn === "lpf_vel" ? "vel" : fn === "lpf_env" ? "env" : "fixed";
+}
 
 /** The engine's resonance→Q curve (src/stdlib/filter.rs `resonance_to_q`):
  *  Butterworth 0.707 at res=0, rising to ≈10 at res=1. Reused verbatim so the
@@ -351,17 +361,17 @@ export function resonanceToQ(res: number): number {
 export function extractFilter(expr: string): Filter | null {
   for (const call of parseChain(expr)) {
     if (!FILTER_KINDS.has(call.fn)) continue;
-    const velTracking = call.fn === "lpf_vel";
-    // lpf_vel is (base_freq, vel_depth, res); the others are (freq, res).
-    const resIndex = velTracking ? 2 : 1;
+    const mode = filterMode(call.fn);
+    const hasDepth = mode !== "fixed"; // lpf_vel/lpf_env are (base, depth, res)
+    const resIndex = hasDepth ? 2 : 1;
     const cutoff = arg(call, "freq", 0);
     if (cutoff == null || cutoff <= 0) return null;
     const resKey = ["res", "q", "resonance"].find((k) => call.args.some((a) => a.key === k));
     const res =
       arg(call, "res", resIndex) ?? arg(call, "q", resIndex) ?? arg(call, "resonance", resIndex);
     const q = res == null ? 0.707 : resonanceToQ(res);
-    const velDepth = velTracking ? arg(call, "depth", 1) ?? arg(call, "vel", 1) ?? undefined : undefined;
-    const kind = (velTracking ? "lpf" : call.fn) as FilterKind;
+    const velDepth = hasDepth ? arg(call, "depth", 1) ?? undefined : undefined;
+    const kind = (hasDepth ? "lpf" : call.fn) as FilterKind;
     return {
       kind,
       srcFn: call.fn,
@@ -370,32 +380,30 @@ export function extractFilter(expr: string): Filter | null {
       res: res ?? 0,
       resKey,
       resIndex,
-      velTracking,
+      velTracking: mode === "vel",
+      envTracking: mode === "env",
       velDepth: velDepth ?? undefined,
     };
   }
   return null;
 }
 
-/** Toggle the first lpf/lpf_vel filter between velocity-tracking and plain.
- *  `lpf(freq, res)` ⇄ `lpf_vel(freq, depth, res)`, preserving the cutoff and
- *  resonance tokens (and their units). No-op if the leading filter isn't an
- *  lpf-family one. */
-export function withVelocityFilter(expr: string, on: boolean): string {
-  const loc = locateCall(expr, "lpf_vel") ?? locateCall(expr, "lpf");
+/** Switch the first lpf-family filter between fixed / velocity-tracking /
+ *  envelope-tracking, preserving the cutoff + resonance tokens (and their
+ *  units) and carrying the depth across vel⇄env. No-op if the leading filter
+ *  isn't an lpf-family one or is already in `mode`. */
+export function withFilterMode(expr: string, mode: FilterMode): string {
+  const loc =
+    locateCall(expr, "lpf_vel") ?? locateCall(expr, "lpf_env") ?? locateCall(expr, "lpf");
   if (!loc) return expr;
+  if (filterMode(loc.fn) === mode) return expr;
   const raws = loc.spans.map((s) => s.raw);
-  const isVel = loc.fn === "lpf_vel";
-  let next: string;
-  if (on && !isVel) {
-    const [freq = "1000", res = "0.4"] = raws;
-    next = `lpf_vel(${freq}, ${formatWithUnit(DEFAULT_VEL_DEPTH, freq)}, ${res})`;
-  } else if (!on && isVel) {
-    const [freq = "1000", , res = "0.4"] = raws;
-    next = `lpf(${freq}, ${res})`;
-  } else {
-    return expr; // already in the requested state
-  }
+  const hadDepth = filterMode(loc.fn) !== "fixed";
+  const freq = raws[0] ?? "1000";
+  const res = (hadDepth ? raws[2] : raws[1]) ?? "0.4";
+  const depth = hadDepth ? raws[1] ?? formatWithUnit(DEFAULT_VEL_DEPTH, freq) : formatWithUnit(DEFAULT_VEL_DEPTH, freq);
+  const next =
+    mode === "fixed" ? `lpf(${freq}, ${res})` : `${MODE_FN[mode]}(${freq}, ${depth}, ${res})`;
   return expr.slice(0, loc.nameStart) + next + expr.slice(loc.close + 1);
 }
 
