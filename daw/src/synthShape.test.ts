@@ -18,6 +18,10 @@ import {
   withOscType,
   waveformPath,
   withFilterMode,
+  extractMorph,
+  withMorph,
+  morphLabel,
+  morphHarmonics,
 } from "./synthShape";
 
 describe("extractOscType", () => {
@@ -316,5 +320,78 @@ describe("withEnvelope", () => {
     const expr = "saw(@pitch) -> adsr(0.01, 0.1, 0.6, 0.2)";
     const next = withEnvelope(expr, { attack: 0.05, decay: 0.2, sustain: 0.3, release: 0.5 });
     expect(extractEnvelope(next)).toEqual({ attack: 0.05, decay: 0.2, sustain: 0.3, release: 0.5 });
+  });
+});
+
+describe("extractMorph", () => {
+  it("reads a static wavetable morph position", () => {
+    expect(extractMorph("wavetable(@pitch, 0.75) -> lpf(2000, 0.4)")).toEqual({
+      srcFn: "wavetable",
+      morph: 0.75,
+      modulated: false,
+    });
+  });
+  it("defaults morph to 0 when omitted", () => {
+    expect(extractMorph("wavetable(@pitch)")).toEqual({ srcFn: "wavetable", morph: 0, modulated: false });
+  });
+  it("reads wavetable_mod's base position and flags it modulated", () => {
+    expect(extractMorph("wavetable_mod(@pitch, lfo(0.2hz), 0.5, 0.3)")).toEqual({
+      srcFn: "wavetable_mod",
+      morph: 0.3,
+      modulated: true,
+    });
+  });
+  it("defaults wavetable_mod base to 0.5 when omitted", () => {
+    const m = extractMorph("wavetable_mod(@pitch, lfo(2hz), 0.5)");
+    expect(m).toEqual({ srcFn: "wavetable_mod", morph: 0.5, modulated: true });
+  });
+  it("returns null when another oscillator leads", () => {
+    expect(extractMorph("saw(@pitch) -> lpf(1000, 0.5)")).toBeNull();
+  });
+});
+
+describe("withMorph", () => {
+  it("writes the morph arg of wavetable, preserving the rest", () => {
+    expect(withMorph("wavetable(@pitch, 0.25) -> lpf(2000, 0.4)", 0.8)).toBe(
+      "wavetable(@pitch, 0.8) -> lpf(2000, 0.4)",
+    );
+  });
+  it("appends morph when wavetable omits it", () => {
+    expect(withMorph("wavetable(@pitch)", 0.6)).toBe("wavetable(@pitch, 0.6)");
+  });
+  it("writes the base arg of wavetable_mod", () => {
+    expect(withMorph("wavetable_mod(@pitch, lfo(0.2hz), 0.5, 0.3)", 0.7)).toBe(
+      "wavetable_mod(@pitch, lfo(0.2hz), 0.5, 0.7)",
+    );
+  });
+  it("clamps to [0,1] and round-trips through extractMorph", () => {
+    const next = withMorph("wavetable(@pitch, 0.5)", 1.4);
+    expect(extractMorph(next)?.morph).toBe(1);
+  });
+});
+
+describe("morphLabel", () => {
+  it("names the nearest frame", () => {
+    expect(morphLabel(0)).toBe("sine");
+    expect(morphLabel(0.33)).toBe("tri");
+    expect(morphLabel(0.66)).toBe("saw");
+    expect(morphLabel(1)).toBe("square");
+  });
+});
+
+describe("morphHarmonics", () => {
+  it("morph=0 is a pure fundamental (sine)", () => {
+    const h = morphHarmonics(0, 8);
+    expect(h[1]).toBeCloseTo(1, 5);
+    for (let n = 2; n < h.length; n++) expect(h[n]).toBeCloseTo(0, 5);
+  });
+  it("morph=1 (square) has only odd harmonics", () => {
+    const h = morphHarmonics(1, 8);
+    expect(h[2]).toBeCloseTo(0, 5);
+    expect(h[4]).toBeCloseTo(0, 5);
+    expect(Math.abs(h[3])).toBeGreaterThan(0.1); // 3rd harmonic present
+  });
+  it("the DC term is zero (pure sine series)", () => {
+    expect(morphHarmonics(0.5, 8)[0]).toBe(0);
   });
 });

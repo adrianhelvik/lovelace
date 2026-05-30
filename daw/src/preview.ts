@@ -14,7 +14,16 @@
 // the see→grab→hear loop. One voice per sounding pitch, refcounted so
 // overlapping notes of the same pitch don't double-trigger or cut each other.
 
-import { extractFilter, extractEnvelope, extractOscType, type Envelope, type Filter } from "./synthShape";
+import {
+  extractFilter,
+  extractEnvelope,
+  extractOscType,
+  extractMorph,
+  morphHarmonics,
+  type Envelope,
+  type Filter,
+  type Morph,
+} from "./synthShape";
 
 /** MIDI note number → frequency in Hz (A4 = 69 = 440 Hz, equal temperament). */
 function midiToFreq(midi: number): number {
@@ -26,6 +35,10 @@ interface PreviewSpec {
   osc: OscillatorType;
   filter: Filter | null;
   env: Envelope | null;
+  /** Set when the instrument leads with a wavetable-morph oscillator — the
+   *  preview reproduces its exact morphed timbre via a `PeriodicWave` instead of
+   *  a built-in `osc.type`, so sculpting the morph is audible. */
+  morph: Morph | null;
 }
 
 /** Web-Audio `BiquadFilterNode` type for a Lovelace filter kind (ladder → a
@@ -84,7 +97,21 @@ export function createNotePreview(): NotePreview {
   const voices = new Map<number, Voice>();
   // Current instrument approximation. Defaults to a neutral, lightly-filtered
   // sawtooth until setInstrument is called.
-  let spec: PreviewSpec = { osc: "sawtooth", filter: null, env: null };
+  let spec: PreviewSpec = { osc: "sawtooth", filter: null, env: null, morph: null };
+  // Cache the built PeriodicWave so we don't rebuild it for every previewed note
+  // — only when the morph position (or context) changes.
+  let morphWave: { wave: PeriodicWave; morph: number } | null = null;
+
+  /** A `PeriodicWave` for the current morph position, matching the engine's
+   *  morphed harmonic content. Cached until the morph value changes. */
+  function morphPeriodicWave(c: AudioContext, morph: number): PeriodicWave {
+    if (morphWave && morphWave.morph === morph) return morphWave.wave;
+    const imag = morphHarmonics(morph, 32);
+    const real = new Float32Array(imag.length); // pure sine series → no cosine terms
+    const wave = c.createPeriodicWave(real, imag, { disableNormalization: false });
+    morphWave = { wave, morph };
+    return wave;
+  }
 
   /** Lazily create (and resume) the AudioContext. Must be called from within a
    *  user-gesture handler the first time so the browser's autoplay policy lets
@@ -111,7 +138,11 @@ export function createNotePreview(): NotePreview {
     const now = c.currentTime;
     const level = Math.max(0, Math.min(1, velocity)) * 0.5 + 0.1;
     const osc = c.createOscillator();
-    osc.type = spec.osc;
+    if (spec.morph) {
+      osc.setPeriodicWave(morphPeriodicWave(c, spec.morph.morph));
+    } else {
+      osc.type = spec.osc;
+    }
     osc.frequency.value = midiToFreq(pitch);
     // Amplitude envelope: the instrument's ADSR attack/decay/sustain when it has
     // one, else the short click-free default attack.
@@ -180,6 +211,7 @@ export function createNotePreview(): NotePreview {
         osc: extractOscType(expr),
         filter: extractFilter(expr),
         env: extractEnvelope(expr),
+        morph: extractMorph(expr),
       };
     },
     setSounding(active) {

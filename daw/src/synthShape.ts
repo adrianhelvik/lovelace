@@ -197,6 +197,123 @@ export function waveformPath(type: BasicWave, w: number, h: number, pad = 2): st
   return `M ${pts.join(" L ")}`;
 }
 
+// ── wavetable morph ──────────────────────────────────────────────────────
+
+/** The morph-capable oscillators. `wavetable(freq, morph)` has a static morph
+ *  position; `wavetable_mod(freq, mod, depth, base)` sweeps it with a signal. */
+const MORPH_OSC: ReadonlySet<string> = new Set(["wavetable", "wavetable_mod"]);
+
+export interface Morph {
+  /** Source call name (`wavetable` or `wavetable_mod`). */
+  srcFn: string;
+  /** Static morph position 0..1 — the *base* the modulator moves around for
+   *  `wavetable_mod`. */
+  morph: number;
+  /** True for `wavetable_mod`: the morph is swept by a modulator, so the shown
+   *  position is just the centre of the sweep. */
+  modulated: boolean;
+}
+
+/** The four frames the morph bank scans through, in order — the same bank the
+ *  engine builds additively (`WavetableMorph::default_bank`). */
+export const MORPH_FRAMES = ["sine", "tri", "saw", "square"] as const;
+
+/** Extract the first wavetable-morph oscillator in the chain, or null when a
+ *  different oscillator leads (no morph control to show). */
+export function extractMorph(expr: string): Morph | null {
+  for (const call of parseChain(expr)) {
+    if (MORPH_OSC.has(call.fn)) {
+      if (call.fn === "wavetable_mod") {
+        // wavetable_mod(freq, mod_signal, depth, base) — base is the 4th arg.
+        const base = arg(call, "base", 3);
+        return { srcFn: call.fn, morph: base == null ? 0.5 : clamp01(base), modulated: true };
+      }
+      const m = arg(call, "morph", 1); // wavetable(freq, morph)
+      return { srcFn: call.fn, morph: m == null ? 0 : clamp01(m), modulated: false };
+    }
+    // Any other recognised oscillator leading the chain wins instead.
+    if (call.fn in OSC_TYPE || (BASIC_WAVES as readonly string[]).includes(call.fn)) return null;
+  }
+  return null;
+}
+
+/** Write a morph position back: the `morph` arg of `wavetable`, or the `base`
+ *  arg of `wavetable_mod`. No-op if there's no wavetable call. */
+export function withMorph(expr: string, morph: number): string {
+  const m = extractMorph(expr);
+  if (!m) return expr;
+  const v = Math.round(clamp01(morph) * 1000) / 1000;
+  return m.srcFn === "wavetable_mod"
+    ? withChainArg(expr, "wavetable_mod", "base", 3, v)
+    : withChainArg(expr, "wavetable", "morph", 1, v);
+}
+
+/** Nearest frame name for a morph position (for the UI caption). */
+export function morphLabel(morph: number): string {
+  return MORPH_FRAMES[Math.round(clamp01(morph) * (MORPH_FRAMES.length - 1))];
+}
+
+// The four frames as harmonic (sine-series) amplitudes, mirroring the engine's
+// additive bank: amplitude of the n-th harmonic (n ≥ 1).
+function sineAmp(n: number): number {
+  return n === 1 ? 1 : 0;
+}
+function triangleAmp(n: number): number {
+  if (n % 2 === 0) return 0;
+  const k = (n - 1) / 2;
+  return (k % 2 === 0 ? 1 : -1) / (n * n);
+}
+function sawAmp(n: number): number {
+  return 1 / n;
+}
+function squareAmp(n: number): number {
+  return n % 2 === 1 ? 1 / n : 0;
+}
+const FRAME_AMPS: ReadonlyArray<(n: number) => number> = [sineAmp, triangleAmp, sawAmp, squareAmp];
+
+/** Harmonic amplitudes of the morphed single cycle: cross-fade the two adjacent
+ *  frames' coefficients (equivalent to the engine cross-fading the additive
+ *  time-domain frames). Returns a `count+1`-long array; index n is harmonic n,
+ *  index 0 is the (zero) DC term — the layout `BaseAudioContext.createPeriodicWave`
+ *  expects for its imaginary part. */
+export function morphHarmonics(morph: number, count = 32): Float32Array {
+  const pos = clamp01(morph) * (FRAME_AMPS.length - 1);
+  const i0 = Math.floor(pos);
+  const i1 = Math.min(i0 + 1, FRAME_AMPS.length - 1);
+  const b = pos - i0;
+  const out = new Float32Array(count + 1);
+  for (let n = 1; n <= count; n++) {
+    out[n] = FRAME_AMPS[i0](n) * (1 - b) + FRAME_AMPS[i1](n) * b;
+  }
+  return out;
+}
+
+/** One cycle of the morphed waveform as an SVG path inside a `w`×`h` box (y
+ *  down), peak-normalised so the shape always fills the frame. */
+export function morphWaveformPath(morph: number, w: number, h: number, pad = 2): string {
+  const coeffs = morphHarmonics(morph, 32);
+  const N = 96;
+  const samples: number[] = [];
+  let peak = 1e-9;
+  for (let i = 0; i < N; i++) {
+    const theta = (i / N) * 2 * Math.PI;
+    let s = 0;
+    for (let n = 1; n < coeffs.length; n++) s += coeffs[n] * Math.sin(n * theta);
+    samples.push(s);
+    peak = Math.max(peak, Math.abs(s));
+  }
+  const top = pad;
+  const bottom = h - pad;
+  const mid = (top + bottom) / 2;
+  const amp = (bottom - top) / 2;
+  const left = pad;
+  const span = w - 2 * pad;
+  const pts = samples.map(
+    (s, i) => `${round(left + (i / (N - 1)) * span)} ${round(mid - (s / peak) * amp)}`,
+  );
+  return `M ${pts.join(" L ")}`;
+}
+
 // ── envelope ───────────────────────────────────────────────────────────────
 
 export interface Envelope {

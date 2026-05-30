@@ -332,6 +332,37 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
     description: "Triangle pad through a slow flanger — moving texture",
     expression: "triangle(@pitch) -> flanger(0.15, 0.6, 0.4) -> reverb(0.6, 0.5, 0.35) -> adsr(0.5, 0.5, 0.7, 1.4)",
   },
+
+  // ─── Wavetable ─────────────────────────────────────────────────────
+  // A morph bank scanning sine → triangle → saw → square. Drag the morph
+  // display in the instrument panel to scan the timbre; `wavetable_mod`
+  // sweeps it with an LFO/envelope for the signature evolving sound.
+  {
+    category: "Wavetable",
+    name: "Morph Lead",
+    description: "Wavetable parked between saw and square — bright, full lead",
+    expression: "wavetable(@pitch, 0.75) -> lpf(2800, 0.4) -> adsr(0.005, 0.15, 0.6, 0.25)",
+  },
+  {
+    category: "Wavetable",
+    name: "Hollow Morph",
+    description: "Sitting near triangle — soft, hollow tone for melodies",
+    expression: "wavetable(@pitch, 0.35) -> lpf(2200, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)",
+  },
+  {
+    category: "Wavetable",
+    name: "LFO Sweep Pad",
+    description: "Morph swept by a slow LFO — endlessly evolving pad",
+    expression:
+      "wavetable_mod(@pitch, lfo(0.2hz), 0.5) -> lpf(2400, 0.3) -> adsr(0.6, 0.4, 0.7, 1.4) -> reverb(0.7, 0.5, 0.4)",
+  },
+  {
+    category: "Wavetable",
+    name: "Morph Sweep Pluck",
+    description: "Morph ramps from bright to pure over the note — plucky and alive",
+    expression:
+      "wavetable_mod(@pitch, ramp(1, 0, 0.4s), 0.6, 0.2) -> lpf(3000, 0.4) -> adsr(0.001, 0.4, 0.0, 0.3)",
+  },
 ];
 
 export const PRESET_CATEGORIES = Array.from(

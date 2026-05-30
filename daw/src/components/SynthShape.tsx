@@ -14,6 +14,11 @@ import {
   withOscType,
   waveformPath,
   BASIC_WAVES,
+  extractMorph,
+  withMorph,
+  morphWaveformPath,
+  morphLabel,
+  MORPH_FRAMES,
   type Envelope,
 } from "../synthShape";
 
@@ -36,6 +41,7 @@ export default function SynthShape(props: Props): JSX.Element {
   const env = createMemo(() => extractEnvelope(props.expression));
   const filter = createMemo(() => extractFilter(props.expression));
   const osc = createMemo(() => firstOscFn(props.expression));
+  const morph = createMemo(() => extractMorph(props.expression));
 
   const hz = (f: number) => (f >= 1000 ? `${(f / 1000).toFixed(1)}k` : `${Math.round(f)}`);
   const secs = (s: number) => (s >= 1 ? `${s.toFixed(2)}s` : `${Math.round(s * 1000)}ms`);
@@ -67,6 +73,18 @@ export default function SynthShape(props: Props): JSX.Element {
       res = (f.res ?? 0) + (res - (f.res ?? 0)) * 0.25;
     }
     setFilter(cutoff, res);
+  }
+
+  /** Map a horizontal pointer position over the morph display to a morph
+   *  position (0 = sine at the left, 1 = square at the right) and rewrite it
+   *  into the expression. Shift damps the move for fine adjustment. */
+  function dragMorph(e: PointerEvent, svg: SVGSVGElement) {
+    const m = morph();
+    if (!m || !props.onChange) return;
+    const r = svg.getBoundingClientRect();
+    let pos = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    if (e.shiftKey) pos = m.morph + (pos - m.morph) * 0.25;
+    props.onChange(withMorph(props.expression, pos));
   }
 
   // Envelope handle dragging. Times move multiplicatively (so a 5 ms attack and
@@ -122,7 +140,7 @@ export default function SynthShape(props: Props): JSX.Element {
   }
 
   return (
-    <Show when={env() || filter() || osc()}>
+    <Show when={env() || filter() || osc() || morph()}>
       <div class="flex gap-2 flex-wrap mb-3">
         <Show when={osc()}>
           {(o) => (
@@ -161,6 +179,59 @@ export default function SynthShape(props: Props): JSX.Element {
               </Show>
             </figure>
           )}
+        </Show>
+        <Show when={morph()}>
+          {(m) => {
+            const mx = () => 2 + m().morph * (W - 4);
+            return (
+              <figure class="bg-(--color-bg) border border-(--color-border) rounded p-1.5">
+                <svg
+                  width={W}
+                  height={H}
+                  viewBox={`0 0 ${W} ${H}`}
+                  class="block"
+                  classList={{ "cursor-ew-resize touch-none": !!props.onChange }}
+                  role="img"
+                  aria-label={`wavetable morph: ${morphLabel(m().morph)} (${m().morph.toFixed(2)})${m().modulated ? ", swept by a modulator" : ""}`}
+                  on:pointerdown={
+                    props.onChange
+                      ? (e: PointerEvent & { currentTarget: SVGSVGElement }) => {
+                          e.preventDefault();
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          dragMorph(e, e.currentTarget);
+                        }
+                      : undefined
+                  }
+                  on:pointermove={
+                    props.onChange
+                      ? (e: PointerEvent & { currentTarget: SVGSVGElement }) => {
+                          if (e.currentTarget.hasPointerCapture(e.pointerId)) dragMorph(e, e.currentTarget);
+                        }
+                      : undefined
+                  }
+                  on:dblclick={props.onChange ? () => props.onChange?.(withMorph(props.expression, 0)) : undefined}
+                >
+                  <line x1="2" y1={H / 2} x2={W - 2} y2={H / 2} stroke="var(--color-border)" stroke-width="0.5" />
+                  {/* frame tick marks: sine · tri · saw · square */}
+                  <For each={MORPH_FRAMES}>
+                    {(_f, i) => {
+                      const fx = 2 + (i() / (MORPH_FRAMES.length - 1)) * (W - 4);
+                      return <line x1={fx} y1={H - 4} x2={fx} y2={H - 2} stroke="var(--color-border-strong)" stroke-width="1" />;
+                    }}
+                  </For>
+                  <path d={morphWaveformPath(m().morph, W, H, 3)} fill="none" stroke="var(--color-accent-bright)" stroke-width="1.5" />
+                  <Show when={props.onChange}>
+                    <line x1={mx()} y1="2" x2={mx()} y2={H - 2} stroke="var(--color-accent)" stroke-width="1" stroke-dasharray="2 2" stroke-opacity="0.6" />
+                    <circle cx={mx()} cy="5" r="3" fill="var(--color-accent-bright)" stroke="var(--color-bg)" stroke-width="1" />
+                  </Show>
+                </svg>
+                <figcaption class="text-[8px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
+                  <span class="uppercase">morph</span> · {morphLabel(m().morph)} · {m().morph.toFixed(2)}
+                  <Show when={m().modulated}> · <span class="text-(--color-accent-bright)">mod</span></Show>
+                </figcaption>
+              </figure>
+            );
+          }}
         </Show>
         <Show when={env()}>
           {(e) => {
