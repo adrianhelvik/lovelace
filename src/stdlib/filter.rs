@@ -32,6 +32,13 @@ pub struct Lpf {
     resonance: f64,
     /// Modulation depth in Hz (how much the mod signal affects cutoff)
     mod_depth: f64,
+    /// Cutoff at velocity 0 (the "base"). When `vel_depth != 0`, a note-on sets
+    /// `freq = base_freq + velocity * vel_depth` (see `set_param("velocity")`),
+    /// so harder notes open the filter. Equals `freq` for a non-velocity filter.
+    base_freq: f64,
+    /// How many Hz a full-velocity note adds to the cutoff. 0 ⇒ the filter
+    /// ignores velocity entirely (the default; `lpf` behaves exactly as before).
+    vel_depth: f64,
     // State variables
     x1: f64,
     x2: f64,
@@ -62,6 +69,8 @@ impl Lpf {
             freq,
             resonance: resonance.clamp(0.0, 1.0),
             mod_depth: 0.0,
+            base_freq: freq,
+            vel_depth: 0.0,
             x1: 0.0,
             x2: 0.0,
             y1: 0.0,
@@ -82,6 +91,14 @@ impl Lpf {
     /// Create a filter with modulation depth.
     pub fn with_mod_depth(mut self, depth: f64) -> Self {
         self.mod_depth = depth;
+        self
+    }
+
+    /// Make this a velocity-tracking filter: a note-on at velocity `v` sets the
+    /// cutoff to `base_freq + v * depth` Hz. `depth` of 0 leaves the filter
+    /// velocity-independent.
+    pub fn with_vel_depth(mut self, depth: f64) -> Self {
+        self.vel_depth = depth;
         self
     }
 
@@ -192,6 +209,7 @@ impl Processor for Lpf {
         match name {
             "freq" | "frequency" | "cutoff" => {
                 self.freq = (value as f64).clamp(20.0, 20000.0);
+                self.base_freq = self.freq;
                 self.needs_update = true;
             }
             "res" | "resonance" | "q" => {
@@ -200,6 +218,14 @@ impl Processor for Lpf {
             }
             "mod_depth" | "depth" => {
                 self.mod_depth = value as f64;
+            }
+            // Per-note velocity (0..1), pushed by the synth voice at note-on.
+            // Only moves the cutoff when this is a velocity-tracking filter.
+            "velocity" => {
+                if self.vel_depth != 0.0 {
+                    self.freq = (self.base_freq + value as f64 * self.vel_depth).clamp(20.0, 20000.0);
+                    self.needs_update = true;
+                }
             }
             _ => {}
         }
@@ -217,7 +243,10 @@ impl Processor for Lpf {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        let mut filter = Lpf::new(self.freq, self.resonance).with_mod_depth(self.mod_depth);
+        let mut filter = Lpf::new(self.freq, self.resonance)
+            .with_mod_depth(self.mod_depth)
+            .with_vel_depth(self.vel_depth);
+        filter.base_freq = self.base_freq;
         if let Some(ref source) = self.mod_source {
             filter.mod_source = source.clone_processor();
         }
@@ -1200,6 +1229,69 @@ mod tests {
             time_sig: (4, 4),
             mod_sources: None,
         }
+    }
+
+    /// Brightness probe: how much of a 3.5 kHz tone survives the filter (RMS
+    /// after settling). 3.5 kHz sits between the two test cutoffs (~1.1 kHz at
+    /// low velocity, ~8.3 kHz at full), so a velocity-opened filter passes it
+    /// while a closed one rejects it.
+    fn brightness(filter: &mut dyn Processor, ctx: &ProcessContext) -> f32 {
+        let sr = ctx.sample_rate as f32;
+        let mut phase = 0u64;
+        let mut output = vec![0.0f32; 256];
+        let mut last = 0.0f32;
+        for _ in 0..8 {
+            let input: Vec<f32> = (0..256)
+                .map(|i| (2.0 * std::f32::consts::PI * 3500.0 * (phase + i as u64) as f32 / sr).sin())
+                .collect();
+            filter.process(ctx, &[&input], &mut output);
+            phase += 256;
+            last = (output.iter().map(|s| s * s).sum::<f32>() / output.len() as f32).sqrt();
+        }
+        last
+    }
+
+    #[test]
+    fn lpf_vel_velocity_opens_the_cutoff() {
+        let ctx = make_ctx(44100.0, 256);
+        // base 300 Hz, +8000 Hz at full velocity.
+        let mut quiet = Lpf::new(300.0, 0.3).with_vel_depth(8000.0);
+        let mut loud = Lpf::new(300.0, 0.3).with_vel_depth(8000.0);
+        quiet.set_param("velocity", 0.1); // cutoff ≈ 1100 Hz
+        loud.set_param("velocity", 1.0); // cutoff ≈ 8300 Hz
+        let bq = brightness(&mut quiet, &ctx);
+        let bl = brightness(&mut loud, &ctx);
+        assert!(bl > bq * 2.0, "louder note should be much brighter: quiet={bq}, loud={bl}");
+    }
+
+    #[test]
+    fn plain_lpf_ignores_velocity() {
+        let ctx = make_ctx(44100.0, 256);
+        // vel_depth defaults to 0 → a velocity push must not move the cutoff.
+        let mut a = Lpf::new(1500.0, 0.3);
+        let mut b = Lpf::new(1500.0, 0.3);
+        a.set_param("velocity", 0.1);
+        b.set_param("velocity", 1.0);
+        let ba = brightness(&mut a, &ctx);
+        let bb = brightness(&mut b, &ctx);
+        assert!((ba - bb).abs() < 1e-4, "plain lpf must be velocity-independent: {ba} vs {bb}");
+    }
+
+    #[test]
+    fn lpf_vel_survives_clone() {
+        // Voices are built by cloning a template (SynthVoice::from_template), so
+        // the velocity behaviour must round-trip through clone_processor or
+        // pooled playback would silently lose it.
+        let ctx = make_ctx(44100.0, 256);
+        let template = Lpf::new(300.0, 0.3).with_vel_depth(8000.0);
+        let mut quiet = template.clone_processor().expect("Lpf is clonable");
+        let mut loud = template.clone_processor().expect("Lpf is clonable");
+        quiet.set_param("velocity", 0.1);
+        loud.set_param("velocity", 1.0);
+        assert!(
+            brightness(loud.as_mut(), &ctx) > brightness(quiet.as_mut(), &ctx) * 2.0,
+            "cloned velocity-filter must still open with velocity",
+        );
     }
 
     #[test]

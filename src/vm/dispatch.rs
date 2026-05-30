@@ -2412,6 +2412,23 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // Velocity-tracking lowpass: lpf_vel(base_freq, vel_depth, res).
+        // The per-note velocity (0..1) opens the cutoff to
+        // `base_freq + velocity * vel_depth` Hz at note-on, so harder notes are
+        // brighter — the synth-voice analogue of a velocity→filter mod route.
+        self.define_native_variadic("lpf_vel", 1, 3, |vm, args| {
+            let base_freq = args[0].as_float().unwrap_or(1000.0);
+            let vel_depth = args[1].as_float().unwrap_or(2000.0);
+            let res = args[2].as_float().unwrap_or(0.5);
+            let processor = Box::new(Lpf::new(base_freq, res).with_vel_depth(vel_depth));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         // Modulated lowpass filter: lpf_mod(base_freq, mod_signal, mod_depth, res)
         // The mod_signal (e.g., LFO output) modulates the cutoff frequency
         self.define_native_variadic("lpf_mod", 3, 4, |vm, args| {

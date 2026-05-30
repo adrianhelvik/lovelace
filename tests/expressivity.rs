@@ -795,3 +795,76 @@ fn per_note_velocity_scales_amplitude() {
         quiet_rms
     );
 }
+
+/// Amplitude-independent brightness proxy: RMS of the first difference over RMS
+/// of the signal. A high-pass-ish ratio, so a brighter (more open) tone scores
+/// higher regardless of how loud it is — which matters here because velocity
+/// also scales amplitude.
+fn brightness(samples: &[f32]) -> f64 {
+    if samples.len() < 2 {
+        return 0.0;
+    }
+    let diff: Vec<f32> = samples.windows(2).map(|w| w[1] - w[0]).collect();
+    rms(&diff) / rms(samples).max(1e-9)
+}
+
+/// A `lpf_vel(base, depth, res)` filter must make a harder-struck note brighter:
+/// the cutoff opens to `base + velocity * depth` at note-on. This is the
+/// per-note velocity→timbre route (the Avicii "play it harder, it opens up"
+/// expressivity), wired end to end through the synth voice.
+#[test]
+fn lpf_vel_makes_louder_notes_brighter() {
+    let prog = |vel: &str| {
+        format!(
+            r#"
+            pattern note = {{ C4:1/4(velocity: {vel}) }}
+            synth s = saw(@pitch) -> lpf_vel(300hz, 6000hz, 0.3)
+            track t {{ s plays note }}
+            section sec {{ t }}
+            song so {{ ctx tempo = 120; sec }}
+            play(so)
+        "#
+        )
+    };
+
+    let loud = render(&prog("1.0"), 0.5);
+    let quiet = render(&prog("0.2"), 0.5);
+
+    let loud_b = brightness(&loud);
+    let quiet_b = brightness(&quiet);
+
+    assert!(
+        loud_b > quiet_b * 1.5,
+        "velocity 1.0 should open the filter brighter ({}) than velocity 0.2 ({})",
+        loud_b,
+        quiet_b
+    );
+}
+
+/// The opt-in is real: a *plain* `lpf` must stay velocity-independent in tone
+/// (only its amplitude changes), so existing patches are untouched.
+#[test]
+fn plain_lpf_tone_is_velocity_independent() {
+    let prog = |vel: &str| {
+        format!(
+            r#"
+            pattern note = {{ C4:1/4(velocity: {vel}) }}
+            synth s = saw(@pitch) -> lpf(2000hz, 0.3)
+            track t {{ s plays note }}
+            section sec {{ t }}
+            song so {{ ctx tempo = 120; sec }}
+            play(so)
+        "#
+        )
+    };
+
+    let loud_b = brightness(&render(&prog("1.0"), 0.5));
+    let quiet_b = brightness(&render(&prog("0.2"), 0.5));
+
+    assert!(
+        (loud_b - quiet_b).abs() < quiet_b * 0.2,
+        "plain lpf tone must not track velocity: loud={}, quiet={}",
+        loud_b,
+        quiet_b
+    );
+}

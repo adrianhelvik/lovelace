@@ -100,6 +100,14 @@ impl SynthVoice {
             osc.set_param("freq", freq as f32);
             osc.reset();
         }
+
+        // Push the note's velocity into the chain so velocity-tracking
+        // processors (e.g. a `lpf_vel` filter) can open up on harder notes.
+        // Inert for every processor that doesn't read "velocity" (the default),
+        // so it never changes an existing patch's sound.
+        for proc in self.chain.iter_mut() {
+            proc.set_param("velocity", velocity as f32);
+        }
     }
 
     /// Release this voice.
