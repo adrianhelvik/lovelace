@@ -974,6 +974,280 @@ impl Processor for Wavetable {
     }
 }
 
+/// Samples per single-cycle frame in the built-in morph bank. A power of two
+/// large enough that linear interpolation between table points is inaudible at
+/// musical pitches.
+pub const MORPH_TABLE_SIZE: usize = 2048;
+
+/// Harmonics summed when building the default frames additively. Capping the
+/// series (rather than using an ideal discontinuity) keeps each frame
+/// band-limited by construction — the cheap stand-in for per-octave mip-maps,
+/// matching the rest of this module's pragmatic anti-aliasing.
+const MORPH_HARMONICS: usize = 48;
+
+/// Wavetable-morph oscillator.
+///
+/// Holds a *bank* of single-cycle waveforms ("frames") and a `morph` position
+/// in `[0, 1]` that scans through them, cross-fading between the two adjacent
+/// frames. This continuous timbral sweep — and, crucially, a `morph` position
+/// you can *modulate* with an LFO or envelope — is the defining gesture of a
+/// wavetable synth (Serum, Massive, the PPG Wave).
+///
+/// The default bank is built additively from a truncated Fourier series, so
+/// every frame is band-limited by construction: **sine → triangle → saw →
+/// square** as `morph` runs 0 → 1. Linear cross-fade between adjacent frames is
+/// the baseline morph (DAFX, "wavetable synthesis"); spectral/phase morphing is
+/// a future refinement.
+pub struct WavetableMorph {
+    /// One single-cycle table per frame; all `MORPH_TABLE_SIZE` long.
+    frames: Vec<Vec<f32>>,
+    phase: f64,
+    freq: f64,
+    /// Morph position in `[0, 1]` across the frame bank.
+    morph: f64,
+    /// How far the embedded modulator displaces the morph position (morph units
+    /// per unit modulator amplitude).
+    morph_depth: f64,
+    /// Embedded morph modulator (set by `wavetable_mod`), driven internally each
+    /// block — mirrors the FM `fm_source` pattern so the oscillator stays the
+    /// clean head of its chain and `note_on` still sets its pitch.
+    morph_source: Option<Box<dyn Processor>>,
+    morph_buffer: Vec<f32>,
+}
+
+impl WavetableMorph {
+    /// Build a morph oscillator over the default sine→triangle→saw→square bank.
+    pub fn new(freq: f64, morph: f64) -> Self {
+        Self {
+            frames: Self::default_bank(),
+            phase: 0.0,
+            freq,
+            morph: morph.clamp(0.0, 1.0),
+            morph_depth: 0.0,
+            morph_source: None,
+            morph_buffer: Vec::new(),
+        }
+    }
+
+    /// Build over a caller-supplied bank of single-cycle frames. Each frame is
+    /// resampled to `MORPH_TABLE_SIZE` and peak-normalised so cross-fades hold a
+    /// steady level. Empty banks fall back to the default.
+    pub fn from_frames(frames: Vec<Vec<f32>>, freq: f64, morph: f64) -> Self {
+        let frames: Vec<Vec<f32>> = frames
+            .into_iter()
+            .filter(|f| !f.is_empty())
+            .map(|f| normalize(resample_cycle(&f, MORPH_TABLE_SIZE)))
+            .collect();
+        Self {
+            frames: if frames.is_empty() { Self::default_bank() } else { frames },
+            phase: 0.0,
+            freq,
+            morph: morph.clamp(0.0, 1.0),
+            morph_depth: 0.0,
+            morph_source: None,
+            morph_buffer: Vec::new(),
+        }
+    }
+
+    /// Modulation depth: how far the embedded morph modulator sweeps the morph
+    /// position (in morph units, i.e. fractions of the full bank).
+    pub fn with_morph_depth(mut self, depth: f64) -> Self {
+        self.morph_depth = depth;
+        self
+    }
+
+    pub fn with_morph_source(mut self, source: Option<Box<dyn Processor>>) -> Self {
+        self.morph_source = source;
+        self
+    }
+
+    /// The default sine → triangle → saw → square frame bank, each frame an
+    /// additive (band-limited) single cycle, peak-normalised to ±1.
+    fn default_bank() -> Vec<Vec<f32>> {
+        vec![
+            additive_cycle(|n| if n == 1 { 1.0 } else { 0.0 }),       // sine
+            additive_cycle(triangle_harmonic),                         // triangle
+            additive_cycle(|n| 1.0 / n as f64),                        // saw
+            additive_cycle(|n| if n % 2 == 1 { 1.0 / n as f64 } else { 0.0 }), // square
+        ]
+    }
+
+    /// Sample the bank at the current phase and an effective morph position.
+    fn sample(&self, morph_eff: f64) -> f32 {
+        let n = self.frames.len();
+        if n == 0 {
+            return 0.0;
+        }
+        if n == 1 {
+            return sample_table(&self.frames[0], self.phase);
+        }
+        // Map morph 0..1 onto the frame index range, cross-fading neighbours.
+        let pos = morph_eff.clamp(0.0, 1.0) * (n - 1) as f64;
+        let idx0 = pos.floor() as usize;
+        let idx1 = (idx0 + 1).min(n - 1);
+        let blend = (pos - idx0 as f64) as f32;
+        let a = sample_table(&self.frames[idx0], self.phase);
+        let b = sample_table(&self.frames[idx1], self.phase);
+        a * (1.0 - blend) + b * blend
+    }
+}
+
+impl Processor for WavetableMorph {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+
+        // Drive the embedded morph modulator (set by `wavetable_mod`); graph
+        // input is the fallback when one is wired in directly.
+        let use_embedded = self.morph_source.is_some();
+        if use_embedded {
+            self.morph_buffer.resize(output.len(), 0.0);
+            if let Some(src) = &mut self.morph_source {
+                src.process(ctx, &[], &mut self.morph_buffer);
+            }
+        }
+
+        let phase_inc = self.freq / ctx.sample_rate;
+
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            let mod_val: f64 = if use_embedded {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += self.morph_buffer.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            } else if let Some(m) = inputs.first() {
+                let mut sum = 0.0_f64;
+                for ch in 0..channels {
+                    sum += m.get(base + ch).copied().unwrap_or(0.0) as f64;
+                }
+                sum / channels as f64
+            } else {
+                0.0
+            };
+            let morph_eff = self.morph + mod_val * self.morph_depth;
+            let wet = self.sample(morph_eff);
+
+            self.phase += phase_inc;
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+            }
+            if self.phase < 0.0 {
+                self.phase += 1.0;
+            }
+
+            for ch in 0..channels {
+                output[base + ch] = wet;
+            }
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "freq" | "frequency" => self.freq = value as f64,
+            "morph" | "position" | "wave" => self.morph = (value as f64).clamp(0.0, 1.0),
+            "morph_depth" => self.morph_depth = value as f64,
+            _ => {}
+        }
+    }
+
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        self.morph_source = Some(source);
+        self.morph_buffer = Vec::new();
+    }
+
+    fn reset(&mut self) {
+        self.phase = 0.0;
+        if let Some(src) = &mut self.morph_source {
+            src.reset();
+        }
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "WavetableMorph"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let morph_source = self.morph_source.as_ref().and_then(|s| s.clone_processor());
+        Some(Box::new(WavetableMorph {
+            frames: self.frames.clone(),
+            phase: self.phase,
+            freq: self.freq,
+            morph: self.morph,
+            morph_depth: self.morph_depth,
+            morph_source,
+            morph_buffer: Vec::new(),
+        }))
+    }
+}
+
+/// Linear-interpolated read of a single-cycle `table` at normalised `phase`.
+fn sample_table(table: &[f32], phase: f64) -> f32 {
+    if table.is_empty() {
+        return 0.0;
+    }
+    let len = table.len();
+    let pos = phase * len as f64;
+    let idx0 = pos as usize % len;
+    let idx1 = (idx0 + 1) % len;
+    let frac = (pos - pos.floor()) as f32;
+    table[idx0] * (1.0 - frac) + table[idx1] * frac
+}
+
+/// Build one band-limited single cycle from a Fourier series. `amp(n)` gives the
+/// (signed) amplitude of the n-th harmonic (n ≥ 1); the result is peak-
+/// normalised to ±1 so every frame mixes at a comparable level.
+fn additive_cycle<F: Fn(usize) -> f64>(amp: F) -> Vec<f32> {
+    let mut table = vec![0.0f32; MORPH_TABLE_SIZE];
+    for (i, s) in table.iter_mut().enumerate() {
+        let theta = (i as f64 / MORPH_TABLE_SIZE as f64) * 2.0 * PI;
+        let mut acc = 0.0;
+        for n in 1..=MORPH_HARMONICS {
+            let a = amp(n);
+            if a != 0.0 {
+                acc += a * (n as f64 * theta).sin();
+            }
+        }
+        *s = acc as f32;
+    }
+    normalize(table)
+}
+
+/// Triangle harmonic amplitudes: odd harmonics only, 1/n² with alternating sign
+/// (the Fourier series of a triangle wave).
+fn triangle_harmonic(n: usize) -> f64 {
+    if n % 2 == 0 {
+        return 0.0;
+    }
+    let k = (n - 1) / 2;
+    let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+    sign / (n as f64 * n as f64)
+}
+
+/// Peak-normalise a table to ±1 (no-op for a silent table).
+fn normalize(mut table: Vec<f32>) -> Vec<f32> {
+    let peak = table.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+    if peak > 1e-9 {
+        let g = 1.0 / peak;
+        for s in &mut table {
+            *s *= g;
+        }
+    }
+    table
+}
+
+/// Resample an arbitrary single-cycle waveform to `size` points by linear
+/// interpolation (used when a caller supplies custom frames).
+fn resample_cycle(src: &[f32], size: usize) -> Vec<f32> {
+    if src.is_empty() || size == 0 {
+        return vec![0.0; size];
+    }
+    (0..size)
+        .map(|i| sample_table(src, i as f64 / size as f64))
+        .collect()
+}
+
 /// PolyBLEP (polynomial band-limited step) for anti-aliasing.
 fn poly_blep(phase: f64, phase_inc: f64) -> f64 {
     let t = phase;
@@ -1434,6 +1708,81 @@ mod tests {
         for sample in &output {
             assert!(*sample >= -1.0 && *sample <= 1.0);
         }
+    }
+
+    #[test]
+    fn test_wavetable_morph_output_range() {
+        let (ctx, _) = make_ctx(44100.0, 512);
+        // Sweep the morph endpoints and the midpoints between frames.
+        for morph in [0.0, 0.33, 0.5, 0.66, 1.0] {
+            let mut osc = WavetableMorph::new(220.0, morph);
+            let mut output = vec![0.0f32; 512];
+            osc.process(&ctx, &[], &mut output);
+            for sample in &output {
+                assert!(
+                    *sample >= -1.001 && *sample <= 1.001,
+                    "morph={morph} produced out-of-range sample {sample}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_wavetable_morph_changes_timbre() {
+        // The whole point: a different morph position is a different spectrum,
+        // so the rendered block must differ. Compare morph=0 (sine) vs
+        // morph=1 (square) over a full block.
+        let (ctx, _) = make_ctx(44100.0, 4410);
+        let mut sine_end = WavetableMorph::new(220.0, 0.0);
+        let mut square_end = WavetableMorph::new(220.0, 1.0);
+        let mut a = vec![0.0f32; 4410];
+        let mut b = vec![0.0f32; 4410];
+        sine_end.process(&ctx, &[], &mut a);
+        square_end.process(&ctx, &[], &mut b);
+
+        let diff: f32 = a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).sum();
+        assert!(diff > 10.0, "morph endpoints should sound different, diff={diff}");
+
+        // morph=0 must be (near) a pure sine: little energy beyond the fundamental.
+        // A sine's samples should trace sin closely — check it never exceeds 1.
+        let peak = a.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak <= 1.001 && peak > 0.5, "sine frame peak should be ~1, got {peak}");
+    }
+
+    #[test]
+    fn test_wavetable_morph_clone_preserves_output() {
+        let (ctx, _) = make_ctx(44100.0, 512);
+        let mut a = WavetableMorph::new(330.0, 0.42);
+        let mut b = a.clone_processor().expect("morph osc should clone");
+        let mut out_a = vec![0.0f32; 512];
+        let mut out_b = vec![0.0f32; 512];
+        a.process(&ctx, &[], &mut out_a);
+        b.process(&ctx, &[], &mut out_b);
+        let max_diff = out_a
+            .iter()
+            .zip(out_b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-6, "cloned morph osc should match output: diff={max_diff}");
+    }
+
+    #[test]
+    fn test_wavetable_morph_modulation_animates_timbre() {
+        // An embedded modulator should make the morph position (and thus the
+        // timbre) move within a single render, so the first and last quarters
+        // of the block differ measurably.
+        use crate::audio::modulation::{Lfo, LfoShape};
+        let (ctx, _) = make_ctx(44100.0, 8820);
+        let lfo: Box<dyn Processor> = Box::new(Lfo::new(3.0, LfoShape::Sine));
+        let mut osc = WavetableMorph::new(220.0, 0.5).with_morph_depth(0.5);
+        osc.set_mod_source(lfo);
+        let mut out = vec![0.0f32; 8820];
+        osc.process(&ctx, &[], &mut out);
+
+        let energy = |s: &[f32]| s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32;
+        let q1 = energy(&out[..2205]);
+        let q3 = energy(&out[4410..6615]);
+        assert!((q1 - q3).abs() > 1e-5, "morph LFO should animate timbre: q1={q1} q3={q3}");
     }
 
     #[test]
