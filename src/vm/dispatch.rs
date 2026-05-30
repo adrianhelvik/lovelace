@@ -2247,6 +2247,66 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // Wavetable-morph oscillator.
+        //   wavetable(freq)            — morph fixed at 0 (pure sine frame)
+        //   wavetable(freq, morph)     — morph in [0,1]: sine→triangle→saw→square
+        //
+        // Scans a band-limited frame bank; `morph` picks the timbre between the
+        // four classic waveforms. For an animated sweep, drive `morph` with an
+        // LFO/envelope via `wavetable_mod`.
+        self.define_native_variadic("wavetable", 1, 2, |vm, args| {
+            use crate::stdlib::WavetableMorph;
+            let freq = args[0].as_float().unwrap_or(440.0);
+            let morph = args[1].as_float().unwrap_or(0.0);
+            let processor = Box::new(WavetableMorph::new(freq, morph));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Morph-modulated wavetable oscillator:
+        //   wavetable_mod(freq, mod_signal, depth)        — base morph 0.5
+        //   wavetable_mod(freq, mod_signal, depth, base)  — explicit base
+        //
+        // The morph position becomes `base + mod_signal * depth`, so an LFO,
+        // envelope, or ramp sweeps the timbre across the note's life — the
+        // signature wavetable-synth move. The modulator is embedded inside the
+        // oscillator (like `fm`), so the oscillator stays the head of its chain
+        // and per-note pitch tracking is preserved.
+        self.define_native_variadic("wavetable_mod", 3, 4, |vm, args| {
+            use crate::stdlib::WavetableMorph;
+            let freq = args[0].as_float().unwrap_or(440.0);
+            let mod_signal = &args[1];
+            let depth = args[2].as_float().unwrap_or(0.5);
+            let base = args.get(3).and_then(|v| v.as_float()).unwrap_or(0.5);
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+
+            // Embed the modulator: clone it, hand it to the oscillator as its
+            // morph source, and leave the original node orphaned (its output is
+            // never routed). Mirrors `fm()`.
+            let mod_proc = match mod_signal {
+                Value::Signal(mod_id) => audio
+                    .graph
+                    .get_node(crate::audio::NodeId(mod_id.0))
+                    .and_then(|n| n.processor.clone_processor()),
+                _ => return Err(RuntimeError::new(
+                    "wavetable_mod() requires a signal modulator: wavetable_mod(freq, mod_signal, depth[, base])",
+                )),
+            };
+
+            let osc = WavetableMorph::new(freq, base)
+                .with_morph_depth(depth)
+                .with_morph_source(mod_proc);
+            let node_id = audio.graph.add_node(Box::new(osc));
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         // FM synthesis: fm(carrier, modulator, depth_hz)
         //
         // Connects `modulator` to `carrier`'s FM input.  The carrier's

@@ -609,3 +609,87 @@ fn test_glottal_has_voiced_harmonic_structure() {
         glottal_harm
     );
 }
+
+// ============================================================================
+// Wavetable-morph oscillator
+// ============================================================================
+
+/// At morph=0 the bank's first frame is a pure sine, so `wavetable(440hz)`
+/// should be nearly harmonic-free — the same bar the `sine` oscillator clears.
+#[test]
+fn test_wavetable_morph_zero_is_pure_sine() {
+    let source = r#"
+        pattern note = { A4:2 }
+        synth TestSynth = wavetable(440hz, 0.0)
+        track test { TestSynth plays note }
+        section main { test }
+        song s { section m { test } }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 1.0);
+    let spectrum = compute_spectrum(&hanning_window(&samples), SAMPLE_RATE);
+
+    let fund = find_dominant_near(&spectrum, 440.0, 20.0);
+    assert!(fund.is_some(), "morph=0 should still have a 440Hz fundamental");
+
+    let harmonics = count_harmonics(&spectrum, 440.0, -40.0);
+    assert!(
+        harmonics <= 2,
+        "morph=0 frame should be near-pure sine, found {harmonics} harmonics above -40dB"
+    );
+}
+
+/// At morph=1 the bank's last frame is a square, which is far richer than the
+/// sine endpoint: morph must actually change the harmonic content.
+#[test]
+fn test_wavetable_morph_one_is_harmonically_rich() {
+    let sine_src = r#"
+        pattern note = { A4:2 }
+        synth S = wavetable(440hz, 0.0)
+        track t { S plays note }
+        section m { t }
+        song s { section m { t } }
+        play(s)
+    "#;
+    let square_src = r#"
+        pattern note = { A4:2 }
+        synth S = wavetable(440hz, 1.0)
+        track t { S plays note }
+        section m { t }
+        song s { section m { t } }
+        play(s)
+    "#;
+
+    let sine_spec = compute_spectrum(&hanning_window(&render_to_samples(sine_src, 1.0)), SAMPLE_RATE);
+    let square_spec = compute_spectrum(&hanning_window(&render_to_samples(square_src, 1.0)), SAMPLE_RATE);
+
+    let sine_harm = count_harmonics(&sine_spec, 440.0, -40.0);
+    let square_harm = count_harmonics(&square_spec, 440.0, -40.0);
+    assert!(
+        square_harm >= sine_harm + 3,
+        "morph=1 (square) should be richer than morph=0 (sine): sine={sine_harm}, square={square_harm}"
+    );
+}
+
+/// `wavetable_mod` should render audible output and animate the spectrum over
+/// the note: an LFO sweeping morph makes the timbre move across the rendered
+/// span.
+#[test]
+fn test_wavetable_mod_animates_spectrum() {
+    let source = r#"
+        pattern note = { A3:4 }
+        synth S = wavetable_mod(220hz, lfo(2hz), 0.5)
+        track t { S plays note }
+        section m { t }
+        song s { section m { t } }
+        play(s)
+    "#;
+
+    let samples = render_to_samples(source, 2.0);
+    assert!(compute_rms(&samples) > 0.001, "wavetable_mod should produce audible output");
+
+    // The morph LFO should change the harmonic content over time.
+    let variation = spectral_variation(&samples, SAMPLE_RATE, 120.0);
+    assert!(variation > 0.0, "morph LFO should make the spectrum move, variation={variation}");
+}

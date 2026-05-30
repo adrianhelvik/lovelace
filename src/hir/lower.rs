@@ -735,7 +735,7 @@ impl LowerCtx {
         // Map std modules to builtin names
         let builtin_name = match module {
             "oscillators" => match name {
-                "saw" | "sine" | "square" | "triangle" | "tri" | "glottal" | "pluck" | "noise" | "wavetable" | "supersaw" => Some(name),
+                "saw" | "sine" | "square" | "triangle" | "tri" | "glottal" | "pluck" | "noise" | "wavetable" | "wavetable_mod" | "supersaw" => Some(name),
                 _ => None,
             },
             "filters" => match name {
