@@ -1,0 +1,152 @@
+import { describe, expect, it } from "vitest";
+import {
+  parseChain,
+  parseScalar,
+  extractEnvelope,
+  extractFilter,
+  resonanceToQ,
+  filterMagnitude,
+  envelopePath,
+  filterResponsePath,
+  freqToX,
+} from "./synthShape";
+
+describe("parseScalar", () => {
+  it("reads bare numbers and units in a canonical unit", () => {
+    expect(parseScalar("0.18")).toBe(0.18);
+    expect(parseScalar("2000")).toBe(2000);
+    expect(parseScalar("2000hz")).toBe(2000);
+    expect(parseScalar("1.5khz")).toBe(1500);
+    expect(parseScalar("250ms")).toBe(0.25);
+    expect(parseScalar("0.2s")).toBe(0.2);
+    expect(parseScalar("-3db")).toBe(-3);
+    expect(parseScalar(" 440 HZ ")).toBe(440);
+  });
+  it("returns null for modulated / non-literal args", () => {
+    expect(parseScalar("@pitch")).toBeNull();
+    expect(parseScalar("cutoff")).toBeNull();
+    expect(parseScalar('"sine"')).toBeNull();
+    expect(parseScalar(undefined)).toBeNull();
+    expect(parseScalar("")).toBeNull();
+  });
+});
+
+describe("parseChain", () => {
+  it("splits a -> chain into ordered calls", () => {
+    const chain = parseChain("saw(@pitch) -> lpf(2000hz, 0.4) -> adsr(0.005, 0.18, 0.6, 0.15)");
+    expect(chain.map((c) => c.fn)).toEqual(["saw", "lpf", "adsr"]);
+    expect(chain[1].args.map((a) => a.raw)).toEqual(["2000hz", "0.4"]);
+  });
+  it("keeps named args with their keys", () => {
+    const chain = parseChain("osc -> lpf(freq: cutoff, res: res) -> adsr(a: 0.005, d: punch, s: 0.6, r: 0.15)");
+    // leading bare `osc` stage is skipped; the two calls remain
+    expect(chain.map((c) => c.fn)).toEqual(["lpf", "adsr"]);
+    expect(chain[0].args[0]).toEqual({ key: "freq", raw: "cutoff" });
+    expect(chain[1].args[3]).toEqual({ key: "r", raw: "0.15" });
+  });
+  it("does not split a nested call's args", () => {
+    const chain = parseChain("lpf_mod(400, lfo(4, \"sine\"), 1200, 0.7)");
+    expect(chain[0].fn).toBe("lpf_mod");
+    expect(chain[0].args.map((a) => a.raw)).toEqual(["400", 'lfo(4, "sine")', "1200", "0.7"]);
+  });
+});
+
+describe("extractEnvelope", () => {
+  it("reads positional adsr", () => {
+    expect(extractEnvelope("saw(@pitch) -> adsr(0.005, 0.18, 0.6, 0.15)")).toEqual({
+      attack: 0.005,
+      decay: 0.18,
+      sustain: 0.6,
+      release: 0.15,
+    });
+  });
+  it("reads named adsr in any order", () => {
+    expect(extractEnvelope("sine(@pitch) -> adsr(r: 0.2, a: 0.01, s: 1.0, d: 0.05)")).toEqual({
+      attack: 0.01,
+      decay: 0.05,
+      sustain: 1,
+      release: 0.2,
+    });
+  });
+  it("treats ar as zero-decay full-sustain", () => {
+    expect(extractEnvelope("pluck(@pitch) -> ar(0.002, 0.4)")).toEqual({
+      attack: 0.002,
+      decay: 0,
+      sustain: 1,
+      release: 0.4,
+    });
+  });
+  it("clamps an out-of-range sustain", () => {
+    expect(extractEnvelope("saw(@pitch) -> adsr(0.01, 0.1, 1.6, 0.1)")?.sustain).toBe(1);
+  });
+  it("returns null when a stage is modulated or there's no envelope", () => {
+    expect(extractEnvelope("osc -> adsr(a: 0.005, d: punch, s: 0.6, r: 0.15)")).toBeNull();
+    expect(extractEnvelope("saw(@pitch) -> lpf(2000, 0.4)")).toBeNull();
+  });
+});
+
+describe("extractFilter", () => {
+  it("reads lpf cutoff + resonance→Q", () => {
+    const f = extractFilter("saw(@pitch) -> lpf(2000hz, 0.5)");
+    expect(f?.kind).toBe("lpf");
+    expect(f?.cutoff).toBe(2000);
+    expect(f?.q).toBeCloseTo(resonanceToQ(0.5), 6);
+  });
+  it("reads named freq/res and identifies the kind", () => {
+    const f = extractFilter("osc -> ladder(freq: 1200hz, res: 0.8)");
+    expect(f).toMatchObject({ kind: "ladder", cutoff: 1200 });
+  });
+  it("returns null on a modulated cutoff", () => {
+    expect(extractFilter("osc -> lpf(freq: cutoff, res: res)")).toBeNull();
+  });
+  it("defaults Q to Butterworth when resonance is absent", () => {
+    expect(extractFilter("saw(@pitch) -> lpf(800hz)")?.q).toBeCloseTo(0.707, 6);
+  });
+});
+
+describe("resonanceToQ", () => {
+  it("matches the engine's curve at the endpoints", () => {
+    expect(resonanceToQ(0)).toBeCloseTo(0.707, 3);
+    expect(resonanceToQ(1)).toBeCloseTo(10, 3);
+  });
+});
+
+describe("filterMagnitude", () => {
+  const lp = { kind: "lpf" as const, cutoff: 1000, q: 0.707 };
+  it("passes lows and rejects highs for a lowpass", () => {
+    expect(filterMagnitude(lp, 50)).toBeGreaterThan(0.95);
+    expect(filterMagnitude(lp, 16000)).toBeLessThan(0.05);
+  });
+  it("peaks above unity at cutoff when resonant", () => {
+    const resonant = { kind: "lpf" as const, cutoff: 1000, q: 8 };
+    expect(filterMagnitude(resonant, 1000)).toBeGreaterThan(2);
+  });
+  it("mirrors the lowpass for a highpass", () => {
+    const hp = { kind: "hpf" as const, cutoff: 1000, q: 0.707 };
+    expect(filterMagnitude(hp, 50)).toBeLessThan(0.05);
+    expect(filterMagnitude(hp, 16000)).toBeGreaterThan(0.95);
+  });
+  it("rolls off the ladder steeper than a 2-pole lpf", () => {
+    const ladder = { kind: "ladder" as const, cutoff: 1000, q: 0.707 };
+    expect(filterMagnitude(ladder, 4000)).toBeLessThan(filterMagnitude(lp, 4000));
+  });
+});
+
+describe("svg path generators", () => {
+  it("envelopePath starts and ends on the baseline", () => {
+    const d = envelopePath({ attack: 0.01, decay: 0.1, sustain: 0.6, release: 0.2 }, 100, 40);
+    expect(d.startsWith("M")).toBe(true);
+    // first point y and last point y are the box bottom (h - pad)
+    const nums = d.match(/-?\d+(\.\d+)?/g)!.map(Number);
+    expect(nums[1]).toBeCloseTo(38, 1); // first y
+    expect(nums[nums.length - 1]).toBeCloseTo(38, 1); // last y
+  });
+  it("filterResponsePath emits a sampled polyline", () => {
+    const d = filterResponsePath({ kind: "lpf", cutoff: 1000, q: 0.707 }, 120, 40, { n: 16 });
+    expect((d.match(/L/g) ?? []).length).toBe(15); // n-1 segments
+  });
+  it("freqToX is monotonic on the log axis", () => {
+    expect(freqToX(20, 100)).toBeLessThan(freqToX(1000, 100));
+    expect(freqToX(1000, 100)).toBeLessThan(freqToX(20000, 100));
+  });
+});

@@ -1,5 +1,13 @@
 import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import type { GraphSynth, GraphNode, GraphMod, Session } from "../types";
+import SynthShape from "./SynthShape";
+
+/** A single chain expression that scans a graph synth's whole body — all node
+ *  bodies plus `out` — so the shape view finds an envelope/filter wherever it
+ *  lives, not only in `out`. */
+function synthBodyExpr(g: GraphSynth): string {
+  return [...(g.nodes ?? []).map((n) => n.value), g.out ?? ""].filter(Boolean).join(" -> ");
+}
 
 interface Props {
   session: Session;
@@ -142,6 +150,7 @@ export default function GraphSynthPanel(props: Props): JSX.Element {
                   };
                   return (
                     <>
+                      <SynthShape expression={synthBodyExpr(g)} />
                       <div class="flex items-center gap-2 mb-2">
                         <span class="text-xs font-semibold text-(--color-text)">Nodes</span>
                         <button class="chip-button hover:chip-button-hover px-1.5 text-[11px]" onClick={() => addNode(g)}>+ node</button>

@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { INSTRUMENT_PRESETS, PRESET_CATEGORIES } from "../presets";
+import SynthShape from "./SynthShape";
 import {
   instrumentDevice,
   instrumentParamValues,
@@ -129,6 +130,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         </div>
 
         <div class="flex-1 overflow-y-auto p-3">
+          <SynthShape expression={props.currentExpression} />
           <Show when={knobDevice()}>
             {(device) => {
               const controls = createMemo(() => paramControls(device()));
