@@ -152,12 +152,25 @@ export function extractEnvelope(expr: string): Envelope | null {
   return null;
 }
 
-/** SVG path for the envelope inside a `w`×`h` box (y down). The held portion is
- *  drawn as a fixed fraction of the width so a long release still reads; the
- *  attack/decay/release segments share the remaining width in proportion to
- *  their durations. A pure shape, not a time axis — exactly how a synth's ADSR
- *  display reads. */
-export function envelopePath(env: Envelope, w: number, h: number, pad = 2): string {
+export interface Pt {
+  x: number;
+  y: number;
+}
+
+/** The five vertices of the envelope shape inside a `w`×`h` box (y down): the
+ *  silent start, the attack peak, the decay→sustain corner, the end of the
+ *  sustain hold, and the silent release end. The held portion takes a fixed
+ *  width slice (so a long release still reads); attack/decay/release share the
+ *  rest in proportion to their durations — a pure shape, not a time axis, the
+ *  way a synth's ADSR display reads. The peak/sustain/release-end corners
+ *  double as the drag handles. */
+export function envelopePoints(env: Envelope, w: number, h: number, pad = 2): {
+  start: Pt;
+  peak: Pt;
+  sustain: Pt;
+  holdEnd: Pt;
+  end: Pt;
+} {
   const top = pad;
   const bottom = h - pad;
   const left = pad;
@@ -165,7 +178,6 @@ export function envelopePath(env: Envelope, w: number, h: number, pad = 2): stri
   const span = right - left;
   const yFor = (level: number) => bottom - clamp01(level) * (bottom - top);
 
-  // The sustain hold takes a fixed slice; A/D/R split the rest by duration.
   const HOLD_FRAC = 0.18;
   const moving = env.attack + env.decay + env.release;
   const movingW = span * (1 - HOLD_FRAC);
@@ -173,16 +185,43 @@ export function envelopePath(env: Envelope, w: number, h: number, pad = 2): stri
   const xa = left + env.attack * unit;
   const xd = xa + env.decay * unit;
   const xh = xd + span * HOLD_FRAC;
-  const xr = right;
 
-  const p = (x: number, y: number) => `${round(x)} ${round(y)}`;
+  return {
+    start: { x: left, y: bottom },
+    peak: { x: xa, y: top },
+    sustain: { x: xd, y: yFor(env.sustain) },
+    holdEnd: { x: xh, y: yFor(env.sustain) },
+    end: { x: right, y: bottom },
+  };
+}
+
+/** SVG path for the envelope (see {@link envelopePoints}). */
+export function envelopePath(env: Envelope, w: number, h: number, pad = 2): string {
+  const pts = envelopePoints(env, w, h, pad);
+  const p = (q: Pt) => `${round(q.x)} ${round(q.y)}`;
   return [
-    `M ${p(left, bottom)}`, // start silent
-    `L ${p(xa, top)}`, // attack → peak
-    `L ${p(xd, yFor(env.sustain))}`, // decay → sustain
-    `L ${p(xh, yFor(env.sustain))}`, // hold at sustain
-    `L ${p(xr, bottom)}`, // release → silent
+    `M ${p(pts.start)}`,
+    `L ${p(pts.peak)}`,
+    `L ${p(pts.sustain)}`,
+    `L ${p(pts.holdEnd)}`,
+    `L ${p(pts.end)}`,
   ].join(" ");
+}
+
+/** Write an envelope back into the first `adsr`/`ar` call of `expr`, preserving
+ *  each arg's unit and the rest of the expression. `ar` only carries attack +
+ *  release. */
+export function withEnvelope(expr: string, env: Envelope): string {
+  if (parseChain(expr).some((c) => c.fn === "adsr")) {
+    let next = withChainArg(expr, "adsr", "a", 0, env.attack);
+    next = withChainArg(next, "adsr", "d", 1, env.decay);
+    next = withChainArg(next, "adsr", "s", 2, clamp01(env.sustain));
+    next = withChainArg(next, "adsr", "r", 3, env.release);
+    return next;
+  }
+  let next = withChainArg(expr, "ar", "a", 0, env.attack);
+  next = withChainArg(next, "ar", "r", 1, env.release);
+  return next;
 }
 
 // ── filter response ──────────────────────────────────────────────────────

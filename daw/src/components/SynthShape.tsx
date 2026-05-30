@@ -1,12 +1,15 @@
-import { Show, createMemo, type JSX } from "solid-js";
+import { Show, createMemo, createSignal, type JSX } from "solid-js";
 import {
   extractEnvelope,
   extractFilter,
   envelopePath,
+  envelopePoints,
   filterResponsePath,
   freqToX,
   xToFreq,
   withChainArg,
+  withEnvelope,
+  type Envelope,
 } from "../synthShape";
 
 interface Props {
@@ -43,6 +46,41 @@ export default function SynthShape(props: Props): JSX.Element {
     props.onChange(next);
   }
 
+  // Envelope handle dragging. Times move multiplicatively (so a 5 ms attack and
+  // a 3 s release are both reachable with the same gesture sensitivity);
+  // sustain moves linearly with vertical travel. The drag works from a snapshot
+  // taken at pointer-down so it never drifts as the curve redraws under it.
+  type EnvHandle = "a" | "ds" | "r";
+  const [envDrag, setEnvDrag] = createSignal<{ kind: EnvHandle; x: number; y: number; env0: Envelope } | null>(null);
+  const clampT = (t: number) => Math.max(0.0005, Math.min(8, t));
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+  function startEnv(kind: EnvHandle, e: PointerEvent & { currentTarget: Element }) {
+    const en = env();
+    if (!en || !props.onChange) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setEnvDrag({ kind, x: e.clientX, y: e.clientY, env0: { ...en } });
+  }
+  function moveEnv(e: PointerEvent & { currentTarget: Element }) {
+    const d = envDrag();
+    if (!d || !props.onChange || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    const K = 0.012;
+    const dx = e.clientX - d.x;
+    const dy = e.clientY - d.y;
+    const grow = (base: number) => clampT(Math.max(base, 0.0005) * Math.exp(dx * K));
+    const next: Envelope = { ...d.env0 };
+    if (d.kind === "a") next.attack = grow(d.env0.attack);
+    else if (d.kind === "r") next.release = grow(d.env0.release);
+    else {
+      next.decay = grow(d.env0.decay);
+      next.sustain = clamp01(d.env0.sustain - dy / (H - 4));
+    }
+    props.onChange(withEnvelope(props.expression, next));
+  }
+  const endEnv = () => setEnvDrag(null);
+
   return (
     <Show when={env() || filter()}>
       <div class="flex gap-2 flex-wrap mb-3">
@@ -67,9 +105,41 @@ export default function SynthShape(props: Props): JSX.Element {
                     stroke="none"
                   />
                   <path d={envelopePath(e(), W, H)} fill="none" stroke="var(--color-accent-bright)" stroke-width="1.5" />
+                  <Show when={props.onChange}>
+                    {(() => {
+                      const pts = () => envelopePoints(e(), W, H);
+                      const relMid = () => {
+                        const p = pts();
+                        return { x: (p.holdEnd.x + p.end.x) / 2, y: (p.holdEnd.y + p.end.y) / 2 };
+                      };
+                      const handle = (kind: EnvHandle, pt: () => { x: number; y: number }, cursor: string, title: string) => (
+                        <circle
+                          cx={pt().x}
+                          cy={pt().y}
+                          r="3.5"
+                          fill="var(--color-accent-bright)"
+                          stroke="var(--color-bg)"
+                          stroke-width="1"
+                          class={`touch-none ${cursor}`}
+                          on:pointerdown={(ev: PointerEvent & { currentTarget: Element }) => startEnv(kind, ev)}
+                          on:pointermove={moveEnv}
+                          on:pointerup={endEnv}
+                        >
+                          <title>{title}</title>
+                        </circle>
+                      );
+                      return (
+                        <>
+                          {handle("a", () => pts().peak, "cursor-ew-resize", "drag: attack")}
+                          {handle("ds", () => pts().sustain, "cursor-move", "drag: decay (x) · sustain (y)")}
+                          {handle("r", relMid, "cursor-ew-resize", "drag: release")}
+                        </>
+                      );
+                    })()}
+                  </Show>
                 </svg>
                 <figcaption class="text-[8px] text-(--color-text-muted) uppercase tracking-wider text-center mt-0.5">
-                  envelope
+                  envelope{props.onChange ? " · drag" : ""}
                 </figcaption>
               </figure>
             );

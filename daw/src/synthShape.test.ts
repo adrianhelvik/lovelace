@@ -11,6 +11,8 @@ import {
   freqToX,
   xToFreq,
   withChainArg,
+  envelopePoints,
+  withEnvelope,
 } from "./synthShape";
 
 describe("parseScalar", () => {
@@ -200,5 +202,43 @@ describe("withChainArg", () => {
     expect(withChainArg("sine(@pitch) -> adsr(0.01, 0.1, 1, 0.2)", "lpf", "freq", 0, 1000)).toBe(
       "sine(@pitch) -> adsr(0.01, 0.1, 1, 0.2)",
     );
+  });
+});
+
+describe("envelopePoints", () => {
+  const env = { attack: 0.01, decay: 0.1, sustain: 0.6, release: 0.2 };
+  it("orders the handles left-to-right with peak at the top and ends on the floor", () => {
+    const p = envelopePoints(env, 100, 40);
+    expect(p.start.x).toBeLessThan(p.peak.x);
+    expect(p.peak.x).toBeLessThan(p.sustain.x);
+    expect(p.sustain.x).toBeLessThan(p.holdEnd.x);
+    expect(p.holdEnd.x).toBeLessThan(p.end.x);
+    expect(p.peak.y).toBeCloseTo(2, 1); // top (pad)
+    expect(p.start.y).toBeCloseTo(38, 1); // bottom (h - pad)
+    expect(p.end.y).toBeCloseTo(38, 1);
+  });
+  it("places the sustain corner higher for a higher sustain level", () => {
+    const lo = envelopePoints({ ...env, sustain: 0.2 }, 100, 40).sustain.y;
+    const hi = envelopePoints({ ...env, sustain: 0.9 }, 100, 40).sustain.y;
+    expect(hi).toBeLessThan(lo); // higher level = smaller y (further up)
+  });
+});
+
+describe("withEnvelope", () => {
+  it("writes all four adsr args back, preserving units", () => {
+    const expr = "saw(@pitch) -> adsr(5ms, 0.18, 0.6, 0.15) -> lpf(2000, 0.4)";
+    expect(withEnvelope(expr, { attack: 0.01, decay: 0.25, sustain: 0.5, release: 0.3 })).toBe(
+      "saw(@pitch) -> adsr(10ms, 0.25, 0.5, 0.3) -> lpf(2000, 0.4)",
+    );
+  });
+  it("writes only attack + release for ar", () => {
+    expect(withEnvelope("pluck(@pitch) -> ar(0.002, 0.4)", { attack: 0.01, decay: 0, sustain: 1, release: 0.6 })).toBe(
+      "pluck(@pitch) -> ar(0.01, 0.6)",
+    );
+  });
+  it("round-trips through extractEnvelope", () => {
+    const expr = "saw(@pitch) -> adsr(0.01, 0.1, 0.6, 0.2)";
+    const next = withEnvelope(expr, { attack: 0.05, decay: 0.2, sustain: 0.3, release: 0.5 });
+    expect(extractEnvelope(next)).toEqual({ attack: 0.05, decay: 0.2, sustain: 0.3, release: 0.5 });
   });
 });
