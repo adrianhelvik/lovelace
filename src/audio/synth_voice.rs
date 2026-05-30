@@ -152,6 +152,15 @@ impl SynthVoice {
             return;
         }
 
+        // Push the current amp-envelope level into the chain so envelope-tracking
+        // filters (`lpf_env`) sweep their cutoff with the note. Block-rate
+        // (~5 ms at 256 samples) — smooth enough for a filter sweep, and inert
+        // for every processor that doesn't read "env_mod".
+        let env_level = self.envelope(0);
+        for proc in self.chain.iter_mut() {
+            proc.set_param("env_mod", env_level);
+        }
+
         // Process the signal chain: each processor's output feeds the next's input
         for (i, proc) in self.chain.iter_mut().enumerate() {
             let (input_buf, output_buf) = if i == 0 {

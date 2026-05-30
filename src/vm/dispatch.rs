@@ -2429,6 +2429,23 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // Envelope-tracking lowpass: lpf_env(base_freq, env_depth, res). The
+        // cutoff follows the note's amp envelope to `base_freq + env * env_depth`
+        // Hz each block, so the filter opens on attack and closes on release —
+        // the "plucky / breathing" lead sweep.
+        self.define_native_variadic("lpf_env", 1, 3, |vm, args| {
+            let base_freq = args[0].as_float().unwrap_or(1000.0);
+            let env_depth = args[1].as_float().unwrap_or(3000.0);
+            let res = args[2].as_float().unwrap_or(0.5);
+            let processor = Box::new(Lpf::new(base_freq, res).with_env_depth(env_depth));
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         // Modulated lowpass filter: lpf_mod(base_freq, mod_signal, mod_depth, res)
         // The mod_signal (e.g., LFO output) modulates the cutoff frequency
         self.define_native_variadic("lpf_mod", 3, 4, |vm, args| {

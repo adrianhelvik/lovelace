@@ -39,6 +39,11 @@ pub struct Lpf {
     /// How many Hz a full-velocity note adds to the cutoff. 0 ⇒ the filter
     /// ignores velocity entirely (the default; `lpf` behaves exactly as before).
     vel_depth: f64,
+    /// How many Hz the amp envelope adds to the cutoff at its peak. 0 ⇒ no
+    /// envelope tracking. When set, the synth voice pushes its current envelope
+    /// value each block (`set_param("env_mod")`), so the filter opens and closes
+    /// with the note — the classic "plucky / breathing" filter sweep.
+    env_depth: f64,
     // State variables
     x1: f64,
     x2: f64,
@@ -71,6 +76,7 @@ impl Lpf {
             mod_depth: 0.0,
             base_freq: freq,
             vel_depth: 0.0,
+            env_depth: 0.0,
             x1: 0.0,
             x2: 0.0,
             y1: 0.0,
@@ -99,6 +105,14 @@ impl Lpf {
     /// velocity-independent.
     pub fn with_vel_depth(mut self, depth: f64) -> Self {
         self.vel_depth = depth;
+        self
+    }
+
+    /// Make this an envelope-tracking filter: the cutoff follows the note's amp
+    /// envelope, `base_freq + env * depth` Hz, so it opens on attack and closes
+    /// on release. `depth` of 0 leaves the cutoff fixed.
+    pub fn with_env_depth(mut self, depth: f64) -> Self {
+        self.env_depth = depth;
         self
     }
 
@@ -227,6 +241,14 @@ impl Processor for Lpf {
                     self.needs_update = true;
                 }
             }
+            // Current amp-envelope level (0..1), pushed by the voice each block.
+            // Only moves the cutoff when this is an envelope-tracking filter.
+            "env_mod" => {
+                if self.env_depth != 0.0 {
+                    self.freq = (self.base_freq + value as f64 * self.env_depth).clamp(20.0, 20000.0);
+                    self.needs_update = true;
+                }
+            }
             _ => {}
         }
     }
@@ -245,7 +267,8 @@ impl Processor for Lpf {
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let mut filter = Lpf::new(self.freq, self.resonance)
             .with_mod_depth(self.mod_depth)
-            .with_vel_depth(self.vel_depth);
+            .with_vel_depth(self.vel_depth)
+            .with_env_depth(self.env_depth);
         filter.base_freq = self.base_freq;
         if let Some(ref source) = self.mod_source {
             filter.mod_source = source.clone_processor();
@@ -1275,6 +1298,31 @@ mod tests {
         let ba = brightness(&mut a, &ctx);
         let bb = brightness(&mut b, &ctx);
         assert!((ba - bb).abs() < 1e-4, "plain lpf must be velocity-independent: {ba} vs {bb}");
+    }
+
+    #[test]
+    fn lpf_env_envelope_sweeps_the_cutoff() {
+        let ctx = make_ctx(44100.0, 256);
+        // base 300 Hz, +7000 Hz at the envelope peak.
+        let mut closed = Lpf::new(300.0, 0.3).with_env_depth(7000.0);
+        let mut open = Lpf::new(300.0, 0.3).with_env_depth(7000.0);
+        closed.set_param("env_mod", 0.05); // attack just starting → ~650 Hz
+        open.set_param("env_mod", 1.0); // peak → ~7300 Hz
+        let bc = brightness(&mut closed, &ctx);
+        let bo = brightness(&mut open, &ctx);
+        assert!(bo > bc * 2.0, "open envelope should be much brighter: closed={bc}, open={bo}");
+    }
+
+    #[test]
+    fn plain_lpf_ignores_env_mod() {
+        let ctx = make_ctx(44100.0, 256);
+        let mut a = Lpf::new(1500.0, 0.3);
+        let mut b = Lpf::new(1500.0, 0.3);
+        a.set_param("env_mod", 0.05);
+        b.set_param("env_mod", 1.0);
+        let ba = brightness(&mut a, &ctx);
+        let bb = brightness(&mut b, &ctx);
+        assert!((ba - bb).abs() < 1e-4, "plain lpf must ignore env_mod: {ba} vs {bb}");
     }
 
     #[test]

@@ -841,6 +841,39 @@ fn lpf_vel_makes_louder_notes_brighter() {
     );
 }
 
+/// A `lpf_env(base, depth, res)` filter must follow the amp envelope: with a
+/// fixed `base` of 300 Hz it should spend most of the note far brighter than a
+/// plain `lpf(300hz)`, because the envelope opens the cutoff toward
+/// `base + depth`. This is the "plucky / breathing" filter sweep.
+#[test]
+fn lpf_env_opens_the_filter_over_the_note() {
+    let with_env = r#"
+        pattern note = { C4:1(velocity: 0.9) }
+        synth s = saw(@pitch) -> lpf_env(300hz, 7000hz, 0.3) -> adsr(0.05, 0.1, 0.9, 0.2)
+        track t { s plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let fixed = r#"
+        pattern note = { C4:1(velocity: 0.9) }
+        synth s = saw(@pitch) -> lpf(300hz, 0.3) -> adsr(0.05, 0.1, 0.9, 0.2)
+        track t { s plays note }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+
+    let env_b = brightness(&render(with_env, 0.6));
+    let fixed_b = brightness(&render(fixed, 0.6));
+    assert!(
+        env_b > fixed_b * 1.5,
+        "envelope-opened filter should be much brighter than a fixed lpf(300hz): env={}, fixed={}",
+        env_b,
+        fixed_b
+    );
+}
+
 /// The opt-in is real: a *plain* `lpf` must stay velocity-independent in tone
 /// (only its amplitude changes), so existing patches are untouched.
 #[test]
