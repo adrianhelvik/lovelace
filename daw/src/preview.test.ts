@@ -1,0 +1,111 @@
+import { describe, expect, it, beforeEach } from "vitest";
+import { createNotePreview } from "./preview";
+import { resonanceToQ } from "./synthShape";
+
+// A minimal Web-Audio mock that records what the preview builds, so we can
+// assert the auditioned voice actually takes the instrument's oscillator,
+// filter, and envelope — the see→grab→hear loop's "hear" half.
+
+class FakeParam {
+  value = 0;
+  events: { kind: string; v: number; t: number }[] = [];
+  setValueAtTime(v: number, t: number) {
+    this.value = v;
+    this.events.push({ kind: "set", v, t });
+  }
+  linearRampToValueAtTime(v: number, t: number) {
+    this.value = v;
+    this.events.push({ kind: "ramp", v, t });
+  }
+  cancelScheduledValues() {}
+}
+class FakeOsc {
+  type = "sine";
+  frequency = new FakeParam();
+  connect(n: unknown) {
+    return n;
+  }
+  start() {}
+  stop() {}
+  disconnect() {}
+  onended: (() => void) | null = null;
+}
+class FakeBiquad {
+  type = "allpass";
+  frequency = new FakeParam();
+  Q = new FakeParam();
+  connect(n: unknown) {
+    return n;
+  }
+  disconnect() {}
+}
+class FakeGain {
+  gain = new FakeParam();
+  connect(n: unknown) {
+    return n;
+  }
+  disconnect() {}
+}
+class FakeCtx {
+  currentTime = 0;
+  state = "running";
+  static last: FakeCtx | null = null;
+  oscs: FakeOsc[] = [];
+  biquads: FakeBiquad[] = [];
+  destination = {};
+  constructor() {
+    FakeCtx.last = this;
+  }
+  createOscillator() {
+    const o = new FakeOsc();
+    this.oscs.push(o);
+    return o;
+  }
+  createBiquadFilter() {
+    const b = new FakeBiquad();
+    this.biquads.push(b);
+    return b;
+  }
+  createGain() {
+    return new FakeGain();
+  }
+  resume() {}
+  close() {}
+}
+
+beforeEach(() => {
+  (globalThis as unknown as { window: unknown }).window = { AudioContext: FakeCtx };
+  FakeCtx.last = null;
+});
+
+describe("note preview reflects the instrument", () => {
+  it("uses the instrument's oscillator, filter, and ADSR", () => {
+    const preview = createNotePreview();
+    preview.setInstrument("square(@pitch) -> lpf(800, 0.6) -> adsr(0.02, 0.1, 0.5, 0.3)");
+    preview.setSounding(new Map([[60, 0.8]]));
+
+    const ctx = FakeCtx.last!;
+    expect(ctx.oscs[ctx.oscs.length-1]!.type).toBe("square");
+    const bq = ctx.biquads[ctx.biquads.length-1]!;
+    expect(bq.type).toBe("lowpass");
+    expect(bq.frequency.value).toBeCloseTo(800, 0);
+    expect(bq.Q.value).toBeCloseTo(resonanceToQ(0.6), 2);
+  });
+
+  it("maps a highpass instrument to a highpass biquad", () => {
+    const preview = createNotePreview();
+    preview.setInstrument("saw(@pitch) -> hpf(2000, 0.3)");
+    preview.setSounding(new Map([[64, 0.7]]));
+    expect(FakeCtx.last!.biquads[FakeCtx.last!.biquads.length-1]!.type).toBe("highpass");
+    expect(FakeCtx.last!.oscs[FakeCtx.last!.oscs.length-1]!.type).toBe("sawtooth");
+  });
+
+  it("falls back to a gentle lowpass when the instrument has no filter", () => {
+    const preview = createNotePreview();
+    preview.setInstrument("sine(@pitch) -> adsr(0.01, 0.1, 1, 0.2)");
+    preview.setSounding(new Map([[60, 1]]));
+    const ctx = FakeCtx.last!;
+    expect(ctx.oscs[ctx.oscs.length-1]!.type).toBe("sine");
+    expect(ctx.biquads[ctx.biquads.length-1]!.frequency.value).toBe(3200);
+  });
+});

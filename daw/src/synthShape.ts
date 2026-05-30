@@ -116,6 +116,30 @@ function arg(call: Call, key: string, index: number): number | null {
   return parseScalar(positional[index]?.raw);
 }
 
+// ── oscillator ───────────────────────────────────────────────────────────
+
+/** Lovelace oscillator name → the nearest Web-Audio `OscillatorType`, for the
+ *  browser-side note preview. Detuned/physical sources (supersaw, pluck,
+ *  glottal) have no native equivalent, so they fall back to their closest
+ *  single-oscillator timbre rather than going silent. */
+const OSC_TYPE: Record<string, OscillatorType> = {
+  sine: "sine",
+  saw: "sawtooth",
+  supersaw: "sawtooth",
+  square: "square",
+  triangle: "triangle",
+};
+
+/** The first oscillator in the chain mapped to a Web-Audio type, or `sawtooth`
+ *  if none is recognised (a neutral, present default for the preview). */
+export function extractOscType(expr: string): OscillatorType {
+  for (const call of parseChain(expr)) {
+    const t = OSC_TYPE[call.fn];
+    if (t) return t;
+  }
+  return "sawtooth";
+}
+
 // ── envelope ───────────────────────────────────────────────────────────────
 
 export interface Envelope {

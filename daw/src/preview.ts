@@ -6,14 +6,39 @@
 // can't re-render the song every time the cursor crosses a note. So previewing
 // (option-drag scrubbing, key clicks) uses this independent browser-side synth.
 //
-// It deliberately does *not* try to reproduce the track's instrument; it's a
-// neutral "what pitch is this" voice, the same role FL Studio's Playback/Scrub
-// preview plays. One voice per sounding pitch, refcounted so overlapping notes
-// of the same pitch don't double-trigger or cut each other off.
+// It approximates the *track's own* instrument — oscillator shape, filter, and
+// amplitude envelope — parsed from the instrument expression (see
+// `setInstrument`). It is not the Rust engine (no FM, supersaw detune, physical
+// models), but matching osc + filter + ADSR means dragging the filter/envelope
+// in the shape view and then auditioning a note actually *sounds* different —
+// the see→grab→hear loop. One voice per sounding pitch, refcounted so
+// overlapping notes of the same pitch don't double-trigger or cut each other.
+
+import { extractFilter, extractEnvelope, extractOscType, type Envelope, type Filter } from "./synthShape";
 
 /** MIDI note number → frequency in Hz (A4 = 69 = 440 Hz, equal temperament). */
 function midiToFreq(midi: number): number {
   return 440 * 2 ** ((midi - 69) / 12);
+}
+
+/** The slice of an instrument the browser preview can reproduce. */
+interface PreviewSpec {
+  osc: OscillatorType;
+  filter: Filter | null;
+  env: Envelope | null;
+}
+
+/** Web-Audio `BiquadFilterNode` type for a Lovelace filter kind (ladder → a
+ *  plain lowpass; the 4-pole steepness isn't reproducible here). */
+function biquadType(kind: Filter["kind"]): BiquadFilterType {
+  switch (kind) {
+    case "hpf":
+      return "highpass";
+    case "bpf":
+      return "bandpass";
+    default:
+      return "lowpass"; // lpf, ladder
+  }
 }
 
 interface Voice {
@@ -22,6 +47,10 @@ interface Voice {
   /** Sustain level the gain ramped up to — read back at note-off so the
    *  release ramp starts from the right place even mid-attack. */
   level: number;
+  /** Release time (s) this voice should use at note-off — captured from the
+   *  envelope in force when it started, so retuning the instrument mid-sustain
+   *  doesn't change a voice's tail. */
+  release: number;
   /** How many notes of this pitch are currently under the cursor. The voice
    *  stays alive until this hits zero, so a chord with a doubled pitch or two
    *  abutting same-pitch notes sustains cleanly. */
@@ -29,6 +58,10 @@ interface Voice {
 }
 
 export interface NotePreview {
+  /** Point the preview at a track's instrument expression so auditioned notes
+   *  take its oscillator, filter, and envelope. Safe to call often (e.g. on
+   *  every keystroke while sculpting); only affects voices started afterwards. */
+  setInstrument(expression: string): void;
   /** Reconcile the set of currently-sounding pitches with `active` (a map of
    *  pitch → velocity 0..1). Pitches present in `active` but not yet sounding
    *  start; pitches sounding but absent from `active` stop. Already-sounding
@@ -49,6 +82,9 @@ export function createNotePreview(): NotePreview {
   let ctx: AudioContext | null = null;
   let master: GainNode | null = null;
   const voices = new Map<number, Voice>();
+  // Current instrument approximation. Defaults to a neutral, lightly-filtered
+  // sawtooth until setInstrument is called.
+  let spec: PreviewSpec = { osc: "sawtooth", filter: null, env: null };
 
   /** Lazily create (and resume) the AudioContext. Must be called from within a
    *  user-gesture handler the first time so the browser's autoplay policy lets
@@ -75,19 +111,34 @@ export function createNotePreview(): NotePreview {
     const now = c.currentTime;
     const level = Math.max(0, Math.min(1, velocity)) * 0.5 + 0.1;
     const osc = c.createOscillator();
-    osc.type = "sawtooth";
+    osc.type = spec.osc;
     osc.frequency.value = midiToFreq(pitch);
-    // A fixed low-pass tames the sawtooth's fizz into a rounder preview tone.
+    // Reproduce the instrument's filter; without one, a gentle lowpass still
+    // tames a raw saw/square's fizz into a rounder preview tone.
     const filter = c.createBiquadFilter();
-    filter.type = "lowpass";
-    filter.frequency.value = 3200;
-    filter.Q.value = 0.7;
+    if (spec.filter) {
+      filter.type = biquadType(spec.filter.kind);
+      filter.frequency.value = Math.max(20, Math.min(20000, spec.filter.cutoff));
+      filter.Q.value = Math.max(0.0001, Math.min(30, spec.filter.q));
+    } else {
+      filter.type = "lowpass";
+      filter.frequency.value = 3200;
+      filter.Q.value = 0.7;
+    }
+    // Amplitude envelope: the instrument's ADSR attack/decay/sustain when it has
+    // one, else the short click-free default attack.
+    const env = spec.env;
+    const attack = env ? Math.max(0.001, env.attack) : ATTACK;
+    const sustainLevel = env ? level * env.sustain : level;
     const gain = c.createGain();
     gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(level, now + ATTACK);
+    gain.gain.linearRampToValueAtTime(level, now + attack);
+    if (env && env.decay > 0) {
+      gain.gain.linearRampToValueAtTime(Math.max(0.0001, sustainLevel), now + attack + env.decay);
+    }
     osc.connect(filter).connect(gain).connect(master);
     osc.start();
-    voices.set(pitch, { osc, gain, level, refs: 1 });
+    voices.set(pitch, { osc, gain, level: sustainLevel, release: env ? Math.max(0.01, env.release) : RELEASE, refs: 1 });
   }
 
   function stopVoice(pitch: number) {
@@ -97,8 +148,8 @@ export function createNotePreview(): NotePreview {
     const now = ctx.currentTime;
     v.gain.gain.cancelScheduledValues(now);
     v.gain.gain.setValueAtTime(v.level, now);
-    v.gain.gain.linearRampToValueAtTime(0.0001, now + RELEASE);
-    v.osc.stop(now + RELEASE + 0.01);
+    v.gain.gain.linearRampToValueAtTime(0.0001, now + v.release);
+    v.osc.stop(now + v.release + 0.01);
     v.osc.onended = () => {
       v.osc.disconnect();
       v.gain.disconnect();
@@ -106,6 +157,14 @@ export function createNotePreview(): NotePreview {
   }
 
   return {
+    setInstrument(expression) {
+      const expr = expression?.trim() ?? "";
+      spec = {
+        osc: extractOscType(expr),
+        filter: extractFilter(expr),
+        env: extractEnvelope(expr),
+      };
+    },
     setSounding(active) {
       // Stop voices whose pitch is no longer active.
       for (const pitch of [...voices.keys()]) {

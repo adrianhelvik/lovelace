@@ -5769,6 +5769,7 @@ export default function App() {
                     beatsPerBar={beatsPerBar()}
                     pixelsPerBeat={pixelsPerBeat()}
                     trackColor={resolveTrackColor(info().trackIdx)}
+                    instrument={session()?.tracks[info().trackIdx]?.instrument}
                     ghostNotes={ghostNotes()}
                     gridSubdivisions={gridSubdivisions()}
                     scaleRootPc={scaleRootPc()}

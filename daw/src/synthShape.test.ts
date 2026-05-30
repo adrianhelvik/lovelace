@@ -13,7 +13,22 @@ import {
   withChainArg,
   envelopePoints,
   withEnvelope,
+  extractOscType,
 } from "./synthShape";
+
+describe("extractOscType", () => {
+  it("maps the first oscillator to a Web-Audio type", () => {
+    expect(extractOscType("saw(@pitch) -> lpf(1000, 0.5)")).toBe("sawtooth");
+    expect(extractOscType("sine(@pitch) -> adsr(0.01, 0.1, 1, 0.2)")).toBe("sine");
+    expect(extractOscType("square(@pitch)")).toBe("square");
+    expect(extractOscType("triangle(@pitch)")).toBe("triangle");
+    expect(extractOscType("supersaw(@pitch, 7, 20)")).toBe("sawtooth");
+  });
+  it("falls back to sawtooth for unrecognised / physical sources", () => {
+    expect(extractOscType("pluck(@pitch, 0.99, 0.5, 1)")).toBe("sawtooth");
+    expect(extractOscType("osc -> lpf(1000, 0.5)")).toBe("sawtooth");
+  });
+});
 
 describe("parseScalar", () => {
   it("reads bare numbers and units in a canonical unit", () => {

@@ -125,6 +125,9 @@ interface Props {
   drumView?: boolean;
   /** Toggle the persisted per-track `drum_view` flag. */
   onChangeDrumView?: (next: boolean) => void;
+  /** The edited track's instrument expression, so the note preview auditions
+   *  with its oscillator / filter / envelope rather than a generic saw. */
+  instrument?: string;
 }
 
 type Drag =
@@ -318,6 +321,8 @@ export default function PianoRoll(props: Props): JSX.Element {
   // the Rust engine — see preview.ts for why. Torn down with the component.
   const preview = createNotePreview();
   onCleanup(() => preview.dispose());
+  // Keep the preview voiced like the track's instrument, live as it's sculpted.
+  createEffect(() => preview.setInstrument(props.instrument ?? ""));
   // While scrubbing: the cursor's beat position (drives the scrub line) and the
   // indices of notes currently under it (drives the sounding-note highlight).
   const [scrubBeat, setScrubBeat] = createSignal<number | null>(null);
