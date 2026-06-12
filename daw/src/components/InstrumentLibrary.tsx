@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
-import { INSTRUMENT_PRESETS, PRESET_CATEGORIES } from "../presets";
+import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, synthesisType } from "../presets";
 import SynthShape from "./SynthShape";
 import {
   instrumentDevice,
@@ -88,6 +88,15 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
               · {props.trackName}
             </span>
           </h2>
+          {/* What kind of synth is this track playing right now? Derived from
+              the expression's leading call — the affordance the raw `.lace`
+              doesn't give non-readers. */}
+          <span
+            class="px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wider bg-(--color-accent)/15 text-(--color-accent-bright) border border-(--color-accent)/30"
+            title={synthesisType(props.currentExpression).blurb}
+          >
+            {synthesisType(props.currentExpression).label}
+          </span>
           <button
             class="ml-auto chip-button hover:chip-button-hover"
             onClick={props.onClose}
@@ -108,9 +117,11 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           />
         </div>
 
+        {/* Category chips scroll horizontally — they must never shrink or
+            wrap their labels, or the row collapses into a word-soup. */}
         <div class="px-5 py-2 border-b border-(--color-border) flex gap-1.5 overflow-x-auto">
           <button
-            class="chip-button text-xs"
+            class="chip-button text-xs whitespace-nowrap shrink-0"
             classList={{ "chip-button-hover": activeCategory() === null }}
             onClick={() => setActiveCategory(null)}
           >
@@ -119,7 +130,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           <For each={allCategories()}>
             {(cat) => (
               <button
-                class="chip-button text-xs"
+                class="chip-button text-xs whitespace-nowrap shrink-0"
                 classList={{ "chip-button-hover": activeCategory() === cat }}
                 onClick={() => setActiveCategory(cat)}
               >
@@ -220,6 +231,12 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                           </span>
                           <span class="text-[10px] text-(--color-text-muted) uppercase tracking-wider">
                             {preset.category}
+                          </span>
+                          <span
+                            class="ml-auto px-1 py-px rounded text-[9px] uppercase tracking-wider bg-(--color-panel) text-(--color-text-dim) border border-(--color-border) group-hover:text-(--color-text-muted)"
+                            title={synthesisType(preset.expression).blurb}
+                          >
+                            {synthesisType(preset.expression).label}
                           </span>
                         </div>
                         <div class="text-xs text-(--color-text-dim) mb-2">

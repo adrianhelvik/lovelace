@@ -4927,6 +4927,81 @@ mod tests {
         assert_preset_renders("triangle(@pitch) -> lpf(2000, 0.4) -> adsr(0.005, 0.5, 0.0, 0.4)");
     }
 
+    // ── Sprint 561: the curated library exercises every synthesis family ──
+
+    #[test]
+    fn preset_fm_e_piano_ratio_tracked_modulator() {
+        assert_preset_renders(
+            "fm(sine(@pitch), sine(@pitch * 14), 120) -> adsr(0.002, 0.6, 0.15, 0.4)",
+        );
+    }
+
+    #[test]
+    fn preset_fm_bass() {
+        assert_preset_renders(
+            "fm(sine(@pitch), sine(@pitch), 350) -> lpf(1400, 0.3) -> adsr(0.005, 0.15, 0.7, 0.18)",
+        );
+    }
+
+    #[test]
+    fn preset_fm_growl_saw_carrier() {
+        assert_preset_renders(
+            "fm(saw(@pitch), sine(@pitch * 0.5), 800) -> lpf(1800, 0.5) -> adsr(0.01, 0.2, 0.7, 0.2)",
+        );
+    }
+
+    #[test]
+    fn preset_acid_bass_filter_envelope() {
+        assert_preset_renders(
+            "saw(@pitch) -> lpf_env(300, 2400, 0.8) -> drive(0.4) -> adsr(0.005, 0.18, 0.3, 0.12)",
+        );
+    }
+
+    #[test]
+    fn preset_velocity_tracked_filter() {
+        assert_preset_renders(
+            "triangle(@pitch) -> lpf_vel(1200, 2600, 0.3) -> adsr(0.01, 0.2, 0.6, 0.3)",
+        );
+    }
+
+    #[test]
+    fn preset_vocal_glottal_formant() {
+        assert_preset_renders(
+            "glottal(@pitch, 0.2, 0.6) -> formant(0.3, 0.0) -> adsr(0.3, 0.3, 0.8, 0.6) -> reverb(0.6, 0.4, 0.3)",
+        );
+    }
+
+    #[test]
+    fn preset_vocal_vowel_drift_lfo_morph() {
+        assert_preset_renders(
+            "glottal(@pitch, 0.15, 0.7) -> formant_mod(lfo(0.25hz), 0.35, 0.5) -> adsr(0.2, 0.3, 0.8, 0.5) -> reverb(0.5, 0.4, 0.25)",
+        );
+    }
+
+    #[test]
+    fn preset_noise_snare() {
+        assert_preset_renders(
+            "noise() -> bpf(1800, 0.5) -> drive(0.3) -> adsr(0.001, 0.14, 0.0, 0.03)",
+        );
+    }
+
+    #[test]
+    fn preset_noise_hat() {
+        assert_preset_renders("noise() -> hpf(8000, 0.4) -> adsr(0.0005, 0.04, 0.0, 0.01)");
+    }
+
+    #[test]
+    fn preset_supersaw_explicit_voices() {
+        assert_preset_renders(
+            "supersaw(@pitch, 7, 25, 0.7) -> lpf(3500, 0.3) -> adsr(0.01, 0.2, 0.6, 0.3) -> reverb(0.3, 0.3, 0.2)",
+        );
+    }
+
+    #[test]
+    fn preset_chime_pad_ms_depth_chorus() {
+        assert_preset_renders("sine(@pitch) -> chorus(1.2, 6, 0.4) -> adsr(0.05, 0.8, 0.6, 1.0)");
+    }
+
     /// Verify `|> volume(N)` track-level transform actually scales amplitude.
     #[test]
     fn track_volume_transform_scales_amplitude() {

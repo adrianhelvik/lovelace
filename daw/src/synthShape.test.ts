@@ -395,3 +395,10 @@ describe("morphHarmonics", () => {
     expect(morphHarmonics(0.5, 8)[0]).toBe(0);
   });
 });
+
+describe("extractOscType for fm chains", () => {
+  it("voices the FM carrier's wave instead of the saw fallback", () => {
+    expect(extractOscType("fm(sine(@pitch), sine(@pitch * 14), 120) -> adsr(0.002, 0.6, 0.15, 0.4)")).toBe("sine");
+    expect(extractOscType("fm(saw(@pitch), sine(@pitch * 0.5), 800) -> lpf(1800, 0.5)")).toBe("sawtooth");
+  });
+});

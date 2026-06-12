@@ -1,0 +1,47 @@
+import { describe, expect, it } from "vitest";
+import { INSTRUMENT_PRESETS, synthesisType } from "./presets";
+
+describe("synthesisType", () => {
+  it("classifies by the leading call", () => {
+    expect(synthesisType("saw(@pitch) -> lpf(800, 0.5)").id).toBe("subtractive");
+    expect(synthesisType("fm(sine(@pitch), sine(@pitch * 14), 120)").id).toBe("fm");
+    expect(synthesisType("wavetable(@pitch, 0.75) -> lpf(2800, 0.4)").id).toBe("wavetable");
+    expect(synthesisType("wavetable_mod(@pitch, lfo(0.2hz), 0.5)").id).toBe("wavetable");
+    expect(synthesisType("pluck(@pitch) -> adsr(0.001, 0.4, 0.0, 0.3)").id).toBe("physical");
+    expect(synthesisType("glottal(@pitch, 0.2, 0.6) -> formant(0.3, 0.0)").id).toBe("vocal");
+    expect(synthesisType("noise() -> hpf(8000, 0.4)").id).toBe("noise");
+    expect(synthesisType("supersaw(@pitch, 7, 25, 0.7)").id).toBe("supersaw");
+  });
+
+  it("tolerates leading whitespace and falls back to custom", () => {
+    expect(synthesisType("  sine(@pitch)").id).toBe("subtractive");
+    expect(synthesisType("").id).toBe("custom");
+    expect(synthesisType("myWeirdSynth").id).toBe("custom");
+  });
+
+  it("every built-in preset classifies as a non-custom family", () => {
+    for (const p of INSTRUMENT_PRESETS) {
+      expect(synthesisType(p.expression).id, `${p.name}: ${p.expression}`).not.toBe("custom");
+    }
+  });
+
+  it("preset names that claim a synthesis family contain it", () => {
+    // The honesty rule: a preset called "FM …" must actually be FM, etc.
+    for (const p of INSTRUMENT_PRESETS) {
+      if (/^FM\b/.test(p.name)) {
+        expect(synthesisType(p.expression).id, p.name).toBe("fm");
+      }
+      if (/^Noise\b/.test(p.name)) {
+        expect(synthesisType(p.expression).id, p.name).toBe("noise");
+      }
+    }
+  });
+
+  it("preset names are unique across the library", () => {
+    const seen = new Set<string>();
+    for (const p of INSTRUMENT_PRESETS) {
+      expect(seen.has(p.name), `duplicate preset name: ${p.name}`).toBe(false);
+      seen.add(p.name);
+    }
+  });
+});

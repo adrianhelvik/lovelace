@@ -131,11 +131,17 @@ const OSC_TYPE: Record<string, OscillatorType> = {
 };
 
 /** The first oscillator in the chain mapped to a Web-Audio type, or `sawtooth`
- *  if none is recognised (a neutral, present default for the preview). */
+ *  if none is recognised (a neutral, present default for the preview). An
+ *  `fm(carrier, …)` chain reads the carrier's wave — the browser preview
+ *  can't modulate, but voicing the carrier is far closer than a raw saw. */
 export function extractOscType(expr: string): OscillatorType {
   for (const call of parseChain(expr)) {
     const t = OSC_TYPE[call.fn];
     if (t) return t;
+    if (call.fn === "fm") {
+      const carrier = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(call.args[0]?.raw ?? "");
+      return (carrier && OSC_TYPE[carrier[1]!]) || "sine";
+    }
   }
   return "sawtooth";
 }

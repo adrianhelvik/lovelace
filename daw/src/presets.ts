@@ -5,6 +5,99 @@ export interface InstrumentPreset {
   expression: string;
 }
 
+/** A synthesis-engine family, derived from an instrument expression's leading
+ *  call. Surfaces *what kind of synth you're playing* — subtractive, FM,
+ *  wavetable, physical model… — which the expression alone doesn't telegraph
+ *  to non-readers of `.lace`. */
+export interface SynthesisType {
+  id: "subtractive" | "fm" | "wavetable" | "physical" | "vocal" | "noise" | "supersaw" | "sample" | "custom";
+  /** Short badge text ("Subtractive", "FM", …). */
+  label: string;
+  /** One-line tooltip explaining the family. */
+  blurb: string;
+}
+
+const SYNTHESIS_TYPES: Record<SynthesisType["id"], SynthesisType> = {
+  subtractive: {
+    id: "subtractive",
+    label: "Subtractive",
+    blurb: "Oscillator shaped by a filter and envelope — the classic analog recipe.",
+  },
+  fm: {
+    id: "fm",
+    label: "FM",
+    blurb: "Frequency modulation — a modulator warps the carrier's pitch for bells, tines, and growls.",
+  },
+  wavetable: {
+    id: "wavetable",
+    label: "Wavetable",
+    blurb: "Morphs through a bank of waveforms (sine → triangle → saw → square).",
+  },
+  physical: {
+    id: "physical",
+    label: "Physical",
+    blurb: "Karplus-Strong plucked-string model — an excited, decaying delay line.",
+  },
+  vocal: {
+    id: "vocal",
+    label: "Vocal",
+    blurb: "Glottal-pulse source through formant filters — a model of the human voice.",
+  },
+  noise: {
+    id: "noise",
+    label: "Noise",
+    blurb: "Filtered noise — unpitched, so every key sounds the same. Great for percussion and air.",
+  },
+  supersaw: {
+    id: "supersaw",
+    label: "Supersaw",
+    blurb: "A stack of detuned saws — the wide trance/EDM lead engine.",
+  },
+  sample: {
+    id: "sample",
+    label: "Sample",
+    blurb: "Plays an audio file.",
+  },
+  custom: {
+    id: "custom",
+    label: "Custom",
+    blurb: "A hand-written Lovelace chain.",
+  },
+};
+
+/** Classify an instrument expression by its leading call. */
+export function synthesisType(expression: string): SynthesisType {
+  const m = /^\s*([a-z_][a-z0-9_]*)\s*\(/.exec(expression.trim());
+  switch (m?.[1]) {
+    case "fm":
+      return SYNTHESIS_TYPES.fm;
+    case "wavetable":
+    case "wavetable_mod":
+      return SYNTHESIS_TYPES.wavetable;
+    case "pluck":
+      return SYNTHESIS_TYPES.physical;
+    case "glottal":
+      return SYNTHESIS_TYPES.vocal;
+    case "noise":
+      return SYNTHESIS_TYPES.noise;
+    case "supersaw":
+      return SYNTHESIS_TYPES.supersaw;
+    case "file":
+      return SYNTHESIS_TYPES.sample;
+    case "sine":
+    case "saw":
+    case "square":
+    case "triangle":
+    case "tri":
+      return SYNTHESIS_TYPES.subtractive;
+    default:
+      return SYNTHESIS_TYPES.custom;
+  }
+}
+
+// Curated to be *distinct*: one preset per sound, honest names (an "FM Bass"
+// contains fm()), and the engine's full breadth on display — subtractive,
+// FM, wavetable, physical-model, vocal, and noise synthesis all surface here.
 export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
   // ─── Bass ──────────────────────────────────────────────────────────
   {
@@ -28,20 +121,26 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
   {
     category: "Bass",
     name: "Reese Bass",
-    description: "Detuned saw with chorus — wide, growling sub",
+    description: "Chorused saw — the wide, growling DnB sub",
     expression: "saw(@pitch) -> lpf(600, 0.6) -> chorus(0.4) -> adsr(0.01, 0.2, 0.7, 0.2)",
   },
   {
     category: "Bass",
     name: "Acid Bass",
-    description: "Resonant saw with drive — 303-style squelch",
-    expression: "saw(@pitch) -> lpf(1200, 0.8) -> drive(0.4) -> adsr(0.005, 0.18, 0.3, 0.12)",
+    description: "Resonant filter swept by the envelope — 303 squelch",
+    expression: "saw(@pitch) -> lpf_env(300, 2400, 0.8) -> drive(0.4) -> adsr(0.005, 0.18, 0.3, 0.12)",
   },
   {
     category: "Bass",
-    name: "Driven Square",
-    description: "Overdriven square — punchy mid bass",
-    expression: "square(@pitch) -> lpf(700, 0.5) -> drive(0.3) -> adsr(0.005, 0.12, 0.5, 0.15)",
+    name: "FM Bass",
+    description: "1:1 frequency modulation — punchy, woody low end",
+    expression: "fm(sine(@pitch), sine(@pitch), 350) -> lpf(1400, 0.3) -> adsr(0.005, 0.15, 0.7, 0.18)",
+  },
+  {
+    category: "Bass",
+    name: "Wobble Bass",
+    description: "Saw through a driven ladder filter — dubstep wub",
+    expression: "saw(@pitch) -> ladder(500, 0.7) -> drive(0.3) -> adsr(0.01, 0.2, 0.7, 0.2)",
   },
 
   // ─── Lead ──────────────────────────────────────────────────────────
@@ -53,34 +152,34 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
   },
   {
     category: "Lead",
-    name: "Square Pluck",
-    description: "Short, plucked square wave",
-    expression: "square(@pitch) -> lpf(1500, 0.6) -> adsr(0.001, 0.15, 0.0, 0.1)",
-  },
-  {
-    category: "Lead",
-    name: "Triangle Lead",
-    description: "Soft triangle for melodic leads",
-    expression: "triangle(@pitch) -> lpf(3000, 0.3) -> adsr(0.01, 0.2, 0.5, 0.3)",
-  },
-  {
-    category: "Lead",
-    name: "Saw + Reverb",
-    description: "Saw with a wet reverb tail",
-    expression: "saw(@pitch) -> lpf(2000, 0.4) -> adsr(0.01, 0.2, 0.6, 0.4) -> reverb(0.5, 0.4, 0.3)",
-  },
-  {
-    category: "Lead",
     name: "Supersaw Lead",
-    description: "Stacked detuned saws — big trance lead",
+    description: "Seven detuned saws — big trance lead",
     expression:
-      "supersaw(@pitch) -> lpf(3500, 0.3) -> adsr(0.01, 0.2, 0.6, 0.3) -> reverb(0.3, 0.3, 0.2)",
+      "supersaw(@pitch, 7, 25, 0.7) -> lpf(3500, 0.3) -> adsr(0.01, 0.2, 0.6, 0.3) -> reverb(0.3, 0.3, 0.2)",
+  },
+  {
+    category: "Lead",
+    name: "Velvet Lead",
+    description: "Triangle whose filter opens with velocity — play it harder, it sings",
+    expression: "triangle(@pitch) -> lpf_vel(1200, 2600, 0.3) -> adsr(0.01, 0.2, 0.6, 0.3)",
   },
   {
     category: "Lead",
     name: "Hard Saw",
     description: "Driven saw — aggressive cutting lead",
     expression: "saw(@pitch) -> drive(0.5) -> lpf(2800, 0.5) -> adsr(0.002, 0.1, 0.5, 0.15)",
+  },
+  {
+    category: "Lead",
+    name: "Phaser Lead",
+    description: "Saw through a phaser — swirling, expressive lead",
+    expression: "saw(@pitch) -> lpf(3000, 0.4) -> phaser(0.4, 0.7) -> adsr(0.01, 0.15, 0.7, 0.25)",
+  },
+  {
+    category: "Lead",
+    name: "Flutter Lead",
+    description: "Square with vibrato and a touch of delay",
+    expression: "square(@pitch) -> lpf(2500, 0.4) -> vibrato(5.5, 0.004) -> delay(0.18, 0.25, 0.2) -> adsr(0.02, 0.2, 0.7, 0.2)",
   },
 
   // ─── Pad ───────────────────────────────────────────────────────────
@@ -98,12 +197,6 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
   },
   {
     category: "Pad",
-    name: "Wide Triangle",
-    description: "Triangle with reverb wash",
-    expression: "triangle(@pitch) -> adsr(0.4, 0.3, 0.6, 1.2) -> reverb(0.8, 0.6, 0.4)",
-  },
-  {
-    category: "Pad",
     name: "Glass Pad",
     description: "Chorused triangle, shimmering and slow",
     expression:
@@ -111,30 +204,23 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
   },
   {
     category: "Pad",
-    name: "Warm Saw Pad",
-    description: "Mellow chorused saw — analog warmth",
-    expression:
-      "saw(@pitch) -> lpf(1200, 0.3) -> chorus(0.4) -> adsr(0.5, 0.5, 0.6, 1.2) -> reverb(0.7, 0.4, 0.3)",
+    name: "Tilt Pad",
+    description: "Soft saw with a tilt EQ and reverb — airy bed",
+    expression: "saw(@pitch) -> lpf(2000, 0.3) -> tilt(6.0, 1200) -> reverb(0.7, 0.5, 0.4) -> adsr(0.6, 0.4, 0.7, 1.2)",
+  },
+  {
+    category: "Pad",
+    name: "Flanged Choir",
+    description: "Triangle pad through a slow flanger — moving texture",
+    expression: "triangle(@pitch) -> flanger(0.15, 0.6, 0.4) -> reverb(0.6, 0.5, 0.35) -> adsr(0.5, 0.5, 0.7, 1.4)",
   },
 
   // ─── Keys ──────────────────────────────────────────────────────────
   {
     category: "Keys",
-    name: "Soft Bell",
-    description: "Sine bell with no sustain",
-    expression: "sine(@pitch) -> adsr(0.001, 0.4, 0.0, 0.6)",
-  },
-  {
-    category: "Keys",
     name: "Electric Piano",
     description: "Triangle with mellow filter and tail",
     expression: "triangle(@pitch) -> lpf(2000, 0.4) -> adsr(0.005, 0.5, 0.0, 0.4)",
-  },
-  {
-    category: "Keys",
-    name: "Plucked Sine",
-    description: "Quick decay sine, harp-like",
-    expression: "sine(@pitch) -> adsr(0.001, 0.3, 0.0, 0.2)",
   },
   {
     category: "Keys",
@@ -145,9 +231,44 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
   },
   {
     category: "Keys",
-    name: "Music Box",
-    description: "Bright sine plink with a long verb",
-    expression: "sine(@pitch) -> adsr(0.001, 0.5, 0.0, 0.4) -> reverb(0.5, 0.4, 0.3)",
+    name: "Touch Keys",
+    description: "Velocity opens the filter — quiet is felt, loud is bright",
+    expression: "triangle(@pitch) -> lpf_vel(900, 2800, 0.4) -> adsr(0.003, 0.4, 0.2, 0.3)",
+  },
+  {
+    category: "Keys",
+    name: "Soft Bell",
+    description: "Sine bell with no sustain",
+    expression: "sine(@pitch) -> adsr(0.001, 0.4, 0.0, 0.6)",
+  },
+
+  // ─── FM ────────────────────────────────────────────────────────────
+  // Real frequency modulation: fm(carrier, modulator, depth_hz). The
+  // modulator tracks the note via @pitch ratios, so the timbre is stable
+  // across the keyboard — integer ratios are harmonic, odd ones clangorous.
+  {
+    category: "FM",
+    name: "FM E-Piano",
+    description: "High-ratio tine ping over a soft body — the DX sound",
+    expression: "fm(sine(@pitch), sine(@pitch * 14), 120) -> adsr(0.002, 0.6, 0.15, 0.4)",
+  },
+  {
+    category: "FM",
+    name: "FM Bell",
+    description: "3.5:1 inharmonic ratio — clangorous, churchy bell",
+    expression: "fm(sine(@pitch), sine(@pitch * 3.5), 400) -> adsr(0.002, 1.2, 0.0, 1.0)",
+  },
+  {
+    category: "FM",
+    name: "FM Brass",
+    description: "1:1 modulation with a slow bite — classic FM horn section",
+    expression: "fm(sine(@pitch), sine(@pitch), 600) -> adsr(0.06, 0.15, 0.8, 0.2)",
+  },
+  {
+    category: "FM",
+    name: "FM Growl",
+    description: "Sub-octave modulator chewing on a saw — snarling texture",
+    expression: "fm(saw(@pitch), sine(@pitch * 0.5), 800) -> lpf(1800, 0.5) -> adsr(0.01, 0.2, 0.7, 0.2)",
   },
 
   // ─── Pluck ─────────────────────────────────────────────────────────
@@ -169,6 +290,24 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
     description: "Bright triangle pluck in a wide hall",
     expression:
       "triangle(@pitch) -> lpf(4000, 0.4) -> adsr(0.001, 0.25, 0.0, 0.2) -> reverb(0.5, 0.4, 0.35)",
+  },
+
+  // ─── Vocal ─────────────────────────────────────────────────────────
+  // A glottal-pulse source (a model of the vocal folds) through formant
+  // filters (the vowel-shaping resonances of the mouth).
+  {
+    category: "Vocal",
+    name: "Choir Ahh",
+    description: "Breathy glottal pulse shaped into an open vowel",
+    expression:
+      "glottal(@pitch, 0.2, 0.6) -> formant(0.3, 0.0) -> adsr(0.3, 0.3, 0.8, 0.6) -> reverb(0.6, 0.4, 0.3)",
+  },
+  {
+    category: "Vocal",
+    name: "Vowel Drift",
+    description: "An LFO slowly re-shapes the mouth while the note holds",
+    expression:
+      "glottal(@pitch, 0.15, 0.7) -> formant_mod(lfo(0.25hz), 0.35, 0.5) -> adsr(0.2, 0.3, 0.8, 0.5) -> reverb(0.5, 0.4, 0.25)",
   },
 
   // ─── Organ ─────────────────────────────────────────────────────────
@@ -205,18 +344,64 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
     expression: "triangle(@pitch) -> lpf(1500, 0.3) -> adsr(0.08, 0.2, 0.7, 0.3) -> reverb(0.4, 0.3, 0.2)",
   },
 
+  // ─── Bells ─────────────────────────────────────────────────────────
+  {
+    category: "Bells",
+    name: "Glass Bell",
+    description: "Pure sine with a long shimmering tail",
+    expression: "sine(@pitch) -> adsr(0.002, 1.2, 0.0, 1.5)",
+  },
+  {
+    category: "Bells",
+    name: "Tubular",
+    description: "Triangle bell with a metallic edge",
+    expression: "triangle(@pitch) -> bpf(2500, 0.5) -> adsr(0.002, 1.5, 0.0, 1.2)",
+  },
+  {
+    category: "Bells",
+    name: "Chime Pad",
+    description: "Sustained sine bell with chorus shimmer",
+    expression: "sine(@pitch) -> chorus(1.2, 6, 0.4) -> adsr(0.05, 0.8, 0.6, 1.0)",
+  },
+
+  // ─── Synth Drums ───────────────────────────────────────────────────
+  {
+    category: "Synth Drums",
+    name: "Synth Kick",
+    description: "Pitched sine with a fast pitch/amp drop",
+    expression: "sine(@pitch) -> adsr(0.001, 0.12, 0.0, 0.02)",
+  },
+  {
+    category: "Synth Drums",
+    name: "Noise Snare",
+    description: "Band-passed noise burst with a snappy tail",
+    expression: "noise() -> bpf(1800, 0.5) -> drive(0.3) -> adsr(0.001, 0.14, 0.0, 0.03)",
+  },
+  {
+    category: "Synth Drums",
+    name: "Noise Hat",
+    description: "High-passed noise tick — a crisp closed hat",
+    expression: "noise() -> hpf(8000, 0.4) -> adsr(0.0005, 0.04, 0.0, 0.01)",
+  },
+  {
+    category: "Synth Drums",
+    name: "Click Hat",
+    description: "Bitcrushed square — a chiptune-flavoured hat",
+    expression: "square(@pitch) -> bitcrush(4) -> hpf(6000, 0.3) -> adsr(0.0005, 0.03, 0.0, 0.01)",
+  },
+  {
+    category: "Synth Drums",
+    name: "Zap Tom",
+    description: "Sine tom with a touch of fold for body",
+    expression: "sine(@pitch) -> wavefold(2.5) -> adsr(0.001, 0.18, 0.0, 0.05)",
+  },
+
   // ─── FX ────────────────────────────────────────────────────────────
   {
     category: "FX",
     name: "Saw Stab",
     description: "Sharp filtered saw with quick decay",
     expression: "saw(@pitch) -> lpf(3000, 0.7) -> adsr(0.001, 0.08, 0.0, 0.05)",
-  },
-  {
-    category: "FX",
-    name: "Square Hit",
-    description: "Punchy square stab",
-    expression: "square(@pitch) -> lpf(2000, 0.5) -> adsr(0.001, 0.05, 0.0, 0.03)",
   },
   {
     category: "FX",
@@ -242,95 +427,11 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
     description: "Bright saw with a long swell — build-up sweep",
     expression: "saw(@pitch) -> hpf(200, 0.3) -> adsr(2.0, 0.1, 0.9, 0.4)",
   },
-
-  // ─── Bells ─────────────────────────────────────────────────────────
   {
-    category: "Bells",
-    name: "Glass Bell",
-    description: "Pure sine with a long shimmering tail",
-    expression: "sine(@pitch) -> adsr(0.002, 1.2, 0.0, 1.5)",
-  },
-  {
-    category: "Bells",
-    name: "Tubular",
-    description: "Triangle bell with a metallic edge",
-    expression: "triangle(@pitch) -> bpf(2500, 0.5) -> adsr(0.002, 1.5, 0.0, 1.2)",
-  },
-  {
-    category: "Bells",
-    name: "Music Box",
-    description: "Plucky triangle with a short bright decay",
-    expression: "triangle(@pitch) -> hpf(400, 0.2) -> adsr(0.001, 0.5, 0.0, 0.4)",
-  },
-  {
-    category: "Bells",
-    name: "Chime Pad",
-    description: "Sustained sine bell with chorus shimmer",
-    expression: "sine(@pitch) -> chorus(1.2, 0.6, 0.4) -> adsr(0.05, 0.8, 0.6, 1.0)",
-  },
-
-  // ─── Synth Drums ───────────────────────────────────────────────────
-  {
-    category: "Synth Drums",
-    name: "Synth Kick",
-    description: "Pitched sine with a fast pitch/amp drop",
-    expression: "sine(@pitch) -> adsr(0.001, 0.12, 0.0, 0.02)",
-  },
-  {
-    category: "Synth Drums",
-    name: "FM Snare",
-    description: "Square through a band-pass with a snappy tail",
-    expression: "square(@pitch) -> bpf(1800, 0.6) -> drive(0.4) -> adsr(0.001, 0.14, 0.0, 0.03)",
-  },
-  {
-    category: "Synth Drums",
-    name: "Zap Tom",
-    description: "Sine tom with a touch of fold for body",
-    expression: "sine(@pitch) -> wavefold(2.5) -> adsr(0.001, 0.18, 0.0, 0.05)",
-  },
-  {
-    category: "Synth Drums",
-    name: "Click Hat",
-    description: "Bitcrushed square through a high-pass — synthetic hat",
-    expression: "square(@pitch) -> bitcrush(4) -> hpf(6000, 0.3) -> adsr(0.0005, 0.03, 0.0, 0.01)",
-  },
-
-  // ─── More Bass / Lead / Pad ────────────────────────────────────────
-  {
-    category: "Bass",
-    name: "Wobble Bass",
-    description: "Saw through a ladder filter with vibrato — dubstep wub",
-    expression: "saw(@pitch) -> ladder(500, 0.7) -> drive(0.3) -> adsr(0.01, 0.2, 0.7, 0.2)",
-  },
-  {
-    category: "Bass",
-    name: "FM Bass",
-    description: "Triangle with a compressed punch — clean modern sub",
-    expression: "triangle(@pitch) -> lpf(900, 0.3) -> compress(-18, 4) -> adsr(0.005, 0.15, 0.7, 0.18)",
-  },
-  {
-    category: "Lead",
-    name: "Phaser Lead",
-    description: "Saw through a phaser — swirling, expressive lead",
-    expression: "saw(@pitch) -> lpf(3000, 0.4) -> phaser(0.4, 0.7) -> adsr(0.01, 0.15, 0.7, 0.25)",
-  },
-  {
-    category: "Lead",
-    name: "Flutter Lead",
-    description: "Square with vibrato and a touch of delay",
-    expression: "square(@pitch) -> lpf(2500, 0.4) -> vibrato(5.5, 0.004) -> delay(0.18, 0.25, 0.2) -> adsr(0.02, 0.2, 0.7, 0.2)",
-  },
-  {
-    category: "Pad",
-    name: "Tilt Pad",
-    description: "Soft saw with a tilt EQ and reverb — airy bed",
-    expression: "saw(@pitch) -> lpf(2000, 0.3) -> tilt(6.0, 1200) -> reverb(0.7, 0.5, 0.4) -> adsr(0.6, 0.4, 0.7, 1.2)",
-  },
-  {
-    category: "Pad",
-    name: "Flanged Choir",
-    description: "Triangle pad through a slow flanger — moving texture",
-    expression: "triangle(@pitch) -> flanger(0.15, 0.6, 0.4) -> reverb(0.6, 0.5, 0.35) -> adsr(0.5, 0.5, 0.7, 1.4)",
+    category: "FX",
+    name: "Air Wash",
+    description: "Filtered noise swell — unpitched, every key the same",
+    expression: "noise() -> lpf(900, 0.2) -> adsr(0.8, 0.5, 0.6, 1.5) -> reverb(0.8, 0.5, 0.4)",
   },
 
   // ─── Wavetable ─────────────────────────────────────────────────────
