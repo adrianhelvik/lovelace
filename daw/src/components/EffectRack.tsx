@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Index, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import type { EffectSpec } from "../types";
 import { effectCatalog, createDefaultEffect, effectDef, loadFxFavorites, loadFxRecent, pushFxRecent, toggleFxFavorite, type EffectDef } from "../effects";
 
@@ -309,15 +309,21 @@ export default function EffectRack(props: Props): JSX.Element {
               </div>
             }
           >
-            <For each={props.effects}>
+            {/* Index, not For: every param tweak replaces the edited EffectSpec
+                object (and the param number), so a value-keyed For would
+                destroy and recreate the slider's DOM node mid-drag — the
+                pointer loses the input after its first event and the drag
+                dies. Index keys rows by position; the nodes stay put and only
+                the values update. */}
+            <Index each={props.effects}>
               {(fx, idx) => {
-                const def = effectDef(fx.kind);
+                const def = () => effectDef(fx().kind);
                 return (
                   <div
                     class="bg-(--color-bg) border rounded p-3 transition-opacity"
                     classList={{
-                      "border-(--color-border)": isEnabled(fx),
-                      "border-(--color-border)/50 opacity-60": !isEnabled(fx),
+                      "border-(--color-border)": isEnabled(fx()),
+                      "border-(--color-border)/50 opacity-60": !isEnabled(fx()),
                     }}
                   >
                     <div class="flex items-center gap-2 mb-2">
@@ -325,84 +331,87 @@ export default function EffectRack(props: Props): JSX.Element {
                         class="text-[9px] font-semibold leading-none rounded px-1 h-4 border transition-colors shrink-0"
                         classList={{
                           "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)":
-                            isEnabled(fx),
+                            isEnabled(fx()),
                           "bg-(--color-panel) text-(--color-text-muted) border-(--color-border) hover:text-(--color-text)":
-                            !isEnabled(fx),
+                            !isEnabled(fx()),
                         }}
-                        onClick={() => toggleEnabled(idx())}
-                        title={isEnabled(fx) ? "bypass this effect" : "enable this effect"}
+                        onClick={() => toggleEnabled(idx)}
+                        title={isEnabled(fx()) ? "bypass this effect" : "enable this effect"}
                       >
-                        {isEnabled(fx) ? "ON" : "BYP"}
+                        {isEnabled(fx()) ? "ON" : "BYP"}
                       </button>
                       <span class="text-[10px] text-(--color-text-muted) font-mono w-4 text-right">
-                        {idx() + 1}
+                        {idx + 1}
                       </span>
                       <span
                         class="text-sm font-semibold"
-                        classList={{ "line-through": !isEnabled(fx) }}
+                        classList={{ "line-through": !isEnabled(fx()) }}
                       >
-                        {def?.label ?? fx.kind}
+                        {def()?.label ?? fx().kind}
                       </span>
-                      <code class="text-[10px] text-(--color-text-muted) font-mono">{fx.kind}</code>
+                      <code class="text-[10px] text-(--color-text-muted) font-mono">{fx().kind}</code>
                       <span class="ml-auto flex items-center gap-0.5">
                         <button
                           class="chip-button text-[10px] px-1.5 disabled:opacity-30"
-                          disabled={idx() === 0}
-                          onClick={() => moveEffect(idx(), -1)}
+                          disabled={idx === 0}
+                          onClick={() => moveEffect(idx, -1)}
                           title="move up"
                         >
                           ↑
                         </button>
                         <button
                           class="chip-button text-[10px] px-1.5 disabled:opacity-30"
-                          disabled={idx() === props.effects.length - 1}
-                          onClick={() => moveEffect(idx(), 1)}
+                          disabled={idx === props.effects.length - 1}
+                          onClick={() => moveEffect(idx, 1)}
                           title="move down"
                         >
                           ↓
                         </button>
                         <button
                           class="chip-button text-[10px] px-1.5"
-                          onClick={() => setPicking(idx())}
+                          onClick={() => setPicking(idx)}
                           title="replace this effect with a different kind"
                         >
                           ⇄
                         </button>
                         <button
                           class="chip-button text-[10px] px-1.5"
-                          onClick={() => resetEffect(idx())}
+                          onClick={() => resetEffect(idx)}
                           title="reset all params to factory defaults (keeps automation curves)"
                         >
                           ↺
                         </button>
                         <button
                           class="chip-button text-[10px] px-1.5 hover:bg-red-900/50 hover:text-red-200"
-                          onClick={() => removeEffect(idx())}
+                          onClick={() => removeEffect(idx)}
                           title="remove effect"
                         >
                           ✕
                         </button>
                       </span>
                     </div>
-                    <Show when={def?.description}>
-                      <div class="text-[11px] text-(--color-text-dim) mb-2 ml-12">{def!.description}</div>
+                    <Show when={def()?.description}>
+                      <div class="text-[11px] text-(--color-text-dim) mb-2 ml-12">{def()!.description}</div>
                     </Show>
                     <div class="flex flex-col gap-1.5 ml-12">
-                      <For each={fx.params}>
+                      <Index each={fx().params}>
                         {(value, pIdx) => {
-                          const pdef = def?.params[pIdx()];
-                          const automated = () => isParamAutomated(fx, pIdx());
+                          const pdef = () => def()?.params[pIdx];
+                          const automated = () => isParamAutomated(fx(), pIdx);
                           return (
                             <div class="flex items-center gap-2 text-[10px] font-mono text-(--color-text-muted) tabular">
-                              <span class="w-20 shrink-0 truncate">{pdef?.name ?? `arg ${pIdx() + 1}`}</span>
+                              <span class="w-20 shrink-0 truncate">{pdef()?.name ?? `arg ${pIdx + 1}`}</span>
                               <input
                                 type="range"
-                                min={pdef?.min ?? 0}
-                                max={pdef?.max ?? 1}
-                                step={pdef?.step ?? 0.01}
-                                value={value}
-                                onInput={(e) => setParam(idx(), pIdx(), Number(e.currentTarget.value))}
-                                onDblClick={() => pdef && setParam(idx(), pIdx(), pdef.default)}
+                                min={pdef()?.min ?? 0}
+                                max={pdef()?.max ?? 1}
+                                step={pdef()?.step ?? 0.01}
+                                value={value()}
+                                onInput={(e) => setParam(idx, pIdx, Number(e.currentTarget.value))}
+                                onDblClick={() => {
+                                  const p = pdef();
+                                  if (p) setParam(idx, pIdx, p.default);
+                                }}
                                 class="flex-1 h-1 accent-(--color-accent)"
                                 classList={{ "opacity-40": automated() }}
                                 title={automated() ? "an automation curve overrides this param" : undefined}
@@ -410,7 +419,7 @@ export default function EffectRack(props: Props): JSX.Element {
                               <span class="w-14 text-right shrink-0" classList={{ "text-(--color-accent-bright)": automated() }}>
                                 {automated()
                                   ? "auto"
-                                  : `${(pdef?.step ?? 0.01) >= 1 ? value.toFixed(0) : value.toFixed(2)}${pdef?.unit ? ` ${pdef.unit}` : ""}`}
+                                  : `${(pdef()?.step ?? 0.01) >= 1 ? value().toFixed(0) : value().toFixed(2)}${pdef()?.unit ? ` ${pdef()!.unit}` : ""}`}
                               </span>
                               <button
                                 class="shrink-0 w-4 h-3.5 leading-none rounded text-[9px] transition-colors"
@@ -418,7 +427,7 @@ export default function EffectRack(props: Props): JSX.Element {
                                   "bg-(--color-accent) text-[#18130a]": automated(),
                                   "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !automated(),
                                 }}
-                                onClick={() => props.onAutomateParam(idx(), pIdx())}
+                                onClick={() => props.onAutomateParam(idx, pIdx)}
                                 title={automated() ? "show this param's automation lane" : "automate this param"}
                               >
                                 ⌇
@@ -426,12 +435,12 @@ export default function EffectRack(props: Props): JSX.Element {
                             </div>
                           );
                         }}
-                      </For>
+                      </Index>
                     </div>
                   </div>
                 );
               }}
-            </For>
+            </Index>
           </Show>
         </div>
 
