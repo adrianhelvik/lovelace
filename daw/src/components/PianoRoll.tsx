@@ -144,6 +144,15 @@ type Drag =
       // to *which row the cursor is over* (floor-difference), not to a rounded
       // pixel delta — so the grabbed note tracks the cursor row-for-row.
       pointerStartGridY: number;
+      // True when the drag began as an ⌥-copy. The ⌥ that's still held then
+      // keeps meaning "copy" — only an ⌥ pressed *mid-drag* unlocks free
+      // (unsnapped) movement.
+      altAtStart: boolean;
+      // Index of the grabbed note — its pitch drives the audible preview.
+      anchorIndex: number;
+      // Last pitch the preview voiced, so dragging only retriggers on a row
+      // change (and a plain click stays silent).
+      lastPreviewPitch: number;
     }
   | { kind: "resize"; noteIndices: number[]; originLength: number; pointerStartX: number }
   | { kind: "velocity"; noteIndex: number; stripTop: number; alsoSelected: number[] }
@@ -547,10 +556,13 @@ export default function PianoRoll(props: Props): JSX.Element {
     }
     if (e.button !== 0) return;
     e.preventDefault();
-    if (e.shiftKey) {
-      // Rubber-band select — adds intersecting notes to the current selection.
+    if (e.shiftKey || e.metaKey || e.ctrlKey) {
+      // Rubber-band select. Shift-drag *adds* intersecting notes to the
+      // current selection; ⌘-drag (Ctrl on non-mac) starts a fresh one.
       const { x, y } = eventToGridXY(e);
-      setDrag({ kind: "marquee", x0: x, y0: y, baseSelection: selection() });
+      const base = e.shiftKey ? selection() : new Set<number>();
+      setDrag({ kind: "marquee", x0: x, y0: y, baseSelection: base });
+      if (!e.shiftKey) clearSelection();
       setMarqueeRect({ x, y, w: 0, h: 0 });
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       return;
@@ -573,6 +585,10 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes([...props.clip.notes, ...added]);
     const newIndices = added.map((_, k) => base + k);
     setSelection(new Set<number>(newIndices));
+    // Audition what was just placed (the whole chord in chord mode) — the
+    // voices hold while the placement-resize drag runs and release on
+    // pointer-up. Placing a note should *sound* like placing a note.
+    preview.setSounding(new Map(added.map((n) => [n.pitch, n.velocity])));
     if (stepMode()) {
       // Drag from an empty cell paints further cells along the path.
       const touched = new Set<string>();
@@ -702,6 +718,18 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (!isSelected(idx)) selectOnly(idx);
 
     if (mode === "move") {
+      let anchorIndex = idx;
+      if (e.altKey) {
+        // ⌥-drag — duplicate the selection in place and drag the *copies*,
+        // leaving the originals untouched (the standard DAW copy gesture).
+        const srcIdx = [...selection()].sort((a, b) => a - b);
+        const copies = srcIdx.map((i) => ({ ...props.clip.notes[i]! }));
+        const base = props.clip.notes.length;
+        commitNotes([...props.clip.notes, ...copies]);
+        const newIndices = copies.map((_, k) => base + k);
+        setSelection(new Set<number>(newIndices));
+        anchorIndex = base + srcIdx.indexOf(idx);
+      }
       const sel = selection();
       const origins = [...sel].map((i) => ({
         index: i,
@@ -713,6 +741,9 @@ export default function PianoRoll(props: Props): JSX.Element {
         origins,
         pointerStartX: e.clientX,
         pointerStartGridY: eventToGridXY(e).y,
+        altAtStart: e.altKey,
+        anchorIndex,
+        lastPreviewPitch: props.clip.notes[anchorIndex]?.pitch ?? -1,
       });
     } else {
       const note = props.clip.notes[idx]!;
@@ -762,13 +793,20 @@ export default function PianoRoll(props: Props): JSX.Element {
       // Modifier locks while dragging:
       //   Shift held  → pitch is locked (vertical motion ignored)
       //   ⌘ / Ctrl    → time is locked (horizontal motion ignored)
+      //   ⌥ pressed mid-drag → snapping is off (free, sub-grid placement).
+      //     ⌥ held *since* the press means "this is a copy-drag" instead, so
+      //     it keeps snapping until released and pressed again.
       const lockPitch = e.shiftKey;
       const lockTime = e.metaKey || e.ctrlKey;
+      const free = e.altKey && !d.altAtStart;
+      if (!e.altKey && d.altAtStart) d.altAtStart = false;
       // Snap the *delta* (anchored on the first note) so the group keeps shape.
       const anchor = d.origins[0]!;
       const dx = lockTime
         ? 0
-        : snap(Math.max(0, anchor.startBeats + dxRaw)) - anchor.startBeats;
+        : free
+          ? Math.max(-anchor.startBeats, dxRaw)
+          : snap(Math.max(0, anchor.startBeats + dxRaw)) - anchor.startBeats;
       const byIndex = new Map(d.origins.map((o) => [o.index, o]));
       const notes = props.clip.notes.map((n, i) => {
         const o = byIndex.get(i);
@@ -783,9 +821,20 @@ export default function PianoRoll(props: Props): JSX.Element {
         };
       });
       commitNotes(notes);
+      // Audition the grabbed note when it lands on a new row, so dragging a
+      // melody around is audible. Horizontal moves stay silent.
+      const moved = notes[d.anchorIndex];
+      if (moved && moved.pitch !== d.lastPreviewPitch) {
+        d.lastPreviewPitch = moved.pitch;
+        preview.setSounding(new Map([[moved.pitch, moved.velocity]]));
+      }
     } else if (d.kind === "resize") {
       const dx = (e.clientX - d.pointerStartX) * beatsPerPx;
-      const newLength = Math.max(minLength(), snap(d.originLength + dx));
+      // ⌥ while resizing sizes freely (down to 1/256β); otherwise snap, with
+      // the grid cell as the floor.
+      const newLength = e.altKey
+        ? Math.max(1 / 256, d.originLength + dx)
+        : Math.max(minLength(), snap(d.originLength + dx));
       const want = new Set(d.noteIndices);
       const notes = props.clip.notes.map((n, i) =>
         want.has(i) ? { ...n, length_beats: newLength } : n,
@@ -843,6 +892,10 @@ export default function PianoRoll(props: Props): JSX.Element {
       if (changed) {
         commitNotes(notes);
         clearSelection();
+        // Voice the cells the paint-drag just stamped (silent when erasing).
+        if (d.mode === "add") {
+          preview.setSounding(new Map(pitches.map((p) => [p, 0.8])));
+        }
       }
     } else if (d.kind === "scrub") {
       updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);
@@ -852,7 +905,10 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onPointerUp() {
-    if (drag()?.kind === "scrub") endScrub();
+    const d = drag();
+    if (d?.kind === "scrub") endScrub();
+    // Release any placement / drag preview voices (scrub cleans up its own).
+    else if (d) preview.stopAll();
     setDrag(null);
     setMarqueeRect(null);
     panStart = null;
@@ -1882,7 +1938,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           </div>
         </div>
         <div class="ml-auto flex items-center gap-3 text-xs text-(--color-text-muted)">
-          <span class="hidden 2xl:inline">click adds · drag moves · shift-drag selects · right-drag erases · ⌥-right-drag auditions · ⌘A all · ⌫ deletes · esc closes</span>
+          <span class="hidden 2xl:inline">click adds · drag moves · ⌘-drag selects · ⌥-drag copies · ⌥ mid-drag unsnaps · right-drag erases · ⌥-right-drag auditions · ⌫ deletes · esc closes</span>
           <label class="flex items-center gap-1 font-mono">
             <span class="text-[10px] uppercase tracking-wider">Grid</span>
             <select
