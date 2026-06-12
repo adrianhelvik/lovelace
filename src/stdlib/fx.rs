@@ -595,26 +595,49 @@ impl Processor for Drive {
 }
 
 /// Simple chorus effect.
+///
+/// `depth` is the modulation sweep in *milliseconds* around a ~20 ms base
+/// delay — the classic chorus voicing zone. (It was briefly interpreted as
+/// samples, which put the whole effect at sub-millisecond flanger depths and
+/// made it inaudible.)
 pub struct Chorus {
     buffer: Vec<f32>,
     write_pos: usize,
     rate: f64,      // Hz
-    depth: f64,     // samples
+    depth: f64,     // ms of modulation sweep
     mix: f64,
     phase: f64,
     sample_rate: f64,
 }
 
+/// Centre of the chorus' modulated delay line, in milliseconds.
+const CHORUS_BASE_DELAY_MS: f64 = 20.0;
+/// Widest modulation sweep we allow, in milliseconds.
+const CHORUS_MAX_DEPTH_MS: f64 = 20.0;
+
 impl Chorus {
     pub fn new(rate: f64, depth: f64, mix: f64) -> Self {
-        Self {
-            buffer: vec![0.0; 4410], // ~100ms
+        let mut chorus = Self {
+            buffer: Vec::new(),
             write_pos: 0,
             rate,
-            depth: depth.clamp(0.0, 20.0),
+            depth: depth.clamp(0.0, CHORUS_MAX_DEPTH_MS),
             mix: mix.clamp(0.0, 1.0),
             phase: 0.0,
             sample_rate: 44100.0,
+        };
+        chorus.resize_buffer();
+        chorus
+    }
+
+    /// (Re)size the delay line to hold the maximum possible delay (base +
+    /// full sweep) plus interpolation headroom at the current sample rate.
+    fn resize_buffer(&mut self) {
+        let max_delay_ms = CHORUS_BASE_DELAY_MS + CHORUS_MAX_DEPTH_MS;
+        let needed = (max_delay_ms / 1000.0 * self.sample_rate).ceil() as usize + 2;
+        if self.buffer.len() != needed {
+            self.buffer = vec![0.0; needed];
+            self.write_pos = 0;
         }
     }
 
@@ -633,17 +656,20 @@ impl Chorus {
     }
 
     fn modulated_delay_samples(&self, lfo: f64) -> f64 {
-        // Preserve the same chorus timing in milliseconds across sample rates.
-        let sr_scale = self.sample_rate / 44100.0;
-        let base_delay = 20.0 * sr_scale;
-        let depth = self.depth * sr_scale;
+        // Both terms are in ms, so the timing is sample-rate invariant.
+        let ms_per_sample = self.sample_rate / 1000.0;
+        let base_delay = CHORUS_BASE_DELAY_MS * ms_per_sample;
+        let depth = self.depth * ms_per_sample;
         base_delay + depth * (1.0 + lfo) * 0.5
     }
 }
 
 impl Processor for Chorus {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        self.sample_rate = ctx.sample_rate;
+        if (ctx.sample_rate - self.sample_rate).abs() > f64::EPSILON {
+            self.sample_rate = ctx.sample_rate;
+            self.resize_buffer();
+        }
         let phase_inc = self.rate / self.sample_rate;
 
         crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
@@ -666,7 +692,7 @@ impl Processor for Chorus {
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "rate" | "freq" => self.rate = (value as f64).clamp(0.1, 10.0),
-            "depth" => self.depth = (value as f64).clamp(0.0, 20.0),
+            "depth" => self.depth = (value as f64).clamp(0.0, CHORUS_MAX_DEPTH_MS),
             "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
             _ => {}
         }
@@ -2837,6 +2863,36 @@ mod tests {
 
         assert_eq!(delay.buffer.len(), 96000);
         assert_eq!(delay.delay_samples, 48000);
+    }
+
+    #[test]
+    fn test_chorus_depth_is_milliseconds_in_chorus_territory() {
+        // depth=6ms, lfo at centre (0) → 20ms base + 3ms = 23ms of delay.
+        // Guards against the depth-in-samples regression that made the whole
+        // effect sub-millisecond (and inaudible).
+        let mut chorus = Chorus::new(1.5, 6.0, 0.5);
+        chorus.sample_rate = 44100.0;
+        let ms = chorus.modulated_delay_samples(0.0) * 1000.0 / chorus.sample_rate;
+        assert!(
+            (ms - 23.0).abs() < 1e-9,
+            "expected 23ms of modulated delay, got {ms}ms"
+        );
+    }
+
+    #[test]
+    fn test_chorus_buffer_resizes_for_sample_rate() {
+        let mut chorus = Chorus::new(1.5, 6.0, 0.5);
+        let len_44k = chorus.buffer.len();
+        let ctx_96k = make_ctx(96000.0, 256);
+        let input = vec![0.0f32; 256];
+        let mut output = vec![0.0f32; 256];
+        chorus.process(&ctx_96k, &[&input], &mut output);
+        assert!(
+            chorus.buffer.len() > len_44k,
+            "the delay line must grow to hold 40ms at 96kHz ({} -> {})",
+            len_44k,
+            chorus.buffer.len()
+        );
     }
 
     #[test]

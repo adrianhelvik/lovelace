@@ -188,7 +188,9 @@ export const EFFECT_CATALOG: EffectDef[] = [
     description: "Doubled, slightly detuned voices for width.",
     params: [
       { name: "rate", unit: "Hz", min: 0.1, max: 8, step: 0.05, default: 1.5 },
-      { name: "depth", min: 0, max: 1, step: 0.01, default: 0.5 },
+      // Modulation sweep around the ~20ms voicing delay. The engine reads
+      // this in milliseconds — 3-8ms is classic chorus, >10ms gets seasick.
+      { name: "depth", unit: "ms", min: 0, max: 15, step: 0.1, default: 5 },
       { name: "mix", min: 0, max: 1, step: 0.01, default: 0.4 },
     ],
   },
