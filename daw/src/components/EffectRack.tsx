@@ -88,6 +88,34 @@ export default function EffectRack(props: Props): JSX.Element {
         (def.description?.toLowerCase().includes(q) ?? false),
     );
   };
+  /** The picker's rows: the flat `filteredCatalog()` interleaved with section
+   *  headers (Favorites / Recent / the catalog's categories) when no filter
+   *  is active. `flatIdx` indexes back into the flat list so the keyboard
+   *  highlight is untouched by the headers. Filtered queries stay flat. */
+  type PickerRow = { header: string } | { def: EffectDef; flatIdx: number };
+  const pickerRows = (): PickerRow[] => {
+    const list = filteredCatalog();
+    if (pickerQuery().trim() !== "") {
+      return list.map((def, i) => ({ def, flatIdx: i }));
+    }
+    const favs = fxFavorites();
+    const recent = new Set(fxRecent().filter((k) => !favs.has(k)));
+    const rows: PickerRow[] = [];
+    let lastHeader: string | null = null;
+    list.forEach((def, i) => {
+      const header = favs.has(def.kind)
+        ? "★ Favorites"
+        : recent.has(def.kind)
+          ? "Recent"
+          : (def.category ?? (def.isPlugin ? "Plugins" : "Other"));
+      if (header !== lastHeader) {
+        rows.push({ header });
+        lastHeader = header;
+      }
+      rows.push({ def, flatIdx: i });
+    });
+    return rows;
+  };
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
@@ -503,14 +531,22 @@ export default function EffectRack(props: Props): JSX.Element {
             </div>
             <div class="flex-1 overflow-y-auto">
               <For
-                each={filteredCatalog()}
+                each={pickerRows()}
                 fallback={
                   <div class="px-3 py-6 text-center text-[12px] text-(--color-text-muted)">
                     No effects match "{pickerQuery()}".
                   </div>
                 }
               >
-                {(def, idx) => {
+                {(row) => {
+                  if ("header" in row) {
+                    return (
+                      <div class="px-3 pt-2 pb-1 text-[9px] uppercase tracking-widest text-(--color-text-muted) bg-(--color-bg)/60 border-b border-(--color-border) sticky top-0">
+                        {row.header}
+                      </div>
+                    );
+                  }
+                  const { def, flatIdx } = row;
                   let btnEl: HTMLButtonElement | undefined;
                   // Pull the highlighted row into view when arrow keys
                   // push it out of the picker's scroll window. Mouse
@@ -518,7 +554,7 @@ export default function EffectRack(props: Props): JSX.Element {
                   // is a no-op when the row is already visible, so this
                   // doesn't tug the view around on hover.
                   createEffect(() => {
-                    if (idx() === pickerHighlight() && btnEl) {
+                    if (flatIdx === pickerHighlight() && btnEl) {
                       btnEl.scrollIntoView({ block: "nearest" });
                     }
                   });
@@ -528,10 +564,10 @@ export default function EffectRack(props: Props): JSX.Element {
                       ref={(el) => (btnEl = el)}
                       class="w-full text-left px-3 py-2 border-b border-(--color-border) last:border-b-0 flex items-center gap-2"
                       classList={{
-                        "bg-(--color-accent)/15": idx() === pickerHighlight(),
-                        "hover:bg-(--color-panel-hi)": idx() !== pickerHighlight(),
+                        "bg-(--color-accent)/15": flatIdx === pickerHighlight(),
+                        "hover:bg-(--color-panel-hi)": flatIdx !== pickerHighlight(),
                       }}
-                      onMouseEnter={() => setPickerHighlight(idx())}
+                      onMouseEnter={() => setPickerHighlight(flatIdx)}
                       onClick={() => addEffect(def.kind)}
                     >
                       <span

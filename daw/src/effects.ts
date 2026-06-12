@@ -15,6 +15,9 @@ export interface EffectDef {
   kind: string;
   label: string;
   description: string;
+  /** Picker section ("Filters", "Dynamics", …). Plugin effects group under
+   *  "Plugins" when absent. */
+  category?: string;
   params: EffectParam[];
   /** True for effects contributed by a plugin package (see `plugins.ts`),
    *  false/undefined for the built-in catalog below. The picker tags these so
@@ -32,6 +35,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   // ── Filters ────────────────────────────────────────────────────────────
   {
     kind: "lpf",
+    category: "Filters",
     label: "Low-pass filter",
     description: "Rolls off high frequencies above the cutoff.",
     params: [
@@ -41,6 +45,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "hpf",
+    category: "Filters",
     label: "High-pass filter",
     description: "Rolls off low frequencies below the cutoff.",
     params: [
@@ -50,6 +55,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "bpf",
+    category: "Filters",
     label: "Band-pass filter",
     description: "Passes a band around the centre frequency, attenuating the rest.",
     params: [
@@ -59,6 +65,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "ladder",
+    category: "Filters",
     label: "Ladder filter",
     description: "4-pole Moog-style low-pass that self-oscillates at high resonance.",
     params: [
@@ -69,6 +76,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   // ── Dynamics ───────────────────────────────────────────────────────────
   {
     kind: "compress",
+    category: "Dynamics",
     label: "Compressor",
     description: "Levels out dynamics above the threshold by the chosen ratio.",
     params: [
@@ -80,6 +88,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "limit",
+    category: "Dynamics",
     label: "Limiter",
     description: "Brick-wall ceiling — catches peaks without audible pumping.",
     params: [
@@ -89,6 +98,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "gate",
+    category: "Dynamics",
     label: "Noise gate",
     description: "Mutes signal below the threshold — tightens up tails and bleed.",
     params: [
@@ -99,6 +109,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "transient",
+    category: "Dynamics",
     label: "Transient shaper",
     description: "Adds or softens the attack and sustain of percussive material.",
     params: [
@@ -110,6 +121,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   // ── EQ ─────────────────────────────────────────────────────────────────
   {
     kind: "eq",
+    category: "EQ",
     label: "Shelf EQ",
     description: "Low- and high-shelf tone control.",
     params: [
@@ -121,6 +133,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "eq_peak",
+    category: "EQ",
     label: "Parametric band",
     description: "A single bell — boost or cut a frequency with an adjustable Q.",
     params: [
@@ -131,6 +144,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "tilt",
+    category: "EQ",
     label: "Tilt EQ",
     description: "Pivots the spectrum around a point — darker on one side, brighter on the other.",
     params: [
@@ -142,18 +156,21 @@ export const EFFECT_CATALOG: EffectDef[] = [
   // ── Distortion ─────────────────────────────────────────────────────────
   {
     kind: "drive",
+    category: "Distortion",
     label: "Overdrive",
     description: "Asymmetric soft-clipping warmth and grit.",
     params: [{ name: "amount", min: 0, max: 1, step: 0.01, default: 0.3 }],
   },
   {
     kind: "saturate",
+    category: "Distortion",
     label: "Saturation",
     description: "Smooth tape-style saturation.",
     params: [{ name: "amount", min: 0, max: 1, step: 0.01, default: 0.4 }],
   },
   {
     kind: "exciter",
+    category: "Distortion",
     label: "Exciter",
     description: "Adds bright synthetic harmonics above a cutoff for air and presence.",
     params: [
@@ -164,6 +181,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "wavefold",
+    category: "Distortion",
     label: "Wavefolder",
     description: "Folds the waveform back on itself — rich, metallic harmonics.",
     params: [
@@ -174,6 +192,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "bitcrush",
+    category: "Distortion",
     label: "Bitcrush",
     description: "Reduces bit depth and sample rate for lo-fi crunch.",
     params: [
@@ -184,6 +203,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   // ── Modulation ─────────────────────────────────────────────────────────
   {
     kind: "chorus",
+    category: "Modulation",
     label: "Chorus",
     description: "Doubled, slightly detuned voices for width.",
     params: [
@@ -196,6 +216,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "doubler",
+    category: "Modulation",
     label: "Doubler",
     description: "A short detuned delay tap — thickens a single voice into two.",
     params: [
@@ -207,6 +228,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "tremolo",
+    category: "Modulation",
     label: "Tremolo",
     description: "Periodic amplitude modulation.",
     params: [
@@ -217,6 +239,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "vibrato",
+    category: "Modulation",
     label: "Vibrato",
     description: "Periodic pitch modulation.",
     params: [
@@ -227,6 +250,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "flanger",
+    category: "Modulation",
     label: "Flanger",
     description: "Sweeping comb filter with feedback — jet-plane whoosh.",
     params: [
@@ -237,6 +261,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "phaser",
+    category: "Modulation",
     label: "Phaser",
     description: "Sweeping all-pass stages — swirly, vowel-like motion.",
     params: [
@@ -248,6 +273,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   // ── Time-based ─────────────────────────────────────────────────────────
   {
     kind: "delay",
+    category: "Time",
     label: "Delay",
     description: "Feedback echo.",
     params: [
@@ -258,6 +284,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
   },
   {
     kind: "reverb",
+    category: "Time",
     label: "Reverb",
     description: "Room-style spatial reverberation.",
     params: [
