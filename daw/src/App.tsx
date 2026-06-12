@@ -5790,6 +5790,14 @@ export default function App() {
                     }}
                     onChangeChord={setChordName}
                     onChange={handleClipChange}
+                    onZoomBy={(factor) =>
+                      setPixelsPerBeat((p) =>
+                        Math.max(
+                          MIN_PIXELS_PER_BEAT,
+                          Math.min(MAX_PIXELS_PER_BEAT, p * factor),
+                        ),
+                      )
+                    }
                     patternInstances={info().clip.pattern_id != null ? patternInstanceCount(info().clip.pattern_id!) : 0}
                     onMakeUnique={info().clip.pattern_id != null ? () => handleMakeClipUnique(info().clip.id) : undefined}
                     onSeekBeat={handleSeek}

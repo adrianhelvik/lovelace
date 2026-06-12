@@ -132,6 +132,10 @@ interface Props {
   /** Continuous instrument edit (coalesced undo) — drives the in-roll "Sound"
    *  sculpting popover. Absent for tracks whose instrument isn't tweakable. */
   onTweakInstrument?: (expr: string) => void;
+  /** Scale the shared horizontal zoom by `factor` (the App owns the clamp).
+   *  Wired to ⌘/Ctrl-wheel and trackpad pinch inside the grid; the roll keeps
+   *  the beat under the cursor fixed while the scale changes. */
+  onZoomBy?: (factor: number) => void;
 }
 
 type Drag =
@@ -489,6 +493,59 @@ export default function PianoRoll(props: Props): JSX.Element {
       keysScrollRef.scrollTop = gridRef.scrollTop;
     }
   }
+
+  /** Zoom by `factor`, keeping the beat under `anchorClientX` stationary.
+   *  The App applies (and clamps) the new pixels-per-beat synchronously, so
+   *  the corrected scrollLeft can be computed right after the callback. */
+  function zoomBy(factor: number, anchorClientX: number) {
+    if (!props.onZoomBy || !gridRef || !gridContentRef) return;
+    const prev = props.pixelsPerBeat;
+    const rect = gridContentRef.getBoundingClientRect();
+    const beatAtCursor = (anchorClientX - rect.left) / prev;
+    props.onZoomBy(factor);
+    const next = props.pixelsPerBeat;
+    if (next === prev) return;
+    const viewport = gridRef.getBoundingClientRect();
+    gridRef.scrollLeft = Math.max(
+      0,
+      beatAtCursor * next - (anchorClientX - viewport.left),
+    );
+  }
+
+  /** ⌘/Ctrl-wheel zooms (trackpad pinches arrive as ctrl+wheel with small
+   *  fractional deltas, discrete notches as ±100ish — exp smooths both).
+   *  Plain wheel falls through to the browser's scroll. */
+  function onGridWheel(e: WheelEvent) {
+    if (!(e.ctrlKey || e.metaKey) || !props.onZoomBy) return;
+    e.preventDefault();
+    zoomBy(Math.exp(-e.deltaY * 0.01), e.clientX);
+  }
+
+  // WKWebView (Tauri on macOS) reports trackpad pinch through the
+  // nonstandard gesture events rather than ctrl+wheel — `scale` is
+  // cumulative, so each step applies the ratio against the previous one.
+  onMount(() => {
+    const el = gridRef;
+    if (!el) return;
+    let lastScale = 1;
+    const onStart = (e: Event) => {
+      lastScale = 1;
+      e.preventDefault();
+    };
+    const onChange = (e: Event) => {
+      e.preventDefault();
+      const g = e as Event & { scale?: number; clientX?: number };
+      if (typeof g.scale !== "number" || g.scale <= 0) return;
+      zoomBy(g.scale / lastScale, g.clientX ?? 0);
+      lastScale = g.scale;
+    };
+    el.addEventListener("gesturestart", onStart);
+    el.addEventListener("gesturechange", onChange);
+    onCleanup(() => {
+      el.removeEventListener("gesturestart", onStart);
+      el.removeEventListener("gesturechange", onChange);
+    });
+  });
 
   function rowToPitch(row: number): number {
     return MAX_PITCH - row;
@@ -2284,6 +2341,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
           onScroll={syncKeysScroll}
+          onWheel={onGridWheel}
         >
           {/* Ruler — click to move the playhead */}
           <div

@@ -103,6 +103,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Step toggle  ·  Drum toggle", "Click cells to toggle fixed-length notes · GM kit-lane labels (auto-enables Step)"],
       ["drag in Step mode", "Paint cells along the path (add or remove — locked to the first cell's state)"],
       ["middle-click + drag", "Pan the piano-roll viewport (hand tool)"],
+      [`${MOD}-wheel / pinch`, "Zoom the grid around the cursor (shares the arrangement's zoom level)"],
       ["right-click piano-keys row", "Per-pitch menu — Select / Mute / Fill 1/4·1/8·1/16·1/32 / Clear"],
       ["click ruler", "Move the playhead"],
       ["drag note / right edge", "Move / resize (a selection moves together)"],
