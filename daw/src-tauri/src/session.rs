@@ -2894,22 +2894,35 @@ fn midi_to_pitch(midi: u8) -> String {
 /// a clean positive integer (`X ∈ {4, 2, 1, 0.5, 0.25, …}` → `:1, :2, :4, :8,
 /// :16, …`); otherwise we emit the reduced ratio `a/b` with `a/b = X/4`, so the
 /// importer's `·4` recovers `X` exactly. This keeps the import↔emit round trip
-/// invariant: `parse(beats_to_dur(X)) == X`.
+/// invariant: `parse(beats_to_dur(X)) == X` for every value on the 1/1024-whole
+/// lattice. Values *off* that lattice (legacy free-dragged notes, raw MIDI
+/// ticks) are healed to the nearest lattice point — within 1/2048 of a whole
+/// note — instead of erroring, so emit is total for positive durations.
 fn beats_to_dur(beats: f64) -> Result<String, EmitError> {
     if beats <= 0.0 {
         return Err(EmitError::UnsupportedDuration(beats));
     }
     // Prefer the integer note form `:N` where N = 4/beats is a clean positive
-    // integer (whole / half / quarter / eighth / … notes).
+    // integer (whole / half / quarter / eighth / … notes). Capped at the
+    // lattice's finest spelling (a 1/1024 note) — a shorter near-integer value
+    // is noise to be healed below, not a `:40000000` note.
     let note_value = 4.0 / beats;
-    if (note_value - note_value.round()).abs() < 1e-6 && note_value.round() >= 1.0 {
+    if (note_value - note_value.round()).abs() < 1e-6
+        && note_value.round() >= 1.0
+        && note_value.round() <= 1024.0
+    {
         return Ok((note_value.round() as u32).to_string());
     }
     // Otherwise emit the ratio form `a/b` where `a/b = beats / 4` so the
     // runtime's `×4` recovers the beat count. Denominators cover powers of two
-    // plus triplet (and finer) subdivisions, smallest first.
+    // plus triplet (and finer) subdivisions, smallest first. The table runs to
+    // 1024 (1/256 of a beat) so the piano roll's fine lattice — ⌥-free moves
+    // snap to 16× the visible grid, up to 256 per beat — is exact for every
+    // grid choice, triplets included.
     let whole_fraction = beats / 4.0;
-    for &den in &[2u32, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 256] {
+    for &den in &[
+        2u32, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024,
+    ] {
         let num_f = whole_fraction * den as f64;
         if (num_f - num_f.round()).abs() < 1e-6 && num_f >= 1.0 {
             let num = num_f.round() as u32;
@@ -2928,7 +2941,15 @@ fn beats_to_dur(beats: f64) -> Result<String, EmitError> {
             });
         }
     }
-    Err(EmitError::UnsupportedDuration(beats))
+    // Off-lattice float (legacy free-dragged note, humanize jitter, raw MIDI
+    // ticks…): heal to the nearest 1/1024 of a whole note (1/256 beat,
+    // ≤ ~2ms at 120 BPM) rather than refusing to emit — one stray note must
+    // never brick saving or playback. Positive-but-tiny durations clamp up to
+    // one lattice step instead of vanishing.
+    let num = (whole_fraction * 1024.0).round().max(1.0) as u32;
+    let g = gcd(num, 1024);
+    let (n, d) = (num / g, 1024 / g);
+    Ok(if d == 1 { format!("{}/1", n) } else { format!("{}/{}", n, d) })
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
@@ -3534,6 +3555,49 @@ mod tests {
                 "{b} beats emitted as {emitted:?} reads back as {round_tripped} beats",
             );
         }
+    }
+
+    /// The piano roll's ⌥-free lattice is 16× the visible grid — up to 256
+    /// positions per beat (1024 per whole note), triplet grids included.
+    /// Every such position must emit exactly.
+    #[test]
+    fn fine_lattice_durations_emit_exactly() {
+        // subdivisions-per-beat × 16 for each GRID_OPTIONS value, as per-whole
+        // denominators: 4×{16, 24, 32, 48, 64, 96, 128, 256}.
+        for per_beat in [16u32, 24, 32, 48, 64, 96, 128, 256] {
+            for step in [1u32, 3, 5, 7, 11] {
+                let b = step as f64 / per_beat as f64;
+                let emitted = beats_to_dur(b)
+                    .unwrap_or_else(|e| panic!("{step}/{per_beat} beats failed: {e}"));
+                let round_tripped = parse_dur_to_beats(&emitted);
+                assert!(
+                    (round_tripped - b).abs() < 1e-9,
+                    "{b} beats emitted as {emitted:?} reads back as {round_tripped}",
+                );
+            }
+        }
+    }
+
+    /// Off-lattice floats heal to the nearest 1/1024-whole point instead of
+    /// erroring — a free-dragged note must never brick save/play. This is the
+    /// user-reported `0.133790…` case.
+    #[test]
+    fn off_lattice_durations_heal_instead_of_erroring() {
+        let raw = 0.13379010989_f64;
+        let emitted = beats_to_dur(raw).expect("off-lattice value must emit");
+        let healed = parse_dur_to_beats(&emitted);
+        // Within half a lattice step (1/2048 whole = 1/512 beat) of the input.
+        assert!(
+            (healed - raw).abs() <= 4.0 / 2048.0 + 1e-9,
+            "{raw} healed to {healed} via {emitted:?} — too far",
+        );
+        // Tiny-but-positive clamps up to one lattice step rather than erroring
+        // or emitting zero.
+        let tiny = beats_to_dur(1e-7).expect("tiny duration emits");
+        assert!((parse_dur_to_beats(&tiny) - 4.0 / 1024.0).abs() < 1e-9, "got {tiny:?}");
+        // Non-positive is still a hard error — that's corrupt data, not jitter.
+        assert!(beats_to_dur(0.0).is_err());
+        assert!(beats_to_dur(-1.0).is_err());
     }
 
     #[test]
