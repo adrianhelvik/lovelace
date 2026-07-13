@@ -41,14 +41,23 @@ function buildFallbackDefault(): Session {
     [0.5, 1.5, 2.5, 3.5].map((o) => n(root, start + o, 0.5, 0.9));
   const bassNotes: Note[] = [...bassBar(0, 41), ...bassBar(4, 37), ...bassBar(8, 44), ...bassBar(12, 39)];
 
+  // Sine sub an octave below the bass root, one sustained note per bar.
+  const subNotes: Note[] = [n(29, 0, 4, 0.95), n(25, 4, 4, 0.95), n(32, 8, 4, 0.95), n(27, 12, 4, 0.95)];
+
   const kickNotes: Note[] = [n(36, 0, 0.5, 0.98), n(36, 1, 0.5, 0.85), n(36, 2, 0.5, 0.9), n(36, 3, 0.5, 0.85)];
   const hatNotes: Note[] = [n(72, 0.5, 0.25, 0.5), n(72, 1.5, 0.25, 0.55), n(72, 2.5, 0.25, 0.5), n(72, 3.5, 0.25, 0.6)];
 
   const leadNotes: Note[] = [
+    // Statement (bars 0–3).
     n(72, 0, 1, 0.9), n(70, 1, 0.5, 0.72), n(68, 1.5, 0.5, 0.8), n(72, 2, 1, 0.85), n(68, 3, 1, 0.7),
     n(65, 4, 1.5, 0.92), n(68, 5.5, 0.5, 0.68), n(73, 6, 1, 0.98), n(72, 7, 1, 0.8),
     n(75, 8, 1, 0.96), n(72, 9, 0.5, 0.74), n(68, 9.5, 0.5, 0.8), n(70, 10, 1, 0.86), n(68, 11, 1, 0.7),
     n(65, 12, 2, 0.9), n(68, 14, 1, 0.7), n(72, 15, 1, 0.86),
+    // Answer (bars 4–7) — a register higher, cresting on A♭5.
+    n(75, 16, 1, 0.88), n(77, 17, 1, 0.95), n(72, 18, 0.5, 0.72), n(68, 18.5, 0.5, 0.8), n(72, 19, 1, 0.82),
+    n(73, 20, 1.5, 0.9), n(77, 21.5, 0.5, 0.7), n(80, 22, 1, 0.98), n(77, 23, 1, 0.8),
+    n(75, 24, 1, 0.92), n(72, 25, 0.5, 0.7), n(75, 25.5, 0.5, 0.82), n(68, 26, 1, 0.85), n(72, 27, 1, 0.72),
+    n(70, 28, 2, 0.9), n(68, 30, 1, 0.68), n(65, 31, 1, 0.86),
   ];
 
   const padPump: AutoPoint[] = [{ beat: 0, value: 0.5 }];
@@ -63,7 +72,7 @@ function buildFallbackDefault(): Session {
     master_volume: 1.5,
     swing: 0,
     title: "Copper Sunrise",
-    master_effects: [fx("compress", [-8, 1.8, 0.01, 0.12]), fx("limit", [-0.5, 0.05])],
+    master_effects: [fx("compress", [-16, 3.0, 0.008, 0.14, 9.0]), fx("limit", [-1.0, 0.05])],
     tracks: [
       {
         id: 1, name: "Kick", instrument: "kick(0.9)", volume: 0.95, color: "#e8563f",
@@ -75,16 +84,26 @@ function buildFallbackDefault(): Session {
         clips: [{ id: 20, start_bars: 4, length_bars: 12, loop: true, notes: bassNotes }],
       },
       {
-        id: 3, name: "Pad", instrument: "supersaw(@pitch, 7, 18, 0.8)",
-        effects: [fx("lpf", [2200, 0.2]), fx("chorus", [0.3, 5.0, 0.3]), fx("reverb", [0.7, 0.25, 0.22])],
-        color: "#6a8cc7", automation: { volume: padPump },
+        id: 8, name: "Sub", instrument: "sine(@pitch) -> lpf(180, 0.3)", volume: 0.82, color: "#8a5a2a",
+        clips: [{ id: 80, start_bars: 4, length_bars: 12, loop: true, notes: subNotes }],
+      },
+      {
+        id: 3, name: "Pad L", instrument: "supersaw(@pitch, 7, 16, 0.85)",
+        effects: [fx("lpf", [2400, 0.2]), fx("chorus", [0.3, 5.0, 0.3]), fx("reverb", [0.7, 0.25, 0.22])],
+        color: "#6a8cc7", pan: -0.85, automation: { volume: padPump },
         clips: [{ id: 30, start_bars: 0, length_bars: 16, loop: true, notes: padNotes }],
       },
       {
-        id: 4, name: "Lead", instrument: "saw(@pitch) -> lpf(700 + @velocity*3200, 0.4)",
+        id: 7, name: "Pad R", instrument: "supersaw(@pitch, 6, 23, 0.85)",
+        effects: [fx("lpf", [2400, 0.2]), fx("chorus", [0.27, 6.5, 0.3]), fx("reverb", [0.7, 0.28, 0.22])],
+        color: "#6a8cc7", pan: 0.85, automation: { volume: padPump },
+        clips: [{ id: 31, start_bars: 0, length_bars: 16, loop: true, notes: padNotes }],
+      },
+      {
+        id: 4, name: "Lead", instrument: "saw(@pitch) -> lpf(1200 + @velocity*4200, 0.4)",
         effects: [fx("delay", [0.3629, 0.28, 0.24]), fx("reverb", [0.6, 0.25, 0.18])],
         volume: 0.72, pan: -0.1, color: "#c77dbb",
-        clips: [{ id: 40, start_bars: 8, length_bars: 8, loop: true, notes: leadNotes }],
+        clips: [{ id: 40, start_bars: 8, length_bars: 8, loop: false, notes: leadNotes }],
       },
       {
         id: 5, name: "Arp", instrument: "saw(@pitch)",
@@ -93,7 +112,7 @@ function buildFallbackDefault(): Session {
         clips: [{ id: 50, start_bars: 0, length_bars: 16, loop: true, notes: arpNotes }],
       },
       {
-        id: 6, name: "Hats", instrument: "hat(0.05)", volume: 0.5, pan: -0.18, swing: 0.12, color: "#9aa0a6",
+        id: 6, name: "Hats", instrument: "hat(0.05)", volume: 0.95, pan: -0.18, swing: 0.12, color: "#9aa0a6",
         clips: [{ id: 60, start_bars: 2, length_bars: 14, loop: true, notes: hatNotes }],
       },
     ],
