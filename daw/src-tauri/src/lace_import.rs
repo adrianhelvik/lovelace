@@ -1123,6 +1123,7 @@ impl<'a> Importer<'a> {
             swing: None,
             effect_chain_id: None,
             sends: Vec::new(),
+            macros: Vec::new(),
         }
     }
 
@@ -1251,6 +1252,7 @@ impl<'a> Importer<'a> {
             swing: None,
             effect_chain_id: None,
             sends: Vec::new(),
+            macros: Vec::new(),
         }
     }
 

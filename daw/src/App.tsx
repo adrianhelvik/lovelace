@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Marker, MasterMixEntry, Note, Pattern, Section, Send, Session, TempoChange, Track } from "./types";
+import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, Session, TempoChange, Track } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createTrackMeters } from "./trackMeters";
@@ -60,6 +60,8 @@ import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import InstrumentLibrary from "./components/InstrumentLibrary";
 import EffectRack from "./components/EffectRack";
+import MacroPanel from "./components/MacroPanel";
+import { applyMacro, pruneMacrosForEffectRemoval } from "./macros";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import AutomationOverlay from "./components/AutomationOverlay";
 import ProjectInfoOverlay from "./components/ProjectInfoOverlay";
@@ -210,6 +212,8 @@ export default function App() {
   const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
+  /** Track whose macro-knob panel is open (sprint 571), or null. */
+  const [macroPanelTrackId, setMacroPanelTrackId] = createSignal<number | null>(null);
 
   // --- Microphone recording (sprint 567) ---------------------------------
   // `armedTrackId` is the track a fresh recording lands on; `recording` is
@@ -3577,22 +3581,71 @@ export default function App() {
     setTrackEffects(trackId, effects);
   }
   /** Add / remove / reorder is its own undo step. Also drops an fx-param
-   *  automation view on that track (its `fx:<i>:<j>` index may now be stale). */
+   *  automation view on that track (its `fx:<i>:<j>` index may now be stale)
+   *  and prunes / reindexes any macro mappings pointing at removed effects
+   *  (sprint 571 guard rail). */
   function handleEffectsChainChange(trackId: number, effects: EffectSpec[]) {
     history.beginTransaction();
     setSession((s) => {
       if (!s) return s;
+      // Compute the removed effect indices (by identity) so macro mappings that
+      // pointed at them are cleaned up before the array closes up.
+      const prev = s.tracks.find((t) => t.id === trackId);
+      const removedIdx = removedEffectIndices(prev?.effects ?? [], effects);
       const next = applyTrackEffects(s, trackId, effects);
-      // Drop a now-stale fx:<i>:<j> automation view on the edited track.
       return {
         ...next,
-        tracks: next.tracks.map((t) =>
-          t.id === trackId && t.automation_view?.startsWith("fx:")
-            ? { ...t, automation_view: undefined }
-            : t,
-        ),
+        tracks: next.tracks.map((t) => {
+          if (t.id !== trackId) return t;
+          let macros = t.macros;
+          if (macros?.length && removedIdx.length) {
+            // Prune highest-first so each removal's reindex stays valid.
+            for (const idx of [...removedIdx].sort((a, b) => b - a)) {
+              macros = pruneMacrosForEffectRemoval(macros!, idx);
+            }
+          }
+          return {
+            ...t,
+            macros,
+            automation_view: t.automation_view?.startsWith("fx:") ? undefined : t.automation_view,
+          };
+        }),
       };
     });
+  }
+
+  /** The indices in `before` whose EffectSpec object is not present (by
+   *  identity) in `after` — the effects that were removed. Reorders keep the
+   *  same objects, so they report nothing removed. */
+  function removedEffectIndices(before: EffectSpec[], after: EffectSpec[]): number[] {
+    const kept = new Set(after);
+    return before.map((fx, i) => (kept.has(fx) ? -1 : i)).filter((i) => i >= 0);
+  }
+
+  /** Replace a track's macro list (add / remove / rename / remap) — its own
+   *  undo step. */
+  function handleChangeMacros(trackId: number, macros: Macro[]) {
+    history.beginTransaction();
+    setSession((s) =>
+      s
+        ? { ...s, tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, macros } : t)) }
+        : s,
+    );
+  }
+
+  /** Turn a macro knob: resolve every mapping into the track's effect params +
+   *  instrument. No `beginTransaction`, so a continuous drag coalesces into one
+   *  undo step (mirrors the effect-rack / instrument param-tweak paths) — and
+   *  the underlying sliders move + the preview re-voices for free. */
+  function handleTurnMacro(trackId: number, macroIndex: number, position: number) {
+    setSession((s) =>
+      s
+        ? {
+            ...s,
+            tracks: s.tracks.map((t) => (t.id === trackId ? applyMacro(t, macroIndex, position) : t)),
+          }
+        : s,
+    );
   }
 
   /** Link the current track selection to ONE shared effect chain (Tier 1.3):
@@ -4175,6 +4228,7 @@ export default function App() {
       if (trackSelectAnchor != null && idSet.has(trackSelectAnchor)) trackSelectAnchor = null;
       if (libraryTrackId() != null && idSet.has(libraryTrackId()!)) setLibraryTrackId(null);
       if (effectRackTrackId() != null && idSet.has(effectRackTrackId()!)) setEffectRackTrackId(null);
+      if (macroPanelTrackId() != null && idSet.has(macroPanelTrackId()!)) setMacroPanelTrackId(null);
       return next;
     });
   }
@@ -6459,6 +6513,10 @@ export default function App() {
                     setShowMixer(false);
                     setEffectRackTrackId(trackId);
                   }}
+                  onOpenMacros={(trackId) => {
+                    setShowMixer(false);
+                    setMacroPanelTrackId(trackId);
+                  }}
                   onOpenLibrary={(trackId) => {
                     setShowMixer(false);
                     setLibraryTrackId(trackId);
@@ -6558,6 +6616,24 @@ export default function App() {
                       onClose={() => setEffectRackTrackId(null)}
                     />
                   </Show>
+                )}
+              </Show>
+              {/* Macro-knob panel (sprint 571) — one knob sweeps a set of
+                  effect / synth params. */}
+              <Show when={(() => {
+                const id = macroPanelTrackId();
+                if (id == null) return null;
+                const t = s().tracks.find((t) => t.id === id);
+                return t ? { track: t, idx: s().tracks.indexOf(t) } : null;
+              })()}>
+                {(info) => (
+                  <MacroPanel
+                    track={info().track}
+                    trackColor={resolveTrackColor(info().idx)}
+                    onChangeMacros={(macros) => handleChangeMacros(info().track.id, macros)}
+                    onTurnMacro={(mi, pos) => handleTurnMacro(info().track.id, mi, pos)}
+                    onClose={() => setMacroPanelTrackId(null)}
+                  />
                 )}
               </Show>
             </div>

@@ -426,6 +426,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
             swing: None,
             effect_chain_id: None,
             sends: Vec::new(),
+            macros: Vec::new(),
                 notes: None,
             color: None,
         });
@@ -608,6 +609,7 @@ mod tests {
                     swing: None,
                     effect_chain_id: None,
                     sends: Vec::new(),
+                    macros: Vec::new(),
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -659,6 +661,7 @@ mod tests {
                     swing: None,
                     effect_chain_id: None,
                     sends: Vec::new(),
+                    macros: Vec::new(),
                 notes: None,
                     color: None,
                     clips: vec![
@@ -772,6 +775,7 @@ mod tests {
                 swing: None,
                 effect_chain_id: None,
                 sends: Vec::new(),
+                macros: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![Clip {

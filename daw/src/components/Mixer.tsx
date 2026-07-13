@@ -117,6 +117,9 @@ interface Props {
    *  members (so groups remain contiguous and named in alphabetical order). */
   onSortTracksAlpha: () => void;
   onOpenEffectRack: (trackId: number) => void;
+  /** Open the per-track macro-knob panel (sprint 571). Optional — strips
+   *  without the handler simply don't render the macro button. */
+  onOpenMacros?: (trackId: number) => void;
   /** Set / clear the visible automation curve on a track. Same handler the
    *  track header uses — wired through here so the mixer's `fx N` strip
    *  badge can also offer a right-click "jump to a curve" submenu. */
@@ -379,6 +382,7 @@ export default function Mixer(props: Props): JSX.Element {
                   0,
                 );
               const panAutomated = () => (track().automation?.pan?.length ?? 0) >= 2;
+              const macroCount = () => (track().macros ?? []).length;
               const isGroup = () => !!track().is_group;
               const parent = () => groupFor(track());
               // Dim when this strip won't be heard: its own mute/solo plus, for a
@@ -570,6 +574,22 @@ export default function Mixer(props: Props): JSX.Element {
                         <span class="ml-0.5 text-(--color-accent-bright)">⌇{fxAutomationCount()}</span>
                       </Show>
                     </button>
+
+                    {/* Macro knobs (sprint 571) — one knob sweeps a set of
+                        effect / synth params. Opens the per-track macro panel. */}
+                    <Show when={props.onOpenMacros}>
+                      <button
+                        class="mt-0.5 text-[9px] font-mono text-center rounded px-1 py-0.5 transition-colors"
+                        classList={{
+                          "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": macroCount() === 0,
+                          "bg-(--color-accent)/20 text-(--color-accent-bright) hover:bg-(--color-accent)/30": macroCount() > 0,
+                        }}
+                        onClick={() => props.onOpenMacros!(track().id)}
+                        title={macroCount() > 0 ? `${macroCount()} macro${macroCount() === 1 ? "" : "s"} — sweep several params from one knob` : "add macro knobs — sweep several params from one knob"}
+                      >
+                        macro {macroCount() > 0 ? macroCount() : ""}
+                      </button>
+                    </Show>
 
                     {/* pan — dims when an automation curve overrides the
                         slider (mirrors the volume fader's auto-dim) */}

@@ -671,6 +671,53 @@ pub struct Track {
     /// `planning/design-docs/tier3.2-3.3-sends-duck.md`.
     #[serde(default)]
     pub sends: Vec<Send>,
+    /// Macro knobs (sprint 571): up to 4 per track, each sweeping a set of
+    /// effect / synth params from one 0..1 knob position. A pure DAW-layer
+    /// construct — the emitter ignores them entirely (each mapping's resolved
+    /// value already lives in `effects` / `instrument` once the knob is turned).
+    /// Persisted so the mappings + positions survive save/load. Empty for tracks
+    /// with no macros; `#[serde(default)]` keeps older project files loading
+    /// unchanged.
+    #[serde(default)]
+    pub macros: Vec<Macro>,
+}
+
+/// A macro knob (sprint 571): one normalized position (0..1) that sweeps a set
+/// of underlying params at once. DAW-layer only — [`Session`] emit never reads
+/// it (the resolved values are already baked into the track's effects /
+/// instrument). See [`Track::macros`] and the frontend `macros.ts`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Macro {
+    /// Display name ("Brightness", "Movement", …).
+    pub name: String,
+    /// Current knob position, 0..1.
+    #[serde(default)]
+    pub value: f64,
+    /// The params this knob drives, each with its own range.
+    #[serde(default)]
+    pub mappings: Vec<MacroMapping>,
+}
+
+/// One target of a [`Macro`]: a single param the knob sweeps across `[min, max]`.
+/// `kind == "effect"` points at `Track.effects[effect].params[param]`;
+/// `kind == "synth"` points at a `synth_param` written into `Track.instrument`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct MacroMapping {
+    /// `"effect"` or `"synth"`.
+    pub kind: String,
+    /// For `kind == "effect"` — index into `Track.effects`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<u32>,
+    /// For `kind == "effect"` — positional param index within that effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<u32>,
+    /// For `kind == "synth"` — which sculpt param to drive (`"cutoff"`, …).
+    #[serde(default, rename = "synthParam", skip_serializing_if = "Option::is_none")]
+    pub synth_param: Option<String>,
+    /// Param value at knob position 0.
+    pub min: f64,
+    /// Param value at knob position 1 (`min > max` inverts the mapping).
+    pub max: f64,
 }
 
 /// An aux send from a track into a bus (Tier 3.2): the first-class,
@@ -3132,6 +3179,7 @@ mod tests {
                 swing: None,
                 effect_chain_id: None,
                 sends: Vec::new(),
+                macros: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -3950,6 +3998,7 @@ mod tests {
                     swing: None,
                     effect_chain_id: None,
                     sends: Vec::new(),
+                    macros: Vec::new(),
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -4004,6 +4053,7 @@ mod tests {
                     swing: None,
                     effect_chain_id: None,
                     sends: Vec::new(),
+                    macros: Vec::new(),
                 notes: None,
                     color: None,
                     clips: vec![Clip {
@@ -4177,6 +4227,7 @@ mod tests {
                 swing: None,
                 effect_chain_id: None,
                 sends: Vec::new(),
+                macros: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![
@@ -4318,6 +4369,7 @@ mod tests {
                 swing: None,
                 effect_chain_id: None,
                 sends: Vec::new(),
+                macros: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![
@@ -5039,6 +5091,7 @@ mod tests {
                 swing: None,
                 effect_chain_id: None,
                 sends: Vec::new(),
+                macros: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -5129,6 +5182,7 @@ mod tests {
                 swing: None,
                 effect_chain_id: None,
                 sends: Vec::new(),
+                macros: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![Clip {
@@ -6137,6 +6191,7 @@ mod tests {
                 swing: None,
                 effect_chain_id: None,
                 sends: Vec::new(),
+                macros: Vec::new(),
                 notes: None,
                 color: None,
                 clips: vec![],

@@ -125,6 +125,7 @@ pub fn default_session() -> Session {
             swing: None,
             effect_chain_id: None,
             sends: Vec::new(),
+            macros: Vec::new(),
                 notes: None,
             color: None,
             clips: vec![Clip {
@@ -327,6 +328,88 @@ mod tests {
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
         assert!(!loaded.session.tracks[0].drum_view);
+    }
+
+    #[test]
+    fn track_macros_round_trip_and_default_empty() {
+        use crate::session::{Macro, MacroMapping};
+        // 1) A track with macros (mixed effect + synth mappings) persists
+        //    names, positions and mappings across save/load.
+        let mut session = default_session();
+        session.tracks[0].macros = vec![Macro {
+            name: "Brightness".into(),
+            value: 0.75,
+            mappings: vec![
+                MacroMapping {
+                    kind: "effect".into(),
+                    effect: Some(0),
+                    param: Some(1),
+                    synth_param: None,
+                    min: 200.0,
+                    max: 8000.0,
+                },
+                MacroMapping {
+                    kind: "synth".into(),
+                    effect: None,
+                    param: None,
+                    synth_param: Some("cutoff".into()),
+                    min: 400.0,
+                    max: 12000.0,
+                },
+            ],
+        }];
+        let path = unique_path();
+        ProjectFile::new(session).save(&path).unwrap();
+        let loaded = ProjectFile::load(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        let macros = &loaded.session.tracks[0].macros;
+        assert_eq!(macros.len(), 1);
+        assert_eq!(macros[0].name, "Brightness");
+        assert!((macros[0].value - 0.75).abs() < 1e-9);
+        assert_eq!(macros[0].mappings.len(), 2);
+        assert_eq!(macros[0].mappings[0].kind, "effect");
+        assert_eq!(macros[0].mappings[0].effect, Some(0));
+        assert_eq!(macros[0].mappings[1].synth_param.as_deref(), Some("cutoff"));
+        assert!((macros[0].mappings[1].max - 12000.0).abs() < 1e-9);
+
+        // 2) `synthParam` is the camelCase JSON key the frontend writes.
+        let json = serde_json::to_string(&ProjectFile::new({
+            let mut s = default_session();
+            s.tracks[0].macros = vec![Macro {
+                name: "M".into(),
+                value: 0.0,
+                mappings: vec![MacroMapping {
+                    kind: "synth".into(),
+                    synth_param: Some("morph".into()),
+                    min: 0.0,
+                    max: 1.0,
+                    ..Default::default()
+                }],
+            }];
+            s
+        }))
+        .unwrap();
+        assert!(json.contains("\"synthParam\""));
+
+        // 3) A project file predating the field loads with no macros.
+        let raw = serde_json::json!({
+            "version": 1,
+            "session": {
+                "bpm": 120.0,
+                "time_signature": [4, 4],
+                "tracks": [{
+                    "id": 1,
+                    "name": "old",
+                    "instrument": "sine(@pitch)",
+                    "clips": [],
+                }],
+            },
+        });
+        let path = unique_path();
+        std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
+        let loaded = ProjectFile::load(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert!(loaded.session.tracks[0].macros.is_empty());
     }
 
     #[test]

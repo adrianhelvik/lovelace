@@ -80,6 +80,50 @@ export interface EffectSpec {
   param_automation?: Record<number, AutoPoint[]>;
 }
 
+/** A synth "sculpt" parameter a {@link MacroMapping} can drive. Each resolves,
+ *  at knob-turn time, into an edit of the track's instrument expression string
+ *  (filter cutoff/resonance, ADSR stage, wavetable morph) — see `macros.ts`. */
+export type SynthMacroParam =
+  | "cutoff"
+  | "resonance"
+  | "attack"
+  | "decay"
+  | "sustain"
+  | "release"
+  | "morph";
+
+/** One target of a {@link Macro}: a single parameter the knob sweeps across
+ *  [`min`, `max`]. `kind: "effect"` points at `Track.effects[effect].params[param]`;
+ *  `kind: "synth"` points at a `synthParam` written into `Track.instrument`. */
+export interface MacroMapping {
+  kind: "effect" | "synth";
+  /** For `kind: "effect"` — index into `Track.effects`. */
+  effect?: number;
+  /** For `kind: "effect"` — positional param index within that effect. */
+  param?: number;
+  /** For `kind: "synth"` — which sculpt param to drive. */
+  synthParam?: SynthMacroParam;
+  /** Param value at knob position 0. */
+  min: number;
+  /** Param value at knob position 1. `min > max` inverts the mapping. */
+  max: number;
+}
+
+/** A macro knob (sprint 571): one 0..1 position that sweeps a set of underlying
+ *  params at once. A pure DAW-layer construct — turning the knob resolves each
+ *  mapping to a concrete value and writes it into the track's effect params /
+ *  instrument string, so the emitted Lovelace carries only the resolved numbers
+ *  (the language is unchanged). The mappings + `value` persist in the session so
+ *  the abstraction survives save/load. */
+export interface Macro {
+  /** Display name ("Brightness", "Movement", …). */
+  name: string;
+  /** Current knob position, 0..1. */
+  value: number;
+  /** The params this knob drives, each with its own range. */
+  mappings: MacroMapping[];
+}
+
 export interface Track {
   id: number;
   name: string;
@@ -164,6 +208,11 @@ export interface Track {
    *  visually centred, and step mode auto-enables. Cosmetic — playback /
    *  emit / MIDI export unaffected. */
   drum_view?: boolean;
+  /** Macro knobs (sprint 571) — up to 4 per track, each sweeping a set of
+   *  effect / synth params from one 0..1 position. A pure DAW-layer construct:
+   *  the emitter ignores these (their resolved values already live in `effects`
+   *  / `instrument`); persisted so the mappings survive save/load. */
+  macros?: Macro[];
 }
 
 /** Interpolation shape of an automation segment (Tier 2.4). Mirrors exactly the
