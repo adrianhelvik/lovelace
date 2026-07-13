@@ -2,6 +2,8 @@ import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import { formatBBT } from "../transport";
 import type { Marker, PlayState } from "../types";
+import type { InputDevice } from "../project";
+import { meterFillFraction, meterIsClipping, inputLevelDb } from "../inputMeter";
 import Meter from "./Meter";
 
 const DEFAULT_MARKER_COLOR = "#b886e8";
@@ -77,6 +79,17 @@ interface Props {
   countInBars: 0 | 1 | 2;
   /** Change the count-in length (from the Record button's context menu). */
   onChangeCountInBars: (bars: 0 | 1 | 2) => void;
+  /** Smoothed input peak (linear 0..1+) for the armed-track input meter. */
+  inputLevel: number;
+  /** Enumerated input devices for the Rec-button device picker (sprint 572). */
+  inputDevices: InputDevice[];
+  /** Name of the input that would actually open (the checked item). */
+  activeInputDevice: string | null;
+  /** Choose an input device (from the Rec button's context menu). */
+  onSelectInputDevice: (name: string) => void;
+  /** Re-enumerate devices — called as the Rec menu opens so hot-plugged
+   *  interfaces appear. */
+  onRefreshInputDevices: () => void;
   /** Start / stop microphone recording (the transport record button). */
   onToggleRecord: () => void;
   /** Pause / resume — hold the playhead in place. Mirrors the `P` shortcut. */
@@ -286,14 +299,29 @@ export default function TransportBar(props: Props): JSX.Element {
           onClick={props.onToggleRecord}
           onContextMenu={(e) => {
             e.preventDefault();
+            // Re-enumerate so a just-plugged-in interface shows up next open.
+            props.onRefreshInputDevices();
             const opt = (bars: 0 | 1 | 2, label: string) =>
               menuItem(label, () => props.onChangeCountInBars(bars), {
                 hint: props.countInBars === bars ? "✓" : undefined,
               });
+            const deviceItems =
+              props.inputDevices.length > 0
+                ? props.inputDevices.map((d) =>
+                    menuItem(
+                      d.is_default ? `${d.name}  (default)` : d.name,
+                      () => props.onSelectInputDevice(d.name),
+                      { hint: props.activeInputDevice === d.name ? "✓" : undefined },
+                    ),
+                  )
+                : [menuItem("No input devices found", () => {}, { disabled: true })];
             openContextMenu(e, [
               opt(0, "Count-in: None"),
               opt(1, "Count-in: 1 bar"),
               opt(2, "Count-in: 2 bars"),
+              menuSeparator,
+              menuItem("Input device", () => {}, { disabled: true }),
+              ...deviceItems,
             ]);
           }}
           title={
@@ -328,6 +356,33 @@ export default function TransportBar(props: Props): JSX.Element {
             <span>Rec</span>
           </Show>
         </button>
+        {/* Live input meter — visible while a track is armed or a take is in
+            flight, so a singer can check their mic before/while committing.
+            Horizontal peak bar with a peak-hold decay (App owns the smoothing);
+            red near clipping. */}
+        <Show when={props.recordArmed || props.recording}>
+          <div
+            class="flex items-center gap-1"
+            title={`input  ${props.inputLevel.toFixed(2)} (${inputLevelDb(props.inputLevel)} dB)${props.activeInputDevice ? ` · ${props.activeInputDevice}` : ""}`}
+            aria-label="input level"
+          >
+            <span class="text-[9px] text-(--color-text-dim) font-mono uppercase tracking-wider leading-none">
+              in
+            </span>
+            <div class="relative h-1.5 w-14 rounded-sm overflow-hidden bg-black/45">
+              <div
+                class="absolute inset-y-0 left-0"
+                style={{
+                  width: `${meterFillFraction(props.inputLevel) * 100}%`,
+                  background: meterIsClipping(props.inputLevel)
+                    ? "#ef4444"
+                    : "linear-gradient(to right, #4ade80 0%, #4ade80 58%, #f0d061 78%, #ef4444 96%)",
+                  transition: "width 70ms linear",
+                }}
+              />
+            </div>
+          </div>
+        </Show>
         <div class="flex items-center">
           <button
             class="transport-button"

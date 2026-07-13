@@ -9,7 +9,7 @@ mod session;
 
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
 use project::{default_session, ProjectFile, PROJECT_EXTENSION};
-use recording::{RecordInfo, RecordResult, Recorder};
+use recording::{InputDeviceInfo, InputMeter, RecordInfo, RecordResult, Recorder};
 use serde::Serialize;
 use session::{Session, Track};
 use tauri::{Manager, State};
@@ -460,13 +460,56 @@ fn estimate_duration_seconds(session: &Session) -> f64 {
 /// `count_in_secs` (sprint 569) is the metronome-only preamble before the take:
 /// the stream opens immediately (during the count-in) and `stop_recording` trims
 /// exactly that many seconds off the front so the take starts at `start_beat`.
+///
+/// `device` picks the input by name (sprint 572); a missing/absent name falls
+/// back to the system default. The standalone input meter is stopped first so
+/// the device isn't opened twice — the capture stream then feeds the same shared
+/// `InputLevel`, keeping the armed-track meter live through the take.
 #[tauri::command]
 fn start_recording(
     start_beat: f64,
     count_in_secs: Option<f64>,
+    device: Option<String>,
     recorder: State<'_, Recorder>,
+    meter: State<'_, InputMeter>,
 ) -> Result<RecordInfo, String> {
-    recorder.start(start_beat, count_in_secs.unwrap_or(0.0))
+    meter.stop();
+    recorder.start(
+        start_beat,
+        count_in_secs.unwrap_or(0.0),
+        device,
+        meter.shared_level(),
+    )
+}
+
+/// Enumerate the host's input devices (name + default flag) for the Rec-button
+/// device picker (sprint 572).
+#[tauri::command]
+fn list_input_devices() -> Result<Vec<InputDeviceInfo>, String> {
+    recording::list_input_devices()
+}
+
+/// Start a lightweight input-monitoring stream so the frontend meter can show
+/// live input level while a track is armed (no recording). Returns the device's
+/// native format. `device` is the chosen input name (or default).
+#[tauri::command]
+fn start_input_meter(
+    device: Option<String>,
+    meter: State<'_, InputMeter>,
+) -> Result<RecordInfo, String> {
+    meter.start(device)
+}
+
+/// Stop the input-monitoring stream and drop the level to silence.
+#[tauri::command]
+fn stop_input_meter(meter: State<'_, InputMeter>) {
+    meter.stop();
+}
+
+/// Current input peak (linear 0..1+), polled by the frontend meter.
+#[tauri::command]
+fn get_input_level(meter: State<'_, InputMeter>) -> f32 {
+    meter.level()
 }
 
 /// Stop the in-progress capture and write it to a WAV. `dir` is where the file
@@ -474,12 +517,21 @@ fn start_recording(
 /// falls back to a per-user recordings directory otherwise. Returns the written
 /// path plus the metadata needed to place and size an audio clip.
 #[tauri::command]
-fn stop_recording(dir: Option<String>, recorder: State<'_, Recorder>) -> Result<RecordResult, String> {
+fn stop_recording(
+    dir: Option<String>,
+    recorder: State<'_, Recorder>,
+    meter: State<'_, InputMeter>,
+) -> Result<RecordResult, String> {
     let dir = match dir {
         Some(d) if !d.trim().is_empty() => std::path::PathBuf::from(d),
         _ => default_recordings_dir(),
     };
-    recorder.stop(&dir)
+    let result = recorder.stop(&dir);
+    // The capture stream (which was feeding the shared level) is gone; drop the
+    // meter to silence. If the track is still armed the frontend re-opens the
+    // standalone monitor stream.
+    meter.stop();
+    result
 }
 
 /// Where recordings go when the project hasn't been saved yet (so there's no
@@ -497,6 +549,7 @@ pub fn run() {
             let engine = AudioEngine::new(handle).map_err(|e| e.to_string())?;
             app.manage(engine);
             app.manage(Recorder::default());
+            app.manage(InputMeter::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -522,6 +575,10 @@ pub fn run() {
             import_lace,
             start_recording,
             stop_recording,
+            list_input_devices,
+            start_input_meter,
+            stop_input_meter,
+            get_input_level,
             plugins::list_plugins,
             recents::recents_get,
             recents::recents_push,

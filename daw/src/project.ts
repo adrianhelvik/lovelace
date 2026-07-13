@@ -187,8 +187,53 @@ export interface RecordResult {
 export async function startRecording(
   startBeat: number,
   countInSecs = 0,
+  device: string | null = null,
 ): Promise<RecordInfo> {
-  return await invoke<RecordInfo>("start_recording", { startBeat, countInSecs });
+  return await invoke<RecordInfo>("start_recording", { startBeat, countInSecs, device });
+}
+
+/** One selectable audio input, for the Rec-button device picker (sprint 572). */
+export interface InputDevice {
+  name: string;
+  is_default: boolean;
+}
+
+/** Enumerate the host's audio input devices (name + default flag). Returns an
+ *  empty list outside the Tauri shell / on enumeration failure. */
+export async function listInputDevices(): Promise<InputDevice[]> {
+  try {
+    return await invoke<InputDevice[]>("list_input_devices");
+  } catch {
+    return [];
+  }
+}
+
+/** Start the lightweight input-monitoring stream so the meter shows live level
+ *  while a track is armed. `device` picks the input by name (or default). */
+export async function startInputMeter(device: string | null): Promise<void> {
+  try {
+    await invoke("start_input_meter", { device });
+  } catch {
+    /* no mic / no Tauri bridge — the meter just stays flat */
+  }
+}
+
+/** Stop the input-monitoring stream. */
+export async function stopInputMeter(): Promise<void> {
+  try {
+    await invoke("stop_input_meter");
+  } catch {
+    /* nothing running */
+  }
+}
+
+/** Poll the current input peak (linear 0..1+). 0 when nothing is monitoring. */
+export async function getInputLevel(): Promise<number> {
+  try {
+    return await invoke<number>("get_input_level");
+  } catch {
+    return 0;
+  }
 }
 
 /** Stop the in-progress capture and write it to a WAV. `dir` co-locates the

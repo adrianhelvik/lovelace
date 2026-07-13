@@ -26,7 +26,7 @@
 //! input+output latency and shift the clip earlier by that amount. See
 //! `RecordResult::latency_hint_ms` and the sprint doc's "Latency" section.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -62,6 +62,136 @@ pub fn count_in_trim_samples(count_in_secs: f64, sample_rate: u32, channels: u16
     }
     let frames = (count_in_secs * sample_rate as f64).round() as usize;
     frames * channels as usize
+}
+
+/// A shared, lock-free input-peak value (block peak, linear 0..1+). Written by
+/// whichever input stream is live — the metering stream when a track is merely
+/// *armed* (sprint 572), or the *recording* stream during a take (so the input
+/// device is never opened twice, which some drivers treat as exclusive) — and
+/// polled by the frontend meter via `get_input_level`.
+pub struct InputLevel {
+    /// Latest callback block's peak, stored as `f32` bits.
+    bits: AtomicU32,
+}
+
+impl Default for InputLevel {
+    fn default() -> Self {
+        Self {
+            bits: AtomicU32::new(0),
+        }
+    }
+}
+
+impl InputLevel {
+    /// Record the peak (max |sample|) of one callback block. The frontend polls
+    /// this and applies its own decay for a smooth meter, so we just overwrite
+    /// with the freshest block peak rather than holding a decaying value here.
+    pub fn observe_block(&self, block: &[f32]) {
+        let mut peak = 0.0f32;
+        for &s in block {
+            let a = s.abs();
+            if a > peak {
+                peak = a;
+            }
+        }
+        self.bits.store(peak.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Current input peak (linear).
+    pub fn load(&self) -> f32 {
+        f32::from_bits(self.bits.load(Ordering::Relaxed))
+    }
+
+    /// Force the level back to silence — called when metering/recording stops so
+    /// a stale peak doesn't linger on the frontend meter.
+    pub fn reset(&self) {
+        self.bits.store(0, Ordering::Relaxed);
+    }
+}
+
+/// One selectable input device, for the Rec-button device picker (sprint 572).
+#[derive(Clone, Debug, Serialize)]
+pub struct InputDeviceInfo {
+    pub name: String,
+    /// Whether this is the host's current default input device.
+    pub is_default: bool,
+}
+
+/// Choose which input device name to actually open, given the user's request,
+/// the devices that currently exist, and the host default. Pure so the fallback
+/// order is unit-tested without any hardware:
+///   1. the requested device, if it still exists;
+///   2. otherwise the host default, if present in the list;
+///   3. otherwise the first available device;
+///   4. otherwise `None` (no inputs at all).
+pub fn resolve_device_name(
+    requested: Option<&str>,
+    available: &[String],
+    default: Option<&str>,
+) -> Option<String> {
+    if let Some(req) = requested {
+        if available.iter().any(|n| n == req) {
+            return Some(req.to_string());
+        }
+    }
+    if let Some(def) = default {
+        if available.iter().any(|n| n == def) {
+            return Some(def.to_string());
+        }
+    }
+    available.first().cloned()
+}
+
+/// Enumerate the host's input devices (name + default flag) for the picker.
+pub fn list_input_devices() -> Result<Vec<InputDeviceInfo>, String> {
+    let host = cpal::default_host();
+    let default_name = host.default_input_device().and_then(|d| d.name().ok());
+    let devices = host
+        .input_devices()
+        .map_err(|e| format!("enumerate input devices: {e}"))?;
+    let mut out = Vec::new();
+    for d in devices {
+        if let Ok(name) = d.name() {
+            let is_default = default_name.as_deref() == Some(name.as_str());
+            out.push(InputDeviceInfo { name, is_default });
+        }
+    }
+    Ok(out)
+}
+
+/// Open the input device the user asked for, falling back to the default (and
+/// then the first available) via `resolve_device_name`. The named device might
+/// vanish between resolving its name and finding it (unplugged); we fall back to
+/// the default in that race rather than erroring.
+fn open_input_device(host: &cpal::Host, requested: Option<&str>) -> Result<cpal::Device, String> {
+    let default_name = host.default_input_device().and_then(|d| d.name().ok());
+    let available: Vec<String> = host
+        .input_devices()
+        .map(|it| it.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default();
+    let chosen = resolve_device_name(requested, &available, default_name.as_deref());
+    if let Some(name) = chosen {
+        if let Ok(mut devs) = host.input_devices() {
+            if let Some(d) = devs.find(|d| d.name().map(|n| n == name).unwrap_or(false)) {
+                return Ok(d);
+            }
+        }
+    }
+    host.default_input_device()
+        .ok_or_else(|| "no audio input device".to_string())
+}
+
+/// Resolve a device's default input config into the pieces stream-building needs.
+fn device_config(
+    device: &cpal::Device,
+) -> Result<(cpal::StreamConfig, cpal::SampleFormat, u32, u16), String> {
+    let supported = device
+        .default_input_config()
+        .map_err(|e| format!("default input config: {e}"))?;
+    let sample_rate = supported.sample_rate().0;
+    let channels = supported.channels();
+    let format = supported.sample_format();
+    Ok((supported.into(), format, sample_rate, channels))
 }
 
 /// Shared recorder state managed by Tauri. At most one capture runs at a time.
@@ -104,23 +234,21 @@ impl Recorder {
     /// preamble lasts: the stream opens *now* (at the start of the count-in) so
     /// it is already running when the boundary arrives, and `stop` trims exactly
     /// that many seconds off the front. Pass 0.0 when there is no count-in.
-    pub fn start(&self, start_beat: f64, count_in_secs: f64) -> Result<RecordInfo, String> {
+    pub fn start(
+        &self,
+        start_beat: f64,
+        count_in_secs: f64,
+        device_name: Option<String>,
+        level: Arc<InputLevel>,
+    ) -> Result<RecordInfo, String> {
         let mut guard = self.active.lock().map_err(|e| format!("recorder lock: {e}"))?;
         if guard.is_some() {
             return Err("already recording".to_string());
         }
 
         let host = cpal::default_host();
-        let device = host
-            .default_input_device()
-            .ok_or_else(|| "no audio input device".to_string())?;
-        let supported = device
-            .default_input_config()
-            .map_err(|e| format!("default input config: {e}"))?;
-        let sample_rate = supported.sample_rate().0;
-        let channels = supported.channels();
-        let sample_format = supported.sample_format();
-        let config: cpal::StreamConfig = supported.into();
+        let device = open_input_device(&host, device_name.as_deref())?;
+        let (config, sample_format, sample_rate, channels) = device_config(&device)?;
 
         let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -130,9 +258,19 @@ impl Recorder {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let cb_samples = samples.clone();
         let thread_stop = stop.clone();
+        let cb_level = level.clone();
 
         let join = std::thread::spawn(move || {
-            let stream = match build_input_stream(&device, &config, sample_format, cb_samples) {
+            // The capture stream both buffers the take *and* feeds the input
+            // meter, so an armed track's level keeps updating during a take
+            // without opening the device a second time (sprint 572).
+            let on_block = move |block: &[f32]| {
+                cb_level.observe_block(block);
+                if let Ok(mut buf) = cb_samples.lock() {
+                    buf.extend_from_slice(block);
+                }
+            };
+            let stream = match build_input_stream_with(&device, &config, sample_format, on_block) {
                 Ok(s) => s,
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
@@ -231,58 +369,169 @@ impl Recorder {
 }
 
 /// Build an input stream in whichever sample format the device defaults to,
-/// converting every incoming frame to `f32` in `[-1, 1]` and appending it to
-/// the shared buffer.
-fn build_input_stream(
+/// converting every incoming frame to `f32` in `[-1, 1]` and handing each
+/// callback block to `on_block`. Recording appends the block to its buffer (and
+/// updates the meter); the standalone meter just observes the peak.
+fn build_input_stream_with<F>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     format: cpal::SampleFormat,
-    samples: Arc<Mutex<Vec<f32>>>,
-) -> Result<cpal::Stream, String> {
+    mut on_block: F,
+) -> Result<cpal::Stream, String>
+where
+    F: FnMut(&[f32]) + Send + 'static,
+{
     let err_fn = |e| eprintln!("cpal input stream error: {e}");
     let build = match format {
-        cpal::SampleFormat::F32 => {
-            let s = samples;
-            device.build_input_stream(
-                config,
-                move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                    if let Ok(mut buf) = s.lock() {
-                        buf.extend_from_slice(data);
-                    }
-                },
-                err_fn,
-                None,
-            )
-        }
-        cpal::SampleFormat::I16 => {
-            let s = samples;
-            device.build_input_stream(
-                config,
-                move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                    if let Ok(mut buf) = s.lock() {
-                        buf.extend(data.iter().map(|&v| v as f32 / 32768.0));
-                    }
-                },
-                err_fn,
-                None,
-            )
-        }
-        cpal::SampleFormat::U16 => {
-            let s = samples;
-            device.build_input_stream(
-                config,
-                move |data: &[u16], _: &cpal::InputCallbackInfo| {
-                    if let Ok(mut buf) = s.lock() {
-                        buf.extend(data.iter().map(|&v| (v as f32 / 32768.0) - 1.0));
-                    }
-                },
-                err_fn,
-                None,
-            )
-        }
+        cpal::SampleFormat::F32 => device.build_input_stream(
+            config,
+            move |data: &[f32], _: &cpal::InputCallbackInfo| on_block(data),
+            err_fn,
+            None,
+        ),
+        cpal::SampleFormat::I16 => device.build_input_stream(
+            config,
+            move |data: &[i16], _: &cpal::InputCallbackInfo| {
+                let block: Vec<f32> = data.iter().map(|&v| v as f32 / 32768.0).collect();
+                on_block(&block);
+            },
+            err_fn,
+            None,
+        ),
+        cpal::SampleFormat::U16 => device.build_input_stream(
+            config,
+            move |data: &[u16], _: &cpal::InputCallbackInfo| {
+                let block: Vec<f32> = data.iter().map(|&v| (v as f32 / 32768.0) - 1.0).collect();
+                on_block(&block);
+            },
+            err_fn,
+            None,
+        ),
         other => return Err(format!("unsupported input sample format: {other:?}")),
     };
     build.map_err(|e| format!("build input stream: {e}"))
+}
+
+/// A live input-monitoring stream that keeps `InputLevel` updated without
+/// recording (sprint 572), so an armed singer can check their mic before a take.
+/// At most one runs at a time; `start_recording` stops it first (and the capture
+/// stream then feeds the same `InputLevel`) so the device is never double-opened.
+pub struct InputMeter {
+    level: Arc<InputLevel>,
+    active: Mutex<Option<MeterHandle>>,
+}
+
+struct MeterHandle {
+    stop: Arc<AtomicBool>,
+    join: JoinHandle<()>,
+    device_name: Option<String>,
+    sample_rate: u32,
+    channels: u16,
+}
+
+impl Default for InputMeter {
+    fn default() -> Self {
+        Self {
+            level: Arc::new(InputLevel::default()),
+            active: Mutex::new(None),
+        }
+    }
+}
+
+impl InputMeter {
+    /// The shared level, cloned into the recording stream so a take keeps the
+    /// meter alive without opening the device twice.
+    pub fn shared_level(&self) -> Arc<InputLevel> {
+        self.level.clone()
+    }
+
+    /// Current input peak (linear), polled by the frontend meter.
+    pub fn level(&self) -> f32 {
+        self.level.load()
+    }
+
+    /// Stop the monitoring stream (if any) and reset the level to silence.
+    pub fn stop(&self) {
+        if let Ok(mut guard) = self.active.lock() {
+            if let Some(h) = guard.take() {
+                h.stop.store(true, Ordering::Relaxed);
+                let _ = h.join.join();
+            }
+        }
+        self.level.reset();
+    }
+
+    /// Open a monitoring stream on `device_name` (or the default). Re-opening the
+    /// same device that's already monitoring is a no-op that returns its format.
+    pub fn start(&self, device_name: Option<String>) -> Result<RecordInfo, String> {
+        let mut guard = self.active.lock().map_err(|e| format!("meter lock: {e}"))?;
+        if let Some(h) = guard.as_ref() {
+            if h.device_name == device_name {
+                return Ok(RecordInfo {
+                    sample_rate: h.sample_rate,
+                    channels: h.channels,
+                });
+            }
+            // Switching devices: tear the old stream down first.
+            let h = guard.take().unwrap();
+            h.stop.store(true, Ordering::Relaxed);
+            let _ = h.join.join();
+        }
+        self.level.reset();
+
+        let host = cpal::default_host();
+        let device = open_input_device(&host, device_name.as_deref())?;
+        let (config, format, sample_rate, channels) = device_config(&device)?;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let thread_stop = stop.clone();
+        let level = self.level.clone();
+
+        let join = std::thread::spawn(move || {
+            let on_block = move |block: &[f32]| level.observe_block(block);
+            let stream = match build_input_stream_with(&device, &config, format, on_block) {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                    return;
+                }
+            };
+            if let Err(e) = stream.play() {
+                let _ = ready_tx.send(Err(format!("input stream play: {e}")));
+                return;
+            }
+            let _ = ready_tx.send(Ok(()));
+            while !thread_stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            drop(stream);
+        });
+
+        match ready_rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                let _ = join.join();
+                return Err(e);
+            }
+            Err(_) => {
+                let _ = join.join();
+                return Err("meter thread exited before signalling readiness".to_string());
+            }
+        }
+
+        *guard = Some(MeterHandle {
+            stop,
+            join,
+            device_name,
+            sample_rate,
+            channels,
+        });
+        Ok(RecordInfo {
+            sample_rate,
+            channels,
+        })
+    }
 }
 
 /// A collision-resistant, sortable file name for a fresh recording.
@@ -359,6 +608,55 @@ mod tests {
         assert_eq!(count_in_trim_samples(-1.0, 48_000, 2), 0);
         assert_eq!(count_in_trim_samples(1.0, 0, 2), 0);
         assert_eq!(count_in_trim_samples(1.0, 48_000, 0), 0);
+    }
+
+    /// Device-name fallback order (sprint 572): requested-if-present, else the
+    /// host default, else the first available, else nothing.
+    #[test]
+    fn resolve_device_name_fallback_order() {
+        let avail = vec![
+            "Built-in Microphone".to_string(),
+            "USB Audio".to_string(),
+            "Aggregate".to_string(),
+        ];
+        let default = Some("Built-in Microphone");
+
+        // Requested device exists → use it (even when it isn't the default).
+        assert_eq!(
+            resolve_device_name(Some("USB Audio"), &avail, default).as_deref(),
+            Some("USB Audio")
+        );
+        // Requested device gone (unplugged) → fall back to the default.
+        assert_eq!(
+            resolve_device_name(Some("Ghost Mic"), &avail, default).as_deref(),
+            Some("Built-in Microphone")
+        );
+        // No request → default.
+        assert_eq!(
+            resolve_device_name(None, &avail, default).as_deref(),
+            Some("Built-in Microphone")
+        );
+        // Default itself missing from the list → first available.
+        assert_eq!(
+            resolve_device_name(Some("Ghost Mic"), &avail, Some("Also Gone")).as_deref(),
+            Some("Built-in Microphone")
+        );
+        // No devices at all → None.
+        assert_eq!(resolve_device_name(Some("Anything"), &[], None), None);
+    }
+
+    /// `InputLevel` reports the block peak (max |sample|) and resets to silence.
+    #[test]
+    fn input_level_tracks_block_peak() {
+        let lvl = InputLevel::default();
+        assert_eq!(lvl.load(), 0.0);
+        lvl.observe_block(&[0.1, -0.7, 0.3, 0.2]);
+        assert!((lvl.load() - 0.7).abs() < 1e-6, "peak should be 0.7, got {}", lvl.load());
+        // A quieter block overwrites (frontend owns the decay, not the backend).
+        lvl.observe_block(&[0.05, -0.05]);
+        assert!((lvl.load() - 0.05).abs() < 1e-6, "got {}", lvl.load());
+        lvl.reset();
+        assert_eq!(lvl.load(), 0.0);
     }
 
     /// Stopping when nothing is recording is a clean error, not a panic.

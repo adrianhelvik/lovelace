@@ -33,6 +33,11 @@ import {
   saveProjectTo,
   startRecording,
   stopRecording,
+  listInputDevices,
+  startInputMeter,
+  stopInputMeter,
+  getInputLevel,
+  type InputDevice,
 } from "./project";
 import { recordedClip } from "./recordingClip";
 import {
@@ -41,6 +46,12 @@ import {
   scheduleCountInClicks,
   type CountInBars,
 } from "./countIn";
+import {
+  decayLevel,
+  meterActive,
+  backendMeterActive,
+  activeInputDevice,
+} from "./inputMeter";
 import {
   parseSampleEdit,
   nudgeSampleGain,
@@ -260,6 +271,60 @@ export default function App() {
   }
   onCleanup(teardownCountIn);
 
+  // --- Input device + live level meter (sprint 572) ----------------------
+  // A singer should be able to pick their mic and see it register *before*
+  // committing to a take. `inputDeviceName` is the chosen input (persisted in
+  // the workspace blob); `inputDevices` is the enumerated list for the picker;
+  // `inputLevel` is the smoothed peak driving the transport meter. The backend
+  // runs a lightweight monitor stream while armed, and the capture stream feeds
+  // the same level during a take (so the device is never opened twice).
+  const [inputDeviceName, setInputDeviceName] = createSignal<string | null>(null);
+  const [inputDevices, setInputDevices] = createSignal<InputDevice[]>([]);
+  const [inputLevel, setInputLevel] = createSignal(0);
+
+  /** Refresh the device list (called on mount and each time the Rec menu opens
+   *  so a just-plugged-in interface shows up). */
+  async function refreshInputDevices() {
+    setInputDevices(await listInputDevices());
+  }
+  void refreshInputDevices();
+
+  // Backend monitor stream: on while armed and not recording. During a take the
+  // capture stream feeds the level instead, so we must NOT also open the monitor
+  // (double-opening an input device is exclusive on some drivers).
+  createEffect(() => {
+    const run = backendMeterActive(armedTrackId() != null, recording());
+    const device = inputDeviceName();
+    if (run) void startInputMeter(device);
+    else void stopInputMeter();
+  });
+  onCleanup(() => void stopInputMeter());
+
+  // Poll the shared input peak while armed or recording, applying a peak-hold
+  // decay so the meter is smooth between polls. Idle → level snaps to 0.
+  const METER_POLL_MS = 33; // ~30 Hz, matching the mixer meters' rate
+  const METER_DECAY = 0.82; // per-poll fall-off for the peak hold
+  let inputMeterTimer: ReturnType<typeof setInterval> | undefined;
+  createEffect(() => {
+    const active = meterActive(armedTrackId() != null, recording());
+    if (inputMeterTimer !== undefined) {
+      clearInterval(inputMeterTimer);
+      inputMeterTimer = undefined;
+    }
+    if (!active) {
+      setInputLevel(0);
+      return;
+    }
+    inputMeterTimer = setInterval(() => {
+      void getInputLevel().then((lvl) =>
+        setInputLevel((prev) => decayLevel(prev, lvl, METER_DECAY)),
+      );
+    }, METER_POLL_MS);
+  });
+  onCleanup(() => {
+    if (inputMeterTimer !== undefined) clearInterval(inputMeterTimer);
+  });
+
   /** Toggle the record-arm on a track. Arming a track auto-selects it as the
    *  recording target; re-arming the armed track disarms it. Only one track is
    *  armed at a time (mirrors most DAWs' default single-input behaviour). */
@@ -309,7 +374,11 @@ export default function App() {
     try {
       // The stream opens now — during the count-in — so it's already running
       // when the boundary arrives. The backend trims `countSecs` off the front.
-      await startRecording(startBeat, countSecs);
+      await startRecording(
+        startBeat,
+        countSecs,
+        activeInputDevice(inputDeviceName(), inputDevices()),
+      );
     } catch (e) {
       showToast(`Couldn't start recording: ${String(e)}`, "error", 6000);
       return;
@@ -856,7 +925,11 @@ export default function App() {
           arrangementScrollLeft: number;
           arrangementScrollTop: number;
           browserWidth: number;
+          inputDeviceName: string | null;
         }>;
+        if (typeof ws.inputDeviceName === "string" || ws.inputDeviceName === null) {
+          setInputDeviceName(ws.inputDeviceName);
+        }
         if (typeof ws.showMixer === "boolean") setShowMixer(ws.showMixer);
         if (typeof ws.showBrowser === "boolean") setShowBrowser(ws.showBrowser);
         if (typeof ws.followPlayhead === "boolean") setFollowPlayhead(ws.followPlayhead);
@@ -898,6 +971,7 @@ export default function App() {
             arrangementScrollLeft: arrangementScrollLeft(),
             arrangementScrollTop: arrangementScrollTop(),
             browserWidth: browserWidth(),
+            inputDeviceName: inputDeviceName(),
           }),
         );
       } catch {
@@ -5819,6 +5893,11 @@ export default function App() {
         countInText={countInText()}
         countInBars={countInBars()}
         onChangeCountInBars={setCountInBars}
+        inputLevel={inputLevel()}
+        inputDevices={inputDevices()}
+        activeInputDevice={activeInputDevice(inputDeviceName(), inputDevices())}
+        onSelectInputDevice={(name) => setInputDeviceName(name)}
+        onRefreshInputDevices={() => void refreshInputDevices()}
         onToggleRecord={() => void handleToggleRecord()}
         onPlayStop={handlePlayStop}
         onPauseResume={() => {
