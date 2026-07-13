@@ -1,33 +1,106 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 
-import type { Session, WavPeaks } from "./types";
+import type { AutoPoint, EffectSpec, Note, Session } from "./types";
+import type { WavPeaks } from "./types";
 
 let cachedExtension: string | null = null;
 
-const FALLBACK_DEFAULT: Session = {
-  bpm: 120,
-  time_signature: [4, 4],
-  tracks: [
-    {
-      id: 1,
-      name: "lead",
-      instrument: "saw(@pitch) -> lpf(1000, 0.5)",
-      clips: [
-        {
-          id: 1,
-          start_bars: 0,
-          length_bars: 1,
-          notes: [
-            { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
-            { pitch: 64, start_beats: 1, length_beats: 1, velocity: 0.8 },
-            { pitch: 67, start_beats: 2, length_beats: 2, velocity: 0.8 },
-          ],
-        },
-      ],
-    },
-  ],
-};
+// ── The default / "New" song — "Copper Sunrise" (see the Rust
+// `default_session()` in src-tauri/src/project.rs, which is authoritative for
+// the real app; this mirror is only used outside Tauri, e.g. a dev-browser
+// visit). 16 bars of melodic house in F minor at 124 BPM, Fm–D♭–A♭–E♭.
+const n = (pitch: number, start: number, len: number, vel: number): Note => ({
+  pitch,
+  start_beats: start,
+  length_beats: len,
+  velocity: vel,
+});
+const fx = (kind: string, params: number[]): EffectSpec => ({ kind, params, enabled: true });
+
+function buildFallbackDefault(): Session {
+  const padNotes: Note[] = [
+    n(53, 0, 4, 0.62), n(56, 0, 4, 0.62), n(60, 0, 4, 0.62),
+    n(49, 4, 4, 0.62), n(53, 4, 4, 0.62), n(56, 4, 4, 0.62),
+    n(56, 8, 4, 0.62), n(60, 8, 4, 0.62), n(63, 8, 4, 0.62),
+    n(51, 12, 4, 0.62), n(55, 12, 4, 0.62), n(58, 12, 4, 0.62),
+  ];
+
+  const arpBar = (start: number, t: [number, number, number, number]): Note[] => {
+    const seq = [t[0], t[1], t[2], t[3], t[2], t[1], t[0], t[1]];
+    return seq.map((p, i) => n(p, start + i * 0.5, 0.5, i % 2 === 0 ? 0.5 : 0.42));
+  };
+  const arpNotes: Note[] = [
+    ...arpBar(0, [65, 68, 72, 77]),
+    ...arpBar(4, [61, 65, 68, 73]),
+    ...arpBar(8, [68, 72, 75, 80]),
+    ...arpBar(12, [63, 67, 70, 75]),
+  ];
+
+  const bassBar = (start: number, root: number): Note[] =>
+    [0.5, 1.5, 2.5, 3.5].map((o) => n(root, start + o, 0.5, 0.9));
+  const bassNotes: Note[] = [...bassBar(0, 41), ...bassBar(4, 37), ...bassBar(8, 44), ...bassBar(12, 39)];
+
+  const kickNotes: Note[] = [n(36, 0, 0.5, 0.98), n(36, 1, 0.5, 0.85), n(36, 2, 0.5, 0.9), n(36, 3, 0.5, 0.85)];
+  const hatNotes: Note[] = [n(72, 0.5, 0.25, 0.5), n(72, 1.5, 0.25, 0.55), n(72, 2.5, 0.25, 0.5), n(72, 3.5, 0.25, 0.6)];
+
+  const leadNotes: Note[] = [
+    n(72, 0, 1, 0.9), n(70, 1, 0.5, 0.72), n(68, 1.5, 0.5, 0.8), n(72, 2, 1, 0.85), n(68, 3, 1, 0.7),
+    n(65, 4, 1.5, 0.92), n(68, 5.5, 0.5, 0.68), n(73, 6, 1, 0.98), n(72, 7, 1, 0.8),
+    n(75, 8, 1, 0.96), n(72, 9, 0.5, 0.74), n(68, 9.5, 0.5, 0.8), n(70, 10, 1, 0.86), n(68, 11, 1, 0.7),
+    n(65, 12, 2, 0.9), n(68, 14, 1, 0.7), n(72, 15, 1, 0.86),
+  ];
+
+  const padPump: AutoPoint[] = [{ beat: 0, value: 0.5 }];
+  for (let beat = 8; beat < 64; beat++) {
+    padPump.push({ beat, value: 0.24 });
+    padPump.push({ beat: beat + 0.42, value: 0.52 });
+  }
+
+  return {
+    bpm: 124,
+    time_signature: [4, 4],
+    master_volume: 1.5,
+    swing: 0,
+    title: "Copper Sunrise",
+    master_effects: [fx("compress", [-8, 1.8, 0.01, 0.12]), fx("limit", [-0.5, 0.05])],
+    tracks: [
+      {
+        id: 1, name: "Kick", instrument: "kick(0.9)", volume: 0.95, color: "#e8563f",
+        clips: [{ id: 10, start_bars: 2, length_bars: 14, loop: true, notes: kickNotes }],
+      },
+      {
+        id: 2, name: "Bass", instrument: "saw(@pitch) -> lpf(420 + @velocity*600, 0.5)",
+        effects: [fx("drive", [0.3])], volume: 0.9, color: "#d99a3a",
+        clips: [{ id: 20, start_bars: 4, length_bars: 12, loop: true, notes: bassNotes }],
+      },
+      {
+        id: 3, name: "Pad", instrument: "supersaw(@pitch, 7, 18, 0.8)",
+        effects: [fx("lpf", [2200, 0.2]), fx("chorus", [0.3, 5.0, 0.3]), fx("reverb", [0.7, 0.25, 0.22])],
+        color: "#6a8cc7", automation: { volume: padPump },
+        clips: [{ id: 30, start_bars: 0, length_bars: 16, loop: true, notes: padNotes }],
+      },
+      {
+        id: 4, name: "Lead", instrument: "saw(@pitch) -> lpf(700 + @velocity*3200, 0.4)",
+        effects: [fx("delay", [0.3629, 0.28, 0.24]), fx("reverb", [0.6, 0.25, 0.18])],
+        volume: 0.72, pan: -0.1, color: "#c77dbb",
+        clips: [{ id: 40, start_bars: 8, length_bars: 8, loop: true, notes: leadNotes }],
+      },
+      {
+        id: 5, name: "Arp", instrument: "saw(@pitch)",
+        effects: [fx("hpf", [480, 0.1]), fx("delay", [0.1814, 0.3, 0.22]), fx("reverb", [0.5, 0.3, 0.16])],
+        volume: 0.42, pan: 0.22, color: "#5fb98e",
+        clips: [{ id: 50, start_bars: 0, length_bars: 16, loop: true, notes: arpNotes }],
+      },
+      {
+        id: 6, name: "Hats", instrument: "hat(0.05)", volume: 0.5, pan: -0.18, swing: 0.12, color: "#9aa0a6",
+        clips: [{ id: 60, start_bars: 2, length_bars: 14, loop: true, notes: hatNotes }],
+      },
+    ],
+  };
+}
+
+const FALLBACK_DEFAULT: Session = buildFallbackDefault();
 
 async function projectExtension(): Promise<string> {
   if (cachedExtension !== null) return cachedExtension;

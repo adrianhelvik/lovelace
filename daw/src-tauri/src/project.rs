@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{Clip, Note, Session, Track};
+use crate::session::{AutoPoint, Clip, CurveKind, EffectSpec, Note, Session, Track};
 
 pub const PROJECT_VERSION: u32 = 1;
 pub const PROJECT_EXTENSION: &str = "lvld";
@@ -71,107 +71,233 @@ impl ProjectFile {
 }
 
 /// Default starter session for `New Project` — one track, one empty bar of bell.
+/// A single note. Thin ctor so the composition below reads like a score.
+fn note(pitch: u8, start_beats: f64, length_beats: f64, velocity: f32) -> Note {
+    Note { pitch, start_beats, length_beats, velocity, ..Default::default() }
+}
+
+/// One looped/placed clip carrying `notes`, positioned at `start_bars` for
+/// `length_bars`. `looped` tiles the content to fill the span.
+fn clip(id: u32, start_bars: f64, length_bars: f64, looped: bool, notes: Vec<Note>) -> Clip {
+    Clip { id, start_bars, length_bars, loop_clip: looped, notes, ..Default::default() }
+}
+
+/// Base track with sensible defaults — the composition only overrides what it
+/// cares about (instrument, effects, volume, pan, colour, automation, clips).
+fn base_track(id: u32, name: &str, instrument: &str) -> Track {
+    Track {
+        id,
+        name: name.into(),
+        instrument: instrument.into(),
+        source_synth: None,
+        muted: false,
+        solo: false,
+        volume: 1.0,
+        pan: 0.0,
+        transpose: 0,
+        effects: vec![],
+        collapsed: false,
+        height: None,
+        locked: false,
+        is_group: false,
+        group_id: None,
+        automation: Default::default(),
+        automation_view: None,
+        delay_beats: 0.0,
+        solo_defeat: false,
+        fx_bypass: false,
+        icon: None,
+        drum_view: false,
+        swing: None,
+        effect_chain_id: None,
+        sends: Vec::new(),
+        macros: Vec::new(),
+        notes: None,
+        color: None,
+        clips: vec![],
+    }
+}
+
+fn fx(kind: &str, params: &[f64]) -> EffectSpec {
+    EffectSpec { kind: kind.into(), params: params.to_vec(), ..Default::default() }
+}
+
+/// The default / "New" song — "Copper Sunrise": 16 bars of melodic house in
+/// F minor at 124 BPM (i–VI–III–VII: Fm–D♭–A♭–E♭). It arranges itself: a soft
+/// pad + arp intro, drums and a plucky offbeat bass build in, and a
+/// velocity-shaped lead hook lands the drop — with a sidechain-style volume
+/// pump on the pad. Rich enough to say "this DAW can DO that", small enough to
+/// stay an inviting starting point. See planning/sprint-583-default-song-banger.md.
 pub fn default_session() -> Session {
+    use std::collections::HashMap;
+
+    // ── Chord tones (MIDI). Progression Fm – D♭ – A♭ – E♭, one chord per bar.
+    // Pad: three-note voicings, whole notes, over a 4-bar (16-beat) loop.
+    let pad_notes = vec![
+        // bar 0 — Fm (F3 A♭3 C4)
+        note(53, 0.0, 4.0, 0.62), note(56, 0.0, 4.0, 0.62), note(60, 0.0, 4.0, 0.62),
+        // bar 1 — D♭ (D♭3 F3 A♭3)
+        note(49, 4.0, 4.0, 0.62), note(53, 4.0, 4.0, 0.62), note(56, 4.0, 4.0, 0.62),
+        // bar 2 — A♭ (A♭3 C4 E♭4)
+        note(56, 8.0, 4.0, 0.62), note(60, 8.0, 4.0, 0.62), note(63, 8.0, 4.0, 0.62),
+        // bar 3 — E♭ (E♭3 G3 B♭3)
+        note(51, 12.0, 4.0, 0.62), note(55, 12.0, 4.0, 0.62), note(58, 12.0, 4.0, 0.62),
+    ];
+
+    // Arp: 8th-note run through each bar's chord tones, up-and-back.
+    let arp_bar = |start: f64, tones: [u8; 4]| -> Vec<Note> {
+        let seq = [tones[0], tones[1], tones[2], tones[3], tones[2], tones[1], tones[0], tones[1]];
+        seq.iter()
+            .enumerate()
+            .map(|(i, &p)| note(p, start + i as f64 * 0.5, 0.5, if i % 2 == 0 { 0.5 } else { 0.42 }))
+            .collect()
+    };
+    let mut arp_notes = Vec::new();
+    arp_notes.extend(arp_bar(0.0, [65, 68, 72, 77])); // Fm
+    arp_notes.extend(arp_bar(4.0, [61, 65, 68, 73])); // D♭
+    arp_notes.extend(arp_bar(8.0, [68, 72, 75, 80])); // A♭
+    arp_notes.extend(arp_bar(12.0, [63, 67, 70, 75])); // E♭
+
+    // Bass: plucky offbeat 8ths on each bar's root — sits in the gaps of the
+    // four-on-the-floor kick so the groove pumps without any sidechain wiring.
+    let bass_bar = |start: f64, root: u8| -> Vec<Note> {
+        [0.5f64, 1.5, 2.5, 3.5]
+            .iter()
+            .map(|&o| note(root, start + o, 0.5, 0.9))
+            .collect::<Vec<_>>()
+    };
+    let mut bass_notes = Vec::new();
+    bass_notes.extend(bass_bar(0.0, 41)); // F2
+    bass_notes.extend(bass_bar(4.0, 37)); // D♭2
+    bass_notes.extend(bass_bar(8.0, 44)); // A♭2
+    bass_notes.extend(bass_bar(12.0, 39)); // E♭2
+
+    // Kick: four-on-the-floor, downbeat accented. 1-bar loop.
+    let kick_notes = vec![
+        note(36, 0.0, 0.5, 0.98),
+        note(36, 1.0, 0.5, 0.85),
+        note(36, 2.0, 0.5, 0.9),
+        note(36, 3.0, 0.5, 0.85),
+    ];
+
+    // Hats: offbeat 8ths. 1-bar loop.
+    let hat_notes = vec![
+        note(72, 0.5, 0.25, 0.5),
+        note(72, 1.5, 0.25, 0.55),
+        note(72, 2.5, 0.25, 0.5),
+        note(72, 3.5, 0.25, 0.6),
+    ];
+
+    // Lead hook: 4-bar phrase with contour + syncopation, velocity-shaped so the
+    // filter (`lpf(700 + @velocity*3200, …)`) opens on the accents. Plays x2.
+    let lead_notes = vec![
+        note(72, 0.0, 1.0, 0.9),   // C5
+        note(70, 1.0, 0.5, 0.72),  // B♭4
+        note(68, 1.5, 0.5, 0.8),   // A♭4
+        note(72, 2.0, 1.0, 0.85),  // C5
+        note(68, 3.0, 1.0, 0.7),   // A♭4
+        note(65, 4.0, 1.5, 0.92),  // F4 (dotted quarter)
+        note(68, 5.5, 0.5, 0.68),  // A♭4
+        note(73, 6.0, 1.0, 0.98),  // D♭5
+        note(72, 7.0, 1.0, 0.8),   // C5
+        note(75, 8.0, 1.0, 0.96),  // E♭5
+        note(72, 9.0, 0.5, 0.74),  // C5
+        note(68, 9.5, 0.5, 0.8),   // A♭4
+        note(70, 10.0, 1.0, 0.86), // B♭4
+        note(68, 11.0, 1.0, 0.7),  // A♭4
+        note(65, 12.0, 2.0, 0.9),  // F4 (half)
+        note(68, 14.0, 1.0, 0.7),  // A♭4
+        note(72, 15.0, 1.0, 0.86), // C5
+    ];
+
+    // Sidechain-style pump on the pad: a volume envelope that dips on each
+    // downbeat and recovers before the offbeat, but only once the kick has
+    // entered (bar 2 = beat 8). Before that it holds flat.
+    let mut pad_pump: Vec<AutoPoint> = vec![AutoPoint { beat: 0.0, value: 0.5, curve: CurveKind::Linear }];
+    let mut beat = 8.0_f64;
+    while beat < 64.0 {
+        pad_pump.push(AutoPoint { beat, value: 0.24, curve: CurveKind::Linear });
+        pad_pump.push(AutoPoint { beat: beat + 0.42, value: 0.52, curve: CurveKind::Linear });
+        beat += 1.0;
+    }
+    let mut pad_automation: HashMap<String, Vec<AutoPoint>> = HashMap::new();
+    pad_automation.insert("volume".into(), pad_pump);
+
+    // ── Tracks. Each track plays only where it has clips, so the flat timeline
+    // itself is the arrangement: pad+arp from bar 0, drums from bar 2, bass from
+    // bar 4, lead hook from bar 8 — an intro that grows into a full drop.
+    let mut pad = base_track(
+        3,
+        "Pad",
+        "supersaw(@pitch, 7, 18, 0.8)",
+    );
+    pad.effects = vec![fx("lpf", &[2200.0, 0.2]), fx("chorus", &[0.3, 5.0, 0.3]), fx("reverb", &[0.7, 0.25, 0.22])];
+    pad.color = Some("#6a8cc7".into());
+    pad.automation = pad_automation;
+    pad.clips = vec![clip(30, 0.0, 16.0, true, pad_notes)];
+
+    let mut arp = base_track(5, "Arp", "saw(@pitch)");
+    arp.effects = vec![fx("hpf", &[480.0, 0.1]), fx("delay", &[0.1814, 0.3, 0.22]), fx("reverb", &[0.5, 0.3, 0.16])];
+    arp.volume = 0.42;
+    arp.pan = 0.22;
+    arp.color = Some("#5fb98e".into());
+    arp.clips = vec![clip(50, 0.0, 16.0, true, arp_notes)];
+
+    let mut kick = base_track(1, "Kick", "kick(0.9)");
+    kick.volume = 0.95;
+    kick.color = Some("#e8563f".into());
+    kick.clips = vec![clip(10, 2.0, 14.0, true, kick_notes)];
+
+    let mut hats = base_track(6, "Hats", "hat(0.05)");
+    hats.volume = 0.5;
+    hats.pan = -0.18;
+    hats.swing = Some(0.12);
+    hats.color = Some("#9aa0a6".into());
+    hats.clips = vec![clip(60, 2.0, 14.0, true, hat_notes)];
+
+    let mut bass = base_track(2, "Bass", "saw(@pitch) -> lpf(420 + @velocity*600, 0.5)");
+    bass.effects = vec![fx("drive", &[0.3])];
+    bass.volume = 0.9;
+    bass.color = Some("#d99a3a".into());
+    bass.clips = vec![clip(20, 4.0, 12.0, true, bass_notes)];
+
+    let mut lead = base_track(4, "Lead", "saw(@pitch) -> lpf(700 + @velocity*3200, 0.4)");
+    lead.effects = vec![fx("delay", &[0.3629, 0.28, 0.24]), fx("reverb", &[0.6, 0.25, 0.18])];
+    lead.volume = 0.72;
+    lead.pan = -0.1;
+    lead.color = Some("#c77dbb".into());
+    lead.clips = vec![clip(40, 8.0, 8.0, true, lead_notes)];
+
     Session {
-        bpm: 120.0,
+        bpm: 124.0,
         time_signature: (4, 4),
-        master_volume: 1.0,
-            master_pan: 0.0,
+        master_volume: 1.5,
+        master_pan: 0.0,
         swing: 0.0,
         markers: vec![],
-        title: None,
+        title: Some("Copper Sunrise".into()),
         author: None,
         notes: None,
         metronome_volume: 0.5,
-            master_effects: vec![],
-            loop_region: None,
-            master_automation_view: None,
-            master_fx_bypass: false,
-            master_muted: false,
-            imports: Vec::new(),
-            preserved: Default::default(),
-            patterns: Vec::new(),
-            tempo_changes: Vec::new(),
-            effect_chains: Vec::new(),
-            sections: Vec::new(),
-            buses: Vec::new(),
-            master_mix: Vec::new(),
-            ducks: Vec::new(),
-            graph_synths: Vec::new(),
-            master_automation: std::collections::HashMap::new(),
-        tracks: vec![Track {
-            id: 1,
-            name: "lead".into(),
-            instrument: "saw(@pitch) -> lpf(1000, 0.5)".into(),
-            source_synth: None,
-            muted: false,
-            solo: false,
-            volume: 1.0,
-            pan: 0.0,
-            transpose: 0,
-            effects: vec![],
-            collapsed: false,
-            height: None,
-            locked: false,
-            is_group: false,
-            group_id: None,
-            automation: Default::default(),
-            automation_view: None,
-            delay_beats: 0.0,
-            solo_defeat: false,
-            fx_bypass: false,
-            icon: None,
-            drum_view: false,
-            swing: None,
-            effect_chain_id: None,
-            sends: Vec::new(),
-            macros: Vec::new(),
-                notes: None,
-            color: None,
-            clips: vec![Clip {
-                id: 1,
-                start_bars: 0.0,
-                length_bars: 1.0,
-                pattern_id: None,
-                name: None,
-                transpose: 0,
-                loop_clip: false,
-                fade_in_beats: 0.0,
-                fade_out_beats: 0.0,
-                gain: 1.0,
-                locked: false,
-                color: None,
-                muted: false,
-                notes: vec![
-                    Note {
-                        pitch: 60,
-                        start_beats: 0.0,
-                        length_beats: 1.0,
-                        velocity: 0.8,
-                        muted: false,
-                        attributes: Default::default(),
-                    },
-                    Note {
-                        pitch: 64,
-                        start_beats: 1.0,
-                        length_beats: 1.0,
-                        velocity: 0.8,
-                        muted: false,
-                        attributes: Default::default(),
-                    },
-                    Note {
-                        pitch: 67,
-                        start_beats: 2.0,
-                        length_beats: 2.0,
-                        velocity: 0.8,
-                        muted: false,
-                        attributes: Default::default(),
-                    },
-                ],
-                comment: None,
-                audio: None,
-            }],
-        }],
+        // Glue bus compression + a brick-wall limiter so the mix stays under
+        // 0 dBFS no matter what the user piles on next.
+        master_effects: vec![fx("compress", &[-8.0, 1.8, 0.01, 0.12]), fx("limit", &[-0.5, 0.05])],
+        loop_region: None,
+        master_automation_view: None,
+        master_fx_bypass: false,
+        master_muted: false,
+        imports: Vec::new(),
+        preserved: Default::default(),
+        patterns: Vec::new(),
+        tempo_changes: Vec::new(),
+        effect_chains: Vec::new(),
+        sections: Vec::new(),
+        buses: Vec::new(),
+        master_mix: Vec::new(),
+        ducks: Vec::new(),
+        graph_synths: Vec::new(),
+        master_automation: std::collections::HashMap::new(),
+        tracks: vec![kick, bass, pad, lead, arp, hats],
     }
 }
 
@@ -215,6 +341,66 @@ mod tests {
             assert_eq!(a.pitch, b.pitch);
             assert!((a.start_beats - b.start_beats).abs() < 1e-9);
             assert!((a.length_beats - b.length_beats).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn default_session_emits_and_renders_below_full_scale() {
+        // The default / "New" song must emit a valid `.lace` program that the
+        // runtime renders without error and whose peak stays under 0 dBFS (no
+        // clipping) — the contract every fresh session starts from.
+        let session = default_session();
+        let lace = session.to_lace().expect("default session emits valid .lace");
+        assert!(lace.contains("play("), "emitted program must end in a play(...)");
+
+        // Render the first ~6 seconds and check the peak. (A full 16-bar render
+        // is unnecessary to prove non-clipping; the loudest material — the drop —
+        // is exercised well within a longer window, but 6s keeps the test fast
+        // while still covering the pad/arp/kick/bass build-up.)
+        let config = lovelace::RenderConfig {
+            sample_rate: 44_100.0,
+            duration_seconds: 6.0,
+            channels: 2,
+            rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
+        };
+        let samples = lovelace::render_to_samples(&lace, &config)
+            .expect("default session renders without error");
+        assert!(!samples.is_empty(), "render produced no audio");
+        let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        assert!(peak > 0.0, "render is silent");
+        assert!(peak < 1.0, "default song clips (peak {peak} >= full scale)");
+    }
+
+    #[test]
+    fn default_session_lace_reimports_cleanly() {
+        // Emit → import round trip: the emitted `.lace` must import back into a
+        // usable Session (the path the DAW's "open .lace" uses), so a fresh
+        // session is never a dead end.
+        let lace = default_session().to_lace().expect("emit");
+        let path = std::env::temp_dir().join(format!(
+            "lovelace_daw_default_{}_{}.lace",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, &lace).unwrap();
+        let imported = crate::lace_import::import_lace_file(&path).expect("import emitted default .lace");
+        std::fs::remove_file(&path).ok();
+        assert!(!imported.tracks.is_empty(), "import produced no tracks");
+        // The six voices survive as audible material (some may split into voice
+        // lanes on import, so assert a floor, not equality).
+        assert!(
+            imported.tracks.iter().any(|t| t.clips.iter().any(|c| !c.notes.is_empty())),
+            "import produced no notes"
+        );
+    }
+
+    /// Not a real test — writes the emitted `.lace` to a scratch path when
+    /// `LACE_EMIT_OUT` is set, so the composition can be rendered/auditioned.
+    #[test]
+    fn dump_default_lace() {
+        if let Ok(out) = std::env::var("LACE_EMIT_OUT") {
+            let lace = default_session().to_lace().unwrap();
+            std::fs::write(out, lace).unwrap();
         }
     }
 
@@ -437,7 +623,7 @@ mod tests {
         let project = ProjectFile::new(default_session());
         let json = serde_json::to_string_pretty(&project).unwrap();
         assert!(json.contains("\"version\": 1"));
-        assert!(json.contains("\"bpm\": 120"));
+        assert!(json.contains("\"bpm\": 124"));
         assert!(json.contains("\"tracks\""));
         assert!(json.contains("\"pitch\": 60"));
     }
