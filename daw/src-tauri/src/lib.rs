@@ -1,6 +1,7 @@
 mod audio;
 mod lace_import;
 mod midi;
+mod midi_input;
 mod plugins;
 mod project;
 mod recents;
@@ -9,10 +10,11 @@ mod session;
 
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
 use project::{default_session, ProjectFile, PROJECT_EXTENSION};
+use midi_input::MidiListener;
 use recording::{InputDeviceInfo, InputMeter, RecordInfo, RecordResult, Recorder};
 use serde::Serialize;
 use session::{Session, Track};
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 /// Resolve and stamp the session's plugin imports in place, so the subsequent
 /// `to_lace()` emits the `from "…" import { … }` lines for whatever plugin
@@ -512,6 +514,32 @@ fn get_input_level(meter: State<'_, InputMeter>) -> f32 {
     meter.level()
 }
 
+/// Enumerate the host's MIDI input ports (names) for the Rec-button port picker
+/// (sprint 573).
+#[tauri::command]
+fn list_midi_inputs() -> Result<Vec<String>, String> {
+    midi_input::list_midi_inputs()
+}
+
+/// Start listening for live MIDI on `port` (or the first available), forwarding
+/// note-on/note-off to the frontend over the `midi://event` Tauri event. The
+/// frontend voices the armed track's instrument and captures a take. Returns the
+/// name of the port actually opened. Re-opening the same port is a no-op.
+#[tauri::command]
+fn start_midi_input(
+    app: AppHandle,
+    port: Option<String>,
+    listener: State<'_, MidiListener>,
+) -> Result<String, String> {
+    listener.start(app, port)
+}
+
+/// Stop the live MIDI-input listener (close the port).
+#[tauri::command]
+fn stop_midi_input(listener: State<'_, MidiListener>) {
+    listener.stop();
+}
+
 /// Stop the in-progress capture and write it to a WAV. `dir` is where the file
 /// lands — the frontend passes the saved project's folder when there is one, or
 /// falls back to a per-user recordings directory otherwise. Returns the written
@@ -550,6 +578,7 @@ pub fn run() {
             app.manage(engine);
             app.manage(Recorder::default());
             app.manage(InputMeter::default());
+            app.manage(MidiListener::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -579,6 +608,9 @@ pub fn run() {
             start_input_meter,
             stop_input_meter,
             get_input_level,
+            list_midi_inputs,
+            start_midi_input,
+            stop_midi_input,
             plugins::list_plugins,
             recents::recents_get,
             recents::recents_push,

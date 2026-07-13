@@ -236,6 +236,37 @@ export async function getInputLevel(): Promise<number> {
   }
 }
 
+/** Enumerate the host's MIDI input ports (names) for the Rec-button port picker
+ *  (sprint 573). Returns an empty list outside Tauri / on enumeration failure. */
+export async function listMidiInputs(): Promise<string[]> {
+  try {
+    return await invoke<string[]>("list_midi_inputs");
+  } catch {
+    return [];
+  }
+}
+
+/** Start listening for live MIDI on `port` (or the first available). The backend
+ *  forwards note events over the `midi://event` Tauri event. Returns the name of
+ *  the port that actually opened, or `null` if none could be opened (no ports /
+ *  no Tauri bridge) — callers treat that as "no live MIDI". */
+export async function startMidiInput(port: string | null): Promise<string | null> {
+  try {
+    return await invoke<string>("start_midi_input", { port });
+  } catch {
+    return null;
+  }
+}
+
+/** Stop the live MIDI-input listener (close the port). */
+export async function stopMidiInput(): Promise<void> {
+  try {
+    await invoke("stop_midi_input");
+  } catch {
+    /* nothing listening / no Tauri bridge */
+  }
+}
+
 /** Stop the in-progress capture and write it to a WAV. `dir` co-locates the
  *  file with the saved project when available; pass `null` to let the backend
  *  use its per-user recordings folder. */

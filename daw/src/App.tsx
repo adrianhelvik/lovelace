@@ -37,9 +37,19 @@ import {
   startInputMeter,
   stopInputMeter,
   getInputLevel,
+  listMidiInputs,
+  startMidiInput,
+  stopMidiInput,
   type InputDevice,
 } from "./project";
 import { recordedClip } from "./recordingClip";
+import { createNotePreview } from "./preview";
+import {
+  activeMidiPort,
+  recordedMidiClip,
+  type MidiEvent,
+  type TimedMidiEvent,
+} from "./midiInput";
 import {
   countInSeconds,
   countInLabel,
@@ -325,6 +335,106 @@ export default function App() {
     if (inputMeterTimer !== undefined) clearInterval(inputMeterTimer);
   });
 
+  // --- Live MIDI keyboard input (sprint 573) -----------------------------
+  // Playing an attached MIDI controller sounds the **armed** track's
+  // instrument (the same track a take lands on — mic *or* MIDI: whichever you
+  // play produces its own clip). The backend forwards note-on/note-off over the
+  // `midi://event` Tauri event; here we voice them through the same browser note
+  // preview the piano roll uses (osc + filter + ADSR, velocity-sensitive,
+  // polyphonic), sustained until note-off. While a take is rolling the events
+  // are also captured, timestamped against the transport clock, into a MIDI clip
+  // (quantize OFF — exact beats; the piano roll's quantize tooling can tidy up).
+  const [midiInputs, setMidiInputs] = createSignal<string[]>([]);
+  const [midiInputPort, setMidiInputPort] = createSignal<string | null>(null);
+  const [midiActive, setMidiActive] = createSignal(false);
+  // The App-owned preview voice bank for live MIDI play (separate from the piano
+  // roll's own, which only sounds while that view is open).
+  const midiPreview = createNotePreview();
+  // Pitches currently held down on the controller → 0..1 velocity, reconciled
+  // into the preview on every event (polyphonic; note-off releases one pitch).
+  const heldMidi = new Map<number, number>();
+  // The take buffer: timed events captured while `recording()` is true, plus the
+  // beat the capture began (its clip origin). Reset at the start of each take.
+  let midiTakeEvents: TimedMidiEvent[] = [];
+  let midiTakeStartBeat = 0;
+  let midiActivityTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Blink the copper MIDI-activity dot for a beat on each note event. */
+  function pingMidiActivity() {
+    setMidiActive(true);
+    if (midiActivityTimer !== undefined) clearTimeout(midiActivityTimer);
+    midiActivityTimer = setTimeout(() => setMidiActive(false), 150);
+  }
+
+  async function refreshMidiInputs() {
+    setMidiInputs(await listMidiInputs());
+  }
+  void refreshMidiInputs();
+
+  /** Point the live-MIDI preview at the armed track's instrument, so played
+   *  notes take its osc/filter/envelope (re-runs when the instrument changes). */
+  createEffect(() => {
+    const s = session();
+    const id = armedTrackId();
+    const tr = id != null ? s?.tracks.find((t) => t.id === id) : undefined;
+    midiPreview.setInstrument(tr?.instrument ?? "");
+  });
+
+  /** Open the MIDI port while a track is armed (mirrors the mic monitor); close
+   *  it and release any held voices when disarmed or the port changes. */
+  createEffect(() => {
+    const armed = armedTrackId() != null;
+    const port = midiInputPort();
+    if (armed) {
+      void startMidiInput(port);
+    } else {
+      void stopMidiInput();
+      heldMidi.clear();
+      midiPreview.stopAll();
+    }
+  });
+  onCleanup(() => {
+    void stopMidiInput();
+    if (midiActivityTimer !== undefined) clearTimeout(midiActivityTimer);
+    midiPreview.dispose();
+  });
+
+  /** Handle one live MIDI note event: sound it on the armed track's instrument
+   *  and, if a take is rolling, capture it (with a transport-beat stamp). */
+  function handleMidiEvent(ev: MidiEvent) {
+    if (armedTrackId() == null) return; // nothing armed → nothing to play
+    pingMidiActivity();
+    if (ev.kind === "on") {
+      heldMidi.set(ev.note, Math.max(0, Math.min(1, ev.velocity / 127)));
+    } else {
+      heldMidi.delete(ev.note);
+    }
+    midiPreview.setSounding(new Map(heldMidi));
+    // Capture into the take only once real capture is live (post count-in),
+    // stamping the arrival beat off the transport clock — quantize is off, so we
+    // store the exact beat and let the piano roll quantize later if wanted.
+    if (recording()) {
+      midiTakeEvents.push({
+        kind: ev.kind,
+        note: ev.note,
+        velocity: ev.velocity,
+        beat: transport.positionBeats(bpm()),
+      });
+    }
+  }
+
+  let midiUnlisten: (() => void) | null = null;
+  onMount(async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    try {
+      midiUnlisten = await listen<MidiEvent>("midi://event", (e) =>
+        handleMidiEvent(e.payload),
+      );
+    } catch {
+      // Outside the Tauri shell — no live MIDI bridge; the app still runs.
+    }
+  });
+  onCleanup(() => midiUnlisten?.());
+
   /** Toggle the record-arm on a track. Arming a track auto-selects it as the
    *  recording target; re-arming the armed track disarms it. Only one track is
    *  armed at a time (mirrors most DAWs' default single-input behaviour). */
@@ -366,6 +476,10 @@ export default function App() {
       return;
     }
     const startBeat = transport.positionBeats(bpm());
+    // A MIDI take shares the same origin as the mic take (the count-in
+    // boundary); reset the capture buffer so a previous take doesn't leak in.
+    midiTakeStartBeat = startBeat;
+    midiTakeEvents = [];
     const bpb = s.time_signature[0];
     // A count-in only makes sense from a standstill; if we're already rolling,
     // ride the current position (punch-in) with no count-in.
@@ -437,40 +551,80 @@ export default function App() {
       clearInterval(recordTimer);
       recordTimer = undefined;
     }
+    // Freeze the take's end beat and MIDI buffer *before* the awaits below (the
+    // transport keeps rolling; a late event mustn't slip into the next take).
+    const endBeat = transport.positionBeats(bpm());
+    const takeEvents = midiTakeEvents;
+    midiTakeEvents = [];
     setRecording(false);
+    // Release any voices still held on the controller when the take stops.
+    heldMidi.clear();
+    midiPreview.stopAll();
     const s = session();
-    let result;
+    // The mic side may fail (no input device) while a MIDI take still succeeds —
+    // don't let a mic error discard the played notes. `result` stays null then.
+    let result = null;
     try {
       result = await stopRecording(projectDir(projectPath()));
     } catch (e) {
-      showToast(`Recording failed: ${String(e)}`, "error", 6000);
-      return;
+      if (takeEvents.length === 0) {
+        showToast(`Recording failed: ${String(e)}`, "error", 6000);
+        return;
+      }
     }
     if (!s) return;
     const target = armedTrackId() ?? s.tracks.find((t) => !t.is_group)?.id ?? null;
     if (target == null) return;
-    if (result.duration_secs <= 0) {
-      showToast("Recording captured no audio", "warn");
+    const bpb = s.time_signature[0];
+
+    // An armed track captures whatever you played: a MIDI clip from the
+    // controller and/or an audio clip from the mic. Ids are drawn fresh for
+    // each so they never collide.
+    const existingIds = s.tracks.flatMap((t) => t.clips.map((c) => c.id));
+    const clipsToAdd: Clip[] = [];
+    const selectIds: number[] = [];
+    let midiNotes = 0;
+
+    if (takeEvents.length > 0) {
+      const midiId = nextId([...existingIds, ...clipsToAdd.map((c) => c.id)]);
+      const midiClip = recordedMidiClip(midiId, takeEvents, midiTakeStartBeat, endBeat, bpb);
+      if (midiClip) {
+        clipsToAdd.push(midiClip);
+        selectIds.push(midiId);
+        midiNotes = midiClip.notes.length;
+      }
+    }
+    if (result && result.duration_secs > 0) {
+      const audioId = nextId([...existingIds, ...clipsToAdd.map((c) => c.id)]);
+      clipsToAdd.push(recordedClip(audioId, result, s.bpm, bpb));
+      selectIds.push(audioId);
+    }
+
+    if (clipsToAdd.length === 0) {
+      showToast("Recording captured nothing", "warn");
       return;
     }
-    const bpb = s.time_signature[0];
-    const newId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
-    const clip = recordedClip(newId, result, s.bpm, bpb);
+
     history.beginTransaction();
     setSession((cur) =>
       cur
         ? {
             ...cur,
             tracks: cur.tracks.map((t) =>
-              t.id === target ? { ...t, clips: [...t.clips, clip] } : t,
+              t.id === target ? { ...t, clips: [...t.clips, ...clipsToAdd] } : t,
             ),
           }
         : cur,
     );
-    selectClips([newId]);
+    selectClips(selectIds);
     transport.invalidateRender();
-    void maybeFetchClipPeaks(newId, clip.audio!);
-    showToast(`Recorded ${result.duration_secs.toFixed(1)}s take`, "info");
+    for (const c of clipsToAdd) {
+      if (c.audio) void maybeFetchClipPeaks(c.id, c.audio);
+    }
+    const parts: string[] = [];
+    if (midiNotes > 0) parts.push(`${midiNotes} note${midiNotes === 1 ? "" : "s"}`);
+    if (result && result.duration_secs > 0) parts.push(`${result.duration_secs.toFixed(1)}s audio`);
+    showToast(`Recorded ${parts.join(" + ")}`, "info");
   }
 
   /** Cached waveform thumbnails per track id, keyed by the file path so a
@@ -926,9 +1080,13 @@ export default function App() {
           arrangementScrollTop: number;
           browserWidth: number;
           inputDeviceName: string | null;
+          midiInputPort: string | null;
         }>;
         if (typeof ws.inputDeviceName === "string" || ws.inputDeviceName === null) {
           setInputDeviceName(ws.inputDeviceName);
+        }
+        if (typeof ws.midiInputPort === "string" || ws.midiInputPort === null) {
+          setMidiInputPort(ws.midiInputPort);
         }
         if (typeof ws.showMixer === "boolean") setShowMixer(ws.showMixer);
         if (typeof ws.showBrowser === "boolean") setShowBrowser(ws.showBrowser);
@@ -972,6 +1130,7 @@ export default function App() {
             arrangementScrollTop: arrangementScrollTop(),
             browserWidth: browserWidth(),
             inputDeviceName: inputDeviceName(),
+            midiInputPort: midiInputPort(),
           }),
         );
       } catch {
@@ -5898,6 +6057,11 @@ export default function App() {
         activeInputDevice={activeInputDevice(inputDeviceName(), inputDevices())}
         onSelectInputDevice={(name) => setInputDeviceName(name)}
         onRefreshInputDevices={() => void refreshInputDevices()}
+        midiInputs={midiInputs()}
+        activeMidiInput={activeMidiPort(midiInputPort(), midiInputs())}
+        onSelectMidiInput={(name) => setMidiInputPort(name)}
+        onRefreshMidiInputs={() => void refreshMidiInputs()}
+        midiActive={midiActive()}
         onToggleRecord={() => void handleToggleRecord()}
         onPlayStop={handlePlayStop}
         onPauseResume={() => {

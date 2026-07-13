@@ -90,6 +90,17 @@ interface Props {
   /** Re-enumerate devices — called as the Rec menu opens so hot-plugged
    *  interfaces appear. */
   onRefreshInputDevices: () => void;
+  /** Enumerated MIDI input ports for the Rec-button port picker (sprint 573). */
+  midiInputs: string[];
+  /** Name of the MIDI port that would actually open (the checked item). */
+  activeMidiInput: string | null;
+  /** Choose a MIDI input port (from the Rec button's context menu). */
+  onSelectMidiInput: (name: string) => void;
+  /** Re-enumerate MIDI ports — called as the Rec menu opens. */
+  onRefreshMidiInputs: () => void;
+  /** True for a beat on each incoming live MIDI note — drives the copper
+   *  activity dot next to Rec while a track is armed. */
+  midiActive: boolean;
   /** Start / stop microphone recording (the transport record button). */
   onToggleRecord: () => void;
   /** Pause / resume — hold the playhead in place. Mirrors the `P` shortcut. */
@@ -301,6 +312,7 @@ export default function TransportBar(props: Props): JSX.Element {
             e.preventDefault();
             // Re-enumerate so a just-plugged-in interface shows up next open.
             props.onRefreshInputDevices();
+            props.onRefreshMidiInputs();
             const opt = (bars: 0 | 1 | 2, label: string) =>
               menuItem(label, () => props.onChangeCountInBars(bars), {
                 hint: props.countInBars === bars ? "✓" : undefined,
@@ -315,6 +327,16 @@ export default function TransportBar(props: Props): JSX.Element {
                     ),
                   )
                 : [menuItem("No input devices found", () => {}, { disabled: true })];
+            const midiItems =
+              props.midiInputs.length > 0
+                ? props.midiInputs.map((name) =>
+                    menuItem(
+                      name,
+                      () => props.onSelectMidiInput(name),
+                      { hint: props.activeMidiInput === name ? "✓" : undefined },
+                    ),
+                  )
+                : [menuItem("No MIDI inputs found", () => {}, { disabled: true })];
             openContextMenu(e, [
               opt(0, "Count-in: None"),
               opt(1, "Count-in: 1 bar"),
@@ -322,6 +344,9 @@ export default function TransportBar(props: Props): JSX.Element {
               menuSeparator,
               menuItem("Input device", () => {}, { disabled: true }),
               ...deviceItems,
+              menuSeparator,
+              menuItem("MIDI input", () => {}, { disabled: true }),
+              ...midiItems,
             ]);
           }}
           title={
@@ -356,6 +381,22 @@ export default function TransportBar(props: Props): JSX.Element {
             <span>Rec</span>
           </Show>
         </button>
+        {/* Live MIDI-activity dot — copper, brightening for a beat on each note
+            event from an attached controller (sprint 573). Only meaningful while
+            a track is armed (the armed track's instrument is what plays). */}
+        <Show when={props.recordArmed}>
+          <span
+            class="inline-block w-1.5 h-1.5 rounded-full transition-opacity duration-100"
+            classList={{
+              "bg-(--color-accent-bright)": props.midiActive,
+              "opacity-100": props.midiActive,
+              "bg-(--color-accent)": !props.midiActive,
+              "opacity-30": !props.midiActive,
+            }}
+            title="Live MIDI input — blinks on note events from your controller"
+            aria-label="MIDI activity"
+          />
+        </Show>
         {/* Live input meter — visible while a track is armed or a take is in
             flight, so a singer can check their mic before/while committing.
             Horizontal peak bar with a peak-hold decay (App owns the smoothing);
