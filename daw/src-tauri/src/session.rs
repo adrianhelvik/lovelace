@@ -1851,7 +1851,7 @@ impl Session {
             buf.push_str(&format!(
                 "pattern {} = {{\n  r:{}\n}}\n\n",
                 gap_ident(ticks),
-                beats_to_dur(beats)?
+                beats_to_dur_quantized(beats)
             ));
         }
 
@@ -2875,7 +2875,7 @@ fn allocate_voice_lanes(events: Vec<NoteEvent>) -> Vec<Vec<NoteEvent>> {
 /// gaps, the notes, and a trailing rest out to `total_song_beats`.
 fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String, EmitError> {
     if lane.is_empty() {
-        return Ok(format!("r:{}", beats_to_dur(total_song_beats)?));
+        return Ok(format!("r:{}", beats_to_dur_quantized(total_song_beats)));
     }
     const EPS: f64 = 1e-6;
     let mut parts = Vec::with_capacity(lane.len() * 2 + 1);
@@ -2885,9 +2885,9 @@ fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String
         // stray overlap nudges the note later rather than panicking.
         let start = ev.start.max(cursor);
         if start > cursor + EPS {
-            parts.push(format!("r:{}", beats_to_dur(start - cursor)?));
+            parts.push(format!("r:{}", beats_to_dur_quantized(start - cursor)));
         }
-        let dur = beats_to_dur(ev.length)?;
+        let dur = beats_to_dur_quantized(ev.length);
         // Tier 1.2: a single note's velocity + extra attributes share one
         // `(velocity: …, name: …)` suffix (`note_or_chord_token` does the same
         // for the shared-pattern path).
@@ -2895,7 +2895,7 @@ fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String
         cursor = start + ev.length;
     }
     if cursor + EPS < total_song_beats {
-        parts.push(format!("r:{}", beats_to_dur(total_song_beats - cursor)?));
+        parts.push(format!("r:{}", beats_to_dur_quantized(total_song_beats - cursor)));
     }
     Ok(parts.join(" >> "))
 }
@@ -2995,11 +2995,11 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
             return None; // overlap — needs real lane splitting
         }
         if start > cursor + EPS {
-            let dur = beats_to_dur(start - cursor).ok()?;
+            let dur = beats_to_dur_quantized(start - cursor);
             parts.push(format!("r:{}", dur));
         }
         pitches.sort_unstable();
-        let dur = beats_to_dur(length).ok()?;
+        let dur = beats_to_dur_quantized(length);
         parts.push(note_or_chord_token(&pitches, &dur, velocity, &attributes));
         cursor = start + length;
     }
@@ -3008,12 +3008,10 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
         if length_beats <= EPS {
             return None;
         }
-        return Some(format!("r:{}", beats_to_dur(length_beats).ok()?));
+        return Some(format!("r:{}", beats_to_dur_quantized(length_beats)));
     }
     if cursor + EPS < length_beats {
-        if let Ok(dur) = beats_to_dur(length_beats - cursor) {
-            parts.push(format!("r:{}", dur));
-        }
+        parts.push(format!("r:{}", beats_to_dur_quantized(length_beats - cursor)));
     }
     Some(parts.join(" >> "))
 }
@@ -3086,6 +3084,57 @@ fn beats_to_dur(beats: f64) -> Result<String, EmitError> {
         }
     }
     Err(EmitError::UnsupportedDuration(beats))
+}
+
+/// Emit-path duration formatter that **never fails**. A legal `Note.length_beats`
+/// (or rest gap) can be any finite positive f64 — free-drag, humanize, and
+/// MIDI-recorded notes routinely land off the representable grid (e.g. 0.45
+/// beats). The strict [`beats_to_dur`] *rejects* those with
+/// `EmitError::UnsupportedDuration`, which would fail the ENTIRE emit — breaking
+/// playback / save-as-`.lace` for a session the model happily stores. Here we
+/// quantize at the boundary:
+///
+/// - already-representable values pass through **byte-identically** (the strict
+///   function succeeds first, so triplets, dotted notes, etc. are untouched);
+/// - anything else snaps to the **closest** representable note/ratio (checking
+///   the integer note form and every supported ratio denominator, picking the
+///   globally nearest);
+/// - degenerate lengths (zero, negative, NaN, ±inf) clamp to the **smallest**
+///   representable duration, `4/256 = 1/64` beat.
+///
+/// The round trip therefore lands within one quantization step (≤ 1/128 beat).
+fn beats_to_dur_quantized(beats: f64) -> String {
+    // Fast path: exactly representable values emit byte-identically to today.
+    if let Ok(s) = beats_to_dur(beats) {
+        return s;
+    }
+    // Smallest representable duration: ratio 1/256 whole-note = 1/64 beat.
+    const MIN_BEATS: f64 = 4.0 / 256.0;
+    let min_dur = || beats_to_dur(MIN_BEATS).expect("min duration is representable");
+    if !beats.is_finite() || beats <= MIN_BEATS {
+        return min_dur();
+    }
+    // Gather representable candidates near `beats` and keep the closest: the
+    // integer note form N = round(4/beats), plus one per ratio denominator.
+    let mut best: Option<(f64, f64)> = None; // (candidate_beats, distance)
+    let mut consider = |cand: f64| {
+        if cand > 0.0 && cand.is_finite() {
+            let d = (cand - beats).abs();
+            if best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((cand, d));
+            }
+        }
+    };
+    let n = (4.0 / beats).round();
+    if n >= 1.0 {
+        consider(4.0 / n);
+    }
+    for &den in &[2u32, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 256] {
+        let num = (beats / 4.0 * den as f64).round().max(1.0);
+        consider(num / den as f64 * 4.0);
+    }
+    let cand = best.map_or(MIN_BEATS, |(c, _)| c);
+    beats_to_dur(cand).unwrap_or_else(|_| min_dur())
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
@@ -3868,6 +3917,98 @@ mod tests {
                 "{b} beats emitted as {emitted:?} reads back as {round_tripped} beats",
             );
         }
+    }
+
+    // ---- Sprint 584a: emit never fails on legal (off-grid) note durations ----
+
+    #[test]
+    fn quantized_matches_strict_for_representable_durations() {
+        // Every value the strict emitter accepts must emit BYTE-IDENTICALLY
+        // through the quantizing wrapper (regression guard on the fast path).
+        for &b in &[
+            0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 1.0 / 3.0, 2.0 / 3.0, 1.0 / 6.0,
+            1.0 / 12.0, 3.0 / 4.0, 4.0 / 256.0,
+        ] {
+            assert_eq!(
+                beats_to_dur(b).unwrap(),
+                beats_to_dur_quantized(b),
+                "quantized emit diverged from strict for {b} beats",
+            );
+        }
+    }
+
+    #[test]
+    fn quantized_off_grid_duration_emits_nearest() {
+        // 0.45 beats is NOT representable (strict rejects it), but the wrapper
+        // must emit the nearest representable duration, not fail.
+        assert!(beats_to_dur(0.45).is_err(), "0.45 beats must be off-grid");
+        let s = beats_to_dur_quantized(0.45);
+        let got = parse_dur_to_beats(&s);
+        // Nearest representable is 29/256 whole-note = 0.453125 beats; the round
+        // trip must land within one quantization step (1/128 beat).
+        assert!(
+            (got - 0.45).abs() <= 1.0 / 128.0 + 1e-9,
+            "0.45 beats emitted as {s:?} → {got} beats, too far",
+        );
+    }
+
+    #[test]
+    fn quantized_never_fails_on_extreme_or_degenerate_values() {
+        // Degenerate lengths clamp to the smallest representable duration; huge
+        // and tiny finite values must not panic.
+        let min = beats_to_dur(4.0 / 256.0).unwrap();
+        assert_eq!(beats_to_dur_quantized(0.0), min);
+        assert_eq!(beats_to_dur_quantized(-3.0), min);
+        assert_eq!(beats_to_dur_quantized(f64::NAN), min);
+        assert_eq!(beats_to_dur_quantized(f64::INFINITY), min);
+        // Tiny and huge but finite: must produce *something* without panicking
+        // (1e-9 is strictly representable as an absurd-but-valid 1/4e9 note).
+        let _ = beats_to_dur_quantized(1e-9);
+        let _ = beats_to_dur_quantized(1e6);
+        let _ = beats_to_dur_quantized(1e18);
+    }
+
+    #[test]
+    fn quantized_round_trip_within_one_step() {
+        // Sweep arbitrary off-grid durations; each must round-trip to within one
+        // quantization step of the original.
+        let mut b = 0.07_f64;
+        while b < 12.0 {
+            let s = beats_to_dur_quantized(b);
+            let got = parse_dur_to_beats(&s);
+            assert!(
+                (got - b).abs() <= 1.0 / 128.0 + 1e-9,
+                "{b} beats emitted as {s:?} → {got} beats, beyond one step",
+            );
+            b += 0.13;
+        }
+    }
+
+    #[test]
+    fn off_grid_note_and_start_emit_without_error() {
+        // A note at an off-grid START and with an off-grid LENGTH used to fail
+        // the whole emit (rest gap + note both go through beats_to_dur). Now the
+        // session must emit successfully.
+        let mut session = three_note_session();
+        session.tracks[0].clips[0].notes = vec![Note {
+            pitch: 60,
+            start_beats: 0.45,   // off-grid onset → off-grid leading rest
+            length_beats: 0.45,  // off-grid duration
+            velocity: 0.8,
+            muted: false,
+            attributes: std::collections::BTreeMap::new(),
+        }];
+        let lace = session.to_lace().expect("off-grid note must emit, not fail");
+        // The program must actually render through the real runtime.
+        let cfg = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: None,
+        };
+        let samples = render_to_samples(&lace, &cfg)
+            .unwrap_or_else(|e| panic!("off-grid render: {e}\n--- emitted ---\n{lace}"));
+        assert!(!samples.is_empty(), "off-grid session should render audio");
     }
 
     #[test]
