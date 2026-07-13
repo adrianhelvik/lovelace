@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 
-import type { Session } from "./types";
+import type { Session, WavPeaks } from "./types";
 
 let cachedExtension: string | null = null;
 
@@ -147,13 +147,15 @@ export async function readWavDuration(path: string): Promise<number | null> {
 
 /** Read a WAV's peak envelope at `path`, downsampled to `buckets` points.
  *  Each value is the per-bucket absolute-max amplitude, clamped to [0, 1].
- *  Returns `null` on any error (callers fall back to no waveform). */
+ *  Returns separate L/R lanes for a stereo source (`right` is set) and a single
+ *  lane for mono (`right` is `null`). Returns `null` on any error (callers fall
+ *  back to no waveform). */
 export async function readWavPeaks(
   path: string,
   buckets: number,
-): Promise<number[] | null> {
+): Promise<WavPeaks | null> {
   try {
-    return await invoke<number[]>("read_wav_peaks", { path, buckets });
+    return await invoke<WavPeaks>("read_wav_peaks", { path, buckets });
   } catch (_) {
     return null;
   }

@@ -1,3 +1,13 @@
+/** A downsampled waveform peak envelope for an audio source, split by channel.
+ *  `left` is always present (for a mono source it is the single channel). `right`
+ *  is set only for a stereo source, letting the arrangement draw two mirrored
+ *  lanes (L on top, R on bottom); a mono source leaves it `null` and draws one
+ *  combined lane. Mirrors the Rust `WavPeaks { left, right }`. */
+export interface WavPeaks {
+  left: number[];
+  right: number[] | null;
+}
+
 export interface Note {
   pitch: number;
   start_beats: number;

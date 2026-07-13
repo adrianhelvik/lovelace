@@ -29,7 +29,7 @@ use lovelace::ast::{
 use lovelace::lexer::{Accidental, NoteName};
 use lovelace::Parser;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::session::{
     Bus, Clip, Duck, EffectSpec, MasterMixEntry, Note, PreservedKind, PreservedLace,
@@ -46,7 +46,11 @@ pub fn import_lace_file<P: AsRef<Path>>(path: P) -> Result<Session, String> {
         return Err(format!("parse errors: {}", msgs.join("; ")));
     }
     let program = parse.ast.ok_or_else(|| "parser produced no AST".to_string())?;
-    Importer::new(&source).import(&program)
+    let mut importer = Importer::new(&source);
+    // Base directory for resolving relative `file("…")` paths (so a whole-take
+    // audio clip can read the WAV's true duration on import).
+    importer.base_dir = path.as_ref().parent().map(|p| p.to_path_buf());
+    importer.import(&program)
 }
 
 /// Collected note event (intermediate form, before being bundled into Clips).
@@ -127,6 +131,10 @@ struct Importer<'a> {
     /// value source-text + out), populated alongside the verbatim preserved
     /// region so a future node-graph UI can read/edit it.
     graph_synths: Vec<crate::session::GraphSynth>,
+    /// Directory of the `.lace` file being imported, used to resolve relative
+    /// `file("…")` sample paths so a whole-take audio clip can read the WAV's
+    /// true duration. `None` when importing from an in-memory source string.
+    base_dir: Option<PathBuf>,
 }
 
 impl<'a> Importer<'a> {
@@ -146,6 +154,7 @@ impl<'a> Importer<'a> {
             pattern_ids: HashMap::new(),
             preserved: PreservedLace::default(),
             graph_synths: Vec::new(),
+            base_dir: None,
         }
     }
 
@@ -786,14 +795,21 @@ impl<'a> Importer<'a> {
             // (in seconds) when present: the audio plays one source-second per
             // real-second, so `length_bars = (end - start) / seconds_per_bar`.
             // This is how an edge-trim (which writes a `trim(...)` window) round-
-            // trips its length — the whole-take default stays 1 bar because the
-            // WAV's true duration isn't known without loading it.
+            // trips its length. A whole-take clip (no `trim` window) instead reads
+            // the WAV header's duration directly so it imports at its natural
+            // length; if the file can't be read it falls back to 1 bar.
+            let seconds_per_bar = (60.0 / bpm) * beats_per_bar;
             let length_bars = match trim_window_secs(&src) {
-                Some((ts, te)) if te > ts => {
-                    let seconds_per_bar = (60.0 / bpm) * beats_per_bar;
-                    ((te - ts) / seconds_per_bar).max(0.0625)
-                }
-                _ => 1.0,
+                Some((ts, te)) if te > ts => ((te - ts) / seconds_per_bar).max(0.0625),
+                _ => match self
+                    .sample_file_path(&src)
+                    .and_then(|p| wav_duration_secs(&p))
+                {
+                    Some(dur) if dur > 0.0 && seconds_per_bar > 0.0 => {
+                        (dur / seconds_per_bar).max(0.0625)
+                    }
+                    _ => 1.0,
+                },
             };
             let clip = Clip {
                 id: self.next_clip_id(),
@@ -1219,6 +1235,21 @@ impl<'a> Importer<'a> {
         let beats = self.time_to_beats(&time.node, beats_per_bar)?;
         fx_rev.reverse();
         Some((name, beats, volume, pan, fx_rev))
+    }
+
+    /// Resolve the `file("…")` path inside a sample-source expression to an
+    /// absolute path on disk. A relative path is resolved against the `.lace`
+    /// file's directory (`base_dir`); an absolute path is used as-is. `None`
+    /// when the expression has no `file("…")` or there is no base directory to
+    /// resolve a relative path against.
+    fn sample_file_path(&self, src: &str) -> Option<PathBuf> {
+        let raw = file_path_arg(src)?;
+        let p = Path::new(&raw);
+        if p.is_absolute() {
+            Some(p.to_path_buf())
+        } else {
+            self.base_dir.as_ref().map(|dir| dir.join(p))
+        }
     }
 
     /// Build a pure-audio Track (empty instrument; holds only audio clips).
@@ -1822,6 +1853,58 @@ fn trim_window_secs(expr: &str) -> Option<(f64, f64)> {
         }
         search = at + 4;
     }
+}
+
+/// Extract the string literal inside the first `file("…")` call in a
+/// sample-source expression. Tolerates outer wrappers (`trim(file("…"), …)`,
+/// `normalize(file("…"))`, …) since it just scans for the `file("` token as a
+/// call head. Returns the unescaped path, or `None` when there is no `file("…")`.
+fn file_path_arg(expr: &str) -> Option<String> {
+    let bytes = expr.as_bytes();
+    let mut search = 0usize;
+    loop {
+        let rel = expr[search..].find("file(")?;
+        let at = search + rel;
+        let ok_prefix = at == 0 || !{
+            let p = bytes[at - 1];
+            p.is_ascii_alphanumeric() || p == b'_'
+        };
+        if ok_prefix {
+            // Skip whitespace to the opening quote of the first argument.
+            let mut i = at + 5;
+            while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'"' {
+                i += 1;
+                let mut out = String::new();
+                while i < bytes.len() {
+                    let c = bytes[i] as char;
+                    if c == '\\' && i + 1 < bytes.len() {
+                        out.push(bytes[i + 1] as char);
+                        i += 2;
+                        continue;
+                    } else if c == '"' {
+                        return Some(out);
+                    }
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        search = at + 5;
+    }
+}
+
+/// Read a WAV file's duration in seconds from its header. `None` on any read /
+/// format error (a missing file, a non-WAV, a zero sample rate) so the caller
+/// can fall back gracefully.
+fn wav_duration_secs(path: &Path) -> Option<f64> {
+    let sample = lovelace::audio::sample::SampleData::load_wav(path).ok()?;
+    if sample.sample_rate == 0 {
+        return None;
+    }
+    Some(sample.length_samples as f64 / sample.sample_rate as f64)
 }
 
 /// True if the expression tree contains a `random(…)` / `randomInt(…)` /
@@ -3851,5 +3934,107 @@ play(demo)
                 c.audio
             );
         }
+    }
+
+    /// Build a minimal mono 16-bit PCM WAV of `secs` seconds (silent frames are
+    /// fine — only the header duration is read) and write it to `path`.
+    fn write_silent_wav(path: &std::path::Path, secs: f64) {
+        let sr = 44100u32;
+        let frames = (sr as f64 * secs) as usize;
+        let data_len = (frames * 2) as u32; // mono, 2 bytes/sample
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // mono
+        bytes.extend_from_slice(&sr.to_le_bytes());
+        bytes.extend_from_slice(&(sr * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.extend(std::iter::repeat(0u8).take(data_len as usize));
+        std::fs::write(path, &bytes).unwrap();
+    }
+
+    /// A whole-take audio clip (a `file("…")` with NO `trim` window) must import
+    /// at the WAV's real duration: a 4 s take at 120 BPM / 4/4 (2 s/bar) → 2 bars.
+    /// The relative `file("…")` path resolves against the `.lace` file's dir.
+    #[test]
+    fn whole_take_clip_length_reads_wav_duration() {
+        let dir = std::env::temp_dir().join(format!("lovelace_wholetake_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_silent_wav(&dir.join("take.wav"), 4.0);
+        let lace = dir.join("song.lace");
+        std::fs::write(
+            &lace,
+            "sample clip_0 = file(\"take.wav\")\n\
+             section main {\n\
+               clip_0 at beat(0)\n\
+             }\n\
+             song s { structure { main } }\n\
+             play(s)\n",
+        )
+        .unwrap();
+
+        let session = import_lace_file(&lace).unwrap();
+        let clip = session
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.audio.is_some())
+            .expect("audio clip");
+        assert!(
+            (clip.length_bars - 2.0).abs() < 1e-6,
+            "expected 2-bar length from a 4 s whole take, got {}",
+            clip.length_bars
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A whole-take clip whose `file("…")` is missing on disk must fall back to
+    /// the 1-bar default gracefully (no error, no panic).
+    #[test]
+    fn whole_take_clip_missing_file_falls_back_to_one_bar() {
+        let dir = std::env::temp_dir().join(format!("lovelace_missing_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lace = dir.join("song.lace");
+        std::fs::write(
+            &lace,
+            "sample clip_0 = file(\"nope.wav\")\n\
+             section main {\n\
+               clip_0 at beat(0)\n\
+             }\n\
+             song s { structure { main } }\n\
+             play(s)\n",
+        )
+        .unwrap();
+
+        let session = import_lace_file(&lace).unwrap();
+        let clip = session
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.audio.is_some())
+            .expect("audio clip");
+        assert!(
+            (clip.length_bars - 1.0).abs() < 1e-9,
+            "missing file should keep the 1-bar fallback, got {}",
+            clip.length_bars
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_path_arg_extracts_the_path() {
+        assert_eq!(file_path_arg("file(\"v.wav\")").as_deref(), Some("v.wav"));
+        assert_eq!(
+            file_path_arg("trim(file(\"sub/take.wav\"), 0, 3)").as_deref(),
+            Some("sub/take.wav")
+        );
+        assert_eq!(file_path_arg("saw(440hz)"), None);
     }
 }

@@ -1,7 +1,8 @@
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
-import type { Clip as ClipModel } from "../types";
+import type { Clip as ClipModel, WavPeaks } from "../types";
 import { MIN_CLIP_BARS, snapToGrid } from "../snap";
 import { identifyChord } from "../chords";
+import { sliceWindow } from "../waveform";
 
 const RESIZE_HANDLE_PX = 6;
 
@@ -62,9 +63,10 @@ interface Props {
   /** Per-bucket peak envelope (0..1) when the parent track is a sample
    *  instrument. When set, Clip renders a waveform thumbnail in place of
    *  the note-preview rectangles (matches Ableton/Bitwig sample-clip
-   *  display). Length doesn't have to match anything — it's stretched to
-   *  fit the clip width. */
-  samplePeaks?: number[];
+   *  display). A stereo source (`right` set) draws two mirrored lanes (L on
+   *  top, R on bottom); mono draws a single combined lane. Length doesn't
+   *  have to match anything — it's stretched to fit the clip width. */
+  samplePeaks?: WavPeaks;
   /** For a trimmed audio clip, the fraction [start, end] (0..1) of the source
    *  waveform the clip retains. When set, only that slice of `samplePeaks` is
    *  drawn (stretched to fill the clip), so a trimmed clip shows just its kept
@@ -193,16 +195,18 @@ export default function Clip(props: Props): JSX.Element {
     return out;
   });
 
+  // Is there any waveform to draw? (a non-empty left lane).
+  const hasWaveform = () => {
+    const p = props.samplePeaks;
+    return !!p && p.left.length > 0;
+  };
   // The peaks actually drawn: the whole source envelope, or — for a trimmed
-  // audio clip — just the retained [start, end] slice, stretched to fill.
-  const windowPeaks = createMemo(() => {
+  // audio clip — just the retained [start, end] slice, stretched to fill. Both
+  // lanes slice identically so a stereo clip stays L/R-aligned.
+  const windowPeaks = createMemo<WavPeaks>(() => {
     const peaks = props.samplePeaks;
-    if (!peaks || peaks.length === 0) return peaks ?? [];
-    const w = props.sampleWindow;
-    if (!w) return peaks;
-    const lo = Math.max(0, Math.min(peaks.length, Math.floor(w.start * peaks.length)));
-    const hi = Math.max(lo + 1, Math.min(peaks.length, Math.ceil(w.end * peaks.length)));
-    return peaks.slice(lo, hi);
+    if (!peaks || peaks.left.length === 0) return peaks ?? { left: [], right: null };
+    return sliceWindow(peaks, props.sampleWindow);
   });
 
   function onBodyPointerDown(e: PointerEvent) {
@@ -479,7 +483,7 @@ export default function Clip(props: Props): JSX.Element {
       </button>
       <div class="absolute inset-x-1 bottom-1 top-5 pointer-events-none">
         <Show
-          when={props.samplePeaks && props.samplePeaks.length > 0}
+          when={hasWaveform()}
           fallback={
             <svg
               class="w-full h-full block"
@@ -518,25 +522,65 @@ export default function Clip(props: Props): JSX.Element {
           }
         >
           {/* Sample waveform thumbnail — symmetric vertical bars per peak
-              bucket. Matches the convention Ableton / Bitwig / FL Studio
-              use for audio clips. */}
-          <svg
-            class="w-full h-full block"
-            viewBox={`0 0 ${Math.max(1, windowPeaks().length)} 2`}
-            preserveAspectRatio="none"
+              bucket. A mono source draws one lane mirrored about the centre; a
+              stereo source draws two mirrored lanes (L on top, R on bottom),
+              each about its own mid-line, so the L/R image is legible. Matches
+              the convention Ableton / Bitwig / FL Studio use for audio clips. */}
+          <Show
+            when={windowPeaks().right}
+            fallback={
+              <svg
+                class="w-full h-full block"
+                viewBox={`0 0 ${Math.max(1, windowPeaks().left.length)} 2`}
+                preserveAspectRatio="none"
+              >
+                <For each={windowPeaks().left}>
+                  {(p, i) => (
+                    <rect
+                      x={i()}
+                      y={1 - p}
+                      width={1}
+                      height={Math.max(0.02, p * 2)}
+                      fill="rgba(255,255,255,0.55)"
+                    />
+                  )}
+                </For>
+              </svg>
+            }
           >
-            <For each={windowPeaks()}>
-              {(p, i) => (
-                <rect
-                  x={i()}
-                  y={1 - p}
-                  width={1}
-                  height={Math.max(0.02, p * 2)}
-                  fill="rgba(255,255,255,0.55)"
-                />
-              )}
-            </For>
-          </svg>
+            {(right) => (
+              <svg
+                class="w-full h-full block"
+                // Height 4: top lane [0,2] mirrored about y=1, bottom lane [2,4]
+                // mirrored about y=3, with a hairline gap at the centre (y=2).
+                viewBox={`0 0 ${Math.max(1, windowPeaks().left.length)} 4`}
+                preserveAspectRatio="none"
+              >
+                <For each={windowPeaks().left}>
+                  {(p, i) => (
+                    <rect
+                      x={i()}
+                      y={1 - p}
+                      width={1}
+                      height={Math.max(0.02, p * 2)}
+                      fill="rgba(255,255,255,0.6)"
+                    />
+                  )}
+                </For>
+                <For each={right()}>
+                  {(p, i) => (
+                    <rect
+                      x={i()}
+                      y={3 - p}
+                      width={1}
+                      height={Math.max(0.02, p * 2)}
+                      fill="rgba(255,255,255,0.42)"
+                    />
+                  )}
+                </For>
+              </svg>
+            )}
+          </Show>
         </Show>
       </div>
       {/* Edge resize handles (hidden on locked tracks). Left edge trims/extends

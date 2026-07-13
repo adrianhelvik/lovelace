@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, type JSX } from "solid-js";
-import type { AutoPoint, EffectSpec, Marker, Section, Session, TempoChange, Track } from "../types";
+import type { AutoPoint, EffectSpec, Marker, Section, Session, TempoChange, Track, WavPeaks } from "../types";
 import { sessionLengthBeats } from "../types";
 import { SNAP_OPTIONS } from "../snap";
 import Ruler from "./Ruler";
@@ -181,8 +181,8 @@ interface Props {
   /** Optional accessor returning a peak envelope for the given track's
    *  sample (for `file("…")` instruments). Returns `undefined` for
    *  non-sample tracks. */
-  samplePeaks?: (trackId: number) => number[] | undefined;
-  clipPeaks?: (clipId: number) => number[] | undefined;
+  samplePeaks?: (trackId: number) => WavPeaks | undefined;
+  clipPeaks?: (clipId: number) => WavPeaks | undefined;
   /** Per-clip retained-source window (fraction) for trimmed audio clips. */
   clipWindow?: (clipId: number) => { start: number; end: number } | undefined;
   /** Tempo in BPM — passed through so the track context menu can render the

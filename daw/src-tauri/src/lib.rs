@@ -72,42 +72,63 @@ fn read_wav_duration(path: String) -> Result<f64, String> {
     Ok(sample.length_samples as f64 / sample.sample_rate as f64)
 }
 
-/// Read a WAV and return a peak envelope downsampled to `buckets` points.
-/// Each value is the per-bucket absolute-max amplitude, clamped to [0, 1].
-/// Used by the DAW's arrangement to render a waveform thumbnail on sample
-/// clips. `buckets` is clamped to [16, 1024] to bound cost.
-#[tauri::command]
-fn read_wav_peaks(path: String, buckets: u32) -> Result<Vec<f32>, String> {
-    let sample = lovelace::audio::sample::SampleData::load_wav(std::path::Path::new(&path))
-        .map_err(|e| format!("failed to read WAV: {e}"))?;
-    let n = (buckets.clamp(16, 1024)) as usize;
-    if sample.length_samples == 0 || sample.buffer.is_empty() {
-        return Ok(vec![0.0; n]);
-    }
-    let channels = sample.channels.max(1) as usize;
-    let frames = sample.length_samples;
+/// A downsampled peak envelope for a WAV, split by channel. `left` is always
+/// present (for mono it is the single channel; for stereo it is L). `right` is
+/// `Some` only for a stereo (2+ channel) source and carries the R envelope, so
+/// the DAW can draw two mirrored lanes; mono sources leave it `None` and the
+/// clip draws a single combined lane. (Serialised to `{left, right}` for the
+/// frontend.)
+#[derive(Serialize)]
+struct WavPeaks {
+    left: Vec<f32>,
+    right: Option<Vec<f32>>,
+}
+
+/// Compute a per-bucket absolute-max envelope for one channel `c` of an
+/// interleaved `channels`-channel buffer, downsampled to `n` buckets. Values
+/// are clamped to [0, 1].
+fn channel_peaks(buffer: &[f32], frames: usize, channels: usize, c: usize, n: usize) -> Vec<f32> {
     let mut peaks = vec![0.0f32; n];
     for (i, peak) in peaks.iter_mut().enumerate() {
-        // Frame range for this bucket.
         let start = (i * frames) / n;
         let end = (((i + 1) * frames) / n).max(start + 1).min(frames);
         let mut m = 0.0_f32;
         for f in start..end {
-            // Combined peak envelope: the loudest of any channel in the frame.
-            // With stereo clips now preserving their L/R image through playback
-            // (sprint 564), a per-channel max reflects the true peak the
-            // listener hears better than a mean, which would understate a
-            // hard-panned or out-of-phase moment. For mono this is just |s|.
-            for c in 0..channels {
-                let idx = f * channels + c;
-                if let Some(&s) = sample.buffer.get(idx) {
-                    m = m.max(s.abs());
-                }
+            if let Some(&s) = buffer.get(f * channels + c) {
+                m = m.max(s.abs());
             }
         }
         *peak = m.min(1.0);
     }
-    Ok(peaks)
+    peaks
+}
+
+/// Read a WAV and return a peak envelope downsampled to `buckets` points.
+/// Each value is the per-bucket absolute-max amplitude, clamped to [0, 1].
+/// A stereo source returns separate L/R envelopes so the DAW can draw two
+/// mirrored lanes; a mono source returns only the single (`left`) envelope.
+/// Used by the DAW's arrangement to render a waveform thumbnail on sample
+/// clips. `buckets` is clamped to [16, 1024] to bound cost.
+#[tauri::command]
+fn read_wav_peaks(path: String, buckets: u32) -> Result<WavPeaks, String> {
+    let sample = lovelace::audio::sample::SampleData::load_wav(std::path::Path::new(&path))
+        .map_err(|e| format!("failed to read WAV: {e}"))?;
+    let n = (buckets.clamp(16, 1024)) as usize;
+    if sample.length_samples == 0 || sample.buffer.is_empty() {
+        return Ok(WavPeaks { left: vec![0.0; n], right: None });
+    }
+    let channels = sample.channels.max(1) as usize;
+    let frames = sample.length_samples;
+    // Left is channel 0 (the single channel for mono). Right is channel 1 for a
+    // stereo (2+) source — each lane keeps its own envelope so a hard-panned or
+    // out-of-phase moment shows the true L/R image rather than a combined max.
+    let left = channel_peaks(&sample.buffer, frames, channels, 0, n);
+    let right = if channels >= 2 {
+        Some(channel_peaks(&sample.buffer, frames, channels, 1, n))
+    } else {
+        None
+    };
+    Ok(WavPeaks { left, right })
 }
 
 /// (Re-)render the session and start playback. Always renders fresh so edits
@@ -714,12 +735,63 @@ mod tests {
         let peaks = read_wav_peaks(path.to_string_lossy().to_string(), 64).expect("peaks");
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(peaks.len(), 64);
+        // Mono source: only the combined (`left`) lane, no separate right.
+        assert!(peaks.right.is_none(), "mono source must not have a right lane");
+        let left = peaks.left;
+        assert_eq!(left.len(), 64);
         // Early buckets (loud half) are near full scale...
-        assert!(peaks[5] > 0.5, "early bucket should be loud, got {}", peaks[5]);
+        assert!(left[5] > 0.5, "early bucket should be loud, got {}", left[5]);
         // ...late buckets (silent half) are ~0.
-        assert!(peaks[60] < 0.05, "late bucket should be silent, got {}", peaks[60]);
+        assert!(left[60] < 0.05, "late bucket should be silent, got {}", left[60]);
         // Every value is normalised to [0, 1].
-        assert!(peaks.iter().all(|&p| (0.0..=1.0).contains(&p)));
+        assert!(left.iter().all(|&p| (0.0..=1.0).contains(&p)));
+    }
+
+    /// A stereo source must return SEPARATE L/R envelopes, and they must reflect
+    /// the true per-channel image: a clip loud on the left channel and silent on
+    /// the right must produce a loud `left` lane and a ~0 `right` lane. A combined
+    /// max would hide this separation, so the dual-lane display depends on it.
+    #[test]
+    fn read_wav_peaks_separates_stereo_channels() {
+        let sr = 44100u32;
+        let frames = sr as usize; // 1s
+        // Interleaved L/R: left channel loud (220Hz sine), right channel silent.
+        let mut data: Vec<u8> = Vec::with_capacity(frames * 2 * 2);
+        for i in 0..frames {
+            let t = i as f64 / sr as f64;
+            let l: i16 = (0.9 * (2.0 * std::f64::consts::PI * 220.0 * t).sin() * 32767.0) as i16;
+            let r: i16 = 0;
+            data.extend_from_slice(&l.to_le_bytes());
+            data.extend_from_slice(&r.to_le_bytes());
+        }
+        let data_len = data.len() as u32;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&2u16.to_le_bytes()); // stereo
+        bytes.extend_from_slice(&sr.to_le_bytes());
+        bytes.extend_from_slice(&(sr * 4).to_le_bytes()); // byte rate (2ch * 2 bytes)
+        bytes.extend_from_slice(&4u16.to_le_bytes()); // block align
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.extend_from_slice(&data);
+
+        let path = std::env::temp_dir()
+            .join(format!("lovelace_peaks_stereo_{}.wav", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let peaks = read_wav_peaks(path.to_string_lossy().to_string(), 64).expect("peaks");
+        let _ = std::fs::remove_file(&path);
+
+        let right = peaks.right.expect("stereo source must have a right lane");
+        assert_eq!(peaks.left.len(), 64);
+        assert_eq!(right.len(), 64);
+        // Left channel is loud; right channel is silent — the separation is visible.
+        assert!(peaks.left[5] > 0.5, "left lane should be loud, got {}", peaks.left[5]);
+        assert!(right.iter().all(|&p| p < 0.05), "right lane should be silent");
     }
 }

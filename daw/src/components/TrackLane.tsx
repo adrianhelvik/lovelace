@@ -1,5 +1,5 @@
 import { For, Show, type JSX } from "solid-js";
-import type { AutoPoint, Track } from "../types";
+import type { AutoPoint, Track, WavPeaks } from "../types";
 import { snapToGrid } from "../snap";
 import Clip from "./Clip";
 import AutomationOverlay, { paramRange, type AutoRange } from "./AutomationOverlay";
@@ -84,11 +84,11 @@ interface Props {
   /** Optional peak envelope for this track's sample (when its instrument is
    *  a `file("…")` chain). When set, every clip on this lane renders its
    *  body as a waveform thumbnail instead of MIDI-note rectangles. */
-  samplePeaks?: number[];
+  samplePeaks?: WavPeaks;
   /** Per-clip waveform peaks for TRUE audio clips (`clip.audio`), keyed by clip
    *  id. Takes precedence over `samplePeaks` for a clip that carries its own
    *  audio source. */
-  clipPeaks?: (clipId: number) => number[] | undefined;
+  clipPeaks?: (clipId: number) => WavPeaks | undefined;
   /** Per-clip retained-source window (fraction 0..1) for trimmed audio clips,
    *  keyed by clip id. Drives the waveform thumbnail's slice. */
   clipWindow?: (clipId: number) => { start: number; end: number } | undefined;

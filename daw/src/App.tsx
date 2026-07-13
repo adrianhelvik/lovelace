@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 
-import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, Session, TempoChange, Track } from "./types";
+import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, Session, TempoChange, Track, WavPeaks } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { createTrackMeters } from "./trackMeters";
@@ -713,15 +713,15 @@ export default function App() {
    *  clips. Lives in memory only — re-derives from track instruments on
    *  next session load. */
   const SAMPLE_PEAKS_BUCKETS = 200;
-  const [samplePeaks, setSamplePeaks] = createSignal<Record<number, { path: string; peaks: number[] }>>({});
+  const [samplePeaks, setSamplePeaks] = createSignal<Record<number, { path: string; peaks: WavPeaks }>>({});
   /** Get the cached peaks for a track id, or `undefined`. */
-  const samplePeaksFor = (trackId: number): number[] | undefined =>
+  const samplePeaksFor = (trackId: number): WavPeaks | undefined =>
     samplePeaks()[trackId]?.peaks;
   /** Per-CLIP waveform peaks, keyed by clip id, for audio clips (`clip.audio`).
    *  Separate from the per-track cache above because each audio clip carries its
    *  own source expression. */
-  const [clipPeaks, setClipPeaks] = createSignal<Record<number, { path: string; peaks: number[] }>>({});
-  const clipPeaksFor = (clipId: number): number[] | undefined => clipPeaks()[clipId]?.peaks;
+  const [clipPeaks, setClipPeaks] = createSignal<Record<number, { path: string; peaks: WavPeaks }>>({});
+  const clipPeaksFor = (clipId: number): WavPeaks | undefined => clipPeaks()[clipId]?.peaks;
   /** Source WAV duration (seconds) per audio-clip id, keyed by clip id. Fetched
    *  alongside the peaks; used to clamp edge-trim to the source bounds and to
    *  compute which sub-window of the waveform a trimmed clip displays. */
@@ -779,7 +779,7 @@ export default function App() {
     // Drop peaks for clips that no longer exist or stopped being audio clips.
     setClipPeaks((cur) => {
       let changed = false;
-      const next: Record<number, { path: string; peaks: number[] }> = {};
+      const next: Record<number, { path: string; peaks: WavPeaks }> = {};
       for (const [k, v] of Object.entries(cur)) {
         if (liveClipIds.has(Number(k))) next[Number(k)] = v;
         else changed = true;
