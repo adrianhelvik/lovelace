@@ -831,12 +831,21 @@ impl<'a> Importer<'a> {
             }
         }
 
+        // Sprint 584c: merge sibling voice lanes (`t_<id>_0, t_<id>_1, …`) back
+        // into ONE polyphonic DAW track before wiring buses/ducks, so a bus that
+        // lists every lane resolves to that single track and a re-emit stays
+        // byte-identical. Returns the alias from each original lane name to the
+        // merged track's (renumbered) id, so `build_buses` can resolve lane
+        // inputs. Must run before `build_buses`/`apply_sends` (they read the
+        // final track names + ids).
+        let lane_alias = merge_voice_lanes(&mut daw_tracks, &mut sections);
+
         // Tier 3.1: populate the first-class Bus model + master mix-matrix from
         // the parsed `bus`/`master` decls, IN PARALLEL with the verbatim
         // preserved regions. Resolves input track names → ids via the names just
         // built into `daw_tracks`. Each bus keeps its verbatim source so the
         // emitter re-emits it byte-identically while unmodified.
-        let (buses, master_mix) = self.build_buses(program, &daw_tracks);
+        let (buses, master_mix) = self.build_buses(program, &daw_tracks, &lane_alias);
 
         // Tier 3.2: attach each top-level `send(track, bus)` to its SOURCE
         // track's `sends`, IN PARALLEL with the verbatim Send preserved regions.
@@ -892,6 +901,7 @@ impl<'a> Importer<'a> {
         &self,
         program: &'a Program,
         daw_tracks: &[Track],
+        lane_alias: &HashMap<String, u32>,
     ) -> (Vec<Bus>, Vec<MasterMixEntry>) {
         // Track-name → id. Built from the final tracks so it sees lane-split /
         // reused tracks under their preserved names.
@@ -908,12 +918,28 @@ impl<'a> Importer<'a> {
                     // Inputs: an `Expr::Array` of bare track idents. Resolve each
                     // through the track-name map; drop unresolved (verbatim source
                     // still carries them).
+                    // Resolve each input ident to a track id. A name that isn't a
+                    // live track may be a *voice lane* (`t_<id>_<k>`) that the
+                    // importer merged back into one polyphonic track — resolve it
+                    // through `lane_alias` (sprint 584c). Multiple lanes of one
+                    // track collapse to that track's single id, so dedup while
+                    // preserving first-seen order.
                     let inputs = match &decl.inputs.node {
-                        Expr::Array(elems) => elems
-                            .iter()
-                            .filter_map(|e| ident_name(&e.node))
-                            .filter_map(|name| track_id_by_name.get(name).copied())
-                            .collect(),
+                        Expr::Array(elems) => {
+                            let mut seen: std::collections::HashSet<u32> =
+                                std::collections::HashSet::new();
+                            elems
+                                .iter()
+                                .filter_map(|e| ident_name(&e.node))
+                                .filter_map(|name| {
+                                    track_id_by_name
+                                        .get(name)
+                                        .copied()
+                                        .or_else(|| lane_alias.get(name).copied())
+                                })
+                                .filter(|id| seen.insert(*id))
+                                .collect()
+                        }
                         _ => Vec::new(),
                     };
                     // FX arrow chain: reuse the same walker tracks use.
@@ -1930,6 +1956,190 @@ fn expr_contains_random(expr: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// Parse an emitter voice-lane track name `t_<base>_<lane>` into
+/// `(base_id, lane_idx)`. Returns `None` for anything that is NOT this exact
+/// shape: a mono track `t_<id>`, a semantically-named track (`kick_track`), or
+/// a segmented reuse name (`seg0_t_1_0`) all yield `None`.
+///
+/// ## The voice-lane naming CONTRACT (sprint 584c)
+/// This is the *naming half* of the contract the single-section legacy emit
+/// path writes (see `session::lane_ident`): a polyphonic track with numeric id
+/// `B` and `k` voice lanes fans out to sibling tracks
+/// `t_B_0, t_B_1, … t_B_{k-1}` — **same base id, contiguous lane suffix from 0**
+/// — where every lane `plays` a lane pattern `p_B_i` over the **same** synth,
+/// and all lanes are summed together (`t_B_0 + t_B_1 + …`) in the **same**
+/// section(s). Two genuinely separate tracks always get **distinct** base ids
+/// (`t_1`, `t_2`), so they can never share a base and never merge — that is what
+/// keeps the merge from collapsing two same-instrument tracks.
+fn parse_voice_lane_name(name: &str) -> Option<(u32, usize)> {
+    let rest = name.strip_prefix("t_")?;
+    let (base, lane) = rest.split_once('_')?;
+    if lane.contains('_') {
+        return None; // `t_1_2_3` etc. is not a lane name
+    }
+    let base: u32 = base.parse().ok()?;
+    let lane: usize = lane.parse().ok()?;
+    Some((base, lane))
+}
+
+/// Sprint 584c: merge sibling voice lanes back into one polyphonic DAW track.
+///
+/// The emitter decomposes a polyphonic (chord / overlapping) track into
+/// per-voice lanes `t_<id>_0 … t_<id>_{k-1}` (see [`parse_voice_lane_name`] for
+/// the full contract). Naively imported, each lane becomes its own DAW track —
+/// so a bus that lists every lane, and any duck over that bus, dangle on
+/// re-emit (the re-emit regenerates idents from fresh numeric ids). This merges
+/// the lanes back into one track holding the UNION of their notes, so a
+/// poly-track bus round-trips.
+///
+/// Returns the alias `original lane name → merged track id` (with the merged id
+/// already renumbered), so `build_buses` can resolve a bus input that names a
+/// lane to the single merged track.
+///
+/// A group is merged only when it satisfies the whole contract:
+/// contiguous lane suffixes `0..n-1` (n ≥ 2), identical `instrument` +
+/// `source_synth` across every lane, and the identical set of clip
+/// `(start_bar, length_bar)` slots (every section the poly track appears in
+/// produced one aligned clip per lane). Any mismatch leaves the tracks
+/// untouched — so hand-authored tracks that merely happen to collide on the
+/// lane-name shape are not silently fused.
+fn merge_voice_lanes(
+    daw_tracks: &mut Vec<Track>,
+    sections: &mut [crate::session::Section],
+) -> HashMap<String, u32> {
+    use std::collections::{BTreeMap, HashSet};
+
+    // Quantise a bar position to an integer tick so float noise doesn't split a
+    // slot key. 1920 ticks/bar matches the emitter's gap-tick resolution.
+    let slot = |c: &Clip| -> (i64, i64) {
+        (
+            (c.start_bars * 1920.0).round() as i64,
+            (c.length_bars * 1920.0).round() as i64,
+        )
+    };
+
+    // Group candidate lane tracks by base id, preserving lane order.
+    let mut groups: BTreeMap<u32, Vec<(usize, usize)>> = BTreeMap::new();
+    for (idx, t) in daw_tracks.iter().enumerate() {
+        if let Some((base, lane)) = parse_voice_lane_name(&t.name) {
+            groups.entry(base).or_default().push((lane, idx));
+        }
+    }
+
+    // Per merged group: the surviving lane-0 index, the base id, and the extra
+    // notes (per slot) to fold in from the other lanes. Collected under an
+    // immutable borrow, applied after.
+    struct GroupPlan {
+        merged_idx: usize,
+        base: u32,
+        extra: HashMap<(i64, i64), Vec<Note>>,
+    }
+    let mut plans: Vec<GroupPlan> = Vec::new();
+    let mut remove: HashSet<usize> = HashSet::new();
+    let mut alias: HashMap<String, u32> = HashMap::new();
+
+    for (base, mut lanes) in groups {
+        lanes.sort_by_key(|(lane, _)| *lane);
+        // Contract: ≥ 2 lanes, contiguous suffixes 0..n-1.
+        if lanes.len() < 2 || lanes.iter().enumerate().any(|(i, (lane, _))| *lane != i) {
+            continue;
+        }
+        let merged_idx = lanes[0].1;
+        // Contract: every lane shares the same instrument + source synth.
+        let inst = &daw_tracks[merged_idx].instrument;
+        let synth = &daw_tracks[merged_idx].source_synth;
+        if lanes
+            .iter()
+            .any(|(_, i)| &daw_tracks[*i].instrument != inst || &daw_tracks[*i].source_synth != synth)
+        {
+            continue;
+        }
+        // Contract: every lane occupies the identical set of clip slots.
+        let slot_key = |i: usize| -> Vec<(i64, i64)> {
+            let mut v: Vec<(i64, i64)> = daw_tracks[i].clips.iter().map(slot).collect();
+            v.sort_unstable();
+            v
+        };
+        let key0 = slot_key(merged_idx);
+        if lanes.iter().any(|(_, i)| slot_key(*i) != key0) {
+            continue;
+        }
+
+        // Fold the other lanes' notes into lane 0, grouped by slot.
+        let mut extra: HashMap<(i64, i64), Vec<Note>> = HashMap::new();
+        for &(_, i) in &lanes {
+            alias.insert(daw_tracks[i].name.clone(), daw_tracks[merged_idx].id);
+            if i == merged_idx {
+                continue;
+            }
+            for c in &daw_tracks[i].clips {
+                extra.entry(slot(c)).or_default().extend(c.notes.iter().cloned());
+            }
+            remove.insert(i);
+        }
+        plans.push(GroupPlan { merged_idx, base, extra });
+    }
+
+    if plans.is_empty() {
+        return alias; // nothing merged → leave ids untouched
+    }
+
+    // Apply merges: fold extras into the surviving lane-0 clips, drop their
+    // pattern ids (a merged poly clip is no longer a shared-pattern instance —
+    // this forces the emitter's legacy lane-split path, which re-derives the
+    // lanes), and rename the track to the bare `t_<base>`.
+    for plan in &plans {
+        let t = &mut daw_tracks[plan.merged_idx];
+        for c in t.clips.iter_mut() {
+            if let Some(add) = plan.extra.get(&slot(c)) {
+                c.notes.extend(add.iter().cloned());
+            }
+            c.pattern_id = None;
+        }
+        t.name = format!("t_{}", plan.base);
+    }
+
+    // Drop the folded-away lanes.
+    let mut keep: Vec<Track> = Vec::with_capacity(daw_tracks.len());
+    for (i, t) in std::mem::take(daw_tracks).into_iter().enumerate() {
+        if !remove.contains(&i) {
+            keep.push(t);
+        }
+    }
+
+    // Renumber to a gapless 1..N so re-emit regenerates the canonical
+    // `t_1, t_2, …` idents in track order (which is what the lane-listing bus's
+    // verbatim source expects). `id_remap` carries old→new for every reference.
+    let mut id_remap: HashMap<u32, u32> = HashMap::new();
+    for (i, t) in keep.iter().enumerate() {
+        id_remap.insert(t.id, (i + 1) as u32);
+    }
+    for t in keep.iter_mut() {
+        t.id = id_remap[&t.id];
+        if let Some(g) = t.group_id {
+            t.group_id = id_remap.get(&g).copied().or(Some(g));
+        }
+    }
+    // Remap per-section transform overrides (keyed by track id); drop keys for
+    // removed lanes.
+    for s in sections.iter_mut() {
+        let remapped: HashMap<u32, crate::session::SectionTransforms> = std::mem::take(&mut s.track_overrides)
+            .into_iter()
+            .filter_map(|(k, v)| id_remap.get(&k).map(|nk| (*nk, v)))
+            .collect();
+        s.track_overrides = remapped;
+    }
+    // Carry the alias's merged ids through the renumber.
+    for v in alias.values_mut() {
+        if let Some(n) = id_remap.get(v) {
+            *v = *n;
+        }
+    }
+
+    *daw_tracks = keep;
+    alias
 }
 
 /// Flatten a section-content expression on top-level `+` into its individual
@@ -3198,6 +3408,38 @@ play(s)
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
+    }
+
+    /// Sprint 584c regression: two genuinely separate tracks that share the
+    /// SAME synth must NOT be merged into one. The emitter always gives distinct
+    /// tracks distinct base ids (`t_1`, `t_2`), so the base-id keying of the
+    /// voice-lane merge never fuses them.
+    fn write_and_import(src: &str, tag: &str) -> Session {
+        let dir = std::env::temp_dir().join(format!("lovelace_{}_{}", tag, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.lace");
+        std::fs::write(&path, src).unwrap();
+        let s = import_lace_file(&path).expect("import");
+        let _ = std::fs::remove_dir_all(&dir);
+        s
+    }
+
+    #[test]
+    fn separate_same_instrument_tracks_do_not_merge() {
+        let src = "\
+synth s_1 { out = saw(@pitch) -> lpf(1000, 0.5) }
+pattern p_1 = { C3:1 }
+pattern p_2 = { G3:1 }
+track t_1 { s_1 plays p_1 }
+track t_2 { s_1 plays p_2 }
+section main { t_1:1bars + t_2:1bars }
+song daw_session { ctx tempo = 120  ctx time = 4/4  structure { main } }
+play(daw_session)
+";
+        let s = write_and_import(src, "sep_merge");
+        let synth_tracks: Vec<&str> = s.tracks.iter().filter(|t| !t.is_group).map(|t| t.name.as_str()).collect();
+        assert_eq!(synth_tracks.len(), 2, "same-instrument separate tracks merged: {synth_tracks:?}");
+        assert!(synth_tracks.contains(&"t_1") && synth_tracks.contains(&"t_2"), "tracks: {synth_tracks:?}");
     }
 
     #[test]

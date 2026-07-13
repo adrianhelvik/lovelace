@@ -3508,14 +3508,11 @@ mod tests {
         // is preserved (verbatim) with its full `inputs: [t_1_0, t_1_1, t_1_2]`
         // list and its FX intact, so nothing is silently dropped.
         //
-        // NOTE (documented in the sprint plan's SENSE): a *re-emit* of the
-        // imported session does NOT yet resolve, because the importer
-        // reconstructs the three voice lanes as three independent tracks
-        // (`t_1_0`, `t_1_1`, `t_1_2` → fresh ids) rather than merging them back
-        // into one polyphonic track id 1, while the emitter regenerates track
-        // idents from numeric ids (`t_1`, `t_2`, `t_3`). That mismatch is an
-        // IMPORTER lane-merge gap, broader than this emit sprint — asserting the
-        // re-emit "resolves" would be asserting a bug is fine, so we don't.
+        // Sprint 584c CLOSED the former re-emit gap: the importer now merges the
+        // three voice lanes back into one polyphonic track (see
+        // `poly_bus_round_trips_idempotent`), so a re-emit resolves and is
+        // byte-identical. This test still guards the narrower property that the
+        // verbatim bus source survives with every lane input + FX intact.
         let mut s = three_note_session();
         make_chord_pad(&mut s, &[60, 64, 67]);
         s.buses = vec![Bus {
@@ -3548,6 +3545,105 @@ mod tests {
         );
         assert!(src.contains("reverb(0.3, 0.5)"), "import dropped bus FX: {src:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sprint 584c: emit → import → emit is BYTE-IDENTICAL for a chord-pad bus.
+    /// The importer now merges the pad's voice lanes back into one polyphonic
+    /// track, so the re-emit regenerates the same lane idents the bus's verbatim
+    /// `inputs: [t_1_0, t_1_1, t_1_2]` references (no dangle).
+    #[test]
+    fn poly_bus_round_trips_idempotent() {
+        let mut s = three_note_session();
+        make_chord_pad(&mut s, &[60, 64, 67]);
+        s.buses = vec![Bus {
+            id: 1,
+            name: "pad_bus".into(),
+            inputs: vec![1],
+            effects: vec![EffectSpec { kind: "reverb".into(), params: vec![0.3, 0.5], ..Default::default() }],
+            source: None,
+            modified: false,
+        }];
+        let lace1 = s.to_lace().expect("emit1");
+
+        let dir = std::env::temp_dir().join(format!("lovelace_poly_idem_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.lace");
+        std::fs::write(&path, &lace1).unwrap();
+        let imported = crate::lace_import::import_lace_file(&path).expect("import");
+        let lace2 = imported.to_lace().expect("emit2");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(lace1, lace2, "poly-bus round trip not idempotent:\n=== emit1 ===\n{lace1}\n=== emit2 ===\n{lace2}");
+        // Exactly one merged pad track (lanes fused), not three.
+        assert_eq!(
+            imported.tracks.iter().filter(|t| t.name == "t_1").count(),
+            1,
+            "expected one merged poly track named t_1",
+        );
+        assert!(!imported.tracks.iter().any(|t| t.name.starts_with("t_1_")), "lanes not merged");
+    }
+
+    /// Sprint 584c: a full sidechain (kick bus → pad bus, chord pad) survives
+    /// emit → import → emit idempotently, and every ident in the re-emit
+    /// resolves (parses clean).
+    #[test]
+    fn duck_over_chord_round_trips_idempotent() {
+        let mut s = three_note_session();
+        make_chord_pad(&mut s, &[48, 52, 55]);
+        let mut kick = s.tracks[0].clone();
+        kick.id = 2;
+        kick.name = "kick".into();
+        kick.instrument = "sine(@pitch) -> adsr(0.001, 0.05, 0.0, 0.05)".into();
+        kick.clips[0].notes = vec![Note {
+            pitch: 36,
+            start_beats: 0.0,
+            length_beats: 1.0,
+            velocity: 1.0,
+            muted: false,
+            attributes: std::collections::BTreeMap::new(),
+        }];
+        s.tracks.push(kick);
+        s.buses = vec![
+            Bus { id: 1, name: "pad_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false },
+            Bus { id: 2, name: "kick_bus".into(), inputs: vec![2], effects: vec![], source: None, modified: false },
+        ];
+        s.ducks = vec![Duck {
+            trigger: "kick_bus".into(),
+            target: "pad_bus".into(),
+            amount_db: -6.0,
+            attack_ms: Some(5.0),
+            release_ms: Some(120.0),
+            source: None,
+            modified: false,
+        }];
+        let lace1 = s.to_lace().expect("emit1");
+
+        let dir = std::env::temp_dir().join(format!("lovelace_duck_idem_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write_import = |name: &str, src: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, src).unwrap();
+            crate::lace_import::import_lace_file(&p).expect("import")
+        };
+        // emit → import → emit. The first import canonicalises the mono kick onto
+        // the reuse path (a hand-built session's mono track has no pattern id and
+        // takes the lane path; once imported it gains one and takes reuse) — an
+        // asymmetry that predates the voice-lane merge. So the *round-trip fixed
+        // point* is emit2 onward: import → emit must be stable, which is exactly
+        // what save → load → save needs. We assert lace2 == lace3.
+        let imported = write_import("s1.lace", &lace1);
+        let lace2 = imported.to_lace().expect("emit2");
+        let imported2 = write_import("s2.lace", &lace2);
+        let lace3 = imported2.to_lace().expect("emit3");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let parse = Parser::parse(&lace2);
+        assert!(parse.errors.is_empty(), "re-emit idents dangle: {:?}\n{lace2}", parse.errors);
+        assert_eq!(lace2, lace3, "duck round trip not idempotent:\n=== emit2 ===\n{lace2}\n=== emit3 ===\n{lace3}");
+        // The pad's voice lanes are still listed (merged track re-splits) and the
+        // duck's bus refs resolve.
+        assert!(lace3.contains("inputs: [t_1_0, t_1_1, t_1_2]"), "pad lanes lost:\n{lace3}");
+        assert!(lace3.contains("duck"), "duck lost:\n{lace3}");
     }
 
     #[test]

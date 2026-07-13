@@ -120,3 +120,59 @@ volume-automation pump stays until the importer lane-merge lands. This is the
 - Duration quantization is now silent — a humanized 0.45 note becomes 0.453.
   Inaudible, but there's no UI signal that emit snapped. Probably fine; noting
   it.
+
+---
+
+## Sprint 584c — importer merges voice lanes (poly buses round-trip)
+
+### The lane-merge CONTRACT relied on
+The emitter's single-section legacy path (`session::lane_ident`) decomposes a
+polyphonic track with numeric id `B` and `k` voice lanes into sibling tracks
+`t_B_0, t_B_1, … t_B_{k-1}` — **same base id, contiguous lane suffix from 0** —
+where:
+1. every lane `plays` a lane pattern `p_B_i` over the **same** synth (one synth
+   emitted per track; `synth_ident_for(t)` is shared across lanes);
+2. all lanes are summed together (`t_B_0 + t_B_1 + …`) in the **same**
+   section(s), so each lane owns one aligned clip per section the track appears
+   in;
+3. two *genuinely separate* tracks always get **distinct** base ids (`t_1`,
+   `t_2`) — the emitter never reuses a base across tracks.
+
+`lace_import::parse_voice_lane_name` reads the naming half; `merge_voice_lanes`
+merges a group only when the whole contract holds: ≥2 lanes, contiguous suffixes
+`0..n-1`, identical `instrument` + `source_synth` across lanes, and the
+identical set of clip `(start_bar, length_bar)` slots. Anything else is left
+untouched — so a hand-authored track that merely collides on the name shape, or
+two same-instrument tracks (distinct base ids), never fuse.
+
+### What it does
+- Folds lanes `1..n` into lane 0 (union of notes per slot), drops the merged
+  clips' `pattern_id` (a merged poly clip is no longer a shared-pattern instance
+  → forces the emitter's legacy lane-split path, which re-derives the lanes),
+  renames the survivor to bare `t_B`.
+- Renumbers the surviving tracks to a gapless `1..N` so re-emit regenerates the
+  canonical `t_1, t_2, …` idents in track order (what the lane-listing bus's
+  verbatim source expects); remaps `group_id`, per-section `track_overrides`,
+  and the lane→merged-id alias through the renumber.
+- `build_buses` resolves a bus input that names a lane (`t_1_0`) through the
+  alias to the single merged track id, deduping repeated lanes.
+
+Idempotence argument: `allocate_voice_lanes` sorts events by `(start, length)`;
+the union concatenation `lane0 ++ lane1 ++ …` re-sorts to the same order (ties
+break lane0-first, matching the original assignment), so emit→import→emit
+reproduces the same lanes.
+
+### Tests (all green)
+- `session::poly_bus_round_trips_idempotent` — chord-pad bus emit→import→emit
+  **byte-identical**, exactly one merged `t_1` track (no `t_1_*` lanes left).
+- `session::duck_over_chord_round_trips_idempotent` — full `duck { kick_bus →
+  pad_bus }` over a 3-note chord pad; asserts the round-trip **fixed point**
+  (`emit2 == emit3`) because a hand-built mono kick takes the lane path on the
+  very first emit and the reuse path once imported (a pre-existing reuse-vs-lane
+  asymmetry, unrelated to the merge); pad lanes + duck resolve.
+- `lace_import::separate_same_instrument_tracks_do_not_merge` — two `s_1`-sharing
+  tracks (`t_1`, `t_2`) stay two tracks.
+- `polyphonic_bus_survives_import` — stale "re-emit dangles" NOTE replaced; the
+  gap is closed.
+- Full corpus round-trip harness + `cargo test` (both crates), `pnpm test`,
+  `tsc --noEmit` all green.
