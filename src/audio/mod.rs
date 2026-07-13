@@ -577,6 +577,60 @@ impl AudioEngine {
                 continue;
             }
 
+            // Stereo voice-sum fast-path (sprint 592). A direct-to-master synth
+            // track whose graph output IS its voice pool (no post-pool effects —
+            // `track_output_node == voice_node`, no owned mono effect chain) reads
+            // the pool's genuine L/R sum, which carries per-voice pan and
+            // native-stereo (super-saw) width the mono graph-node buffer folds
+            // away.
+            //
+            // Track pan must remain a *constant-power placement of the whole
+            // track* (unchanged from pre-592) while the source's intrinsic width
+            // survives. A mid/side split achieves both and is byte-compatible for
+            // centred voices:
+            //   mid  D = (L + R)·√½   — exactly the old mono track sample
+            //   side S = (L − R)·½    — 0 when every voice is centred
+            //   out_l = D·cpₗ + S ,  out_r = D·cpᵣ − S   (× volume)
+            // For a centred track S = 0 so `out = D·cp`, i.e. the pre-592 render
+            // sample-for-sample; a hard-panned voice (L=m,R=0, track centred)
+            // yields out_l=m, out_r=0 — a true hard placement. Anything with
+            // post-pool FX, a bus route, or a mono master falls through to the
+            // mono paths below (also byte-compatible).
+            if stereo_output
+                && !has_track_effects
+                && voice_node.is_some()
+                && migrated_output == voice_node
+            {
+                let voice_node_id = voice_node.unwrap();
+                let active = self
+                    .graph
+                    .get_node(voice_node_id)
+                    .map(|n| n.processor.active_count())
+                    .unwrap_or(0);
+                if active == 0 {
+                    continue;
+                }
+                let vol = self.tracks[track_idx].volume;
+                let (cp_l, cp_r) = Self::constant_power_pan_gains(self.tracks[track_idx].pan);
+                const FRAC_1_SQRT_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+                if let Some(node) = self.graph.get_node(voice_node_id) {
+                    if let Some((pl, pr)) = node.processor.stereo_out() {
+                        let len = self
+                            .track_mix_left_buffer
+                            .len()
+                            .min(pl.len())
+                            .min(pr.len());
+                        for i in 0..len {
+                            let mid = (pl[i] + pr[i]) * FRAC_1_SQRT_2;
+                            let side = (pl[i] - pr[i]) * 0.5;
+                            self.track_mix_left_buffer[i] += (mid * cp_l + side) * vol;
+                            self.track_mix_right_buffer[i] += (mid * cp_r - side) * vol;
+                        }
+                    }
+                }
+                continue;
+            }
+
             if let Some(output_id) = migrated_output {
                 // Fast path: voice + effect chain live in the graph already
                 // (migrated by migrate_effects_to_graph). graph.process() above
@@ -1107,20 +1161,34 @@ impl AudioEngine {
                 let voice_node = track_idx
                     .and_then(|idx| self.tracks.get(idx))
                     .and_then(|t| t.voice_node);
+                let routed_to_bus = track_idx
+                    .and_then(|idx| self.tracks.get(idx))
+                    .map(|t| t.routed_to_bus)
+                    .unwrap_or(false);
 
-                // Per-event pan overrides the track's static pan when present
-                // (PL-000021 fix — sprint 369). Use set_track_pan (not a bare
-                // field write) so bus-routed tracks' GainNodes are also updated —
-                // a bare write only affected the legacy accumulation path.
+                // Per-note pan routing (sprint 592). A direct-to-master voice-pool
+                // track carries pan *per voice* at the stereo voice sum, so
+                // simultaneous notes at divergent pans no longer collapse to the
+                // last note's pan — the sprint-591 `set_track_pan`-at-note-on shim
+                // is retired for that path. It is still used for (a) bus-routed
+                // voice-pool tracks, whose width can't survive the mono bus feed,
+                // and (b) VoiceManager (drum) tracks, which have no voice pool —
+                // for both, track-pan-at-note-on remains the honest 80/20.
+                let per_voice_pan = voice_node.is_some() && !routed_to_bus;
                 if let (Some(p), Some(tid)) = (pan, track_id) {
-                    self.set_track_pan(tid, p);
+                    if !per_voice_pan {
+                        // PL-000021 fix (sprint 369): use set_track_pan (not a bare
+                        // field write) so bus-routed tracks' GainNodes update too.
+                        self.set_track_pan(tid, p);
+                    }
                 }
 
                 if let Some(node_id) = voice_node {
                     // Route to the VoicePoolNode in the graph. Dispatch through the
                     // Processor trait so the graph (not the engine) owns the pool.
+                    let note_pan = if per_voice_pan { pan.unwrap_or(0.0) } else { 0.0 };
                     if let Some(node) = self.graph.get_node_mut(node_id) {
-                        node.processor.note_on(pitch, velocity, adsr);
+                        node.processor.note_on_panned(pitch, velocity, note_pan, adsr);
                     }
                 } else {
                     // Route to the VoiceManager

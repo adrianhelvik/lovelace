@@ -103,6 +103,19 @@ pub trait Processor: Send {
         None
     }
 
+    /// Whether this processor is a *natively stereo* source — it produces a
+    /// genuinely decorrelated L/R image when handed an interleaved stereo buffer
+    /// (`ctx.channels >= 2`), rather than the same sample on both channels.
+    ///
+    /// The synth voice pool reads this to decide whether a single-processor
+    /// chain head (e.g. a spread `SuperSaw`) should be rendered in stereo into
+    /// the voice's L/R pair instead of collapsed to mono then pan-placed. Only
+    /// sources whose width is intrinsic (detuned-voice oscillator stacks) return
+    /// `true`; every mono generator keeps the default. See sprint 592.
+    fn is_stereo_source(&self) -> bool {
+        false
+    }
+
     /// Inject external audio into this processor before the graph processes it.
     ///
     /// Default: no-op. Only `InjectableNode` overrides this. Used by the engine
@@ -123,8 +136,25 @@ pub trait Processor: Send {
     /// w.r.t. notes.
     fn note_on(&mut self, _pitch: u8, _velocity: f64, _adsr: Option<(f64, f64, f32, f64)>) {}
 
+    /// Trigger a note carrying a per-note pan position (−1..+1). Default:
+    /// discard the pan and fall back to the centred `note_on`. Only the voice
+    /// pool honours it (per-voice pan at the stereo voice sum, sprint 592).
+    fn note_on_panned(&mut self, pitch: u8, velocity: f64, _pan: f32, adsr: Option<(f64, f64, f32, f64)>) {
+        self.note_on(pitch, velocity, adsr);
+    }
+
     /// Release a note on this processor. Default: ignore.
     fn note_off(&mut self, _pitch: u8) {}
+
+    /// The processor's stereo (L, R) output from the most recent `process`
+    /// block, if it maintains a genuine stereo image internally. Default: `None`
+    /// (mono processors expose their single output through the graph node buffer
+    /// as usual). Only the voice pool overrides this so the engine's stereo
+    /// per-track sum can read per-voice pan / native-stereo width that the mono
+    /// graph-node buffer folds away. See sprint 592.
+    fn stereo_out(&self) -> Option<(&[f32], &[f32])> {
+        None
+    }
 
     /// Number of currently active voices (including release tails). Used by the
     /// engine to skip per-track work on silent tracks. Default: 0 (treat as

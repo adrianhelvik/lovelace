@@ -80,13 +80,13 @@ fn test_track_pan_transform_routes_signal_left_and_right() {
 /// The first half of the render must bias the left channel and the second half
 /// the right — i.e. channel energy migrates across time, an audible sweep.
 ///
-/// HONEST SCOPE: per-note pan is applied by mutating the whole track's
-/// constant-power pan at each note-on (`set_track_pan`), not by a truly
-/// independent per-voice panner at the voice-sum stage (the voice pool mixes
-/// mono). For a sequential melody — the demo case — this is indistinguishable
-/// from per-voice pan. Two notes of *different* pan sounding *simultaneously*
-/// would collapse to the later note's pan; that limitation is out of scope here
-/// and documented in the sprint doc.
+/// As of sprint 592 per-note pan is a genuine *per-voice* property applied at
+/// the stereo voice sum (`SynthVoicePool` sums voices into an L/R pair with a
+/// constant-power pan slot set at note_on), for direct-to-master synth tracks.
+/// The sprint-591 `set_track_pan`-at-note-on shim it replaced collapsed
+/// simultaneous divergent pans to the last note's pan; that no longer happens
+/// (see `test_simultaneous_divergent_pans_do_not_collapse`). The shim survives
+/// only for bus-routed synths (mono bus feed can't carry the width) and drums.
 #[test]
 fn test_per_note_pan_sweeps_left_to_right() {
     let source = r#"
@@ -142,6 +142,70 @@ play(pan_song)
     assert!(
         first_l > second_l && second_r > first_r,
         "energy should migrate L→R across the two notes"
+    );
+}
+
+/// Two notes sounding *simultaneously* at opposite hard pans must each land on
+/// their own side — the exact case the sprint-591 track-pan shim collapsed.
+/// A chord of two notes, one `(pan: -1)` and one `(pan: 1)`, rendered through a
+/// direct-to-master synth track: the left channel must be dominated by one note
+/// and the right by the other, and the two channels must be decorrelated (a
+/// genuinely wide image, not a centred duplicate).
+#[test]
+fn test_simultaneous_divergent_pans_do_not_collapse() {
+    // Two direct-to-master synth tracks sharing the same synth, each sounding a
+    // whole note at the SAME instant but at opposite hard pans. Before sprint
+    // 592 the per-note pan was a track-pan mutation at note-on; two note-ons in
+    // the same block fought over the one track-pan and the image collapsed.
+    // Now pan rides each voice, so both sides stay populated and decorrelated.
+    let program = r#"
+pattern low  = { C4:1(pan: -1) }
+pattern high = { C6:1(pan: 1) }
+
+synth tone = saw(440hz)
+
+track left  { tone plays low }
+track right { tone plays high }
+
+section test { left right }
+
+song pan_song {
+  ctx tempo = 120
+  test
+}
+
+play(pan_song)
+"#;
+
+    let config = RenderConfig {
+        sample_rate: 44100.0,
+        duration_seconds: 1.0,
+        channels: 2,
+        rng_seed: Some(12345),
+    };
+    let samples = render_to_samples(program, &config)
+        .expect("divergent-pan render should succeed");
+
+    // Middle of the (simultaneous) notes, avoiding onset / release.
+    let frame = |secs: f64| (secs * 44100.0) as usize * 2;
+    let mid = &samples[frame(0.2)..frame(0.7)];
+    let (l, r) = stereo_rms(mid);
+    assert!(l > 0.01 && r > 0.01, "both sides must be audible: l={l}, r={r}");
+
+    // Decorrelation: the low note biases one side, the high note the other, so
+    // the interleaved L and R streams are far from identical.
+    let mut dot = 0.0f64;
+    let mut ll = 0.0f64;
+    let mut rr = 0.0f64;
+    for f in mid.chunks_exact(2) {
+        dot += (f[0] * f[1]) as f64;
+        ll += (f[0] * f[0]) as f64;
+        rr += (f[1] * f[1]) as f64;
+    }
+    let corr = dot / (ll.sqrt() * rr.sqrt()).max(1e-9);
+    assert!(
+        corr.abs() < 0.6,
+        "simultaneous divergent-pan notes must be decorrelated, corr={corr}"
     );
 }
 

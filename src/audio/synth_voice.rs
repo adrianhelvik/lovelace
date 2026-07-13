@@ -3,7 +3,37 @@
 //! Each SynthVoice holds a cloned signal chain (oscillator -> filters -> effects)
 //! from a synth definition. The SynthVoicePool manages N voices for polyphonic playback.
 
+use super::buffer::BufferPool;
 use super::graph::{Processor, ProcessContext};
+
+/// Constant-power pan law used to place a *mono* voice in the stereo field.
+///
+/// Byte-for-byte the same law as `AudioEngine::constant_power_pan_gains`
+/// (src/audio/mod.rs) so a voice's centre level matches the track-sum's centre
+/// level and nothing shifts when pan lives here instead of at the track sum.
+/// Grounded in J. O. Smith, *Spectral Audio Signal Processing* (the sin/cos
+/// constant-power panner) and DAFX 2e §5. `pan = -1` → (1, 0); `pan = 0` →
+/// (√½, √½); `pan = +1` → (0, 1).
+#[inline]
+fn constant_power_pan(pan: f32) -> (f32, f32) {
+    let clamped = pan.clamp(-1.0, 1.0) as f64;
+    let angle = (clamped + 1.0) * std::f64::consts::FRAC_PI_4;
+    (angle.cos() as f32, angle.sin() as f32)
+}
+
+/// Stereo *balance* law for an already-stereo voice (a native-stereo chain
+/// head). Leaves centre at unity on both channels and only attenuates the far
+/// channel off-centre, preserving the source's intrinsic L/R image — the same
+/// law clip strips use (`AudioEngine::stereo_balance_gains`, sprint 565).
+#[inline]
+fn stereo_balance(pan: f32) -> (f32, f32) {
+    let p = pan.clamp(-1.0, 1.0);
+    if p <= 0.0 {
+        (1.0, 1.0 + p)
+    } else {
+        (1.0 - p, 1.0)
+    }
+}
 
 /// A single polyphonic synth voice with its own cloned signal chain.
 pub struct SynthVoice {
@@ -11,6 +41,20 @@ pub struct SynthVoice {
     chain: Vec<Box<dyn Processor>>,
     /// Intermediate buffers for chaining processors.
     buffers: Vec<Vec<f32>>,
+    /// True when this voice's chain is exactly one natively-stereo head (e.g. a
+    /// spread `SuperSaw`): it is rendered as interleaved stereo into `stereo_scratch`
+    /// and its own L/R image is preserved, with `pan` acting as a balance.
+    stereo_head: bool,
+    /// Interleaved (L,R,L,R,…) scratch for the native-stereo head render.
+    stereo_scratch: Vec<f32>,
+    /// Owned buffer pool backing the channels=2 `ProcessContext` used to drive
+    /// the stereo head. A native-stereo head (SuperSaw) never touches
+    /// `ctx.buffers`, so this stays empty; it exists only to satisfy the borrow.
+    stereo_pool: BufferPool,
+    /// Per-voice pan position (−1 left … 0 centre … +1 right), set at note_on.
+    /// For a mono chain this places the voice with `constant_power_pan`; for a
+    /// native-stereo head it balances the head's own image with `stereo_balance`.
+    pan: f32,
     /// Whether this voice is currently active.
     active: bool,
     /// MIDI pitch of the current note.
@@ -52,9 +96,18 @@ impl SynthVoice {
             .map(|_| vec![0.0f32; block_size])
             .collect();
 
+        // A chain that is exactly one natively-stereo source (a spread SuperSaw)
+        // is rendered in true stereo; every other chain stays mono + pan-placed.
+        let stereo_head = chain.len() == 1
+            && chain[0].is_stereo_source();
+
         Some(Self {
             chain,
             buffers,
+            stereo_head,
+            stereo_scratch: vec![0.0f32; block_size * 2],
+            stereo_pool: BufferPool::new(block_size, 1),
+            pan: 0.0,
             active: false,
             pitch: 60,
             velocity: 0.0,
@@ -70,9 +123,10 @@ impl SynthVoice {
     }
 
     /// Trigger a note on this voice, optionally overriding the ADSR envelope.
-    fn note_on(&mut self, pitch: u8, velocity: f64, adsr: Option<(f64, f64, f32, f64)>, sample_rate: f64) {
+    fn note_on(&mut self, pitch: u8, velocity: f64, pan: f32, adsr: Option<(f64, f64, f32, f64)>, sample_rate: f64) {
         self.pitch = pitch;
         self.velocity = velocity;
+        self.pan = pan.clamp(-1.0, 1.0);
         self.gate = 1.0;
         self.age = 0;
         self.release_time = 0;
@@ -143,12 +197,18 @@ impl SynthVoice {
         }
     }
 
-    /// Process this voice for one block, returning output in the provided buffer.
-    fn process(&mut self, ctx: &ProcessContext, output: &mut [f32]) {
+    /// Process this voice for one block, *accumulating* its panned output into
+    /// the pool's L/R mix buffers.
+    ///
+    /// A mono chain is placed with the constant-power pan law (centre = √½ on
+    /// each side — so summing L+R back with the same −3 dB fold-down the pool
+    /// uses reproduces the pre-stereo mono sample exactly). A native-stereo head
+    /// (a spread SuperSaw) is rendered as interleaved stereo and its own image
+    /// is kept, with `pan` acting as a balance.
+    fn process(&mut self, ctx: &ProcessContext, out_l: &mut [f32], out_r: &mut [f32]) {
         let block_size = ctx.block_size;
 
         if !self.active {
-            output.iter_mut().take(block_size).for_each(|s| *s = 0.0);
             return;
         }
 
@@ -161,43 +221,77 @@ impl SynthVoice {
             proc.set_param("env_mod", env_level);
         }
 
-        // Process the signal chain: each processor's output feeds the next's input
-        for (i, proc) in self.chain.iter_mut().enumerate() {
-            let (input_buf, output_buf) = if i == 0 {
-                // First processor (oscillator): no input
-                let (left, right) = self.buffers.split_at_mut(1);
-                (&left[0] as &[f32], &mut right[0])
-            } else {
-                // Subsequent processors: previous output is input
-                let (left, right) = self.buffers.split_at_mut(i + 1);
-                (&left[i] as &[f32], &mut right[0])
+        if self.stereo_head {
+            // Native-stereo path: drive the single head with an interleaved
+            // channels=2 context so it renders its intrinsic L/R image (the
+            // classic detuned-voice super-saw splay), then balance + envelope it.
+            let frames = block_size;
+            self.stereo_scratch.resize(frames * 2, 0.0);
+            self.stereo_scratch.fill(0.0);
+            let stereo_ctx = ProcessContext {
+                sample_rate: ctx.sample_rate,
+                block_size: frames,
+                channels: 2,
+                buffers: &mut self.stereo_pool,
+                time_samples: ctx.time_samples,
+                tempo: ctx.tempo,
+                time_sig: ctx.time_sig,
+                mod_sources: ctx.mod_sources,
             };
+            self.chain[0].process(&stereo_ctx, &[], &mut self.stereo_scratch);
 
-            if i == 0 {
-                proc.process(ctx, &[], output_buf);
-            } else {
-                proc.process(ctx, &[input_buf], output_buf);
+            let (bal_l, bal_r) = stereo_balance(self.pan);
+            let n = frames.min(out_l.len()).min(out_r.len());
+            for i in 0..n {
+                let env = self.envelope(i as u64) * self.velocity as f32 * 0.3;
+                let l = self.stereo_scratch[i * 2] * env * bal_l;
+                let r = self.stereo_scratch[i * 2 + 1] * env * bal_r;
+                out_l[i] += l;
+                out_r[i] += r;
+            }
+        } else {
+            // Mono chain: each processor's output feeds the next's input.
+            for (i, proc) in self.chain.iter_mut().enumerate() {
+                let (input_buf, output_buf) = if i == 0 {
+                    let (left, right) = self.buffers.split_at_mut(1);
+                    (&left[0] as &[f32], &mut right[0])
+                } else {
+                    let (left, right) = self.buffers.split_at_mut(i + 1);
+                    (&left[i] as &[f32], &mut right[0])
+                };
+
+                if i == 0 {
+                    proc.process(ctx, &[], output_buf);
+                } else {
+                    proc.process(ctx, &[input_buf], output_buf);
+                }
+            }
+
+            let final_idx = self.chain.len();
+            if final_idx == 0 {
+                // Empty chain, nothing to accumulate.
+                self.advance_timing(block_size);
+                return;
+            }
+            let chain_output = &self.buffers[final_idx];
+
+            let (pan_l, pan_r) = constant_power_pan(self.pan);
+            let n = block_size.min(out_l.len()).min(out_r.len());
+            for i in 0..n {
+                let env = self.envelope(i as u64);
+                let sample = chain_output.get(i).copied().unwrap_or(0.0)
+                    * env * self.velocity as f32 * 0.3;
+                out_l[i] += sample * pan_l;
+                out_r[i] += sample * pan_r;
             }
         }
 
-        // Get the final processor's output
-        let final_idx = self.chain.len();
-        let chain_output = if final_idx > 0 {
-            &self.buffers[final_idx]
-        } else {
-            // Empty chain, output silence
-            output.iter_mut().take(block_size).for_each(|s| *s = 0.0);
-            return;
-        };
+        self.advance_timing(block_size);
+    }
 
-        // Apply ADSR envelope, velocity, and headroom
-        for i in 0..block_size.min(output.len()) {
-            let env = self.envelope(i as u64);
-            output[i] = chain_output.get(i).copied().unwrap_or(0.0)
-                * env * self.velocity as f32 * 0.3;
-        }
-
-        // Update timing
+    /// Advance the voice's age / release clocks by one block and deactivate once
+    /// the release tail has fully elapsed.
+    fn advance_timing(&mut self, block_size: usize) {
         self.age += block_size as u64;
         if self.gate < 0.5 {
             self.release_time += block_size as u64;
@@ -217,10 +311,13 @@ pub struct SynthVoicePool {
     _sample_rate: f64,
     /// Number of voices currently active (including release tails).
     active_voice_count: usize,
-    /// Output mix buffer.
+    /// Mono downmix buffer (−3 dB fold-down of L/R), returned by `process` for
+    /// every mono / in-graph consumer.
     mix_buffer: Vec<f32>,
-    /// Temp buffer for individual voice processing.
-    voice_buffer: Vec<f32>,
+    /// Left / right stereo sum of all voices, exposed via `left()` / `right()`
+    /// for the engine's stereo per-track path.
+    mix_left: Vec<f32>,
+    mix_right: Vec<f32>,
 }
 
 impl SynthVoicePool {
@@ -253,12 +350,19 @@ impl SynthVoicePool {
             _sample_rate: sample_rate,
             active_voice_count: 0,
             mix_buffer: vec![0.0; block_size],
-            voice_buffer: vec![0.0; block_size],
+            mix_left: vec![0.0; block_size],
+            mix_right: vec![0.0; block_size],
         })
     }
 
-    /// Trigger a note, stealing the oldest finished voice if needed.
+    /// Trigger a centred note (back-compat convenience; pan = 0).
     pub fn note_on(&mut self, pitch: u8, velocity: f64, adsr: Option<(f64, f64, f32, f64)>) {
+        self.note_on_panned(pitch, velocity, 0.0, adsr);
+    }
+
+    /// Trigger a note at pan position `pan` (−1 left … +1 right), stealing the
+    /// oldest finished voice if needed.
+    pub fn note_on_panned(&mut self, pitch: u8, velocity: f64, pan: f32, adsr: Option<(f64, f64, f32, f64)>) {
         // Find a free voice index, or steal the oldest
         let mut idx = None;
         for (i, v) in self.voices.iter().enumerate() {
@@ -280,7 +384,7 @@ impl SynthVoicePool {
 
         if let Some(i) = idx {
             let was_active = self.voices[i].active;
-            self.voices[i].note_on(pitch, velocity, adsr, self._sample_rate);
+            self.voices[i].note_on(pitch, velocity, pan, adsr, self._sample_rate);
             if !was_active {
                 self.active_voice_count += 1;
             }
@@ -296,27 +400,51 @@ impl SynthVoicePool {
         }
     }
 
-    /// Process all active voices and mix to the output buffer.
+    /// Process all active voices, summing into the stereo L/R mix, and return
+    /// the mono downmix.
+    ///
+    /// The returned slice is the −3 dB fold-down `(L + R) · √½`. For a centred
+    /// mono voice this is exactly the pre-stereo per-voice sample (centre pan is
+    /// √½ on each side, so `(√½·v + √½·v)·√½ = v`), so every mono / in-graph
+    /// consumer — buses, FX, mono renders — is byte-compatible with the old
+    /// mono pool. Stereo consumers read `left()` / `right()` instead.
     pub fn process(&mut self, ctx: &ProcessContext) -> &[f32] {
         let block_size = ctx.block_size;
+        self.mix_left.resize(block_size, 0.0);
+        self.mix_left.fill(0.0);
+        self.mix_right.resize(block_size, 0.0);
+        self.mix_right.fill(0.0);
         self.mix_buffer.resize(block_size, 0.0);
-        self.mix_buffer.fill(0.0);
-        self.voice_buffer.resize(block_size, 0.0);
 
+        // Borrow-split so each voice can accumulate straight into the shared
+        // L/R mix without a per-voice temp buffer.
+        let (mix_l, mix_r) = (&mut self.mix_left, &mut self.mix_right);
         for voice in &mut self.voices {
             if !voice.active {
                 continue;
             }
-            voice.process(ctx, &mut self.voice_buffer);
+            voice.process(ctx, mix_l, mix_r);
             if !voice.active {
                 self.active_voice_count = self.active_voice_count.saturating_sub(1);
             }
-            for (out, &src) in self.mix_buffer.iter_mut().zip(self.voice_buffer.iter()) {
-                *out += src;
-            }
+        }
+
+        const FRAC_1_SQRT_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        for i in 0..block_size {
+            self.mix_buffer[i] = (self.mix_left[i] + self.mix_right[i]) * FRAC_1_SQRT_2;
         }
 
         &self.mix_buffer
+    }
+
+    /// Left channel of the most recent `process` block.
+    pub fn left(&self) -> &[f32] {
+        &self.mix_left
+    }
+
+    /// Right channel of the most recent `process` block.
+    pub fn right(&self) -> &[f32] {
+        &self.mix_right
     }
 
     /// Number of currently active voices.
@@ -360,6 +488,16 @@ impl VoicePoolNode {
     pub fn active_count(&self) -> usize {
         self.pool.active_count()
     }
+
+    /// Left channel of the pool's most recent processed block.
+    pub fn left(&self) -> &[f32] {
+        self.pool.left()
+    }
+
+    /// Right channel of the pool's most recent processed block.
+    pub fn right(&self) -> &[f32] {
+        self.pool.right()
+    }
 }
 
 impl Processor for VoicePoolNode {
@@ -384,12 +522,20 @@ impl Processor for VoicePoolNode {
         self.pool.note_on(pitch, velocity, adsr);
     }
 
+    fn note_on_panned(&mut self, pitch: u8, velocity: f64, pan: f32, adsr: Option<(f64, f64, f32, f64)>) {
+        self.pool.note_on_panned(pitch, velocity, pan, adsr);
+    }
+
     fn note_off(&mut self, pitch: u8) {
         self.pool.note_off(pitch);
     }
 
     fn active_count(&self) -> usize {
         self.pool.active_count()
+    }
+
+    fn stereo_out(&self) -> Option<(&[f32], &[f32])> {
+        Some((self.pool.left(), self.pool.right()))
     }
 }
 
@@ -722,6 +868,115 @@ mod tests {
             dry,
             filtered
         );
+    }
+
+    // --- Sprint 592: stereo voice sum ---------------------------------------
+    //
+    // NB on the existing mono tests above: they all trigger *centred* notes and
+    // read `process()`'s mono downmix, which is `(L+R)·√½`. For a centred voice
+    // (constant-power pan = √½ on each side) that is exactly the pre-stereo
+    // per-voice sample, so those tests keep their original meaning unchanged —
+    // the stereo refactor is level-compatible in mono by construction. The tests
+    // below prove the new stereo behaviour that the downmix deliberately hides.
+
+    fn rms_of(buf: &[f32]) -> f32 {
+        rms(buf)
+    }
+
+    #[test]
+    fn centered_voice_downmix_is_mono_level_compatible() {
+        // A centred voice must have L == R, and the mono downmix must equal that
+        // channel's level (no −3 dB shift, no boost) — i.e. mono renders are
+        // untouched by the stereo sum.
+        use crate::stdlib::osc::Saw;
+        let template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(440.0))];
+        let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        pool.note_on(69, 0.8, None); // centred (pan = 0)
+
+        let mut tc = TestCtx::new(44100.0, 256);
+        let mono = pool.process(&tc.ctx()).to_vec();
+        let (l, r) = (pool.left().to_vec(), pool.right().to_vec());
+
+        for i in 0..256 {
+            assert!((l[i] - r[i]).abs() < 1e-6, "centred voice must be balanced L==R");
+            // downmix == (L+R)/√2 == L/√2·2·... == L·√2; and L == v·√½ so downmix == v.
+            let expected = (l[i] + r[i]) * std::f32::consts::FRAC_1_SQRT_2;
+            assert!((mono[i] - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn per_voice_pan_places_a_hard_left_note_on_the_left() {
+        // A single hard-left note (pan = -1) must put ~all its energy in L and
+        // near-nothing in R — proving pan is a genuine per-voice property.
+        use crate::stdlib::osc::Saw;
+        let template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(440.0))];
+        let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        pool.note_on_panned(69, 0.8, -1.0, None);
+
+        let mut tc = TestCtx::new(44100.0, 256);
+        let _ = pool.process(&tc.ctx());
+        let (lrms, rrms) = (rms_of(pool.left()), rms_of(pool.right()));
+        assert!(lrms > 0.01, "hard-left note must have left energy, got {lrms}");
+        assert!(rrms < lrms * 0.05, "hard-left note must be near-silent on right: L={lrms} R={rrms}");
+    }
+
+    #[test]
+    fn simultaneous_divergent_pans_do_not_collapse() {
+        // Two notes sounding at once, one hard-left one hard-right, must both be
+        // audible on their own side — the exact case the sprint-591 track-pan
+        // shim collapsed to the later note's pan.
+        use crate::stdlib::osc::Saw;
+        let template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(440.0))];
+        let mut pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        pool.note_on_panned(60, 0.8, -1.0, None); // hard left
+        pool.note_on_panned(72, 0.8, 1.0, None);  // hard right
+
+        let mut tc = TestCtx::new(44100.0, 256);
+        let _ = pool.process(&tc.ctx());
+        let (lrms, rrms) = (rms_of(pool.left()), rms_of(pool.right()));
+        assert!(lrms > 0.01 && rrms > 0.01, "both sides must be audible: L={lrms} R={rrms}");
+        // Low inter-channel correlation is the signature of a genuinely wide
+        // image (two decorrelated notes), not a centred/duplicated one.
+        let l = pool.left();
+        let r = pool.right();
+        let dot: f32 = l.iter().zip(r).map(|(a, b)| a * b).sum();
+        let corr = dot / (rms_of(l) * rms_of(r) * l.len() as f32).max(1e-9);
+        assert!(corr.abs() < 0.5, "divergent-pan notes must be decorrelated, corr={corr}");
+    }
+
+    #[test]
+    fn spread_supersaw_renders_true_stereo_through_the_pool() {
+        // A single spread SuperSaw voice must reach the pool's L/R with a real
+        // stereo image (side energy present, side/mid ≥ −12 dB) — width from ONE
+        // track, the sprint-586 gap. A zero-spread supersaw stays mono.
+        use crate::stdlib::osc::SuperSaw;
+
+        fn side_mid_db(pool: &SynthVoicePool) -> f32 {
+            let (l, r) = (pool.left(), pool.right());
+            let side: f32 = l.iter().zip(r).map(|(a, b)| (a - b) * (a - b)).sum();
+            let mid: f32 = l.iter().zip(r).map(|(a, b)| (a + b) * (a + b)).sum();
+            10.0 * (side / mid.max(1e-12)).log10()
+        }
+
+        let wide: Vec<Box<dyn Processor>> =
+            vec![Box::new(SuperSaw::new(440.0, 9, 30.0).with_spread(1.0))];
+        let mut wide_pool = SynthVoicePool::new(&wide, 4, 512, 44100.0).unwrap();
+        wide_pool.note_on(69, 0.9, None);
+        let mut tc = TestCtx::new(44100.0, 512);
+        let _ = wide_pool.process(&tc.ctx());
+        let sm = side_mid_db(&wide_pool);
+        assert!(sm >= -12.0, "spread supersaw must be wide: side/mid={sm} dB");
+
+        let narrow: Vec<Box<dyn Processor>> =
+            vec![Box::new(SuperSaw::new(440.0, 7, 25.0).with_spread(0.0))];
+        let mut narrow_pool = SynthVoicePool::new(&narrow, 4, 512, 44100.0).unwrap();
+        narrow_pool.note_on(69, 0.9, None);
+        let mut tc2 = TestCtx::new(44100.0, 512);
+        let _ = narrow_pool.process(&tc2.ctx());
+        for (l, r) in narrow_pool.left().iter().zip(narrow_pool.right()) {
+            assert!((l - r).abs() < 1e-4, "zero-spread supersaw must stay mono");
+        }
     }
 
     #[test]

@@ -1665,6 +1665,15 @@ impl Processor for SuperSaw {
         "SuperSaw"
     }
 
+    /// A supersaw is a genuinely stereo source only when its detuned voices are
+    /// actually splayed across the field: `spread > 0` AND more than one voice.
+    /// At `spread == 0` or a single voice every voice pans to centre, so the
+    /// stereo render would equal the mono fold-down — report mono so the voice
+    /// pool takes the cheaper centred path.
+    fn is_stereo_source(&self) -> bool {
+        self.spread > 0.0 && self.num_voices > 1
+    }
+
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let fm_source = self.fm_source.as_ref().and_then(|s| s.clone_processor());
         Some(Box::new(
