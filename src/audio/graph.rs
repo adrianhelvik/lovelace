@@ -293,6 +293,60 @@ impl Processor for GainNode {
     }
 }
 
+/// A velocity-aware amplitude scaler: `gain = base + vel_depth * velocity`,
+/// recomputed at each note-on from the voice's `set_param("velocity")` push.
+///
+/// This is the amplitude analogue of a velocity-tracking `Lpf` (`with_vel_depth`).
+/// It backs the `amp(x)` native: `amp(@velocity)` yields `base = 0, vel_depth = 1`
+/// so louder notes are louder; `amp(0.5)` is a plain constant scaler. Per-note
+/// only (like `lpf_vel`), not per-sample. See sprint 580.
+pub struct VelGain {
+    /// Amplitude when velocity is 0.
+    base: f32,
+    /// How much a full-velocity note adds to the amplitude. 0 ⇒ constant gain.
+    vel_depth: f32,
+    /// Current effective gain (base + vel_depth * velocity), set at note-on.
+    gain: f32,
+}
+
+impl VelGain {
+    pub fn new(base: f32, vel_depth: f32) -> Self {
+        // Until the first note-on, use the base gain (velocity 0).
+        Self { base, vel_depth, gain: base }
+    }
+}
+
+impl Processor for VelGain {
+    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        output.fill(0.0);
+        if let Some(input) = inputs.first() {
+            for (out, &inp) in output.iter_mut().zip(input.iter()) {
+                *out = inp * self.gain;
+            }
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        if name == "velocity" {
+            self.gain = self.base + self.vel_depth * value;
+        }
+    }
+
+    fn reset(&mut self) {}
+
+    fn debug_name(&self) -> &'static str {
+        "VelGain"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(VelGain { base: self.base, vel_depth: self.vel_depth, gain: self.gain }))
+    }
+
+    fn active_count(&self) -> usize {
+        1
+    }
+}
+
 /// A graph source node that receives audio injected from outside the graph.
 ///
 /// Before each call to `SignalGraph::process`, the engine calls

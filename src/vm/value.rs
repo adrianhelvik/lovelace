@@ -74,6 +74,18 @@ pub enum Value {
     Sample(Gc<SampleValue>),
     Bus(Gc<BusValue>),
 
+    /// A per-note parameter carrying an affine form in the note's velocity:
+    /// `base + vel * velocity`, where `velocity` (0..1) is only known at note-on.
+    ///
+    /// Produced when `@velocity` appears in a synth param expression (e.g.
+    /// `lpf(500 + @velocity * 4000)`). Instead of baking `@velocity` to its
+    /// build-time placeholder, the VM threads a `NoteParam` through affine
+    /// arithmetic (add/sub/mul/div by scalars) so the native that finally
+    /// consumes it can wire the coefficient into the voice's existing
+    /// per-note `set_param("velocity")` plumbing (see `SynthVoice::note_on`).
+    /// See `planning/sprint-580-per-note-expression-modulation.md`.
+    NoteParam { base: f64, vel: f64 },
+
     // Modulation
     /// A parameter that can be modulated by an LFO or envelope.
     ModulatedParam {
@@ -128,6 +140,37 @@ impl Value {
             Value::Sample(_) => "Sample",
             Value::Bus(_) => "Bus",
             Value::ModulatedParam { .. } => "ModulatedParam",
+            Value::NoteParam { .. } => "NoteParam",
+        }
+    }
+
+    /// Decompose a value into affine coefficients `(base, vel)` in the note's
+    /// velocity: the value equals `base + vel * velocity`. Plain scalars have
+    /// `vel == 0`. Returns `None` for non-numeric values. Used by the VM's
+    /// arithmetic ops and by natives that support per-note velocity modulation.
+    pub fn as_affine(&self) -> Option<(f64, f64)> {
+        match self {
+            Value::NoteParam { base, vel } => Some((*base, *vel)),
+            Value::Int(n) => Some((*n as f64, 0.0)),
+            Value::Float(f) => Some((*f, 0.0)),
+            Value::Frequency(f) => Some((*f, 0.0)),
+            Value::Decibel(d) => Some((*d, 0.0)),
+            _ => None,
+        }
+    }
+
+    pub fn is_note_param(&self) -> bool {
+        matches!(self, Value::NoteParam { .. })
+    }
+
+    /// Build a value from affine coefficients, collapsing to a plain `Float`
+    /// when there is no velocity dependence so downstream code that expects a
+    /// scalar keeps working unchanged.
+    pub fn from_affine(base: f64, vel: f64) -> Value {
+        if vel == 0.0 {
+            Value::Float(base)
+        } else {
+            Value::NoteParam { base, vel }
         }
     }
 
@@ -286,6 +329,9 @@ impl fmt::Display for Value {
             Value::ModulatedParam { base, source, depth } => {
                 write!(f, "{} + ~{} * {}", base, source, depth)
             }
+            Value::NoteParam { base, vel } => {
+                write!(f, "{} + {} * @velocity", base, vel)
+            }
         }
     }
 }
@@ -312,6 +358,35 @@ impl PartialEq for Value {
             ) => n1 * d2 == n2 * d1,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod note_param_tests {
+    use super::*;
+
+    #[test]
+    fn scalars_are_affine_with_zero_velocity() {
+        assert_eq!(Value::Float(500.0).as_affine(), Some((500.0, 0.0)));
+        assert_eq!(Value::Int(3).as_affine(), Some((3.0, 0.0)));
+        assert_eq!(Value::Frequency(440.0).as_affine(), Some((440.0, 0.0)));
+        assert_eq!(Value::String("x".into()).as_affine(), None);
+    }
+
+    #[test]
+    fn note_param_reports_its_coefficients() {
+        let v = Value::NoteParam { base: 500.0, vel: 4000.0 };
+        assert_eq!(v.as_affine(), Some((500.0, 4000.0)));
+        assert!(v.is_note_param());
+    }
+
+    #[test]
+    fn from_affine_collapses_to_float_without_velocity() {
+        match Value::from_affine(1200.0, 0.0) {
+            Value::Float(f) => assert_eq!(f, 1200.0),
+            other => panic!("expected Float, got {other:?}"),
+        }
+        assert!(Value::from_affine(500.0, 4000.0).is_note_param());
     }
 }
 

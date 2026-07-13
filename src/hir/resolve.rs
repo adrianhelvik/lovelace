@@ -180,6 +180,7 @@ impl ResolveCtx {
             // Filters
             "lpf", "lpf_mod", "hpf", "hpf_mod", "bpf", "bpf_mod", "svf", "comb",
             "ladder",    // Phase 1: Self-oscillating ladder filter
+            "amp",       // velocity-aware amplitude scaler (per-note @velocity)
             // Envelopes & automation
             "adsr", "ar", "lfo",
             "ramp",      // α.5: one-shot scripted automation (filter sweeps, etc.)

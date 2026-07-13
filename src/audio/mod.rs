@@ -16,7 +16,7 @@ pub mod voice;
 
 pub use buffer::BufferPool;
 pub use ducker::Ducker;
-pub use graph::{SignalGraph, SignalNode, NodeId, Processor, ProcessContext};
+pub use graph::{SignalGraph, SignalNode, NodeId, Processor, ProcessContext, VelGain};
 pub use modulation::{Lfo, LfoShape, ModulatedProcessor, ModParam, ModulationRegistry};
 pub use sample::{SampleData, SampleError, SharedSampleData};
 pub use scheduler::{Scheduler, MusicalEvent, ScheduledEvent};

@@ -2559,9 +2559,40 @@ impl VM {
 
         // Filters - these create filter nodes but need to be connected to inputs
         self.define_native_variadic("lpf", 1, 2, |vm, args| {
-            let freq = args[0].as_float().unwrap_or(1000.0);
             let res = args[1].as_float().unwrap_or(0.5);
-            let processor = Box::new(Lpf::new(freq, res));
+            // Per-note velocity modulation: if the cutoff expression referenced
+            // `@velocity` (e.g. `lpf(500 + @velocity*4000)`), args[0] arrives as a
+            // NoteParam `base + vel*velocity`. Wire the velocity coefficient into
+            // the filter's existing per-note vel_depth plumbing so each note-on
+            // recomputes the cutoff — the same path `lpf_vel` uses. See sprint 580.
+            let processor: Box<Lpf> = match args[0].as_affine() {
+                Some((base, vel)) if vel != 0.0 => {
+                    Box::new(Lpf::new(base, res).with_vel_depth(vel))
+                }
+                _ => {
+                    let freq = args[0].as_float().unwrap_or(1000.0);
+                    Box::new(Lpf::new(freq, res))
+                }
+            };
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Amplitude scaler for the signal chain: amp(x).
+        //
+        // `x` may be a plain number (constant gain) or a per-note affine value
+        // referencing @velocity. `amp(@velocity)` scales each note by its own
+        // velocity; `amp(0.2 + @velocity*0.8)` floors the gain at 0.2. The
+        // velocity coefficient is wired into a VelGain node whose gain is
+        // recomputed at note-on via the voice's set_param("velocity"). This is
+        // the general-mechanism replacement for a dedicated `gain_vel` native.
+        self.define_native("amp", 1, |vm, args| {
+            let (base, vel) = args[0].as_affine().unwrap_or((1.0, 0.0));
+            let processor = Box::new(crate::audio::VelGain::new(base as f32, vel as f32));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4238,12 +4269,19 @@ impl VM {
     }
 
     fn setup_synth_voices(&mut self, closure: Gc<Closure>, track_id: u32) -> Result<(), RuntimeError> {
+        // @velocity is passed as a symbolic per-note affine value (`0 + 1*velocity`)
+        // rather than a baked constant, so an expression like `500 + @velocity*4000`
+        // in a param position reaches the consuming native as a `NoteParam` and can
+        // be wired into the voice's per-note `set_param("velocity")` plumbing instead
+        // of being folded to a constant at build time. @pitch and @gate keep their
+        // build-time placeholders: @pitch is already re-applied per note on the
+        // oscillator via `note_on`'s `set_param("freq")`. See sprint 580.
         let result = self.call_closure_sync(
             closure,
             &[
                 Value::Frequency(440.0),
                 Value::Float(1.0),
-                Value::Float(0.8),
+                Value::NoteParam { base: 0.0, vel: 1.0 },
             ],
         );
 
@@ -4679,6 +4717,18 @@ impl VM {
                             new_arr.extend((**arr2).clone());
                             Value::Array(self.heap.alloc(new_arr))
                         }
+                        // Per-note affine params: `base + vel*velocity`. Addition
+                        // shifts the base, keeps the velocity coefficient(s).
+                        (a, b) if a.is_note_param() || b.is_note_param() => {
+                            match (a.as_affine(), b.as_affine()) {
+                                (Some((ab, av)), Some((bb, bv))) => {
+                                    Value::from_affine(ab + bb, av + bv)
+                                }
+                                _ => return Err(RuntimeError::new(format!(
+                                    "cannot add {} and {}", a.type_name(), b.type_name()
+                                ))),
+                            }
+                        }
                         // Numeric and other types
                         (Value::Int(x), Value::Int(y)) => Value::Int(*x + *y),
                         (Value::Float(x), Value::Float(y)) => Value::Float(*x + *y),
@@ -4709,6 +4759,16 @@ impl VM {
                 }
 
                 OpCode::Sub => self.binary_op(|a, b| match (a, b) {
+                    (a, b) if a.is_note_param() || b.is_note_param() => {
+                        match (a.as_affine(), b.as_affine()) {
+                            (Some((ab, av)), Some((bb, bv))) => {
+                                Ok(Value::from_affine(ab - bb, av - bv))
+                            }
+                            _ => Err(RuntimeError::new(format!(
+                                "cannot subtract {} and {}", a.type_name(), b.type_name()
+                            ))),
+                        }
+                    }
                     (Value::Int(x), Value::Int(y)) => Ok(Value::Int(*x - *y)),
                     (Value::Float(x), Value::Float(y)) => Ok(Value::Float(*x - *y)),
                     (Value::Int(x), Value::Float(y)) => Ok(Value::Float(*x as f64 - *y)),
@@ -4724,6 +4784,25 @@ impl VM {
                 })?,
 
                 OpCode::Mul => self.binary_op(|a, b| match (a, b) {
+                    (a, b) if a.is_note_param() || b.is_note_param() => {
+                        match (a.as_affine(), b.as_affine()) {
+                            (Some((ab, av)), Some((bb, bv))) => {
+                                if av != 0.0 && bv != 0.0 {
+                                    // Nonlinear (velocity·velocity): the affine form
+                                    // can't represent it. Collapse to the value at
+                                    // full velocity (documented limit — see sprint 580).
+                                    Ok(Value::Float((ab + av) * (bb + bv)))
+                                } else if bv == 0.0 {
+                                    Ok(Value::from_affine(ab * bb, av * bb))
+                                } else {
+                                    Ok(Value::from_affine(ab * bb, bv * ab))
+                                }
+                            }
+                            _ => Err(RuntimeError::new(format!(
+                                "cannot multiply {} and {}", a.type_name(), b.type_name()
+                            ))),
+                        }
+                    }
                     (Value::Int(x), Value::Int(y)) => Ok(Value::Int(*x * *y)),
                     (Value::Float(x), Value::Float(y)) => Ok(Value::Float(*x * *y)),
                     (Value::Int(x), Value::Float(y)) => Ok(Value::Float(*x as f64 * *y)),
@@ -4736,6 +4815,24 @@ impl VM {
                 })?,
 
                 OpCode::Div => self.binary_op(|a, b| match (a, b) {
+                    (a, b) if a.is_note_param() || b.is_note_param() => {
+                        match (a.as_affine(), b.as_affine()) {
+                            (Some((ab, av)), Some((bb, bv))) => {
+                                if bv != 0.0 {
+                                    // Division by a velocity-dependent value is
+                                    // nonlinear; collapse at full velocity (limit).
+                                    Ok(Value::Float((ab + av) / (bb + bv)))
+                                } else if bb == 0.0 {
+                                    Err(RuntimeError::new("division by zero"))
+                                } else {
+                                    Ok(Value::from_affine(ab / bb, av / bb))
+                                }
+                            }
+                            _ => Err(RuntimeError::new(format!(
+                                "cannot divide {} and {}", a.type_name(), b.type_name()
+                            ))),
+                        }
+                    }
                     (Value::Int(x), Value::Int(y)) => {
                         if *y == 0 {
                             Err(RuntimeError::new("division by zero"))
@@ -4785,6 +4882,7 @@ impl VM {
                         Value::Int(n) => Value::Int(-n),
                         Value::Float(f) => Value::Float(-f),
                         Value::Decibel(d) => Value::Decibel(-d),
+                        Value::NoteParam { base, vel } => Value::NoteParam { base: -base, vel: -vel },
                         _ => {
                             return Err(RuntimeError::new(format!(
                                 "cannot negate {}",

@@ -874,6 +874,128 @@ fn lpf_env_opens_the_filter_over_the_note() {
     );
 }
 
+// ============================================================================
+// Sprint 580: per-note @velocity expression modulation (no dedicated native)
+// ============================================================================
+
+/// `lpf(500 + @velocity * 4000)` must behave exactly like `lpf_vel(500, 4000)`:
+/// the affine `@velocity` term in the cutoff expression is threaded through the
+/// VM as a NoteParam and wired into the filter's per-note vel_depth, so a harder
+/// note opens the cutoff — all without a dedicated `lpf_vel` native.
+#[test]
+fn velocity_expression_in_lpf_opens_the_cutoff() {
+    let prog = |vel: &str| {
+        format!(
+            r#"
+            pattern note = {{ C4:1/4(velocity: {vel}) }}
+            synth s = saw(@pitch) -> lpf(500 + @velocity * 4000, 0.3)
+            track t {{ s plays note }}
+            section sec {{ t }}
+            song so {{ ctx tempo = 120; sec }}
+            play(so)
+        "#
+        )
+    };
+
+    let loud_b = brightness(&render(&prog("1.0"), 0.5));
+    let quiet_b = brightness(&render(&prog("0.2"), 0.5));
+
+    assert!(
+        loud_b > quiet_b * 1.5,
+        "velocity-expression cutoff should open brighter at vel 1.0 ({}) than 0.2 ({})",
+        loud_b,
+        quiet_b
+    );
+}
+
+/// `amp(@velocity)` must scale amplitude per note: the velocity coefficient is
+/// wired into a VelGain node whose gain is `velocity` at note-on. A louder note
+/// is louder. (Note: the voice already applies its own velocity to the final
+/// amp; the point here is that `amp(@velocity)` *additionally* works as a
+/// general-mechanism param, not that it is the only amplitude route.)
+#[test]
+fn velocity_expression_in_amp_scales_amplitude() {
+    let prog = |vel: &str| {
+        format!(
+            r#"
+            pattern note = {{ C4:1/4(velocity: {vel}) }}
+            synth s = saw(@pitch) -> amp(@velocity)
+            track t {{ s plays note }}
+            section sec {{ t }}
+            song so {{ ctx tempo = 120; sec }}
+            play(so)
+        "#
+        )
+    };
+
+    let loud = rms(&render(&prog("1.0"), 0.5));
+    let quiet = rms(&render(&prog("0.3"), 0.5));
+
+    assert!(
+        loud > quiet * 1.5,
+        "amp(@velocity) should make vel 1.0 ({}) markedly louder than vel 0.3 ({})",
+        loud,
+        quiet
+    );
+}
+
+/// Regression: a constant cutoff expression with no `@velocity` must produce a
+/// plain velocity-independent `lpf` — identical tone whether struck hard or soft.
+/// This guards that the NoteParam machinery never leaks into constant params.
+#[test]
+fn constant_lpf_expression_is_velocity_independent() {
+    let prog = |vel: &str| {
+        format!(
+            r#"
+            pattern note = {{ C4:1/4(velocity: {vel}) }}
+            synth s = saw(@pitch) -> lpf(500 + 1500, 0.3)
+            track t {{ s plays note }}
+            section sec {{ t }}
+            song so {{ ctx tempo = 120; sec }}
+            play(so)
+        "#
+        )
+    };
+
+    let loud_b = brightness(&render(&prog("1.0"), 0.5));
+    let quiet_b = brightness(&render(&prog("0.2"), 0.5));
+
+    assert!(
+        (loud_b - quiet_b).abs() < quiet_b * 0.2,
+        "constant lpf(2000) tone must not track velocity: loud={}, quiet={}",
+        loud_b,
+        quiet_b
+    );
+}
+
+/// Regression: the dedicated `lpf_vel` native must keep working unchanged
+/// alongside the new general expression path.
+#[test]
+fn lpf_vel_native_still_tracks_velocity() {
+    let prog = |vel: &str| {
+        format!(
+            r#"
+            pattern note = {{ C4:1/4(velocity: {vel}) }}
+            synth s = saw(@pitch) -> lpf_vel(300hz, 6000hz, 0.3)
+            track t {{ s plays note }}
+            section sec {{ t }}
+            song so {{ ctx tempo = 120; sec }}
+            play(so)
+        "#
+        )
+    };
+
+    let loud_b = brightness(&render(&prog("1.0"), 0.5));
+    let quiet_b = brightness(&render(&prog("0.2"), 0.5));
+
+    assert!(
+        loud_b > quiet_b * 1.5,
+        "lpf_vel native should still open the filter: loud={}, quiet={}",
+        loud_b,
+        quiet_b
+    );
+}
+
 /// The opt-in is real: a *plain* `lpf` must stay velocity-independent in tone
 /// (only its amplitude changes), so existing patches are untouched.
 #[test]
