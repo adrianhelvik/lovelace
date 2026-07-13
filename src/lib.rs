@@ -151,6 +151,23 @@ pub fn render_to_samples_with_base<P: Into<PathBuf>>(
     render_chunk_to_samples(&chunk, config, Some(base), true)
 }
 
+/// Render in-memory source (imports anchored to `base_path`) to samples, clamped
+/// to `config.duration_seconds` instead of extending to the full scheduled song
+/// tail. Used for live re-rendering of a loop window during playback: the caller
+/// sets `duration_seconds` to the loop's end so only the audible window is
+/// rendered — cheap enough to run on every edit — while the returned buffer still
+/// shares absolute sample coordinates with a full-song render (both start at t=0),
+/// so loop offsets and the playhead cursor stay valid across a hot-swap.
+pub fn render_to_samples_with_base_capped<P: Into<PathBuf>>(
+    source: &str,
+    base_path: P,
+    config: &RenderConfig,
+) -> Result<Vec<f32>, RenderError> {
+    let base = base_path.into();
+    let chunk = source_to_chunk(source, Some(base.clone()))?;
+    render_chunk_to_samples(&chunk, config, Some(base), false)
+}
+
 /// Render Lovelace source from a file to samples.
 ///
 /// Handles module imports relative to the source file's location.

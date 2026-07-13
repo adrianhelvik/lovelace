@@ -164,6 +164,56 @@ fn transport_play(
     engine.load_and_play(samples, SAMPLE_RATE, CHANNELS)
 }
 
+/// Live re-render + seamless hot-swap while the transport keeps playing.
+///
+/// Called (debounced) by the frontend whenever the session changes during a
+/// looped playback so edits become audible on the next pass without touching the
+/// transport. To keep this cheap enough to run on every edit, only the loop
+/// window is rendered: `end_beat` caps the render (no scheduled-song tail), and
+/// because renders always start at t=0 at a fixed tempo, the resulting buffer
+/// shares absolute sample coordinates with the full-song render already playing —
+/// so the loop region and playhead map by identity. The render runs on a
+/// blocking thread so the UI stays responsive; the engine crossfades the swap.
+#[tauri::command]
+async fn transport_swap(
+    mut session: Session,
+    metronome: bool,
+    end_beat: f64,
+    engine: State<'_, AudioEngine>,
+) -> Result<(), String> {
+    apply_plugin_imports(&mut session);
+    let lace = if metronome {
+        session.to_lace_with_metronome()
+    } else {
+        session.to_lace()
+    }
+    .map_err(|e| e.to_string())?;
+    // Cap the render at the loop end plus a small tail for envelope releases,
+    // falling back to the full estimated duration when no valid loop end is given.
+    let bpm = session.bpm.max(1.0);
+    let cap_secs = if end_beat.is_finite() && end_beat > 0.0 {
+        end_beat * 60.0 / bpm + 0.25
+    } else {
+        estimate_duration_seconds(&session)
+    };
+    let samples = tauri::async_runtime::spawn_blocking(move || {
+        lovelace::render_to_samples_with_base_capped(
+            &lace,
+            plugins::plugins_dir(),
+            &lovelace::RenderConfig {
+                sample_rate: SAMPLE_RATE as f64,
+                duration_seconds: cap_secs,
+                channels: CHANNELS as usize,
+                rng_seed: None,
+            },
+        )
+        .map_err(|e| format!("swap render: {e}"))
+    })
+    .await
+    .map_err(|e| format!("swap join: {e}"))??;
+    engine.swap_buffer(samples, SAMPLE_RATE, CHANNELS)
+}
+
 /// Resume paused playback without re-rendering. The frontend calls this only
 /// when the session and metronome setting are unchanged since the last render.
 #[tauri::command]
@@ -631,6 +681,7 @@ pub fn run() {
             read_wav_duration,
             read_wav_peaks,
             transport_play,
+            transport_swap,
             transport_resume,
             transport_pause,
             transport_stop,

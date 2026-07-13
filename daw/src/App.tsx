@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, untrack } from "solid-js";
 
 import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, Session, TempoChange, Track, WavPeaks } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
@@ -6,6 +6,7 @@ import { createTransport } from "./transport";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createTrackMeters } from "./trackMeters";
 import { createSessionHistory } from "./history";
+import { createDebouncer, createSwapScheduler } from "./liveEdit";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, MIN_CLIP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
@@ -957,6 +958,41 @@ export default function App() {
       transport.positionSamples() / Math.max(1, transport.channels()) / Math.max(1, transport.sampleRate()),
     playing: () => transport.state() === "playing",
   });
+
+  // --- Live edit while looping (sprint 581) -------------------------------
+  // While a loop spins, any session edit is debounced, re-rendered (only the
+  // loop window, on a background thread) and crossfaded into the playing buffer
+  // so the change is audible on the next pass without touching the transport.
+  // Edits while stopped keep today's behavior (re-render on the next Play).
+  const [isReRendering, setIsReRendering] = createSignal(false);
+  const LIVE_SWAP_DEBOUNCE_MS = 200;
+  const liveSwapScheduler = createSwapScheduler(async () => {
+    const s = untrack(session);
+    const region = untrack(transport.loopRegion);
+    if (!s || !region || transport.state() !== "playing") return;
+    setIsReRendering(true);
+    try {
+      await transport.liveSwap(s, region[1]);
+    } finally {
+      setIsReRendering(false);
+    }
+  });
+  const liveSwapDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () =>
+    liveSwapScheduler.schedule(),
+  );
+  createEffect(() => {
+    // Subscribe to session edits; read transport state untracked so this only
+    // fires on edits, not when playback starts/stops.
+    session();
+    const live = untrack(
+      () =>
+        transport.state() === "playing" &&
+        transport.loopEnabled() &&
+        transport.loopRegion() !== null,
+    );
+    if (live) liveSwapDebouncer.trigger();
+  });
+  onCleanup(() => liveSwapDebouncer.cancel());
 
   // Tap tempo — mirrors the transport bar's TAP button so the keyboard
   // shortcut (T) feels identical. Taps older than 2s drop out so a fresh
@@ -6324,6 +6360,7 @@ export default function App() {
             // stopped → do nothing; the button is disabled in that state.
           })();
         }}
+        reRendering={isReRendering()}
         onToggleLoop={() => transport.toggleLoop(bpm())}
         onClearLoop={() => transport.clearLoop(bpm())}
         onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}

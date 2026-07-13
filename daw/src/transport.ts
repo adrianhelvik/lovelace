@@ -42,6 +42,12 @@ export interface TransportApi {
   /** Master output peak (linear 0..1+, with VU decay) — left / right. 0 when not playing. */
   level: () => { l: number; r: number };
   play: (session: Session) => Promise<void>;
+  /** Live re-render + seamless hot-swap of the playing buffer (sprint 581).
+   *  Renders only the loop window (capped at `endBeat`) on a background thread
+   *  and crossfades it into playback, so edits made while a loop spins become
+   *  audible on the next pass without stopping the transport. No-op unless
+   *  currently playing. `endBeat` should be the loop region's end. */
+  liveSwap: (session: Session, endBeat: number) => Promise<void>;
   pause: () => Promise<void>;
   stop: () => Promise<void>;
   seek: (beat: number, bpm: number) => Promise<void>;
@@ -160,6 +166,21 @@ export function createTransport(): TransportApi {
     metronomeEnabled,
     level,
     play: doPlay,
+    liveSwap: async (session, endBeat) => {
+      if (state() !== "playing") return;
+      try {
+        await invoke("transport_swap", {
+          session,
+          metronome: metronomeEnabled(),
+          endBeat,
+        });
+        // The engine now holds only the loop-window render, not the full song,
+        // so a subsequent Play must re-render rather than resume this buffer.
+        lastRenderedSession = null;
+      } catch (e) {
+        setError(String(e));
+      }
+    },
     pause: async () => {
       try {
         await invoke("transport_pause");

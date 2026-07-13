@@ -56,8 +56,31 @@ pub struct LevelEvent {
 /// Per-callback decay applied to the held peak so the meter falls back smoothly.
 const LEVEL_DECAY: f32 = 0.82;
 
+/// Length of the equal-power crossfade applied when hot-swapping the playing
+/// buffer, in frames. ~5 ms at 44.1 kHz — long enough to mask a discontinuity at
+/// the swap point, short enough to be musically inaudible.
+const XFADE_FRAMES: usize = 220;
+
+/// A buffer waiting to be hot-swapped into playback. Produced by the control
+/// thread (`Cmd::SwapBuffer`) and consumed by the audio callback, which
+/// crossfades from the currently-playing buffer into this one over `XFADE_FRAMES`
+/// then commits it as the live buffer. `cursor`/`faded` are advanced in place by
+/// the callback across however many callbacks the fade spans.
+struct PendingSwap {
+    buffer: Arc<Vec<f32>>,
+    /// Read position (interleaved) into `buffer`; kept in the same absolute
+    /// sample coordinates as the old buffer so the musical position is preserved.
+    cursor: usize,
+    /// Interleaved samples of the crossfade completed so far.
+    faded: usize,
+    sample_rate: u32,
+    channels: u32,
+}
+
 struct Shared {
     buffer: Mutex<Option<Arc<Vec<f32>>>>,
+    /// A buffer queued for a seamless crossfaded hot-swap during playback.
+    pending: Mutex<Option<PendingSwap>>,
     cursor: AtomicUsize,
     state: AtomicU8,
     sample_rate: AtomicU32,
@@ -76,6 +99,7 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             buffer: Mutex::new(None),
+            pending: Mutex::new(None),
             cursor: AtomicUsize::new(0),
             state: AtomicU8::new(STATE_STOPPED),
             sample_rate: AtomicU32::new(SAMPLE_RATE),
@@ -91,6 +115,15 @@ impl Default for Shared {
 
 enum Cmd {
     LoadAndPlay {
+        buffer: Arc<Vec<f32>>,
+        sample_rate: u32,
+        channels: u16,
+    },
+    /// Replace the playing buffer without interrupting playback: the audio
+    /// callback crossfades from the old buffer into `buffer` at the current
+    /// playhead, preserving position and loop region. Falls back to a plain load
+    /// when nothing is currently playing.
+    SwapBuffer {
         buffer: Arc<Vec<f32>>,
         sample_rate: u32,
         channels: u16,
@@ -148,6 +181,22 @@ impl AudioEngine {
         channels: u16,
     ) -> Result<(), String> {
         self.send(Cmd::LoadAndPlay {
+            buffer: Arc::new(samples),
+            sample_rate,
+            channels,
+        })
+    }
+
+    /// Seamlessly swap the playing buffer (see [`Cmd::SwapBuffer`]). The new
+    /// buffer must share absolute sample coordinates with the old one (same
+    /// tempo, both rendered from t=0) so the playhead maps by identity.
+    pub fn swap_buffer(
+        &self,
+        samples: Vec<f32>,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Result<(), String> {
+        self.send(Cmd::SwapBuffer {
             buffer: Arc::new(samples),
             sample_rate,
             channels,
@@ -241,6 +290,41 @@ fn audio_control_loop(
                 shared.state.store(STATE_PLAYING, Ordering::Release);
                 emit_state(&app, &shared);
             }
+            Cmd::SwapBuffer {
+                buffer,
+                sample_rate,
+                channels,
+            } => {
+                let new_len = buffer.len();
+                let playing = shared.state.load(Ordering::Acquire) == STATE_PLAYING;
+                let has_old = shared.buffer.lock().unwrap().is_some();
+                if playing && has_old {
+                    // Queue a crossfaded hot-swap. The new buffer shares absolute
+                    // sample coordinates with the old one (both rendered from t=0
+                    // at the same tempo), so the playhead maps by identity —
+                    // clamped in case the new buffer is a shorter loop-window
+                    // render. Frame-align so L/R stay paired.
+                    let ch = (channels as usize).max(1);
+                    let cur = shared.cursor.load(Ordering::Acquire).min(new_len);
+                    let cur = (cur / ch) * ch;
+                    *shared.pending.lock().unwrap() = Some(PendingSwap {
+                        buffer,
+                        cursor: cur,
+                        faded: 0,
+                        sample_rate,
+                        channels: channels as u32,
+                    });
+                } else {
+                    // Not playing (or nothing loaded yet) — no fade needed; behave
+                    // like LoadAndPlay but without forcing the state to Playing.
+                    *shared.buffer.lock().unwrap() = Some(buffer);
+                    let cur = shared.cursor.load(Ordering::Acquire).min(new_len);
+                    shared.cursor.store(cur, Ordering::Release);
+                    shared.sample_rate.store(sample_rate, Ordering::Release);
+                    shared.channels.store(channels as u32, Ordering::Release);
+                    *shared.pending.lock().unwrap() = None;
+                }
+            }
             Cmd::Resume => {
                 let has_buf = shared.buffer.lock().unwrap().is_some();
                 if has_buf && shared.state.load(Ordering::Acquire) != STATE_PLAYING {
@@ -329,32 +413,119 @@ fn audio_callback(shared: &Shared, data: &mut [f32]) {
     let mut cur = shared.cursor.load(Ordering::Acquire);
     let total = buffer.len();
 
-    // Loop region (interleaved-sample offsets), clamped to the rendered buffer.
-    // An empty or inverted region disables looping.
-    let loop_start = shared.loop_start.load(Ordering::Acquire).min(total);
-    let loop_end = shared.loop_end.load(Ordering::Acquire).min(total);
-    let looping = shared.loop_enabled.load(Ordering::Acquire) && loop_end > loop_start;
+    // Loop region (interleaved-sample offsets). Raw values; each buffer clamps
+    // to its own length when read (the swap-in buffer may be a shorter
+    // loop-window render). An empty or inverted region disables looping.
+    let loop_start_raw = shared.loop_start.load(Ordering::Acquire);
+    let loop_end_raw = shared.loop_end.load(Ordering::Acquire);
+    let loop_enabled = shared.loop_enabled.load(Ordering::Acquire);
 
-    let mut idx = 0;
-    let mut hit_end = false;
-    while idx < data.len() {
-        if looping && cur >= loop_end {
-            cur = loop_start;
+    let loop_start = loop_start_raw.min(total);
+    let loop_end = loop_end_raw.min(total);
+    let looping = loop_enabled && loop_end > loop_start;
+
+    // Fast path: no pending swap. Play the current buffer, honouring the loop.
+    let mut pending_guard = shared.pending.try_lock().ok();
+    let pending_active = pending_guard
+        .as_ref()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+
+    if !pending_active {
+        drop(pending_guard);
+        let mut idx = 0;
+        let mut hit_end = false;
+        while idx < data.len() {
+            if looping && cur >= loop_end {
+                cur = loop_start;
+            }
+            if cur < total {
+                data[idx] = buffer[cur];
+                cur += 1;
+                idx += 1;
+            } else {
+                data[idx..].fill(0.0);
+                shared.state.store(STATE_STOPPED, Ordering::Release);
+                shared.cursor.store(0, Ordering::Release);
+                hit_end = true;
+                break;
+            }
         }
-        if cur < total {
-            data[idx] = buffer[cur];
-            cur += 1;
+        if !hit_end {
+            shared.cursor.store(cur, Ordering::Release);
+        }
+    } else {
+        // Crossfade path: equal-power fade from `buffer` (old) into the pending
+        // buffer (new), both advancing through the same loop region, until
+        // `XFADE_FRAMES` frames have blended; then commit the new buffer.
+        let pend = pending_guard.as_mut().unwrap().as_mut().unwrap();
+        let new_buf = pend.buffer.clone();
+        let new_total = new_buf.len();
+        let new_loop_start = loop_start_raw.min(new_total);
+        let new_loop_end = loop_end_raw.min(new_total);
+        let new_looping = loop_enabled && new_loop_end > new_loop_start;
+        let xfade_len = XFADE_FRAMES * (shared.channels.load(Ordering::Acquire).max(1) as usize);
+
+        let mut idx = 0;
+        while idx < data.len() {
+            // Old sample (silence once past its end — a shorter old buffer just
+            // fades out from silence, still click-free).
+            if looping && cur >= loop_end {
+                cur = loop_start;
+            }
+            let old_s = if cur < total {
+                let v = buffer[cur];
+                cur += 1;
+                v
+            } else {
+                0.0
+            };
+            // New sample.
+            if new_looping && pend.cursor >= new_loop_end {
+                pend.cursor = new_loop_start;
+            }
+            let new_s = if pend.cursor < new_total {
+                let v = new_buf[pend.cursor];
+                pend.cursor += 1;
+                v
+            } else {
+                0.0
+            };
+
+            if pend.faded < xfade_len {
+                let t = pend.faded as f32 / xfade_len as f32;
+                // Equal-power (constant-energy) crossfade.
+                let (g_old, g_new) = (
+                    (t * std::f32::consts::FRAC_PI_2).cos(),
+                    (t * std::f32::consts::FRAC_PI_2).sin(),
+                );
+                data[idx] = old_s * g_old + new_s * g_new;
+                pend.faded += 1;
+            } else {
+                data[idx] = new_s;
+            }
             idx += 1;
-        } else {
-            data[idx..].fill(0.0);
-            shared.state.store(STATE_STOPPED, Ordering::Release);
-            shared.cursor.store(0, Ordering::Release);
-            hit_end = true;
-            break;
         }
-    }
-    if !hit_end {
-        shared.cursor.store(cur, Ordering::Release);
+
+        // Commit once the fade is complete: the new buffer becomes the live one
+        // and the cursor follows the new-buffer read position. If the buffer lock
+        // is momentarily contended, keep the pending state and retry next
+        // callback (the fade is done, so we're already playing the new buffer at
+        // full gain — no audible glitch from the retry).
+        if pend.faded >= xfade_len {
+            if let Ok(mut b) = shared.buffer.try_lock() {
+                *b = Some(new_buf);
+                shared.cursor.store(pend.cursor, Ordering::Release);
+                shared.sample_rate.store(pend.sample_rate, Ordering::Release);
+                shared.channels.store(pend.channels, Ordering::Release);
+                **pending_guard.as_mut().unwrap() = None;
+            } else {
+                shared.cursor.store(pend.cursor, Ordering::Release);
+            }
+        } else {
+            // Mid-fade: remember where the new-buffer read head is for next block.
+            shared.cursor.store(cur, Ordering::Release);
+        }
     }
 
     // Meter: block peak per channel (data is interleaved, CHANNELS == 2).
@@ -471,6 +642,124 @@ mod tests {
         audio_callback(&s, &mut out);
         assert_eq!(out, [0.0, 1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 1.0]);
         assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
+    }
+
+    fn queue_swap(s: &Shared, buffer: Vec<f32>) {
+        let cur = s.cursor.load(Ordering::Acquire);
+        *s.pending.lock().unwrap() = Some(PendingSwap {
+            buffer: Arc::new(buffer),
+            cursor: cur,
+            faded: 0,
+            sample_rate: SAMPLE_RATE,
+            channels: 1, // mono test buffers: one sample == one "frame"
+        });
+    }
+
+    #[test]
+    fn swap_preserves_position_and_commits_after_crossfade() {
+        // Old buffer: all 1.0. New buffer: all -1.0. Both long enough that the
+        // whole crossfade happens within one callback (XFADE_FRAMES frames).
+        let n = XFADE_FRAMES + 100;
+        let s = playing_shared(vec![1.0; n]);
+        s.channels.store(1, Ordering::Release); // mono test buffers
+        // Advance a bit so we can assert the position is preserved across swap.
+        s.cursor.store(10, Ordering::Release);
+        queue_swap(&s, vec![-1.0; n]);
+
+        let mut out = vec![0.0f32; XFADE_FRAMES + 20];
+        audio_callback(&s, &mut out);
+
+        // First sample is essentially all old (g_new≈0), last samples all new.
+        assert!((out[0] - 1.0).abs() < 1e-3, "fade should start on the old buffer");
+        assert!(
+            (out[XFADE_FRAMES + 10] - (-1.0)).abs() < 1e-6,
+            "past the fade we should be fully on the new buffer"
+        );
+
+        // Equal-power invariant: at every step g_old^2 + g_new^2 == 1, and since
+        // old==+1 and new==-1 the magnitude never exceeds 1 — i.e. no sample
+        // jumps outside the crossfade envelope (no click/pop).
+        for (i, &v) in out.iter().enumerate() {
+            assert!(v.abs() <= 1.0 + 1e-6, "sample {i} = {v} exceeded envelope");
+        }
+
+        // The pending swap committed: the live buffer is now the new one and the
+        // cursor advanced by exactly the block length from the preserved start.
+        assert!(s.pending.lock().unwrap().is_none(), "swap should have committed");
+        assert_eq!(s.cursor.load(Ordering::Acquire), 10 + out.len());
+        assert_eq!(s.buffer.lock().unwrap().as_ref().unwrap()[0], -1.0);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
+    }
+
+    #[test]
+    fn swap_is_continuous_no_discontinuity() {
+        // Identical old and new buffers (a param-only re-render). The crossfade
+        // of two identical signals must reproduce the signal exactly (equal-power
+        // gains of a constant sum to that constant only approximately, so use a
+        // constant signal where cos+sin scaling is checked against magnitude).
+        let n = XFADE_FRAMES + 50;
+        // Use a ramp so any positional jump would show as a step > 1 between
+        // consecutive output samples.
+        let ramp: Vec<f32> = (0..n).map(|i| (i as f32) / n as f32).collect();
+        let s = playing_shared(ramp.clone());
+        queue_swap(&s, ramp.clone());
+
+        let mut out = vec![0.0f32; n];
+        audio_callback(&s, &mut out);
+
+        // Consecutive-sample delta stays tiny (the ramp step is 1/n) — no jump.
+        let step = 1.0 / n as f32;
+        for w in out.windows(2) {
+            assert!(
+                (w[1] - w[0]).abs() < step * 3.0,
+                "unexpected discontinuity between {} and {}",
+                w[0],
+                w[1]
+            );
+        }
+    }
+
+    #[test]
+    fn swap_preserves_loop_region_across_fade() {
+        // Loop region 2..6. Queue a swap; after commit the loop must still wrap
+        // at the same offsets (they are absolute, shared between buffers).
+        let s = playing_shared(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        s.loop_start.store(2, Ordering::Release);
+        s.loop_end.store(6, Ordering::Release);
+        s.loop_enabled.store(true, Ordering::Release);
+        s.channels.store(1, Ordering::Release);
+        // New buffer identical values so we can read positions directly.
+        queue_swap(&s, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+
+        // Pull enough to force at least one wrap through the loop end.
+        let mut out = vec![0.0f32; 12];
+        audio_callback(&s, &mut out);
+
+        // The loop offsets are unchanged.
+        assert_eq!(s.loop_start.load(Ordering::Acquire), 2);
+        assert_eq!(s.loop_end.load(Ordering::Acquire), 6);
+        // Still playing (looping never falls off the end).
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
+        // Cursor stays within the loop region after wrapping.
+        let cur = s.cursor.load(Ordering::Acquire);
+        assert!((2..6).contains(&cur), "cursor {cur} left the loop region");
+    }
+
+    #[test]
+    fn swap_falls_back_to_load_when_stopped() {
+        // Not playing: a swap should not leave a pending crossfade dangling for
+        // the next play; the control-thread path handles that, but assert the
+        // callback ignores a pending entry cleanly if one somehow exists while
+        // stopped (defensive — state gate returns before touching pending).
+        let s = Shared::default();
+        *s.buffer.lock().unwrap() = Some(Arc::new(vec![1.0, 2.0]));
+        s.state.store(STATE_STOPPED, Ordering::Release);
+        queue_swap(&s, vec![9.0, 9.0]);
+        let mut out = [7.0f32; 4];
+        audio_callback(&s, &mut out);
+        assert_eq!(out, [0.0; 4], "stopped output is silence");
+        // Pending is untouched (still queued); commit only happens while playing.
+        assert!(s.pending.lock().unwrap().is_some());
     }
 
     #[test]

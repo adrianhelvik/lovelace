@@ -36,6 +36,9 @@ interface Props {
   timeSignature: [number, number];
   loopEnabled: boolean;
   loopRegion: [number, number] | null;
+  /** True while a live edit is being re-rendered and hot-swapped into the
+   *  spinning loop (sprint 581). Drives a subtle pulse on the loop button. */
+  reRendering?: boolean;
   metronomeEnabled: boolean;
   metronomeVolume: number;
   onChangeMetronomeVolume: (volume: number) => void;
@@ -465,6 +468,7 @@ export default function TransportBar(props: Props): JSX.Element {
             classList={{
               "transport-button-active": props.loopEnabled,
               "opacity-50 cursor-default": props.loopRegion == null,
+              "animate-pulse": props.reRendering === true,
             }}
             onClick={props.onToggleLoop}
             disabled={props.loopRegion == null}
