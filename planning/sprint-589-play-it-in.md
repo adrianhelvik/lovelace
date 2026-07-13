@@ -44,3 +44,71 @@ tap in a bassline chord-by-chord at the playhead, each step advancing by grid.
 ## Non-goals
 - No MIDI-mappable UI controls beyond what exists (CC learn shipped for macros).
 - No note-repeat/arpeggiator; no velocity curves for typing.
+
+## Results
+
+Shipped in two commits on main:
+- `midiStepEntry.ts` + `midiTyping.ts` — pure, vitest-covered cores (21 tests:
+  chord grouping, rest, backstep, autorepeat guard, velocity clamp, octave
+  clamp, key→pitch map, a full 4-step bassline scenario).
+- App + PianoRoll wiring: roll-open MIDI audition, step entry, musical typing,
+  vertical zoom, zoom-to-selection.
+
+**Rules chosen (documented in code):**
+- *Precedence:* the App forwards `midi://event` to the open roll **only when no
+  track is armed**. Armed recording keeps the whole existing path (voicing +
+  capture) untouched; the roll's handler never sees those events, so nothing
+  double-voices. The MIDI port now opens while a roll is open, not just while
+  armed.
+- *Chord grouping:* physical key overlap — every note-on while another key is
+  held joins the chord at the same cursor beat; the cursor advances when the
+  last key lifts. No timing window needed, fully deterministic.
+- *Step length:* exactly one grid cell (a step *is* a cell — FL's rule), NOT
+  sprint-587 inheritance, which stays owned by mouse drawing. Velocity comes
+  from the played note and feeds the 587 inheritance signal.
+- *Musical typing is a toggle* (⌨ button, Ableton-style): A row = white keys,
+  W row = black, Z/X octave ±3, Esc exits. Letter keys keep their existing
+  shortcut meanings (M/Q/H/F/digits) while it's off — the collision the audit
+  worried about is resolved by mode, not remapping.
+- *Step-entry keys:* while step entry is on, → = rest and Backspace = back-step
+  (owning those keys over nudge/delete; they return when the toggle is off).
+
+**Verified live (headless Chromium against vite :1420):** typed a 4-step
+bassline into a fresh Lead clip — C2 · rest · C2+G2 chord · C2 — landing at
+0 / 0.5 / 0.75 beats exactly (screenshot); F/Frame fit the selection both axes
+(row height 18→48, centred); ⌘⇧-wheel vertical zoom 48→8→48 px with the key
+column staying row-aligned at every size. `tsc` clean, 290 vitest tests green.
+
+Two bugs found and fixed during live verification (both would have shipped on
+unit tests alone): (1) chord notes committed microseconds apart clobbered each
+other because `props.clip` hadn't round-tripped — fixed with a per-chord shadow
+array; (2) → was consumed as "nudge selected note" because a stepped note is
+auto-selected — step entry now owns →/Backspace outright while on.
+
+**Needs Adrian:** real-hardware MIDI feel (latency, velocity response, sustain
+pedal) — headless Chromium has no MIDI device, so the `midi://event` path past
+the Tauri bridge is exercised only by the armed-recording flow from sprint 573
+and by code inspection here. Musical typing is the fallback that IS fully
+machine-verified.
+
+## Reflection
+
+- The pure-module-first pattern (587's noteEntry) paid off again: the chord
+  state machine was right on the first run; every failure was in the *wiring*
+  (Solid prop round-trip timing, key precedence). That's an argument for keeping
+  the modules free of even `createSignal`.
+- The chord-shadow fix is a smell worth naming: `commitNotes` → App → props is
+  asynchronous-ish in practice, and any burst writer must not read `props.clip`
+  back between writes. The roll now has two such shadows (paint drag's `touched`
+  set sidesteps it differently). A `commitNotes` that takes an updater function
+  would fix the class of bug.
+- The piano-roll header is overflowing (the Step In / ⌨ / Frame buttons sit at
+  x≈3100 on a 1900px viewport). Sprint 589 made it worse by three buttons.
+  The header needs a grouping/overflow pass — same disease the FX picker had
+  before sprint 562.
+- `F` colliding with musical typing's F-note is deliberate but worth watching:
+  frame-selection is unreachable by key while typing is on. If that stings,
+  Frame can move to a modifier.
+- Vertical zoom was almost free once ROW_HEIGHT became a signal — the audit's
+  "parameterize every consumer" fear amounted to a mechanical rename plus one
+  anchor-preserving scroll correction.
