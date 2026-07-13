@@ -20,6 +20,8 @@ import {
   scaleByName,
   scaleIsActive,
   snapPitchToScale,
+  transposeByScaleDegrees,
+  diatonicChord,
 } from "../scales";
 import PianoKeys, { isBlackKey, midiToName } from "./PianoKeys";
 import Playhead from "./Playhead";
@@ -266,11 +268,16 @@ export default function PianoRoll(props: Props): JSX.Element {
    *  chord rooted there when chord mode is on. Out-of-range / duplicate
    *  pitches are dropped. */
   const stampPitches = (clickedPitch: number): number[] => {
-    const root = snapPitch(clickedPitch);
+    const c = chord();
+    // Diatonic stamp: stack in-scale thirds on the clicked degree so the chord
+    // quality follows the active scale (Fm on i, A♭ on III…). With the scale
+    // off, diatonicChord() falls back to a plain major triad / dominant 7th.
+    const raw = c.diatonic
+      ? diatonicChord(clickedPitch, props.scaleRootPc, scale(), c.diatonic === "seventh")
+      : c.intervals.map((iv) => snapPitch(clickedPitch) + iv);
     const seen = new Set<number>();
     const out: number[] = [];
-    for (const iv of chord().intervals) {
-      const p = root + iv;
+    for (const p of raw) {
       if (p < MIN_PITCH || p > MAX_PITCH || seen.has(p)) continue;
       seen.add(p);
       out.push(p);
@@ -1043,6 +1050,29 @@ export default function PianoRoll(props: Props): JSX.Element {
             ...n,
             start_beats: Math.max(0, n.start_beats + dBeats),
             pitch: Math.max(MIN_PITCH, Math.min(MAX_PITCH, n.pitch + dPitch)),
+          }
+        : n,
+    );
+    commitNotes(notes);
+  }
+
+  /** Move a set of notes by `steps` scale degrees (up = positive), staying in
+   *  key. Off-scale notes snap to the nearest degree first (ties down). With
+   *  the scale off this degrades to a plain `steps`-semitone shift — never a
+   *  dead key. Pitches clamp to the roll's range. Selection is preserved so
+   *  repeated ↑/↑ walks the scale. */
+  function transposeByDegrees(indices: ReadonlySet<number>, steps: number) {
+    if (indices.size === 0) return;
+    const rootPc = props.scaleRootPc;
+    const sc = scale();
+    const notes = props.clip.notes.map((n, i) =>
+      indices.has(i)
+        ? {
+            ...n,
+            pitch: Math.max(
+              MIN_PITCH,
+              Math.min(MAX_PITCH, transposeByScaleDegrees(n.pitch, rootPc, sc, steps)),
+            ),
           }
         : n,
     );
@@ -1834,11 +1864,20 @@ export default function PianoRoll(props: Props): JSX.Element {
     } else if (e.key === "ArrowRight") {
       nudgeSelected(step, 0);
       e.preventDefault();
-    } else if (e.key === "ArrowUp") {
-      nudgeSelected(0, e.shiftKey ? 12 : 1);
-      e.preventDefault();
-    } else if (e.key === "ArrowDown") {
-      nudgeSelected(0, e.shiftKey ? -12 : -1);
+    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      // Vertical nudge. ⇧ = ±octave (unchanged); ⌥ = chromatic ±1 semitone
+      // (the old plain-arrow behaviour, relocated deliberately); plain ↑/↓ now
+      // move by one *scale degree* so a melody walks the scale in key. With the
+      // scale off, degree-transpose degrades to a semitone, so ⌥ and plain
+      // coincide — no dead keys either way.
+      const dir = e.key === "ArrowUp" ? 1 : -1;
+      if (e.shiftKey) {
+        nudgeSelected(0, 12 * dir);
+      } else if (e.altKey) {
+        nudgeSelected(0, dir);
+      } else {
+        transposeByDegrees(selection(), dir);
+      }
       e.preventDefault();
     }
   }
@@ -2257,6 +2296,17 @@ export default function PianoRoll(props: Props): JSX.Element {
                   <option value={1 / 3}>1/16T</option>
                 </select>
               </div>
+              <Show when={scaleOn()}>
+                <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
+                  <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Pitch (in scale)</div>
+                  <div class="grid grid-cols-4 gap-1">
+                    <button class="chip-button hover:chip-button-hover px-1" onClick={() => transposeByDegrees(transformTargetIndices(), 1)} title="move up one scale degree — stays in key">+deg</button>
+                    <button class="chip-button hover:chip-button-hover px-1" onClick={() => transposeByDegrees(transformTargetIndices(), -1)} title="move down one scale degree — stays in key">−deg</button>
+                    <button class="chip-button hover:chip-button-hover px-1" onClick={() => transposeByDegrees(transformTargetIndices(), scale().intervals.length)} title="move up one octave along the scale">+oct</button>
+                    <button class="chip-button hover:chip-button-hover px-1" onClick={() => transposeByDegrees(transformTargetIndices(), -scale().intervals.length)} title="move down one octave along the scale">−oct</button>
+                  </div>
+                </div>
+              </Show>
               <div class="border-t border-(--color-border) pt-2 flex flex-col gap-1.5">
                 <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Length</div>
                 <div class="grid grid-cols-5 gap-1">
@@ -2744,7 +2794,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       </Show>
       <Show when={selection().size > 1}>
         <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0">
-          {selection().size} notes selected — arrows nudge · shift-arrows ±octave · backspace deletes
+          {selection().size} notes selected — ←/→ nudge · ↑/↓ {scaleOn() ? "scale degree" : "semitone"} · ⇧↑/↓ ±octave · ⌥↑/↓ semitone · backspace deletes
         </footer>
       </Show>
     </div>
