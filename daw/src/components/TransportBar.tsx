@@ -90,6 +90,13 @@ interface Props {
   /** Re-enumerate devices — called as the Rec menu opens so hot-plugged
    *  interfaces appear. */
   onRefreshInputDevices: () => void;
+  /** Whether input monitoring (passthrough) is toggled on (sprint 575). */
+  monitorEnabled: boolean;
+  /** Whether monitoring is actually audible now (toggled on AND a live input
+   *  stream to feed it) — lights the MON chip copper. */
+  monitorActive: boolean;
+  /** Toggle input monitoring on/off. */
+  onToggleMonitor: () => void;
   /** Enumerated MIDI input ports for the Rec-button port picker (sprint 573). */
   midiInputs: string[];
   /** Name of the MIDI port that would actually open (the checked item). */
@@ -423,6 +430,30 @@ export default function TransportBar(props: Props): JSX.Element {
               />
             </div>
           </div>
+        </Show>
+        {/* Monitor (passthrough) toggle — copper when active. Lets a singer hear
+            their own input through the DAW. Default OFF: on laptop speakers the
+            mic can feed back into itself; use headphones. Sprint 575. */}
+        <Show when={props.recordArmed || props.recording}>
+          <button
+            class="text-[9px] font-mono uppercase tracking-wider leading-none px-1 py-0.5 rounded-sm border transition-colors"
+            classList={{
+              "border-(--color-accent) text-(--color-accent-bright) bg-(--color-accent)/20":
+                props.monitorEnabled,
+              "border-(--color-border) text-(--color-text-dim)": !props.monitorEnabled,
+              "animate-pulse": props.monitorActive,
+            }}
+            onClick={props.onToggleMonitor}
+            title={
+              props.monitorEnabled
+                ? "Input monitoring ON — you hear your input through the output. Use headphones to avoid feedback. Click to mute monitoring."
+                : "Input monitoring OFF — click to hear your input through the output. Warning: on laptop speakers the mic can feed back; use headphones."
+            }
+            aria-label="toggle input monitoring"
+            aria-pressed={props.monitorEnabled}
+          >
+            Mon
+          </button>
         </Show>
         <div class="flex items-center">
           <button

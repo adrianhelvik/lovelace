@@ -6,6 +6,7 @@ import {
   decayLevel,
   meterActive,
   backendMeterActive,
+  monitoringEffective,
   activeInputDevice,
 } from "./inputMeter";
 import type { InputDevice } from "./project";
@@ -72,6 +73,18 @@ describe("meter state machine", () => {
     expect(backendMeterActive(true, false)).toBe(true);
     expect(backendMeterActive(true, true)).toBe(false);
     expect(backendMeterActive(false, true)).toBe(false);
+  });
+  it("monitoring is audible only when toggled on AND a stream is live", () => {
+    // Toggle off → never audible, whatever the stream state.
+    expect(monitoringEffective(false, false, false)).toBe(false);
+    expect(monitoringEffective(false, true, false)).toBe(false);
+    expect(monitoringEffective(false, false, true)).toBe(false);
+    // Toggle on but nothing live → the ring stays empty, nothing to hear.
+    expect(monitoringEffective(true, false, false)).toBe(false);
+    // Toggle on with a live stream (armed or recording) → audible.
+    expect(monitoringEffective(true, true, false)).toBe(true);
+    expect(monitoringEffective(true, false, true)).toBe(true);
+    expect(monitoringEffective(true, true, true)).toBe(true);
   });
 });
 

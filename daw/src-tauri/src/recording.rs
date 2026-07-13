@@ -35,6 +35,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::Serialize;
 
+use crate::monitor::MonitorBus;
+
 /// A capture in progress. Held inside the shared `Recorder` between the
 /// `start_recording` and `stop_recording` commands.
 struct Active {
@@ -240,6 +242,7 @@ impl Recorder {
         count_in_secs: f64,
         device_name: Option<String>,
         level: Arc<InputLevel>,
+        monitor: Arc<MonitorBus>,
     ) -> Result<RecordInfo, String> {
         let mut guard = self.active.lock().map_err(|e| format!("recorder lock: {e}"))?;
         if guard.is_some() {
@@ -250,6 +253,11 @@ impl Recorder {
         let device = open_input_device(&host, device_name.as_deref())?;
         let (config, sample_format, sample_rate, channels) = device_config(&device)?;
 
+        // Tell the monitor consumer this stream's rate so its resampler matches
+        // the output rate (sprint 575). Feeding the ring is gated by the user's
+        // monitor toggle inside `write_input`.
+        monitor.set_input_rate(sample_rate);
+
         let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
         let stop = Arc::new(AtomicBool::new(false));
 
@@ -259,13 +267,16 @@ impl Recorder {
         let cb_samples = samples.clone();
         let thread_stop = stop.clone();
         let cb_level = level.clone();
+        let cb_monitor = monitor.clone();
 
         let join = std::thread::spawn(move || {
-            // The capture stream both buffers the take *and* feeds the input
-            // meter, so an armed track's level keeps updating during a take
-            // without opening the device a second time (sprint 572).
+            // The capture stream buffers the take, feeds the input meter (so an
+            // armed track's level keeps updating during a take without opening
+            // the device twice — sprint 572), AND feeds the monitor ring so the
+            // singer keeps hearing themselves while recording (sprint 575).
             let on_block = move |block: &[f32]| {
                 cb_level.observe_block(block);
+                cb_monitor.write_input(block, channels);
                 if let Ok(mut buf) = cb_samples.lock() {
                     buf.extend_from_slice(block);
                 }
@@ -463,10 +474,18 @@ impl InputMeter {
 
     /// Open a monitoring stream on `device_name` (or the default). Re-opening the
     /// same device that's already monitoring is a no-op that returns its format.
-    pub fn start(&self, device_name: Option<String>) -> Result<RecordInfo, String> {
+    pub fn start(
+        &self,
+        device_name: Option<String>,
+        monitor: Arc<MonitorBus>,
+    ) -> Result<RecordInfo, String> {
         let mut guard = self.active.lock().map_err(|e| format!("meter lock: {e}"))?;
         if let Some(h) = guard.as_ref() {
             if h.device_name == device_name {
+                // Same device already monitoring — still refresh the rate in
+                // case the monitor bus was recreated; feeding is gated by the
+                // toggle anyway.
+                monitor.set_input_rate(h.sample_rate);
                 return Ok(RecordInfo {
                     sample_rate: h.sample_rate,
                     channels: h.channels,
@@ -483,13 +502,21 @@ impl InputMeter {
         let device = open_input_device(&host, device_name.as_deref())?;
         let (config, format, sample_rate, channels) = device_config(&device)?;
 
+        // Match the monitor consumer's resampler to this stream's rate; the ring
+        // feed is gated by the user's monitor toggle inside `write_input`.
+        monitor.set_input_rate(sample_rate);
+
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let thread_stop = stop.clone();
         let level = self.level.clone();
+        let cb_monitor = monitor.clone();
 
         let join = std::thread::spawn(move || {
-            let on_block = move |block: &[f32]| level.observe_block(block);
+            let on_block = move |block: &[f32]| {
+                level.observe_block(block);
+                cb_monitor.write_input(block, channels);
+            };
             let stream = match build_input_stream_with(&device, &config, format, on_block) {
                 Ok(s) => s,
                 Err(e) => {

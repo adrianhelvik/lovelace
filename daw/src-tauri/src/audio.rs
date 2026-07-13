@@ -7,6 +7,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
+use crate::monitor::{MonitorBus, MonitorReader};
+
 const STATE_STOPPED: u8 = 0;
 const STATE_PAUSED: u8 = 1;
 const STATE_PLAYING: u8 = 2;
@@ -109,14 +111,14 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    pub fn new(app: AppHandle) -> Result<Self, String> {
+    pub fn new(app: AppHandle, monitor: Arc<MonitorBus>) -> Result<Self, String> {
         let shared = Arc::new(Shared::default());
         let (tx, rx) = mpsc::channel::<Cmd>();
 
         let ctrl_shared = shared.clone();
         let ctrl_app = app.clone();
         std::thread::spawn(move || {
-            if let Err(e) = audio_control_loop(rx, ctrl_shared, ctrl_app.clone()) {
+            if let Err(e) = audio_control_loop(rx, ctrl_shared, ctrl_app.clone(), monitor) {
                 let _ = ctrl_app.emit("transport://error", e);
             }
         });
@@ -183,6 +185,7 @@ fn audio_control_loop(
     rx: mpsc::Receiver<Cmd>,
     shared: Arc<Shared>,
     app: AppHandle,
+    monitor: Arc<MonitorBus>,
 ) -> Result<(), String> {
     let host = cpal::default_host();
     let device = host
@@ -196,11 +199,16 @@ fn audio_control_loop(
     };
 
     let cb_shared = shared.clone();
+    // The monitor reader (resampler state) is owned by this one output callback.
+    // It mixes the live input into `data` on top of whatever playback wrote —
+    // so monitoring is audible even with the transport stopped (sprint 575).
+    let mut monitor_reader = MonitorReader::new(monitor, SAMPLE_RATE);
     let stream = device
         .build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 audio_callback(&cb_shared, data);
+                monitor_reader.mix_into(data, CHANNELS as usize);
             },
             |err| eprintln!("cpal stream error: {err}"),
             None,

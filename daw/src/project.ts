@@ -227,6 +227,17 @@ export async function stopInputMeter(): Promise<void> {
   }
 }
 
+/** Enable/disable input monitoring — passthrough of the armed track's input to
+ *  the output so a singer hears themselves through the DAW (sprint 575).
+ *  Default OFF (feedback risk on laptop speakers). */
+export async function setInputMonitoring(enabled: boolean): Promise<void> {
+  try {
+    await invoke("set_input_monitoring", { enabled });
+  } catch {
+    /* no Tauri bridge — nothing to toggle */
+  }
+}
+
 /** Poll the current input peak (linear 0..1+). 0 when nothing is monitoring. */
 export async function getInputLevel(): Promise<number> {
   try {

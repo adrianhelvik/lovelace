@@ -2,6 +2,7 @@ mod audio;
 mod lace_import;
 mod midi;
 mod midi_input;
+mod monitor;
 mod plugins;
 mod project;
 mod recents;
@@ -11,9 +12,11 @@ mod session;
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
 use project::{default_session, ProjectFile, PROJECT_EXTENSION};
 use midi_input::MidiListener;
+use monitor::MonitorBus;
 use recording::{InputDeviceInfo, InputMeter, RecordInfo, RecordResult, Recorder};
 use serde::Serialize;
 use session::{Session, Track};
+use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
 /// Resolve and stamp the session's plugin imports in place, so the subsequent
@@ -474,6 +477,7 @@ fn start_recording(
     device: Option<String>,
     recorder: State<'_, Recorder>,
     meter: State<'_, InputMeter>,
+    monitor: State<'_, Arc<MonitorBus>>,
 ) -> Result<RecordInfo, String> {
     meter.stop();
     recorder.start(
@@ -481,6 +485,7 @@ fn start_recording(
         count_in_secs.unwrap_or(0.0),
         device,
         meter.shared_level(),
+        monitor.inner().clone(),
     )
 }
 
@@ -498,14 +503,24 @@ fn list_input_devices() -> Result<Vec<InputDeviceInfo>, String> {
 fn start_input_meter(
     device: Option<String>,
     meter: State<'_, InputMeter>,
+    monitor: State<'_, Arc<MonitorBus>>,
 ) -> Result<RecordInfo, String> {
-    meter.start(device)
+    meter.start(device, monitor.inner().clone())
 }
 
 /// Stop the input-monitoring stream and drop the level to silence.
 #[tauri::command]
 fn stop_input_meter(meter: State<'_, InputMeter>) {
     meter.stop();
+}
+
+/// Enable or disable input monitoring (passthrough of the armed track's input
+/// to the output so a singer hears themselves — sprint 575). Default OFF
+/// (feedback risk on laptop speakers). The flag lives on the shared
+/// `MonitorBus` the input producer and output consumer both hold.
+#[tauri::command]
+fn set_input_monitoring(enabled: bool, monitor: State<'_, Arc<MonitorBus>>) {
+    monitor.set_enabled(enabled);
 }
 
 /// Current input peak (linear 0..1+), polled by the frontend meter.
@@ -574,11 +589,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
-            let engine = AudioEngine::new(handle).map_err(|e| e.to_string())?;
+            // One shared monitoring bus: the output engine drains it, the input
+            // streams feed it. Cloned into both so the passthrough crosses the
+            // two audio callbacks over a lock-free ring (sprint 575).
+            let monitor = Arc::new(MonitorBus::new());
+            let engine = AudioEngine::new(handle, monitor.clone()).map_err(|e| e.to_string())?;
             app.manage(engine);
             app.manage(Recorder::default());
             app.manage(InputMeter::default());
             app.manage(MidiListener::default());
+            app.manage(monitor);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -607,6 +627,7 @@ pub fn run() {
             list_input_devices,
             start_input_meter,
             stop_input_meter,
+            set_input_monitoring,
             get_input_level,
             list_midi_inputs,
             start_midi_input,

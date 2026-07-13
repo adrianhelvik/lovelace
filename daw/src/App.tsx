@@ -36,6 +36,7 @@ import {
   listInputDevices,
   startInputMeter,
   stopInputMeter,
+  setInputMonitoring,
   getInputLevel,
   listMidiInputs,
   startMidiInput,
@@ -62,6 +63,7 @@ import {
   decayLevel,
   meterActive,
   backendMeterActive,
+  monitoringEffective,
   activeInputDevice,
 } from "./inputMeter";
 import {
@@ -293,6 +295,18 @@ export default function App() {
   const [inputDeviceName, setInputDeviceName] = createSignal<string | null>(null);
   const [inputDevices, setInputDevices] = createSignal<InputDevice[]>([]);
   const [inputLevel, setInputLevel] = createSignal(0);
+  // Input monitoring (passthrough): when on, the armed track's input is mixed
+  // into the output so a singer hears themselves. Default OFF (feedback risk on
+  // laptop speakers); persisted in the workspace blob (sprint 575).
+  const [monitorEnabled, setMonitorEnabled] = createSignal(false);
+
+  // Push the monitor toggle down to the backend passthrough gate. Runs on every
+  // change (and once on mount); the flag is harmless without a live input
+  // stream — the ring just stays empty — so we don't gate it on armed/recording.
+  createEffect(() => {
+    void setInputMonitoring(monitorEnabled());
+  });
+  onCleanup(() => void setInputMonitoring(false));
 
   /** Refresh the device list (called on mount and each time the Rec menu opens
    *  so a just-plugged-in interface shows up). */
@@ -1147,10 +1161,12 @@ export default function App() {
           browserWidth: number;
           inputDeviceName: string | null;
           midiInputPort: string | null;
+          monitorEnabled: boolean;
         }>;
         if (typeof ws.inputDeviceName === "string" || ws.inputDeviceName === null) {
           setInputDeviceName(ws.inputDeviceName);
         }
+        if (typeof ws.monitorEnabled === "boolean") setMonitorEnabled(ws.monitorEnabled);
         if (typeof ws.midiInputPort === "string" || ws.midiInputPort === null) {
           setMidiInputPort(ws.midiInputPort);
         }
@@ -1197,6 +1213,7 @@ export default function App() {
             browserWidth: browserWidth(),
             inputDeviceName: inputDeviceName(),
             midiInputPort: midiInputPort(),
+            monitorEnabled: monitorEnabled(),
           }),
         );
       } catch {
@@ -6123,6 +6140,9 @@ export default function App() {
         activeInputDevice={activeInputDevice(inputDeviceName(), inputDevices())}
         onSelectInputDevice={(name) => setInputDeviceName(name)}
         onRefreshInputDevices={() => void refreshInputDevices()}
+        monitorEnabled={monitorEnabled()}
+        monitorActive={monitoringEffective(monitorEnabled(), armedTrackId() != null, recording())}
+        onToggleMonitor={() => setMonitorEnabled((v) => !v)}
         midiInputs={midiInputs()}
         activeMidiInput={activeMidiPort(midiInputPort(), midiInputs())}
         onSelectMidiInput={(name) => setMidiInputPort(name)}

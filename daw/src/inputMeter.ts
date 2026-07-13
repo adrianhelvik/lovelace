@@ -46,6 +46,19 @@ export function backendMeterActive(armed: boolean, recording: boolean): boolean 
   return armed && !recording;
 }
 
+/** Whether input monitoring (passthrough) is actually audible right now: the
+ *  user toggle is on AND there's a live input stream (armed or recording) to
+ *  feed it. The backend enable flag is harmless without a stream (the ring just
+ *  stays empty), but this mirrors what the singer will actually hear — used to
+ *  light the MON chip. Sprint 575. */
+export function monitoringEffective(
+  monitorEnabled: boolean,
+  armed: boolean,
+  recording: boolean,
+): boolean {
+  return monitorEnabled && (armed || recording);
+}
+
 /** The device name to show as the active/checked item in the picker: the user's
  *  choice if it's still present, else the device the host marks default, else
  *  the first available, else null. Mirrors the backend `resolve_device_name`
