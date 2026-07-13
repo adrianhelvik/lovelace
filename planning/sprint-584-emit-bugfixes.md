@@ -62,9 +62,52 @@ an identifier that was never declared → the render fails. This blocks the
 canonical sidechain: duck a chord pad from the kick.
 
 ### Fix chosen + why
-_(filled in during build B)_
+Option (a): **share the lane plan so the bus lists every lane ident**. A bus's
+`inputs: [a, b, c]` already *sums* multiple track idents, so listing all voice
+lanes is the natural, correct expression — `inputs: [t_1_0, t_1_1, t_1_2]`.
+Option (b) (a summed `t_<id>` alias track) has no clean single-track syntax to
+sum lanes, so (a) wins.
+
+Rather than thread a map through the many bus call sites (incl.
+`emit_preserved_region` for edited imported buses), `synthesize_bus` asks the
+same question `emit` asks, via two extracted/added `Session` methods:
+- `track_reuse_plan` — the Tier 1.1 reuse-path decision, **extracted** from the
+  `emit` closure (no duplication; `emit` now delegates to it);
+- `bus_input_idents(track_id, bpb)` — returns `[t_<id>]` for a mono / reuse /
+  audio / group track (byte-identical to today) and `[t_<id>_0 … _{k-1}]` for a
+  polyphonic legacy track, mirroring `track_note_events → allocate_voice_lanes`.
+
+`synthesize_bus` `flat_map`s each input id through `bus_input_idents`. Mono
+output is unchanged; poly buses (and any duck referencing them) now resolve.
+
+### Tests
+`bus_over_polyphonic_track_lists_all_lanes_and_renders` (3-note chord →
+`inputs: [t_1_0, t_1_1, t_1_2]`, no bare `t_1`, parses + renders),
+`duck_over_polyphonic_pad_renders` (duck { kick_bus → pad_bus } over a 3-note
+chord pad parses with all idents resolved + renders non-silent),
+`monophonic_bus_emit_unchanged` (regression: mono still `[t_1]`, no lanes),
+`polyphonic_bus_survives_import` (import preserves the bus with all lane inputs
++ FX).
+
+### Default-song swap — NOT done (deliberately)
+Bug B makes a real `duck { trigger: kick_bus, target: pad_bus }` over the
+polyphonic supersaw pad *emit and render* correctly — but the importer does
+**not** merge the pad's voice lanes back into one track, so a poly-track bus
+does not survive save → load → **save** (the re-emit dangles; see below). The
+default song must round-trip cleanly (sprint 583 pins a re-import test), so
+depending on a poly-track bus there would ship a fragile default. The
+volume-automation pump stays until the importer lane-merge lands. This is the
+"not clean → note it" branch of the task.
 
 ### SENSE — what still feels off in the emitter after these fixes
+- **Importer lane-merge gap (surfaced by Bug B).** Emit is now correct, but the
+  *importer* reconstructs each voice lane `t_<id>_<k>` as its own track (fresh
+  numeric id) instead of merging them into one polyphonic track id `<id>`.
+  Because emit regenerates idents from numeric ids (`t_1`, `t_2`, …) and the
+  verbatim bus still references the old lane names, a **re-emit** of an imported
+  poly-track bus dangles. The clean fix lives in `lace_import` (detect the
+  `t_<n>_<k>` + `+`-summed-section shape, rebuild one poly track). This is what
+  blocks the default-song duck swap. Strong follow-up candidate.
 - **Two emit paths, two lane-ident helpers.** `lane_ident` (single-section) and
   `lane_ident_suffix` (segmented) encode the same mono-vs-poly rule twice.
   Bug B's lane-count knowledge lives in `emit`; a bus that needs it has to

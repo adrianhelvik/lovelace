@@ -1440,11 +1440,84 @@ impl Session {
     /// `Track.name`, which is not what the emitted program declares). The FX
     /// chain reuses `EffectSpec::to_call`. Used when a bus has been edited or was
     /// authored in the UI (no verbatim source).
+    /// Decide whether `t` takes the Tier 1.1 *reuse path* (each distinct shared
+    /// pattern emitted once, played N times → a single `track t_<id>`) or the
+    /// legacy whole-track lane path (`None`). Shared by `emit` (the closure that
+    /// picks the path) and `bus_input_idents` (which must name the same
+    /// identifiers the emit path declares). `patterns_by_id` indexes
+    /// `self.patterns` by id.
+    fn track_reuse_plan(
+        &self,
+        t: &Track,
+        beats_per_bar: f64,
+        patterns_by_id: &std::collections::HashMap<u32, &Pattern>,
+    ) -> Option<Vec<(f64, u32)>> {
+        if t.clips.is_empty() || t.delay_beats.abs() > 1e-9 {
+            return None;
+        }
+        let mut clips: Vec<&Clip> = t.clips.iter().collect();
+        clips.sort_by(|a, b| a.start_bars.partial_cmp(&b.start_bars).unwrap_or(std::cmp::Ordering::Equal));
+        let mut segments: Vec<(f64, u32)> = Vec::new();
+        let mut cursor_beats = 0.0_f64;
+        for c in &clips {
+            let pid = c.pattern_id?; // every clip must reference a pattern
+            if c.muted || c.loop_clip || c.transpose != 0 || (c.gain - 1.0).abs() > 1e-9
+                || c.fade_in_beats.abs() > 1e-9 || c.fade_out_beats.abs() > 1e-9
+            {
+                return None; // overlay the flat reuse form can't carry → legacy
+            }
+            let pat = patterns_by_id.get(&pid)?;
+            // The shared pattern must be flat-representable.
+            if flat_pattern_body(&pat.notes, pat.length_beats).is_none() {
+                return None;
+            }
+            let start_beats = c.start_bars * beats_per_bar;
+            if start_beats + 1e-6 < cursor_beats {
+                return None; // overlapping clips → legacy lane path
+            }
+            let gap = (start_beats - cursor_beats).max(0.0);
+            segments.push((gap, pid));
+            cursor_beats = start_beats + pat.length_beats;
+        }
+        Some(segments)
+    }
+
+    /// The emitted track identifier(s) a `bus`/`master` input must reference for
+    /// a given track id. A mono / reuse-path / audio / group track emits a
+    /// single `track t_<id>`, so the input is `[t_<id>]` (byte-identical to the
+    /// pre-584b behaviour). A **polyphonic** legacy track is split into voice
+    /// lanes `t_<id>_0 … t_<id>_{k-1}` with NO bare `t_<id>` — so the bus must
+    /// list every lane, else the emitted `inputs:` references a dangling ident
+    /// and the whole render fails (the sidechain-a-chord-pad case). Mirrors the
+    /// lane split in `emit` (`track_note_events` → `allocate_voice_lanes`).
+    fn bus_input_idents(&self, track_id: u32, beats_per_bar: f64) -> Vec<String> {
+        let single = || vec![format!("t_{track_id}")];
+        let Some(t) = self.tracks.iter().find(|t| t.id == track_id) else {
+            return single(); // unknown id — defensive, keep today's ident
+        };
+        // Pure-audio tracks (all clips carry audio) emit no synth/lane tracks
+        // and are not bus-routable through `t_<id>`; keep the single ident.
+        let is_pure_audio = !t.clips.is_empty() && t.clips.iter().all(|c| c.audio.is_some());
+        if t.is_group || is_pure_audio {
+            return single();
+        }
+        let patterns_by_id: std::collections::HashMap<u32, &Pattern> =
+            self.patterns.iter().map(|p| (p.id, p)).collect();
+        if self.track_reuse_plan(t, beats_per_bar, &patterns_by_id).is_some() {
+            return single(); // reuse path emits one `t_<id>`
+        }
+        let events = track_note_events(t, beats_per_bar);
+        let lane_count = if events.is_empty() { 1 } else { allocate_voice_lanes(events).len() };
+        (0..lane_count)
+            .map(|li| lane_ident("t", track_id, li, lane_count))
+            .collect()
+    }
+
     fn synthesize_bus(&self, bus: &Bus, beats_per_bar: f64) -> String {
         let inputs = bus
             .inputs
             .iter()
-            .map(|id| format!("t_{id}"))
+            .flat_map(|id| self.bus_input_idents(*id, beats_per_bar))
             .collect::<Vec<_>>()
             .join(", ");
         let mut out = format!("bus {} {{\n  inputs: [{}]", bus.name, inputs);
@@ -1766,36 +1839,11 @@ impl Session {
             self.patterns.iter().map(|p| (p.id, p)).collect();
         // The reuse plan for a track: an ordered list of (gap_before_beats,
         // pattern_id) segments forming the track's play expression. `None` ⇒
-        // legacy path.
+        // legacy path. Extracted to `track_reuse_plan` so the bus emitter can
+        // ask the same question (reuse-path track → one `t_<id>`; legacy →
+        // per-lane idents) without duplicating the decision.
         let reuse_plan = |t: &Track| -> Option<Vec<(f64, u32)>> {
-            if t.clips.is_empty() || t.delay_beats.abs() > 1e-9 {
-                return None;
-            }
-            let mut clips: Vec<&Clip> = t.clips.iter().collect();
-            clips.sort_by(|a, b| a.start_bars.partial_cmp(&b.start_bars).unwrap_or(std::cmp::Ordering::Equal));
-            let mut segments: Vec<(f64, u32)> = Vec::new();
-            let mut cursor_beats = 0.0_f64;
-            for c in &clips {
-                let pid = c.pattern_id?; // every clip must reference a pattern
-                if c.muted || c.loop_clip || c.transpose != 0 || (c.gain - 1.0).abs() > 1e-9
-                    || c.fade_in_beats.abs() > 1e-9 || c.fade_out_beats.abs() > 1e-9
-                {
-                    return None; // overlay the flat reuse form can't carry → legacy
-                }
-                let pat = patterns_by_id.get(&pid)?;
-                // The shared pattern must be flat-representable.
-                if flat_pattern_body(&pat.notes, pat.length_beats).is_none() {
-                    return None;
-                }
-                let start_beats = c.start_bars * beats_per_bar;
-                if start_beats + 1e-6 < cursor_beats {
-                    return None; // overlapping clips → legacy lane path
-                }
-                let gap = (start_beats - cursor_beats).max(0.0);
-                segments.push((gap, pid));
-                cursor_beats = start_beats + pat.length_beats;
-            }
-            Some(segments)
+            self.track_reuse_plan(t, beats_per_bar, &patterns_by_id)
         };
 
         // Which tracks take the reuse path, and their segment plans.
@@ -3334,6 +3382,172 @@ mod tests {
             .unwrap_or_else(|e| panic!("render synthesized bus: {e}\n--- emitted ---\n{lace}"));
         let max_amp = samples.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
         assert!(max_amp > 0.001, "synthesized-bus program rendered silent (max {max_amp})");
+    }
+
+    // ---- Sprint 584b: buses / duck work over polyphonic (chord) tracks ----
+
+    /// Turn `session.tracks[0]` into an N-note chord (all notes overlapping over
+    /// the whole bar) so the legacy emitter splits it into N voice lanes.
+    fn make_chord_pad(session: &mut Session, pitches: &[u8]) {
+        session.tracks[0].clips[0].notes = pitches
+            .iter()
+            .map(|&p| Note {
+                pitch: p,
+                start_beats: 0.0,
+                length_beats: 4.0,
+                velocity: 0.8,
+                muted: false,
+                attributes: std::collections::BTreeMap::new(),
+            })
+            .collect();
+    }
+
+    #[test]
+    fn bus_over_polyphonic_track_lists_all_lanes_and_renders() {
+        let mut s = three_note_session();
+        make_chord_pad(&mut s, &[60, 64, 67]); // 3 overlapping notes → 3 lanes
+        s.buses = vec![Bus {
+            id: 1,
+            name: "pad_bus".into(),
+            inputs: vec![1],
+            effects: vec![EffectSpec { kind: "reverb".into(), params: vec![0.3, 0.5], ..Default::default() }],
+            source: None,
+            modified: false,
+        }];
+
+        let lace = s.to_lace().expect("emit chord-track bus");
+        // The chord splits into lane tracks with NO bare `t_1`...
+        assert!(lace.contains("track t_1_0"), "expected voice-lane tracks:\n{lace}");
+        assert!(lace.contains("track t_1_2"), "expected 3 voice lanes:\n{lace}");
+        assert!(!lace.contains("track t_1 {"), "poly track must not emit a bare t_1:\n{lace}");
+        // ...and the bus must reference EVERY lane (not a dangling `t_1`).
+        assert!(
+            lace.contains("inputs: [t_1_0, t_1_1, t_1_2]"),
+            "bus must list all voice lanes:\n{lace}",
+        );
+        // Every identifier resolves — parse clean AND render non-silent.
+        let parse = Parser::parse(&lace);
+        assert!(parse.errors.is_empty(), "dangling ident / parse error: {:?}\n{lace}", parse.errors);
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None };
+        let samples = render_to_samples(&lace, &cfg)
+            .unwrap_or_else(|e| panic!("render chord-track bus: {e}\n--- emitted ---\n{lace}"));
+        assert!(samples.iter().any(|&x| x.abs() > 0.001), "chord-track bus rendered silent:\n{lace}");
+    }
+
+    #[test]
+    fn monophonic_bus_emit_unchanged() {
+        // Regression: a mono (sequential-note) track still emits `t_1` and the
+        // bus still references `[t_1]` byte-identically to pre-584b.
+        let mut s = three_note_session(); // three_note_session is sequential → 1 lane
+        s.buses = vec![Bus {
+            id: 1,
+            name: "lead_bus".into(),
+            inputs: vec![1],
+            effects: vec![],
+            source: None,
+            modified: false,
+        }];
+        let lace = s.to_lace().expect("emit mono bus");
+        assert!(lace.contains("inputs: [t_1]"), "mono bus input changed:\n{lace}");
+        assert!(!lace.contains("t_1_0"), "mono track must not split into lanes:\n{lace}");
+    }
+
+    #[test]
+    fn duck_over_polyphonic_pad_renders() {
+        // The canonical sidechain: duck a chord PAD bus from a KICK bus. Before
+        // 584b the pad bus dangled over the lane split, failing the whole render.
+        let mut s = three_note_session();
+        make_chord_pad(&mut s, &[48, 52, 55]); // track 1 = 3-note chord pad
+
+        // Track 2 = a mono kick (single note).
+        let mut kick = s.tracks[0].clone();
+        kick.id = 2;
+        kick.name = "kick".into();
+        kick.instrument = "sine(@pitch) -> adsr(0.001, 0.05, 0.0, 0.05)".into();
+        kick.clips[0].notes = vec![Note {
+            pitch: 36,
+            start_beats: 0.0,
+            length_beats: 1.0,
+            velocity: 1.0,
+            muted: false,
+            attributes: std::collections::BTreeMap::new(),
+        }];
+        s.tracks.push(kick);
+
+        s.buses = vec![
+            Bus { id: 1, name: "pad_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false },
+            Bus { id: 2, name: "kick_bus".into(), inputs: vec![2], effects: vec![], source: None, modified: false },
+        ];
+        s.ducks = vec![Duck {
+            trigger: "kick_bus".into(),
+            target: "pad_bus".into(),
+            amount_db: -6.0,
+            attack_ms: Some(5.0),
+            release_ms: Some(120.0),
+            source: None,
+            modified: false,
+        }];
+
+        let lace = s.to_lace().expect("emit duck over chord pad");
+        // Pad bus lists all 3 lanes; duck references the bus names.
+        assert!(lace.contains("inputs: [t_1_0, t_1_1, t_1_2]"), "pad bus lanes missing:\n{lace}");
+        assert!(lace.contains("bus kick_bus"), "kick bus missing:\n{lace}");
+        assert!(lace.contains("duck"), "duck block missing:\n{lace}");
+        // All identifiers resolve; the program renders without error.
+        let parse = Parser::parse(&lace);
+        assert!(parse.errors.is_empty(), "duck/bus idents dangle: {:?}\n{lace}", parse.errors);
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None };
+        let samples = render_to_samples(&lace, &cfg)
+            .unwrap_or_else(|e| panic!("render duck over chord pad: {e}\n--- emitted ---\n{lace}"));
+        assert!(samples.iter().any(|&x| x.abs() > 0.001), "duck program rendered silent:\n{lace}");
+    }
+
+    #[test]
+    fn polyphonic_bus_survives_import() {
+        // The emitted lane-listing bus must round-trip through import: the bus
+        // is preserved (verbatim) with its full `inputs: [t_1_0, t_1_1, t_1_2]`
+        // list and its FX intact, so nothing is silently dropped.
+        //
+        // NOTE (documented in the sprint plan's SENSE): a *re-emit* of the
+        // imported session does NOT yet resolve, because the importer
+        // reconstructs the three voice lanes as three independent tracks
+        // (`t_1_0`, `t_1_1`, `t_1_2` → fresh ids) rather than merging them back
+        // into one polyphonic track id 1, while the emitter regenerates track
+        // idents from numeric ids (`t_1`, `t_2`, `t_3`). That mismatch is an
+        // IMPORTER lane-merge gap, broader than this emit sprint — asserting the
+        // re-emit "resolves" would be asserting a bug is fine, so we don't.
+        let mut s = three_note_session();
+        make_chord_pad(&mut s, &[60, 64, 67]);
+        s.buses = vec![Bus {
+            id: 1,
+            name: "pad_bus".into(),
+            inputs: vec![1],
+            effects: vec![EffectSpec { kind: "reverb".into(), params: vec![0.3, 0.5], ..Default::default() }],
+            source: None,
+            modified: false,
+        }];
+        let lace = s.to_lace().expect("emit");
+        assert!(lace.contains("inputs: [t_1_0, t_1_1, t_1_2]"), "first-gen bus lanes missing:\n{lace}");
+
+        let dir = std::env::temp_dir().join(format!("lovelace_poly_bus_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lace_path = dir.join("session.lace");
+        std::fs::write(&lace_path, &lace).unwrap();
+        let imported = crate::lace_import::import_lace_file(&lace_path).expect("import poly-bus lace");
+
+        // The bus survived, with every lane input and its reverb FX.
+        let bus = imported
+            .buses
+            .iter()
+            .find(|b| b.name == "pad_bus")
+            .expect("pad_bus lost on import");
+        let src = bus.source.as_deref().unwrap_or("");
+        assert!(
+            src.contains("t_1_0") && src.contains("t_1_1") && src.contains("t_1_2"),
+            "import dropped a voice-lane input: {src:?}",
+        );
+        assert!(src.contains("reverb(0.3, 0.5)"), "import dropped bus FX: {src:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
