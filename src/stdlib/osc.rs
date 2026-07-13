@@ -1577,7 +1577,15 @@ impl Processor for SuperSaw {
             };
             let freq = self.freq + fm_val * self.fm_depth;
 
-            let mut sum = 0.0;
+            // Accumulate the detuned voices with their constant-power L/R pan
+            // weights kept separate, so a stereo bus receives the classic
+            // JP-8000 super-saw image — voices splayed symmetrically across the
+            // field (Adam Szabo, "How to Emulate the Super Saw", KTH 2010, §3.2;
+            // cf. DAFX 2e §7 on detuned-oscillator stacks). A mono bus collapses
+            // to the center mix, which cannot exceed the stereo channel sums, so
+            // the mono fold-down stays bounded and free of comb artifacts.
+            let mut sum_l = 0.0;
+            let mut sum_r = 0.0;
 
             for voice in &mut self.voices {
                 let voice_freq = freq * voice.detune_ratio;
@@ -1585,8 +1593,8 @@ impl Processor for SuperSaw {
 
                 let voice_out = Self::generate_voice_sample(voice.phase, phase_inc);
 
-                // For mono output, use center-panned mix
-                sum += voice_out * (voice.pan_left + voice.pan_right) * 0.5;
+                sum_l += voice_out * voice.pan_left;
+                sum_r += voice_out * voice.pan_right;
 
                 voice.phase += phase_inc;
                 if voice.phase >= 1.0 {
@@ -1597,9 +1605,20 @@ impl Processor for SuperSaw {
                 }
             }
 
-            let wet = (sum * voice_gain) as f32;
-            for ch in 0..channels {
-                output[base + ch] = wet;
+            if channels >= 2 {
+                let left = (sum_l * voice_gain) as f32;
+                let right = (sum_r * voice_gain) as f32;
+                output[base] = left;
+                output[base + 1] = right;
+                // Any surplus channels (rare) get the centered fold-down.
+                let center = ((sum_l + sum_r) * 0.5 * voice_gain) as f32;
+                for ch in 2..channels {
+                    output[base + ch] = center;
+                }
+            } else {
+                // Mono: center-panned fold-down of the same voices.
+                let wet = ((sum_l + sum_r) * 0.5 * voice_gain) as f32;
+                output[base] = wet;
             }
         }
     }
@@ -2034,6 +2053,53 @@ mod tests {
             .sum();
 
         assert!(diff > 10.0, "Detune should create audible difference");
+    }
+
+    /// A stereo-context supersaw with real spread must produce a genuinely
+    /// different left and right channel — the detuned voices are splayed across
+    /// the field, so L and R cannot be identical (that was the old mono bug).
+    #[test]
+    fn test_supersaw_stereo_channels_differ() {
+        let (mut ctx, _) = make_ctx(44100.0, 4410);
+        ctx.channels = 2;
+        let frames = 4410;
+        let mut osc = SuperSaw::new(220.0, 7, 25.0).with_spread(0.9);
+        let mut out = vec![0.0f32; frames * 2];
+        osc.process(&ctx, &[], &mut out);
+
+        let mut side_energy = 0.0f64;
+        let mut mid_energy = 0.0f64;
+        for f in 0..frames {
+            let l = out[f * 2] as f64;
+            let r = out[f * 2 + 1] as f64;
+            let side = (l - r) * 0.5;
+            let mid = (l + r) * 0.5;
+            side_energy += side * side;
+            mid_energy += mid * mid;
+            assert!(l.is_finite() && r.is_finite(), "supersaw produced non-finite output");
+        }
+        assert!(side_energy > 0.0, "stereo supersaw has zero side energy (still mono)");
+        // With heavy spread the side channel should carry real, non-trivial
+        // energy relative to the mid — well above a rounding-noise floor.
+        let side_mid = 10.0 * (side_energy / mid_energy).log10();
+        assert!(side_mid > -12.0, "supersaw width too narrow: side/mid = {side_mid:.1} dB");
+    }
+
+    /// Zero spread collapses the image: L and R must be identical (all voices
+    /// centered), and the mono fold-down stays finite and bounded.
+    #[test]
+    fn test_supersaw_zero_spread_is_mono_and_finite() {
+        let (mut ctx, _) = make_ctx(44100.0, 1024);
+        ctx.channels = 2;
+        let mut osc = SuperSaw::new(220.0, 7, 25.0).with_spread(0.0);
+        let mut out = vec![0.0f32; 1024 * 2];
+        osc.process(&ctx, &[], &mut out);
+        for f in 0..1024 {
+            let l = out[f * 2];
+            let r = out[f * 2 + 1];
+            assert!((l - r).abs() < 1e-6, "zero-spread supersaw should be mono: L={l} R={r}");
+            assert!(l.is_finite() && l.abs() <= 2.0, "output out of range: {l}");
+        }
     }
 
     #[test]
