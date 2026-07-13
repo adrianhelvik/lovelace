@@ -37,10 +37,32 @@ import {
   noteIndicesAtCell,
   stampNoteInCell,
 } from "../noteEntry";
+import type { MidiEvent } from "../midiInput";
+import { SUSTAIN_DOWN_THRESHOLD, midiVelocityToUnit, pitchBendSemitones } from "../midiInput";
+import {
+  createStepEntryState,
+  stepBack,
+  stepNoteOff,
+  stepNoteOn,
+  stepRest,
+  type StepEntryState,
+} from "../midiStepEntry";
+import {
+  clampTypingOctave,
+  isOctaveDownKey,
+  isOctaveUpKey,
+  isTypingNoteKey,
+  pitchForTypingKey,
+} from "../midiTyping";
 import SynthShape from "./SynthShape";
 
 const KEY_WIDTH = 64;
-const ROW_HEIGHT = 18;
+/** Default piano-roll row height in px. Vertical zoom (sprint 589) scales it
+ *  between {@link MIN_ROW_HEIGHT} and {@link MAX_ROW_HEIGHT}; the keyboard column
+ *  and every hit-test read the live value so they stay pixel-aligned. */
+const BASE_ROW_HEIGHT = 18;
+const MIN_ROW_HEIGHT = 8;
+const MAX_ROW_HEIGHT = 48;
 const HEADER_HEIGHT = 36;
 const RULER_HEIGHT = 28;
 const VELOCITY_STRIP_HEIGHT = 96;
@@ -146,6 +168,11 @@ interface Props {
    *  Wired to ⌘/Ctrl-wheel and trackpad pinch inside the grid; the roll keeps
    *  the beat under the cursor fixed while the scale changes. */
   onZoomBy?: (factor: number) => void;
+  /** Register (or clear, with `null`) this roll's live-MIDI handler with the App
+   *  (sprint 589). The App forwards incoming MIDI here only when this track is
+   *  NOT the armed recording target, so playing the controller with the roll
+   *  open auditions through the track's timbre without any arming ritual. */
+  onRegisterMidi?: (handler: ((ev: MidiEvent) => void) | null) => void;
 }
 
 type Drag =
@@ -201,7 +228,7 @@ type Drag =
 export default function PianoRoll(props: Props): JSX.Element {
   const totalBeats = () => props.clip.length_bars * props.beatsPerBar;
   const gridWidth = () => totalBeats() * props.pixelsPerBeat;
-  const gridHeight = () => (MAX_PITCH - MIN_PITCH + 1) * ROW_HEIGHT;
+  const gridHeight = () => (MAX_PITCH - MIN_PITCH + 1) * rowHeight();
   const gridDenom = () => Math.max(1, props.gridSubdivisions);
   const snap = (beats: number) =>
     Math.max(0, Math.round(beats * gridDenom()) / gridDenom());
@@ -295,6 +322,10 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [arpOctaves, setArpOctaves] = createSignal(1);
   const [arpGate, setArpGate] = createSignal(0.5);
   const [stepMode, setStepMode] = createSignal(false);
+  // Vertical zoom (sprint 589): the live row height. ⌘/Ctrl+Shift-wheel scales
+  // it; zoom-to-selection sets it to frame the selection. Every row layout and
+  // pitch hit-test reads this so the keyboard column stays aligned.
+  const [rowHeight, setRowHeight] = createSignal(BASE_ROW_HEIGHT);
   const [pcColors, setPcColors] = createSignal(false);
   const [showGhosts, setShowGhosts] = createSignal(true);
   const [soundOpen, setSoundOpen] = createSignal(false);
@@ -444,6 +475,166 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (keyAuditioning) auditionKey(pitch);
   }
 
+  // --- Live play + step entry (sprint 589, "play it in") -------------------
+  // A MIDI controller played with the roll open — or computer-keyboard musical
+  // typing — auditions polyphonically through the same `preview` synth (so it
+  // carries the track's timbre) and, with step entry on, writes what's played at
+  // a moving step cursor. The App routes non-armed live MIDI here (armed
+  // recording wins — see App.handleMidiEvent), so a note never double-voices;
+  // musical typing feeds the same voiceOn/voiceOff edges so no hardware is
+  // required. Sharing the scrub preview means live play and mouse-scrub can't
+  // sound at once — acceptable, since you do one or the other.
+  const liveHeld = new Map<number, number>(); // pitch -> unit velocity (key down)
+  const liveSustained = new Map<number, number>(); // pedal-held pitches
+  let livePedalDown = false;
+  function reconcileLive() {
+    const active = new Map<number, number>(liveSustained);
+    for (const [p, v] of liveHeld) active.set(p, v);
+    preview.setSounding(active);
+  }
+
+  const [stepEntry, setStepEntry] = createSignal(false);
+  let stepState: StepEntryState = createStepEntryState(0);
+  const [stepCursorBeat, setStepCursorBeat] = createSignal(0);
+  /** Point the step cursor at the playhead (snapped), or 0 — called when step
+   *  entry is switched on so tapping in a part starts where you're looking. */
+  // A chord's notes arrive as separate key-downs microseconds apart — faster
+  // than `props.clip` round-trips back through the App. So within one chord we
+  // build on a local shadow of the notes array (seeded from props at the chord's
+  // first note, cleared when the chord releases), guaranteeing the second and
+  // third chord notes append to the first instead of clobbering it.
+  let chordNotes: Note[] | null = null;
+  function resetStepCursor() {
+    const at = snap(Math.max(0, props.playheadBeats));
+    stepState = createStepEntryState(at);
+    chordNotes = null;
+    setStepCursorBeat(at);
+  }
+  function toggleStepEntry() {
+    setStepEntry((v) => {
+      if (!v) resetStepCursor();
+      return !v;
+    });
+  }
+  /** Write a played note at the step cursor (skipping a cell that already holds
+   *  that pitch) and mirror the machine's advanced cursor into the signal. */
+  function writeStepped(pitch: number, velocity: number) {
+    const startingChord = stepState.held.length === 0;
+    const r = stepNoteOn(stepState, pitch, velocity, gridDenom());
+    stepState = r.state;
+    if (r.write) {
+      const w = r.write;
+      // First note of a chord seeds from the live clip; later chord notes build
+      // on the shadow so they don't clobber the ones just committed.
+      const base = startingChord || !chordNotes ? props.clip.notes : chordNotes;
+      if (noteIndicesAtCell(base, w.pitch, cellIdxAt(w.startBeats), gridDenom()).length === 0) {
+        const next = [
+          ...base,
+          { pitch: w.pitch, start_beats: w.startBeats, length_beats: w.lengthBeats, velocity: w.velocity },
+        ];
+        chordNotes = next;
+        commitNotes(next);
+        setSelection(new Set<number>([next.length - 1]));
+        setLastVelocity(w.velocity);
+      } else {
+        chordNotes = base.slice();
+      }
+    }
+    setStepCursorBeat(stepState.cursorBeat);
+  }
+  function releaseStepped(pitch: number) {
+    const r = stepNoteOff(stepState, pitch, gridDenom());
+    stepState = r.state;
+    if (r.advanced) chordNotes = null; // chord done — next step re-seeds from props
+    setStepCursorBeat(stepState.cursorBeat);
+  }
+  function stepInsertRest() {
+    stepState = stepRest(stepState, gridDenom());
+    chordNotes = null;
+    setStepCursorBeat(stepState.cursorBeat);
+  }
+  function stepBackspace() {
+    const r = stepBack(stepState, gridDenom());
+    stepState = r.state;
+    chordNotes = null;
+    setStepCursorBeat(stepState.cursorBeat);
+    const cell = cellIdxAt(r.removeBeat);
+    const remaining = props.clip.notes.filter((n) => cellIdxAt(n.start_beats) !== cell);
+    if (remaining.length !== props.clip.notes.length) {
+      clearSelection();
+      commitNotes(remaining);
+    }
+  }
+
+  // Voice edges shared by MIDI + musical typing.
+  function voiceOn(pitch: number, velocity: number) {
+    // Re-strike a pedal-held or already-down pitch cleanly (drop then re-add).
+    if (liveSustained.delete(pitch) || liveHeld.has(pitch)) liveHeld.delete(pitch);
+    liveHeld.set(pitch, velocity);
+    reconcileLive();
+    if (stepEntry()) writeStepped(pitch, velocity);
+  }
+  function voiceOff(pitch: number) {
+    const v = liveHeld.get(pitch);
+    liveHeld.delete(pitch);
+    if (livePedalDown && v !== undefined) liveSustained.set(pitch, v);
+    reconcileLive();
+    if (stepEntry()) releaseStepped(pitch);
+  }
+  function livePedal(down: boolean) {
+    if (down) {
+      livePedalDown = true;
+      return;
+    }
+    if (!livePedalDown) return;
+    livePedalDown = false;
+    liveSustained.clear();
+    reconcileLive();
+  }
+  function stopLiveVoicing() {
+    liveHeld.clear();
+    liveSustained.clear();
+    livePedalDown = false;
+    preview.setBend(0);
+    preview.stopAll();
+  }
+
+  /** Live MIDI forwarded by the App when this roll's track isn't the armed
+   *  recording target (the App enforces that precedence, so no double-voicing). */
+  function handleIncomingMidi(ev: MidiEvent) {
+    if (ev.kind === "bend") {
+      preview.setBend(pitchBendSemitones(ev.bend));
+      return;
+    }
+    if (ev.kind === "cc") {
+      if (ev.controller === 64) livePedal(ev.value >= SUSTAIN_DOWN_THRESHOLD);
+      return;
+    }
+    if (ev.kind === "on") voiceOn(ev.note, midiVelocityToUnit(ev.velocity));
+    else voiceOff(ev.note);
+  }
+  onMount(() => props.onRegisterMidi?.(handleIncomingMidi));
+  onCleanup(() => {
+    props.onRegisterMidi?.(null);
+    stopLiveVoicing();
+  });
+
+  // Computer-keyboard musical typing (task 4). Off by default so letter keys
+  // keep their normal shortcut meaning; the header's ⌨ toggle turns it on.
+  const [musicalTyping, setMusicalTyping] = createSignal(false);
+  const [typingOctave, setTypingOctave] = createSignal(0);
+  // key char (lowercased) -> the pitch it started, so key-up releases the same
+  // note even if the octave was shifted while it was held.
+  const typingHeld = new Map<string, number>();
+  function onTypingKeyUp(e: KeyboardEvent) {
+    const k = e.key.toLowerCase();
+    const pitch = typingHeld.get(k);
+    if (pitch !== undefined) {
+      typingHeld.delete(k);
+      voiceOff(pitch);
+    }
+  }
+
   /** Delete every note whose body lies under the cursor (matching pitch row,
    *  with a beat inside [start, start+length)). Drives the right-drag eraser —
    *  called per move, recomputing from the live notes so deleted ones don't
@@ -497,7 +688,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         : 60;
       const targetY = pitchToY(Math.round(center));
       const viewportH = gridRef.clientHeight;
-      gridRef.scrollTop = Math.max(0, targetY - viewportH / 2 + ROW_HEIGHT / 2);
+      gridRef.scrollTop = Math.max(0, targetY - viewportH / 2 + rowHeight() / 2);
       if (keysScrollRef) keysScrollRef.scrollTop = gridRef.scrollTop;
     });
   });
@@ -518,7 +709,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         if (!gridRef) return;
         const targetY = pitchToY(DRUM_FOCUS_PITCH);
         const viewportH = gridRef.clientHeight;
-        gridRef.scrollTop = Math.max(0, targetY - viewportH / 2 + ROW_HEIGHT / 2);
+        gridRef.scrollTop = Math.max(0, targetY - viewportH / 2 + rowHeight() / 2);
         if (keysScrollRef) keysScrollRef.scrollTop = gridRef.scrollTop;
       });
     }
@@ -564,13 +755,65 @@ export default function PianoRoll(props: Props): JSX.Element {
     );
   }
 
-  /** ⌘/Ctrl-wheel zooms (trackpad pinches arrive as ctrl+wheel with small
-   *  fractional deltas, discrete notches as ±100ish — exp smooths both).
-   *  Plain wheel falls through to the browser's scroll. */
+  /** Scale ROW_HEIGHT by `factor`, keeping the pitch under `anchorClientY`
+   *  stationary (sprint 589 vertical zoom). Clamped to sane bounds. */
+  function zoomRows(factor: number, anchorClientY: number) {
+    if (!gridRef || !gridContentRef) return;
+    const prev = rowHeight();
+    const next = Math.max(MIN_ROW_HEIGHT, Math.min(MAX_ROW_HEIGHT, prev * factor));
+    if (next === prev) return;
+    const rect = gridContentRef.getBoundingClientRect();
+    const rowAtCursor = (anchorClientY - rect.top) / prev;
+    setRowHeight(next);
+    // Scroll so the row that was under the cursor stays under it.
+    gridRef.scrollTop = Math.max(0, gridRef.scrollTop + rowAtCursor * (next - prev));
+  }
+
+  /** ⌘/Ctrl-wheel zooms horizontally (trackpad pinches arrive as ctrl+wheel with
+   *  small fractional deltas, discrete notches as ±100ish — exp smooths both).
+   *  Add Shift for vertical (row-height) zoom. Plain wheel falls through to the
+   *  browser's scroll. */
   function onGridWheel(e: WheelEvent) {
-    if (!(e.ctrlKey || e.metaKey) || !props.onZoomBy) return;
+    if (!(e.ctrlKey || e.metaKey)) return;
+    if (e.shiftKey) {
+      e.preventDefault();
+      zoomRows(Math.exp(-e.deltaY * 0.01), e.clientY);
+      return;
+    }
+    if (!props.onZoomBy) return;
     e.preventDefault();
     zoomBy(Math.exp(-e.deltaY * 0.01), e.clientX);
+  }
+
+  /** Frame the selected notes (or all content when nothing is selected) on both
+   *  axes: fit their pitch span to the row height and their beat span to the
+   *  horizontal zoom, then scroll to centre them. Bound key F + a header button. */
+  function zoomToSelection() {
+    const sel = selection();
+    const notes = (
+      sel.size > 0 ? [...sel].map((i) => props.clip.notes[i]) : props.clip.notes
+    ).filter((n): n is Note => !!n && !n.muted);
+    if (notes.length === 0 || !gridRef) return;
+    let loP = Infinity, hiP = -Infinity, loB = Infinity, hiB = -Infinity;
+    for (const n of notes) {
+      loP = Math.min(loP, n.pitch);
+      hiP = Math.max(hiP, n.pitch);
+      loB = Math.min(loB, n.start_beats);
+      hiB = Math.max(hiB, n.start_beats + n.length_beats);
+    }
+    const viewH = Math.max(1, gridRef.clientHeight - RULER_HEIGHT);
+    const viewW = Math.max(1, gridRef.clientWidth);
+    const rows = hiP - loP + 1 + 4; // pad two rows above and below
+    setRowHeight(Math.max(MIN_ROW_HEIGHT, Math.min(MAX_ROW_HEIGHT, viewH / rows)));
+    const beatsSpan = Math.max(minLength(), hiB - loB) * 1.1;
+    if (props.onZoomBy) props.onZoomBy((viewW / beatsSpan) / props.pixelsPerBeat);
+    // Scroll after the new zoom/row-height have been applied to the layout.
+    requestAnimationFrame(() => {
+      if (!gridRef) return;
+      const midY = pitchToY((loP + hiP) / 2) + rowHeight() / 2;
+      gridRef.scrollTop = Math.max(0, midY - (gridRef.clientHeight - RULER_HEIGHT) / 2);
+      gridRef.scrollLeft = Math.max(0, loB * props.pixelsPerBeat - viewW * 0.05);
+    });
   }
 
   // WKWebView (Tauri on macOS) reports trackpad pinch through the
@@ -604,7 +847,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function pitchToY(pitch: number): number {
-    return (MAX_PITCH - pitch) * ROW_HEIGHT;
+    return (MAX_PITCH - pitch) * rowHeight();
   }
 
   /** Pointer position in grid *content* pixels — i.e. relative to the
@@ -619,7 +862,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   function eventToCell(e: MouseEvent | PointerEvent): { beat: number; pitch: number } {
     const { x, y } = eventToGridXY(e);
     const beat = Math.max(0, x / props.pixelsPerBeat);
-    const row = Math.max(0, Math.min(MAX_PITCH - MIN_PITCH, Math.floor(y / ROW_HEIGHT)));
+    const row = Math.max(0, Math.min(MAX_PITCH - MIN_PITCH, Math.floor(y / rowHeight())));
     return { beat, pitch: rowToPitch(row) };
   }
 
@@ -916,8 +1159,8 @@ export default function PianoRoll(props: Props): JSX.Element {
       // Flooring both ends, rather than rounding the pixel delta, means the
       // note shifts exactly when the cursor enters the next row.
       const dyRows =
-        Math.floor(eventToGridXY(e).y / ROW_HEIGHT) -
-        Math.floor(d.pointerStartGridY / ROW_HEIGHT);
+        Math.floor(eventToGridXY(e).y / rowHeight()) -
+        Math.floor(d.pointerStartGridY / rowHeight());
       // Modifier locks while dragging:
       //   Shift held  → pitch is locked (vertical motion ignored)
       //   ⌘ / Ctrl    → time is locked (horizontal motion ignored)
@@ -986,7 +1229,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         const nx0 = n.start_beats * props.pixelsPerBeat;
         const nx1 = nx0 + Math.max(4, n.length_beats * props.pixelsPerBeat);
         const ny0 = pitchToY(n.pitch);
-        const ny1 = ny0 + ROW_HEIGHT;
+        const ny1 = ny0 + rowHeight();
         const intersects = nx0 < rx + rw && nx1 > rx && ny0 < ry + rh && ny1 > ry;
         if (intersects) next.add(i);
       });
@@ -1764,6 +2007,8 @@ export default function PianoRoll(props: Props): JSX.Element {
       if (arpOpen() || colorOpen()) {
         setArpOpen(false);
         setColorOpen(false);
+      } else if (musicalTyping()) {
+        setMusicalTyping(false);
       } else if (selection().size > 0) {
         clearSelection();
       } else {
@@ -1772,6 +2017,53 @@ export default function PianoRoll(props: Props): JSX.Element {
       return;
     }
     const mod = e.metaKey || e.ctrlKey;
+    // Musical typing (task 4): when on, the A/W rows play notes and Z/X shift the
+    // octave — swallowing those keys so they don't fire the normal shortcuts.
+    // Modifier combos (⌘C etc.) still pass through untouched.
+    if (musicalTyping() && !mod) {
+      if (isOctaveDownKey(e.key)) {
+        setTypingOctave((o) => clampTypingOctave(o - 1));
+        e.preventDefault();
+        return;
+      }
+      if (isOctaveUpKey(e.key)) {
+        setTypingOctave((o) => clampTypingOctave(o + 1));
+        e.preventDefault();
+        return;
+      }
+      if (isTypingNoteKey(e.key)) {
+        e.preventDefault();
+        const k = e.key.toLowerCase();
+        if (!e.repeat && !typingHeld.has(k)) {
+          const pitch = pitchForTypingKey(k, typingOctave());
+          if (pitch != null) {
+            typingHeld.set(k, pitch);
+            voiceOn(pitch, 0.8);
+          }
+        }
+        return;
+      }
+    }
+    // Step-entry transport: in step-entry mode → inserts a rest and Backspace
+    // steps back, clearing that cell (removing the note just entered). Step entry
+    // owns these keys while it's on — nudge/delete-by-arrow resume once it's off.
+    if (stepEntry() && !mod) {
+      if (e.key === "ArrowRight") {
+        stepInsertRest();
+        e.preventDefault();
+        return;
+      }
+      if (e.key === "Backspace") {
+        stepBackspace();
+        e.preventDefault();
+        return;
+      }
+    }
+    if ((e.key === "f" || e.key === "F") && !mod) {
+      e.preventDefault();
+      zoomToSelection();
+      return;
+    }
     if (mod && (e.key === "a" || e.key === "A")) {
       e.preventDefault();
       selectAll();
@@ -1884,7 +2176,11 @@ export default function PianoRoll(props: Props): JSX.Element {
 
   onMount(() => {
     window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+    window.addEventListener("keyup", onTypingKeyUp);
+    onCleanup(() => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onTypingKeyUp);
+    });
   });
 
   const totalSubBeats = () => totalBeats() * gridDenom();
@@ -2146,6 +2442,37 @@ export default function PianoRoll(props: Props): JSX.Element {
             }
           >
             Step
+          </button>
+          <button
+            class="chip-button hover:chip-button-hover px-2"
+            classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": stepEntry() }}
+            onClick={toggleStepEntry}
+            title={
+              stepEntry()
+                ? "step entry on — play notes/chords to write them at the cursor; → rest, Backspace back"
+                : "step entry — play a MIDI keyboard or type to lay notes chord-by-chord at the step cursor"
+            }
+          >
+            Step In
+          </button>
+          <button
+            class="chip-button hover:chip-button-hover px-2"
+            classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": musicalTyping() }}
+            onClick={() => setMusicalTyping((v) => !v)}
+            title={
+              musicalTyping()
+                ? "musical typing on — A row = white keys, W row = black, Z/X octave (letter shortcuts paused)"
+                : "musical typing — play notes on the computer keyboard (no MIDI hardware needed)"
+            }
+          >
+            ⌨{musicalTyping() ? ` ${typingOctave() >= 0 ? "+" : ""}${typingOctave()}` : ""}
+          </button>
+          <button
+            class="chip-button hover:chip-button-hover px-2"
+            onClick={zoomToSelection}
+            title="frame the selection (or all notes) — fit them on both axes (F)"
+          >
+            Frame
           </button>
           <Show when={props.onChangeDrumView}>
             <button
@@ -2435,7 +2762,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             <PianoKeys
               minPitch={MIN_PITCH}
               maxPitch={MAX_PITCH}
-              rowHeight={ROW_HEIGHT}
+              rowHeight={rowHeight()}
               width={KEY_WIDTH}
               highlightedPitch={hoverPitch()}
               scaleRootPc={scaleOn() && !props.drumView ? props.scaleRootPc : null}
@@ -2535,8 +2862,8 @@ export default function PianoRoll(props: Props): JSX.Element {
                       "border-b border-(--color-border)/15": !isC,
                     }}
                     style={{
-                      top: `${row * ROW_HEIGHT}px`,
-                      height: `${ROW_HEIGHT}px`,
+                      top: `${row * rowHeight()}px`,
+                      height: `${rowHeight()}px`,
                     }}
                   />
                 );
@@ -2594,7 +2921,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                       left: `${g.start_beats * props.pixelsPerBeat}px`,
                       top: `${pitchToY(g.pitch) + 2}px`,
                       width: `${Math.max(2, g.length_beats * props.pixelsPerBeat)}px`,
-                      height: `${ROW_HEIGHT - 4}px`,
+                      height: `${rowHeight() - 4}px`,
                     }}
                   />
                 </Show>
@@ -2607,7 +2934,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                 <PianoNote
                   note={note}
                   pixelsPerBeat={props.pixelsPerBeat}
-                  rowHeight={ROW_HEIGHT}
+                  rowHeight={rowHeight()}
                   pitchToY={pitchToY}
                   trackColor={noteColor(note.pitch)}
                   pitchName={midiToName(note.pitch)}
@@ -2633,6 +2960,18 @@ export default function PianoRoll(props: Props): JSX.Element {
                   }}
                 />
               )}
+            </Show>
+
+            {/* Step-entry cursor — where the next played note/chord lands */}
+            <Show when={stepEntry()}>
+              <div
+                class="absolute top-0 bottom-0 pointer-events-none z-20 bg-(--color-accent)/60"
+                style={{
+                  left: `${stepCursorBeat() * props.pixelsPerBeat}px`,
+                  width: `${Math.max(2, minLength() * props.pixelsPerBeat)}px`,
+                  "box-shadow": "0 0 6px var(--color-accent)",
+                }}
+              />
             </Show>
 
             {/* Scrub cursor — the option-drag audition position */}

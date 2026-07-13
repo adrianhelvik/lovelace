@@ -381,6 +381,9 @@ export default function App() {
   // The App-owned preview voice bank for live MIDI play (separate from the piano
   // roll's own, which only sounds while that view is open).
   const midiPreview = createNotePreview();
+  // The open piano roll registers its live-MIDI handler here (sprint 589); the
+  // App forwards events to it only when no track is armed (armed recording wins).
+  let rollMidiHandler: ((ev: MidiEvent) => void) | null = null;
   // Pitches with the *key physically down* → 0..1 velocity. Reconciled into the
   // preview on every event (polyphonic; note-off releases one pitch).
   const heldMidi = new Map<number, number>();
@@ -450,12 +453,14 @@ export default function App() {
     midiPreview.setInstrument(tr?.instrument ?? "");
   });
 
-  /** Open the MIDI port while a track is armed (mirrors the mic monitor); close
-   *  it and release any held voices when disarmed or the port changes. */
+  /** Open the MIDI port while a track is armed OR the piano roll is open
+   *  (sprint 589 — playing the controller with the roll open auditions without
+   *  arming). Close it and release any held voices when neither is true or the
+   *  port changes. */
   createEffect(() => {
-    const armed = armedTrackId() != null;
+    const wantOpen = armedTrackId() != null || editingClipId() != null;
     const port = midiInputPort();
-    if (armed) {
+    if (wantOpen) {
       void startMidiInput(port);
     } else {
       void stopMidiInput();
@@ -472,7 +477,17 @@ export default function App() {
   /** Handle one live MIDI note event: sound it on the armed track's instrument
    *  and, if a take is rolling, capture it (with a transport-beat stamp). */
   function handleMidiEvent(ev: MidiEvent) {
-    if (armedTrackId() == null) return; // nothing armed → nothing to play
+    if (armedTrackId() == null) {
+      // Nothing armed for recording → the open piano roll (if any) owns the
+      // keyboard: it auditions through that track's timbre and, with step entry
+      // on, writes what's played (sprint 589). Armed recording always wins this
+      // precedence so a note is never voiced twice.
+      if (rollMidiHandler) {
+        pingMidiActivity();
+        rollMidiHandler(ev);
+      }
+      return;
+    }
     pingMidiActivity();
 
     // Pitch bend (sprint 574): bend every sounding preview voice, ±2 semitones
@@ -6745,6 +6760,7 @@ export default function App() {
                     patternInstances={info().clip.pattern_id != null ? patternInstanceCount(info().clip.pattern_id!) : 0}
                     onMakeUnique={info().clip.pattern_id != null ? () => handleMakeClipUnique(info().clip.id) : undefined}
                     onSeekBeat={handleSeek}
+                    onRegisterMidi={(fn) => (rollMidiHandler = fn)}
                     onClose={handlePianoRollClose}
                     onStepClip={(dir) => {
                       const s2 = session();
