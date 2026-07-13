@@ -2957,6 +2957,61 @@ play(s)
     }
 
     #[test]
+    fn per_note_pan_survives_import_emit_reparse() {
+        // Sprint 591: the expression lane draws per-note pan into
+        // `Note.attributes["pan"]`. Pan rides the same generic Tier-1.2
+        // attribute path as `dirt`, but because it's the one *runtime-honoured*
+        // extra attribute (it moves the stereo image at render), it gets its own
+        // round-trip guard: a drawn pan ramp must survive save → reload exactly.
+        let src = r#"
+const BPM = 120
+synth Lead { out = saw(@pitch) }
+pattern sweep = { A4:1/8(pan: -1) >> A4:1/8(pan: 0.5) >> A4:1/4(velocity: 0.6, pan: 1) }
+track lead_track { Lead plays sweep }
+section main_sec { lead_track }
+song s { ctx tempo = BPM
+  main_sec
+}
+play(s)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        let program = parse.ast.unwrap();
+        let session = Importer::new(src).import(&program).unwrap();
+
+        let pans: Vec<f64> = session
+            .patterns
+            .iter()
+            .flat_map(|p| p.notes.iter())
+            .filter_map(|n| n.attributes.get("pan").copied())
+            .collect();
+        assert_eq!(pans.len(), 3, "all three pan values survive import: {pans:?}");
+        assert!(pans.iter().any(|&v| (v - -1.0).abs() < 1e-6), "pan:-1 lost: {pans:?}");
+        assert!(pans.iter().any(|&v| (v - 0.5).abs() < 1e-6), "pan:0.5 lost: {pans:?}");
+        assert!(pans.iter().any(|&v| (v - 1.0).abs() < 1e-6), "pan:1 lost: {pans:?}");
+
+        let emitted = session.to_lace().unwrap();
+        assert!(emitted.contains("(pan: -1.0)"), "emitted lace dropped pan:-1:\n{emitted}");
+        assert!(
+            emitted.contains("(velocity: 0.6, pan: 1.0)"),
+            "combined velocity+pan suffix missing:\n{emitted}"
+        );
+        let reparse = lovelace::Parser::parse(&emitted);
+        assert!(reparse.errors.is_empty(), "emitted lace does not reparse: {:?}", reparse.errors);
+
+        let program2 = reparse.ast.unwrap();
+        let second = Importer::new(&emitted).import(&program2).unwrap();
+        let still_panned: Vec<f64> = second
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .flat_map(|c| c.notes.iter())
+            .filter_map(|n| n.attributes.get("pan").copied())
+            .collect();
+        assert_eq!(still_panned.len(), 3, "pan attributes lost across round trip: {still_panned:?}");
+    }
+
+    #[test]
     fn random_const_is_preserved_not_baked() {
         // 0.3: a top-level `const X = random(…)` must survive verbatim instead
         // of being silently replaced by the range midpoint.
