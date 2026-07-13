@@ -454,6 +454,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn debug_analyze_catches_copper_sunrise_known_bad() {
+        // Sprint 585 acceptance: the default song ("Copper Sunrise") shipped
+        // audibly thin — bass-light, essentially mono, and quiet/unglued. The
+        // analysis core MUST catch all three from the emitted .lace WITHOUT being
+        // told what to look for. This pins that contract against the checked-in
+        // default session (the same source scripts/fixtures/copper_sunrise.lace
+        // is generated from), so a future "fix the mix" sprint flips these flags.
+        let lace = default_session().to_lace().expect("emit");
+        let cfg = lovelace::RenderConfig {
+            sample_rate: 44_100.0,
+            duration_seconds: 1.0, // extended to the full scheduled tail
+            channels: 2,
+            rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
+        };
+        let samples = lovelace::render_to_samples(&lace, &cfg).expect("render");
+        let a = lovelace::analysis::analyze(&samples, 2, 44_100.0, 124.0);
+
+        let has = |code: &str| a.flags.iter().any(|f| f.code == code);
+        assert!(has("bass-light"), "expected bass-light flag; flags: {:?}",
+            a.flags.iter().map(|f| &f.code).collect::<Vec<_>>());
+        assert!(has("mono"), "expected mono flag (stereo render); flags: {:?}",
+            a.flags.iter().map(|f| &f.code).collect::<Vec<_>>());
+        assert!(has("low-loudness"), "expected low-loudness flag; flags: {:?}",
+            a.flags.iter().map(|f| &f.code).collect::<Vec<_>>());
+
+        // Sanity-check the headline numbers against the externally measured
+        // ground truth (mono-summed), within generous tolerances.
+        assert!((a.rms_dbfs - (-20.4)).abs() < 1.5, "RMS {:.1}", a.rms_dbfs);
+        assert!((a.side_mid_db.unwrap() - (-27.4)).abs() < 2.0, "side/mid {:?}", a.side_mid_db);
+        assert!(a.stereo, "render must be stereo for width analysis");
+    }
+
     /// Not a real test — writes the emitted `.lace` to a scratch path when
     /// `LACE_EMIT_OUT` is set, so the composition can be rendered/auditioned.
     #[test]
