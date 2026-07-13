@@ -539,6 +539,21 @@ fn analyze_levels_impl(session: &Session) -> Result<Vec<TrackLevels>, String> {
             tracks.push(g);
         }
         let mut stem = Session { tracks, ..session.clone() };
+        // Bus/duck routing references other tracks by ident; a solo stem doesn't
+        // contain them. Ducks are cross-track by nature — irrelevant to (and
+        // wrong for) an isolated level render — so drop them. Buses stay (the
+        // master mix-matrix may sum them by name) but their inputs are filtered
+        // to tracks actually present; a verbatim-source bus flips to synthesized
+        // emit, since its source would re-emit the now-dangling idents.
+        stem.ducks.clear();
+        let present: std::collections::HashSet<u32> = stem.tracks.iter().map(|t| t.id).collect();
+        for bus in &mut stem.buses {
+            let before = bus.inputs.len();
+            bus.inputs.retain(|id| present.contains(id));
+            if bus.inputs.len() != before && bus.source.is_some() {
+                bus.modified = true;
+            }
+        }
         apply_plugin_imports(&mut stem);
         let lace = stem.to_lace().map_err(|e| e.to_string())?;
         let samples = lovelace::render_to_samples_with_base(
