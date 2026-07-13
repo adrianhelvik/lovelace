@@ -6360,7 +6360,7 @@ export default function App() {
             // stopped → do nothing; the button is disabled in that state.
           })();
         }}
-        reRendering={isReRendering()}
+        reRendering={isReRendering() || transport.rendering()}
         onToggleLoop={() => transport.toggleLoop(bpm())}
         onClearLoop={() => transport.clearLoop(bpm())}
         onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}

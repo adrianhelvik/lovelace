@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,6 +44,9 @@ pub struct StateEvent {
     pub total_samples: usize,
     pub sample_rate: u32,
     pub channels: u32,
+    /// True while a streaming render is still appending to the buffer — lets the
+    /// UI show a subtle "rendering ahead" hint (sprint 582).
+    pub rendering: bool,
 }
 
 /// Output level (peak, linear 0..1) for the L/R channels, with VU-style decay.
@@ -85,6 +88,12 @@ struct Shared {
     state: AtomicU8,
     sample_rate: AtomicU32,
     channels: AtomicU32,
+    /// True while a streaming render is still appending to `buffer` (sprint 582).
+    /// When set, the audio callback that reaches the end of the (still-growing)
+    /// buffer outputs silence and *waits* for more samples instead of stopping —
+    /// so a playhead that momentarily outruns the render frontier underruns
+    /// gracefully rather than ending playback. Cleared when the fill completes.
+    filling: AtomicBool,
     /// When set, playback wraps from `loop_end` back to `loop_start` instead of
     /// stopping. Offsets are interleaved-sample indices into `buffer`.
     loop_enabled: AtomicBool,
@@ -104,6 +113,7 @@ impl Default for Shared {
             state: AtomicU8::new(STATE_STOPPED),
             sample_rate: AtomicU32::new(SAMPLE_RATE),
             channels: AtomicU32::new(CHANNELS as u32),
+            filling: AtomicBool::new(false),
             loop_enabled: AtomicBool::new(false),
             loop_start: AtomicUsize::new(0),
             loop_end: AtomicUsize::new(0),
@@ -118,7 +128,23 @@ enum Cmd {
         buffer: Arc<Vec<f32>>,
         sample_rate: u32,
         channels: u16,
+        /// When true, mark playback as still-filling: the callback waits at the
+        /// end of the buffer for more samples rather than stopping. Used to start
+        /// a streaming render (sprint 582); a plain load passes false.
+        filling: bool,
     },
+    /// Append more samples to the currently-playing streaming buffer. The new
+    /// buffer shares an identical prefix with the live one (both come from the
+    /// same continuous render), so replacing it wholesale is seamless — the
+    /// cursor and loop region stay valid and no crossfade is needed.
+    ExtendBuffer {
+        buffer: Arc<Vec<f32>>,
+        sample_rate: u32,
+        channels: u16,
+    },
+    /// The streaming render finished — clear the filling flag so the callback
+    /// stops (rather than waiting) once it reaches the end of the buffer.
+    EndFill,
     /// Replace the playing buffer without interrupting playback: the audio
     /// callback crossfades from the old buffer into `buffer` at the current
     /// playhead, preserving position and loop region. Falls back to a plain load
@@ -141,6 +167,130 @@ enum Cmd {
 
 pub struct AudioEngine {
     cmd: Mutex<Sender<Cmd>>,
+    /// Monotonic counter identifying the current playback "epoch". Bumped
+    /// whenever a new play/stop/swap supersedes an in-flight streaming render so
+    /// the background render thread can notice it is stale and cancel promptly
+    /// (sprint 582). A [`StreamHandle`] captures the epoch it was born into and
+    /// reports `is_current() == false` once this moves past it.
+    render_generation: Arc<AtomicU64>,
+}
+
+/// Sink for a streaming render's output chunks. Implemented by [`StreamHandle`]
+/// for the real engine; a mock in tests drives the chunking logic without audio.
+pub trait ChunkSink {
+    /// Whether this stream is still the current one (false ⇒ superseded, stop).
+    fn is_current(&self) -> bool;
+    /// Deliver the first chunk and begin playback.
+    fn start(&self, samples: Vec<f32>) -> Result<(), String>;
+    /// Append a subsequent chunk to the playing buffer.
+    fn extend(&self, samples: Vec<f32>) -> Result<(), String>;
+    /// Signal that no more chunks are coming.
+    fn end(&self) -> Result<(), String>;
+}
+
+/// A handle a background render thread uses to push chunks into the engine as
+/// they are produced. Cheap to move across threads (a channel sender + an atomic
+/// epoch). See [`AudioEngine::begin_stream`].
+#[derive(Clone)]
+pub struct StreamHandle {
+    tx: Sender<Cmd>,
+    generation: Arc<AtomicU64>,
+    my_gen: u64,
+}
+
+impl ChunkSink for StreamHandle {
+    fn is_current(&self) -> bool {
+        self.generation.load(Ordering::Acquire) == self.my_gen
+    }
+    fn start(&self, samples: Vec<f32>) -> Result<(), String> {
+        self.tx
+            .send(Cmd::LoadAndPlay {
+                buffer: Arc::new(samples),
+                sample_rate: SAMPLE_RATE,
+                channels: CHANNELS,
+                filling: true,
+            })
+            .map_err(|e| format!("stream start: {e}"))
+    }
+    fn extend(&self, samples: Vec<f32>) -> Result<(), String> {
+        self.tx
+            .send(Cmd::ExtendBuffer {
+                buffer: Arc::new(samples),
+                sample_rate: SAMPLE_RATE,
+                channels: CHANNELS,
+            })
+            .map_err(|e| format!("stream extend: {e}"))
+    }
+    fn end(&self) -> Result<(), String> {
+        self.tx
+            .send(Cmd::EndFill)
+            .map_err(|e| format!("stream end: {e}"))
+    }
+}
+
+/// Accumulates streamed render blocks into playback-sized chunks and pushes them
+/// into a [`ChunkSink`]: the first full chunk starts playback (low latency), each
+/// later chunk extends the growing buffer. Split out from the render loop so the
+/// chunking + cancellation logic is unit-testable with a mock sink.
+pub struct ChunkAccumulator {
+    acc: Vec<f32>,
+    chunk_samples: usize,
+    first: bool,
+}
+
+impl ChunkAccumulator {
+    pub fn new(chunk_samples: usize) -> Self {
+        Self {
+            acc: Vec::new(),
+            chunk_samples: chunk_samples.max(1),
+            first: true,
+        }
+    }
+
+    /// Feed one render block. Returns `true` to keep rendering, `false` to stop
+    /// (the sink was superseded, or a send failed — the render should cancel).
+    pub fn push<S: ChunkSink>(&mut self, block: &[f32], sink: &S) -> bool {
+        if !sink.is_current() {
+            return false;
+        }
+        self.acc.extend_from_slice(block);
+        if self.acc.len() >= self.chunk_samples {
+            let chunk = std::mem::take(&mut self.acc);
+            let r = if self.first {
+                self.first = false;
+                sink.start(chunk)
+            } else {
+                sink.extend(chunk)
+            };
+            if r.is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Flush any buffered remainder and signal completion. Only emits when the
+    /// sink is still current — a superseded stream leaves the new one's state
+    /// untouched. Returns whether it finished normally (vs. cancelled).
+    pub fn finish<S: ChunkSink>(&mut self, sink: &S) -> bool {
+        if !sink.is_current() {
+            return false;
+        }
+        let chunk = std::mem::take(&mut self.acc);
+        let r = if self.first {
+            // Whole render fit in one sub-chunk (short song): still must start.
+            self.first = false;
+            sink.start(chunk)
+        } else if !chunk.is_empty() {
+            sink.extend(chunk)
+        } else {
+            Ok(())
+        };
+        if r.is_err() {
+            return false;
+        }
+        sink.end().is_ok()
+    }
 }
 
 impl AudioEngine {
@@ -163,6 +313,7 @@ impl AudioEngine {
 
         Ok(Self {
             cmd: Mutex::new(tx),
+            render_generation: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -174,16 +325,42 @@ impl AudioEngine {
             .map_err(|e| format!("cmd send: {e}"))
     }
 
+    /// Bump the render epoch, invalidating any in-flight streaming render. Called
+    /// by every entry point that supersedes a fill (play, stop, swap, audition).
+    fn cancel_streams(&self) {
+        self.render_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Begin a new streaming-playback epoch and return a [`StreamHandle`] a
+    /// background render thread uses to push chunks in as they are produced. This
+    /// bumps the render generation, so any previous in-flight stream cancels.
+    pub fn begin_stream(&self) -> Result<StreamHandle, String> {
+        let my_gen = self.render_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let tx = self
+            .cmd
+            .lock()
+            .map_err(|e| format!("cmd lock: {e}"))?
+            .clone();
+        Ok(StreamHandle {
+            tx,
+            generation: self.render_generation.clone(),
+            my_gen,
+        })
+    }
+
     pub fn load_and_play(
         &self,
         samples: Vec<f32>,
         sample_rate: u32,
         channels: u16,
     ) -> Result<(), String> {
+        // A plain (non-streaming) load supersedes any streaming fill.
+        self.cancel_streams();
         self.send(Cmd::LoadAndPlay {
             buffer: Arc::new(samples),
             sample_rate,
             channels,
+            filling: false,
         })
     }
 
@@ -196,6 +373,9 @@ impl AudioEngine {
         sample_rate: u32,
         channels: u16,
     ) -> Result<(), String> {
+        // A swap replaces the whole buffer with a loop-window render; cancel any
+        // streaming fill so it can't keep extending the buffer we just replaced.
+        self.cancel_streams();
         self.send(Cmd::SwapBuffer {
             buffer: Arc::new(samples),
             sample_rate,
@@ -212,6 +392,8 @@ impl AudioEngine {
     }
 
     pub fn stop(&self) -> Result<(), String> {
+        // Cancel any in-flight streaming render so it stops promptly.
+        self.cancel_streams();
         self.send(Cmd::Stop)
     }
 
@@ -276,9 +458,14 @@ fn audio_control_loop(
                 buffer,
                 sample_rate,
                 channels,
+                filling,
             } => {
                 let new_len = buffer.len();
                 *shared.buffer.lock().unwrap() = Some(buffer);
+                // Any previously-queued crossfade is stale now that the buffer
+                // was replaced wholesale.
+                *shared.pending.lock().unwrap() = None;
+                shared.filling.store(filling, Ordering::Release);
                 // Keep playing from wherever the cursor was, clamped to the new
                 // buffer — so re-rendering after an edit, or after a
                 // seek-while-stopped, resumes at the same musical position
@@ -288,6 +475,27 @@ fn audio_control_loop(
                 shared.sample_rate.store(sample_rate, Ordering::Release);
                 shared.channels.store(channels as u32, Ordering::Release);
                 shared.state.store(STATE_PLAYING, Ordering::Release);
+                emit_state(&app, &shared);
+            }
+            Cmd::ExtendBuffer {
+                buffer,
+                sample_rate,
+                channels,
+            } => {
+                // Append streamed samples by replacing the live buffer with the
+                // longer one (identical prefix ⇒ seamless; cursor untouched). If
+                // playback already stopped/superseded, ignore — a stale extend
+                // must not resurrect or grow a buffer that is no longer ours.
+                if shared.state.load(Ordering::Acquire) != STATE_STOPPED {
+                    *shared.buffer.lock().unwrap() = Some(buffer);
+                    shared.sample_rate.store(sample_rate, Ordering::Release);
+                    shared.channels.store(channels as u32, Ordering::Release);
+                    emit_state(&app, &shared);
+                }
+            }
+            Cmd::EndFill => {
+                // Streaming render finished: stop waiting at the buffer end.
+                shared.filling.store(false, Ordering::Release);
                 emit_state(&app, &shared);
             }
             Cmd::SwapBuffer {
@@ -340,6 +548,7 @@ fn audio_control_loop(
             }
             Cmd::Stop => {
                 shared.state.store(STATE_STOPPED, Ordering::Release);
+                shared.filling.store(false, Ordering::Release);
                 shared.cursor.store(0, Ordering::Release);
                 emit_state(&app, &shared);
             }
@@ -433,6 +642,10 @@ fn audio_callback(shared: &Shared, data: &mut [f32]) {
 
     if !pending_active {
         drop(pending_guard);
+        // While a streaming render is still appending, reaching the end of the
+        // (growing) buffer is an underrun, not the end of the song: emit silence
+        // and keep the cursor/state so playback resumes when more samples land.
+        let filling = shared.filling.load(Ordering::Acquire);
         let mut idx = 0;
         let mut hit_end = false;
         while idx < data.len() {
@@ -443,6 +656,11 @@ fn audio_callback(shared: &Shared, data: &mut [f32]) {
                 data[idx] = buffer[cur];
                 cur += 1;
                 idx += 1;
+            } else if filling {
+                // Playhead outran the render frontier — wait for more samples.
+                data[idx..].fill(0.0);
+                hit_end = true;
+                break;
             } else {
                 data[idx..].fill(0.0);
                 shared.state.store(STATE_STOPPED, Ordering::Release);
@@ -451,7 +669,9 @@ fn audio_callback(shared: &Shared, data: &mut [f32]) {
                 break;
             }
         }
-        if !hit_end {
+        // On a genuine end-of-song we already reset the cursor to 0 above; on an
+        // underrun (filling) we keep `cur` so the next block continues in place.
+        if !hit_end || filling {
             shared.cursor.store(cur, Ordering::Release);
         }
     } else {
@@ -577,6 +797,7 @@ fn emit_state(app: &AppHandle, shared: &Shared) {
         total_samples: total,
         sample_rate: shared.sample_rate.load(Ordering::Relaxed),
         channels: shared.channels.load(Ordering::Relaxed),
+        rendering: shared.filling.load(Ordering::Relaxed),
     };
     let _ = app.emit("transport://state", payload);
 }
@@ -760,6 +981,118 @@ mod tests {
         assert_eq!(out, [0.0; 4], "stopped output is silence");
         // Pending is untouched (still queued); commit only happens while playing.
         assert!(s.pending.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn filling_underrun_waits_instead_of_stopping() {
+        // Streaming: buffer has only 4 samples but the fill is still in progress.
+        // Asking for 6 must play the 4, emit silence for the rest, and stay
+        // PLAYING with the cursor parked at the frontier (not reset to 0).
+        let s = playing_shared(vec![1.0, 2.0, 3.0, 4.0]);
+        s.filling.store(true, Ordering::Release);
+        let mut out = [9.0f32; 6];
+        audio_callback(&s, &mut out);
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0]);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING, "must not stop mid-fill");
+        assert_eq!(s.cursor.load(Ordering::Acquire), 4, "cursor parked at frontier");
+
+        // The buffer grows (identical prefix, more appended) and the fill ends.
+        *s.buffer.lock().unwrap() = Some(Arc::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]));
+        s.filling.store(false, Ordering::Release);
+        let mut out2 = [0.0f32; 4];
+        audio_callback(&s, &mut out2);
+        // Resumes seamlessly at sample 4, plays 5,6, then genuinely ends.
+        assert_eq!(out2, [5.0, 6.0, 0.0, 0.0]);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED, "ends once fill is done");
+    }
+
+    // ---- ChunkAccumulator (streaming-chunk driver) ----------------------------
+
+    #[derive(Default)]
+    struct MockSink {
+        current: std::cell::Cell<bool>,
+        started: std::cell::RefCell<Vec<Vec<f32>>>,
+        extended: std::cell::RefCell<Vec<Vec<f32>>>,
+        ended: std::cell::Cell<bool>,
+    }
+    impl MockSink {
+        fn new() -> Self {
+            let s = Self::default();
+            s.current.set(true);
+            s
+        }
+    }
+    impl ChunkSink for MockSink {
+        fn is_current(&self) -> bool {
+            self.current.get()
+        }
+        fn start(&self, samples: Vec<f32>) -> Result<(), String> {
+            self.started.borrow_mut().push(samples);
+            Ok(())
+        }
+        fn extend(&self, samples: Vec<f32>) -> Result<(), String> {
+            self.extended.borrow_mut().push(samples);
+            Ok(())
+        }
+        fn end(&self) -> Result<(), String> {
+            self.ended.set(true);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn chunk_accumulator_starts_then_extends_and_ends() {
+        // chunk = 4 samples. Feed blocks of 3; the first full chunk starts, the
+        // next extends, and the remainder is flushed on finish. Concatenating all
+        // delivered chunks must reproduce the exact input stream (no seam).
+        let sink = MockSink::new();
+        let mut acc = ChunkAccumulator::new(4);
+        let blocks: Vec<Vec<f32>> = vec![
+            vec![1.0, 2.0, 3.0],
+            vec![4.0, 5.0, 6.0],
+            vec![7.0, 8.0, 9.0],
+        ];
+        for b in &blocks {
+            assert!(acc.push(b, &sink));
+        }
+        assert!(acc.finish(&sink));
+
+        let started = sink.started.borrow().clone();
+        let extended = sink.extended.borrow().clone();
+        assert_eq!(started.len(), 1, "exactly one start");
+        let mut all = started[0].clone();
+        for e in &extended {
+            all.extend_from_slice(e);
+        }
+        assert_eq!(all, vec![1., 2., 3., 4., 5., 6., 7., 8., 9.], "stream reproduced exactly");
+        assert!(sink.ended.get(), "fill signalled complete");
+    }
+
+    #[test]
+    fn chunk_accumulator_short_render_still_starts() {
+        // A render smaller than one chunk must still start playback on finish.
+        let sink = MockSink::new();
+        let mut acc = ChunkAccumulator::new(1024);
+        assert!(acc.push(&[1.0, 2.0], &sink));
+        assert!(acc.finish(&sink));
+        assert_eq!(sink.started.borrow().len(), 1);
+        assert_eq!(sink.started.borrow()[0], vec![1.0, 2.0]);
+        assert!(sink.ended.get());
+    }
+
+    #[test]
+    fn chunk_accumulator_cancels_when_superseded() {
+        // Once the sink reports stale, push returns false (render should stop)
+        // and finish must NOT emit start/extend/end — the new stream owns state.
+        let sink = MockSink::new();
+        let mut acc = ChunkAccumulator::new(4);
+        assert!(acc.push(&[1.0, 2.0], &sink));
+        sink.current.set(false); // superseded by a newer play/stop/swap
+        assert!(!acc.push(&[3.0, 4.0, 5.0], &sink), "push should request cancel");
+        assert!(!acc.finish(&sink), "finish should be a no-op when superseded");
+        assert!(sink.started.borrow().is_empty());
+        assert!(sink.extended.borrow().is_empty());
+        assert!(!sink.ended.get(), "must not clear the newer stream's fill flag");
     }
 
     #[test]

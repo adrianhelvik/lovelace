@@ -41,6 +41,9 @@ export interface TransportApi {
   metronomeEnabled: () => boolean;
   /** Master output peak (linear 0..1+, with VU decay) — left / right. 0 when not playing. */
   level: () => { l: number; r: number };
+  /** True while a streaming render is still filling the playback buffer ahead of
+   *  the playhead (sprint 582) — drives a subtle "rendering ahead" hint. */
+  rendering: () => boolean;
   play: (session: Session) => Promise<void>;
   /** Live re-render + seamless hot-swap of the playing buffer (sprint 581).
    *  Renders only the loop window (capped at `endBeat`) on a background thread
@@ -75,6 +78,7 @@ export function createTransport(): TransportApi {
   const [error, setError] = createSignal<string | null>(null);
 
   const [metronomeEnabled, setMetronomeEnabled] = createSignal(false);
+  const [rendering, setRendering] = createSignal(false);
   const [level, setLevel] = createSignal<{ l: number; r: number }>({ l: 0, r: 0 });
   const [loopEnabled, setLoopEnabled] = createSignal(false);
   const [loopStart, setLoopStart] = createSignal(0);
@@ -106,6 +110,7 @@ export function createTransport(): TransportApi {
       setTotalSamples(p.total_samples);
       setSampleRate(p.sample_rate);
       setChannels(p.channels);
+      setRendering(p.rendering === true && p.state === "playing");
       if (p.state !== "playing") setLevel({ l: 0, r: 0 });
     });
     const u2 = await listen<number>("transport://position", (e) => {
@@ -165,6 +170,7 @@ export function createTransport(): TransportApi {
     loopRegion,
     metronomeEnabled,
     level,
+    rendering,
     play: doPlay,
     liveSwap: async (session, endBeat) => {
       if (state() !== "playing") return;

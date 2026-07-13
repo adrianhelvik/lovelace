@@ -17,7 +17,7 @@ use recording::{InputDeviceInfo, InputMeter, RecordInfo, RecordResult, Recorder}
 use serde::Serialize;
 use session::{Session, Track};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Resolve and stamp the session's plugin imports in place, so the subsequent
 /// `to_lace()` emits the `from "…" import { … }` lines for whatever plugin
@@ -131,16 +131,30 @@ fn read_wav_peaks(path: String, buckets: u32) -> Result<WavPeaks, String> {
     Ok(WavPeaks { left, right })
 }
 
-/// (Re-)render the session and start playback. Always renders fresh so edits
-/// take effect immediately; the engine resumes from the current playhead
-/// position (clamped to the new buffer), so pause→edit→play continues in
-/// place. The frontend uses `transport_resume` for the cheap path when
-/// nothing has changed since the last render.
+/// Length of one streaming-playback chunk, in seconds (sprint 582). The song is
+/// rendered progressively in chunks of this size on a background thread; the
+/// first chunk starts playback as soon as it is ready (~a couple hundred ms even
+/// for a multi-minute song), and later chunks are appended to the growing buffer
+/// with no seam. Small enough for a low time-to-first-sound, large enough to keep
+/// the render frontier comfortably ahead of the playhead.
+const STREAM_CHUNK_SECS: f64 = 2.0;
+
+/// (Re-)render the session and start playback — **streaming** (sprint 582).
+///
+/// Playback used to block on a full-song render before the first sample was
+/// heard (12 s for a dense sketch). Now the render runs progressively on a
+/// background thread: the first `STREAM_CHUNK_SECS` of audio start playing almost
+/// immediately, and the rest is appended as it renders. Because the whole thing
+/// is one continuous engine render, the streamed buffer is bit-identical to a
+/// one-shot full render — no seam between chunks. The engine resumes from the
+/// current playhead (clamped), so pause→edit→play continues in place. The
+/// frontend uses `transport_resume` for the cheap path when nothing changed.
 #[tauri::command]
 fn transport_play(
     mut session: Session,
     metronome: bool,
     engine: State<'_, AudioEngine>,
+    app: AppHandle,
 ) -> Result<(), String> {
     apply_plugin_imports(&mut session);
     let lace = if metronome {
@@ -150,18 +164,56 @@ fn transport_play(
     }
     .map_err(|e| e.to_string())?;
     let duration_secs = estimate_duration_seconds(&session);
-    let samples = lovelace::render_to_samples_with_base(
+
+    // Begin a new streaming epoch (cancels any in-flight fill) and hand the
+    // resulting handle to a background thread that renders + pushes chunks.
+    let handle = engine.begin_stream()?;
+    std::thread::spawn(move || {
+        stream_render(handle, lace, duration_secs, app);
+    });
+    Ok(())
+}
+
+/// Render `lace` progressively and push playback-sized chunks into `handle` as
+/// they are produced (sprint 582). Runs on a background thread. Polls
+/// `handle.is_current()` between blocks so a superseding play/stop/swap cancels
+/// it promptly. Emits `transport://error` on failure.
+fn stream_render(
+    handle: audio::StreamHandle,
+    lace: String,
+    duration_secs: f64,
+    app: AppHandle,
+) {
+    use audio::{ChunkAccumulator, ChunkSink};
+    let chunk_samples =
+        (STREAM_CHUNK_SECS * SAMPLE_RATE as f64) as usize * CHANNELS as usize;
+    let mut acc = ChunkAccumulator::new(chunk_samples);
+    let cfg = lovelace::RenderConfig {
+        sample_rate: SAMPLE_RATE as f64,
+        duration_seconds: duration_secs,
+        channels: CHANNELS as usize,
+        rng_seed: None,
+    };
+    let render = lovelace::render_to_blocks_with_base(
         &lace,
         plugins::plugins_dir(),
-        &lovelace::RenderConfig {
-            sample_rate: SAMPLE_RATE as f64,
-            duration_seconds: duration_secs,
-            channels: CHANNELS as usize,
-            rng_seed: None,
-        },
-    )
-    .map_err(|e| format!("render: {e}"))?;
-    engine.load_and_play(samples, SAMPLE_RATE, CHANNELS)
+        &cfg,
+        true,
+        |block| acc.push(block, &handle),
+    );
+    match render {
+        Ok(()) => {
+            // Flush the remainder and mark the fill complete (a no-op if this
+            // stream was superseded — the newer stream owns the engine now).
+            acc.finish(&handle);
+        }
+        Err(e) => {
+            if handle.is_current() {
+                let _ = handle.end();
+                let _ = app.emit("transport://error", format!("render: {e}"));
+            }
+        }
+    }
 }
 
 /// Live re-render + seamless hot-swap while the transport keeps playing.

@@ -564,6 +564,9 @@ export interface TransportStateEvent {
   total_samples: number;
   sample_rate: number;
   channels: number;
+  /** True while a streaming render is still filling the playback buffer ahead
+   *  of the playhead (sprint 582). Optional for backward compatibility. */
+  rendering?: boolean;
 }
 
 /** The notes a clip effectively contributes, positioned **relative to the

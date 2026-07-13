@@ -217,6 +217,34 @@ where
     render_chunk_with_callback(&chunk, config, Some(base_path), include_scheduled_tail, &mut on_block)
 }
 
+/// Render in-memory source (imports anchored to `base_path`) and stream the
+/// interleaved output to `on_block` as it is produced, block by block.
+///
+/// This is the streaming twin of [`render_to_samples_with_base`]: it drives the
+/// exact same single, continuous engine render, but hands each block to the
+/// caller instead of accumulating them into one `Vec`. Concatenating every block
+/// passed to `on_block` yields a buffer that is **bit-identical** to
+/// `render_to_samples_with_base` over the same duration — the render is one
+/// stateful pass (voices, effect tails, scheduled events all carry across block
+/// boundaries), so a host can start playing chunk 1 while later chunks are still
+/// rendering with no seam. Returning `false` from `on_block` stops the render
+/// early (used for cancellation).
+pub fn render_to_blocks_with_base<P, F>(
+    source: &str,
+    base_path: P,
+    config: &RenderConfig,
+    include_scheduled_tail: bool,
+    mut on_block: F,
+) -> Result<(), RenderError>
+where
+    P: Into<PathBuf>,
+    F: FnMut(&[f32]) -> bool,
+{
+    let base = base_path.into();
+    let chunk = source_to_chunk(source, Some(base.clone()))?;
+    render_chunk_with_callback(&chunk, config, Some(base), include_scheduled_tail, &mut on_block)
+}
+
 fn select_render_output_node(audio: &mut AudioEngine) {
     // Select graph output deterministically.
     // Track-based playback is mixed via AudioEngine::tracks, so avoid
@@ -429,5 +457,38 @@ mod tests {
         }
 
         assert_eq!(decoded, vec![-32767, -32767, 0, 32767, 32767]);
+    }
+
+    /// Streaming a render block-by-block must produce a buffer bit-identical to
+    /// the one-shot `render_to_samples_with_base` over the same range — this is
+    /// what lets a host play chunk 1 while later chunks render, with no seam.
+    #[test]
+    fn streaming_blocks_concatenate_to_full_render() {
+        use super::{render_to_blocks_with_base, render_to_samples_with_base, RenderConfig};
+        let src = "synth S = saw(220hz) -> lpf(1200hz)\n\
+                   pattern p { A3:1 C4:1 E4:1 G4:1 }\n\
+                   track t { S plays p }\n\
+                   section m { t }\n\
+                   song s { section m { t } }\n\
+                   play(s)\n";
+        let cfg = RenderConfig {
+            sample_rate: 44_100.0,
+            duration_seconds: 3.0,
+            channels: 2,
+            rng_seed: Some(1),
+        };
+        let base = std::env::temp_dir();
+        let full = render_to_samples_with_base(src, base.clone(), &cfg)
+            .expect("one-shot render should succeed");
+
+        let mut streamed = Vec::new();
+        render_to_blocks_with_base(src, base, &cfg, true, |block| {
+            streamed.extend_from_slice(block);
+            true
+        })
+        .expect("streaming render should succeed");
+
+        assert_eq!(streamed.len(), full.len(), "streamed length differs");
+        assert_eq!(streamed, full, "streamed samples are not bit-identical");
     }
 }
