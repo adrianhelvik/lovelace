@@ -20,6 +20,15 @@ interface Props {
   /** Turn a macro knob — resolves every mapping into the track's effect params
    *  + instrument, coalescing in undo history like a slider drag. */
   onTurnMacro: (macroIndex: number, position: number) => void;
+  /** Whether this panel's track is the armed track — only its bound macros
+   *  respond to incoming MIDI CC (sprint 573 target-track convention). */
+  armed: boolean;
+  /** The macro index currently listening for the next CC, or null. */
+  learningIndex: number | null;
+  /** Toggle CC-learn listening on the macro at `macroIndex`. */
+  onLearnCc: (macroIndex: number) => void;
+  /** Clear the CC binding on the macro at `macroIndex`. */
+  onUnbindCc: (macroIndex: number) => void;
   onClose: () => void;
 }
 
@@ -171,8 +180,50 @@ export default function MacroPanel(props: Props): JSX.Element {
                         class="w-28 bg-(--color-panel) border border-(--color-border) rounded px-1.5 py-0.5 text-[11px] focus:outline-none focus:border-(--color-accent)"
                         title="macro name"
                       />
+                      {/* MIDI CC learn (sprint 579): bind a hardware knob to
+                          this macro. Listening pulses copper; a bound macro
+                          shows "CC N" with an unbind (×). Only the armed track's
+                          bound macros respond to incoming CC. */}
+                      <Show
+                        when={macro.cc === undefined}
+                        fallback={
+                          <span
+                            class="flex items-center gap-0.5 text-[10px] font-mono rounded border border-(--color-accent) text-(--color-accent) px-1 py-0.5 shrink-0"
+                            title={
+                              props.armed
+                                ? `hardware CC ${macro.cc} turns this macro`
+                                : `bound to CC ${macro.cc} — arm this track for it to respond`
+                            }
+                          >
+                            CC {macro.cc}
+                            <button
+                              class="hover:text-red-300"
+                              onClick={() => props.onUnbindCc(mi())}
+                              title="unbind this CC"
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        }
+                      >
+                        <button
+                          class="chip-button text-[10px] px-1.5 shrink-0"
+                          classList={{
+                            "animate-pulse border border-(--color-accent) text-(--color-accent)":
+                              props.learningIndex === mi(),
+                          }}
+                          onClick={() => props.onLearnCc(mi())}
+                          title={
+                            props.learningIndex === mi()
+                              ? "listening — turn a hardware knob… (click to cancel)"
+                              : "learn: bind the next hardware CC to this macro"
+                          }
+                        >
+                          {props.learningIndex === mi() ? "Listening…" : "Learn"}
+                        </button>
+                      </Show>
                       <button
-                        class="chip-button text-[10px] px-1.5 hover:bg-red-900/50 hover:text-red-200"
+                        class="chip-button text-[10px] px-1.5 hover:bg-red-900/50 hover:text-red-200 shrink-0"
                         onClick={() => removeMacro(mi())}
                         title="remove this macro"
                       >

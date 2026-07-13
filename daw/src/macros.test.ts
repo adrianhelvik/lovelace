@@ -3,10 +3,16 @@ import type { EffectSpec, Macro, Track } from "./types";
 import {
   applyMacro,
   availableSynthTargets,
+  bindMacroCc,
+  ccToPosition,
+  MacroCcBatch,
   clampMapping,
+  macroBoundToCc,
   macroValue,
   pruneMacrosForEffectRemoval,
+  RESERVED_CC,
   resolveMacro,
+  unbindMacroCc,
 } from "./macros";
 
 function track(over: Partial<Track> = {}): Track {
@@ -221,5 +227,108 @@ describe("availableSynthTargets", () => {
     expect(params).toContain("morph");
     expect(params).toContain("attack");
     expect(params).toContain("sustain");
+  });
+});
+
+// ── MIDI CC learn (sprint 579) ────────────────────────────────────────────────
+
+function macro(over: Partial<Macro> = {}): Macro {
+  return { name: "M", value: 0, mappings: [], ...over };
+}
+
+describe("ccToPosition", () => {
+  it("maps 0/64/127 onto 0..1", () => {
+    expect(ccToPosition(0)).toBe(0);
+    expect(ccToPosition(127)).toBe(1);
+    expect(ccToPosition(64)).toBeCloseTo(64 / 127, 10);
+  });
+  it("clamps out-of-range values", () => {
+    expect(ccToPosition(-5)).toBe(0);
+    expect(ccToPosition(999)).toBe(1);
+  });
+});
+
+describe("macroBoundToCc", () => {
+  it("finds the macro bound to a controller, or -1", () => {
+    const macros = [macro(), macro({ cc: 74 }), macro({ cc: 71 })];
+    expect(macroBoundToCc(macros, 74)).toBe(1);
+    expect(macroBoundToCc(macros, 71)).toBe(2);
+    expect(macroBoundToCc(macros, 21)).toBe(-1);
+  });
+});
+
+describe("bindMacroCc", () => {
+  it("binds a controller to a macro", () => {
+    const out = bindMacroCc([macro(), macro()], 1, 74);
+    expect(out[1].cc).toBe(74);
+    expect(out[0].cc).toBeUndefined();
+  });
+
+  it("steals the CC from another macro on the same track", () => {
+    const out = bindMacroCc([macro({ cc: 74 }), macro()], 1, 74);
+    expect(out[0].cc).toBeUndefined(); // stolen
+    expect(out[1].cc).toBe(74);
+  });
+
+  it("refuses to bind the reserved sustain controller", () => {
+    const macros = [macro()];
+    expect(bindMacroCc(macros, 0, RESERVED_CC)).toBe(macros);
+    expect(RESERVED_CC).toBe(64);
+  });
+
+  it("is a no-op for an out-of-range index", () => {
+    const macros = [macro()];
+    expect(bindMacroCc(macros, 5, 74)).toBe(macros);
+    expect(bindMacroCc(macros, -1, 74)).toBe(macros);
+  });
+
+  it("does not mutate its input", () => {
+    const macros = [macro()];
+    bindMacroCc(macros, 0, 74);
+    expect(macros[0].cc).toBeUndefined();
+  });
+});
+
+describe("unbindMacroCc", () => {
+  it("clears a binding", () => {
+    const out = unbindMacroCc([macro({ cc: 74 })], 0);
+    expect(out[0].cc).toBeUndefined();
+  });
+  it("is a no-op when unbound or index out of range", () => {
+    const macros = [macro()];
+    expect(unbindMacroCc(macros, 0)[0].cc).toBeUndefined();
+    expect(unbindMacroCc(macros, 9)).toBe(macros);
+  });
+});
+
+describe("MacroCcBatch", () => {
+  it("coalesces a dense stream to the last value per macro", () => {
+    const b = new MacroCcBatch();
+    b.push(1, 0, 0.1);
+    b.push(1, 0, 0.4);
+    b.push(1, 0, 0.9); // final for (1,0)
+    const out = b.drain();
+    expect(out).toHaveLength(1);
+    expect(out[0]).toEqual({ trackId: 1, macroIndex: 0, position: 0.9 });
+  });
+
+  it("keeps distinct macros separate", () => {
+    const b = new MacroCcBatch();
+    b.push(1, 0, 0.2);
+    b.push(1, 1, 0.7);
+    b.push(2, 0, 0.3);
+    const out = b.drain();
+    expect(out).toHaveLength(3);
+    expect(out.find((m) => m.trackId === 1 && m.macroIndex === 1)?.position).toBe(0.7);
+  });
+
+  it("empties after draining", () => {
+    const b = new MacroCcBatch();
+    expect(b.empty).toBe(true);
+    b.push(1, 0, 0.5);
+    expect(b.empty).toBe(false);
+    b.drain();
+    expect(b.empty).toBe(true);
+    expect(b.drain()).toEqual([]);
   });
 });

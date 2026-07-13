@@ -132,6 +132,11 @@ export interface Macro {
   value: number;
   /** The params this knob drives, each with its own range. */
   mappings: MacroMapping[];
+  /** MIDI CC "learn" binding (sprint 579): the controller number (0..127) whose
+   *  value turns this knob live (value/127 → position). `undefined` = unbound.
+   *  Persists with the macro so the hardware mapping survives save/load. Only
+   *  the armed track's bound macros respond to incoming CC. */
+  cc?: number;
 }
 
 export interface Track {

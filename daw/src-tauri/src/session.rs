@@ -696,6 +696,12 @@ pub struct Macro {
     /// The params this knob drives, each with its own range.
     #[serde(default)]
     pub mappings: Vec<MacroMapping>,
+    /// MIDI CC "learn" binding (sprint 579): the controller number whose value
+    /// (0..127 → 0..1) turns this knob live. `None` = unbound. Persisted so the
+    /// hardware mapping survives save/load; `#[serde(default)]` keeps older
+    /// project files (predating the field) loading unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cc: Option<u32>,
 }
 
 /// One target of a [`Macro`]: a single param the knob sweeps across `[min, max]`.

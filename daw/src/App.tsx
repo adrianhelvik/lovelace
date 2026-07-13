@@ -87,7 +87,16 @@ import PianoRoll from "./components/PianoRoll";
 import InstrumentLibrary from "./components/InstrumentLibrary";
 import EffectRack from "./components/EffectRack";
 import MacroPanel from "./components/MacroPanel";
-import { applyMacro, pruneMacrosForEffectRemoval } from "./macros";
+import {
+  applyMacro,
+  bindMacroCc,
+  ccToPosition,
+  MacroCcBatch,
+  macroBoundToCc,
+  pruneMacrosForEffectRemoval,
+  RESERVED_CC,
+  unbindMacroCc,
+} from "./macros";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import AutomationOverlay from "./components/AutomationOverlay";
 import ProjectInfoOverlay from "./components/ProjectInfoOverlay";
@@ -240,6 +249,10 @@ export default function App() {
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   /** Track whose macro-knob panel is open (sprint 571), or null. */
   const [macroPanelTrackId, setMacroPanelTrackId] = createSignal<number | null>(null);
+  /** MIDI CC learn (sprint 579): the macro index currently listening for the
+   *  next incoming CC (on `macroPanelTrackId`'s track), or null. The next CC
+   *  (controller ≠ 64) binds to it. */
+  const [macroLearnIndex, setMacroLearnIndex] = createSignal<number | null>(null);
 
   // --- Microphone recording (sprint 567) ---------------------------------
   // `armedTrackId` is the track a fresh recording lands on; `recording` is
@@ -402,6 +415,26 @@ export default function App() {
     midiActivityTimer = setTimeout(() => setMidiActive(false), 150);
   }
 
+  // CC → macro live control (sprint 579). A hardware knob emits a dense CC
+  // stream; rather than resolving every mapping (and touching the audio graph)
+  // per message, we coalesce into one knob update per animation frame. The
+  // latest value per macro always wins and is never dropped — the flush reads
+  // whatever's pending when the frame fires, and rAF always fires next frame.
+  const pendingMacroCc = new MacroCcBatch();
+  let macroCcRaf: number | null = null;
+  function scheduleMacroCc(trackId: number, macroIndex: number, position: number) {
+    pendingMacroCc.push(trackId, macroIndex, position);
+    if (macroCcRaf !== null) return;
+    macroCcRaf = requestAnimationFrame(() => {
+      macroCcRaf = null;
+      for (const p of pendingMacroCc.drain()) handleTurnMacro(p.trackId, p.macroIndex, p.position);
+    });
+  }
+  /** The macros of a track by id (empty if the track / field is absent). */
+  function macrosOf(trackId: number): Macro[] {
+    return session()?.tracks.find((t) => t.id === trackId)?.macros ?? [];
+  }
+
   async function refreshMidiInputs() {
     setMidiInputs(await listMidiInputs());
   }
@@ -431,6 +464,7 @@ export default function App() {
   onCleanup(() => {
     void stopMidiInput();
     if (midiActivityTimer !== undefined) clearTimeout(midiActivityTimer);
+    if (macroCcRaf !== null) cancelAnimationFrame(macroCcRaf);
     midiPreview.dispose();
   });
 
@@ -449,9 +483,8 @@ export default function App() {
     }
 
     // Sustain pedal (CC64): down defers key-ups; up releases everything the
-    // pedal was holding. Other CCs are forwarded by the backend but unused here.
-    if (ev.kind === "cc") {
-      if (ev.controller !== 64) return;
+    // pedal was holding. Reserved — never a macro control.
+    if (ev.kind === "cc" && ev.controller === RESERVED_CC) {
       const down = ev.value >= SUSTAIN_DOWN_THRESHOLD;
       if (down) {
         midiPedalDown = true;
@@ -467,6 +500,35 @@ export default function App() {
           velocity: ev.value,
           beat: transport.positionBeats(bpm()),
         });
+      }
+      return;
+    }
+
+    // Any other CC (sprint 579): macro learn + live macro control.
+    if (ev.kind === "cc") {
+      // Learn: if a macro is listening, bind this controller to it — stealing
+      // it from any other macro on that track (a CC drives ≤1 macro per track).
+      // The learn target is the macro whose panel is open; binding is its own
+      // undo step (a mapping change), like add/rename/remap.
+      const learn = macroLearnIndex();
+      const learnTrackId = macroPanelTrackId();
+      if (learn != null && learnTrackId != null) {
+        handleChangeMacros(
+          learnTrackId,
+          bindMacroCc(macrosOf(learnTrackId), learn, ev.controller),
+        );
+        setMacroLearnIndex(null);
+        return;
+      }
+      // Response: move the ARMED track's macro bound to this controller (same
+      // convention as live notes, which sound the armed track's instrument).
+      // Different tracks may share a CC; only the armed one responds. The move
+      // takes the same path as a knob drag — sliders move, audio re-voices —
+      // and is NOT recorded as automation (macros are excluded, sprint 577).
+      const armed = armedTrackId();
+      if (armed != null) {
+        const mi = macroBoundToCc(macrosOf(armed), ev.controller);
+        if (mi >= 0) scheduleMacroCc(armed, mi, ccToPosition(ev.value));
       }
       return;
     }
@@ -7061,7 +7123,16 @@ export default function App() {
                     trackColor={resolveTrackColor(info().idx)}
                     onChangeMacros={(macros) => handleChangeMacros(info().track.id, macros)}
                     onTurnMacro={(mi, pos) => handleTurnMacro(info().track.id, mi, pos)}
-                    onClose={() => setMacroPanelTrackId(null)}
+                    armed={armedTrackId() === info().track.id}
+                    learningIndex={macroLearnIndex()}
+                    onLearnCc={(mi) => setMacroLearnIndex((cur) => (cur === mi ? null : mi))}
+                    onUnbindCc={(mi) =>
+                      handleChangeMacros(info().track.id, unbindMacroCc(macrosOf(info().track.id), mi))
+                    }
+                    onClose={() => {
+                      setMacroLearnIndex(null);
+                      setMacroPanelTrackId(null);
+                    }}
                   />
                 )}
               </Show>

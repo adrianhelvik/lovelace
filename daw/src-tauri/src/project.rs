@@ -339,6 +339,7 @@ mod tests {
         session.tracks[0].macros = vec![Macro {
             name: "Brightness".into(),
             value: 0.75,
+            cc: Some(74),
             mappings: vec![
                 MacroMapping {
                     kind: "effect".into(),
@@ -371,6 +372,8 @@ mod tests {
         assert_eq!(macros[0].mappings[0].effect, Some(0));
         assert_eq!(macros[0].mappings[1].synth_param.as_deref(), Some("cutoff"));
         assert!((macros[0].mappings[1].max - 12000.0).abs() < 1e-9);
+        // sprint 579: the MIDI CC learn binding persists across save/load.
+        assert_eq!(macros[0].cc, Some(74));
 
         // 2) `synthParam` is the camelCase JSON key the frontend writes.
         let json = serde_json::to_string(&ProjectFile::new({
@@ -378,6 +381,7 @@ mod tests {
             s.tracks[0].macros = vec![Macro {
                 name: "M".into(),
                 value: 0.0,
+                cc: None,
                 mappings: vec![MacroMapping {
                     kind: "synth".into(),
                     synth_param: Some("morph".into()),

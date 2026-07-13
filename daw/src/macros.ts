@@ -250,6 +250,87 @@ export function emptyMacro(index: number): Macro {
   return { name: `Macro ${index + 1}`, value: 0, mappings: [] };
 }
 
+// ── MIDI CC learn (sprint 579) ────────────────────────────────────────────────
+
+/** The sustain-pedal controller — never bindable to a macro (it drives the
+ *  live-play sustain logic; a knob would fight the pedal). Learn ignores it. */
+export const RESERVED_CC = 64;
+
+/** Map a raw 0..127 MIDI CC value to a 0..1 knob position: `value / 127`,
+ *  clamped. 0 → 0, 64 → ~0.504, 127 → 1. */
+export function ccToPosition(value: number): number {
+  return clamp01(value / 127);
+}
+
+/** The index of the macro bound to controller `cc`, or `-1` if none is. */
+export function macroBoundToCc(macros: readonly Macro[], cc: number): number {
+  return macros.findIndex((m) => m.cc === cc);
+}
+
+/** Bind controller `cc` to the macro at `macroIndex`, **stealing** it from any
+ *  other macro on the same track that already held it (a CC drives at most one
+ *  macro per track — the conflict rule). Returns a new array; a no-op (same
+ *  reference contents) when the index is out of range or the CC is reserved. */
+export function bindMacroCc(macros: Macro[], macroIndex: number, cc: number): Macro[] {
+  if (cc === RESERVED_CC) return macros;
+  if (macroIndex < 0 || macroIndex >= macros.length) return macros;
+  return macros.map((m, i) => {
+    if (i === macroIndex) return { ...m, cc };
+    // Steal: any *other* macro holding this CC loses it.
+    if (m.cc === cc) {
+      const { cc: _drop, ...rest } = m;
+      return rest;
+    }
+    return m;
+  });
+}
+
+/** One coalesced macro move: the latest position for a `(trackId, macroIndex)`. */
+export interface MacroCcMove {
+  trackId: number;
+  macroIndex: number;
+  position: number;
+}
+
+/** Coalesces a dense incoming CC stream into at most one move per macro per
+ *  flush. A hardware knob emits many CC messages per animation frame; resolving
+ *  every one would thrash the audio graph. `push` overwrites the pending value
+ *  for a macro so the **latest** wins, and `drain` returns and clears the batch.
+ *  The final value is never dropped — whatever's pending at flush time is
+ *  returned, and the caller flushes every frame. Pure (no rAF, no DOM) so the
+ *  last-value-wins contract is unit-testable; App.tsx owns the rAF that flushes
+ *  it. */
+export class MacroCcBatch {
+  private pending = new Map<string, MacroCcMove>();
+
+  /** Queue a move, overwriting any earlier pending value for the same macro. */
+  push(trackId: number, macroIndex: number, position: number): void {
+    this.pending.set(`${trackId}:${macroIndex}`, { trackId, macroIndex, position });
+  }
+
+  /** Whether anything is queued (App.tsx uses this to arm one rAF). */
+  get empty(): boolean {
+    return this.pending.size === 0;
+  }
+
+  /** Return the coalesced moves and clear the batch. */
+  drain(): MacroCcMove[] {
+    const out = [...this.pending.values()];
+    this.pending.clear();
+    return out;
+  }
+}
+
+/** Remove any CC binding from the macro at `macroIndex`. Returns a new array. */
+export function unbindMacroCc(macros: Macro[], macroIndex: number): Macro[] {
+  if (macroIndex < 0 || macroIndex >= macros.length) return macros;
+  return macros.map((m, i) => {
+    if (i !== macroIndex || m.cc === undefined) return m;
+    const { cc: _drop, ...rest } = m;
+    return rest;
+  });
+}
+
 /** Human label for a mapping's target (for the mapping list). */
 export function describeMapping(mapping: MacroMapping, track: Track): string {
   if (mapping.kind === "effect") {
