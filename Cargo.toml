@@ -49,3 +49,7 @@ path = "scripts/debug_waveform.rs"
 [[bin]]
 name = "debug_retrigger"
 path = "scripts/debug_retrigger.rs"
+
+[[bin]]
+name = "debug_analyze"
+path = "scripts/debug_analyze.rs"

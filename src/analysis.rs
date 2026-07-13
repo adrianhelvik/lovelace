@@ -277,11 +277,12 @@ pub fn analyze(interleaved: &[f32], channels: usize, sample_rate: f64, bpm: f64)
             timeseries.push(BarMetric { bar, rms_dbfs: br, centroid_hz: cen, width_db });
         }
     }
-    let centroid_mean_hz = if centroid_n > 0 {
-        centroid_sum / centroid_n as f64
-    } else {
-        centroid_of(&power)
-    };
+    // Report the centroid of the whole-song energy-weighted spectrum (loud,
+    // bright sections contribute in proportion to their energy). The per-bar
+    // centroids live in the time series; averaging them equally would over-weight
+    // quiet, reverb-tail bars that are HF-heavy but barely audible.
+    let _ = (centroid_sum, centroid_n);
+    let centroid_mean_hz = centroid_of(&power);
 
     let flags = derive_flags(&bands, rms_dbfs, side_mid_db, stereo, &timeseries);
 
