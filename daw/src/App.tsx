@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from
 import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, Session, TempoChange, Track, WavPeaks } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
+import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createTrackMeters } from "./trackMeters";
 import { createSessionHistory } from "./history";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
@@ -1867,6 +1868,100 @@ export default function App() {
 
   const beatsPerBar = createMemo(() => session()?.time_signature[0] ?? 4);
   const bpm = createMemo(() => session()?.bpm ?? 120);
+
+  // --- Automation recording (sprint 577) -----------------------------------
+  // "Automation write" arms live-gesture capture. When armed AND the transport
+  // is playing, dragging an automatable control (track vol/pan, master vol/pan)
+  // records timestamped (beat, value) samples; on gesture end they're thinned
+  // and spliced into that param's automation curve (touch-write only — no
+  // latch/read modes). OFF by default: dragging then behaves exactly as before.
+  const [autoWrite, setAutoWrite] = createSignal(false);
+  // True while a gesture would actually be captured — drives the red UI accent.
+  const autoWriteActive = createMemo(() => autoWrite() && transport.state() === "playing");
+
+  type AutoRecTarget =
+    | { kind: "track-vol"; trackId: number }
+    | { kind: "track-pan"; trackId: number }
+    | { kind: "master-vol" }
+    | { kind: "master-pan" };
+  const autoTargetKey = (t: AutoRecTarget): string =>
+    t.kind === "track-vol" || t.kind === "track-pan" ? `${t.kind}:${t.trackId}` : t.kind;
+  // Tolerance (in value units) for post-gesture thinning, per parameter family.
+  const autoTolerance = (t: AutoRecTarget): number =>
+    t.kind === "track-pan" || t.kind === "master-pan" ? 0.02 : 0.015;
+
+  let autoRecGesture: { key: string; target: AutoRecTarget; samples: RecSample[] } | null = null;
+  let autoRecIdleTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Read the current curve for a recording target (empty if none yet). */
+  function autoExistingPoints(t: AutoRecTarget): AutoPoint[] {
+    const s = session();
+    if (!s) return [];
+    if (t.kind === "master-vol") return s.master_automation?.volume ?? [];
+    if (t.kind === "master-pan") return s.master_automation?.pan ?? [];
+    const track = s.tracks.find((tr) => tr.id === t.trackId);
+    return track?.automation?.[t.kind === "track-vol" ? "volume" : "pan"] ?? [];
+  }
+
+  /** Thin the gesture and write it into the target's curve, then clear it. */
+  function finalizeAutoGesture() {
+    if (autoRecIdleTimer !== undefined) {
+      clearTimeout(autoRecIdleTimer);
+      autoRecIdleTimer = undefined;
+    }
+    const g = autoRecGesture;
+    autoRecGesture = null;
+    if (!g || g.samples.length === 0) return;
+    const next = recordIntoCurve(autoExistingPoints(g.target), g.samples, autoTolerance(g.target));
+    switch (g.target.kind) {
+      case "track-vol":
+        handleChangeAutomation(g.target.trackId, "volume", next);
+        break;
+      case "track-pan":
+        handleChangeAutomation(g.target.trackId, "pan", next);
+        break;
+      case "master-vol":
+        history.beginTransaction();
+        handleSetMasterVolumeCurve(next);
+        break;
+      case "master-pan":
+        history.beginTransaction();
+        handleSetMasterPanCurve(next);
+        break;
+    }
+  }
+
+  /** Capture one control reading during an armed, playing gesture. A no-op when
+   *  disarmed or stopped, so callers can invoke it unconditionally. */
+  function recordAutoSample(target: AutoRecTarget, value: number) {
+    if (!autoWriteActive()) return;
+    const key = autoTargetKey(target);
+    if (!autoRecGesture || autoRecGesture.key !== key) {
+      finalizeAutoGesture();
+      autoRecGesture = { key, target, samples: [] };
+    }
+    autoRecGesture.samples.push({ beat: transport.positionBeats(bpm()), value });
+    // Pointer-up is the real gesture end; this idle timer is a safety net for
+    // native <input> sliders whose pointer-up we don't observe directly.
+    if (autoRecIdleTimer !== undefined) clearTimeout(autoRecIdleTimer);
+    autoRecIdleTimer = setTimeout(finalizeAutoGesture, 350);
+  }
+
+  /** Toggle the transport's automation-write arm; finalize any live gesture. */
+  function toggleAutoWrite() {
+    finalizeAutoGesture();
+    setAutoWrite((v) => !v);
+  }
+
+  onMount(() => {
+    // A pointer-up anywhere ends the current write gesture.
+    window.addEventListener("pointerup", finalizeAutoGesture);
+    onCleanup(() => window.removeEventListener("pointerup", finalizeAutoGesture));
+  });
+  // Stopping / pausing the transport ends any in-flight gesture too.
+  createEffect(() => {
+    if (transport.state() !== "playing") finalizeAutoGesture();
+  });
   const masterVolume = createMemo(() => session()?.master_volume ?? 1.0);
   const swing = createMemo(() => session()?.swing ?? 0);
   const markers = createMemo(() => session()?.markers ?? []);
@@ -4042,6 +4137,7 @@ export default function App() {
   }
 
   function handleChangeVolume(trackId: number, volume: number) {
+    recordAutoSample({ kind: "track-vol", trackId }, volume);
     setSession((s) =>
       s
         ? {
@@ -4055,7 +4151,13 @@ export default function App() {
   }
 
   function handleChangeMasterVolume(volume: number) {
+    recordAutoSample({ kind: "master-vol" }, volume);
     setSession((s) => (s ? { ...s, master_volume: volume } : s));
+  }
+
+  function handleChangeMasterPan(pan: number) {
+    recordAutoSample({ kind: "master-pan" }, pan);
+    setSession((cur) => (cur ? { ...cur, master_pan: pan } : cur));
   }
 
   // --- Timeline markers (locators) -----------------------------------------
@@ -4130,6 +4232,7 @@ export default function App() {
   }
 
   function handleChangePan(trackId: number, pan: number) {
+    recordAutoSample({ kind: "track-pan", trackId }, pan);
     setSession((s) =>
       s
         ? {
@@ -6169,9 +6272,7 @@ export default function App() {
         onChangeMasterVolume={handleChangeMasterVolume}
         masterVolumeAutomated={(session()?.master_automation?.volume?.length ?? 0) >= 2}
         masterPan={session()?.master_pan ?? 0}
-        onChangeMasterPan={(pan) => {
-          setSession((cur) => (cur ? { ...cur, master_pan: pan } : cur));
-        }}
+        onChangeMasterPan={handleChangeMasterPan}
         masterPanAutomated={(session()?.master_automation?.pan?.length ?? 0) >= 2}
         masterMuted={session()?.master_muted ?? false}
         onToggleMasterMute={() => {
@@ -6191,6 +6292,8 @@ export default function App() {
         }}
         followPlayhead={followPlayhead()}
         onToggleFollowPlayhead={() => setFollowPlayhead((v) => !v)}
+        automationWrite={autoWrite()}
+        onToggleAutomationWrite={toggleAutoWrite}
       />
 
       <Show when={transport.error()}>
@@ -6612,6 +6715,7 @@ export default function App() {
               <Show when={showMixer()}>
                 <Mixer
                   tracks={s().tracks}
+                  autoWriteActive={autoWriteActive()}
                   trackColor={resolveTrackColor}
                   masterVolume={masterVolume()}
                   masterFxCount={(s().master_effects ?? []).filter((fx) => fx.enabled !== false).length}
@@ -6662,11 +6766,7 @@ export default function App() {
                     );
                   }}
                   masterPan={s().master_pan ?? 0}
-                  onChangeMasterPan={(pan) => {
-                    setSession((cur) =>
-                      cur ? { ...cur, master_pan: pan } : cur,
-                    );
-                  }}
+                  onChangeMasterPan={handleChangeMasterPan}
                   masterVolumeAutomated={(s().master_automation?.volume?.length ?? 0) >= 2}
                   onAutomateMasterVolume={handleAutomateMasterVolume}
                   masterPanAutomated={(s().master_automation?.pan?.length ?? 0) >= 2}

@@ -133,6 +133,10 @@ interface Props {
    *  playhead in view during playback. */
   followPlayhead: boolean;
   onToggleFollowPlayhead: () => void;
+  /** Automation-write armed (sprint 577). Red-tints the AUTO chip; when also
+   *  playing, dragging a fader / pan records the gesture into automation. */
+  automationWrite: boolean;
+  onToggleAutomationWrite: () => void;
 }
 
 export default function TransportBar(props: Props): JSX.Element {
@@ -574,6 +578,27 @@ export default function TransportBar(props: Props): JSX.Element {
           }
         >
           Follow
+        </button>
+        {/* Automation write arm (sprint 577) — red-tinted when armed, pulses
+            while actually capturing (armed AND playing). When armed, dragging a
+            fader / pan slider during playback records the gesture into that
+            param's automation curve. */}
+        <button
+          class="transport-button"
+          classList={{
+            "border-(--color-record) text-(--color-record) bg-(--color-record)/15":
+              props.automationWrite,
+            "animate-pulse": props.automationWrite && props.state === "playing",
+          }}
+          onClick={props.onToggleAutomationWrite}
+          title={
+            props.automationWrite
+              ? "Automation write ARMED — drag a fader or pan while playing to record it into automation (click to disarm)"
+              : "Automation write off — click to arm, then drag a control during playback to record automation (touch-write)"
+          }
+          aria-pressed={props.automationWrite}
+        >
+          Auto
         </button>
         <div class="relative" ref={markersPopRef}>
           <button

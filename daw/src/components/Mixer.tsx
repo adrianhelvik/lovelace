@@ -12,6 +12,9 @@ const VOL_MAX = 1.5; // matches the track-header / master sliders
 
 interface Props {
   tracks: Track[];
+  /** Automation-write armed AND playing (sprint 577): faders / pan sliders show
+   *  a red accent to signal that dragging them is recording automation. */
+  autoWriteActive?: boolean;
   /** Per-track colour, indexed the same way the arrangement does. */
   trackColor: (index: number) => string;
   masterVolume: number;
@@ -606,8 +609,12 @@ export default function Mixer(props: Props): JSX.Element {
                           e.preventDefault();
                           props.onChangePan(track().id, 0);
                         }}
-                        class="w-full h-1 accent-(--color-accent)"
-                        classList={{ "opacity-40": panAutomated() }}
+                        class="w-full h-1"
+                        classList={{
+                          "opacity-40": panAutomated(),
+                          "accent-(--color-record)": props.autoWriteActive,
+                          "accent-(--color-accent)": !props.autoWriteActive,
+                        }}
                         title={
                           panAutomated()
                             ? "automated — edit the curve on the lane"
@@ -635,7 +642,7 @@ export default function Mixer(props: Props): JSX.Element {
                         value={vol()}
                         max={VOL_MAX}
                         unity={1.0}
-                        color={stripColor()}
+                        color={props.autoWriteActive ? "var(--color-record)" : stripColor()}
                         onChange={(v) => props.onChangeVolume(track().id, v)}
                       />
                     </div>
@@ -733,7 +740,7 @@ export default function Mixer(props: Props): JSX.Element {
                 value={props.masterVolume}
                 max={VOL_MAX}
                 unity={1.0}
-                color="var(--color-accent)"
+                color={props.autoWriteActive ? "var(--color-record)" : "var(--color-accent)"}
                 onChange={props.onChangeMasterVolume}
               />
             </div>
@@ -786,8 +793,12 @@ export default function Mixer(props: Props): JSX.Element {
                   e.preventDefault();
                   props.onChangeMasterPan(0);
                 }}
-                class="w-full h-1 accent-(--color-accent)"
-                classList={{ "opacity-40": props.masterPanAutomated }}
+                class="w-full h-1"
+                classList={{
+                  "opacity-40": props.masterPanAutomated,
+                  "accent-(--color-record)": props.autoWriteActive,
+                  "accent-(--color-accent)": !props.autoWriteActive,
+                }}
                 title={
                   props.masterPanAutomated
                     ? "master pan is automated — edit the curve in the master automation panel"
