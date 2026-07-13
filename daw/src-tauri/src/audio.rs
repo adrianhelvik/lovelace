@@ -228,12 +228,27 @@ impl ChunkSink for StreamHandle {
     }
 }
 
-/// Accumulates streamed render blocks into playback-sized chunks and pushes them
-/// into a [`ChunkSink`]: the first full chunk starts playback (low latency), each
-/// later chunk extends the growing buffer. Split out from the render loop so the
+/// Accumulates streamed render blocks and pushes playback-sized snapshots into a
+/// [`ChunkSink`]: the first full chunk starts playback (low latency), each later
+/// chunk extends the growing buffer. Split out from the render loop so the
 /// chunking + cancellation logic is unit-testable with a mock sink.
+///
+/// **The snapshots are cumulative, not deltas.** `Cmd::ExtendBuffer` (and the
+/// underrun-park logic in the audio callback) require each successive buffer to
+/// *contain the previous one as a prefix* — the engine replaces the live buffer
+/// wholesale and keeps the cursor where it is, relying on the identical prefix to
+/// stay seamless. So `start`/`extend` are handed the entire render-so-far, not
+/// just the newly-produced tail. (The original sprint-582 accumulator emitted
+/// deltas via `mem::take`, which the replacing `ExtendBuffer` then dropped every
+/// prior chunk of — the sprint-582.1 regression: garbled audio + early stop.)
 pub struct ChunkAccumulator {
+    /// The full render produced so far (interleaved). Never truncated — it is the
+    /// prefix every later snapshot must extend.
     acc: Vec<f32>,
+    /// Number of samples already delivered to the sink (length of the last
+    /// snapshot sent). New samples are ready to emit once `acc.len() - sent`
+    /// reaches `chunk_samples`.
+    sent: usize,
     chunk_samples: usize,
     first: bool,
 }
@@ -242,8 +257,22 @@ impl ChunkAccumulator {
     pub fn new(chunk_samples: usize) -> Self {
         Self {
             acc: Vec::new(),
+            sent: 0,
             chunk_samples: chunk_samples.max(1),
             first: true,
+        }
+    }
+
+    /// Send the whole render-so-far as one cumulative snapshot (start on the first
+    /// emission, extend thereafter). Returns the sink result.
+    fn emit<S: ChunkSink>(&mut self, sink: &S) -> Result<(), String> {
+        let snapshot = self.acc.clone();
+        self.sent = self.acc.len();
+        if self.first {
+            self.first = false;
+            sink.start(snapshot)
+        } else {
+            sink.extend(snapshot)
         }
     }
 
@@ -254,40 +283,27 @@ impl ChunkAccumulator {
             return false;
         }
         self.acc.extend_from_slice(block);
-        if self.acc.len() >= self.chunk_samples {
-            let chunk = std::mem::take(&mut self.acc);
-            let r = if self.first {
-                self.first = false;
-                sink.start(chunk)
-            } else {
-                sink.extend(chunk)
-            };
-            if r.is_err() {
+        if self.acc.len() - self.sent >= self.chunk_samples {
+            if self.emit(sink).is_err() {
                 return false;
             }
         }
         true
     }
 
-    /// Flush any buffered remainder and signal completion. Only emits when the
+    /// Flush any un-emitted remainder and signal completion. Only emits when the
     /// sink is still current — a superseded stream leaves the new one's state
     /// untouched. Returns whether it finished normally (vs. cancelled).
     pub fn finish<S: ChunkSink>(&mut self, sink: &S) -> bool {
         if !sink.is_current() {
             return false;
         }
-        let chunk = std::mem::take(&mut self.acc);
-        let r = if self.first {
-            // Whole render fit in one sub-chunk (short song): still must start.
-            self.first = false;
-            sink.start(chunk)
-        } else if !chunk.is_empty() {
-            sink.extend(chunk)
-        } else {
-            Ok(())
-        };
-        if r.is_err() {
-            return false;
+        // Emit if there are undelivered samples, or if we never started at all
+        // (whole render fit in one sub-chunk — a short song must still play).
+        if self.first || self.acc.len() > self.sent {
+            if self.emit(sink).is_err() {
+                return false;
+            }
         }
         sink.end().is_ok()
     }
@@ -1042,9 +1058,11 @@ mod tests {
 
     #[test]
     fn chunk_accumulator_starts_then_extends_and_ends() {
-        // chunk = 4 samples. Feed blocks of 3; the first full chunk starts, the
-        // next extends, and the remainder is flushed on finish. Concatenating all
-        // delivered chunks must reproduce the exact input stream (no seam).
+        // chunk = 4 samples. Feed blocks of 3; the first full chunk starts, later
+        // chunks extend. Snapshots are *cumulative* (each contains all prior
+        // samples as a prefix) because `Cmd::ExtendBuffer` replaces the live
+        // buffer wholesale — so every start/extend buffer must be a prefix of the
+        // next, and the final one must be the complete render.
         let sink = MockSink::new();
         let mut acc = ChunkAccumulator::new(4);
         let blocks: Vec<Vec<f32>> = vec![
@@ -1060,11 +1078,22 @@ mod tests {
         let started = sink.started.borrow().clone();
         let extended = sink.extended.borrow().clone();
         assert_eq!(started.len(), 1, "exactly one start");
-        let mut all = started[0].clone();
-        for e in &extended {
-            all.extend_from_slice(e);
+        // Every delivered buffer is a prefix of the one after it (prefix-seamless).
+        let delivered: Vec<Vec<f32>> = started.iter().chain(extended.iter()).cloned().collect();
+        for pair in delivered.windows(2) {
+            assert!(
+                pair[1].starts_with(&pair[0]),
+                "each snapshot must extend the previous as a prefix: {:?} !⊑ {:?}",
+                pair[0],
+                pair[1]
+            );
         }
-        assert_eq!(all, vec![1., 2., 3., 4., 5., 6., 7., 8., 9.], "stream reproduced exactly");
+        // The last delivered buffer is the full render.
+        assert_eq!(
+            delivered.last().unwrap(),
+            &vec![1., 2., 3., 4., 5., 6., 7., 8., 9.],
+            "final snapshot is the complete stream"
+        );
         assert!(sink.ended.get(), "fill signalled complete");
     }
 
@@ -1093,6 +1122,132 @@ mod tests {
         assert!(sink.started.borrow().is_empty());
         assert!(sink.extended.borrow().is_empty());
         assert!(!sink.ended.get(), "must not clear the newer stream's fill flag");
+    }
+
+    /// A sink that mirrors the *real engine command handling* (`Cmd::LoadAndPlay`
+    /// / `Cmd::ExtendBuffer` / `Cmd::EndFill`) against a `Shared`, so a test can
+    /// drive the accumulator exactly like `stream_render` does and then drain the
+    /// audio callback. This is the coupling the original sprint-582 tests skipped:
+    /// they asserted the accumulator's *emitted chunks concatenate*, but never fed
+    /// them through `ExtendBuffer`, which replaces (not appends) the live buffer.
+    struct ReplaceSink {
+        shared: Arc<Shared>,
+    }
+    impl ChunkSink for ReplaceSink {
+        fn is_current(&self) -> bool {
+            true
+        }
+        fn start(&self, samples: Vec<f32>) -> Result<(), String> {
+            // Mirror Cmd::LoadAndPlay { filling: true }.
+            let new_len = samples.len();
+            *self.shared.buffer.lock().unwrap() = Some(Arc::new(samples));
+            self.shared.filling.store(true, Ordering::Release);
+            let cur = self.shared.cursor.load(Ordering::Acquire).min(new_len);
+            self.shared.cursor.store(cur, Ordering::Release);
+            self.shared.state.store(STATE_PLAYING, Ordering::Release);
+            Ok(())
+        }
+        fn extend(&self, samples: Vec<f32>) -> Result<(), String> {
+            // Mirror Cmd::ExtendBuffer (ignored once stopped).
+            if self.shared.state.load(Ordering::Acquire) != STATE_STOPPED {
+                *self.shared.buffer.lock().unwrap() = Some(Arc::new(samples));
+            }
+            Ok(())
+        }
+        fn end(&self) -> Result<(), String> {
+            self.shared.filling.store(false, Ordering::Release);
+            Ok(())
+        }
+    }
+
+    /// Drive the accumulator through the *engine's* buffer semantics and drain the
+    /// callback: the samples that actually reach the output must reconstruct the
+    /// full input stream. Reproduces the sprint-582 regression — with delta
+    /// chunks + a replacing `ExtendBuffer`, the callback plays the first chunk,
+    /// then garbage (each later chunk overwrites the buffer at index 0 while the
+    /// cursor keeps advancing), then stops early.
+    #[test]
+    fn accumulator_over_engine_semantics_reconstructs_full_stream() {
+        // 40 interleaved samples (20 frames), chunk = 8 samples, blocks of 4.
+        let full: Vec<f32> = (1..=40).map(|i| i as f32).collect();
+        let shared = Arc::new(Shared::default());
+        let sink = ReplaceSink {
+            shared: shared.clone(),
+        };
+        let mut acc = ChunkAccumulator::new(8);
+        for block in full.chunks(4) {
+            assert!(acc.push(block, &sink));
+        }
+        assert!(acc.finish(&sink));
+
+        // Drain the callback in small blocks until playback stops, collecting the
+        // non-underrun output. Because the fill has ended, the callback stops at
+        // the true end; everything it emitted before stopping is the "played"
+        // stream and must equal `full`.
+        let mut played = Vec::new();
+        for _ in 0..200 {
+            if shared.state.load(Ordering::Acquire) != STATE_PLAYING {
+                break;
+            }
+            let before = shared.cursor.load(Ordering::Acquire);
+            let mut out = [0.0f32; 4];
+            audio_callback(&shared, &mut out);
+            let after = shared.cursor.load(Ordering::Acquire);
+            // Only keep samples actually advanced past (ignore trailing silence /
+            // reset-to-0 on stop).
+            let advanced = after.saturating_sub(before);
+            for &v in out.iter().take(advanced) {
+                played.push(v);
+            }
+            if after < before {
+                // cursor reset to 0 ⇒ genuine stop this block; stop draining.
+                break;
+            }
+        }
+        assert_eq!(played, full, "played stream must reconstruct the full render");
+    }
+
+    /// End-to-end: drive the *real runtime render* through the accumulator and the
+    /// engine's replace semantics exactly as `stream_render` does, then assert the
+    /// reconstructed live buffer is bit-identical to the one-shot full render. This
+    /// is the guarantee the sprint doc claimed ("no seam") but never actually
+    /// exercised through `ExtendBuffer`.
+    #[test]
+    fn streamed_render_reconstructs_oneshot_render_bit_identical() {
+        let src = "synth S = sine(440hz)\n\
+                   pattern p { A4:1 C5:1 E5:1 }\n\
+                   track t { S plays p }\n\
+                   section m { t }\n\
+                   song s { section m { t } }\n\
+                   play(s)\n";
+        let base = std::env::temp_dir();
+        let cfg = lovelace::RenderConfig {
+            sample_rate: SAMPLE_RATE as f64,
+            duration_seconds: 4.0,
+            channels: CHANNELS as usize,
+            rng_seed: Some(1),
+        };
+
+        // One-shot reference.
+        let oneshot =
+            lovelace::render_to_samples_with_base(src, base.clone(), &cfg).expect("oneshot render");
+
+        // Streamed path: same chunk size as `stream_render`.
+        let chunk_samples =
+            (crate::STREAM_CHUNK_SECS * SAMPLE_RATE as f64) as usize * CHANNELS as usize;
+        let shared = Arc::new(Shared::default());
+        let sink = ReplaceSink {
+            shared: shared.clone(),
+        };
+        let mut acc = ChunkAccumulator::new(chunk_samples);
+        lovelace::render_to_blocks_with_base(src, base, &cfg, true, |block| acc.push(block, &sink))
+            .expect("streamed render");
+        acc.finish(&sink);
+
+        let live = shared.buffer.lock().unwrap().as_ref().unwrap().clone();
+        assert!(!shared.filling.load(Ordering::Acquire), "fill flag cleared");
+        assert_eq!(live.len(), oneshot.len(), "streamed length matches one-shot");
+        assert_eq!(&live[..], &oneshot[..], "streamed buffer bit-identical to one-shot");
     }
 
     #[test]

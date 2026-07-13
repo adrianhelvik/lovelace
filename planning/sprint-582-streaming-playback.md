@@ -141,3 +141,66 @@ chunk + one channel dispatch), so a 10-minute song starts just as fast.
 - Loop-while-filling clamps a region ahead of the frontier until it fills; fine
   for the normal "play from top" case, momentarily odd only if you arm a
   far-future loop the instant you press Play.
+
+## Post-mortem — sprint 582.1 (the regression the tests missed)
+
+Live testing (2 tracks, 33 notes, 11 bars, 120 BPM) surfaced three symptoms:
+playback stopped ~0.5 s in, the audio was **scrambled** during that first run,
+and **every subsequent Play was silent**. All four sprint-582 tests were green.
+
+### Root cause — one contract mismatch
+
+`ChunkAccumulator` emitted **delta** chunks: `push`/`finish` did
+`std::mem::take(&mut self.acc)` and handed the sink *only the newly-produced
+tail*. But `Cmd::ExtendBuffer` (and the callback's underrun-park logic) **replace
+the live buffer wholesale**, relying on each new buffer *containing the previous
+one as a prefix* while the cursor keeps its absolute position. So:
+
+- chunk 1 (`start`) loaded seconds 0–2 and played correctly;
+- chunk 2 (`extend`) **overwrote** the buffer with *only* seconds 2–4, placed at
+  index 0, while the cursor kept advancing on the old timeline → it read the
+  wrong samples → **scrambled audio**;
+- each later chunk overwrote again; when the render finished, the live buffer was
+  just the short final remainder, the cursor was already past its end and
+  `filling` was cleared → the callback hit end-of-buffer and **stopped early**;
+- the leftover buffer was that stray remainder, so the frontend's unchanged-session
+  **resume** path replayed a fragment (or nothing) → **silent subsequent plays**.
+
+### The fix
+
+`ChunkAccumulator` now keeps the full render in `acc` (never truncated) and emits
+**cumulative snapshots** (`acc.clone()` up to a `sent` watermark) — each `start`/
+`extend` buffer is a strict prefix-superset of the last, exactly what
+`ExtendBuffer`'s replace-and-keep-cursor semantics require. No engine change; the
+architecture is untouched.
+
+### What the tests idealized away
+
+- `chunk_accumulator_starts_then_extends_and_ends` asserted the *emitted deltas
+  concatenate* to the stream — it treated the sink as an **appending** sink and
+  never fed the chunks through the real `Cmd::ExtendBuffer`, which **replaces**.
+- `filling_underrun_waits_instead_of_stopping` hand-fed the callback *cumulative*
+  buffers (`[1,2,3,4]` → `[1,2,3,4,5,6]`), so it silently assumed the very
+  contract the accumulator violated.
+- No test connected the accumulator's output to the engine's buffer semantics, and
+  none drove a second Play — so the resume-replays-garbage symptom was invisible.
+
+### New tests (sprint 582.1)
+
+- `accumulator_over_engine_semantics_reconstructs_full_stream` — drives the
+  accumulator through a `ReplaceSink` that mirrors the real `LoadAndPlay`/
+  `ExtendBuffer`/`EndFill` handling, drains `audio_callback`, and asserts the
+  *played* samples reconstruct the full input. Fails on the delta bug (plays only
+  the last chunk, `[33..40]`), passes on the fix.
+- `streamed_render_reconstructs_oneshot_render_bit_identical` — runs a real
+  `render_to_blocks_with_base` through the accumulator + engine semantics in
+  `stream_render`'s exact order and asserts the reconstructed live buffer is
+  bit-identical to the one-shot `render_to_samples_with_base`.
+- `chunk_accumulator_starts_then_extends_and_ends` updated to assert the
+  prefix-superset invariant (each snapshot extends the previous) instead of delta
+  concatenation.
+
+### Verification
+
+`cargo test`: runtime 439 pass, DAW 234 pass (+2). `pnpm test`: 237 pass.
+`tsc --noEmit`: clean.
