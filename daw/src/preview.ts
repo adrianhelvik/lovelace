@@ -81,6 +81,10 @@ export interface NotePreview {
    *  pitches are left untouched (no retrigger). This single diff is what makes
    *  scrubbing "play newly encountered notes and release ones the cursor left". */
   setSounding(active: ReadonlyMap<number, number>): void;
+  /** Apply a pitch bend to every sounding voice and to voices started later,
+   *  as a signed semitone offset (0 = no bend). Used by live MIDI play (sprint
+   *  574); the piano-roll preview never calls it (stays at 0). */
+  setBend(semitones: number): void;
   /** Release every sounding voice (e.g. on pointer-up / unmount). */
   stopAll(): void;
   /** Tear the audio graph down for good. */
@@ -101,6 +105,9 @@ export function createNotePreview(): NotePreview {
   // Cache the built PeriodicWave so we don't rebuild it for every previewed note
   // — only when the morph position (or context) changes.
   let morphWave: { wave: PeriodicWave; morph: number } | null = null;
+  // Current pitch bend in cents (semitones × 100), applied to every voice's
+  // oscillator `detune`. Live MIDI pitch-bend drives this; 0 = no bend.
+  let bendCents = 0;
 
   /** A `PeriodicWave` for the current morph position, matching the engine's
    *  morphed harmonic content. Cached until the morph value changes. */
@@ -144,6 +151,7 @@ export function createNotePreview(): NotePreview {
       osc.type = spec.osc;
     }
     osc.frequency.value = midiToFreq(pitch);
+    osc.detune.value = bendCents; // inherit the live pitch-bend, if any
     // Amplitude envelope: the instrument's ADSR attack/decay/sustain when it has
     // one, else the short click-free default attack.
     const env = spec.env;
@@ -222,6 +230,16 @@ export function createNotePreview(): NotePreview {
       // Start voices for newly-active pitches (leave sustaining ones alone).
       for (const [pitch, velocity] of active) {
         if (!voices.has(pitch)) startVoice(pitch, velocity);
+      }
+    },
+    setBend(semitones) {
+      bendCents = semitones * 100;
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      for (const v of voices.values()) {
+        // A short ramp avoids zipper noise on a fast bend sweep.
+        v.osc.detune.cancelScheduledValues(now);
+        v.osc.detune.setTargetAtTime(bendCents, now, 0.005);
       }
     },
     stopAll() {

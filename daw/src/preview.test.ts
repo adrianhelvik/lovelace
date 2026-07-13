@@ -17,11 +17,17 @@ class FakeParam {
     this.value = v;
     this.events.push({ kind: "ramp", v, t });
   }
+  setTargetAtTime(v: number, t: number) {
+    this.value = v;
+    this.events.push({ kind: "target", v, t });
+  }
   cancelScheduledValues() {}
 }
 class FakeOsc {
   type = "sine";
   frequency = new FakeParam();
+  detune = new FakeParam();
+  setPeriodicWave() {}
   connect(n: unknown) {
     return n;
   }
@@ -120,5 +126,20 @@ describe("note preview reflects the instrument", () => {
     const ctx = FakeCtx.last!;
     expect(ctx.oscs[ctx.oscs.length-1]!.type).toBe("sine");
     expect(ctx.biquads[ctx.biquads.length-1]!.frequency.value).toBe(3200);
+  });
+
+  it("applies a pitch bend to sounding voices and to voices started later", () => {
+    const preview = createNotePreview();
+    preview.setInstrument("saw(@pitch)");
+    preview.setSounding(new Map([[60, 1]]));
+    const ctx = FakeCtx.last!;
+    const first = ctx.oscs[ctx.oscs.length - 1]!;
+    // A +2 semitone bend → +200 cents on the sounding voice's detune.
+    preview.setBend(2);
+    expect(first.detune.value).toBeCloseTo(200, 6);
+    // A voice started afterwards inherits the current bend.
+    preview.setSounding(new Map([[60, 1], [64, 1]]));
+    const second = ctx.oscs[ctx.oscs.length - 1]!;
+    expect(second.detune.value).toBeCloseTo(200, 6);
   });
 });

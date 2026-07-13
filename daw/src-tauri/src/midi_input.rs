@@ -35,27 +35,59 @@ use tauri::{AppHandle, Emitter};
 /// `listen`s for this (mirrors `transport://state` et al.).
 pub const MIDI_EVENT: &str = "midi://event";
 
-/// A parsed live MIDI note event, forwarded to the frontend. `Copy` and tiny so
-/// the callback thread never allocates to build one.
+/// A parsed live MIDI event, forwarded to the frontend. `Copy` and tiny so the
+/// callback thread never allocates to build one. One struct carries every kind
+/// we recognise (note on/off, sprint 573; control change + pitch bend, sprint
+/// 574); the `kind` tag says which fields are meaningful.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct MidiEvent {
     /// `"on"` for a note-on with velocity > 0, `"off"` for a note-off (or a
-    /// note-on with velocity 0, the "running-status" note-off convention).
+    /// note-on with velocity 0, the "running-status" note-off convention),
+    /// `"cc"` for a control change, `"bend"` for a pitch-bend.
     pub kind: &'static str,
-    /// MIDI note number, 0..127.
+    /// MIDI note number, 0..127. Meaningful for `"on"`/`"off"`; 0 otherwise.
     pub note: u8,
-    /// Velocity 0..127. Always 0 for a `"off"`.
+    /// Velocity 0..127. Meaningful for `"on"`; 0 otherwise.
     pub velocity: u8,
     /// MIDI channel 0..15 (the status byte's low nibble).
     pub channel: u8,
+    /// Controller number 0..127 for a `"cc"` (e.g. 64 = sustain pedal); 0
+    /// otherwise.
+    pub controller: u8,
+    /// Controller value 0..127 for a `"cc"` (sustain: >= 64 = down); 0 otherwise.
+    pub value: u8,
+    /// 14-bit pitch-bend value 0..16383 for a `"bend"` (8192 = centre / no
+    /// bend); 8192 otherwise so consumers can read it unconditionally.
+    pub bend: u16,
 }
 
-/// Parse a raw MIDI message into a note event, or `None` if it isn't a
-/// note-on/note-off (control change, pitch bend, clock, sysex, …). Pure so the
-/// status/nibble handling is unit-tested without any hardware:
+/// Centre value of a 14-bit pitch bend (no bend applied).
+const BEND_CENTER: u16 = 8192;
+
+impl MidiEvent {
+    /// A zeroed event with the bend field parked at centre, so each parse arm
+    /// only sets the handful of fields it cares about.
+    const fn blank(kind: &'static str, channel: u8) -> Self {
+        MidiEvent {
+            kind,
+            note: 0,
+            velocity: 0,
+            channel,
+            controller: 0,
+            value: 0,
+            bend: BEND_CENTER,
+        }
+    }
+}
+
+/// Parse a raw MIDI message into an event, or `None` if it isn't one we handle
+/// (aftertouch, program change, clock, sysex, …). Pure so the status/nibble
+/// handling is unit-tested without any hardware:
 ///   - `0x9n` with velocity > 0 → note-on
 ///   - `0x9n` with velocity 0    → note-off (running-status convention)
 ///   - `0x8n`                    → note-off
+///   - `0xBn`                    → control change (e.g. CC64 sustain pedal)
+///   - `0xEn`                    → pitch bend (14-bit, LSB then MSB)
 ///   - anything else / short msg → `None`
 pub fn parse_midi_message(msg: &[u8]) -> Option<MidiEvent> {
     if msg.len() < 3 {
@@ -67,22 +99,23 @@ pub fn parse_midi_message(msg: &[u8]) -> Option<MidiEvent> {
     let velocity = msg[2] & 0x7F;
     match status {
         0x90 if velocity > 0 => Some(MidiEvent {
-            kind: "on",
             note,
             velocity,
-            channel,
+            ..MidiEvent::blank("on", channel)
         }),
-        0x90 => Some(MidiEvent {
-            kind: "off",
+        0x90 | 0x80 => Some(MidiEvent {
             note,
-            velocity: 0,
-            channel,
+            ..MidiEvent::blank("off", channel)
         }),
-        0x80 => Some(MidiEvent {
-            kind: "off",
-            note,
-            velocity: 0,
-            channel,
+        0xB0 => Some(MidiEvent {
+            controller: note, // data byte 1 is the controller number
+            value: velocity,  // data byte 2 is the controller value
+            ..MidiEvent::blank("cc", channel)
+        }),
+        0xE0 => Some(MidiEvent {
+            // 14-bit: LSB (data 1) is the low 7 bits, MSB (data 2) the high 7.
+            bend: (u16::from(velocity) << 7) | u16::from(note),
+            ..MidiEvent::blank("bend", channel)
         }),
         _ => None,
     }
@@ -249,10 +282,9 @@ mod tests {
         assert_eq!(
             parse_midi_message(&[0x90, 60, 100]),
             Some(MidiEvent {
-                kind: "on",
                 note: 60,
                 velocity: 100,
-                channel: 0,
+                ..MidiEvent::blank("on", 0)
             })
         );
         // Channel rides in the low nibble.
@@ -282,12 +314,51 @@ mod tests {
     }
 
     #[test]
-    fn ignores_non_note_messages() {
-        assert_eq!(parse_midi_message(&[0xB0, 7, 100]), None); // control change
-        assert_eq!(parse_midi_message(&[0xE0, 0, 64]), None); // pitch bend
+    fn ignores_unhandled_messages() {
+        assert_eq!(parse_midi_message(&[0xA0, 60, 64]), None); // poly aftertouch
+        assert_eq!(parse_midi_message(&[0xC0, 5, 0]), None); // program change
         assert_eq!(parse_midi_message(&[0xF8]), None); // clock (too short)
         assert_eq!(parse_midi_message(&[]), None);
         assert_eq!(parse_midi_message(&[0x90, 60]), None); // truncated
+    }
+
+    #[test]
+    fn parses_control_change() {
+        // 0xB0 = CC ch0. CC64 (sustain) at value 127 (pedal down).
+        let ev = parse_midi_message(&[0xB0, 64, 127]).unwrap();
+        assert_eq!(ev.kind, "cc");
+        assert_eq!(ev.controller, 64);
+        assert_eq!(ev.value, 127);
+        assert_eq!(ev.channel, 0);
+        // Note/velocity aren't meaningful for a CC.
+        assert_eq!(ev.note, 0);
+        assert_eq!(ev.velocity, 0);
+        // Channel rides in the low nibble; a stray high bit on data is masked.
+        let ev = parse_midi_message(&[0xB3, 64, 0xFF]).unwrap();
+        assert_eq!(ev.channel, 3);
+        assert_eq!(ev.value, 0x7F);
+    }
+
+    #[test]
+    fn sustain_pedal_threshold_boundaries() {
+        // The 63/64 boundary the frontend keys "up vs down" on: parsing itself
+        // just forwards the raw value; here we pin the values it forwards.
+        assert_eq!(parse_midi_message(&[0xB0, 64, 63]).unwrap().value, 63);
+        assert_eq!(parse_midi_message(&[0xB0, 64, 64]).unwrap().value, 64);
+    }
+
+    #[test]
+    fn parses_pitch_bend_14bit() {
+        // Centre: LSB 0, MSB 64 → 64 << 7 = 8192.
+        let ev = parse_midi_message(&[0xE0, 0, 64]).unwrap();
+        assert_eq!(ev.kind, "bend");
+        assert_eq!(ev.bend, 8192);
+        // Minimum: both data bytes 0 → 0 (max downward bend).
+        assert_eq!(parse_midi_message(&[0xE0, 0, 0]).unwrap().bend, 0);
+        // Maximum: LSB 127, MSB 127 → (127 << 7) | 127 = 16383 (max upward).
+        assert_eq!(parse_midi_message(&[0xE0, 127, 127]).unwrap().bend, 16383);
+        // Non-centre channel rides in the low nibble.
+        assert_eq!(parse_midi_message(&[0xE2, 0, 64]).unwrap().channel, 2);
     }
 
     #[test]

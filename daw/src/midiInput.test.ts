@@ -5,6 +5,7 @@ import {
   midiTakeLengthBeats,
   midiVelocityToUnit,
   pairMidiNotes,
+  pitchBendSemitones,
   recordedMidiClip,
   type TimedMidiEvent,
 } from "./midiInput";
@@ -15,6 +16,10 @@ function on(note: number, beat: number, velocity = 100): TimedMidiEvent {
 }
 function off(note: number, beat: number): TimedMidiEvent {
   return { kind: "off", note, velocity: 0, beat };
+}
+/** Sustain-pedal event: `value` >= 64 is pedal-down, below is pedal-up. */
+function pedal(value: number, beat: number): TimedMidiEvent {
+  return { kind: "sustain", note: 0, velocity: value, beat };
 }
 
 describe("midiVelocityToUnit", () => {
@@ -106,6 +111,113 @@ describe("pairMidiNotes — event → note with beat timestamps", () => {
 
   it("returns nothing for an empty take", () => {
     expect(pairMidiNotes([], 0, 4)).toEqual([]);
+  });
+});
+
+describe("pitchBendSemitones", () => {
+  it("maps the 14-bit centre to zero", () => {
+    expect(pitchBendSemitones(8192)).toBe(0);
+  });
+  it("maps the extremes to ±range (default ±2 semitones)", () => {
+    expect(pitchBendSemitones(0)).toBeCloseTo(-2, 6);
+    // 16383 is one step short of a full +range (symmetric about 8192).
+    expect(pitchBendSemitones(16383)).toBeCloseTo(2 * (8191 / 8192), 6);
+  });
+  it("honours a custom bend range", () => {
+    expect(pitchBendSemitones(8192 + 4096, 12)).toBeCloseTo(6, 6); // +half → +6
+  });
+});
+
+describe("pairMidiNotes — sustain pedal (CC64) lengthens notes", () => {
+  it("holds a released note until the pedal lifts", () => {
+    // Key 60 down@0, up@1, but the pedal was pressed@0 and lifts@3 → the note
+    // ends at 3 (the pedal lift), not at the key-up@1.
+    const notes = pairMidiNotes(
+      [pedal(127, 0), on(60, 0), off(60, 1), pedal(0, 3)],
+      0,
+      4,
+    );
+    expect(notes).toEqual([
+      { pitch: 60, start_beats: 0, length_beats: 3, velocity: 100 / 127 },
+    ]);
+  });
+
+  it("closes a pedal-held note at the clip end if the pedal never lifts", () => {
+    const notes = pairMidiNotes([pedal(127, 0), on(60, 0), off(60, 1)], 0, 4);
+    expect(notes).toEqual([
+      { pitch: 60, start_beats: 0, length_beats: 4, velocity: 100 / 127 },
+    ]);
+  });
+
+  it("retriggers a re-struck sustained pitch into two notes (no stuck note)", () => {
+    // Pedal down@0. C4 down@0, up@1 (now pedal-held). Re-struck@2, up@3.
+    // Pedal lifts@4. → note A runs 0..2 (ended by the restrike), note B 2..4.
+    const notes = pairMidiNotes(
+      [pedal(127, 0), on(60, 0), off(60, 1), on(60, 2), off(60, 3), pedal(0, 4)],
+      0,
+      5,
+    );
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toMatchObject({ pitch: 60, start_beats: 0, length_beats: 2 });
+    expect(notes[1]).toMatchObject({ pitch: 60, start_beats: 2, length_beats: 2 });
+  });
+
+  it("handles multiple pedal cycles independently", () => {
+    // Cycle 1: pedal 0..2 holds C4 (down@0,up@1) → ends@2.
+    // Cycle 2: pedal 3..5 holds E4 (down@3,up@4) → ends@5.
+    const notes = pairMidiNotes(
+      [
+        pedal(127, 0),
+        on(60, 0),
+        off(60, 1),
+        pedal(0, 2),
+        pedal(127, 3),
+        on(64, 3),
+        off(64, 4),
+        pedal(0, 5),
+      ],
+      0,
+      6,
+    );
+    expect(notes).toEqual([
+      { pitch: 60, start_beats: 0, length_beats: 2, velocity: 100 / 127 },
+      { pitch: 64, start_beats: 3, length_beats: 2, velocity: 100 / 127 },
+    ]);
+  });
+
+  it("does not defer a note-off that happens after the pedal already lifted", () => {
+    // Pedal down@0, up@1 (nothing held yet). Then a normal note 2..3 — the
+    // lifted pedal must not lengthen it.
+    const notes = pairMidiNotes(
+      [pedal(127, 0), pedal(0, 1), on(60, 2), off(60, 3)],
+      0,
+      4,
+    );
+    expect(notes).toEqual([
+      { pitch: 60, start_beats: 2, length_beats: 1, velocity: 100 / 127 },
+    ]);
+  });
+
+  it("treats CC64 value 63 as up and 64 as down (threshold boundary)", () => {
+    // value 63 = up: the note ends at its own key-up@1, not held.
+    const up = pairMidiNotes([pedal(63, 0), on(60, 0), off(60, 1)], 0, 4);
+    expect(up[0]!.length_beats).toBe(1);
+    // value 64 = down: the note is held to the clip end@4.
+    const down = pairMidiNotes([pedal(64, 0), on(60, 0), off(60, 1)], 0, 4);
+    expect(down[0]!.length_beats).toBe(4);
+  });
+
+  it("keeps a physically-held key sounding through a pedal lift", () => {
+    // Pedal down@0. Key still held (no key-up). Pedal lifts@2. Key up@3.
+    // The key was never released while pedal-held, so it ends at its key-up@3.
+    const notes = pairMidiNotes(
+      [pedal(127, 0), on(60, 0), pedal(0, 2), off(60, 3)],
+      0,
+      5,
+    );
+    expect(notes).toEqual([
+      { pitch: 60, start_beats: 0, length_beats: 3, velocity: 100 / 127 },
+    ]);
   });
 });
 

@@ -9,22 +9,49 @@
 
 import type { Clip, Note } from "./types";
 
-/** A live MIDI note event as it arrives from the backend (`MidiEvent` in Rust).
+/** A live MIDI event as it arrives from the backend (`MidiEvent` in Rust).
  *  `velocity` is the raw 0..127 MIDI value; `kind` is already normalised so a
- *  note-on with velocity 0 arrives as `"off"`. */
+ *  note-on with velocity 0 arrives as `"off"`. `"cc"` and `"bend"` (sprint 574)
+ *  carry controller/bend data instead of note/velocity. */
 export interface MidiEvent {
-  kind: "on" | "off";
+  kind: "on" | "off" | "cc" | "bend";
   note: number;
   velocity: number;
   channel: number;
+  /** Controller number for a `"cc"` (64 = sustain pedal); 0 otherwise. */
+  controller: number;
+  /** Controller value 0..127 for a `"cc"` (sustain: >= 64 = down); 0 otherwise. */
+  value: number;
+  /** 14-bit pitch-bend value 0..16383 for a `"bend"` (8192 = centre). */
+  bend: number;
+}
+
+/** Sustain-pedal (CC64) threshold: a value at or above this is "pedal down",
+ *  below it "pedal up" — the standard MIDI convention. */
+export const SUSTAIN_DOWN_THRESHOLD = 64;
+
+/** Centre value of a 14-bit pitch bend (no bend applied). */
+export const PITCH_BEND_CENTER = 8192;
+
+/** Convert a raw 14-bit pitch-bend value (0..16383, centre 8192) into a signed
+ *  semitone offset given a bend range (± `range`, default ±2 semitones — the
+ *  General-MIDI default). Centre → 0; 0 → −range; 16383 → +range (near enough:
+ *  the range is symmetric about 8192, so the top is a hair under +range). */
+export function pitchBendSemitones(bend: number, range = 2): number {
+  return ((bend - PITCH_BEND_CENTER) / PITCH_BEND_CENTER) * range;
 }
 
 /** A {@link MidiEvent} stamped with the transport beat at which it arrived,
- *  captured while a take is rolling. `beat` is absolute (transport beats). */
+ *  captured while a take is rolling. `beat` is absolute (transport beats).
+ *  `kind` here is the *recording* alphabet: note on/off plus `"sustain"`
+ *  (CC64) — the two things {@link pairMidiNotes} needs. Pitch bend isn't
+ *  captured (the note model has no per-note pitch automation; see sprint 574
+ *  notes), so it never becomes a `TimedMidiEvent`. */
 export interface TimedMidiEvent {
-  kind: "on" | "off";
+  kind: "on" | "off" | "sustain";
   note: number;
-  /** Raw MIDI velocity 0..127 (0 for a note-off). */
+  /** For a note: raw MIDI velocity 0..127 (0 for a note-off). For a
+   *  `"sustain"`: the raw CC64 value (>= {@link SUSTAIN_DOWN_THRESHOLD} = down). */
   velocity: number;
   /** Absolute transport beat when the event arrived. */
   beat: number;
@@ -64,6 +91,11 @@ const MIN_NOTE_BEATS = 0.0625;
  *     which is what a fast trill or a held+retriggered key produces.
  *   - A note-off with no open note of that pitch (a dangling off — e.g. a key
  *     already down when recording armed) is ignored.
+ *   - **Sustain pedal (CC64):** a note-off while the pedal is down does *not*
+ *     end the note — it's marked "pedal-held" and closed when the pedal lifts
+ *     (or, if the pedal never lifts, at the clip end). This lengthens recorded
+ *     notes exactly like a hardware DAW. Re-striking a pedal-held pitch ends the
+ *     held note at the new onset and opens a fresh one (no stuck note).
  *   - A note still open when capture stops is closed at `endBeat` (the note was
  *     held past the stop; better a slightly-long note than a lost one).
  *   - Zero/negative-length pairings are clamped up to {@link MIN_NOTE_BEATS}.
@@ -77,10 +109,15 @@ export function pairMidiNotes(
   startBeat: number,
   endBeat: number,
 ): Note[] {
-  // Per-pitch stack of open note-ons (start beat within the clip + velocity).
-  const open = new Map<number, Array<{ start: number; velocity: number }>>();
+  // Per-pitch stack of open note-ons. `held` marks a note whose key was already
+  // released but is still sounding because the sustain pedal is down.
+  const open = new Map<
+    number,
+    Array<{ start: number; velocity: number; held: boolean }>
+  >();
   const notes: Note[] = [];
   const clipEnd = Math.max(0, endBeat - startBeat);
+  let pedalDown = false;
 
   const close = (start: number, end: number, velocity: number, pitch: number) => {
     const length = Math.max(MIN_NOTE_BEATS, end - start);
@@ -94,19 +131,59 @@ export function pairMidiNotes(
 
   for (const ev of events) {
     const rel = Math.max(0, ev.beat - startBeat);
+    if (ev.kind === "sustain") {
+      const down = ev.velocity >= SUSTAIN_DOWN_THRESHOLD;
+      if (down) {
+        pedalDown = true;
+      } else if (pedalDown) {
+        pedalDown = false;
+        // Pedal lifts: release every note the pedal was holding, at this beat.
+        for (const [pitch, stack] of open) {
+          for (let i = stack.length - 1; i >= 0; i--) {
+            if (stack[i].held) {
+              close(stack[i].start, rel, stack[i].velocity, pitch);
+              stack.splice(i, 1);
+            }
+          }
+        }
+      }
+      continue;
+    }
     if (ev.kind === "on") {
       const stack = open.get(ev.note) ?? [];
-      stack.push({ start: rel, velocity: ev.velocity });
+      // Retrigger: if the newest open note of this pitch is only sounding
+      // because the pedal held it past key-up, end it here before the strike.
+      const top = stack[stack.length - 1];
+      if (top && top.held) {
+        close(top.start, rel, top.velocity, ev.note);
+        stack.pop();
+      }
+      stack.push({ start: rel, velocity: ev.velocity, held: false });
       open.set(ev.note, stack);
     } else {
       const stack = open.get(ev.note);
       if (!stack || stack.length === 0) continue; // dangling note-off → ignore
-      const started = stack.pop()!;
-      close(started.start, rel, started.velocity, ev.note);
+      // Release the newest key-still-held note of this pitch.
+      let idx = -1;
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (!stack[i].held) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx === -1) continue; // all remaining are pedal-held → nothing to do
+      const started = stack[idx];
+      if (pedalDown) {
+        started.held = true; // defer the close to the pedal lift
+      } else {
+        stack.splice(idx, 1);
+        close(started.start, rel, started.velocity, ev.note);
+      }
     }
   }
 
-  // Notes still held when capture stopped: close them at the clip end.
+  // Notes still open when capture stopped (key-held or pedal-held): close them
+  // at the clip end.
   for (const [pitch, stack] of open) {
     for (const started of stack) {
       close(started.start, clipEnd, started.velocity, pitch);

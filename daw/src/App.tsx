@@ -46,7 +46,9 @@ import { recordedClip } from "./recordingClip";
 import { createNotePreview } from "./preview";
 import {
   activeMidiPort,
+  pitchBendSemitones,
   recordedMidiClip,
+  SUSTAIN_DOWN_THRESHOLD,
   type MidiEvent,
   type TimedMidiEvent,
 } from "./midiInput";
@@ -350,9 +352,29 @@ export default function App() {
   // The App-owned preview voice bank for live MIDI play (separate from the piano
   // roll's own, which only sounds while that view is open).
   const midiPreview = createNotePreview();
-  // Pitches currently held down on the controller → 0..1 velocity, reconciled
-  // into the preview on every event (polyphonic; note-off releases one pitch).
+  // Pitches with the *key physically down* → 0..1 velocity. Reconciled into the
+  // preview on every event (polyphonic; note-off releases one pitch).
   const heldMidi = new Map<number, number>();
+  // Sustain-pedal state (sprint 574). While the pedal is down, released keys
+  // keep sounding: they move from `heldMidi` into `sustainedMidi` (pitch → 0..1
+  // velocity) and only stop when the pedal lifts. `midiPedalDown` mirrors CC64.
+  const sustainedMidi = new Map<number, number>();
+  let midiPedalDown = false;
+  // Reset every strand of live-MIDI voicing state (on disarm / take stop).
+  function clearMidiVoicing() {
+    heldMidi.clear();
+    sustainedMidi.clear();
+    midiPedalDown = false;
+    midiPreview.setBend(0);
+    midiPreview.stopAll();
+  }
+  // The union of physically-held and pedal-sustained pitches — what should be
+  // sounding right now. Reconciled into the preview after each event.
+  function reconcileMidiSounding() {
+    const active = new Map<number, number>(sustainedMidi);
+    for (const [pitch, vel] of heldMidi) active.set(pitch, vel);
+    midiPreview.setSounding(active);
+  }
   // The take buffer: timed events captured while `recording()` is true, plus the
   // beat the capture began (its clip origin). Reset at the start of each take.
   let midiTakeEvents: TimedMidiEvent[] = [];
@@ -388,8 +410,7 @@ export default function App() {
       void startMidiInput(port);
     } else {
       void stopMidiInput();
-      heldMidi.clear();
-      midiPreview.stopAll();
+      clearMidiVoicing();
     }
   });
   onCleanup(() => {
@@ -403,12 +424,57 @@ export default function App() {
   function handleMidiEvent(ev: MidiEvent) {
     if (armedTrackId() == null) return; // nothing armed → nothing to play
     pingMidiActivity();
-    if (ev.kind === "on") {
-      heldMidi.set(ev.note, Math.max(0, Math.min(1, ev.velocity / 127)));
-    } else {
-      heldMidi.delete(ev.note);
+
+    // Pitch bend (sprint 574): bend every sounding preview voice, ±2 semitones
+    // (GM default). Live-play only — the note model has no per-note pitch
+    // automation to record it into (see sprint 574 notes), so it isn't captured.
+    if (ev.kind === "bend") {
+      midiPreview.setBend(pitchBendSemitones(ev.bend));
+      return;
     }
-    midiPreview.setSounding(new Map(heldMidi));
+
+    // Sustain pedal (CC64): down defers key-ups; up releases everything the
+    // pedal was holding. Other CCs are forwarded by the backend but unused here.
+    if (ev.kind === "cc") {
+      if (ev.controller !== 64) return;
+      const down = ev.value >= SUSTAIN_DOWN_THRESHOLD;
+      if (down) {
+        midiPedalDown = true;
+      } else if (midiPedalDown) {
+        midiPedalDown = false;
+        sustainedMidi.clear(); // pedal lifts → release the pedal-held voices
+        reconcileMidiSounding();
+      }
+      if (recording()) {
+        midiTakeEvents.push({
+          kind: "sustain",
+          note: 0,
+          velocity: ev.value,
+          beat: transport.positionBeats(bpm()),
+        });
+      }
+      return;
+    }
+
+    if (ev.kind === "on") {
+      const vel = Math.max(0, Math.min(1, ev.velocity / 127));
+      // Re-striking a pitch the pedal is still holding must retrigger cleanly:
+      // drop it from the sounding set (releasing the old voice) before it
+      // restarts, so we never leave a stuck voice.
+      if (sustainedMidi.delete(ev.note) || heldMidi.has(ev.note)) {
+        heldMidi.delete(ev.note);
+        reconcileMidiSounding();
+      }
+      heldMidi.set(ev.note, vel);
+    } else {
+      // Key up: if the pedal is down the voice keeps sounding (moves to the
+      // sustained set); otherwise it releases now.
+      const vel = heldMidi.get(ev.note);
+      heldMidi.delete(ev.note);
+      if (midiPedalDown && vel !== undefined) sustainedMidi.set(ev.note, vel);
+    }
+    reconcileMidiSounding();
+
     // Capture into the take only once real capture is live (post count-in),
     // stamping the arrival beat off the transport clock — quantize is off, so we
     // store the exact beat and let the piano roll quantize later if wanted.
@@ -557,9 +623,9 @@ export default function App() {
     const takeEvents = midiTakeEvents;
     midiTakeEvents = [];
     setRecording(false);
-    // Release any voices still held on the controller when the take stops.
-    heldMidi.clear();
-    midiPreview.stopAll();
+    // Release any voices still held on the controller (or the pedal) when the
+    // take stops, and reset the bend.
+    clearMidiVoicing();
     const s = session();
     // The mic side may fail (no input device) while a MIDI take still succeeds —
     // don't let a mic error discard the played notes. `result` stays null then.
