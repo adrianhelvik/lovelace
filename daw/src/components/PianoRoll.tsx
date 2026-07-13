@@ -329,6 +329,31 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [pcColors, setPcColors] = createSignal(false);
   const [showGhosts, setShowGhosts] = createSignal(true);
   const [soundOpen, setSoundOpen] = createSignal(false);
+  // Header-grouping menus (sprint 590): the roll header had accreted a flat row
+  // of chips that overflowed at 1900px. Related controls now collapse into a
+  // few dropdowns — clip overlay, key/scale, entry modes, view toggles — so the
+  // always-visible bar stays short and overflow-safe down to 1280px, following
+  // the FX-picker's grouped-sections idiom (sprint 562). Only one is open at a
+  // time; closeHeaderMenus() clears them all.
+  const [clipMenuOpen, setClipMenuOpen] = createSignal(false);
+  const [keyMenuOpen, setKeyMenuOpen] = createSignal(false);
+  const [entryMenuOpen, setEntryMenuOpen] = createSignal(false);
+  const [viewMenuOpen, setViewMenuOpen] = createSignal(false);
+  function closeHeaderMenus() {
+    setClipMenuOpen(false);
+    setKeyMenuOpen(false);
+    setEntryMenuOpen(false);
+    setViewMenuOpen(false);
+  }
+  /** Open one header menu exclusively (clicking the open one closes it). */
+  function toggleHeaderMenu(
+    isOpen: () => boolean,
+    setOpen: (v: boolean) => void,
+  ) {
+    const willOpen = !isOpen();
+    closeHeaderMenus();
+    setOpen(willOpen);
+  }
 
   /** Distinct hue per pitch class (C, C♯, … B). Picked to be visually
    *  distinguishable on the dark panel; not paired with the standard 12-tone
@@ -888,6 +913,9 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onGridPointerDown(e: PointerEvent) {
+    // A press on the grid dismisses any open header dropdown (the menus
+    // themselves stopPropagation, so this only fires for outside clicks).
+    closeHeaderMenus();
     if (e.button === 2) {
       // Right-button drag on empty grid (right-clicks on notes are handled by
       // the note itself and never reach here). The matching onContextMenu
@@ -2004,9 +2032,10 @@ export default function PianoRoll(props: Props): JSX.Element {
       return;
     }
     if (e.key === "Escape") {
-      if (arpOpen() || colorOpen()) {
+      if (arpOpen() || colorOpen() || clipMenuOpen() || keyMenuOpen() || entryMenuOpen() || viewMenuOpen()) {
         setArpOpen(false);
         setColorOpen(false);
+        closeHeaderMenus();
       } else if (musicalTyping()) {
         setMusicalTyping(false);
       } else if (selection().size > 0) {
@@ -2279,8 +2308,25 @@ export default function PianoRoll(props: Props): JSX.Element {
               >{selectedChordName()}</span>
             </Show>
           </span>
-          <div class="flex items-center gap-1 text-[10px] font-mono text-(--color-text-muted) tabular pl-2 shrink-0">
-            <span class="uppercase tracking-wider" title="clip transpose">T</span>
+          <div class="relative shrink-0">
+            <button
+              class="chip-button hover:chip-button-hover px-2 text-[10px]"
+              classList={{
+                "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)":
+                  clipTranspose() !== 0 || clipGain() < 1 || clipFadeIn() > 0 || clipFadeOut() > 0,
+              }}
+              onClick={() => toggleHeaderMenu(clipMenuOpen, setClipMenuOpen)}
+              title="clip overlay — transpose · gain · fades"
+            >
+              Clip ▾
+            </button>
+            <Show when={clipMenuOpen()}>
+              <div
+                class="absolute top-full left-0 mt-1 z-30 bg-(--color-surface) border border-(--color-border-strong) rounded-lg shadow-2xl p-3 flex flex-col gap-2"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+          <div class="flex items-center gap-1 text-[10px] font-mono text-(--color-text-muted) tabular">
+            <span class="uppercase tracking-wider w-3" title="clip transpose">T</span>
             <button
               class="w-5 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
               onClick={() => setClipTranspose(clipTranspose() - 12)}
@@ -2392,8 +2438,11 @@ export default function PianoRoll(props: Props): JSX.Element {
               +
             </button>
           </div>
+              </div>
+            </Show>
+          </div>
         </div>
-        <div class="ml-auto flex items-center gap-3 text-xs text-(--color-text-muted)">
+        <div class="ml-auto flex items-center gap-2 text-xs text-(--color-text-muted)">
           <span class="hidden 2xl:inline">click adds · drag moves · ⌘-drag selects · ⌥-drag copies · ⌥ mid-drag unsnaps · right-drag erases · ⌥-right-drag auditions · ⌫ deletes · esc closes</span>
           <label class="flex items-center gap-1 font-mono">
             <span class="text-[10px] uppercase tracking-wider">Grid</span>
@@ -2431,122 +2480,171 @@ export default function PianoRoll(props: Props): JSX.Element {
               </Show>
             </div>
           </Show>
-          <button
-            class="chip-button hover:chip-button-hover px-2"
-            classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": stepMode() }}
-            onClick={() => setStepMode((v) => !v)}
-            title={
-              stepMode()
-                ? "step mode on — click a cell to add a 1-cell note, click a note to remove it"
-                : "step mode — click cells to toggle fixed-length notes (drum-style)"
-            }
-          >
-            Step
-          </button>
-          <button
-            class="chip-button hover:chip-button-hover px-2"
-            classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": stepEntry() }}
-            onClick={toggleStepEntry}
-            title={
-              stepEntry()
-                ? "step entry on — play notes/chords to write them at the cursor; → rest, Backspace back"
-                : "step entry — play a MIDI keyboard or type to lay notes chord-by-chord at the step cursor"
-            }
-          >
-            Step In
-          </button>
-          <button
-            class="chip-button hover:chip-button-hover px-2"
-            classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": musicalTyping() }}
-            onClick={() => setMusicalTyping((v) => !v)}
-            title={
-              musicalTyping()
-                ? "musical typing on — A row = white keys, W row = black, Z/X octave (letter shortcuts paused)"
-                : "musical typing — play notes on the computer keyboard (no MIDI hardware needed)"
-            }
-          >
-            ⌨{musicalTyping() ? ` ${typingOctave() >= 0 ? "+" : ""}${typingOctave()}` : ""}
-          </button>
-          <button
-            class="chip-button hover:chip-button-hover px-2"
-            onClick={zoomToSelection}
-            title="frame the selection (or all notes) — fit them on both axes (F)"
-          >
-            Frame
-          </button>
-          <Show when={props.onChangeDrumView}>
+          {/* Key / scale — grouped (sprint 590). */}
+          <div class="relative shrink-0">
             <button
               class="chip-button hover:chip-button-hover px-2"
-              classList={{
-                "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": !!props.drumView,
-              }}
-              onClick={() => props.onChangeDrumView?.(!props.drumView)}
-              title={
-                props.drumView
-                  ? "drum view on — kit-lane labels (Kick / Snare / …), non-kit rows dimmed, step mode auto-enabled"
-                  : "drum view — lay down beats on labelled GM-kit rows (kick, snare, hats, toms)"
-              }
+              classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": scaleOn() || chordOn() }}
+              onClick={() => toggleHeaderMenu(keyMenuOpen, setKeyMenuOpen)}
+              title="key — scale root, scale and chord stamp"
             >
-              Drum
+              Key ▾
             </button>
-          </Show>
-          <button
-            class="chip-button hover:chip-button-hover px-2"
-            classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": pcColors() }}
-            onClick={() => setPcColors((v) => !v)}
-            title="colour notes by pitch class — every C is the same hue, every C♯ another, etc."
-          >
-            PC
-          </button>
-          <button
-            class="chip-button hover:chip-button-hover px-2"
-            classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": !showGhosts() }}
-            onClick={() => setShowGhosts((v) => !v)}
-            title="hide / show ghost notes from this track's other clips"
-          >
-            {showGhosts() ? "Ghosts" : "No ghosts"}
-          </button>
-          <label class="flex items-center gap-1 font-mono">
-            <span class="text-[10px] uppercase tracking-wider">Scale</span>
-            <select
-              class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
-              value={props.scaleRootPc}
-              onChange={(e) =>
-                props.onChangeScale(Number(e.currentTarget.value), props.scaleName)
-              }
-              title="scale root note"
+            <Show when={keyMenuOpen()}>
+              <div
+                class="absolute top-full right-0 mt-1 z-30 w-52 bg-(--color-surface) border border-(--color-border-strong) rounded-lg shadow-2xl p-3 flex flex-col gap-2"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Scale</div>
+                <div class="flex items-center gap-1 font-mono">
+                  <select
+                    class="flex-1 bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+                    value={props.scaleRootPc}
+                    onChange={(e) => props.onChangeScale(Number(e.currentTarget.value), props.scaleName)}
+                    title="scale root note"
+                  >
+                    {PITCH_CLASS_NAMES.map((n, i) => (
+                      <option value={i}>{n}</option>
+                    ))}
+                  </select>
+                  <select
+                    class="flex-[2] bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
+                    value={props.scaleName}
+                    onChange={(e) => props.onChangeScale(props.scaleRootPc, e.currentTarget.value)}
+                    title="scale — highlights in-scale rows and snaps notes"
+                  >
+                    {SCALES.map((s) => (
+                      <option value={s.name}>{s.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted) pt-1">Chord stamp</div>
+                <select
+                  class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent) font-mono"
+                  classList={{ "border-(--color-accent) text-(--color-accent-bright)": chordOn() }}
+                  value={props.chordName}
+                  onChange={(e) => props.onChangeChord(e.currentTarget.value)}
+                  title="chord stamp — a click drops the whole chord rooted on that row"
+                >
+                  {CHORDS.map((c) => (
+                    <option value={c.name}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+            </Show>
+          </div>
+          {/* Entry modes — grouped (sprint 590). */}
+          <div class="relative shrink-0">
+            <button
+              class="chip-button hover:chip-button-hover px-2"
+              classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": stepMode() || stepEntry() || musicalTyping() }}
+              onClick={() => toggleHeaderMenu(entryMenuOpen, setEntryMenuOpen)}
+              title="note entry — step mode, step entry, musical typing"
             >
-              {PITCH_CLASS_NAMES.map((n, i) => (
-                <option value={i}>{n}</option>
-              ))}
-            </select>
-            <select
-              class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
-              value={props.scaleName}
-              onChange={(e) =>
-                props.onChangeScale(props.scaleRootPc, e.currentTarget.value)
-              }
-              title="scale — highlights in-scale rows and snaps notes"
+              Entry ▾
+            </button>
+            <Show when={entryMenuOpen()}>
+              <div
+                class="absolute top-full right-0 mt-1 z-30 w-56 bg-(--color-surface) border border-(--color-border-strong) rounded-lg shadow-2xl p-2 flex flex-col gap-1"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <button
+                  class="chip-button hover:chip-button-hover px-2 text-left"
+                  classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": stepMode() }}
+                  onClick={() => setStepMode((v) => !v)}
+                  title={
+                    stepMode()
+                      ? "step mode on — click a cell to add a 1-cell note, click a note to remove it"
+                      : "step mode — click cells to toggle fixed-length notes (drum-style)"
+                  }
+                >
+                  Step {stepMode() ? "· on" : ""}
+                </button>
+                <button
+                  class="chip-button hover:chip-button-hover px-2 text-left"
+                  classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": stepEntry() }}
+                  onClick={toggleStepEntry}
+                  title={
+                    stepEntry()
+                      ? "step entry on — play notes/chords to write them at the cursor; → rest, Backspace back"
+                      : "step entry — play a MIDI keyboard or type to lay notes chord-by-chord at the step cursor"
+                  }
+                >
+                  Step In {stepEntry() ? "· on" : ""}
+                </button>
+                <button
+                  class="chip-button hover:chip-button-hover px-2 text-left"
+                  classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": musicalTyping() }}
+                  onClick={() => setMusicalTyping((v) => !v)}
+                  title={
+                    musicalTyping()
+                      ? "musical typing on — A row = white keys, W row = black, Z/X octave (letter shortcuts paused)"
+                      : "musical typing — play notes on the computer keyboard (no MIDI hardware needed)"
+                  }
+                >
+                  ⌨ Typing{musicalTyping() ? ` · ${typingOctave() >= 0 ? "+" : ""}${typingOctave()}` : ""}
+                </button>
+              </div>
+            </Show>
+          </div>
+          {/* View toggles — grouped (sprint 590). */}
+          <div class="relative shrink-0">
+            <button
+              class="chip-button hover:chip-button-hover px-2"
+              classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": pcColors() || !showGhosts() || !!props.drumView }}
+              onClick={() => toggleHeaderMenu(viewMenuOpen, setViewMenuOpen)}
+              title="view — frame, drum lanes, pitch-class colours, ghost notes"
             >
-              {SCALES.map((s) => (
-                <option value={s.name}>{s.name}</option>
-              ))}
-            </select>
-          </label>
-          <label class="flex items-center gap-1 font-mono">
-            <span class="text-[10px] uppercase tracking-wider">Chord</span>
-            <select
-              class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
-              classList={{ "border-(--color-accent) text-(--color-accent-bright)": chordOn() }}
-              value={props.chordName}
-              onChange={(e) => props.onChangeChord(e.currentTarget.value)}
-              title="chord stamp — a click drops the whole chord rooted on that row"
-            >
-              {CHORDS.map((c) => (
-                <option value={c.name}>{c.name}</option>
-              ))}
-            </select>
-          </label>
+              View ▾
+            </button>
+            <Show when={viewMenuOpen()}>
+              <div
+                class="absolute top-full right-0 mt-1 z-30 w-52 bg-(--color-surface) border border-(--color-border-strong) rounded-lg shadow-2xl p-2 flex flex-col gap-1"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <button
+                  class="chip-button hover:chip-button-hover px-2 text-left"
+                  onClick={() => {
+                    zoomToSelection();
+                    closeHeaderMenus();
+                  }}
+                  title="frame the selection (or all notes) — fit them on both axes (F)"
+                >
+                  Frame selection
+                </button>
+                <Show when={props.onChangeDrumView}>
+                  <button
+                    class="chip-button hover:chip-button-hover px-2 text-left"
+                    classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": !!props.drumView }}
+                    onClick={() => props.onChangeDrumView?.(!props.drumView)}
+                    title={
+                      props.drumView
+                        ? "drum view on — kit-lane labels (Kick / Snare / …), non-kit rows dimmed, step mode auto-enabled"
+                        : "drum view — lay down beats on labelled GM-kit rows (kick, snare, hats, toms)"
+                    }
+                  >
+                    Drum lanes {props.drumView ? "· on" : ""}
+                  </button>
+                </Show>
+                <button
+                  class="chip-button hover:chip-button-hover px-2 text-left"
+                  classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": pcColors() }}
+                  onClick={() => setPcColors((v) => !v)}
+                  title="colour notes by pitch class — every C is the same hue, every C♯ another, etc."
+                >
+                  Pitch-class colours {pcColors() ? "· on" : ""}
+                </button>
+                <button
+                  class="chip-button hover:chip-button-hover px-2 text-left"
+                  classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": !showGhosts() }}
+                  onClick={() => setShowGhosts((v) => !v)}
+                  title="hide / show ghost notes from this track's other clips"
+                >
+                  {showGhosts() ? "Ghost notes · on" : "Ghost notes · off"}
+                </button>
+              </div>
+            </Show>
+          </div>
         </div>
         <div class="relative">
           <button

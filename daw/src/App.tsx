@@ -6472,7 +6472,7 @@ export default function App() {
                 onResize={setBrowserWidth}
               />
             </Show>
-            <div class="flex-1 min-h-0 relative flex flex-col">
+            <div class="flex-1 min-w-0 min-h-0 relative flex flex-col">
               <Arrangement
                 session={s()}
                 samplePeaks={samplePeaksFor}
