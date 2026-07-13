@@ -68,6 +68,15 @@ interface Props {
   recordArmed: boolean;
   /** Elapsed capture time in ms, for the red indicator's timer. */
   recordElapsedMs: number;
+  /** True during the pre-roll count-in (metronome playing, capture not yet
+   *  live). Sprint 569. */
+  countingIn: boolean;
+  /** Countdown label shown during the count-in, `bar.beat` counting down. */
+  countInText: string;
+  /** Count-in length in bars (0 = off, 1, or 2). */
+  countInBars: 0 | 1 | 2;
+  /** Change the count-in length (from the Record button's context menu). */
+  onChangeCountInBars: (bars: 0 | 1 | 2) => void;
   /** Start / stop microphone recording (the transport record button). */
   onToggleRecord: () => void;
   /** Pause / resume — hold the playhead in place. Mirrors the `P` shortcut. */
@@ -270,14 +279,31 @@ export default function TransportBar(props: Props): JSX.Element {
             capturing, with an elapsed timer; a copper dot when merely armed. */}
         <button
           class="transport-button flex items-center gap-1.5"
-          classList={{ "transport-button-recording": props.recording }}
+          classList={{
+            "transport-button-recording": props.recording,
+            "transport-button-countin": props.countingIn,
+          }}
           onClick={props.onToggleRecord}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            const opt = (bars: 0 | 1 | 2, label: string) =>
+              menuItem(label, () => props.onChangeCountInBars(bars), {
+                hint: props.countInBars === bars ? "✓" : undefined,
+              });
+            openContextMenu(e, [
+              opt(0, "Count-in: None"),
+              opt(1, "Count-in: 1 bar"),
+              opt(2, "Count-in: 2 bars"),
+            ]);
+          }}
           title={
-            props.recording
-              ? "Stop recording — drops the take on the armed track"
-              : props.recordArmed
-                ? "Record onto the armed track (from the playhead)"
-                : "Record — arm a track first (its header menu), or record onto the first track"
+            props.countingIn
+              ? "Counting in… — click to cancel"
+              : props.recording
+                ? "Stop recording — drops the take on the armed track"
+                : props.recordArmed
+                  ? `Record onto the armed track (from the playhead) · count-in ${props.countInBars === 0 ? "off" : props.countInBars + " bar" + (props.countInBars === 1 ? "" : "s")} · right-click to change`
+                  : "Record — arm a track first (its header menu), or record onto the first track · right-click to set count-in"
           }
           aria-label={props.recording ? "stop recording" : "start recording"}
         >
@@ -285,13 +311,21 @@ export default function TransportBar(props: Props): JSX.Element {
             class="inline-block w-2 h-2 rounded-full"
             classList={{
               "bg-red-500": props.recording,
-              "animate-pulse": props.recording,
-              "bg-(--color-accent)": !props.recording && props.recordArmed,
-              "bg-(--color-text-muted)": !props.recording && !props.recordArmed,
+              "animate-pulse": props.recording || props.countingIn,
+              "bg-(--color-accent)": props.countingIn || (!props.recording && props.recordArmed),
+              "bg-(--color-text-muted)": !props.recording && !props.countingIn && !props.recordArmed,
             }}
           />
-          <Show when={props.recording} fallback={<span>Rec</span>}>
+          <Show when={props.countingIn}>
+            <span class="font-mono tabular text-(--color-accent-bright)">
+              −{props.countInText}
+            </span>
+          </Show>
+          <Show when={props.recording}>
             <span class="font-mono tabular text-red-200">{formatElapsed(props.recordElapsedMs)}</span>
+          </Show>
+          <Show when={!props.recording && !props.countingIn}>
+            <span>Rec</span>
           </Show>
         </button>
         <div class="flex items-center">

@@ -180,9 +180,15 @@ export interface RecordResult {
 }
 
 /** Begin capturing from the default microphone. `startBeat` is the transport
- *  position when recording starts; it rides through to the placed clip. */
-export async function startRecording(startBeat: number): Promise<RecordInfo> {
-  return await invoke<RecordInfo>("start_recording", { startBeat });
+ *  position where the take should land. `countInSecs` (sprint 569) is the
+ *  metronome-only count-in before the take: the input stream opens immediately
+ *  and the backend trims that many seconds off the front so the take begins at
+ *  `startBeat`. Pass 0 (the default) for no count-in. */
+export async function startRecording(
+  startBeat: number,
+  countInSecs = 0,
+): Promise<RecordInfo> {
+  return await invoke<RecordInfo>("start_recording", { startBeat, countInSecs });
 }
 
 /** Stop the in-progress capture and write it to a WAV. `dir` co-locates the

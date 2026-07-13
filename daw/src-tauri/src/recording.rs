@@ -45,6 +45,23 @@ struct Active {
     channels: u16,
     /// Musical beat where recording started (from the transport clock).
     start_beat: f64,
+    /// Count-in duration in seconds (sprint 569). The input stream opens at the
+    /// *start* of the count-in so capture is running before the boundary; on
+    /// stop we drop exactly this many seconds from the front of the buffer so
+    /// the take begins sample-accurately at `start_beat`. 0.0 = no count-in.
+    count_in_secs: f64,
+}
+
+/// Number of leading interleaved samples to drop so a capture that opened at the
+/// start of the count-in begins exactly at the count-in boundary (sprint 569).
+/// Sample-accurate at the device rate: `count_in_secs * sample_rate` frames,
+/// times the channel count. Pure so the trim math is unit-tested without a mic.
+pub fn count_in_trim_samples(count_in_secs: f64, sample_rate: u32, channels: u16) -> usize {
+    if count_in_secs <= 0.0 || sample_rate == 0 || channels == 0 {
+        return 0;
+    }
+    let frames = (count_in_secs * sample_rate as f64).round() as usize;
+    frames * channels as usize
 }
 
 /// Shared recorder state managed by Tauri. At most one capture runs at a time.
@@ -82,9 +99,12 @@ impl Recorder {
     }
 
     /// Begin capturing from the default input device. `start_beat` is the
-    /// transport position (in beats) at the moment recording starts; it rides
-    /// through to the placed clip on stop.
-    pub fn start(&self, start_beat: f64) -> Result<RecordInfo, String> {
+    /// transport position (in beats) at the boundary where the take should land
+    /// on stop. `count_in_secs` is how long the count-in (metronome-only)
+    /// preamble lasts: the stream opens *now* (at the start of the count-in) so
+    /// it is already running when the boundary arrives, and `stop` trims exactly
+    /// that many seconds off the front. Pass 0.0 when there is no count-in.
+    pub fn start(&self, start_beat: f64, count_in_secs: f64) -> Result<RecordInfo, String> {
         let mut guard = self.active.lock().map_err(|e| format!("recorder lock: {e}"))?;
         if guard.is_some() {
             return Err("already recording".to_string());
@@ -151,6 +171,7 @@ impl Recorder {
             sample_rate,
             channels,
             start_beat,
+            count_in_secs,
         });
         Ok(RecordInfo {
             sample_rate,
@@ -174,7 +195,12 @@ impl Recorder {
                 .samples
                 .lock()
                 .map_err(|e| format!("sample buffer lock: {e}"))?;
-            buf.clone()
+            // Drop the count-in preamble (sprint 569) so the written take begins
+            // exactly at the count-in boundary. Clamped to the buffer length in
+            // case capture was stopped before the boundary was even reached.
+            let trim = count_in_trim_samples(active.count_in_secs, active.sample_rate, active.channels)
+                .min(buf.len());
+            buf[trim..].to_vec()
         };
 
         std::fs::create_dir_all(dir).map_err(|e| format!("create recordings dir: {e}"))?;
@@ -312,6 +338,27 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Count-in trim is sample-accurate: N seconds at the device rate becomes
+    /// `round(N * rate)` frames, times the channel count (sprint 569).
+    #[test]
+    fn count_in_trim_is_sample_accurate() {
+        // 2 seconds of a 1-bar count-in at 120 BPM 4/4 = 2.0s; stereo @ 48k.
+        assert_eq!(count_in_trim_samples(2.0, 48_000, 2), 2 * 48_000 * 2);
+        // Mono, 44.1k, half a second → 22050 frames × 1 channel.
+        assert_eq!(count_in_trim_samples(0.5, 44_100, 1), 22_050);
+        // Rounds to the nearest frame rather than truncating.
+        assert_eq!(count_in_trim_samples(0.5000104, 48_000, 1), 24_000);
+    }
+
+    /// No count-in, or a degenerate format, trims nothing (never panics).
+    #[test]
+    fn count_in_trim_zero_cases() {
+        assert_eq!(count_in_trim_samples(0.0, 48_000, 2), 0);
+        assert_eq!(count_in_trim_samples(-1.0, 48_000, 2), 0);
+        assert_eq!(count_in_trim_samples(1.0, 0, 2), 0);
+        assert_eq!(count_in_trim_samples(1.0, 48_000, 0), 0);
     }
 
     /// Stopping when nothing is recording is a clean error, not a panic.

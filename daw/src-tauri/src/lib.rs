@@ -456,9 +456,17 @@ fn estimate_duration_seconds(session: &Session) -> f64 {
 /// position (in beats) at the moment recording begins — it rides through to the
 /// clip placed on `stop_recording`. Returns the input device's native format so
 /// the UI can show it. The captured audio is buffered until `stop_recording`.
+///
+/// `count_in_secs` (sprint 569) is the metronome-only preamble before the take:
+/// the stream opens immediately (during the count-in) and `stop_recording` trims
+/// exactly that many seconds off the front so the take starts at `start_beat`.
 #[tauri::command]
-fn start_recording(start_beat: f64, recorder: State<'_, Recorder>) -> Result<RecordInfo, String> {
-    recorder.start(start_beat)
+fn start_recording(
+    start_beat: f64,
+    count_in_secs: Option<f64>,
+    recorder: State<'_, Recorder>,
+) -> Result<RecordInfo, String> {
+    recorder.start(start_beat, count_in_secs.unwrap_or(0.0))
 }
 
 /// Stop the in-progress capture and write it to a WAV. `dir` is where the file

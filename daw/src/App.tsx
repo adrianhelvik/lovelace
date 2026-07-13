@@ -36,6 +36,12 @@ import {
 } from "./project";
 import { recordedClip } from "./recordingClip";
 import {
+  countInSeconds,
+  countInLabel,
+  scheduleCountInClicks,
+  type CountInBars,
+} from "./countIn";
+import {
   parseSampleEdit,
   nudgeSampleGain,
   resetSampleGain,
@@ -220,6 +226,36 @@ export default function App() {
     if (recordTimer !== undefined) clearInterval(recordTimer);
   });
 
+  // --- Count-in (sprint 569) ---------------------------------------------
+  // Before capture begins, play `countInBars` bars of metronome so the singer
+  // has a tempo reference (forced clicks even when "Metro" is off — that's the
+  // point). The input stream opens at the *start* of the count-in; the backend
+  // trims the count-in duration off the front so the take is sample-accurate at
+  // the target beat. `countingIn` gates the transport indicator's countdown.
+  const [countInBars, setCountInBars] = createSignal<CountInBars>(1);
+  const [countingIn, setCountingIn] = createSignal(false);
+  const [countInText, setCountInText] = createSignal("");
+  let countInCtx: AudioContext | undefined;
+  let countInLabelTimer: ReturnType<typeof setInterval> | undefined;
+  let countInDoneTimer: ReturnType<typeof setTimeout> | undefined;
+  function teardownCountIn() {
+    if (countInLabelTimer !== undefined) {
+      clearInterval(countInLabelTimer);
+      countInLabelTimer = undefined;
+    }
+    if (countInDoneTimer !== undefined) {
+      clearTimeout(countInDoneTimer);
+      countInDoneTimer = undefined;
+    }
+    if (countInCtx) {
+      void countInCtx.close().catch(() => {});
+      countInCtx = undefined;
+    }
+    setCountingIn(false);
+    setCountInText("");
+  }
+  onCleanup(teardownCountIn);
+
   /** Toggle the record-arm on a track. Arming a track auto-selects it as the
    *  recording target; re-arming the armed track disarms it. Only one track is
    *  armed at a time (mirrors most DAWs' default single-input behaviour). */
@@ -239,6 +275,17 @@ export default function App() {
       await stopRecordingAndPlace();
       return;
     }
+    if (countingIn()) {
+      // Hitting Record during the count-in aborts it: tear down the clicks and
+      // discard the (already-open) capture without placing a clip.
+      teardownCountIn();
+      try {
+        await stopRecording(projectDir(projectPath()));
+      } catch {
+        /* nothing captured yet — nothing to clean up */
+      }
+      return;
+    }
     // Choose (and remember) the arm target.
     let target = armedTrackId();
     if (target == null || !s.tracks.some((t) => t.id === target && !t.is_group)) {
@@ -250,21 +297,66 @@ export default function App() {
       return;
     }
     const startBeat = transport.positionBeats(bpm());
+    const bpb = s.time_signature[0];
+    // A count-in only makes sense from a standstill; if we're already rolling,
+    // ride the current position (punch-in) with no count-in.
+    const bars = transport.state() !== "playing" ? countInBars() : 0;
+    const countSecs = countInSeconds(bars, bpb, s.bpm);
     try {
-      await startRecording(startBeat);
+      // The stream opens now — during the count-in — so it's already running
+      // when the boundary arrives. The backend trims `countSecs` off the front.
+      await startRecording(startBeat, countSecs);
     } catch (e) {
       showToast(`Couldn't start recording: ${String(e)}`, "error", 6000);
       return;
     }
-    // Punch-in: if the transport is stopped, start playback so the take is
-    // captured against a moving clock (existing material plays underneath).
+    if (countSecs > 0) {
+      beginCountIn(s, bars, bpb);
+    } else {
+      beginCapture(s);
+    }
+  }
+
+  /** Flip into the live-capture state: start playback (punch-in) if stopped,
+   *  light the red indicator, and run the elapsed timer. Shared by the plain
+   *  record path and the tail of a count-in. */
+  function beginCapture(s: Session) {
     if (transport.state() !== "playing") {
       void transport.play(s);
     }
     recordStartMs = performance.now();
     setRecordElapsedMs(0);
     setRecording(true);
-    recordTimer = setInterval(() => setRecordElapsedMs(performance.now() - recordStartMs), 100);
+    recordTimer = setInterval(
+      () => setRecordElapsedMs(performance.now() - recordStartMs),
+      100,
+    );
+  }
+
+  /** Run the metronome count-in, then hand off to `beginCapture`. Clicks are
+   *  synthesised via the Web Audio API so they sound even when the transport
+   *  metronome is off. The countdown label ticks down in `bar.beat` form. */
+  function beginCountIn(s: Session, bars: number, bpb: number) {
+    setCountingIn(true);
+    const bpm = s.bpm;
+    const secPerBeat = bpm > 0 ? 60 / bpm : 0.5;
+    try {
+      countInCtx = new AudioContext();
+      scheduleCountInClicks(countInCtx, bars, bpb, bpm, s.metronome_volume ?? 0.5);
+    } catch {
+      /* no AudioContext (headless / blocked) — the count-in still counts down */
+    }
+    const startedMs = performance.now();
+    const tick = () => {
+      const elapsedBeats = (performance.now() - startedMs) / 1000 / secPerBeat;
+      setCountInText(countInLabel(elapsedBeats, bars, bpb) ?? "");
+    };
+    tick();
+    countInLabelTimer = setInterval(tick, 50);
+    countInDoneTimer = setTimeout(() => {
+      teardownCountIn();
+      beginCapture(s);
+    }, countInSeconds(bars, bpb, bpm) * 1000);
   }
 
   async function stopRecordingAndPlace() {
@@ -5669,6 +5761,10 @@ export default function App() {
         recording={recording()}
         recordArmed={armedTrackId() != null}
         recordElapsedMs={recordElapsedMs()}
+        countingIn={countingIn()}
+        countInText={countInText()}
+        countInBars={countInBars()}
+        onChangeCountInBars={setCountInBars}
         onToggleRecord={() => void handleToggleRecord()}
         onPlayStop={handlePlayStop}
         onPauseResume={() => {

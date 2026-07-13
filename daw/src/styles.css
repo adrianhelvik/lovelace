@@ -135,3 +135,16 @@
   0%, 100% { border-color: #ef4444; }
   50% { border-color: #7f1d1d; }
 }
+/* Count-in pre-roll (sprint 569): a copper wash with a pulse in the accent
+   colour so it reads as "arming, about to record" — distinct from the red
+   live-capture state. */
+@utility transport-button-countin {
+  background: color-mix(in srgb, var(--color-accent) 28%, var(--color-panel));
+  border-color: var(--color-accent-bright);
+  color: var(--color-accent-bright);
+  animation: transport-countin-pulse 0.6s ease-in-out infinite;
+}
+@keyframes transport-countin-pulse {
+  0%, 100% { border-color: var(--color-accent-bright); }
+  50% { border-color: color-mix(in srgb, var(--color-accent) 40%, transparent); }
+}
