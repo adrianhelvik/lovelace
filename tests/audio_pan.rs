@@ -362,6 +362,103 @@ play(sng)
 }
 
 #[test]
+fn duck_scales_both_sides_without_shifting_the_image() {
+    // Sprint 593 task 2: a wide pad on a bus, ducked by a kick, must pump in
+    // LEVEL while its stereo IMAGE (side/mid) stays put — the duck is a shared
+    // per-frame gain applied identically to L (Ducker) and R (DuckerSlave), and
+    // the dual-inject feeds both bus channels, so ducking can't collapse width.
+    let render = |duck: bool| -> Vec<f32> {
+        let duck_block = if duck {
+            "\nduck {\n  trigger: kick_bus\n  target: pad_bus\n  amount: -8.0db\n  attack: 4.0ms\n  release: 190.0ms\n}\n"
+        } else {
+            ""
+        };
+        let source = format!(
+            r#"
+pattern pad_p = {{
+  C4:1
+}}
+
+pattern kick_p = {{
+  C1:4 >> C1:4 >> C1:4 >> C1:4
+}}
+
+synth pad = supersaw(@pitch, 7, 20, 0.9)
+synth k = kick(0.9)
+
+track padtrk {{
+  pad plays pad_p
+}}
+
+track kicktrk {{
+  k plays kick_p
+}}
+
+section s {{
+  padtrk:2bars + kicktrk:2bars
+}}
+
+song sng {{
+  ctx tempo = 120
+  s
+}}
+
+bus kick_bus {{
+  inputs: [kicktrk]
+}}
+
+bus pad_bus {{
+  inputs: [padtrk]
+}}
+{duck_block}
+play(sng)
+"#
+        );
+        let config = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 1.2,
+            channels: 2,
+            rng_seed: Some(12345),
+        };
+        render_to_samples(&source, &config).expect("duck render should succeed")
+    };
+
+    let ducked = render(true);
+    let dry = render(false);
+
+    // A window inside the duck's release tail after the kick onset at beat 1
+    // (t = 0.5 s at 120 BPM). Placed ~80-160 ms in so the mono kick transient
+    // has decayed (it would otherwise dominate the width reading) while the pad
+    // is still audibly ducked (190 ms release).
+    let frame = |t: f64| (t * 44100.0) as usize * 2;
+    let w = |s: &[f32]| s[frame(0.58)..frame(0.66)].to_vec();
+    let ducked_w = w(&ducked);
+    let dry_w = w(&dry);
+
+    // Level pumps: the ducked window is quieter than the un-ducked one.
+    let (dl, dr) = stereo_rms(&ducked_w);
+    let (yl, yr) = stereo_rms(&dry_w);
+    let ducked_level = (dl * dl + dr * dr).sqrt();
+    let dry_level = (yl * yl + yr * yr).sqrt();
+    assert!(
+        ducked_level < dry_level * 0.9,
+        "duck must pump the level: ducked={ducked_level:.5}, dry={dry_level:.5}"
+    );
+
+    // Image unchanged: side/mid within 1 dB between ducked and dry.
+    let sm_ducked = side_mid_db(&ducked_w);
+    let sm_dry = side_mid_db(&dry_w);
+    assert!(
+        sm_ducked > -12.0,
+        "pad must stay wide through the bus while ducked: side/mid {sm_ducked:.2} dB"
+    );
+    assert!(
+        (sm_ducked - sm_dry).abs() < 1.0,
+        "ducking must not shift the image: ducked={sm_ducked:.2} dB, dry={sm_dry:.2} dB"
+    );
+}
+
+#[test]
 fn test_default_track_pan_is_centered() {
     let source = r#"
 pattern riff = {
