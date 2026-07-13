@@ -1264,15 +1264,24 @@ impl AudioEngine {
                     .map(|t| t.routed_to_bus)
                     .unwrap_or(false);
 
-                // Per-note pan routing (sprint 592). A direct-to-master voice-pool
-                // track carries pan *per voice* at the stereo voice sum, so
+                // Per-note pan routing (sprint 592/593). A voice-pool track
+                // carries pan *per voice* at the stereo voice sum, so
                 // simultaneous notes at divergent pans no longer collapse to the
-                // last note's pan — the sprint-591 `set_track_pan`-at-note-on shim
-                // is retired for that path. It is still used for (a) bus-routed
-                // voice-pool tracks, whose width can't survive the mono bus feed,
-                // and (b) VoiceManager (drum) tracks, which have no voice pool —
-                // for both, track-pan-at-note-on remains the honest 80/20.
-                let per_voice_pan = voice_node.is_some() && !routed_to_bus;
+                // last note's pan. This holds for direct-to-master tracks AND —
+                // since sprint 593 — bus-routed *pure* voice-pool tracks, whose
+                // stereo now reaches the bus via dual-inject (`stereo_bus_inject`)
+                // and whose per-voice pan rides the pool's L/R through the
+                // mid/side sum. The sprint-591 `set_track_pan`-at-note-on shim is
+                // retired for both. It survives only where width genuinely can't:
+                // (a) bus-routed pool tracks with post-pool FX (mono bus split),
+                // and (b) VoiceManager (drum) tracks with no voice pool — for
+                // both, track-pan-at-note-on remains the honest 80/20.
+                let uses_stereo_inject = track_idx
+                    .and_then(|idx| self.tracks.get(idx))
+                    .map(|t| !t.stereo_bus_inject.is_empty())
+                    .unwrap_or(false);
+                let per_voice_pan =
+                    voice_node.is_some() && (!routed_to_bus || uses_stereo_inject);
                 if let (Some(p), Some(tid)) = (pan, track_id) {
                     if !per_voice_pan {
                         // PL-000021 fix (sprint 369): use set_track_pan (not a bare
@@ -2259,6 +2268,92 @@ mod tests {
             assert!((frame[0] - 0.5).abs() < 1e-4, "legacy clip unchanged (L)");
             assert!((frame[1] - 0.5).abs() < 1e-4, "legacy clip unchanged (R)");
         }
+    }
+
+    #[test]
+    fn bus_routed_pure_pool_takes_the_dual_inject_path() {
+        // Sprint 593: wiring a *pure* voice-pool track (no post-pool FX) into a
+        // bus must take the dual-inject path — two InjectableNodes recorded on
+        // the track and the pool flagged for external render — not the legacy
+        // mono split (which would record bus_send_gain_nodes instead).
+        use crate::stdlib::osc::Saw;
+
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 256,
+            channels: 2,
+            max_voices: 8,
+        });
+        let track_id = engine.register_track(Vec::new());
+        let template: Vec<Box<dyn graph::Processor>> = vec![Box::new(Saw::new(440.0))];
+        let pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        engine.set_track_synth_voices(track_id, pool);
+        let _ = engine.graph.create_bus("b");
+        assert!(engine.wire_track_to_bus(track_id, "b", 1.0));
+
+        let idx = engine.track_indices[&track_id];
+        assert_eq!(
+            engine.tracks[idx].stereo_bus_inject.len(),
+            1,
+            "pure pool must dual-inject into the bus"
+        );
+        assert!(
+            engine.tracks[idx].bus_send_gain_nodes.is_empty(),
+            "pure pool must NOT take the legacy mono split"
+        );
+    }
+
+    #[test]
+    fn bus_routed_divergent_per_note_pans_stay_decorrelated() {
+        // Sprint 593 task 4: two simultaneous notes at opposite hard pans on a
+        // single bus-routed pure-pool track must reach the bus output on their
+        // own sides (decorrelated), not collapse to one track pan — the exact
+        // case the retired sprint-591 shim collapsed. Per-voice pan now rides the
+        // pool's L/R through the dual-inject mid/side sum.
+        use crate::stdlib::osc::Saw;
+
+        let block = 512usize;
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: block,
+            channels: 2,
+            max_voices: 8,
+        });
+        let track_id = engine.register_track(Vec::new());
+        let template: Vec<Box<dyn graph::Processor>> = vec![Box::new(Saw::new(440.0))];
+        let pool = SynthVoicePool::new(&template, 4, block, 44100.0).unwrap();
+        engine.set_track_synth_voices(track_id, pool);
+        let _ = engine.graph.create_bus("b");
+        assert!(engine.wire_track_to_bus(track_id, "b", 1.0));
+
+        // Drive two divergent-pan notes straight onto the pool node (the same
+        // Processor dispatch the scheduler uses for a per-voice-pan track).
+        let idx = engine.track_indices[&track_id];
+        let vn = engine.tracks[idx].voice_node.unwrap();
+        {
+            let node = engine.graph.get_node_mut(vn).unwrap();
+            node.processor.note_on_panned(48, 0.9, -1.0, None); // hard left
+            node.processor.note_on_panned(72, 0.9, 1.0, None); // hard right
+        }
+
+        let mut out = vec![0.0f32; block * 2];
+        engine.process(&mut out);
+
+        let mut ll = 0.0f64;
+        let mut rr = 0.0f64;
+        let mut dot = 0.0f64;
+        for f in out.chunks_exact(2) {
+            ll += (f[0] * f[0]) as f64;
+            rr += (f[1] * f[1]) as f64;
+            dot += (f[0] * f[1]) as f64;
+        }
+        let (lrms, rrms) = ((ll / (block as f64)).sqrt(), (rr / (block as f64)).sqrt());
+        assert!(lrms > 0.001 && rrms > 0.001, "both sides audible: L={lrms} R={rrms}");
+        let corr = dot / (ll.sqrt() * rr.sqrt()).max(1e-9);
+        assert!(
+            corr.abs() < 0.5,
+            "divergent per-note pans must stay decorrelated through the bus, corr={corr}"
+        );
     }
 
     #[test]
