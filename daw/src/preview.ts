@@ -54,9 +54,23 @@ function biquadType(kind: Filter["kind"]): BiquadFilterType {
   }
 }
 
+/** A voice's sounding parameters. A bare number is shorthand for a centred
+ *  voice at that velocity; the object form carries a per-note stereo pan
+ *  (−1 L … +1 R) so the roll's Pan lane is audible while auditioning. */
+export type VoiceParams = number | { velocity: number; pan?: number };
+
+function voiceVelocity(p: VoiceParams): number {
+  return typeof p === "number" ? p : p.velocity;
+}
+function voicePan(p: VoiceParams): number {
+  return typeof p === "number" ? 0 : (p.pan ?? 0);
+}
+
 interface Voice {
   osc: OscillatorNode;
   gain: GainNode;
+  /** Constant-power stereo panner carrying the note's per-note pan. */
+  panner: StereoPannerNode;
   /** Sustain level the gain ramped up to — read back at note-off so the
    *  release ramp starts from the right place even mid-attack. */
   level: number;
@@ -76,11 +90,12 @@ export interface NotePreview {
    *  every keystroke while sculpting); only affects voices started afterwards. */
   setInstrument(expression: string): void;
   /** Reconcile the set of currently-sounding pitches with `active` (a map of
-   *  pitch → velocity 0..1). Pitches present in `active` but not yet sounding
+   *  pitch → {@link VoiceParams}: a velocity 0..1, optionally with a stereo
+   *  pan −1..+1). Pitches present in `active` but not yet sounding
    *  start; pitches sounding but absent from `active` stop. Already-sounding
    *  pitches are left untouched (no retrigger). This single diff is what makes
    *  scrubbing "play newly encountered notes and release ones the cursor left". */
-  setSounding(active: ReadonlyMap<number, number>): void;
+  setSounding(active: ReadonlyMap<number, VoiceParams>): void;
   /** Apply a pitch bend to every sounding voice and to voices started later,
    *  as a signed semitone offset (0 = no bend). Used by live MIDI play (sprint
    *  574); the piano-roll preview never calls it (stays at 0). */
@@ -139,7 +154,7 @@ export function createNotePreview(): NotePreview {
     return ctx;
   }
 
-  function startVoice(pitch: number, velocity: number) {
+  function startVoice(pitch: number, velocity: number, pan: number) {
     const c = ensureCtx();
     if (!c || !master) return;
     const now = c.currentTime;
@@ -192,9 +207,15 @@ export function createNotePreview(): NotePreview {
     if (env && env.decay > 0) {
       gain.gain.linearRampToValueAtTime(Math.max(0.0001, sustainLevel), now + attack + env.decay);
     }
-    osc.connect(filter).connect(gain).connect(master);
+    // Per-note stereo placement. StereoPannerNode uses an equal-power
+    // (constant-power) pan law — the same sin/cos √-power balance the engine
+    // applies (J. O. Smith, "Physical Audio Signal Processing"; DAFX §), so a
+    // note drawn hard-left in the Pan lane auditions hard-left too.
+    const panner = c.createStereoPanner();
+    panner.pan.value = Math.max(-1, Math.min(1, pan));
+    osc.connect(filter).connect(gain).connect(panner).connect(master);
     osc.start();
-    voices.set(pitch, { osc, gain, level: sustainLevel, release: env ? Math.max(0.01, env.release) : RELEASE, refs: 1 });
+    voices.set(pitch, { osc, gain, panner, level: sustainLevel, release: env ? Math.max(0.01, env.release) : RELEASE, refs: 1 });
   }
 
   function stopVoice(pitch: number) {
@@ -209,6 +230,7 @@ export function createNotePreview(): NotePreview {
     v.osc.onended = () => {
       v.osc.disconnect();
       v.gain.disconnect();
+      v.panner.disconnect();
     };
   }
 
@@ -227,9 +249,16 @@ export function createNotePreview(): NotePreview {
       for (const pitch of [...voices.keys()]) {
         if (!active.has(pitch)) stopVoice(pitch);
       }
-      // Start voices for newly-active pitches (leave sustaining ones alone).
-      for (const [pitch, velocity] of active) {
-        if (!voices.has(pitch)) startVoice(pitch, velocity);
+      // Start voices for newly-active pitches; update the pan of ones already
+      // sounding (so dragging the Pan lane over a held audition moves it live).
+      for (const [pitch, params] of active) {
+        const existing = voices.get(pitch);
+        if (!existing) {
+          startVoice(pitch, voiceVelocity(params), voicePan(params));
+        } else if (ctx) {
+          const p = Math.max(-1, Math.min(1, voicePan(params)));
+          existing.panner.pan.setTargetAtTime(p, ctx.currentTime, 0.005);
+        }
       }
     },
     setBend(semitones) {
@@ -254,6 +283,7 @@ export function createNotePreview(): NotePreview {
         }
         v.osc.disconnect();
         v.gain.disconnect();
+        v.panner.disconnect();
       }
       voices.clear();
       if (ctx) void ctx.close();

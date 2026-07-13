@@ -54,6 +54,16 @@ import {
   pitchForTypingKey,
 } from "../midiTyping";
 import SynthShape from "./SynthShape";
+import {
+  type ExpressionLane,
+  VELOCITY_LANE,
+  laneDisplay,
+  laneWrite,
+  laneKey,
+  laneFromKey,
+  laneLabel,
+  customAttrLanes,
+} from "../expressionLane";
 
 const KEY_WIDTH = 64;
 /** Default piano-roll row height in px. Vertical zoom (sprint 589) scales it
@@ -413,6 +423,25 @@ export default function PianoRoll(props: Props): JSX.Element {
   // app. See ../noteEntry for the inheritance rules.
   const [lastLength, setLastLength] = createSignal<number | null>(null);
   const [lastVelocity, setLastVelocity] = createSignal<number | null>(null);
+  // Which per-note expression the bottom strip draws (sprint 591). Velocity is
+  // the default and the only lane digit-keys and inheritance touch; Pan and any
+  // custom attribute present in the clip are drawable with the same gestures.
+  const [expressionLane, setExpressionLane] = createSignal<ExpressionLane>(VELOCITY_LANE);
+  // Inline "new attribute" name entry in the lane selector (replaces the old
+  // window.prompt path). Non-null = the input is open with its current text.
+  const [newAttrName, setNewAttrName] = createSignal<string | null>(null);
+  /** Custom-attribute options for the lane selector: every attr present in the
+   *  clip, plus the currently-selected attr lane even before any note carries it
+   *  (so a freshly-created "+ new attr" lane shows selected, not blank, until you
+   *  draw the first value). */
+  const laneSelectorAttrs = (): ExpressionLane[] => {
+    const attrs = customAttrLanes(props.clip.notes);
+    const active = expressionLane();
+    if (active.kind === "attr" && !attrs.some((l) => laneKey(l) === laneKey(active))) {
+      return [...attrs, active].sort((a, b) => laneLabel(a).localeCompare(laneLabel(b)));
+    }
+    return attrs;
+  };
 
   // Note-preview synth (option-drag scrubbing). Browser-side and independent of
   // the Rust engine — see preview.ts for why. Torn down with the component.
@@ -430,16 +459,20 @@ export default function PianoRoll(props: Props): JSX.Element {
    *  pitch → loudest-velocity map (for the preview voices). */
   function notesAtBeat(beat: number): {
     indices: Set<number>;
-    active: Map<number, number>;
+    active: Map<number, { velocity: number; pan: number }>;
   } {
     const indices = new Set<number>();
-    const active = new Map<number, number>();
+    const active = new Map<number, { velocity: number; pan: number }>();
     props.clip.notes.forEach((n, i) => {
       if (n.muted) return;
       if (beat >= n.start_beats - 1e-6 && beat < n.start_beats + n.length_beats) {
         indices.add(i);
         const prev = active.get(n.pitch);
-        if (prev === undefined || n.velocity > prev) active.set(n.pitch, n.velocity);
+        // Louder note wins the shared voice; audition it at its own pan so the
+        // Pan lane is audible while scrubbing.
+        if (prev === undefined || n.velocity > prev.velocity) {
+          active.set(n.pitch, { velocity: n.velocity, pan: n.attributes?.pan ?? 0 });
+        }
       }
     });
     return { indices, active };
@@ -978,7 +1011,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     // Audition what was just placed (the whole chord in chord mode) — the
     // voices hold while the paint drag runs and release on pointer-up. Placing
     // a note should *sound* like placing a note.
-    preview.setSounding(new Map(added.map((n) => [n.pitch, n.velocity])));
+    preview.setSounding(new Map(added.map((n) => [n.pitch, { velocity: n.velocity, pan: n.attributes?.pan ?? 0 }])));
     setDrag({ kind: "stepPaint", mode: "add", length, velocity });
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
@@ -1015,6 +1048,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     stripLeft: number,
     stripTop: number,
   ) {
+    const lane = expressionLane();
     const curX = clientX - stripLeft;
     const curVel = velAtY(clientY, stripTop);
     const lo = Math.min(anchorX, curX);
@@ -1024,7 +1058,8 @@ export default function PianoRoll(props: Props): JSX.Element {
       const nx = n.start_beats * props.pixelsPerBeat;
       if (nx < lo - 0.5 || nx > hi + 0.5) return n;
       const t = Math.abs(denom) < 0.5 ? 1 : (nx - anchorX) / denom;
-      return { ...n, velocity: Math.max(0, Math.min(1, anchorVel + (curVel - anchorVel) * t)) };
+      const v = Math.max(0, Math.min(1, anchorVel + (curVel - anchorVel) * t));
+      return laneWrite(n, lane, v);
     });
     commitNotes(notes);
   }
@@ -1052,15 +1087,15 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function applyVelocity(clientY: number, indices: number[], stripTop: number) {
+    const lane = expressionLane();
     const y = clientY - stripTop;
     const v = Math.max(0, Math.min(1, 1 - y / VELOCITY_STRIP_HEIGHT));
     const want = new Set<number>(indices);
-    const notes = props.clip.notes.map((n, i) =>
-      want.has(i) ? { ...n, velocity: v } : n,
-    );
+    const notes = props.clip.notes.map((n, i) => (want.has(i) ? laneWrite(n, lane, v) : n));
     commitNotes(notes);
-    // The velocity you just set is what the next placed note inherits (FL).
-    setLastVelocity(v);
+    // On the velocity lane, the value you just set is what the next placed note
+    // inherits (FL). Other lanes don't feed note inheritance.
+    if (lane.kind === "velocity") setLastVelocity(v);
   }
 
   function onNotePointerDown(e: PointerEvent, idx: number, mode: "move" | "resize") {
@@ -1221,7 +1256,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       const moved = notes[d.anchorIndex];
       if (moved && moved.pitch !== d.lastPreviewPitch) {
         d.lastPreviewPitch = moved.pitch;
-        preview.setSounding(new Map([[moved.pitch, moved.velocity]]));
+        preview.setSounding(new Map([[moved.pitch, { velocity: moved.velocity, pan: moved.attributes?.pan ?? 0 }]]));
       }
     } else if (d.kind === "resize") {
       const dx = (e.clientX - d.pointerStartX) * beatsPerPx;
@@ -3107,13 +3142,70 @@ export default function PianoRoll(props: Props): JSX.Element {
             }}
             onPointerDown={onVelStripPointerDown}
           >
-            <span class="absolute top-1 left-2 text-[9px] uppercase tracking-wider text-(--color-text-muted) pointer-events-none font-mono">
-              velocity · <span class="normal-case">shift-drag = ramp</span>
-            </span>
+            {/* Lane selector — lives in the lane area itself (not the header),
+                matching FL's "swap the bottom lane" idiom. */}
+            <div
+              class="absolute top-1 left-2 z-30 flex items-center gap-1 text-[9px] uppercase tracking-wider text-(--color-text-muted) font-mono"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <select
+                class="bg-(--color-panel) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) uppercase tracking-wider cursor-pointer hover:border-(--color-accent)"
+                title="which per-note expression this lane draws"
+                value={laneKey(expressionLane())}
+                onChange={(e) => {
+                  const val = e.currentTarget.value;
+                  if (val === "__new__") {
+                    setNewAttrName("");
+                    return;
+                  }
+                  setExpressionLane(laneFromKey(val));
+                }}
+              >
+                <option value="velocity">velocity</option>
+                <option value="pan">pan</option>
+                <For each={laneSelectorAttrs()}>
+                  {(lane) => <option value={laneKey(lane)}>{laneLabel(lane)}</option>}
+                </For>
+                <option value="__new__">+ new attr…</option>
+              </select>
+              <Show when={newAttrName() !== null}>
+                <input
+                  ref={(el) => queueMicrotask(() => el.focus())}
+                  class="w-20 bg-(--color-panel) border border-(--color-accent) rounded px-1 py-0.5 text-(--color-text) lowercase"
+                  placeholder="name (e.g. dirt)"
+                  value={newAttrName() ?? ""}
+                  onInput={(e) => setNewAttrName(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setNewAttrName(null);
+                    } else if (e.key === "Enter") {
+                      const key = (newAttrName() ?? "").trim();
+                      setNewAttrName(null);
+                      if (key && key !== "velocity" && key !== "pan") {
+                        setExpressionLane({ kind: "attr", name: key });
+                      }
+                    }
+                  }}
+                  onBlur={() => setNewAttrName(null)}
+                />
+              </Show>
+              <span class="normal-case pointer-events-none">· shift-drag = ramp</span>
+            </div>
+            {/* Pan lane: a centre reference line at mid-strip (0 = centre). */}
+            <Show when={expressionLane().kind === "pan"}>
+              <div class="absolute left-0 right-0 border-t border-dashed border-(--color-border-strong) pointer-events-none" style={{ top: `${VELOCITY_STRIP_HEIGHT / 2}px` }} />
+            </Show>
             <For each={props.clip.notes}>
               {(note, idx) => {
-                const x = note.start_beats * props.pixelsPerBeat;
-                const h = note.velocity * VELOCITY_STRIP_HEIGHT;
+                const x = () => note.start_beats * props.pixelsPerBeat;
+                const disp = () => laneDisplay(note, expressionLane());
+                const h = () => disp() * VELOCITY_STRIP_HEIGHT;
+                const laneTitle = () => {
+                  const lane = expressionLane();
+                  if (lane.kind === "velocity") return `vel ${note.velocity.toFixed(2)}`;
+                  if (lane.kind === "pan") return `pan ${(note.attributes?.pan ?? 0).toFixed(2)}`;
+                  return `${lane.name} ${(note.attributes?.[lane.name] ?? 0).toFixed(2)}`;
+                };
                 return (
                   <div
                     class="absolute bottom-0 cursor-ns-resize hover:brightness-125 transition-[filter]"
@@ -3122,16 +3214,16 @@ export default function PianoRoll(props: Props): JSX.Element {
                       "opacity-30": !!note.muted,
                     }}
                     style={{
-                      left: `${x}px`,
+                      left: `${x()}px`,
                       width: `${VELOCITY_BAR_WIDTH}px`,
-                      height: `${h}px`,
+                      height: `${h()}px`,
                       "background-color": noteColor(note.pitch),
                       "box-shadow": "inset 0 1px 0 rgba(255,255,255,0.15)",
                     }}
                     title={
                       note.muted
-                        ? `${midiToName(note.pitch)} · muted · vel ${note.velocity.toFixed(2)}`
-                        : `${midiToName(note.pitch)} · vel ${note.velocity.toFixed(2)} — drag to adjust`
+                        ? `${midiToName(note.pitch)} · muted · ${laneTitle()}`
+                        : `${midiToName(note.pitch)} · ${laneTitle()} — drag to adjust`
                     }
                     onPointerDown={(e) => onVelocityBarPointerDown(e, idx())}
                   />
@@ -3181,21 +3273,11 @@ export default function PianoRoll(props: Props): JSX.Element {
               future runtime honours) round-trips. */}
           <For each={Object.entries(props.clip.notes[soleSelectedIdx()!].attributes ?? {}).filter(([k]) => k !== "pan").sort((a, b) => a[0].localeCompare(b[0]))}>
             {([k, v]) => (
-              <span class="flex items-center gap-0.5 px-1 rounded bg-(--color-panel) border border-(--color-border)">
-                <button
-                  class="text-(--color-text) hover:text-(--color-accent)"
-                  title={`edit attribute "${k}"`}
-                  onClick={() => {
-                    const next = window.prompt(`Value for note attribute "${k}" (empty to remove)`, String(v));
-                    if (next == null) return;
-                    const t = next.trim();
-                    if (t === "") { setNoteAttr(soleSelectedIdx()!, k, undefined); return; }
-                    const num = Number(t);
-                    if (Number.isFinite(num)) setNoteAttr(soleSelectedIdx()!, k, num);
-                  }}
-                >
-                  {k}:{v}
-                </button>
+              <span
+                class="flex items-center gap-0.5 px-1 rounded bg-(--color-panel) border border-(--color-border)"
+                title={`draw "${k}" in the bottom lane (select it there); × removes it from this note`}
+              >
+                <span class="text-(--color-text)">{k}:{v}</span>
                 <button
                   class="text-(--color-text-muted) hover:text-red-300 leading-none"
                   title={`remove attribute "${k}"`}
@@ -3206,22 +3288,9 @@ export default function PianoRoll(props: Props): JSX.Element {
               </span>
             )}
           </For>
-          <button
-            class="text-(--color-text-muted) hover:text-(--color-accent)"
-            title="add a custom numeric note attribute (e.g. dirt, glide) — preserved through the .lace round trip"
-            onClick={() => {
-              const name = window.prompt("New note attribute name (e.g. dirt)");
-              if (name == null) return;
-              const key = name.trim();
-              if (!key || key === "velocity" || key === "pan") return;
-              const valStr = window.prompt(`Value for "${key}"`, "0");
-              if (valStr == null) return;
-              const num = Number(valStr.trim());
-              if (Number.isFinite(num)) setNoteAttr(soleSelectedIdx()!, key, num);
-            }}
-          >
-            + attr
-          </button>
+          <span class="text-(--color-text-muted)" title="add & edit custom attributes in the bottom expression lane's selector">
+            edit values in the lane below ↓
+          </span>
           <Show when={props.clip.notes[soleSelectedIdx()!].muted}>
             <span class="text-(--color-text-muted)">· muted</span>
           </Show>

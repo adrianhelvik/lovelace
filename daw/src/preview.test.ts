@@ -52,12 +52,20 @@ class FakeGain {
   }
   disconnect() {}
 }
+class FakePanner {
+  pan = new FakeParam();
+  connect(n: unknown) {
+    return n;
+  }
+  disconnect() {}
+}
 class FakeCtx {
   currentTime = 0;
   state = "running";
   static last: FakeCtx | null = null;
   oscs: FakeOsc[] = [];
   biquads: FakeBiquad[] = [];
+  panners: FakePanner[] = [];
   destination = {};
   constructor() {
     FakeCtx.last = this;
@@ -74,6 +82,11 @@ class FakeCtx {
   }
   createGain() {
     return new FakeGain();
+  }
+  createStereoPanner() {
+    const p = new FakePanner();
+    this.panners.push(p);
+    return p;
   }
   resume() {}
   close() {}
@@ -96,6 +109,24 @@ describe("note preview reflects the instrument", () => {
     expect(bq.type).toBe("lowpass");
     expect(bq.frequency.value).toBeCloseTo(800, 0);
     expect(bq.Q.value).toBeCloseTo(resonanceToQ(0.6), 2);
+  });
+
+  it("places a voice at its per-note pan and moves it when re-sounded", () => {
+    const preview = createNotePreview();
+    preview.setInstrument("saw(@pitch)");
+    preview.setSounding(new Map([[60, { velocity: 0.8, pan: -1 }]]));
+    const panner = FakeCtx.last!.panners[FakeCtx.last!.panners.length - 1]!;
+    expect(panner.pan.value).toBeCloseTo(-1);
+    // A sustaining voice's pan follows a redrawn value (Pan-lane drag).
+    preview.setSounding(new Map([[60, { velocity: 0.8, pan: 0.5 }]]));
+    expect(panner.pan.value).toBeCloseTo(0.5);
+  });
+
+  it("centres a voice when given the bare-number (velocity-only) form", () => {
+    const preview = createNotePreview();
+    preview.setInstrument("saw(@pitch)");
+    preview.setSounding(new Map([[62, 0.7]]));
+    expect(FakeCtx.last!.panners[FakeCtx.last!.panners.length - 1]!.pan.value).toBe(0);
   });
 
   it("maps a highpass instrument to a highpass biquad", () => {
