@@ -26,6 +26,15 @@ import Playhead from "./Playhead";
 import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import { createNotePreview } from "../preview";
+import {
+  beatToCellIdx,
+  cellKey,
+  fallbackNoteLength,
+  inheritedNoteLength,
+  inheritedNoteVelocity,
+  noteIndicesAtCell,
+  stampNoteInCell,
+} from "../noteEntry";
 import SynthShape from "./SynthShape";
 
 const KEY_WIDTH = 64;
@@ -36,7 +45,6 @@ const VELOCITY_STRIP_HEIGHT = 96;
 const VELOCITY_BAR_WIDTH = 8;
 const MIN_PITCH = 36; // C2
 const MAX_PITCH = 96; // C7
-const DEFAULT_NOTE_LENGTH = 1; // 1 beat = quarter note
 
 /** GM percussion-channel mapping for the "drum view" lane labels. Pitches are
  *  the standard MIDI drum kit (channel 10): kick at 36, snare at 38, hats at
@@ -164,11 +172,19 @@ type Drag =
   // point to the cursor, applied to every note whose bar falls between them.
   | { kind: "velRamp"; stripTop: number; stripLeft: number; anchorX: number; anchorVel: number }
   | { kind: "marquee"; x0: number; y0: number; baseSelection: ReadonlySet<number> }
-  // Step-mode click-and-drag: traverse cells along the path. `mode` is fixed
-  // at press time — "add" if the first cell was empty, "remove" if it had
-  // notes. `touched` is the set of cell keys we've already acted on so we
-  // don't oscillate when the cursor wiggles inside one cell.
-  | { kind: "stepPaint"; mode: "add" | "remove"; touched: Set<string> }
+  // Click-and-drag paint: traverse cells along the path, laying one note per
+  // cell. `mode` is fixed at press time — "add" if the first cell was empty,
+  // "remove" if it had notes. `touched` is the set of cell keys we've already
+  // acted on so we don't oscillate when the cursor wiggles inside one cell.
+  // `length`/`velocity` are captured at press: one grid cell in step mode, the
+  // inherited last-drawn length + velocity in normal mode (FL paint).
+  | {
+      kind: "stepPaint";
+      mode: "add" | "remove";
+      touched: Set<string>;
+      length: number;
+      velocity: number;
+    }
   // Option (Alt) + right-button drag over the grid: a scrub that auditions
   // whatever notes sit under the cursor's time position — FL Studio's
   // Playback/Scrub gesture. No notes are edited; it only drives the preview
@@ -188,21 +204,12 @@ export default function PianoRoll(props: Props): JSX.Element {
   const snap = (beats: number) =>
     Math.max(0, Math.round(beats * gridDenom()) / gridDenom());
   const minLength = () => 1 / gridDenom();
-  /** Canonical key for a step-mode cell, used by paint-drag de-duping. */
-  const cellKey = (pitch: number, cellIdx: number) => `${pitch}:${cellIdx}`;
-  /** Which step-grid cell a beat value falls in. */
-  const beatToCellIdx = (beat: number) => Math.round(beat * gridDenom());
-  /** Indices of notes that occupy the given step-grid cell (start_beats equal
-   *  to the cell's left edge within half a cell — covers fp drift). */
-  function noteIndicesAtCell(pitch: number, cellIdx: number): number[] {
-    const cellBeat = cellIdx / gridDenom();
-    const eps = 1 / (gridDenom() * 2);
-    const out: number[] = [];
-    props.clip.notes.forEach((n, i) => {
-      if (n.pitch === pitch && Math.abs(n.start_beats - cellBeat) < eps) out.push(i);
-    });
-    return out;
-  }
+  // Cell math + paint-run stamping live in ../noteEntry (unit-tested); these
+  // thin wrappers bind the current grid denominator / notes so the call sites
+  // below read as they did before the extraction.
+  const cellIdxAt = (beat: number) => beatToCellIdx(beat, gridDenom());
+  const notesAtCell = (pitch: number, cellIdx: number) =>
+    noteIndicesAtCell(props.clip.notes, pitch, cellIdx, gridDenom());
 
   const scale = createMemo(() => scaleByName(props.scaleName));
   const scaleOn = () => scaleIsActive(scale());
@@ -335,6 +342,14 @@ export default function PianoRoll(props: Props): JSX.Element {
   >(null);
   const [hoverPitch, setHoverPitch] = createSignal<number | null>(null);
 
+  // Last length / velocity the user drew or resized this roll session. New
+  // notes inherit these (FL "next note matches the last") — null until the
+  // first edit, when they fall back to the grid cell / a mezzo-forte default.
+  // Signals, not consts: they persist for the life of this open roll, not the
+  // app. See ../noteEntry for the inheritance rules.
+  const [lastLength, setLastLength] = createSignal<number | null>(null);
+  const [lastVelocity, setLastVelocity] = createSignal<number | null>(null);
+
   // Note-preview synth (option-drag scrubbing). Browser-side and independent of
   // the Rust engine — see preview.ts for why. Torn down with the component.
   const preview = createNotePreview();
@@ -399,6 +414,29 @@ export default function PianoRoll(props: Props): JSX.Element {
   /** Whether note `i` should glow — playing under the transport or scrubbed. */
   const isLit = (i: number) => playingIndices().has(i) || scrubIndices().has(i);
 
+  // Click-to-audition on the left keyboard column (sprint 587). Pressing a key
+  // voices that pitch through the same `preview` synth the roll already uses —
+  // so it carries the track's own timbre — and dragging across keys glisses
+  // (the preview diff releases the old pitch and starts the new). A one-shot
+  // window pointer-up ends the audition wherever the release lands.
+  let keyAuditioning = false;
+  function auditionKey(pitch: number) {
+    preview.setSounding(new Map([[pitch, 0.9]]));
+  }
+  function onKeyPress(pitch: number) {
+    keyAuditioning = true;
+    auditionKey(pitch);
+    const up = () => {
+      keyAuditioning = false;
+      preview.stopAll();
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointerup", up);
+  }
+  function onKeyGliss(pitch: number) {
+    if (keyAuditioning) auditionKey(pitch);
+  }
+
   /** Delete every note whose body lies under the cursor (matching pitch row,
    *  with a beat inside [start, start+length)). Drives the right-drag eraser —
    *  called per move, recomputing from the live notes so deleted ones don't
@@ -424,6 +462,13 @@ export default function PianoRoll(props: Props): JSX.Element {
   // 324). Lives outside the Drag union because it concurrently coexists with
   // hover-pitch tracking and shouldn't block other event handlers.
   let panStart: { x: number; y: number; sx: number; sy: number } | null = null;
+  // Last left-press on a note body: index + timestamp. A second press on the
+  // *same* note within the double-click window deletes it (FL). Because a plain
+  // click on empty grid paints onto a *new* note index, double-clicking empty
+  // space only ever lands one press on that fresh note — so it stays; only a
+  // genuine double-tap on a pre-existing note deletes.
+  let lastNoteDown: { idx: number; t: number } | null = null;
+  const DOUBLE_CLICK_MS = 350;
   let gridRef: HTMLDivElement | undefined;
   // The note/grid layer inside the scroll viewport. The ruler is a sticky
   // sibling that occupies `RULER_HEIGHT` of flow above it, so pointer maths
@@ -624,12 +669,20 @@ export default function PianoRoll(props: Props): JSX.Element {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       return;
     }
-    // Draw a note (or, in chord mode, a whole chord). In step mode it's a
-    // fixed one-cell note; otherwise it's the default length and immediately
-    // enters a resize drag so it can be sized.
+    // Draw a note (or, in chord mode, a whole chord) and enter a paint drag:
+    // dragging across empty cells lays a run of same-length notes, one per cell
+    // crossed, the pitch following the cursor row (FL paint). Step mode uses a
+    // one-cell length; normal mode inherits the last-drawn length + velocity —
+    // so a 1/16 line is one swipe, no per-note resize. The same paint machinery
+    // drives both; existing notes under the path are skipped (add-only), and
+    // the note's right-edge handle still resizes when a bespoke length is
+    // wanted (updating the inheritance for the next note).
     const { beat, pitch } = eventToCell(e);
     const startBeats = snap(beat);
-    const length = stepMode() ? 1 / gridDenom() : DEFAULT_NOTE_LENGTH;
+    const length = stepMode()
+      ? fallbackNoteLength(gridDenom())
+      : inheritedNoteLength(lastLength(), gridDenom());
+    const velocity = inheritedNoteVelocity(lastVelocity());
     const pitches = stampPitches(pitch);
     if (pitches.length === 0) return;
     const base = props.clip.notes.length;
@@ -637,30 +690,19 @@ export default function PianoRoll(props: Props): JSX.Element {
       pitch: p,
       start_beats: startBeats,
       length_beats: length,
-      velocity: 0.8,
+      velocity,
     }));
     commitNotes([...props.clip.notes, ...added]);
     const newIndices = added.map((_, k) => base + k);
     setSelection(new Set<number>(newIndices));
     // Audition what was just placed (the whole chord in chord mode) — the
-    // voices hold while the placement-resize drag runs and release on
-    // pointer-up. Placing a note should *sound* like placing a note.
+    // voices hold while the paint drag runs and release on pointer-up. Placing
+    // a note should *sound* like placing a note.
     preview.setSounding(new Map(added.map((n) => [n.pitch, n.velocity])));
-    if (stepMode()) {
-      // Drag from an empty cell paints further cells along the path.
-      const touched = new Set<string>();
-      const cellIdx = beatToCellIdx(startBeats);
-      for (const p of pitches) touched.add(cellKey(p, cellIdx));
-      setDrag({ kind: "stepPaint", mode: "add", touched });
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-      return;
-    }
-    setDrag({
-      kind: "resize",
-      noteIndices: newIndices,
-      originLength: length,
-      pointerStartX: e.clientX,
-    });
+    const touched = new Set<string>();
+    const cellIdx = cellIdxAt(startBeats);
+    for (const p of pitches) touched.add(cellKey(p, cellIdx));
+    setDrag({ kind: "stepPaint", mode: "add", touched, length, velocity });
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
@@ -740,6 +782,8 @@ export default function PianoRoll(props: Props): JSX.Element {
       want.has(i) ? { ...n, velocity: v } : n,
     );
     commitNotes(notes);
+    // The velocity you just set is what the next placed note inherits (FL).
+    setLastVelocity(v);
   }
 
   function onNotePointerDown(e: PointerEvent, idx: number, mode: "move" | "resize") {
@@ -763,11 +807,31 @@ export default function PianoRoll(props: Props): JSX.Element {
       clearSelection();
       if (removed) {
         const touched = new Set<string>();
-        touched.add(cellKey(removed.pitch, beatToCellIdx(removed.start_beats)));
-        setDrag({ kind: "stepPaint", mode: "remove", touched });
+        touched.add(cellKey(removed.pitch, cellIdxAt(removed.start_beats)));
+        setDrag({
+          kind: "stepPaint",
+          mode: "remove",
+          touched,
+          length: fallbackNoteLength(gridDenom()),
+          velocity: inheritedNoteVelocity(lastVelocity()),
+        });
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       }
       return;
+    }
+    // Double-click a note deletes it (FL). A second left-press on the *same*
+    // note within the window is a double-click; because empty-grid paint lands
+    // on a fresh note index, double-clicking empty space never trips this.
+    if (mode === "move" && !e.altKey) {
+      const now =
+        typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (lastNoteDown && lastNoteDown.idx === idx && now - lastNoteDown.t < DOUBLE_CLICK_MS) {
+        lastNoteDown = null;
+        commitNotes(props.clip.notes.filter((_, i) => i !== idx));
+        clearSelection();
+        return;
+      }
+      lastNoteDown = { idx, t: now };
     }
     // Plain click on an unselected note selects only it; clicking a note that's
     // already part of the selection keeps the selection so the whole group can
@@ -897,6 +961,8 @@ export default function PianoRoll(props: Props): JSX.Element {
         want.has(i) ? { ...n, length_beats: newLength } : n,
       );
       commitNotes(notes);
+      // Resizing a note sets the length the *next* note inherits (FL).
+      setLastLength(newLength);
     } else if (d.kind === "velocity") {
       applyVelocity(e.clientY, d.alsoSelected, d.stripTop);
     } else if (d.kind === "velRamp") {
@@ -920,26 +986,23 @@ export default function PianoRoll(props: Props): JSX.Element {
       setSelection(next);
     } else if (d.kind === "stepPaint") {
       const { beat, pitch } = eventToCell(e);
-      const cellIdx = beatToCellIdx(snap(beat));
+      const cellIdx = cellIdxAt(snap(beat));
       const pitches = stampPitches(pitch);
       if (pitches.length === 0) return;
-      const cellBeat = cellIdx / gridDenom();
-      const length = 1 / gridDenom();
-      let notes = props.clip.notes;
+      let notes: Note[] = props.clip.notes;
       let changed = false;
       for (const p of pitches) {
         const key = cellKey(p, cellIdx);
         if (d.touched.has(key)) continue;
         d.touched.add(key);
-        const existing = noteIndicesAtCell(p, cellIdx);
         if (d.mode === "add") {
-          if (existing.length > 0) continue;
-          notes = [
-            ...notes,
-            { pitch: p, start_beats: cellBeat, length_beats: length, velocity: 0.8 },
-          ];
-          changed = true;
+          const r = stampNoteInCell(notes, p, cellIdx, gridDenom(), d.length, d.velocity);
+          if (r.added) {
+            notes = r.notes;
+            changed = true;
+          }
         } else {
+          const existing = notesAtCell(p, cellIdx);
           if (existing.length === 0) continue;
           const drop = new Set(existing);
           notes = notes.filter((_, i) => !drop.has(i));
@@ -951,7 +1014,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         clearSelection();
         // Voice the cells the paint-drag just stamped (silent when erasing).
         if (d.mode === "add") {
-          preview.setSounding(new Map(pitches.map((p) => [p, 0.8])));
+          preview.setSounding(new Map(pitches.map((p) => [p, d.velocity])));
         }
       }
     } else if (d.kind === "scrub") {
@@ -1760,6 +1823,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       const v = e.key === "0" ? 1.0 : Number(e.key) / 10;
       const sel = selection();
       commitNotes(props.clip.notes.map((n, i) => (sel.has(i) ? { ...n, velocity: v } : n)));
+      setLastVelocity(v);
       return;
     }
     if (selection().size === 0) return;
@@ -2328,6 +2392,8 @@ export default function PianoRoll(props: Props): JSX.Element {
               inScale={scaleOn() && !props.drumView ? inScale : undefined}
               labelOverride={props.drumView ? DRUM_LANES : undefined}
               onPitchContextMenu={onPitchContextMenu}
+              onKeyPress={onKeyPress}
+              onKeyGliss={onKeyGliss}
               playingPitches={litPitches()}
             />
           </div>

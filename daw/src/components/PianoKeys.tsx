@@ -34,6 +34,12 @@ interface Props {
    *  per-pitch menu (select/mute/clear/fill across the clip). When omitted,
    *  rows behave as plain labels (browser context menu suppressed). */
   onPitchContextMenu?: (pitch: number, e: MouseEvent) => void;
+  /** Left-press on a key row — the piano-roll voices that pitch through its
+   *  preview synth (click-to-audition, sprint 587). */
+  onKeyPress?: (pitch: number) => void;
+  /** Pointer entering a key row (used for the press-and-drag gliss — the roll
+   *  only acts on it while a key press is active). */
+  onKeyGliss?: (pitch: number) => void;
   /** Pitches that are currently sounding (the piano-roll derives this from
    *  the playhead position + clip notes during playback). These rows get a
    *  bright accent tint — the visual feedback every other DAW shows on the
@@ -68,8 +74,15 @@ export default function PianoKeys(props: Props): JSX.Element {
           const hasDrum = drumLabel != null;
           return (
             <div
-              class="flex items-center justify-end px-2 border-b border-(--color-border) text-[10px] font-mono select-none"
+              class="flex items-center justify-end px-2 border-b border-(--color-border) text-[10px] font-mono select-none cursor-pointer"
               onContextMenu={(e) => props.onPitchContextMenu?.(p, e)}
+              onPointerDown={(e) => {
+                if (e.button === 0) {
+                  e.preventDefault();
+                  props.onKeyPress?.(p);
+                }
+              }}
+              onPointerEnter={() => props.onKeyGliss?.(p)}
               classList={{
                 "bg-(--color-bg)": !black && !root && !hasDrum && !playing,
                 "bg-(--color-panel)": black && !root && !hasDrum && !playing,
