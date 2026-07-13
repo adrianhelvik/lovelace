@@ -80,6 +80,53 @@ impl Sampler {
     pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
     }
+
+    /// Render a block into separate left/right buffers, preserving the sample's
+    /// own stereo image. For a mono sample both channels receive identical
+    /// values (bit-for-bit what the old mono path produced), because
+    /// `SampleData::get_sample` clamps an out-of-range channel index back to
+    /// channel 0. The play head advances exactly once per frame regardless of
+    /// channel count, so L and R stay phase-locked.
+    ///
+    /// This is the linear one-shot *clip* path: an imported take carries its own
+    /// L/R content and should reach the stereo bus intact, rather than being
+    /// summed to mono and re-centred. No pan law is applied here — we pass the
+    /// recorded channels straight through; any panning is the (equal-power) job
+    /// of the track/bus stages, matching how the rest of the engine treats
+    /// already-stereo material.
+    pub fn render_stereo(&mut self, sample_rate: f64, left: &mut [f32], right: &mut [f32]) {
+        self.target_sample_rate = sample_rate;
+        let n = left.len().min(right.len());
+
+        if !self.is_playing || self.sample.buffer.is_empty() {
+            left[..n].fill(0.0);
+            right[..n].fill(0.0);
+            return;
+        }
+
+        let rate_ratio = self.sample.sample_rate as f64 / sample_rate;
+        let increment = rate_ratio * self.rate;
+
+        for i in 0..n {
+            if self.play_head >= self.sample.length_samples as f64 {
+                if self.looping {
+                    self.play_head = 0.0;
+                } else {
+                    self.is_playing = false;
+                }
+            }
+            if !self.is_playing {
+                left[i] = 0.0;
+                right[i] = 0.0;
+            } else {
+                let l = self.sample.get_sample(self.play_head, 0);
+                let r = self.sample.get_sample(self.play_head, 1);
+                left[i] = (l as f64 * self.gain) as f32;
+                right[i] = (r as f64 * self.gain) as f32;
+                self.play_head += increment;
+            }
+        }
+    }
 }
 
 impl Processor for Sampler {
@@ -288,6 +335,83 @@ mod tests {
 
         // Should be half amplitude
         assert!((output[0] - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn render_stereo_keeps_hard_panned_channels_separate() {
+        // Hard-panned stereo: left = +0.7 constant, right = 0 (interleaved).
+        let frames = 128;
+        let mut buffer = Vec::with_capacity(frames * 2);
+        for _ in 0..frames {
+            buffer.push(0.7);
+            buffer.push(0.0);
+        }
+        let sample = Arc::new(SampleData {
+            buffer,
+            channels: 2,
+            sample_rate: 44100,
+            length_samples: frames,
+        });
+
+        let mut sampler = Sampler::new(sample);
+        sampler.trigger();
+        let mut left = vec![0.0f32; 64];
+        let mut right = vec![0.0f32; 64];
+        sampler.render_stereo(44100.0, &mut left, &mut right);
+
+        // The L/R separation of the source must survive playback.
+        assert!(left.iter().all(|&v| (v - 0.7).abs() < 1e-6), "left should carry +0.7");
+        assert!(right.iter().all(|&v| v.abs() < 1e-6), "right should be silent");
+    }
+
+    #[test]
+    fn render_stereo_duplicates_mono_to_both_channels() {
+        // A mono clip must land identically on L and R (unchanged behaviour).
+        let sample = Arc::new(SampleData {
+            buffer: vec![0.4; 100],
+            channels: 1,
+            sample_rate: 44100,
+            length_samples: 100,
+        });
+        let mut sampler = Sampler::new(sample);
+        sampler.trigger();
+        let mut left = vec![0.0f32; 64];
+        let mut right = vec![0.0f32; 64];
+        sampler.render_stereo(44100.0, &mut left, &mut right);
+
+        for i in 0..64 {
+            assert!((left[i] - 0.4).abs() < 1e-6);
+            assert_eq!(left[i], right[i], "mono must duplicate to both channels");
+        }
+    }
+
+    #[test]
+    fn render_stereo_matches_mono_process_for_mono_source() {
+        // render_stereo's left channel must equal the old mono `process` output
+        // for a mono source, proving mono playback is bit-for-bit unchanged.
+        let sample = Arc::new(SampleData {
+            buffer: (0..200).map(|i| (i as f32 / 200.0) - 0.5).collect(),
+            channels: 1,
+            sample_rate: 32000, // exercise resampling (sr != ctx sr)
+            length_samples: 200,
+        });
+
+        let (ctx, _) = make_ctx(44100.0, 64);
+        let mut mono_sampler = Sampler::new(sample.clone());
+        mono_sampler.trigger();
+        let mut mono_out = vec![0.0f32; 64];
+        mono_sampler.process(&ctx, &[], &mut mono_out);
+
+        let mut stereo_sampler = Sampler::new(sample);
+        stereo_sampler.trigger();
+        let mut left = vec![0.0f32; 64];
+        let mut right = vec![0.0f32; 64];
+        stereo_sampler.render_stereo(44100.0, &mut left, &mut right);
+
+        for i in 0..64 {
+            assert_eq!(left[i], mono_out[i], "left must match legacy mono at {i}");
+            assert_eq!(right[i], mono_out[i], "right must match legacy mono at {i}");
+        }
     }
 
     #[test]

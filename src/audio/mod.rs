@@ -184,8 +184,13 @@ pub struct AudioEngine {
     /// note-triggered instrument. Prepared from `scheduled_oneshots` by
     /// `prepare_scheduled_oneshots()` once playback timing is known.
     oneshots: Vec<ScheduledSample>,
-    /// Scratch buffer for rendering one-shots (sized to the block).
+    /// Scratch buffer for rendering one-shots (sized to the block). Holds the
+    /// left channel (or the mono signal) of a one-shot clip.
     oneshot_buffer: Vec<f32>,
+    /// Scratch buffer for the right channel of a stereo one-shot clip, so an
+    /// imported stereo take keeps its L/R image through to the stereo bus
+    /// instead of being summed to mono and re-centred.
+    oneshot_buffer_right: Vec<f32>,
 }
 
 /// A linear one-shot sample voice with a sample-accurate start time.
@@ -243,6 +248,7 @@ impl AudioEngine {
             song_duration_samples: None,
             oneshots: Vec::new(),
             oneshot_buffer: vec![0.0; block_size],
+            oneshot_buffer_right: vec![0.0; block_size],
         }
     }
 
@@ -701,13 +707,15 @@ impl AudioEngine {
         // Linear one-shot samples (`sample x = …; x at beat(n)`): play each
         // buffer once, start to end, at its recorded pitch, beginning at its
         // scheduled sample. Summed into the track mix here so it shares the
-        // master FX + final-output path with everything else. Centered in
-        // stereo (a clip carries its own stereo content, mixed to mono by the
-        // engine's mono-internal sampler path, like the per-note sampler).
+        // master FX + final-output path with everything else. A clip carries its
+        // own stereo content, so we render L/R separately and preserve the image
+        // through to the stereo bus; a mono clip yields L == R and behaves
+        // exactly as it did before (identical to the old mono-mix + centre).
         if !self.oneshots.is_empty() {
             let block_start = self.time_samples;
             let block_end = block_start + block_size as u64;
             self.oneshot_buffer.resize(block_size, 0.0);
+            self.oneshot_buffer_right.resize(block_size, 0.0);
             let mut oneshots = std::mem::take(&mut self.oneshots);
             for os in &mut oneshots {
                 // Not yet reached this block, or already played out.
@@ -724,28 +732,24 @@ impl AudioEngine {
                     os.started = true;
                 }
                 let sub_len = block_size - local;
-                let ctx = ProcessContext {
-                    sample_rate,
-                    block_size: sub_len,
-                    channels: 1,
-                    buffers: &mut self.buffers,
-                    time_samples: block_start + local as u64,
-                    tempo: self.tempo,
-                    time_sig: self.time_sig,
-                    mod_sources: None,
-                };
                 self.oneshot_buffer[..sub_len].fill(0.0);
-                os.sampler
-                    .process(&ctx, &[], &mut self.oneshot_buffer[..sub_len]);
+                self.oneshot_buffer_right[..sub_len].fill(0.0);
+                os.sampler.render_stereo(
+                    sample_rate,
+                    &mut self.oneshot_buffer[..sub_len],
+                    &mut self.oneshot_buffer_right[..sub_len],
+                );
                 if stereo_output {
                     for i in 0..sub_len {
-                        let v = self.oneshot_buffer[i];
-                        self.track_mix_left_buffer[local + i] += v;
-                        self.track_mix_right_buffer[local + i] += v;
+                        self.track_mix_left_buffer[local + i] += self.oneshot_buffer[i];
+                        self.track_mix_right_buffer[local + i] += self.oneshot_buffer_right[i];
                     }
                 } else {
+                    // Mono output: sum the two channels down. For a mono clip
+                    // L == R, so this is the pre-existing single-channel value.
                     for i in 0..sub_len {
-                        self.track_mix_buffer[local + i] += self.oneshot_buffer[i];
+                        let mono = 0.5 * (self.oneshot_buffer[i] + self.oneshot_buffer_right[i]);
+                        self.track_mix_buffer[local + i] += mono;
                     }
                 }
             }
@@ -1587,6 +1591,89 @@ mod tests {
         let mut out = vec![1.0f32; 20]; // 10 frames; only 8 frames are rendered
         engine.process(&mut out);
         assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn stereo_oneshot_clip_keeps_lr_separation_through_output() {
+        // End-to-end: a hard-panned stereo clip (L=+0.6, R=0) scheduled as a
+        // linear one-shot must reach the interleaved stereo output with its
+        // channel image intact — left audible, right silent.
+        use crate::audio::sample::SampleData;
+        use std::sync::Arc;
+
+        let block = 256usize;
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: block,
+            channels: 2,
+            max_voices: 8,
+        });
+
+        let frames = 512usize;
+        let mut buffer = Vec::with_capacity(frames * 2);
+        for _ in 0..frames {
+            buffer.push(0.6); // left
+            buffer.push(0.0); // right
+        }
+        let sample = Arc::new(SampleData {
+            buffer,
+            channels: 2,
+            sample_rate: 44100,
+            length_samples: frames,
+        });
+        engine.oneshots.push(ScheduledSample {
+            sampler: crate::stdlib::Sampler::new(sample),
+            start_sample: 0,
+            started: false,
+        });
+
+        let mut out = vec![0.0f32; block * 2];
+        engine.process(&mut out);
+
+        let mut left_peak = 0.0f32;
+        let mut right_peak = 0.0f32;
+        for frame in out.chunks_exact(2) {
+            left_peak = left_peak.max(frame[0].abs());
+            right_peak = right_peak.max(frame[1].abs());
+        }
+        assert!(left_peak > 0.5, "left channel should carry the clip, got {left_peak}");
+        assert!(right_peak < 1e-4, "right channel should stay silent, got {right_peak}");
+    }
+
+    #[test]
+    fn mono_oneshot_clip_centers_equally_through_output() {
+        // A mono clip must land equally on L and R (unchanged behaviour): the
+        // stereo path duplicates the single channel to both sides.
+        use crate::audio::sample::SampleData;
+        use std::sync::Arc;
+
+        let block = 256usize;
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: block,
+            channels: 2,
+            max_voices: 8,
+        });
+
+        let sample = Arc::new(SampleData {
+            buffer: vec![0.5; 512],
+            channels: 1,
+            sample_rate: 44100,
+            length_samples: 512,
+        });
+        engine.oneshots.push(ScheduledSample {
+            sampler: crate::stdlib::Sampler::new(sample),
+            start_sample: 0,
+            started: false,
+        });
+
+        let mut out = vec![0.0f32; block * 2];
+        engine.process(&mut out);
+
+        for frame in out.chunks_exact(2) {
+            assert!((frame[0] - 0.5).abs() < 1e-4, "left should be centred mono");
+            assert_eq!(frame[0], frame[1], "mono clip must be centred (L == R)");
+        }
     }
 
     #[test]

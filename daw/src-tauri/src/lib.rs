@@ -86,16 +86,17 @@ fn read_wav_peaks(path: String, buckets: u32) -> Result<Vec<f32>, String> {
         let end = (((i + 1) * frames) / n).max(start + 1).min(frames);
         let mut m = 0.0_f32;
         for f in start..end {
-            // Mono-mix across channels (mean) — matches Sampler::process.
-            let mut sum = 0.0_f32;
+            // Combined peak envelope: the loudest of any channel in the frame.
+            // With stereo clips now preserving their L/R image through playback
+            // (sprint 564), a per-channel max reflects the true peak the
+            // listener hears better than a mean, which would understate a
+            // hard-panned or out-of-phase moment. For mono this is just |s|.
             for c in 0..channels {
                 let idx = f * channels + c;
                 if let Some(&s) = sample.buffer.get(idx) {
-                    sum += s;
+                    m = m.max(s.abs());
                 }
             }
-            let mono = sum / channels as f32;
-            m = m.max(mono.abs());
         }
         *peak = m.min(1.0);
     }
