@@ -100,6 +100,14 @@ pub struct TrackState {
     /// track's VoiceManager drums and writes them here so the graph can route
     /// the audio through bus effects.  `None` for all other track types.
     pub injectable_node: Option<graph::NodeId>,
+    /// Dual-inject stereo bus feed (sprint 593). For a *pure* voice-pool track
+    /// (graph output IS the pool node — no post-pool FX) routed to one or more
+    /// buses, each entry is `(inject_l, inject_r, send_level)`: the two
+    /// `InjectableNode`s that carry the pool's mid/side-panned L/R into that
+    /// bus's separate L/R summing nodes. The engine drives the pool pre-graph
+    /// and injects here so per-voice pan and native-stereo (super-saw) width
+    /// survive the mono-per-node graph. Empty ⇒ the legacy mono bus split.
+    pub stereo_bus_inject: Vec<(graph::NodeId, graph::NodeId, f32)>,
 }
 
 /// Audio engine state.
@@ -131,6 +139,13 @@ pub struct AudioEngine {
     track_mix_right_buffer: Vec<f32>,
     /// Reusable per-track processing buffer.
     track_buffer: Vec<f32>,
+    /// Reusable pre-graph stereo-synth injection buffers (sprint 593): the
+    /// mid/side-panned L/R a bus-routed pure voice-pool track injects into its
+    /// bus's separate L/R summing nodes. `_scaled` holds a per-bus send-scaled
+    /// copy when a send level ≠ 1.0.
+    synth_inject_l: Vec<f32>,
+    synth_inject_r: Vec<f32>,
+    synth_inject_scaled: Vec<f32>,
     /// Reusable untracked-voice buffer.
     untracked_buffer: Vec<f32>,
     /// Reusable sorted list of active voice track IDs for this block.
@@ -272,6 +287,9 @@ impl AudioEngine {
             track_mix_left_buffer: vec![0.0; block_size],
             track_mix_right_buffer: vec![0.0; block_size],
             track_buffer: vec![0.0; block_size],
+            synth_inject_l: vec![0.0; block_size],
+            synth_inject_r: vec![0.0; block_size],
+            synth_inject_scaled: vec![0.0; block_size],
             untracked_buffer: vec![0.0; block_size],
             active_track_ids: Vec::new(),
             active_track_flags: Vec::new(),
@@ -522,6 +540,86 @@ impl AudioEngine {
                 self.track_buffer[..block_size].fill(0.0);
             }
             self.graph.inject_audio(injectable_id, &self.track_buffer[..block_size]);
+        }
+
+        // Pre-graph stereo synth injection (sprint 593): a *pure* voice-pool
+        // track routed to a bus renders its pool HERE, pre-graph, and dual-
+        // injects the pool's genuine L/R — mid/side-panned exactly like the
+        // direct-to-master fast path — into the bus's separate L/R summing
+        // nodes. This carries per-voice pan and native-stereo (super-saw) width
+        // through the mono-per-node graph, and because both sides land in the
+        // in-graph bus the duck scales them coherently (no image shift).
+        //   mid  D = (L + R)·√½   — exactly the old mono downmix
+        //   side S = (L − R)·½    — 0 when every voice is centred
+        //   out_l = (D·cpₗ + S)·vol ,  out_r = (D·cpᵣ − S)·vol   (× send)
+        // For a centred voice S = 0 ⇒ out = D·cp·vol, byte-compatible with the
+        // pre-593 mono bus split; only genuinely-wide sources gain side energy.
+        // Runs for mono output too: the mono bus read sums (L+R)·½, in which the
+        // side term cancels and the mid term reproduces the pre-593 mono level.
+        {
+            const FRAC_1_SQRT_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+            for track_idx in 0..self.tracks.len() {
+                if self.tracks[track_idx].stereo_bus_inject.is_empty() {
+                    continue;
+                }
+                let voice_node = match self.tracks[track_idx].voice_node {
+                    Some(v) => v,
+                    None => continue,
+                };
+                let vol = self.tracks[track_idx].volume;
+                let (cp_l, cp_r) = Self::constant_power_pan_gains(self.tracks[track_idx].pan);
+                self.synth_inject_l.resize(block_size, 0.0);
+                self.synth_inject_r.resize(block_size, 0.0);
+                {
+                    let ctx = ProcessContext {
+                        sample_rate,
+                        block_size,
+                        channels: 1,
+                        buffers: &mut self.buffers,
+                        time_samples: self.time_samples,
+                        tempo: self.tempo,
+                        time_sig: self.time_sig,
+                        mod_sources: mod_sources_opt,
+                    };
+                    let rendered = self
+                        .graph
+                        .get_node_mut(voice_node)
+                        .and_then(|node| node.processor.render_external_stereo(&ctx));
+                    if let Some((pl, pr)) = rendered {
+                        let len = block_size.min(pl.len()).min(pr.len());
+                        for i in 0..len {
+                            let mid = (pl[i] + pr[i]) * FRAC_1_SQRT_2;
+                            let side = (pl[i] - pr[i]) * 0.5;
+                            self.synth_inject_l[i] = (mid * cp_l + side) * vol;
+                            self.synth_inject_r[i] = (mid * cp_r - side) * vol;
+                        }
+                        for i in len..block_size {
+                            self.synth_inject_l[i] = 0.0;
+                            self.synth_inject_r[i] = 0.0;
+                        }
+                    } else {
+                        self.synth_inject_l[..block_size].fill(0.0);
+                        self.synth_inject_r[..block_size].fill(0.0);
+                    }
+                }
+                let dests = self.tracks[track_idx].stereo_bus_inject.clone();
+                for (inj_l, inj_r, send) in dests {
+                    if (send - 1.0).abs() < 1e-6 {
+                        self.graph.inject_audio(inj_l, &self.synth_inject_l[..block_size]);
+                        self.graph.inject_audio(inj_r, &self.synth_inject_r[..block_size]);
+                    } else {
+                        self.synth_inject_scaled.resize(block_size, 0.0);
+                        for i in 0..block_size {
+                            self.synth_inject_scaled[i] = self.synth_inject_l[i] * send;
+                        }
+                        self.graph.inject_audio(inj_l, &self.synth_inject_scaled[..block_size]);
+                        for i in 0..block_size {
+                            self.synth_inject_scaled[i] = self.synth_inject_r[i] * send;
+                        }
+                        self.graph.inject_audio(inj_r, &self.synth_inject_scaled[..block_size]);
+                    }
+                }
+            }
         }
 
         // Process signal graph (inline expressions like `saw(440hz) -> lpf(1000)`).
@@ -1339,6 +1437,7 @@ impl AudioEngine {
             bus_send_gain_nodes: Vec::new(),
             bus_send_gain_nodes_r: Vec::new(),
             injectable_node: None,
+            stereo_bus_inject: Vec::new(),
         });
         self.track_indices.insert(track_id, idx);
         track_id
@@ -1495,6 +1594,18 @@ impl AudioEngine {
     /// send-return with the send knob at the chosen position.
     pub fn wire_track_to_bus(&mut self, track_id: u32, bus_name: &str, send_level: f32) -> bool {
         if let Some(&idx) = self.track_indices.get(&track_id) {
+            // Sprint 593 dual-inject: a *pure* voice-pool track (its graph
+            // output IS the pool node — no post-pool FX) routes its genuine
+            // stereo into the bus's separate L/R summing nodes, so per-voice pan
+            // and native-stereo (super-saw) width survive the mono-per-node
+            // graph. A track with post-pool FX (track_output_node != voice_node)
+            // falls through to the legacy mono split below — that chain is mono
+            // anyway, so there is no width to preserve.
+            if let Some(voice_node) = self.tracks[idx].voice_node {
+                if self.tracks[idx].track_output_node == Some(voice_node) {
+                    return self.wire_voice_pool_to_bus_stereo(idx, voice_node, bus_name, send_level);
+                }
+            }
             if let Some(output_node) = self.tracks[idx].track_output_node {
                 let volume = self.tracks[idx].volume;
                 let pan = self.tracks[idx].pan;
@@ -1533,6 +1644,36 @@ impl AudioEngine {
                 self.graph.remove_node(gain_r);
             }
         }
+        false
+    }
+
+    /// Wire a pure voice-pool track's stereo into a bus via dual-inject
+    /// (sprint 593). Two `InjectableNode`s (L, R) are created and connected to
+    /// the bus's separate L/R summing nodes; the pool is flagged for external
+    /// (pre-graph) rendering so `process()` drives it once and injects its
+    /// mid/side-panned L/R here (see the pre-graph pass in `process`). Returns
+    /// `true` on success, `false` (and cleans up) if the bus does not exist.
+    fn wire_voice_pool_to_bus_stereo(
+        &mut self,
+        idx: usize,
+        voice_node: graph::NodeId,
+        bus_name: &str,
+        send_level: f32,
+    ) -> bool {
+        let block_size = self.config.block_size;
+        let inj_l = self.graph.add_node(Box::new(graph::InjectableNode::new(block_size)));
+        let inj_r = self.graph.add_node(Box::new(graph::InjectableNode::new(block_size)));
+        if self.graph.send_stereo_to_bus(inj_l, inj_r, bus_name) {
+            if let Some(node) = self.graph.get_node_mut(voice_node) {
+                node.processor.set_external_render(true);
+            }
+            self.tracks[idx].routed_to_bus = true;
+            self.tracks[idx].stereo_bus_inject.push((inj_l, inj_r, send_level));
+            return true;
+        }
+        // Bus not found — remove the dangling injectable nodes.
+        self.graph.remove_node(inj_l);
+        self.graph.remove_node(inj_r);
         false
     }
 

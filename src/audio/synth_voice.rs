@@ -462,11 +462,15 @@ impl SynthVoicePool {
 /// uses it yet. Later sprints migrate the per-track path onto it.
 pub struct VoicePoolNode {
     pool: SynthVoicePool,
+    /// When true, the engine drives this pool pre-graph via
+    /// `render_external_stereo` (a bus-routed pure voice-pool track, sprint
+    /// 593), so the in-graph `process` must NOT advance the pool again.
+    external: bool,
 }
 
 impl VoicePoolNode {
     pub fn new(pool: SynthVoicePool) -> Self {
-        Self { pool }
+        Self { pool, external: false }
     }
 
     pub fn pool(&self) -> &SynthVoicePool {
@@ -502,6 +506,13 @@ impl VoicePoolNode {
 
 impl Processor for VoicePoolNode {
     fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        if self.external {
+            // The engine drives this pool pre-graph (bus-routed dual-inject,
+            // sprint 593); do NOT advance it here or its voices step twice per
+            // block. Its in-graph output is unused (not wired to bus/master).
+            output.fill(0.0);
+            return;
+        }
         let mix = self.pool.process(ctx);
         let len = output.len().min(mix.len());
         output[..len].copy_from_slice(&mix[..len]);
@@ -536,6 +547,15 @@ impl Processor for VoicePoolNode {
 
     fn stereo_out(&self) -> Option<(&[f32], &[f32])> {
         Some((self.pool.left(), self.pool.right()))
+    }
+
+    fn render_external_stereo(&mut self, ctx: &ProcessContext) -> Option<(&[f32], &[f32])> {
+        let _ = self.pool.process(ctx);
+        Some((self.pool.left(), self.pool.right()))
+    }
+
+    fn set_external_render(&mut self, on: bool) {
+        self.external = on;
     }
 }
 

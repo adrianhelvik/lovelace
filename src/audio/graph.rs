@@ -162,6 +162,24 @@ pub trait Processor: Send {
     fn active_count(&self) -> usize {
         0
     }
+
+    /// Drive this processor's block *outside* the graph's topological pass and
+    /// hand back its genuine stereo (L, R). Default: `None`.
+    ///
+    /// Only `VoicePoolNode` overrides it (sprint 593): the engine calls this
+    /// pre-graph for a pure voice-pool track routed to a bus, then dual-injects
+    /// the pool's L/R (mid/side-panned) into the bus's separate L/R summing
+    /// nodes so per-voice pan and native-stereo (super-saw) width survive the
+    /// mono-per-node graph and the in-graph duck scales both sides coherently.
+    /// Pair with `set_external_render(true)` so the in-graph `process` becomes a
+    /// no-op and the pool is not advanced twice per block.
+    fn render_external_stereo(&mut self, _ctx: &ProcessContext) -> Option<(&[f32], &[f32])> {
+        None
+    }
+
+    /// Toggle external-render mode (see `render_external_stereo`). When on, the
+    /// processor's in-graph `process` must not advance its state. Default: no-op.
+    fn set_external_render(&mut self, _on: bool) {}
 }
 
 /// Drive a per-frame mono processor function over a (mono-in-stereo or true

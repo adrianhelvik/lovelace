@@ -209,6 +209,158 @@ play(pan_song)
     );
 }
 
+/// Side/mid ratio in dB over a stereo (interleaved) buffer window.
+fn side_mid_db(samples: &[f32]) -> f64 {
+    let mut side = 0.0f64;
+    let mut mid = 0.0f64;
+    for f in samples.chunks_exact(2) {
+        let (l, r) = (f[0] as f64, f[1] as f64);
+        side += (l - r) * (l - r);
+        mid += (l + r) * (l + r);
+    }
+    10.0 * (side / mid.max(1e-12)).log10()
+}
+
+/// A supersaw pad, rendered either straight to master or routed through a bus.
+/// Sprint 593: the bus route must preserve the pool's native-stereo width
+/// (dual-inject) instead of collapsing it to mono as the pre-593 mono bus split
+/// did.
+fn render_supersaw(bus_routed: bool) -> Vec<f32> {
+    let bus = if bus_routed {
+        "\nbus pad_bus {\n  inputs: [padtrk]\n}\n"
+    } else {
+        ""
+    };
+    let source = format!(
+        r#"
+pattern p = {{
+  C4:1
+}}
+
+synth pad = supersaw(@pitch, 7, 20, 0.9)
+
+track padtrk {{
+  pad plays p
+}}
+
+section s {{
+  padtrk:2bars
+}}
+
+song sng {{
+  ctx tempo = 120
+  s
+}}
+{bus}
+play(sng)
+"#
+    );
+    let config = RenderConfig {
+        sample_rate: 44100.0,
+        duration_seconds: 1.2,
+        channels: 2,
+        rng_seed: Some(12345),
+    };
+    render_to_samples(&source, &config).expect("supersaw render should succeed")
+}
+
+#[test]
+fn bus_routed_supersaw_keeps_its_width() {
+    // The last chamber of the width hole (sprint 593): a bare spread supersaw
+    // measured −6.47 dB side/mid direct to master but −∞ dB (fully mono) once
+    // bus-routed, because the graph is mono-per-node and the bus split fed the
+    // pool's mono downmix into both L and R. The dual-inject fix must land the
+    // bus route within 1 dB of the direct measurement.
+    let direct = render_supersaw(false);
+    let bussed = render_supersaw(true);
+
+    // Skip the note-on transient; measure the sustain.
+    let win = |s: &[f32]| {
+        let frame = |t: f64| (t * 44100.0) as usize * 2;
+        s[frame(0.2)..frame(1.0)].to_vec()
+    };
+    let sm_direct = side_mid_db(&win(&direct));
+    let sm_bussed = side_mid_db(&win(&bussed));
+
+    assert!(
+        sm_direct > -12.0,
+        "direct supersaw should be wide: side/mid {sm_direct:.2} dB"
+    );
+    assert!(
+        (sm_bussed - sm_direct).abs() < 1.0,
+        "bus-routed supersaw width must match direct within 1 dB: \
+         direct={sm_direct:.2} dB, bussed={sm_bussed:.2} dB"
+    );
+}
+
+#[test]
+fn centred_bus_routed_synth_is_level_compatible() {
+    // A centred (mono) voice-pool track routed to a bus must render at the same
+    // level and stay centred (L ≈ R) — the dual-inject mid/side sum has side = 0
+    // for centred voices, so out = mid·cp·vol, byte-compatible with the pre-593
+    // mono bus split (only genuinely-wide sources gain side energy).
+    let render = |bus_routed: bool| -> Vec<f32> {
+        let bus = if bus_routed {
+            "\nbus b {\n  inputs: [t]\n}\n"
+        } else {
+            ""
+        };
+        let source = format!(
+            r#"
+pattern p = {{
+  A4:1
+}}
+
+synth tone = saw(440hz) -> lpf(3200hz, 0.10)
+
+track t {{
+  tone plays p
+}}
+
+section s {{
+  t:2bars
+}}
+
+song sng {{
+  ctx tempo = 120
+  s
+}}
+{bus}
+play(sng)
+"#
+        );
+        let config = RenderConfig {
+            sample_rate: 44100.0,
+            duration_seconds: 1.2,
+            channels: 2,
+            rng_seed: Some(12345),
+        };
+        render_to_samples(&source, &config).expect("render should succeed")
+    };
+
+    let direct = render(false);
+    let bussed = render(true);
+    let frame = |t: f64| (t * 44100.0) as usize * 2;
+    let win = |s: &[f32]| s[frame(0.2)..frame(1.0)].to_vec();
+
+    let (dl, dr) = stereo_rms(&win(&direct));
+    let (bl, br) = stereo_rms(&win(&bussed));
+
+    // Bus route stays centred.
+    assert!(
+        (bl / br.max(1e-9) - 1.0).abs() < 0.05,
+        "centred bus-routed synth must stay centred: L={bl}, R={br}"
+    );
+    // And at the same level as the direct render (no −3 dB / +3 dB drift).
+    let direct_mono = (dl + dr) / 2.0;
+    let bussed_mono = (bl + br) / 2.0;
+    let db = 20.0 * (bussed_mono / direct_mono.max(1e-9)).log10();
+    assert!(
+        db.abs() < 0.1,
+        "bus-routed centred synth must match direct level within 0.1 dB, got {db:.3} dB"
+    );
+}
+
 #[test]
 fn test_default_track_pan_is_centered() {
     let source = r#"
