@@ -294,6 +294,79 @@ impl SampleData {
 /// Shared sample data that can be used across multiple samplers.
 pub type SharedSampleData = Arc<SampleData>;
 
+/// Samples per single-cycle frame in a Serum-style wavetable WAV. 2048 is the
+/// de-facto standard frame length exported by Serum, Vital, Bitwig, etc.: a WAV
+/// is read as N consecutive single-cycle frames, each `WAVETABLE_FRAME_SIZE`
+/// long, and the morph position sweeps through them. Matches the engine's
+/// `MORPH_TABLE_SIZE` so custom frames drop straight into `WavetableMorph`.
+pub const WAVETABLE_FRAME_SIZE: usize = 2048;
+
+/// Split a mono waveform into consecutive single-cycle wavetable frames of
+/// `WAVETABLE_FRAME_SIZE` samples each.
+///
+/// A Serum-style wavetable WAV is exactly `N * WAVETABLE_FRAME_SIZE` samples —
+/// N single-cycle frames laid end to end. Files whose length is *not* an exact
+/// multiple are handled gracefully: the trailing partial frame (fewer than
+/// `WAVETABLE_FRAME_SIZE` samples) is **truncated** and dropped, matching how a
+/// wavetable importer treats a stray tail. A file with fewer than one full frame
+/// is rejected.
+///
+/// The frames are time-domain single cycles — exactly what `WavetableMorph::
+/// from_frames` consumes (it resamples + peak-normalises each). No DFT is needed
+/// here: whatever band-limiting the WAV was authored with is preserved, the same
+/// pragmatic stand-in for per-octave mip-maps the built-in additive bank uses.
+pub fn split_wavetable_frames(mono: &[f32]) -> Result<Vec<Vec<f32>>, SampleError> {
+    if mono.len() < WAVETABLE_FRAME_SIZE {
+        return Err(SampleError::InvalidFormat(format!(
+            "wavetable WAV needs at least {} samples (one single-cycle frame), got {}",
+            WAVETABLE_FRAME_SIZE,
+            mono.len()
+        )));
+    }
+    let frame_count = mono.len() / WAVETABLE_FRAME_SIZE; // trailing partial frame dropped
+    let frames = (0..frame_count)
+        .map(|i| mono[i * WAVETABLE_FRAME_SIZE..(i + 1) * WAVETABLE_FRAME_SIZE].to_vec())
+        .collect();
+    Ok(frames)
+}
+
+/// Load a WAV file and split it into single-cycle wavetable frames (mono-summed
+/// if stereo). See [`split_wavetable_frames`] for the framing rules.
+pub fn load_wavetable_frames(path: &Path) -> Result<Vec<Vec<f32>>, SampleError> {
+    let data = SampleData::load_wav(path)?;
+    let mono: Vec<f32> = (0..data.length_samples)
+        .map(|i| data.get_sample_mono(i as f64))
+        .collect();
+    split_wavetable_frames(&mono)
+}
+
+/// Process-global cache of extracted wavetable frames, keyed by resolved path.
+/// Building many synth voices clones the `WavetableMorph` processor (frames and
+/// all) rather than re-running the native, so the WAV is normally read + split
+/// once per synth definition; the cache additionally coalesces the *same* file
+/// used across multiple synths or a graph rebuild, so we never reload/re-split a
+/// wavetable we've already seen. Mirrors the intent of sample reuse via `Arc`.
+static WAVETABLE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, Arc<Vec<Vec<f32>>>>>,
+> = std::sync::OnceLock::new();
+
+/// Load-and-split a wavetable WAV, caching the frames by resolved path so a
+/// repeated load is a cheap `Arc` clone rather than a re-read.
+pub fn load_wavetable_frames_cached(path: &Path) -> Result<Arc<Vec<Vec<f32>>>, SampleError> {
+    let key = path.to_string_lossy().into_owned();
+    let cache = WAVETABLE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some(frames) = map.get(&key) {
+            return Ok(Arc::clone(frames));
+        }
+    }
+    let frames = Arc::new(load_wavetable_frames(path)?);
+    if let Ok(mut map) = cache.lock() {
+        map.insert(key, Arc::clone(&frames));
+    }
+    Ok(frames)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,6 +538,102 @@ mod tests {
                 "unexpected error: {}",
                 err
             );
+        });
+    }
+
+    /// Build a 32-bit-float mono WAV whose data is `samples`.
+    fn float_wav(samples: &[f32]) -> Vec<u8> {
+        let mut data = Vec::with_capacity(samples.len() * 4);
+        for &s in samples {
+            data.extend_from_slice(&s.to_le_bytes());
+        }
+        make_wav(pcm_fmt(3, 1, 44100, 32), Vec::new(), data)
+    }
+
+    #[test]
+    fn test_split_wavetable_frames_exact_multiple() {
+        // Two full frames → exactly two frames, byte-for-byte.
+        let mut mono = vec![0.0f32; WAVETABLE_FRAME_SIZE * 2];
+        mono[0] = 0.5;
+        mono[WAVETABLE_FRAME_SIZE] = -0.5;
+        let frames = split_wavetable_frames(&mono).expect("two frames should split");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].len(), WAVETABLE_FRAME_SIZE);
+        assert_eq!(frames[0][0], 0.5);
+        assert_eq!(frames[1][0], -0.5);
+    }
+
+    #[test]
+    fn test_split_wavetable_frames_truncates_partial_tail() {
+        // Two full frames plus a stray partial frame → the tail is dropped.
+        let mono = vec![0.0f32; WAVETABLE_FRAME_SIZE * 2 + 500];
+        let frames = split_wavetable_frames(&mono).expect("should truncate the tail");
+        assert_eq!(frames.len(), 2, "partial trailing frame must be dropped");
+    }
+
+    #[test]
+    fn test_split_wavetable_frames_rejects_too_short() {
+        let mono = vec![0.0f32; WAVETABLE_FRAME_SIZE - 1];
+        let err = split_wavetable_frames(&mono).expect_err("sub-frame file must fail");
+        assert!(err.to_string().contains("one single-cycle frame"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn test_wavetable_frame_dft_of_sine_is_single_harmonic() {
+        // A single-cycle sine frame must have all its energy in the 1st harmonic
+        // (a single DFT bin), confirming the frame is a clean single cycle.
+        let mut mono = vec![0.0f32; WAVETABLE_FRAME_SIZE];
+        for (i, s) in mono.iter_mut().enumerate() {
+            *s = (i as f64 / WAVETABLE_FRAME_SIZE as f64 * 2.0 * std::f64::consts::PI).sin() as f32;
+        }
+        let frames = split_wavetable_frames(&mono).expect("sine frame should split");
+        let frame = &frames[0];
+
+        // Single-bin DFT magnitude at harmonic `h` over one cycle.
+        let mag = |h: usize| -> f64 {
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (n, &s) in frame.iter().enumerate() {
+                let ph = 2.0 * std::f64::consts::PI * h as f64 * n as f64 / frame.len() as f64;
+                re += s as f64 * ph.cos();
+                im -= s as f64 * ph.sin();
+            }
+            (re * re + im * im).sqrt() / frame.len() as f64
+        };
+        let h1 = mag(1);
+        let h2 = mag(2);
+        let h3 = mag(3);
+        assert!(h1 > 0.4, "fundamental should be strong, got {h1}");
+        assert!(h2 < h1 * 0.01, "2nd harmonic should be near zero, got {h2}");
+        assert!(h3 < h1 * 0.01, "3rd harmonic should be near zero, got {h3}");
+    }
+
+    #[test]
+    fn test_load_wavetable_frames_from_wav() {
+        let mut samples = vec![0.0f32; WAVETABLE_FRAME_SIZE * 2];
+        samples[0] = 0.75;
+        let wav = float_wav(&samples);
+        with_temp_wav(&wav, |path| {
+            let frames = load_wavetable_frames(path).expect("wavetable WAV should load");
+            assert_eq!(frames.len(), 2);
+            assert!((frames[0][0] - 0.75).abs() < 1e-6);
+        });
+    }
+
+    #[test]
+    fn test_load_wavetable_frames_missing_file_errors() {
+        let path = Path::new("/nonexistent/lovelace/does-not-exist.wav");
+        let err = load_wavetable_frames(path).expect_err("missing file must error");
+        assert!(matches!(err, SampleError::IoError(_)), "expected IO error, got {err}");
+    }
+
+    #[test]
+    fn test_load_wavetable_frames_cached_reuses() {
+        let samples = vec![0.0f32; WAVETABLE_FRAME_SIZE];
+        let wav = float_wav(&samples);
+        with_temp_wav(&wav, |path| {
+            let a = load_wavetable_frames_cached(path).expect("first load");
+            let b = load_wavetable_frames_cached(path).expect("cached load");
+            assert!(Arc::ptr_eq(&a, &b), "second load should return the cached Arc");
         });
     }
 

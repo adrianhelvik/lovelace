@@ -17,11 +17,13 @@ import {
   extractMorph,
   withMorph,
   withMorphDepth,
+  withWavetableFile,
   morphWaveformPath,
   morphLabel,
   MORPH_FRAMES,
   type Envelope,
 } from "../synthShape";
+import { pickSampleFile } from "../project";
 
 interface Props {
   /** The instrument / synth-out expression to visualize. */
@@ -86,6 +88,25 @@ export default function SynthShape(props: Props): JSX.Element {
     let pos = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
     if (e.shiftKey) pos = m.morph + (pos - m.morph) * 0.25;
     props.onChange(withMorph(props.expression, pos));
+  }
+
+  /** Open the OS file dialog for a WAV and swap the instrument's leading
+   *  oscillator to a `wavetable_file(...)` over the picked file (Serum-style
+   *  custom wavetable). No-op if the dialog is cancelled. */
+  async function loadWavetable() {
+    if (!props.onChange) return;
+    const path = await pickSampleFile();
+    if (!path) return;
+    props.onChange(withWavetableFile(props.expression, path));
+  }
+
+  /** Basename of a wavetable file's path token (quotes stripped), for the
+   *  caption — e.g. `"/a/b/growl.wav"` → `growl.wav`. */
+  function fileName(pathToken: string | null): string {
+    if (!pathToken) return "wavetable";
+    const unquoted = pathToken.replace(/^["']|["']$/g, "");
+    const parts = unquoted.split(/[/\\]/);
+    return parts[parts.length - 1] || unquoted;
   }
 
   // Envelope handle dragging. Times move multiplicatively (so a 5 ms attack and
@@ -177,6 +198,13 @@ export default function SynthShape(props: Props): JSX.Element {
                     )}
                   </For>
                 </div>
+                <button
+                  class="mt-1 w-full text-[8px] uppercase tracking-wider text-(--color-text-muted) hover:text-(--color-accent-bright) border border-(--color-border) hover:border-(--color-accent) rounded px-1 py-0.5 transition-colors"
+                  title="Load a WAV as a custom wavetable (Serum-style single-cycle frames)"
+                  onClick={() => void loadWavetable()}
+                >
+                  Load wavetable…
+                </button>
               </Show>
             </figure>
           )}
@@ -227,9 +255,26 @@ export default function SynthShape(props: Props): JSX.Element {
                   </Show>
                 </svg>
                 <figcaption class="text-[8px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
-                  <span class="uppercase">morph</span> · {morphLabel(m().morph)} · {m().morph.toFixed(2)}
+                  <span class="uppercase">morph</span> ·{" "}
+                  <Show when={m().isFile} fallback={<>{morphLabel(m().morph)} · </>}>
+                    <span class="text-(--color-accent-bright)" title={m().path ?? ""}>{fileName(m().path)}</span> ·{" "}
+                  </Show>
+                  {m().morph.toFixed(2)}
                   <Show when={m().modulated}> · <span class="text-(--color-accent-bright)">mod</span></Show>
                 </figcaption>
+                {/* Custom-wavetable file: allow replacing the WAV in place. The
+                    morph preview approximates the timbre with the built-in bank
+                    (the browser can't read the file's frames); the engine plays
+                    the real frames. */}
+                <Show when={props.onChange && m().isFile}>
+                  <button
+                    class="mt-1 w-full text-[8px] uppercase tracking-wider text-(--color-text-muted) hover:text-(--color-accent-bright) border border-(--color-border) hover:border-(--color-accent) rounded px-1 py-0.5 transition-colors"
+                    title="Replace the wavetable WAV"
+                    onClick={() => void loadWavetable()}
+                  >
+                    Replace wavetable…
+                  </button>
+                </Show>
                 {/* Envelope/velocity depth: how far the note sweeps the morph
                     position (sprint 570). Only for morph_env / morph_vel. */}
                 <Show when={props.onChange && m().depth != null}>

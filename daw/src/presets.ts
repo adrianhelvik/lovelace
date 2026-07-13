@@ -73,6 +73,7 @@ export function synthesisType(expression: string): SynthesisType {
       return SYNTHESIS_TYPES.fm;
     case "wavetable":
     case "wavetable_mod":
+    case "wavetable_file":
     case "morph_env":
     case "morph_vel":
       return SYNTHESIS_TYPES.wavetable;

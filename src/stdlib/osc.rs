@@ -1837,6 +1837,45 @@ mod tests {
         assert!((q1 - q3).abs() > 1e-5, "morph LFO should animate timbre: q1={q1} q3={q3}");
     }
 
+    #[test]
+    fn test_wavetable_from_custom_frames_morph_endpoints_match_frames() {
+        // A two-frame custom bank: frame 0 a pure sine, frame 1 a (band-limited)
+        // saw. morph=0 must read as the sine (little upper-harmonic energy);
+        // morph=1 as the saw (rich in harmonics). This is the custom-wavetable
+        // analogue of test_wavetable_morph_changes_timbre, driving the same
+        // `from_frames` path a `wavetable_file(...)` instrument uses.
+        let size = MORPH_TABLE_SIZE;
+        let sine_frame: Vec<f32> = (0..size)
+            .map(|i| (i as f64 / size as f64 * 2.0 * PI).sin() as f32)
+            .collect();
+        // Band-limited saw single cycle: sum 1/n over the first 32 harmonics.
+        let saw_frame: Vec<f32> = (0..size)
+            .map(|i| {
+                let theta = i as f64 / size as f64 * 2.0 * PI;
+                let mut acc = 0.0;
+                for n in 1..=32 {
+                    acc += (1.0 / n as f64) * (n as f64 * theta).sin();
+                }
+                acc as f32
+            })
+            .collect();
+
+        let (ctx, _) = make_ctx(44100.0, 4410);
+        let mut sine_end = WavetableMorph::from_frames(vec![sine_frame.clone(), saw_frame.clone()], 220.0, 0.0);
+        let mut saw_end = WavetableMorph::from_frames(vec![sine_frame, saw_frame], 220.0, 1.0);
+        let mut a = vec![0.0f32; 4410];
+        let mut b = vec![0.0f32; 4410];
+        sine_end.process(&ctx, &[], &mut a);
+        saw_end.process(&ctx, &[], &mut b);
+
+        let sine_bright = upper_harmonic_energy(&a, 44100.0, 220.0);
+        let saw_bright = upper_harmonic_energy(&b, 44100.0, 220.0);
+        assert!(
+            saw_bright > sine_bright * 5.0,
+            "custom saw frame should be far brighter than the sine frame: sine={sine_bright} saw={saw_bright}"
+        );
+    }
+
     /// Magnitude of the `harmonic`-th partial via a single-bin DFT (Goertzel-
     /// style). Used to probe spectral content without pulling in an FFT crate.
     fn harmonic_magnitude(buf: &[f32], sample_rate: f64, fundamental: f64, harmonic: usize) -> f32 {

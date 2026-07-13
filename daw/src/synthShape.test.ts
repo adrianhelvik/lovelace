@@ -21,6 +21,7 @@ import {
   extractMorph,
   withMorph,
   withMorphDepth,
+  withWavetableFile,
   morphLabel,
   morphHarmonics,
 } from "./synthShape";
@@ -331,10 +332,12 @@ describe("extractMorph", () => {
       morph: 0.75,
       modulated: false,
       depth: null,
+      isFile: false,
+      path: null,
     });
   });
   it("defaults morph to 0 when omitted", () => {
-    expect(extractMorph("wavetable(@pitch)")).toEqual({ srcFn: "wavetable", morph: 0, modulated: false, depth: null });
+    expect(extractMorph("wavetable(@pitch)")).toEqual({ srcFn: "wavetable", morph: 0, modulated: false, depth: null, isFile: false, path: null });
   });
   it("reads wavetable_mod's base position and flags it modulated", () => {
     expect(extractMorph("wavetable_mod(@pitch, lfo(0.2hz), 0.5, 0.3)")).toEqual({
@@ -342,11 +345,13 @@ describe("extractMorph", () => {
       morph: 0.3,
       modulated: true,
       depth: null,
+      isFile: false,
+      path: null,
     });
   });
   it("defaults wavetable_mod base to 0.5 when omitted", () => {
     const m = extractMorph("wavetable_mod(@pitch, lfo(2hz), 0.5)");
-    expect(m).toEqual({ srcFn: "wavetable_mod", morph: 0.5, modulated: true, depth: null });
+    expect(m).toEqual({ srcFn: "wavetable_mod", morph: 0.5, modulated: true, depth: null, isFile: false, path: null });
   });
   it("reads morph_env base + envelope depth, flagged modulated (sprint 570)", () => {
     expect(extractMorph("morph_env(@pitch, 0.9, 0.2) -> lpf(3000, 0.4)")).toEqual({
@@ -354,6 +359,8 @@ describe("extractMorph", () => {
       morph: 0.2,
       modulated: true,
       depth: 0.9,
+      isFile: false,
+      path: null,
     });
   });
   it("defaults morph_env base to 0 and depth to 1 when omitted", () => {
@@ -362,6 +369,8 @@ describe("extractMorph", () => {
       morph: 0,
       modulated: true,
       depth: 0.5,
+      isFile: false,
+      path: null,
     });
   });
   it("reads morph_vel base + velocity depth", () => {
@@ -370,10 +379,67 @@ describe("extractMorph", () => {
       morph: 0.1,
       modulated: true,
       depth: 0.8,
+      isFile: false,
+      path: null,
     });
   });
   it("returns null when another oscillator leads", () => {
     expect(extractMorph("saw(@pitch) -> lpf(1000, 0.5)")).toBeNull();
+  });
+});
+
+describe("extractMorph — wavetable_file (sprint 578)", () => {
+  it("reads a custom-wavetable file: morph is the 3rd arg, path the 1st", () => {
+    expect(extractMorph('wavetable_file("/samples/growl.wav", @pitch, 0.4) -> lpf(2000, 0.4)')).toEqual({
+      srcFn: "wavetable_file",
+      morph: 0.4,
+      modulated: false,
+      depth: null,
+      isFile: true,
+      path: '"/samples/growl.wav"',
+    });
+  });
+  it("defaults morph to 0 when omitted", () => {
+    expect(extractMorph('wavetable_file("t.wav", @pitch)')).toEqual({
+      srcFn: "wavetable_file",
+      morph: 0,
+      modulated: false,
+      depth: null,
+      isFile: true,
+      path: '"t.wav"',
+    });
+  });
+});
+
+describe("withMorph — wavetable_file (sprint 578)", () => {
+  it("writes the 3rd (morph) arg, preserving path and freq", () => {
+    expect(withMorph('wavetable_file("/a/b.wav", @pitch, 0.2) -> lpf(2000, 0.4)', 0.8)).toBe(
+      'wavetable_file("/a/b.wav", @pitch, 0.8) -> lpf(2000, 0.4)',
+    );
+  });
+  it("appends morph when omitted", () => {
+    expect(withMorph('wavetable_file("t.wav", @pitch)', 0.6)).toBe('wavetable_file("t.wav", @pitch, 0.6)');
+  });
+});
+
+describe("withWavetableFile (sprint 578)", () => {
+  it("swaps a basic oscillator to wavetable_file, preserving freq and chain", () => {
+    expect(withWavetableFile("saw(@pitch) -> lpf(2000, 0.4)", "/samples/growl.wav")).toBe(
+      'wavetable_file("/samples/growl.wav", @pitch, 0) -> lpf(2000, 0.4)',
+    );
+  });
+  it("carries the current morph position when replacing an existing wavetable_file", () => {
+    expect(withWavetableFile('wavetable_file("/old.wav", 440hz, 0.7)', "/new.wav")).toBe(
+      'wavetable_file("/new.wav", 440hz, 0.7)',
+    );
+  });
+  it("escapes quotes and backslashes in the path, round-tripping through extractMorph", () => {
+    const next = withWavetableFile("sine(@pitch)", "C:\\my tables\\a.wav");
+    expect(extractMorph(next)?.isFile).toBe(true);
+    expect(extractMorph(next)?.srcFn).toBe("wavetable_file");
+  });
+  it("is a no-op on an empty expression", () => {
+    expect(withWavetableFile("", "/x.wav")).toBe("");
   });
 });
 

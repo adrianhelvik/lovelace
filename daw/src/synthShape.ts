@@ -212,14 +212,18 @@ export function waveformPath(type: BasicWave, w: number, h: number, pad = 2): st
 const MORPH_OSC: ReadonlySet<string> = new Set([
   "wavetable",
   "wavetable_mod",
+  "wavetable_file",
   "morph_env",
   "morph_vel",
 ]);
 
-/** Where the *base* morph position lives in each morph oscillator's arg list. */
+/** Where the *base* morph position lives in each morph oscillator's arg list.
+ *  `wavetable_file(path, freq, morph)` puts the path first, so its morph is the
+ *  3rd positional arg. */
 const MORPH_BASE_ARG: Record<string, { key: string; index: number }> = {
   wavetable: { key: "morph", index: 1 },
   wavetable_mod: { key: "base", index: 3 },
+  wavetable_file: { key: "morph", index: 2 },
   morph_env: { key: "base", index: 2 },
   morph_vel: { key: "base", index: 2 },
 };
@@ -238,6 +242,12 @@ export interface Morph {
    *  velocity displaces the position at full scale. Null for the static and
    *  signal-swept variants. */
   depth: number | null;
+  /** True for `wavetable_file(path, freq, morph)`: the bank is a custom WAV of
+   *  single-cycle frames rather than the built-in sine→…→square bank. */
+  isFile: boolean;
+  /** The wavetable file's source path token (the raw string literal as written,
+   *  quotes included), for `wavetable_file`; null otherwise. */
+  path: string | null;
 }
 
 /** The four frames the morph bank scans through, in order — the same bank the
@@ -252,7 +262,7 @@ export function extractMorph(expr: string): Morph | null {
       if (call.fn === "wavetable_mod") {
         // wavetable_mod(freq, mod_signal, depth, base) — base is the 4th arg.
         const base = arg(call, "base", 3);
-        return { srcFn: call.fn, morph: base == null ? 0.5 : clamp01(base), modulated: true, depth: null };
+        return { srcFn: call.fn, morph: base == null ? 0.5 : clamp01(base), modulated: true, depth: null, isFile: false, path: null };
       }
       if (call.fn === "morph_env" || call.fn === "morph_vel") {
         // morph_env(freq, env_depth, base) / morph_vel(freq, vel_depth, base).
@@ -263,10 +273,19 @@ export function extractMorph(expr: string): Morph | null {
           morph: base == null ? 0 : clamp01(base),
           modulated: true,
           depth: depth == null ? 1 : depth,
+          isFile: false,
+          path: null,
         };
       }
+      if (call.fn === "wavetable_file") {
+        // wavetable_file(path, freq, morph) — path first, morph the 3rd arg.
+        const m = arg(call, "morph", 2);
+        const positional = call.args.filter((a) => a.key == null);
+        const path = positional[0]?.raw ?? null;
+        return { srcFn: call.fn, morph: m == null ? 0 : clamp01(m), modulated: false, depth: null, isFile: true, path };
+      }
       const m = arg(call, "morph", 1); // wavetable(freq, morph)
-      return { srcFn: call.fn, morph: m == null ? 0 : clamp01(m), modulated: false, depth: null };
+      return { srcFn: call.fn, morph: m == null ? 0 : clamp01(m), modulated: false, depth: null, isFile: false, path: null };
     }
     // Any other recognised oscillator leading the chain wins instead.
     if (call.fn in OSC_TYPE || (BASIC_WAVES as readonly string[]).includes(call.fn)) return null;
@@ -297,6 +316,31 @@ export function withMorphDepth(expr: string, depth: number): string {
 /** Nearest frame name for a morph position (for the UI caption). */
 export function morphLabel(morph: number): string {
   return MORPH_FRAMES[Math.round(clamp01(morph) * (MORPH_FRAMES.length - 1))];
+}
+
+/** A Lovelace string literal for a filesystem `path`, double-quoted with
+ *  backslashes and quotes escaped — matching `file("…")` syntax. */
+function pathLiteral(path: string): string {
+  return `"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/** Swap the instrument's leading oscillator to `wavetable_file(path, freq,
+ *  morph)`, preserving the source frequency token (`@pitch`, `440hz`, …) and the
+ *  current morph position, and leaving the rest of the chain intact. `path` is
+ *  an absolute filesystem path (from the OS file dialog); it's quoted + escaped
+ *  into a Lovelace string literal. No-op if there's no leading call. */
+export function withWavetableFile(expr: string, path: string): string {
+  const head = parseChain(expr)[0];
+  if (!head) return expr;
+  const loc = locateCall(expr, head.fn);
+  if (!loc) return expr;
+  const positional = loc.spans.filter((s) => s.key == null);
+  // Frequency lives after the path for wavetable_file, first otherwise.
+  const freqRaw = (head.fn === "wavetable_file" ? positional[1]?.raw : positional[0]?.raw) ?? "@pitch";
+  const existing = extractMorph(expr);
+  const morph = existing ? existing.morph : 0;
+  const call = `wavetable_file(${pathLiteral(path)}, ${freqRaw}, ${fmt(Math.round(clamp01(morph) * 1000) / 1000)})`;
+  return expr.slice(0, loc.nameStart) + call + expr.slice(loc.close + 1);
 }
 
 // The four frames as harmonic (sine-series) amplitudes, mirroring the engine's

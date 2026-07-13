@@ -2355,6 +2355,56 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // Custom wavetable from a WAV file:
+        //   wavetable_file(path, freq)          — morph fixed at 0 (first frame)
+        //   wavetable_file(path, freq, morph)   — morph in [0,1] across the frames
+        //
+        // Serum-style: the WAV is read as N consecutive single-cycle frames of
+        // `WAVETABLE_FRAME_SIZE` (2048) samples each (mono-summed if stereo; a
+        // trailing partial frame is truncated). The morph position sweeps through
+        // the file's own frames instead of the built-in sine→…→square bank. The
+        // extracted frames are cached per path so building many voices — each of
+        // which clones the oscillator — never re-reads or re-splits the WAV.
+        //
+        // Env/velocity-driven morph over a *custom* bank (a `wavetable_file_env`)
+        // is a straightforward future delta: build with `.with_env_depth()` /
+        // `.with_vel_depth()` exactly as `morph_env` / `morph_vel` do. Deferred
+        // to keep this sprint's surface to a single native.
+        self.define_native_variadic("wavetable_file", 2, 3, |vm, args| {
+            use crate::audio::sample::load_wavetable_frames_cached;
+            use crate::stdlib::WavetableMorph;
+            use std::path::Path;
+
+            let path_str = args[0].as_string().ok_or_else(|| {
+                RuntimeError::new("wavetable_file() requires a string path: wavetable_file(\"table.wav\", freq[, morph])")
+            })?;
+            let freq = args[1].as_float().unwrap_or(440.0);
+            let morph = args.get(2).and_then(|v| v.as_float()).unwrap_or(0.0);
+
+            let path = Path::new(path_str);
+            let resolved = if path.is_absolute() {
+                path.to_path_buf()
+            } else if let Some(base) = &vm.base_path {
+                base.join(path)
+            } else {
+                path.to_path_buf()
+            };
+
+            let frames = load_wavetable_frames_cached(&resolved).map_err(|e| {
+                RuntimeError::new(format!(
+                    "failed to load wavetable WAV: {} (path: {})",
+                    e,
+                    resolved.display()
+                ))
+            })?;
+            let processor = Box::new(WavetableMorph::from_frames((*frames).clone(), freq, morph));
+
+            let audio = vm.audio.as_mut().ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         // FM synthesis: fm(carrier, modulator, depth_hz)
         //
         // Connects `modulator` to `carrier`'s FM input.  The carrier's
