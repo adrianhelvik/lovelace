@@ -6,11 +6,19 @@ export interface Chord {
   /** Semitone offsets from the root. Always starts at 0. A single-element
    *  list ([0]) means "no chord — plain single note". */
   intervals: readonly number[];
+  /** Scale-aware stamp (sprint 588): the chord is built by stacking in-scale
+   *  thirds on the clicked degree, so its quality follows the active scale
+   *  instead of `intervals`. `intervals` stays as the scale-off fallback shape.
+   *  Undefined for ordinary fixed-shape chords. */
+  diatonic?: "triad" | "seventh";
 }
 
 /** The first entry is the default and means chord mode is off. */
 export const CHORDS: readonly Chord[] = [
   { name: "—", intervals: [0] },
+  // Scale-aware: quality (Cm / Ddim / E♭…) falls out of the active scale.
+  { name: "Diatonic Triad", intervals: [0, 4, 7], diatonic: "triad" },
+  { name: "Diatonic 7th", intervals: [0, 4, 7, 10], diatonic: "seventh" },
   { name: "Major", intervals: [0, 4, 7] },
   { name: "Minor", intervals: [0, 3, 7] },
   { name: "Diminished", intervals: [0, 3, 6] },
