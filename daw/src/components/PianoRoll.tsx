@@ -30,7 +30,6 @@ import { menuButtons, menuItem, menuSeparator, openContextMenu } from "../contex
 import { createNotePreview } from "../preview";
 import {
   beatToCellIdx,
-  cellKey,
   fallbackNoteLength,
   inheritedNoteLength,
   inheritedNoteVelocity,
@@ -134,7 +133,11 @@ interface Props {
   onChangeGrid: (subdivisions: number) => void;
   onChangeScale: (rootPc: number, scaleName: string) => void;
   onChangeChord: (chordName: string) => void;
-  onChange: (next: Clip) => void;
+  /** Commit a clip edit. The updater form `(prev) => next` reads the freshest
+   *  clip at apply time, so burst writers (paint-drag, chord step-entry) that
+   *  fire faster than a Solid prop round-trip never build on a stale
+   *  `props.clip` (sprint 590 — killed the paint/chord shadow-array hacks). */
+  onChange: (next: Clip | ((prev: Clip) => Clip)) => void;
   /** Number of clips sharing this clip's pattern (Tier 1.1), when it's a linked
    *  instance — drives the "editing updates N clips" banner. 0 / absent when the
    *  clip is standalone. */
@@ -203,14 +206,14 @@ type Drag =
   | { kind: "marquee"; x0: number; y0: number; baseSelection: ReadonlySet<number> }
   // Click-and-drag paint: traverse cells along the path, laying one note per
   // cell. `mode` is fixed at press time — "add" if the first cell was empty,
-  // "remove" if it had notes. `touched` is the set of cell keys we've already
-  // acted on so we don't oscillate when the cursor wiggles inside one cell.
+  // "remove" if it had notes. Re-stamping a cell is prevented by the commit
+  // updater itself (stampNoteInCell sees the just-added note in the freshest
+  // `prev`), so no touched-cell shadow set is needed (sprint 590).
   // `length`/`velocity` are captured at press: one grid cell in step mode, the
   // inherited last-drawn length + velocity in normal mode (FL paint).
   | {
       kind: "stepPaint";
       mode: "add" | "remove";
-      touched: Set<string>;
       length: number;
       velocity: number;
     }
@@ -237,8 +240,6 @@ export default function PianoRoll(props: Props): JSX.Element {
   // thin wrappers bind the current grid denominator / notes so the call sites
   // below read as they did before the extraction.
   const cellIdxAt = (beat: number) => beatToCellIdx(beat, gridDenom());
-  const notesAtCell = (pitch: number, cellIdx: number) =>
-    noteIndicesAtCell(props.clip.notes, pitch, cellIdx, gridDenom());
 
   const scale = createMemo(() => scaleByName(props.scaleName));
   const scaleOn = () => scaleIsActive(scale());
@@ -523,16 +524,9 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [stepCursorBeat, setStepCursorBeat] = createSignal(0);
   /** Point the step cursor at the playhead (snapped), or 0 — called when step
    *  entry is switched on so tapping in a part starts where you're looking. */
-  // A chord's notes arrive as separate key-downs microseconds apart — faster
-  // than `props.clip` round-trips back through the App. So within one chord we
-  // build on a local shadow of the notes array (seeded from props at the chord's
-  // first note, cleared when the chord releases), guaranteeing the second and
-  // third chord notes append to the first instead of clobbering it.
-  let chordNotes: Note[] | null = null;
   function resetStepCursor() {
     const at = snap(Math.max(0, props.playheadBeats));
     stepState = createStepEntryState(at);
-    chordNotes = null;
     setStepCursorBeat(at);
   }
   function toggleStepEntry() {
@@ -542,27 +536,30 @@ export default function PianoRoll(props: Props): JSX.Element {
     });
   }
   /** Write a played note at the step cursor (skipping a cell that already holds
-   *  that pitch) and mirror the machine's advanced cursor into the signal. */
+   *  that pitch) and mirror the machine's advanced cursor into the signal. A
+   *  chord's notes arrive as separate key-downs microseconds apart — faster than
+   *  `props.clip` round-trips back through the App — so each write folds over the
+   *  *freshest* notes via the {@link commitNotes} updater. The second and third
+   *  chord notes therefore append to the first instead of clobbering it, with no
+   *  shadow array to bridge the gap (sprint 590). */
   function writeStepped(pitch: number, velocity: number) {
-    const startingChord = stepState.held.length === 0;
     const r = stepNoteOn(stepState, pitch, velocity, gridDenom());
     stepState = r.state;
     if (r.write) {
       const w = r.write;
-      // First note of a chord seeds from the live clip; later chord notes build
-      // on the shadow so they don't clobber the ones just committed.
-      const base = startingChord || !chordNotes ? props.clip.notes : chordNotes;
-      if (noteIndicesAtCell(base, w.pitch, cellIdxAt(w.startBeats), gridDenom()).length === 0) {
-        const next = [
-          ...base,
+      const cell = cellIdxAt(w.startBeats);
+      let newIdx: number | null = null;
+      commitNotes((prev) => {
+        if (noteIndicesAtCell(prev, w.pitch, cell, gridDenom()).length > 0) return prev;
+        newIdx = prev.length;
+        return [
+          ...prev,
           { pitch: w.pitch, start_beats: w.startBeats, length_beats: w.lengthBeats, velocity: w.velocity },
         ];
-        chordNotes = next;
-        commitNotes(next);
-        setSelection(new Set<number>([next.length - 1]));
+      });
+      if (newIdx != null) {
+        setSelection(new Set<number>([newIdx]));
         setLastVelocity(w.velocity);
-      } else {
-        chordNotes = base.slice();
       }
     }
     setStepCursorBeat(stepState.cursorBeat);
@@ -570,18 +567,15 @@ export default function PianoRoll(props: Props): JSX.Element {
   function releaseStepped(pitch: number) {
     const r = stepNoteOff(stepState, pitch, gridDenom());
     stepState = r.state;
-    if (r.advanced) chordNotes = null; // chord done — next step re-seeds from props
     setStepCursorBeat(stepState.cursorBeat);
   }
   function stepInsertRest() {
     stepState = stepRest(stepState, gridDenom());
-    chordNotes = null;
     setStepCursorBeat(stepState.cursorBeat);
   }
   function stepBackspace() {
     const r = stepBack(stepState, gridDenom());
     stepState = r.state;
-    chordNotes = null;
     setStepCursorBeat(stepState.cursorBeat);
     const cell = cellIdxAt(r.removeBeat);
     const remaining = props.clip.notes.filter((n) => cellIdxAt(n.start_beats) !== cell);
@@ -891,8 +885,16 @@ export default function PianoRoll(props: Props): JSX.Element {
     return { beat, pitch: rowToPitch(row) };
   }
 
-  function commitNotes(notes: Note[]) {
-    props.onChange({ ...props.clip, notes });
+  /** Commit a notes edit. Pass an array to replace the notes wholesale, or an
+   *  updater `(prev) => next` to derive them from the freshest clip at apply
+   *  time — the latter is what burst writers (paint-drag, chord step-entry) use
+   *  so a run of synchronous commits each sees the prior one, without a shadow
+   *  array to bridge the Solid prop round-trip. */
+  function commitNotes(next: Note[] | ((prev: Note[]) => Note[])) {
+    props.onChange((prev) => ({
+      ...prev,
+      notes: typeof next === "function" ? next(prev.notes) : next,
+    }));
   }
 
   /** Merge `patch` into the note at `idx` (one commit / undo step). */
@@ -977,10 +979,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     // voices hold while the paint drag runs and release on pointer-up. Placing
     // a note should *sound* like placing a note.
     preview.setSounding(new Map(added.map((n) => [n.pitch, n.velocity])));
-    const touched = new Set<string>();
-    const cellIdx = cellIdxAt(startBeats);
-    for (const p of pitches) touched.add(cellKey(p, cellIdx));
-    setDrag({ kind: "stepPaint", mode: "add", touched, length, velocity });
+    setDrag({ kind: "stepPaint", mode: "add", length, velocity });
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
@@ -1084,12 +1083,9 @@ export default function PianoRoll(props: Props): JSX.Element {
       commitNotes(props.clip.notes.filter((_, i) => i !== idx));
       clearSelection();
       if (removed) {
-        const touched = new Set<string>();
-        touched.add(cellKey(removed.pitch, cellIdxAt(removed.start_beats)));
         setDrag({
           kind: "stepPaint",
           mode: "remove",
-          touched,
           length: fallbackNoteLength(gridDenom()),
           velocity: inheritedNoteVelocity(lastVelocity()),
         });
@@ -1267,33 +1263,35 @@ export default function PianoRoll(props: Props): JSX.Element {
       const cellIdx = cellIdxAt(snap(beat));
       const pitches = stampPitches(pitch);
       if (pitches.length === 0) return;
-      let notes: Note[] = props.clip.notes;
-      let changed = false;
-      for (const p of pitches) {
-        const key = cellKey(p, cellIdx);
-        if (d.touched.has(key)) continue;
-        d.touched.add(key);
-        if (d.mode === "add") {
-          const r = stampNoteInCell(notes, p, cellIdx, gridDenom(), d.length, d.velocity);
-          if (r.added) {
-            notes = r.notes;
-            changed = true;
+      const denom = gridDenom();
+      // Best-effort gate off the current props: skip a commit when this cell is
+      // already in the target state (cursor jittering inside a stamped cell), so
+      // we don't re-voice or churn the store. The updater below still folds over
+      // the *freshest* notes, so correctness never depends on this read — a
+      // stale gate at worst lets an idempotent commit through.
+      const cur = props.clip.notes;
+      const needsWork =
+        d.mode === "add"
+          ? pitches.some((p) => noteIndicesAtCell(cur, p, cellIdx, denom).length === 0)
+          : pitches.some((p) => noteIndicesAtCell(cur, p, cellIdx, denom).length > 0);
+      if (!needsWork) return;
+      commitNotes((prev) => {
+        let notes = prev;
+        for (const p of pitches) {
+          if (d.mode === "add") {
+            const r = stampNoteInCell(notes, p, cellIdx, denom, d.length, d.velocity);
+            if (r.added) notes = r.notes;
+          } else {
+            const drop = new Set(noteIndicesAtCell(notes, p, cellIdx, denom));
+            if (drop.size > 0) notes = notes.filter((_, i) => !drop.has(i));
           }
-        } else {
-          const existing = notesAtCell(p, cellIdx);
-          if (existing.length === 0) continue;
-          const drop = new Set(existing);
-          notes = notes.filter((_, i) => !drop.has(i));
-          changed = true;
         }
-      }
-      if (changed) {
-        commitNotes(notes);
-        clearSelection();
-        // Voice the cells the paint-drag just stamped (silent when erasing).
-        if (d.mode === "add") {
-          preview.setSounding(new Map(pitches.map((p) => [p, d.velocity])));
-        }
+        return notes;
+      });
+      clearSelection();
+      // Voice the cells the paint-drag just stamped (silent when erasing).
+      if (d.mode === "add") {
+        preview.setSounding(new Map(pitches.map((p) => [p, d.velocity])));
       }
     } else if (d.kind === "scrub") {
       updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);

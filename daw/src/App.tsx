@@ -5063,20 +5063,32 @@ export default function App() {
     setEditingClipId(clipId);
   }
 
-  function handleClipChange(next: Clip) {
+  function handleClipChange(next: Clip | ((prev: Clip) => Clip), clipId?: number) {
     setSession((s) => {
       if (!s) return s;
+      // Resolve the updater form against the freshest clip in the session — this
+      // is what lets the roll's burst writers (paint-drag, chord step-entry)
+      // commit synchronously without a shadow array (sprint 590). A plain Clip
+      // value is used as-is.
+      let resolved: Clip;
+      if (typeof next === "function") {
+        const prevClip = clipId != null ? findClipAndTrackIndex(s, clipId)?.clip : undefined;
+        if (!prevClip) return s;
+        resolved = next(prevClip);
+      } else {
+        resolved = next;
+      }
       // Tier 1.1: editing the notes of a clip that's an instance of a shared
       // pattern is an edit of the *pattern* — it propagates to every sibling
       // instance (edit-once-update-all). Overlay-only edits (transpose / gain /
       // resize, where notes are unchanged) just update this clip.
-      if (next.pattern_id != null) {
-        const prev = findClipAndTrackIndex(s, next.id)?.clip;
-        if (prev && notesDiffer(prev.notes, next.notes)) {
-          return propagatePatternNotes(updateClipInSession(s, next.id, next), next.pattern_id, next.notes);
+      if (resolved.pattern_id != null) {
+        const prev = findClipAndTrackIndex(s, resolved.id)?.clip;
+        if (prev && notesDiffer(prev.notes, resolved.notes)) {
+          return propagatePatternNotes(updateClipInSession(s, resolved.id, resolved), resolved.pattern_id, resolved.notes);
         }
       }
-      return updateClipInSession(s, next.id, next);
+      return updateClipInSession(s, resolved.id, resolved);
     });
   }
 
@@ -6748,7 +6760,7 @@ export default function App() {
                       setScaleName(name);
                     }}
                     onChangeChord={setChordName}
-                    onChange={handleClipChange}
+                    onChange={(next) => handleClipChange(next, info().clip.id)}
                     onZoomBy={(factor) =>
                       setPixelsPerBeat((p) =>
                         Math.max(
