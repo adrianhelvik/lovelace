@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{AutoPoint, Clip, CurveKind, EffectSpec, Note, Session, Track};
+use crate::session::{Bus, Clip, Duck, EffectSpec, Note, Session, Track};
 
 pub const PROJECT_VERSION: u32 = 1;
 pub const PROJECT_EXTENSION: &str = "lvld";
@@ -210,18 +210,15 @@ pub fn default_session() -> Session {
         note(72, 15.0, 1.0, 0.86), // C5
     ];
 
-    // Sidechain-style pump on the pad: a volume envelope that dips on each
-    // downbeat and recovers before the offbeat, but only once the kick has
-    // entered (bar 2 = beat 8). Before that it holds flat.
-    let mut pad_pump: Vec<AutoPoint> = vec![AutoPoint { beat: 0.0, value: 0.5, curve: CurveKind::Linear }];
-    let mut beat = 8.0_f64;
-    while beat < 64.0 {
-        pad_pump.push(AutoPoint { beat, value: 0.24, curve: CurveKind::Linear });
-        pad_pump.push(AutoPoint { beat: beat + 0.42, value: 0.52, curve: CurveKind::Linear });
-        beat += 1.0;
-    }
-    let mut pad_automation: HashMap<String, Vec<AutoPoint>> = HashMap::new();
-    pad_automation.insert("volume".into(), pad_pump);
+    // Sidechain pump on the pad: a REAL `duck { trigger: kick_bus, target:
+    // pad_bus }` (sprint 584d) replaces the old ~112-breakpoint volume
+    // automation. The kick bus's envelope ducks the pad bus on every kick hit —
+    // and because the kick only enters at bar 2, the pump starts itself; no
+    // "hold flat until beat 8" bookkeeping. The pad sits at 0.5 (what the old
+    // pump's baseline held it to) so removing the automation doesn't double its
+    // level; the duck dips it from there. Depth/timing = the classic house pump
+    // at 124 BPM (quarter ≈ 484 ms): a firm −8 dB dip, ~4 ms grab, ~190 ms
+    // release so it recovers just before the next downbeat.
 
     // ── Tracks. Each track plays only where it has clips, so the flat timeline
     // itself is the arrangement: pad+arp from bar 0, drums from bar 2, bass from
@@ -233,7 +230,7 @@ pub fn default_session() -> Session {
     );
     pad.effects = vec![fx("lpf", &[2200.0, 0.2]), fx("chorus", &[0.3, 5.0, 0.3]), fx("reverb", &[0.7, 0.25, 0.22])];
     pad.color = Some("#6a8cc7".into());
-    pad.automation = pad_automation;
+    pad.volume = 0.5; // the duck pumps from here (was the old pump's baseline)
     pad.clips = vec![clip(30, 0.0, 16.0, true, pad_notes)];
 
     let mut arp = base_track(5, "Arp", "saw(@pitch)");
@@ -292,9 +289,25 @@ pub fn default_session() -> Session {
         tempo_changes: Vec::new(),
         effect_chains: Vec::new(),
         sections: Vec::new(),
-        buses: Vec::new(),
+        // Kick and pad each get a bus so the pad can be sidechained to the kick.
+        // Routing a track to a bus removes it from the direct master sum, so
+        // these don't double-count. Track ids: kick = 1, pad = 3.
+        buses: vec![
+            Bus { id: 1, name: "kick_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false },
+            Bus { id: 2, name: "pad_bus".into(), inputs: vec![3], effects: vec![], source: None, modified: false },
+        ],
         master_mix: Vec::new(),
-        ducks: Vec::new(),
+        // The house pump: the kick bus ducks the pad bus −8 dB, 4 ms attack,
+        // 190 ms release (recovers just before the next 124-BPM downbeat).
+        ducks: vec![Duck {
+            trigger: "kick_bus".into(),
+            target: "pad_bus".into(),
+            amount_db: -8.0,
+            attack_ms: Some(4.0),
+            release_ms: Some(190.0),
+            source: None,
+            modified: false,
+        }],
         graph_synths: Vec::new(),
         master_automation: std::collections::HashMap::new(),
         tracks: vec![kick, bass, pad, lead, arp, hats],
@@ -369,6 +382,54 @@ mod tests {
         let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         assert!(peak > 0.0, "render is silent");
         assert!(peak < 1.0, "default song clips (peak {peak} >= full scale)");
+    }
+
+    #[test]
+    fn default_song_duck_pumps_the_pad_audibly() {
+        // Sprint 584d: the real `duck { kick_bus → pad_bus }` must AUDIBLY pump.
+        // Prove it by rendering the song with the duck and again with the duck
+        // removed (buses intact), then comparing the signal energy in a short
+        // window right after each kick downbeat once the kick has entered
+        // (bar 2 = beat 8). The kick is identical in both renders, so a lower
+        // with-duck energy in those windows can only come from the pad ducking.
+        let cfg = lovelace::RenderConfig {
+            sample_rate: 44_100.0,
+            duration_seconds: 6.0,
+            channels: 2,
+            rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
+        };
+        let render = |s: &Session| -> Vec<f32> {
+            let lace = s.to_lace().expect("emit");
+            lovelace::render_to_samples(&lace, &cfg).expect("render")
+        };
+        let ducked = render(&default_session());
+        let mut no_duck_session = default_session();
+        no_duck_session.ducks.clear();
+        let dry = render(&no_duck_session);
+
+        // Sum |sample| over ~90 ms right after each kick onset (beats 8..=11 →
+        // seconds beat/(124/60)). Interleaved stereo → step by channels.
+        let sr = cfg.sample_rate as usize;
+        let ch = cfg.channels as usize;
+        let sec_per_beat = 60.0 / 124.0;
+        let window_energy = |buf: &[f32]| -> f64 {
+            let mut e = 0.0f64;
+            for beat in 8..12 {
+                let t0 = beat as f64 * sec_per_beat;
+                let start = (t0 * sr as f64) as usize * ch;
+                let end = ((t0 + 0.090) * sr as f64) as usize * ch;
+                for &x in buf.iter().take(end.min(buf.len())).skip(start.min(buf.len())) {
+                    e += x.abs() as f64;
+                }
+            }
+            e
+        };
+        let ducked_e = window_energy(&ducked);
+        let dry_e = window_energy(&dry);
+        assert!(
+            ducked_e < dry_e * 0.95,
+            "duck not audibly pumping: kick-window energy ducked={ducked_e:.1} vs dry={dry_e:.1}",
+        );
     }
 
     #[test]

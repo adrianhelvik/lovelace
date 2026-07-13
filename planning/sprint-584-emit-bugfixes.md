@@ -176,3 +176,48 @@ reproduces the same lanes.
   gap is closed.
 - Full corpus round-trip harness + `cargo test` (both crates), `pnpm test`,
   `tsc --noEmit` all green.
+
+---
+
+## Sprint 584d — Copper Sunrise pumps on a real duck
+
+### What changed
+Swapped the ~112-breakpoint fake volume-automation pad pump for a REAL
+`duck { trigger: kick_bus, target: pad_bus }` (kick bus → pad bus, −8 dB, 4 ms
+attack, 190 ms release — the classic house pump at 124 BPM). Added `kick_bus`
+(inputs `[t_1]`) and `pad_bus` (inputs `[t_3]`, poly → lists all 3 lanes on
+emit). Removed the `pad_pump`/`pad_automation` breakpoints; set `pad.volume =
+0.5` (the old pump's baseline) so dropping the automation doesn't double the pad
+level. Kept the offbeat bass.
+
+### Engine bug found + fixed (the real blocker)
+Wiring the duck up rendered as a *silent no-op* — the pad wasn't ducked at all.
+Root cause (bisected with the CLI `--analyze-json` and a `DUCK_DEBUG` probe): a
+**named synth whose body is a bare drum generator** — `synth s_1 { out =
+kick(0.9) }`, which is exactly what the DAW emits for every drum track —
+evaluates the closure to a `Value::DrumSynth`, but `setup_synth_voices` handled
+only `Signal`/`Sample` results and **dropped the DrumSynth on the floor**: no
+voice pool, no InjectableNode, no bus wiring. The kick still made sound (direct
+VoiceManager path) but was never wired into `kick_bus`, so the duck's trigger
+read pure silence. Inline `kick(0.9) plays …` worked (it hits the DrumSynth
+branch in `setup_track` directly), which is why the minimal repros passed until
+one used a named synth over a poly pad — i.e. every DAW-emitted drum-triggered
+pump was broken.
+
+Fix (`src/vm/dispatch.rs`): `setup_synth_voices` now returns the resolved
+`DrumSynthParams` when the closure yields a `DrumSynth`; `setup_track` routes
+that track through the same InjectableNode + bus-wiring + VoiceManager path as
+an inline drum (and adopts the drum's waveform/adsr/pitch-env for scheduling).
+Regression test `tests/audio_integration.rs::
+named_synth_drum_bus_triggers_sidechain_duck` renders with/without the duck and
+asserts the pad is attenuated.
+
+### Verification
+- `project::default_song_duck_pumps_the_pad_audibly`: renders Copper Sunrise
+  with vs without the duck; kick-window energy is lower WITH the duck (kick is
+  identical in both, so the delta is the pad ducking). Green.
+- Default song emits, renders peak 0.60 (−4.4 dBFS, 0% clipping), re-imports
+  cleanly (the three sprint-583 pinned tests still pass — none asserted the fake
+  pump, so none needed changing).
+- Re-rendered `daw/tmp/default_song.wav` (31.4 s, peak −4.4 dBFS).
+- `cargo test` (both crates), `pnpm test`, `tsc --noEmit` all green.

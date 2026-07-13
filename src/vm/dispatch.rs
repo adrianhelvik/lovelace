@@ -11,6 +11,15 @@ use super::value::{BusValue, ClipStripSpec, DurationRepr, PatternEvent, PatternV
 use super::{Chunk, Closure, Function, Globals, NativeFunction, RuntimeError, Upvalue};
 use crate::audio::{AudioConfig, AudioEngine};
 
+/// Resolved drum-generator params: `(waveform, adsr, pitch_env)`. Produced when
+/// a synth closure body evaluates to a [`Value::DrumSynth`] so the track can be
+/// routed through the VoiceManager drum path (see `setup_synth_voices`).
+type DrumSynthParams = (
+    crate::audio::Waveform,
+    (f64, f64, f32, f64),
+    Option<(f64, f64, f64)>,
+);
+
 /// Opcodes for the Lovelace VM.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4141,7 +4150,7 @@ impl VM {
             _ => return Ok(0),
         };
 
-        let (synth_closure, synth_adsr, synth_pitch_env) = match &track.instrument {
+        let (synth_closure, mut synth_adsr, mut synth_pitch_env) = match &track.instrument {
             Value::Synth { closure, adsr, pitch_env, .. } => (Some(closure.clone()), *adsr, *pitch_env),
             Value::DrumSynth { adsr, pitch_env, .. } => {
                 let (a, d, s, r) = *adsr;
@@ -4150,9 +4159,27 @@ impl VM {
             _ => (None, None, None),
         };
 
+        // A track is a drum when its instrument is an inline DrumSynth, OR a
+        // named synth whose body resolves to one (`synth s = kick(0.9)`). The
+        // latter is only discoverable by evaluating the closure, which
+        // `setup_synth_voices` does — it hands back the drum params instead of
+        // building a (non-existent) voice-graph chain. Either way the drum must
+        // take the VoiceManager path AND be wired into any bus it feeds, else a
+        // drum-triggered sidechain reads silence.
+        let mut drum_params: Option<DrumSynthParams> = match &track.instrument {
+            Value::DrumSynth { waveform, adsr, pitch_env } => Some((*waveform, *adsr, *pitch_env)),
+            _ => None,
+        };
         if let Some(closure) = synth_closure {
-            self.setup_synth_voices(closure, track_id)?;
-        } else if matches!(&track.instrument, Value::DrumSynth { .. }) {
+            if let Some(params) = self.setup_synth_voices(closure, track_id)? {
+                // Named-synth drum: adopt its params for scheduling.
+                let (_wf, adsr, pitch_env) = params;
+                synth_adsr = Some(adsr);
+                synth_pitch_env = pitch_env;
+                drum_params = Some(params);
+            }
+        }
+        if drum_params.is_some() {
             // DrumSynth tracks use the VoiceManager rather than a graph-based
             // closure, so they normally can't be wired into bus effects chains
             // (wire_track_to_bus requires track_output_node).  If this drum track
@@ -4199,7 +4226,13 @@ impl VM {
             }
         }
 
-        let waveform = track.waveform.unwrap_or(crate::audio::Waveform::Saw);
+        // A named-synth drum's waveform lives in its resolved DrumSynth params,
+        // not on `track.waveform` — use it so the VoiceManager renders the right
+        // drum timbre (e.g. a square-wave hat).
+        let waveform = drum_params
+            .map(|(wf, _, _)| wf)
+            .or(track.waveform)
+            .unwrap_or(crate::audio::Waveform::Saw);
         let mut max_sample_extent = self.schedule_pattern(
             &pattern, sample_offset, waveform, synth_adsr, track_id, synth_pitch_env,
         )?;
@@ -4268,7 +4301,22 @@ impl VM {
         }
     }
 
-    fn setup_synth_voices(&mut self, closure: Gc<Closure>, track_id: u32) -> Result<(), RuntimeError> {
+    /// Set up a track's voices from its synth closure.
+    ///
+    /// Returns `Some(drum_params)` when the closure body evaluated to a
+    /// [`Value::DrumSynth`] (i.e. `synth s = kick(0.9)` — a drum generator
+    /// wrapped in a named synth). In that case NO graph voice pool is created:
+    /// the caller must route the track through the VoiceManager drum path
+    /// (injectable node + bus wiring + drum scheduling params), exactly as an
+    /// *inline* `kick(…) plays …` track does. Without this, a named-synth drum
+    /// routed to a bus was silently never wired into it — so a sidechain duck
+    /// triggered from a drum bus read silence (the DAW emits every instrument as
+    /// a named synth, so this hit every drum-triggered pump).
+    fn setup_synth_voices(
+        &mut self,
+        closure: Gc<Closure>,
+        track_id: u32,
+    ) -> Result<Option<DrumSynthParams>, RuntimeError> {
         // @velocity is passed as a symbolic per-note affine value (`0 + 1*velocity`)
         // rather than a baked constant, so an expression like `500 + @velocity*4000`
         // in a param position reaches the consuming native as a `NoteParam` and can
@@ -4292,6 +4340,14 @@ impl VM {
         // buffer, played at its natural pitch and shaped by the voice ADSR +
         // velocity. Without this branch the track falls through to the default
         // saw oscillator and the imported audio is silently ignored.
+        // A named synth whose body is a bare drum generator (`synth s = kick()`)
+        // evaluates to a DrumSynth. It has no signal-graph chain to clone into a
+        // voice pool — hand the drum params back so the caller routes it through
+        // the VoiceManager drum path (and, crucially, wires it into any bus).
+        if let Ok(Value::DrumSynth { waveform, adsr, pitch_env }) = &result {
+            return Ok(Some((*waveform, *adsr, *pitch_env)));
+        }
+
         if let Ok(Value::Sample(sample)) = &result {
             let data = sample.data.clone();
             let audio = self.audio.as_mut().unwrap();
@@ -4304,7 +4360,7 @@ impl VM {
             {
                 audio.set_track_synth_voices(track_id, pool);
             }
-            return Ok(());
+            return Ok(None);
         }
 
         if let Ok(Value::Signal(output_id)) = result {
@@ -4346,7 +4402,7 @@ impl VM {
             }
         }
 
-        Ok(())
+        Ok(None)
     }
 
     /// Schedule all events in `pattern` starting at `sample_offset` (an

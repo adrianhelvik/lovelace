@@ -1251,3 +1251,44 @@ fn test_72bpm_note_timing() {
         Err(e) => println!("[sine-120bpm-beat0] FAILED: {}", e),
     }
 }
+
+/// Regression (sprint 584d): a sidechain `duck` triggered from a **named-synth
+/// drum** bus over a **polyphonic (voice-lane) pad** bus must audibly attenuate
+/// the pad. Before the fix, `synth k = kick(0.9)` wrapped the drum in a Synth
+/// closure whose DrumSynth result was dropped by `setup_synth_voices`, so the
+/// kick was never wired into its bus — the duck trigger read silence and the
+/// pump was a silent no-op. (Inline `kick(0.9) plays …` worked; the DAW always
+/// emits named synths, so every drum-triggered pump was broken.)
+#[test]
+fn named_synth_drum_bus_triggers_sidechain_duck() {
+    use lovelace::{render_to_samples, RenderConfig};
+    let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: Some(12345) };
+    let with_duck = r#"
+        synth k = kick(0.9)
+        synth p = saw(@pitch) -> lpf(1200, 0.4)
+        pattern pk = { C2:1 >> C2:1 >> C2:1 >> C2:1 }
+        pattern pp0 = { C4:4 }
+        pattern pp1 = { E4:4 }
+        pattern pp2 = { G4:4 }
+        track t_1 { k plays pk }
+        track t_3_0 { p plays pp0 }
+        track t_3_1 { p plays pp1 }
+        track t_3_2 { p plays pp2 }
+        section main { t_1:1bars + t_3_0:1bars + t_3_1:1bars + t_3_2:1bars }
+        song s { ctx tempo = 124; ctx time = 4/4; structure { main } }
+        bus kick_bus { inputs: [t_1] }
+        bus pad_bus { inputs: [t_3_0, t_3_1, t_3_2] }
+        duck { trigger: kick_bus  target: pad_bus  amount: -18.0db  attack: 4.0ms  release: 150.0ms }
+        play(s)
+    "#;
+    let no_duck = with_duck.lines().filter(|l| !l.trim_start().starts_with("duck ")).collect::<Vec<_>>().join("\n");
+
+    let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len().max(1) as f32).sqrt();
+    let ducked = render_to_samples(with_duck, &cfg).expect("render with duck");
+    let dry = render_to_samples(&no_duck, &cfg).expect("render without duck");
+    let (rd, rr) = (rms(&ducked), rms(&dry));
+    assert!(
+        rd < rr * 0.97,
+        "named-synth-drum-triggered duck did not attenuate the pad: ducked rms={rd:.5} vs dry rms={rr:.5}",
+    );
+}
