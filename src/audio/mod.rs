@@ -221,6 +221,18 @@ pub struct OneshotStrip {
     pub inserts: Vec<Box<dyn graph::Processor>>,
 }
 
+/// One section's timing on the song timeline, used to map a scheduled one-shot's
+/// song-absolute beat to a sample offset through the tempo map (DAW sprint 568).
+/// `start_beat` is the section's first beat (musical, at the song's constant
+/// meter), `start_sample` its tempo-agnostic accumulated start position, and
+/// `tempo` the BPM in force within it. Built by `play_song` as it walks the
+/// sections; a beat lands in the last section whose `start_beat <= beat`.
+pub struct SectionTiming {
+    pub start_beat: f64,
+    pub start_sample: u64,
+    pub tempo: f64,
+}
+
 /// A per-clip channel strip resolved for rendering: an independent insert
 /// chain per stereo channel (so stateful FX don't leak L state into R),
 /// plus the track's volume and pan. Sprint 565.
@@ -288,12 +300,45 @@ impl AudioEngine {
     /// values (e.g. signals) are ignored here. Returns the latest end sample,
     /// so the caller can extend the song duration to cover a trailing clip.
     pub fn prepare_scheduled_oneshots(&mut self, tempo: f64) -> u64 {
-        let samples_per_beat = self.config.sample_rate * 60.0 / tempo.max(1e-9);
+        self.prepare_scheduled_oneshots_mapped(&[], tempo)
+    }
+
+    /// Like [`prepare_scheduled_oneshots`], but maps each one-shot's song-
+    /// absolute beat to a sample offset through a per-section **tempo map**
+    /// rather than a single tempo, so a clip placed after a mid-song tempo
+    /// change lands at the correct wall-clock time (DAW sprint 568). Each
+    /// [`SectionTiming`] gives a section's start beat, its start sample (the
+    /// tempo-agnostic accumulated position), and the tempo in force within it;
+    /// a beat is placed in the last section whose `start_beat <= beat`,
+    /// converting the in-section beats at that section's tempo. An empty
+    /// `timeline` reproduces the single-tempo behaviour exactly (used by the
+    /// flat / no-tempo-map path and by hand-authored code with no sections),
+    /// so `prepare_scheduled_oneshots(tempo)` is `mapped(&[], tempo)`.
+    pub fn prepare_scheduled_oneshots_mapped(
+        &mut self,
+        timeline: &[SectionTiming],
+        fallback_tempo: f64,
+    ) -> u64 {
+        let sample_rate = self.config.sample_rate;
+        let beat_to_sample = |beat: f64| -> u64 {
+            let beat = beat.max(0.0);
+            if let Some(seg) = timeline
+                .iter()
+                .rev()
+                .find(|s| beat + 1e-9 >= s.start_beat)
+            {
+                let spb = sample_rate * 60.0 / seg.tempo.max(1e-9);
+                (seg.start_sample as f64 + (beat - seg.start_beat) * spb).round() as u64
+            } else {
+                let spb = sample_rate * 60.0 / fallback_tempo.max(1e-9);
+                (beat * spb).round() as u64
+            }
+        };
         let scheduled = std::mem::take(&mut self.scheduled_oneshots);
         let mut end = 0u64;
         for (value, beat, strip_spec) in scheduled {
             let Some(sample) = value.as_sample() else { continue };
-            let start_sample = (beat.max(0.0) * samples_per_beat).round() as u64;
+            let start_sample = beat_to_sample(beat);
             let len_samples = sample.data.length_samples as u64;
             end = end.max(start_sample + len_samples);
             // Resolve the channel strip: give each stereo channel its own

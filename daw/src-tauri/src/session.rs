@@ -1434,6 +1434,78 @@ impl Session {
         self.emit(true)
     }
 
+    /// Build the audio-clip emission for the currently-active tracks: a deduped
+    /// list of `sample <id> = <expr>` decls and, per placed clip, its absolute
+    /// start (in bars) plus the placement expression (a bare `clip_N` ident, or
+    /// `(clip_N |> fx… |> volume(..) |> pan(..))` when the owning track has a
+    /// non-identity channel strip). Shared by the flat and segmented emit paths.
+    ///
+    /// Sprint 568: the segmented (mid-song tempo / per-section override) path now
+    /// places audio clips too, instead of silently dropping them. The caller
+    /// turns each `(start_bars, expr)` into `expr at beat(start_bars *
+    /// beats_per_bar)` — a song-absolute *musical* beat. The runtime maps that
+    /// beat through the section tempo map (see
+    /// `AudioEngine::prepare_scheduled_oneshots_mapped`), so a clip placed after
+    /// a tempo change lands at the correct wall-clock time; the emitted beat is
+    /// therefore identical whether or not a tempo map is present, and import
+    /// reads it back as `beats / beats_per_bar` unchanged.
+    ///
+    /// The strip is resolved from the track-level fader / FX rack (the
+    /// `ClipStrip` model is track-level), matching the flat path; a per-section
+    /// volume/pan override is not folded onto a clip.
+    fn build_audio_clip_placements(
+        &self,
+        beats_per_bar: f64,
+        track_active: &dyn Fn(&Track) -> bool,
+    ) -> (Vec<(String, String)>, Vec<(f64, String)>) {
+        let mut decls: Vec<(String, String)> = Vec::new();
+        let mut ident_of: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let mut placements: Vec<(f64, String)> = Vec::new();
+        for t in self.tracks.iter().filter(|t| !t.is_group && track_active(t)) {
+            let mut clips: Vec<&Clip> = t.clips.iter().filter(|c| c.audio.is_some()).collect();
+            clips.sort_by(|a, b| {
+                a.start_bars
+                    .partial_cmp(&b.start_bars)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for c in clips {
+                let expr = c.audio.as_deref().unwrap_or("").trim();
+                if expr.is_empty() {
+                    continue;
+                }
+                let ident = if let Some(id) = ident_of.get(expr) {
+                    id.clone()
+                } else {
+                    let id = format!("clip_{}", decls.len());
+                    ident_of.insert(expr.to_string(), id.clone());
+                    decls.push((id.clone(), expr.to_string()));
+                    id
+                };
+                // Route the clip through its owning track's channel strip: FX
+                // rack inserts first, then a non-unity volume, then a non-centre
+                // pan — mirroring the engine's one-shot loop (inserts per channel,
+                // then the volume·pan fader). A default track emits the bare
+                // ident, so strip-free projects round-trip byte-identically.
+                let mut chain = ident.clone();
+                if !t.fx_bypass {
+                    for fx in self.track_effects(t).iter().filter(|fx| fx.enabled) {
+                        chain = format!("{} |> {}", chain, fx.to_call(beats_per_bar));
+                    }
+                }
+                if (t.volume - 1.0).abs() > f64::EPSILON {
+                    chain = format!("{} |> volume({})", chain, format_float(t.volume));
+                }
+                if t.pan.abs() > f64::EPSILON {
+                    chain = format!("{} |> pan({})", chain, format_float(t.pan));
+                }
+                let placed = if chain == ident { chain } else { format!("({})", chain) };
+                placements.push((c.start_bars, placed));
+            }
+        }
+        (decls, placements)
+    }
+
     fn emit(&self, metronome: bool) -> Result<String, EmitError> {
         if self.tracks.is_empty() {
             return Err(EmitError::NoTracks);
@@ -1520,62 +1592,20 @@ impl Session {
         let is_pure_audio = |t: &Track| -> bool {
             !t.clips.is_empty() && t.clips.iter().all(|c| c.audio.is_some())
         };
-        let mut audio_sample_decls: Vec<(String, String)> = Vec::new();
-        let mut audio_expr_ident: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
-        let mut audio_placements: Vec<String> = Vec::new();
-        for t in self.tracks.iter().filter(|t| !t.is_group && track_active(t)) {
-            let mut clips: Vec<&Clip> = t.clips.iter().filter(|c| c.audio.is_some()).collect();
-            clips.sort_by(|a, b| {
-                a.start_bars
-                    .partial_cmp(&b.start_bars)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            for c in clips {
-                let expr = c.audio.as_deref().unwrap_or("").trim();
-                if expr.is_empty() {
-                    continue;
-                }
-                let ident = if let Some(id) = audio_expr_ident.get(expr) {
-                    id.clone()
-                } else {
-                    let id = format!("clip_{}", audio_sample_decls.len());
-                    audio_expr_ident.insert(expr.to_string(), id.clone());
-                    audio_sample_decls.push((id.clone(), expr.to_string()));
-                    id
-                };
-                let start_beats = c.start_bars * beats_per_bar;
-                // Sprint 565/566: route the clip through its owning track's
-                // channel strip. The track's insert FX rack, then a non-unity
-                // volume, then a non-centre pan are emitted as a
-                // `|> fx(..) … |> volume(..) |> pan(..)` chain on the placement
-                // so the runtime renders the one-shot through that strip. The
-                // ordering mirrors the engine's one-shot loop
-                // (`src/audio/mod.rs`): per-channel inserts first, THEN the
-                // volume·pan fader — so the emitted `|> fx` pipes precede
-                // `|> volume/pan`. Every enabled effect in the rack becomes an
-                // insert (`Sample |> <effect Signal>` folds onto
-                // `strip.inserts` in the VM); each effect is the same
-                // `kind(p1, p2, …)` call a synth track emits, so parameter
-                // mapping is identical. A default track (no FX, volume 1, pan 0)
-                // still emits the bare placement, so strip-free projects
-                // round-trip byte-identically.
-                let mut chain = ident.clone();
-                if !t.fx_bypass {
-                    for fx in self.track_effects(t).iter().filter(|fx| fx.enabled) {
-                        chain = format!("{} |> {}", chain, fx.to_call(beats_per_bar));
-                    }
-                }
-                if (t.volume - 1.0).abs() > f64::EPSILON {
-                    chain = format!("{} |> volume({})", chain, format_float(t.volume));
-                }
-                if t.pan.abs() > f64::EPSILON {
-                    chain = format!("{} |> pan({})", chain, format_float(t.pan));
-                }
-                let placed = if chain == ident { chain } else { format!("({})", chain) };
-                audio_placements.push(format!("{} at beat({})", placed, format_float(start_beats)));
-            }
-        }
+        // Sprint 565/566/568: the deduped `sample` decls + strip-carrying
+        // placement exprs are built by the shared `build_audio_clip_placements`
+        // helper (also used by the segmented path). Here the single section runs
+        // at the song tempo, so `start_bars * beats_per_bar` IS the wall-clock
+        // beat; the helper's routing (FX rack → volume → pan) and dedup are
+        // identical to the pre-refactor inline loop.
+        let (audio_sample_decls, audio_placement_specs) =
+            self.build_audio_clip_placements(beats_per_bar, &track_active);
+        let audio_placements: Vec<String> = audio_placement_specs
+            .iter()
+            .map(|(start_bars, placed)| {
+                format!("{} at beat({})", placed, format_float(start_bars * beats_per_bar))
+            })
+            .collect();
 
         let mut buf = String::new();
 
@@ -2236,6 +2266,16 @@ impl Session {
         };
         let group_volume = |t: &Track| -> f64 { group_of(t).map_or(1.0, |g| g.volume) };
 
+        // Sprint 568: audio clips survive the tempo map. Build the deduped
+        // `sample` decls + strip-carrying placement exprs (same helper the flat
+        // path uses), then route each placement into the segment section it
+        // falls in below. Each is emitted at its song-absolute *musical* beat
+        // (`start_bars * beats_per_bar`); the runtime maps that beat through the
+        // per-section tempo map so a clip placed after a tempo change lands at
+        // the correct wall-clock time.
+        let (audio_sample_decls, audio_placement_specs) =
+            self.build_audio_clip_placements(beats_per_bar, &track_active);
+
         let mut buf = String::new();
 
         // Plugin imports (shared across segments).
@@ -2291,6 +2331,15 @@ impl Session {
             buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, body));
         }
         self.emit_model_graph_synths(&mut buf);
+        // Audio-clip sources: one `sample <id> = <expr>` per distinct source
+        // (deduped by `build_audio_clip_placements`), declared before the
+        // sections that place them. Sprint 568.
+        for (ident, expr) in &audio_sample_decls {
+            buf.push_str(&format!("sample {} = {}\n", ident, expr));
+        }
+        if !audio_sample_decls.is_empty() {
+            buf.push('\n');
+        }
         if metronome {
             buf.push_str(
                 "synth s_metro {\n  out = sine(@pitch) -> adsr(0.001, 0.03, 0.0, 0.02)\n}\n\n",
@@ -2415,9 +2464,27 @@ impl Session {
                 used_section_names.insert(name.clone());
                 name
             };
-            // A segment with no content still needs a body so the song stays
-            // valid; emit a silent placeholder spanning the segment.
-            let body = if seg_section_lines.is_empty() {
+            // Sprint 568: audio-clip placements whose start bar falls in this
+            // segment. Emitted at the song-absolute musical beat (the runtime
+            // maps it through the tempo map); on their OWN body lines, since a
+            // `track + sample` is a type error and can't be `+`-joined.
+            let seg_placements: Vec<String> = audio_placement_specs
+                .iter()
+                .filter(|(sb, _)| *sb >= seg_start_bar - 1e-9 && *sb < seg_end_bar - 1e-9)
+                .map(|(sb, placed)| {
+                    format!("{} at beat({})", placed, format_float(sb * beats_per_bar))
+                })
+                .collect();
+
+            // A segment with no note tracks still needs a `:bars` spacer so its
+            // duration (and therefore the sample/beat position of every LATER
+            // segment) is the segment's true length — not the play_section
+            // fallback (4 bars) that a body of only one-shot placements would
+            // trigger. So the silent placeholder is emitted whenever there are no
+            // note lines, EVEN when audio placements are present; the placements
+            // are then appended on their own lines (a `track + sample` is a type
+            // error and can't be `+`-joined). Sprint 568.
+            let mut body = if seg_section_lines.is_empty() {
                 buf.push_str(&format!(
                     "synth seg{}_s_silent {{\n  out = sine(@pitch)\n}}\n\n\
                      pattern seg{}_p_silent = {{\n  r:{}bars\n}}\n\n\
@@ -2429,6 +2496,15 @@ impl Session {
                 any_section_has_content = true;
                 seg_section_lines.join("\n  + ")
             };
+            if !seg_placements.is_empty() {
+                any_section_has_content = true;
+            }
+            for pl in &seg_placements {
+                if !body.is_empty() {
+                    body.push_str("\n  ");
+                }
+                body.push_str(pl);
+            }
             buf.push_str(&format!(
                 "section {} {{\n  ctx tempo = {}\n  ctx time = {}/{}\n\n  {}\n}}\n\n",
                 seg_name,
@@ -3190,6 +3266,122 @@ mod tests {
             .unwrap_or_else(|e| panic!("render audio clips: {e}\n{lace}"));
         let max_amp = samples.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
         assert!(max_amp > 0.001, "audio clips rendered silent\n{lace}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn segmented_emit_places_audio_clips_round_trips_and_is_idempotent() {
+        // Sprint 568: a session WITH a tempo map takes the segmented emit path.
+        // That path used to silently DROP audio clips. It must now (a) place the
+        // clip at its song-absolute musical beat, (b) route it through the owning
+        // track's strip, and (c) round-trip: import → emit reconstructs the
+        // clip's position + strip and re-emits idempotently.
+        let dir = std::env::temp_dir().join(format!("lovelace_seg_clip_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_test_wav(&dir.join("tone.wav"), 330.0, 0.2);
+
+        let mut s = three_note_session();
+        // Pure-audio track: a single clip placed at bar 2, past a tempo change.
+        s.tracks[0].instrument = "saw(@pitch)".into();
+        s.tracks[0].volume = 0.5;
+        s.tracks[0].clips = vec![Clip {
+            id: 20,
+            start_bars: 2.0,
+            length_bars: 1.0,
+            audio: Some("file(\"tone.wav\")".into()),
+            ..Default::default()
+        }];
+        // A mid-song tempo change (120 → 60 at bar 1) forces the segmented path.
+        s.tempo_changes = vec![TempoChange { bar: 1.0, bpm: 60.0, time_signature: None }];
+
+        let lace = s.to_lace().expect("segmented emit");
+        assert!(lace.contains("ctx tempo = 60"), "expected a segmented tempo section:\n{lace}");
+        assert!(lace.contains("sample clip_0 = file(\"tone.wav\")"), "missing sample decl:\n{lace}");
+        // Song-absolute musical beat: bar 2 * 4 beats/bar = beat 8.
+        assert!(lace.contains("at beat(8"), "clip not placed at musical beat 8:\n{lace}");
+        assert!(lace.contains("clip_0 |> volume(0.5)"), "clip strip missing:\n{lace}");
+
+        let parse = Parser::parse(&lace);
+        assert!(parse.errors.is_empty(), "segmented lace failed to parse: {:?}\n{lace}", parse.errors);
+
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 8.0, channels: 2, rng_seed: None };
+        let samples = lovelace::render_to_samples_with_base(&lace, &dir, &cfg)
+            .unwrap_or_else(|e| panic!("render segmented clip: {e}\n{lace}"));
+        assert!(samples.iter().any(|&x| x.abs() > 0.001), "segmented clip rendered silent\n{lace}");
+
+        // Round-trip import (via the public file entry point).
+        let lace_path = dir.join("session.lace");
+        std::fs::write(&lace_path, &lace).unwrap();
+        let imported = crate::lace_import::import_lace_file(&lace_path).expect("import");
+        let atrack = imported
+            .tracks
+            .iter()
+            .find(|t| t.clips.iter().any(|c| c.audio.is_some()))
+            .expect("audio track reconstructed");
+        assert!((atrack.volume - 0.5).abs() < 1e-6, "clip strip volume lost: {}", atrack.volume);
+        let clip = atrack.clips.iter().find(|c| c.audio.is_some()).unwrap();
+        assert!((clip.start_bars - 2.0).abs() < 1e-6, "clip position lost: {}", clip.start_bars);
+        assert!(
+            imported.tempo_changes.iter().any(|c| (c.bar - 1.0).abs() < 1e-6 && (c.bpm - 60.0).abs() < 1e-6),
+            "tempo change lost across round trip: {:?}",
+            imported.tempo_changes
+        );
+
+        // Idempotent re-emit.
+        let lace2 = imported.to_lace().expect("re-emit");
+        assert!(lace2.contains("at beat(8"), "re-emit lost clip placement:\n{lace2}");
+        assert!(lace2.contains("clip_0 |> volume(0.5)"), "re-emit lost strip:\n{lace2}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_after_tempo_change_starts_at_correct_sample_offset() {
+        // Sprint 568: the runtime maps a one-shot's song-absolute beat through
+        // the section tempo map. A clip at bar 2, with the tempo halved (120→60)
+        // at bar 1, must ONSET at the wall-clock time the tempo map dictates —
+        // not at the song base tempo applied to the whole timeline.
+        let dir = std::env::temp_dir().join(format!("lovelace_seg_onset_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_test_wav(&dir.join("tone.wav"), 330.0, 0.2);
+
+        let mut s = three_note_session();
+        s.tracks[0].instrument = "saw(@pitch)".into();
+        s.tracks[0].clips = vec![Clip {
+            id: 21,
+            start_bars: 2.0,
+            length_bars: 1.0,
+            audio: Some("file(\"tone.wav\")".into()),
+            ..Default::default()
+        }];
+        s.tempo_changes = vec![TempoChange { bar: 1.0, bpm: 60.0, time_signature: None }];
+
+        let lace = s.to_lace().expect("segmented emit");
+        let sr = 44100.0;
+        let cfg = RenderConfig { sample_rate: sr, duration_seconds: 7.0, channels: 2, rng_seed: None };
+        let samples = lovelace::render_to_samples_with_base(&lace, &dir, &cfg)
+            .unwrap_or_else(|e| panic!("render: {e}\n{lace}"));
+
+        // Expected onset from the tempo map:
+        //   bars 0..1 @120bpm: 1 bar * 4 beats * (60/120)s = 2.0 s
+        //   bars 1..2 @ 60bpm: 1 bar * 4 beats * (60/60 )s = 4.0 s
+        //   onset at bar 2               = 6.0 s
+        // The buggy song-base-tempo path would place beat 8 @120bpm = 4.0 s.
+        let expected_onset_s = 6.0_f64;
+        let buggy_onset_s = 4.0_f64;
+
+        let frames = samples.len() / 2;
+        let onset_frame = (0..frames)
+            .find(|&i| samples[i * 2].abs() > 0.02 || samples[i * 2 + 1].abs() > 0.02)
+            .expect("clip never sounded");
+        let onset_s = onset_frame as f64 / sr;
+
+        assert!(
+            (onset_s - expected_onset_s).abs() < 0.05,
+            "clip onset {onset_s:.3}s, expected {expected_onset_s:.3}s from the tempo map \
+             (the pre-568 song-base-tempo bug would place it at {buggy_onset_s:.3}s)\n{lace}"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

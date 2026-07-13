@@ -3855,12 +3855,40 @@ impl VM {
         // which is wrong when two adjacent sections run at different tempos.
         let mut current_sample: u64 = 0;
 
+        // Section tempo map for one-shot scheduling (DAW sprint 568): as we walk
+        // the sections we record each one's start beat, start sample, and the
+        // tempo in force, so a `sample x = …; x at beat(n)` clip placed after a
+        // mid-song tempo change is mapped to the correct wall-clock sample —
+        // instead of being timed at the song's base tempo for the whole
+        // timeline. `cur_beat` accumulates each section's beat-length
+        // (`dur_samples / samples_per_beat` at that section's tempo).
+        let sample_rate = self.audio.as_ref().unwrap().config.sample_rate;
+        let mut timeline: Vec<crate::audio::SectionTiming> = Vec::new();
+        let mut cur_beat: f64 = 0.0;
+
         for section_val in &song.sections {
             let section = match section_val {
                 Value::Section(s) => s.clone(),
                 _ => continue,
             };
+            // Tempo in force for this section: its own `ctx tempo`, else the
+            // song base tempo (a section without an override runs at the song
+            // tempo — play_section restores the tempo after each section).
+            let seg_tempo = section
+                .tempo
+                .as_ref()
+                .and_then(|t| t.as_float())
+                .unwrap_or(song.tempo);
+            let seg_start_sample = current_sample;
+            timeline.push(crate::audio::SectionTiming {
+                start_beat: cur_beat,
+                start_sample: seg_start_sample,
+                tempo: seg_tempo,
+            });
             self.play_section(&section, &mut current_sample)?;
+            let dur_samples = current_sample.saturating_sub(seg_start_sample);
+            let spb = sample_rate * 60.0 / seg_tempo.max(1e-9);
+            cur_beat += dur_samples as f64 / spb.max(1e-9);
         }
 
         // Compute song duration from scheduled events + release tail.
@@ -3874,9 +3902,11 @@ impl VM {
         // therefore be ≤ 0.4 s (< one 0.5 s window) to stay within the allowed
         // budget of one silent tail window.
         let audio = self.audio.as_mut().unwrap();
-        // Turn `x at beat(n)` one-shots into linear voices, timed against the
-        // song's base tempo, and let a trailing clip extend the render.
-        let oneshot_end = audio.prepare_scheduled_oneshots(song.tempo);
+        // Turn `x at beat(n)` one-shots into linear voices, mapping each beat
+        // through the section tempo map so a clip after a tempo change lands at
+        // the right wall-clock sample (sprint 568). With no tempo map the
+        // timeline is linear at the song tempo, reproducing the old behaviour.
+        let oneshot_end = audio.prepare_scheduled_oneshots_mapped(&timeline, song.tempo);
         let last_event = audio.scheduler.last_event_time().max(oneshot_end);
         let release_tail = (audio.config.sample_rate as f64 * 0.4) as u64;
         audio.song_duration_samples = Some(last_event + release_tail);
