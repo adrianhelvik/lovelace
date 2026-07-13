@@ -6,6 +6,14 @@ import Meter from "./Meter";
 
 const DEFAULT_MARKER_COLOR = "#b886e8";
 
+/** `m:ss` elapsed-time label for the recording indicator. */
+function formatElapsed(ms: number): string {
+  const total = Math.floor(ms / 1000);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 const TIME_SIGS: Array<[number, number]> = [
   [2, 4],
   [3, 4],
@@ -54,6 +62,14 @@ interface Props {
   level: { l: number; r: number };
   /** Play↔stop toggle (Space). Stopping rewinds to the start. */
   onPlayStop: () => void;
+  /** True while a microphone capture is in flight. */
+  recording: boolean;
+  /** Whether any track is armed for recording (colours the record button). */
+  recordArmed: boolean;
+  /** Elapsed capture time in ms, for the red indicator's timer. */
+  recordElapsedMs: number;
+  /** Start / stop microphone recording (the transport record button). */
+  onToggleRecord: () => void;
   /** Pause / resume — hold the playhead in place. Mirrors the `P` shortcut. */
   onPauseResume: () => void;
   onToggleLoop: () => void;
@@ -249,6 +265,34 @@ export default function TransportBar(props: Props): JSX.Element {
           }
         >
           {props.state === "paused" ? "Resume" : "Pause"}
+        </button>
+        {/* Record — arms/captures the mic onto the armed track. Red while
+            capturing, with an elapsed timer; a copper dot when merely armed. */}
+        <button
+          class="transport-button flex items-center gap-1.5"
+          classList={{ "transport-button-recording": props.recording }}
+          onClick={props.onToggleRecord}
+          title={
+            props.recording
+              ? "Stop recording — drops the take on the armed track"
+              : props.recordArmed
+                ? "Record onto the armed track (from the playhead)"
+                : "Record — arm a track first (its header menu), or record onto the first track"
+          }
+          aria-label={props.recording ? "stop recording" : "start recording"}
+        >
+          <span
+            class="inline-block w-2 h-2 rounded-full"
+            classList={{
+              "bg-red-500": props.recording,
+              "animate-pulse": props.recording,
+              "bg-(--color-accent)": !props.recording && props.recordArmed,
+              "bg-(--color-text-muted)": !props.recording && !props.recordArmed,
+            }}
+          />
+          <Show when={props.recording} fallback={<span>Rec</span>}>
+            <span class="font-mono tabular text-red-200">{formatElapsed(props.recordElapsedMs)}</span>
+          </Show>
         </button>
         <div class="flex items-center">
           <button

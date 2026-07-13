@@ -159,6 +159,47 @@ export async function readWavPeaks(
   }
 }
 
+/** Input device format reported when microphone capture starts (sprint 567). */
+export interface RecordInfo {
+  sample_rate: number;
+  channels: number;
+}
+
+/** Result of stopping a microphone capture: the written WAV plus what the
+ *  frontend needs to place and size an audio clip. */
+export interface RecordResult {
+  path: string;
+  sample_rate: number;
+  channels: number;
+  duration_secs: number;
+  /** Transport beat where recording began — where the clip should land. */
+  start_beat: number;
+  /** Round-trip latency compensation in ms — currently always 0 (see the
+   *  sprint-567 doc's "Latency" section). */
+  latency_hint_ms: number;
+}
+
+/** Begin capturing from the default microphone. `startBeat` is the transport
+ *  position when recording starts; it rides through to the placed clip. */
+export async function startRecording(startBeat: number): Promise<RecordInfo> {
+  return await invoke<RecordInfo>("start_recording", { startBeat });
+}
+
+/** Stop the in-progress capture and write it to a WAV. `dir` co-locates the
+ *  file with the saved project when available; pass `null` to let the backend
+ *  use its per-user recordings folder. */
+export async function stopRecording(dir: string | null): Promise<RecordResult> {
+  return await invoke<RecordResult>("stop_recording", { dir });
+}
+
+/** Directory portion of a saved project path, for co-locating recordings.
+ *  Returns `null` for an unsaved project (no path) or a bare filename. */
+export function projectDir(path: string | null): string | null {
+  if (!path) return null;
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return slash > 0 ? path.slice(0, slash) : null;
+}
+
 /** Render each (non-folder) track to its own WAV in a folder the user picks.
  *  Returns the written paths, or `null` if the dialog was cancelled. */
 export async function exportStems(

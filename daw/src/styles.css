@@ -123,3 +123,15 @@
   color: #18130a;
   border-color: var(--color-accent-bright);
 }
+/* Microphone recording in progress (sprint 567): a red wash with a soft
+   pulse so it reads as "live" from any view. */
+@utility transport-button-recording {
+  background: color-mix(in srgb, #ef4444 30%, var(--color-panel));
+  border-color: #ef4444;
+  color: #fecaca;
+  animation: transport-rec-pulse 1.4s ease-in-out infinite;
+}
+@keyframes transport-rec-pulse {
+  0%, 100% { border-color: #ef4444; }
+  50% { border-color: #7f1d1d; }
+}

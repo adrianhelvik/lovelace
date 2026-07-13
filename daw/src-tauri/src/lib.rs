@@ -4,10 +4,12 @@ mod midi;
 mod plugins;
 mod project;
 mod recents;
+mod recording;
 mod session;
 
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
 use project::{default_session, ProjectFile, PROJECT_EXTENSION};
+use recording::{RecordInfo, RecordResult, Recorder};
 use serde::Serialize;
 use session::{Session, Track};
 use tauri::{Manager, State};
@@ -450,6 +452,34 @@ fn estimate_duration_seconds(session: &Session) -> f64 {
     secs + 0.5 // small tail for envelope releases
 }
 
+/// Start capturing from the default microphone. `start_beat` is the transport
+/// position (in beats) at the moment recording begins — it rides through to the
+/// clip placed on `stop_recording`. Returns the input device's native format so
+/// the UI can show it. The captured audio is buffered until `stop_recording`.
+#[tauri::command]
+fn start_recording(start_beat: f64, recorder: State<'_, Recorder>) -> Result<RecordInfo, String> {
+    recorder.start(start_beat)
+}
+
+/// Stop the in-progress capture and write it to a WAV. `dir` is where the file
+/// lands — the frontend passes the saved project's folder when there is one, or
+/// falls back to a per-user recordings directory otherwise. Returns the written
+/// path plus the metadata needed to place and size an audio clip.
+#[tauri::command]
+fn stop_recording(dir: Option<String>, recorder: State<'_, Recorder>) -> Result<RecordResult, String> {
+    let dir = match dir {
+        Some(d) if !d.trim().is_empty() => std::path::PathBuf::from(d),
+        _ => default_recordings_dir(),
+    };
+    recorder.stop(&dir)
+}
+
+/// Where recordings go when the project hasn't been saved yet (so there's no
+/// project folder to co-locate them with): a stable per-user scratch folder.
+fn default_recordings_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("lovelace-daw-recordings")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -458,6 +488,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let engine = AudioEngine::new(handle).map_err(|e| e.to_string())?;
             app.manage(engine);
+            app.manage(Recorder::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -481,6 +512,8 @@ pub fn run() {
             import_midi,
             audition_lace,
             import_lace,
+            start_recording,
+            stop_recording,
             plugins::list_plugins,
             recents::recents_get,
             recents::recents_push,

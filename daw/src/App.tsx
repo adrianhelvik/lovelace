@@ -26,11 +26,15 @@ import {
   openProjectAt,
   pickSampleFile,
   pushRecent,
+  projectDir,
   readWavDuration,
   readWavPeaks,
   saveProjectAs,
   saveProjectTo,
+  startRecording,
+  stopRecording,
 } from "./project";
+import { recordedClip } from "./recordingClip";
 import {
   parseSampleEdit,
   nudgeSampleGain,
@@ -200,6 +204,109 @@ export default function App() {
   const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
+
+  // --- Microphone recording (sprint 567) ---------------------------------
+  // `armedTrackId` is the track a fresh recording lands on; `recording` is
+  // true while a capture is in flight; `recordElapsedMs` drives the red
+  // transport indicator's timer. The capture runs in the Tauri backend; here
+  // we only track the arm target, the wall-clock elapsed time, and (on stop)
+  // turn the returned WAV into an audio clip.
+  const [armedTrackId, setArmedTrackId] = createSignal<number | null>(null);
+  const [recording, setRecording] = createSignal(false);
+  const [recordElapsedMs, setRecordElapsedMs] = createSignal(0);
+  let recordStartMs = 0;
+  let recordTimer: ReturnType<typeof setInterval> | undefined;
+  onCleanup(() => {
+    if (recordTimer !== undefined) clearInterval(recordTimer);
+  });
+
+  /** Toggle the record-arm on a track. Arming a track auto-selects it as the
+   *  recording target; re-arming the armed track disarms it. Only one track is
+   *  armed at a time (mirrors most DAWs' default single-input behaviour). */
+  function handleToggleRecordArm(trackId: number) {
+    setArmedTrackId((cur) => (cur === trackId ? null : trackId));
+  }
+
+  /** Transport record button. Starts a capture on the armed track (falling
+   *  back to the first non-group track if none is armed), timestamping the
+   *  start against the transport clock so the take lands where the playhead
+   *  was. If a capture is already running, stops it and drops the resulting
+   *  WAV onto the armed track as an audio clip. */
+  async function handleToggleRecord() {
+    const s = session();
+    if (!s) return;
+    if (recording()) {
+      await stopRecordingAndPlace();
+      return;
+    }
+    // Choose (and remember) the arm target.
+    let target = armedTrackId();
+    if (target == null || !s.tracks.some((t) => t.id === target && !t.is_group)) {
+      target = s.tracks.find((t) => !t.is_group)?.id ?? null;
+      if (target != null) setArmedTrackId(target);
+    }
+    if (target == null) {
+      showToast("No track to record onto — add an audio track first", "warn");
+      return;
+    }
+    const startBeat = transport.positionBeats(bpm());
+    try {
+      await startRecording(startBeat);
+    } catch (e) {
+      showToast(`Couldn't start recording: ${String(e)}`, "error", 6000);
+      return;
+    }
+    // Punch-in: if the transport is stopped, start playback so the take is
+    // captured against a moving clock (existing material plays underneath).
+    if (transport.state() !== "playing") {
+      void transport.play(s);
+    }
+    recordStartMs = performance.now();
+    setRecordElapsedMs(0);
+    setRecording(true);
+    recordTimer = setInterval(() => setRecordElapsedMs(performance.now() - recordStartMs), 100);
+  }
+
+  async function stopRecordingAndPlace() {
+    if (recordTimer !== undefined) {
+      clearInterval(recordTimer);
+      recordTimer = undefined;
+    }
+    setRecording(false);
+    const s = session();
+    let result;
+    try {
+      result = await stopRecording(projectDir(projectPath()));
+    } catch (e) {
+      showToast(`Recording failed: ${String(e)}`, "error", 6000);
+      return;
+    }
+    if (!s) return;
+    const target = armedTrackId() ?? s.tracks.find((t) => !t.is_group)?.id ?? null;
+    if (target == null) return;
+    if (result.duration_secs <= 0) {
+      showToast("Recording captured no audio", "warn");
+      return;
+    }
+    const bpb = s.time_signature[0];
+    const newId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const clip = recordedClip(newId, result, s.bpm, bpb);
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              t.id === target ? { ...t, clips: [...t.clips, clip] } : t,
+            ),
+          }
+        : cur,
+    );
+    selectClips([newId]);
+    transport.invalidateRender();
+    void maybeFetchClipPeaks(newId, clip.audio!);
+    showToast(`Recorded ${result.duration_secs.toFixed(1)}s take`, "info");
+  }
 
   /** Cached waveform thumbnails per track id, keyed by the file path so a
    *  re-pick refetches. Populated on session load + after every sample
@@ -5559,6 +5666,10 @@ export default function App() {
         masterVolume={masterVolume()}
         swing={swing()}
         level={transport.level()}
+        recording={recording()}
+        recordArmed={armedTrackId() != null}
+        recordElapsedMs={recordElapsedMs()}
+        onToggleRecord={() => void handleToggleRecord()}
         onPlayStop={handlePlayStop}
         onPauseResume={() => {
           void (async () => {
@@ -5740,6 +5851,8 @@ export default function App() {
                 onOpenLibrary={(trackId) => setLibraryTrackId(trackId)}
                 onLoadSample={handleLoadSampleAsInstrument}
                 onAddAudioClip={handleAddAudioClip}
+                armedTrackId={armedTrackId()}
+                onToggleRecordArm={handleToggleRecordArm}
                 onOpenEffectRack={(trackId) => setEffectRackTrackId(trackId)}
                 onChangeVolume={handleChangeVolume}
                 onChangePan={handleChangePan}

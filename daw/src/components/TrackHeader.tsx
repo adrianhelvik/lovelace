@@ -68,6 +68,10 @@ interface Props {
    *  to this track at the playhead — distinct from `onLoadSample`, which makes
    *  the WAV the track's note-triggered instrument. */
   onAddAudioClip: () => void;
+  /** Whether this track is armed for microphone recording (sprint 567). */
+  recordArmed: boolean;
+  /** Toggle the record-arm on this track. */
+  onToggleRecordArm: () => void;
   onOpenEffectRack: () => void;
   onChangeVolume: (next: number) => void;
   onChangePan: (next: number) => void;
@@ -316,6 +320,11 @@ export default function TrackHeader(props: Props): JSX.Element {
         "Add audio clip…",
         () => props.onAddAudioClip(),
         { hint: "WAV → timeline" },
+      ),
+      !multi && menuItem(
+        props.recordArmed ? "Disarm recording" : "Arm for recording",
+        () => props.onToggleRecordArm(),
+        { hint: props.recordArmed ? "● armed" : "mic → clip" },
       ),
       // Warp controls — only for a single sample track. `pitch` transposes the
       // clip without changing its length; `stretch` fits it to tempo without

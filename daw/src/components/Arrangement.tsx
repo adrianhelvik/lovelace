@@ -90,6 +90,9 @@ interface Props {
   onOpenLibrary: (trackId: number) => void;
   onLoadSample: (trackId: number) => void;
   onAddAudioClip: (trackId: number) => void;
+  /** Which track (if any) is armed for microphone recording (sprint 567). */
+  armedTrackId: number | null;
+  onToggleRecordArm: (trackId: number) => void;
   onOpenEffectRack: (trackId: number) => void;
   onChangeVolume: (trackId: number, volume: number) => void;
   onChangePan: (trackId: number, pan: number) => void;
@@ -459,6 +462,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         onOpenLibrary={() => props.onOpenLibrary(track.id)}
                         onLoadSample={() => props.onLoadSample(track.id)}
                         onAddAudioClip={() => props.onAddAudioClip(track.id)}
+                        recordArmed={props.armedTrackId === track.id}
+                        onToggleRecordArm={() => props.onToggleRecordArm(track.id)}
                         onOpenEffectRack={() => props.onOpenEffectRack(track.id)}
                         onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
                         onChangePan={(p) => props.onChangePan(track.id, p)}

@@ -1,0 +1,59 @@
+//! Pure geometry for turning a finished microphone capture into an audio clip
+//! (sprint 567). Kept free of Tauri/Solid so the placement math is unit-tested
+//! in isolation — the same reason `audioTrim.ts` exists.
+
+import type { RecordResult } from "./project";
+import type { Clip } from "./types";
+
+/** Escape a filesystem path for embedding inside a `file("…")` Lovelace
+ *  expression: backslashes first, then double-quotes. Mirrors the escaping
+ *  `App.handleAddAudioClip` does for an imported WAV. */
+export function escapeAudioPath(path: string): string {
+  return path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+/** The `file("…")` audio expression for a recorded WAV. */
+export function recordedAudioExpr(path: string): string {
+  return `file("${escapeAudioPath(path)}")`;
+}
+
+/** Filename (no directory, no extension) of a path, for the clip's name. */
+export function baseName(path: string): string {
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return (slash >= 0 ? path.slice(slash + 1) : path).replace(/\.[^.]+$/, "");
+}
+
+/** Build the audio clip for a finished capture: it starts at the transport
+ *  beat where recording began (converted to bars) and is exactly as long as
+ *  the recorded audio, so its waveform fills the clip — matching how an
+ *  imported WAV clip is sized.
+ *
+ *  Latency: `start_beat` is taken verbatim from the transport clock at the
+ *  moment recording started; `latency_hint_ms` (currently 0) is subtracted
+ *  from the start when non-zero, the single documented hook for a future
+ *  round-trip-latency calibration pass (see the sprint doc).
+ */
+export function recordedClip(
+  id: number,
+  result: RecordResult,
+  bpm: number,
+  beatsPerBar: number,
+): Clip {
+  const secPerBeat = bpm > 0 ? 60 / bpm : 0.5;
+  const latencyBeats =
+    secPerBeat > 0 ? (result.latency_hint_ms / 1000) / secPerBeat : 0;
+  const startBeat = Math.max(0, result.start_beat - latencyBeats);
+  const startBars = beatsPerBar > 0 ? startBeat / beatsPerBar : 0;
+  const lengthBeats =
+    secPerBeat > 0 ? result.duration_secs / secPerBeat : 0;
+  const lengthBars =
+    beatsPerBar > 0 ? Math.max(0.25, lengthBeats / beatsPerBar) : 1;
+  return {
+    id,
+    start_bars: startBars,
+    length_bars: lengthBars,
+    notes: [],
+    audio: recordedAudioExpr(result.path),
+    name: baseName(result.path),
+  };
+}
