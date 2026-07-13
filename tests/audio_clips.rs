@@ -230,6 +230,42 @@ fn clip_strip_lpf_insert_attenuates_high_frequency_end_to_end() {
 }
 
 #[test]
+fn clip_fx_rack_chain_before_fader_end_to_end() {
+    // Sprint 566: the exact chain the DAW emitter writes for an audio track
+    // with an FX rack + fader — multiple `|> fx(..)` inserts BEFORE
+    // `|> volume/pan`. It must parse, render, and audibly filter the clip (the
+    // 300 Hz LPF crushes a 4 kHz tone even through the following reverb + fader).
+    let dir = temp_dir("rack_chain");
+    write_sine_wav(&dir, "bright.wav", 4000.0, 0.5);
+    let cfg = RenderConfig { sample_rate: SR, duration_seconds: 1.0, channels: 2, rng_seed: None };
+
+    let dry = "sample v = file(\"bright.wav\")\n\
+               song s { section m { v at beat(0) } }\n\
+               play(s)\n";
+    let dry_rms = window_rms(
+        &render_to_samples_with_base(dry, &dir, &cfg).expect("render dry"),
+        0.05,
+        0.4,
+    );
+
+    let wet = "sample v = file(\"bright.wav\")\n\
+               song s { section m { \
+               (v |> lpf(300, 0.4) |> reverb(0.6, 0.5, 0.3) |> volume(0.8) |> pan(-0.3)) at beat(0) } }\n\
+               play(s)\n";
+    let wet_rms = window_rms(
+        &render_to_samples_with_base(wet, &dir, &cfg).expect("render wet"),
+        0.05,
+        0.4,
+    );
+
+    assert!(dry_rms > 0.01, "sanity: dry bright clip audible, got {dry_rms}");
+    assert!(
+        wet_rms < dry_rms * 0.5,
+        "rack (lpf→reverb→fader) should attenuate a 4 kHz clip: dry={dry_rms} wet={wet_rms}"
+    );
+}
+
+#[test]
 fn bare_clip_unchanged_by_sprint_565() {
     // Backward-compatibility guard: a clip with NO strip must render exactly as
     // before — audible at its position, silent elsewhere.

@@ -1545,15 +1545,27 @@ impl Session {
                     id
                 };
                 let start_beats = c.start_bars * beats_per_bar;
-                // Sprint 565: route the clip through its owning track's channel
-                // strip. A non-unity volume / non-centre pan is emitted as a
-                // `|> volume(..) |> pan(..)` chain on the placement so the
-                // runtime renders the one-shot through that strip (its owning
-                // track's volume + pan), preserving the clip's stereo image.
-                // A default track (volume 1, pan 0) emits the bare placement, so
-                // strip-free projects round-trip byte-identically. (Track FX on
-                // audio clips are a documented follow-up — see the sprint doc.)
+                // Sprint 565/566: route the clip through its owning track's
+                // channel strip. The track's insert FX rack, then a non-unity
+                // volume, then a non-centre pan are emitted as a
+                // `|> fx(..) … |> volume(..) |> pan(..)` chain on the placement
+                // so the runtime renders the one-shot through that strip. The
+                // ordering mirrors the engine's one-shot loop
+                // (`src/audio/mod.rs`): per-channel inserts first, THEN the
+                // volume·pan fader — so the emitted `|> fx` pipes precede
+                // `|> volume/pan`. Every enabled effect in the rack becomes an
+                // insert (`Sample |> <effect Signal>` folds onto
+                // `strip.inserts` in the VM); each effect is the same
+                // `kind(p1, p2, …)` call a synth track emits, so parameter
+                // mapping is identical. A default track (no FX, volume 1, pan 0)
+                // still emits the bare placement, so strip-free projects
+                // round-trip byte-identically.
                 let mut chain = ident.clone();
+                if !t.fx_bypass {
+                    for fx in self.track_effects(t).iter().filter(|fx| fx.enabled) {
+                        chain = format!("{} |> {}", chain, fx.to_call(beats_per_bar));
+                    }
+                }
                 if (t.volume - 1.0).abs() > f64::EPSILON {
                     chain = format!("{} |> volume({})", chain, format_float(t.volume));
                 }
@@ -3178,6 +3190,66 @@ mod tests {
             .unwrap_or_else(|e| panic!("render audio clips: {e}\n{lace}"));
         let max_amp = samples.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
         assert!(max_amp > 0.001, "audio clips rendered silent\n{lace}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_track_fx_rack_serialises_onto_clips_and_changes_the_sound() {
+        // Sprint 566: a pure-audio track's FX rack must serialise as `|> fx(..)`
+        // inserts on its clip placement — BEFORE the `|> volume/pan` fader
+        // (matching the engine's insert→fader one-shot flow) — and must audibly
+        // change the rendered clip. Here a bright 4 kHz clip through a 400 Hz LPF
+        // insert renders far quieter than the dry clip.
+        let dir = std::env::temp_dir().join(format!("lovelace_emit_clipfx_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_test_wav(&dir.join("bright.wav"), 4000.0, 0.4);
+
+        let mut s = three_note_session();
+        s.tracks[0].clips = vec![Clip {
+            id: 30,
+            start_bars: 0.0,
+            length_bars: 1.0,
+            audio: Some("file(\"bright.wav\")".into()),
+            ..Default::default()
+        }];
+        s.tracks[0].volume = 0.8;
+        s.tracks[0].pan = -0.3;
+        s.tracks[0].effects = vec![
+            EffectSpec { kind: "lpf".into(), params: vec![400.0, 0.4], ..Default::default() },
+            EffectSpec { kind: "reverb".into(), params: vec![0.6, 0.5, 0.3], ..Default::default() },
+        ];
+
+        let lace = s.to_lace().expect("emit clip fx");
+        // Inserts precede the fader on the placement line.
+        let line = lace.lines().find(|l| l.contains("|> lpf")).expect("clip fx line");
+        let (ilpf, irev, ivol, ipan) = (
+            line.find("|> lpf").unwrap(),
+            line.find("|> reverb").unwrap(),
+            line.find("|> volume").unwrap(),
+            line.find("|> pan").unwrap(),
+        );
+        assert!(ilpf < irev && irev < ivol && ivol < ipan, "insert→fader order wrong:\n{line}");
+        // A pure-audio track must not emit its instrument as a synth.
+        assert!(!lace.contains("lpf(1000, 0.5)"), "pure-audio track must not emit its instrument:\n{lace}");
+
+        let parse = Parser::parse(&lace);
+        assert!(parse.errors.is_empty(), "emitted lace failed to parse: {:?}\n{lace}", parse.errors);
+
+        // Dry reference: same clip, empty rack (volume/pan kept).
+        let mut dry = s.clone();
+        dry.tracks[0].effects.clear();
+        let dry_lace = dry.to_lace().expect("emit dry");
+
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None };
+        let wet = lovelace::render_to_samples_with_base(&lace, &dir, &cfg)
+            .unwrap_or_else(|e| panic!("render wet: {e}\n{lace}"));
+        let dry_s = lovelace::render_to_samples_with_base(&dry_lace, &dir, &cfg)
+            .unwrap_or_else(|e| panic!("render dry: {e}\n{dry_lace}"));
+        let peak = |v: &[f32]| v.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+        let (wet_p, dry_p) = (peak(&wet), peak(&dry_s));
+        assert!(dry_p > 0.001, "dry clip rendered silent");
+        // The 400 Hz LPF must crush a 4 kHz clip well below the dry peak.
+        assert!(wet_p < dry_p * 0.5, "FX rack didn't reach the clip: wet {wet_p} vs dry {dry_p}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

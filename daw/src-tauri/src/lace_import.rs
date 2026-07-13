@@ -442,8 +442,8 @@ impl<'a> Importer<'a> {
         // Audio-clip placements (`<sample> at beat(n)`) discovered while walking
         // sections: (sample name, absolute start bars). Built into audio tracks
         // after the walk so they don't disturb the note-track machinery.
-        // (sample name, absolute start bars, track volume, track pan).
-        let mut audio_recs: Vec<(String, f64, f64, f64)> = Vec::new();
+        // (sample name, absolute start bars, track volume, track pan, track FX).
+        let mut audio_recs: Vec<(String, f64, f64, f64, Vec<EffectSpec>)> = Vec::new();
         let mut current_bars: f64 = 0.0;
         // Tier 2.2: authored sections, accumulated as we walk the song order.
         // Each becomes a `Section { name, start_bar, length_bars,
@@ -547,10 +547,10 @@ impl<'a> Importer<'a> {
                 // section-body statement (NOT `+`-joined). Capture it and skip
                 // the track-ref machinery. `beat(n)` is song-start-relative, so
                 // start_bars is absolute, not section-relative.
-                if let Some((sample_name, beats, volume, pan)) =
+                if let Some((sample_name, beats, volume, pan, fx)) =
                     self.match_sample_placement(&content_expr.node, beats_per_bar)
                 {
-                    audio_recs.push((sample_name.to_string(), beats / beats_per_bar, volume, pan));
+                    audio_recs.push((sample_name.to_string(), beats / beats_per_bar, volume, pan, fx));
                     continue;
                 }
                 flatten_section_sum(&content_expr.node, &mut ref_exprs);
@@ -761,7 +761,7 @@ impl<'a> Importer<'a> {
         // defaults to 1 (the WAV's true length isn't known without loading it;
         // it isn't emitted for audio clips, so the round trip is unaffected).
         let mut audio_track_index: HashMap<String, usize> = HashMap::new();
-        for (name, start_bars, volume, pan) in audio_recs {
+        for (name, start_bars, volume, pan, fx) in audio_recs {
             let src = self.sample_sources.get(&name).cloned().unwrap_or_default();
             let idx = match audio_track_index.get(&name) {
                 Some(&i) => i,
@@ -773,6 +773,10 @@ impl<'a> Importer<'a> {
                     // mixer reflects (and re-emits) them.
                     track.volume = volume;
                     track.pan = pan;
+                    // Sprint 566: the placement's `|> fx(..)` inserts (peeled in
+                    // emit order) become the audio track's effects rack, so the
+                    // mixer's FX rack reflects (and re-emits) them.
+                    track.effects = fx;
                     daw_tracks.push(track);
                     audio_track_index.insert(name.clone(), i);
                     i
@@ -1149,16 +1153,24 @@ impl<'a> Importer<'a> {
         &self,
         expr: &'e Expr,
         beats_per_bar: f64,
-    ) -> Option<(&'e str, f64, f64, f64)> {
+    ) -> Option<(&'e str, f64, f64, f64, Vec<EffectSpec>)> {
         use lovelace::ast::BinaryOp;
         let Expr::At { expr: inner, time } = expr else {
             return None;
         };
-        // Unwrap an optional `( … )` and any `|> volume/pan(..)` chain, peeling
-        // from the outermost transform inward to the bare sample ident.
+        // Unwrap an optional `( … )` and the `|> fx(..) … |> volume(..) |>
+        // pan(..)` channel-strip chain, peeling from the outermost transform
+        // inward to the bare sample ident. The emitter writes inserts first,
+        // then volume, then pan — so walking outermost→innermost we see pan and
+        // volume first, then the FX rack in reverse order. Anything that isn't
+        // `volume`/`pan` is treated as an insert effect (sprint 566); its call
+        // is captured as an `EffectSpec` exactly like a synth track's `-> fx`
+        // chain, so the FX rack round-trips.
         let mut node = &inner.node;
         let mut volume = 1.0f64;
         let mut pan = 0.0f64;
+        // Collected reversed (outermost-first); reversed back to emit order below.
+        let mut fx_rev: Vec<EffectSpec> = Vec::new();
         loop {
             match node {
                 Expr::Paren(p) => node = &p.node,
@@ -1174,9 +1186,25 @@ impl<'a> Importer<'a> {
                         Some("pan") => {
                             pan = args.first().and_then(|a| self.eval_numeric(&a.value.node))?;
                         }
-                        // Any other pipe transform isn't a recognised clip strip
-                        // — leave placement handling to the note-track path.
-                        _ => return None,
+                        // Any other pipe call is an insert effect in the clip's
+                        // channel strip: capture its positional numeric args as
+                        // an EffectSpec (named args dropped — the DAW rack is
+                        // positional), mirroring `collect_effect_calls` for the
+                        // synth `-> fx` path.
+                        Some(kind) => {
+                            let params: Vec<f64> = args
+                                .iter()
+                                .filter(|a| a.name.is_none())
+                                .filter_map(|a| self.eval_numeric(&a.value.node))
+                                .collect();
+                            fx_rev.push(EffectSpec {
+                                kind: kind.to_string(),
+                                params,
+                                enabled: true,
+                                param_automation: HashMap::new(),
+                            });
+                        }
+                        None => return None,
                     }
                     node = &left.node;
                 }
@@ -1188,7 +1216,8 @@ impl<'a> Importer<'a> {
             return None;
         }
         let beats = self.time_to_beats(&time.node, beats_per_bar)?;
-        Some((name, beats, volume, pan))
+        fx_rev.reverse();
+        Some((name, beats, volume, pan, fx_rev))
     }
 
     /// Build a pure-audio Track (empty instrument; holds only audio clips).
@@ -3700,6 +3729,81 @@ play(demo)
             .expect("vox audio track (round 2)");
         assert!((vox2.volume - 0.5).abs() < 1e-9, "round-2 volume = {}", vox2.volume);
         assert!((vox2.pan - (-0.3)).abs() < 1e-9, "round-2 pan = {}", vox2.pan);
+    }
+
+    #[test]
+    fn audio_clip_fx_rack_round_trips() {
+        // Sprint 566: an audio track's FX rack serialises as `|> fx(..)` inserts
+        // on its clip placements — inserts BEFORE volume/pan (mirroring the
+        // engine's insert→fader flow). Import must peel those inserts back into
+        // the track's `effects` rack (in emit order), and a re-emit must
+        // reproduce the same chain. A bare placement stays FX-free.
+        let src = "sample clip_0 = file(\"vox.wav\")\n\
+                   sample clip_1 = file(\"drum.wav\")\n\
+                   section main {\n\
+                     (clip_0 |> lpf(2000, 0.4) |> reverb(0.6, 0.5, 0.3) |> volume(0.8) |> pan(-0.3)) at beat(0)\n\
+                     clip_1 at beat(4)\n\
+                   }\n\
+                   song s { structure { main } }\n\
+                   play(s)\n";
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "parse: {:?}", parse.errors);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+
+        // The FX-carrying clip's track picks up the rack, in emit order, plus
+        // its volume/pan.
+        let vox = session
+            .tracks
+            .iter()
+            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")")))
+            .expect("vox audio track");
+        assert_eq!(
+            vox.effects.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+            vec!["lpf", "reverb"],
+            "FX rack should peel back in emit order",
+        );
+        assert_eq!(vox.effects[0].params, vec![2000.0, 0.4]);
+        assert_eq!(vox.effects[1].params, vec![0.6, 0.5, 0.3]);
+        assert!(vox.effects.iter().all(|e| e.enabled));
+        assert!((vox.volume - 0.8).abs() < 1e-9);
+        assert!((vox.pan - (-0.3)).abs() < 1e-9);
+
+        // The bare clip's track keeps an empty rack.
+        let drum = session
+            .tracks
+            .iter()
+            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"drum.wav\")")))
+            .expect("drum audio track");
+        assert!(drum.effects.is_empty(), "bare clip should have no FX");
+
+        // Re-emit reproduces the inserts BEFORE the volume/pan fader on the vox
+        // placement, and re-parses cleanly.
+        let lace = session.to_lace().expect("emit");
+        let vox_line = lace
+            .lines()
+            .find(|l| l.contains("|> lpf"))
+            .expect("emitted vox placement line");
+        let ilpf = vox_line.find("|> lpf").unwrap();
+        let irev = vox_line.find("|> reverb").unwrap();
+        let ivol = vox_line.find("|> volume").unwrap();
+        let ipan = vox_line.find("|> pan").unwrap();
+        assert!(ilpf < irev && irev < ivol && ivol < ipan, "insert→fader order wrong:\n{vox_line}");
+        let reparse = lovelace::Parser::parse(&lace);
+        assert!(reparse.errors.is_empty(), "re-emit failed to parse: {:?}\n{lace}", reparse.errors);
+
+        // Idempotent: importing the re-emitted lace yields the same rack.
+        let session2 = Importer::new(&lace).import(&reparse.ast.unwrap()).unwrap();
+        let vox2 = session2
+            .tracks
+            .iter()
+            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")")))
+            .expect("vox audio track (round 2)");
+        assert_eq!(
+            vox2.effects.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+            vec!["lpf", "reverb"],
+        );
+        assert_eq!(vox2.effects[0].params, vec![2000.0, 0.4]);
+        assert_eq!(vox2.effects[1].params, vec![0.6, 0.5, 0.3]);
     }
 
     #[test]
