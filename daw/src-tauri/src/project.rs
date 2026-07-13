@@ -129,7 +129,6 @@ fn fx(kind: &str, params: &[f64]) -> EffectSpec {
 /// pump on the pad. Rich enough to say "this DAW can DO that", small enough to
 /// stay an inviting starting point. See planning/sprint-583-default-song-banger.md.
 pub fn default_session() -> Session {
-    use std::collections::HashMap;
 
     // ── Chord tones (MIDI). Progression Fm – D♭ – A♭ – E♭, one chord per bar.
     // Pad: three-note voicings, whole notes, over a 4-bar (16-beat) loop.
