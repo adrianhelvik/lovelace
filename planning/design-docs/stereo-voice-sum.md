@@ -84,3 +84,45 @@ buses" sprint**: render voice pools *pre-graph* into two `InjectableNode`s (the
 existing drum-injection idiom) so L and R reach the bus's separate summing nodes
 and the in-graph duck scales both — a real lifecycle change on the synth hot
 path, deliberately out of scope here.
+
+### What implementation revealed (sprint 593 — stereo through buses)
+
+The dual-`InjectableNode` render landed and closed the bus-feed width hole. A
+bare spread supersaw now measures side/mid **within 1 dB of its −6.47 dB
+direct-to-master reference once bus-routed** (was −∞ dB), and the default song
+collapsed to **one** wide supersaw on `pad_bus` with the duck intact.
+
+What the drum idiom did / didn't carry, precisely:
+
+- **The pool stays a graph node; it is just driven pre-graph.** The stop-case
+  the brief feared (the pool lifecycle can't survive pre-graph injection) did
+  **not** materialise. Rather than move the pool out of the graph, a
+  `VoicePoolNode` routed to a bus is flagged `external`: the engine drives it
+  once via a new `Processor::render_external_stereo(ctx)` in a pre-graph pass
+  (right after the drum-injection pass) and its in-graph `process` becomes a
+  no-op so voices never step twice. Note dispatch, `active_count`, and voice
+  stealing all keep flowing through the same graph node unchanged — so live
+  SwapBuffer/ExtendBuffer playback and voice allocation were untouched.
+- **The bus feed reuses the engine's mid/side law verbatim.** The pre-graph pass
+  folds the pool's L/R into `out_l = (mid·cpₗ + side)·vol`,
+  `out_r = (mid·cpᵣ − side)·vol` (send scales on top) — the same law as the 592
+  direct fast path. So a centred voice has `side = 0` ⇒ `out = mid·cp·vol`,
+  **byte-compatible with the pre-593 mono bus split**; only genuinely-wide
+  sources gain side energy. This is *why* the frozen known-bad pin did not move
+  (its bus-routed pad has post-pool FX ⇒ mono chain ⇒ falls through to the
+  legacy split anyway; and even a pure-pool centred pad is level-identical).
+- **The FX-chain width trap, resolved on the bus not the track.** A pure-pool
+  track is the *only* thing that carries width to a bus: the moment a track has
+  post-pool FX, its `track_output_node` is a mono-per-node chain tail and width
+  is already gone, so those tracks correctly keep the legacy mono split. The
+  product answer for the default pad was therefore to move its lpf/chorus/reverb
+  **onto `pad_bus`**, whose FX run per channel (L in the graph, R on the cloned
+  `bus_fx_right`) and so preserve — even add to — the width.
+- **The duck was free.** Because both L and R land in the in-graph bus, the
+  existing shared-envelope duck (`Ducker` on L, `DuckerSlave` on R) scales them
+  identically; ducking pumps level with no image shift, no new wiring.
+- **The 591 shim retired for this path.** `per_voice_pan` now holds for
+  bus-routed pure-pool tracks (non-empty `stereo_bus_inject`); their per-note
+  pan rides each voice instead of mutating track pan. The shim survives only for
+  post-pool-FX bus tracks (mono split) and drums (no pool) — where width can't
+  travel regardless.
