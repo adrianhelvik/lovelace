@@ -256,29 +256,22 @@ pub fn default_session() -> Session {
     // ── Tracks. Each track plays only where it has clips, so the flat timeline
     // itself is the arrangement: pad+arp from bar 0, drums from bar 2, bass from
     // bar 4, lead hook from bar 8 — an intro that grows into a full drop.
-    // Width by double-tracking: the pad is TWO supersaw layers playing the same
-    // voicing, hard-panned left and right with slightly different voice counts
-    // and detune so their (independently phase-randomised) waveforms and reverb
-    // tails decorrelate — the classic hard-panned double-track that produces real
-    // stereo width without a Haas comb on the master (Owsinski, *The Mixing
-    // Engineer's Handbook*, 4e, ch. "Stereo & Width"; Izhaki, *Mixing Audio*, 2e
-    // §16 on decorrelation). Both feed `pad_bus`, so the kick still ducks the
-    // whole pad. The supersaw primitive is itself stereo-capable per voice (see
-    // `SuperSaw::process`), but the DAW's mono simple-chain render collapses that
-    // to the track's pan position — so width lives at the arrangement layer here.
-    let mut pad_l = base_track(3, "Pad L", "supersaw(@pitch, 7, 16, 0.85)");
-    pad_l.effects = vec![fx("lpf", &[2400.0, 0.2]), fx("chorus", &[0.3, 5.0, 0.3]), fx("reverb", &[0.7, 0.25, 0.22])];
-    pad_l.color = Some("#6a8cc7".into());
-    pad_l.volume = 0.6; // the duck pumps from here (was the old pump's baseline)
-    pad_l.pan = -0.85;
-    pad_l.clips = vec![clip(30, 0.0, 16.0, true, pad_notes.clone())];
-
-    let mut pad_r = base_track(7, "Pad R", "supersaw(@pitch, 6, 23, 0.85)");
-    pad_r.effects = vec![fx("lpf", &[2400.0, 0.2]), fx("chorus", &[0.27, 6.5, 0.3]), fx("reverb", &[0.7, 0.28, 0.22])];
-    pad_r.color = Some("#6a8cc7".into());
-    pad_r.volume = 0.6;
-    pad_r.pan = 0.85;
-    pad_r.clips = vec![clip(31, 0.0, 16.0, true, pad_notes)];
+    // Width from ONE wide supersaw (sprint 593). The pad is a single spread
+    // supersaw whose detuned voices render a genuinely decorrelated L/R image
+    // per voice (`SuperSaw::process` with spread), and — now that stereo
+    // survives a bus (dual-inject, sprint 593) — that width reaches `pad_bus`
+    // intact instead of collapsing to the track pan. The pad's tone-shaping and
+    // space (lpf/chorus/reverb) live on the BUS, whose FX run per channel (L in
+    // the graph, R on the cloned `bus_fx_right`), so they preserve and even add
+    // to the width rather than folding it. One track, one bus, one duck — the
+    // sprint-586 doubled hard-panned workaround retired. (Owsinski, *The Mixing
+    // Engineer's Handbook*, 4e, "Stereo & Width"; Izhaki, *Mixing Audio*, 2e §16
+    // on decorrelation.)
+    let mut pad = base_track(3, "Pad", "supersaw(@pitch, 9, 20, 0.9)");
+    pad.color = Some("#6a8cc7".into());
+    pad.volume = 0.55; // the duck pumps from here (bus carries the tone/space FX)
+    pad.pan = 0.0;
+    pad.clips = vec![clip(30, 0.0, 16.0, true, pad_notes)];
 
     let mut arp = base_track(5, "Arp", "saw(@pitch)");
     arp.effects = vec![fx("hpf", &[480.0, 0.1]), fx("delay", &[0.1814, 0.3, 0.22]), fx("reverb", &[0.5, 0.3, 0.16])];
@@ -343,10 +336,13 @@ pub fn default_session() -> Session {
         sections: Vec::new(),
         // Kick and pad each get a bus so the pad can be sidechained to the kick.
         // Routing a track to a bus removes it from the direct master sum, so
-        // these don't double-count. Track ids: kick = 1, pad L = 3, pad R = 7.
+        // these don't double-count. Track ids: kick = 1, pad = 3.
+        // The pad's tone/space FX live on `pad_bus` (not the track) so they run
+        // per channel and preserve the wide supersaw's stereo image through the
+        // bus (sprint 593); the duck ducks the whole bus after the FX.
         buses: vec![
             Bus { id: 1, name: "kick_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false },
-            Bus { id: 2, name: "pad_bus".into(), inputs: vec![3, 7], effects: vec![], source: None, modified: false },
+            Bus { id: 2, name: "pad_bus".into(), inputs: vec![3], effects: vec![fx("lpf", &[2400.0, 0.2]), fx("chorus", &[0.3, 5.0, 0.3]), fx("reverb", &[0.7, 0.26, 0.22])], source: None, modified: false },
         ],
         master_mix: Vec::new(),
         // The house pump: the kick bus ducks the pad bus −8 dB, 4 ms attack,
@@ -362,7 +358,7 @@ pub fn default_session() -> Session {
         }],
         graph_synths: Vec::new(),
         master_automation: std::collections::HashMap::new(),
-        tracks: vec![kick, bass, sub, pad_l, pad_r, lead, arp, hats],
+        tracks: vec![kick, bass, sub, pad, lead, arp, hats],
     }
 }
 
@@ -582,6 +578,23 @@ mod tests {
         if let Ok(out) = std::env::var("LACE_EMIT_OUT") {
             let lace = default_session().to_lace().unwrap();
             std::fs::write(out, lace).unwrap();
+        }
+    }
+
+    /// Not a real test — renders the default song to a WAV at `WAV_EMIT_OUT`
+    /// when set, so the composition can be auditioned (sprint 593 fresh WAV).
+    #[test]
+    fn dump_default_wav() {
+        if let Ok(out) = std::env::var("WAV_EMIT_OUT") {
+            let lace = default_session().to_lace().unwrap();
+            let cfg = lovelace::RenderConfig {
+                sample_rate: 44_100.0,
+                duration_seconds: 1.0, // extended to the full scheduled tail
+                channels: 2,
+                rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
+            };
+            let samples = lovelace::render_to_samples(&lace, &cfg).expect("render");
+            lovelace::write_wav(&out, &samples, 44_100, 2).expect("write wav");
         }
     }
 

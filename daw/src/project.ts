@@ -88,16 +88,17 @@ function buildFallbackDefault(): Session {
         clips: [{ id: 80, start_bars: 4, length_bars: 12, loop: true, notes: subNotes }],
       },
       {
-        id: 3, name: "Pad L", instrument: "supersaw(@pitch, 7, 16, 0.85)",
-        effects: [fx("lpf", [2400, 0.2]), fx("chorus", [0.3, 5.0, 0.3]), fx("reverb", [0.7, 0.25, 0.22])],
-        color: "#6a8cc7", pan: -0.85, automation: { volume: padPump },
+        // One wide supersaw (sprint 593): a single spread supersaw renders a
+        // decorrelated per-voice L/R image that now survives a bus intact, so
+        // the Rust default puts the pad on `pad_bus` with the tone/space FX on
+        // the bus (per-channel, width-preserving) and one kick duck. This
+        // browser-only fallback has no bus graph, so it keeps the FX on the
+        // track and the volume pump as automation — a faithful single-pad
+        // mirror of the shape, minus the bus infrastructure.
+        id: 3, name: "Pad", instrument: "supersaw(@pitch, 9, 20, 0.9)",
+        effects: [fx("lpf", [2400, 0.2]), fx("chorus", [0.3, 5.0, 0.3]), fx("reverb", [0.7, 0.26, 0.22])],
+        color: "#6a8cc7", pan: 0, automation: { volume: padPump },
         clips: [{ id: 30, start_bars: 0, length_bars: 16, loop: true, notes: padNotes }],
-      },
-      {
-        id: 7, name: "Pad R", instrument: "supersaw(@pitch, 6, 23, 0.85)",
-        effects: [fx("lpf", [2400, 0.2]), fx("chorus", [0.27, 6.5, 0.3]), fx("reverb", [0.7, 0.28, 0.22])],
-        color: "#6a8cc7", pan: 0.85, automation: { volume: padPump },
-        clips: [{ id: 31, start_bars: 0, length_bars: 16, loop: true, notes: padNotes }],
       },
       {
         id: 4, name: "Lead", instrument: "saw(@pitch) -> lpf(1200 + @velocity*4200, 0.4)",
