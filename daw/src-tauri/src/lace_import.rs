@@ -442,7 +442,8 @@ impl<'a> Importer<'a> {
         // Audio-clip placements (`<sample> at beat(n)`) discovered while walking
         // sections: (sample name, absolute start bars). Built into audio tracks
         // after the walk so they don't disturb the note-track machinery.
-        let mut audio_recs: Vec<(String, f64)> = Vec::new();
+        // (sample name, absolute start bars, track volume, track pan).
+        let mut audio_recs: Vec<(String, f64, f64, f64)> = Vec::new();
         let mut current_bars: f64 = 0.0;
         // Tier 2.2: authored sections, accumulated as we walk the song order.
         // Each becomes a `Section { name, start_bar, length_bars,
@@ -546,10 +547,10 @@ impl<'a> Importer<'a> {
                 // section-body statement (NOT `+`-joined). Capture it and skip
                 // the track-ref machinery. `beat(n)` is song-start-relative, so
                 // start_bars is absolute, not section-relative.
-                if let Some((sample_name, beats)) =
+                if let Some((sample_name, beats, volume, pan)) =
                     self.match_sample_placement(&content_expr.node, beats_per_bar)
                 {
-                    audio_recs.push((sample_name.to_string(), beats / beats_per_bar));
+                    audio_recs.push((sample_name.to_string(), beats / beats_per_bar, volume, pan));
                     continue;
                 }
                 flatten_section_sum(&content_expr.node, &mut ref_exprs);
@@ -760,13 +761,18 @@ impl<'a> Importer<'a> {
         // defaults to 1 (the WAV's true length isn't known without loading it;
         // it isn't emitted for audio clips, so the round trip is unaffected).
         let mut audio_track_index: HashMap<String, usize> = HashMap::new();
-        for (name, start_bars) in audio_recs {
+        for (name, start_bars, volume, pan) in audio_recs {
             let src = self.sample_sources.get(&name).cloned().unwrap_or_default();
             let idx = match audio_track_index.get(&name) {
                 Some(&i) => i,
                 None => {
                     let i = daw_tracks.len();
-                    let track = self.build_audio_track(&name);
+                    let mut track = self.build_audio_track(&name);
+                    // Sprint 565: the placement's `|> volume/pan` strip becomes
+                    // the owning audio track's channel-strip settings, so the
+                    // mixer reflects (and re-emits) them.
+                    track.volume = volume;
+                    track.pan = pan;
                     daw_tracks.push(track);
                     audio_track_index.insert(name.clone(), i);
                     i
@@ -1133,23 +1139,56 @@ impl<'a> Importer<'a> {
         self.eval_numeric(expr)
     }
 
-    /// If `expr` is `<sample> at <time>` where `<sample>` names a known `sample`
-    /// decl, return (sample name, absolute start beats) — the shape the emitter
-    /// writes for an audio clip and that SPEC §4.12 documents for hand-authoring.
+    /// If `expr` is `<sample> at <time>` (optionally wrapped in a channel-strip
+    /// pipe chain `<sample> |> volume(v) |> pan(p)`) where `<sample>` names a
+    /// known `sample` decl, return (sample name, absolute start beats, volume,
+    /// pan). The bare form yields volume 1 / pan 0. This is the shape the
+    /// emitter writes for an audio clip (sprint 565) and that SPEC §4.12
+    /// documents for hand-authoring.
     fn match_sample_placement<'e>(
         &self,
         expr: &'e Expr,
         beats_per_bar: f64,
-    ) -> Option<(&'e str, f64)> {
+    ) -> Option<(&'e str, f64, f64, f64)> {
+        use lovelace::ast::BinaryOp;
         let Expr::At { expr: inner, time } = expr else {
             return None;
         };
-        let name = ident_name(&inner.node)?;
+        // Unwrap an optional `( … )` and any `|> volume/pan(..)` chain, peeling
+        // from the outermost transform inward to the bare sample ident.
+        let mut node = &inner.node;
+        let mut volume = 1.0f64;
+        let mut pan = 0.0f64;
+        loop {
+            match node {
+                Expr::Paren(p) => node = &p.node,
+                Expr::Binary { op: BinaryOp::Pipe, left, right } => {
+                    // The right-hand side is the strip transform call.
+                    let Expr::Call { callee, args } = &right.node else {
+                        return None;
+                    };
+                    match ident_name(&callee.node) {
+                        Some("volume") => {
+                            volume = args.first().and_then(|a| self.eval_numeric(&a.value.node))?;
+                        }
+                        Some("pan") => {
+                            pan = args.first().and_then(|a| self.eval_numeric(&a.value.node))?;
+                        }
+                        // Any other pipe transform isn't a recognised clip strip
+                        // — leave placement handling to the note-track path.
+                        _ => return None,
+                    }
+                    node = &left.node;
+                }
+                _ => break,
+            }
+        }
+        let name = ident_name(node)?;
         if !self.sample_sources.contains_key(name) {
             return None;
         }
         let beats = self.time_to_beats(&time.node, beats_per_bar)?;
-        Some((name, beats))
+        Some((name, beats, volume, pan))
     }
 
     /// Build a pure-audio Track (empty instrument; holds only audio clips).
@@ -3606,6 +3645,61 @@ play(demo)
         // And the re-emitted program parses cleanly.
         let reparse = lovelace::Parser::parse(&lace);
         assert!(reparse.errors.is_empty(), "re-emit failed to parse: {:?}\n{lace}", reparse.errors);
+    }
+
+    #[test]
+    fn audio_clip_channel_strip_round_trips() {
+        // Sprint 565: a placement wrapped in a `|> volume(..) |> pan(..)` strip
+        // must import to an audio track carrying that volume + pan, and a
+        // re-emit must reproduce the strip so the runtime routes the clip
+        // through it. A bare placement stays strip-free (backward compatible).
+        let src = "sample clip_0 = file(\"vox.wav\")\n\
+                   sample clip_1 = file(\"drum.wav\")\n\
+                   section main {\n\
+                     (clip_0 |> volume(0.5) |> pan(-0.3)) at beat(0)\n\
+                     clip_1 at beat(4)\n\
+                   }\n\
+                   song s { structure { main } }\n\
+                   play(s)\n";
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "parse: {:?}", parse.errors);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+
+        // The strip-carrying clip's track picks up volume 0.5 / pan -0.3.
+        let vox = session
+            .tracks
+            .iter()
+            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")")))
+            .expect("vox audio track");
+        assert!((vox.volume - 0.5).abs() < 1e-9, "volume = {}", vox.volume);
+        assert!((vox.pan - (-0.3)).abs() < 1e-9, "pan = {}", vox.pan);
+
+        // The bare clip's track keeps default strip.
+        let drum = session
+            .tracks
+            .iter()
+            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"drum.wav\")")))
+            .expect("drum audio track");
+        assert!((drum.volume - 1.0).abs() < 1e-9);
+        assert!(drum.pan.abs() < 1e-9);
+
+        // Re-emit reproduces the strip on the vox placement and leaves the drum
+        // placement bare, and re-parses cleanly.
+        let lace = session.to_lace().expect("emit");
+        assert!(lace.contains("|> volume(0.5)"), "missing volume in strip:\n{lace}");
+        assert!(lace.contains("|> pan(-0.3)"), "missing pan in strip:\n{lace}");
+        let reparse = lovelace::Parser::parse(&lace);
+        assert!(reparse.errors.is_empty(), "re-emit failed to parse: {:?}\n{lace}", reparse.errors);
+
+        // Idempotent: importing the re-emitted lace yields the same strip.
+        let session2 = Importer::new(&lace).import(&reparse.ast.unwrap()).unwrap();
+        let vox2 = session2
+            .tracks
+            .iter()
+            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")")))
+            .expect("vox audio track (round 2)");
+        assert!((vox2.volume - 0.5).abs() < 1e-9, "round-2 volume = {}", vox2.volume);
+        assert!((vox2.pan - (-0.3)).abs() < 1e-9, "round-2 pan = {}", vox2.pan);
     }
 
     #[test]

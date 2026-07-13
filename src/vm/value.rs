@@ -445,6 +445,44 @@ pub struct SampleValue {
     pub data: Arc<SampleData>,
     /// The name of the sample.
     pub name: String,
+    /// Channel-strip routing accumulated by piping this sample through
+    /// `|> volume(..)`, `|> pan(..)`, or `|> <effect>` before it is placed on
+    /// the timeline with `at beat(n)`. When non-default, a one-shot placement
+    /// of this sample is rendered through the strip (its owning track's
+    /// inserts + volume + pan) instead of straight to the master mix. A bare
+    /// sample keeps the default (identity) strip and the legacy behaviour.
+    /// See DAW sprint 565.
+    pub strip: ClipStripSpec,
+}
+
+/// A per-clip channel strip specification carried on a [`SampleValue`].
+///
+/// This is the *authoring-time* description (volume, pan, and insert effects as
+/// graph node ids). At schedule time the engine clones the referenced
+/// processors into an owned per-channel chain so the one-shot gets the same
+/// inserts + volume + pan as any synth track, with the stereo image preserved.
+#[derive(Debug, Clone)]
+pub struct ClipStripSpec {
+    /// Linear volume (1.0 = unity).
+    pub volume: f32,
+    /// Constant-power pan position (-1 = hard left, 0 = centre, 1 = right).
+    pub pan: f32,
+    /// Insert effect graph node ids, in signal order (source → sink).
+    pub inserts: Vec<SignalId>,
+}
+
+impl Default for ClipStripSpec {
+    fn default() -> Self {
+        Self { volume: 1.0, pan: 0.0, inserts: Vec::new() }
+    }
+}
+
+impl ClipStripSpec {
+    /// True when the strip is the identity (no routing): a bare clip that
+    /// should keep the legacy direct-to-master one-shot behaviour.
+    pub fn is_identity(&self) -> bool {
+        self.volume == 1.0 && self.pan == 0.0 && self.inserts.is_empty()
+    }
 }
 
 /// Bus runtime value.

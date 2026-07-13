@@ -162,6 +162,89 @@ fn clip_composes_with_the_edit_chain() {
 }
 
 #[test]
+fn clip_strip_volume_scales_output_end_to_end() {
+    // Sprint 565: a clip placed with a `|> volume(..)` channel strip is routed
+    // through that strip end-to-end (lace → VM → engine). volume(0.5) must
+    // halve the clip's RMS vs. the same bare placement.
+    let dir = temp_dir("strip_vol");
+    write_sine_wav(&dir, "tone.wav", 220.0, 0.5);
+    let cfg = RenderConfig { sample_rate: SR, duration_seconds: 1.0, channels: 2, rng_seed: None };
+
+    let bare = "sample v = file(\"tone.wav\")\n\
+                song s { section m { v at beat(0) } }\n\
+                play(s)\n";
+    let bare_rms = window_rms(
+        &render_to_samples_with_base(bare, &dir, &cfg).expect("render bare"),
+        0.0,
+        0.4,
+    );
+
+    let scaled = "sample v = file(\"tone.wav\")\n\
+                  song s { section m { (v |> volume(0.5)) at beat(0) } }\n\
+                  play(s)\n";
+    let scaled_rms = window_rms(
+        &render_to_samples_with_base(scaled, &dir, &cfg).expect("render scaled"),
+        0.0,
+        0.4,
+    );
+
+    assert!(bare_rms > 0.01, "sanity: bare clip audible, got {bare_rms}");
+    let ratio = scaled_rms / bare_rms;
+    assert!(
+        (ratio - 0.5).abs() < 0.02,
+        "volume(0.5) strip should halve RMS: bare={bare_rms} scaled={scaled_rms} ratio={ratio}"
+    );
+}
+
+#[test]
+fn clip_strip_lpf_insert_attenuates_high_frequency_end_to_end() {
+    // A `|> lpf(..)` insert in the clip's strip must change its spectrum: a
+    // bright 4 kHz tone through a 300 Hz low-pass loses most of its energy.
+    let dir = temp_dir("strip_lpf");
+    write_sine_wav(&dir, "bright.wav", 4000.0, 0.5);
+    let cfg = RenderConfig { sample_rate: SR, duration_seconds: 1.0, channels: 2, rng_seed: None };
+
+    let dry = "sample v = file(\"bright.wav\")\n\
+               song s { section m { v at beat(0) } }\n\
+               play(s)\n";
+    let dry_rms = window_rms(
+        &render_to_samples_with_base(dry, &dir, &cfg).expect("render dry"),
+        0.05,
+        0.4,
+    );
+
+    let wet = "sample v = file(\"bright.wav\")\n\
+               song s { section m { (v |> lpf(300hz)) at beat(0) } }\n\
+               play(s)\n";
+    let wet_rms = window_rms(
+        &render_to_samples_with_base(wet, &dir, &cfg).expect("render wet"),
+        0.05,
+        0.4,
+    );
+
+    assert!(dry_rms > 0.01, "sanity: dry bright clip audible, got {dry_rms}");
+    assert!(
+        wet_rms < dry_rms * 0.5,
+        "lpf(300hz) insert should attenuate a 4 kHz clip: dry={dry_rms} wet={wet_rms}"
+    );
+}
+
+#[test]
+fn bare_clip_unchanged_by_sprint_565() {
+    // Backward-compatibility guard: a clip with NO strip must render exactly as
+    // before — audible at its position, silent elsewhere.
+    let dir = temp_dir("legacy565");
+    write_sine_wav(&dir, "tone.wav", 220.0, 0.25);
+    let prog = "sample v = file(\"tone.wav\")\n\
+                song s { section m { v at beat(0) } }\n\
+                play(s)\n";
+    let cfg = RenderConfig { sample_rate: SR, duration_seconds: 1.0, channels: 2, rng_seed: None };
+    let samples = render_to_samples_with_base(prog, &dir, &cfg).expect("render");
+    assert!(window_rms(&samples, 0.0, 0.24) > 0.01, "bare clip should sound at beat 0");
+    assert!(window_rms(&samples, 0.4, 0.9) < 1e-4, "bare clip should be silent after it ends");
+}
+
+#[test]
 fn clip_coexists_with_a_note_track_in_one_section() {
     // Pins the emit contract the DAW relies on: in one section, note-track refs
     // are `+`-joined, and audio-clip `at` placements follow on their OWN lines

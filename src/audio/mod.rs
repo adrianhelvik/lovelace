@@ -139,8 +139,11 @@ pub struct AudioEngine {
     active_track_flags: Vec<bool>,
     /// Reusable scheduled-event buffer to avoid per-block allocations.
     event_buffer: Vec<ScheduledEvent>,
-    /// Scheduled one-shot events (value, start_beat).
-    pub scheduled_oneshots: Vec<(crate::vm::Value, f64)>,
+    /// Scheduled one-shot events (value, start_beat, optional channel strip).
+    /// A `Some` strip routes the clip through its owning track's inserts +
+    /// volume + pan (DAW sprint 565); `None` keeps the legacy direct-to-master
+    /// one-shot behaviour.
+    pub scheduled_oneshots: Vec<(crate::vm::Value, f64, Option<OneshotStrip>)>,
     /// Next track ID to assign.
     next_track_id: u32,
     /// Track ID -> index mapping for fast event routing.
@@ -200,6 +203,32 @@ struct ScheduledSample {
     start_sample: u64,
     /// Whether `trigger()` has fired yet (set the block its start is reached).
     started: bool,
+    /// Owning-track channel strip. `None` → legacy direct-to-master path.
+    strip: Option<ClipStrip>,
+}
+
+/// Authoring-time channel-strip spec for a scheduled one-shot, passed to
+/// [`AudioEngine::schedule_oneshot_with_strip`]. Carries the owning track's
+/// volume + pan and an already-owned copy of its insert processors (cloned out
+/// of the graph by the caller). Sprint 565.
+pub struct OneshotStrip {
+    /// Linear track volume (1.0 = unity). Muting a track emits nothing, so a
+    /// muted track's clips never reach here; a value of 0.0 still silences.
+    pub volume: f32,
+    /// Constant-power pan position (-1 = hard left … 1 = hard right).
+    pub pan: f32,
+    /// Track insert effects, in signal order (source → sink).
+    pub inserts: Vec<Box<dyn graph::Processor>>,
+}
+
+/// A per-clip channel strip resolved for rendering: an independent insert
+/// chain per stereo channel (so stateful FX don't leak L state into R),
+/// plus the track's volume and pan. Sprint 565.
+struct ClipStrip {
+    volume: f32,
+    pan: f32,
+    insert_l: Vec<Box<dyn graph::Processor>>,
+    insert_r: Vec<Box<dyn graph::Processor>>,
 }
 
 impl AudioEngine {
@@ -262,15 +291,35 @@ impl AudioEngine {
         let samples_per_beat = self.config.sample_rate * 60.0 / tempo.max(1e-9);
         let scheduled = std::mem::take(&mut self.scheduled_oneshots);
         let mut end = 0u64;
-        for (value, beat) in scheduled {
+        for (value, beat, strip_spec) in scheduled {
             let Some(sample) = value.as_sample() else { continue };
             let start_sample = (beat.max(0.0) * samples_per_beat).round() as u64;
             let len_samples = sample.data.length_samples as u64;
             end = end.max(start_sample + len_samples);
+            // Resolve the channel strip: give each stereo channel its own
+            // insert chain so stateful FX keep independent L/R state (mirrors
+            // master_effects / master_effects_right). If any processor can't be
+            // cloned we drop the inserts on BOTH channels rather than run an
+            // asymmetric chain — volume + pan still apply.
+            let strip = strip_spec.map(|spec| {
+                let insert_l: Vec<_> =
+                    spec.inserts.iter().filter_map(|p| p.clone_processor()).collect();
+                let insert_r: Vec<_> =
+                    spec.inserts.iter().filter_map(|p| p.clone_processor()).collect();
+                let (insert_l, insert_r) = if insert_l.len() == spec.inserts.len()
+                    && insert_r.len() == spec.inserts.len()
+                {
+                    (insert_l, insert_r)
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                ClipStrip { volume: spec.volume, pan: spec.pan, insert_l, insert_r }
+            });
             self.oneshots.push(ScheduledSample {
                 sampler: crate::stdlib::Sampler::new(sample.data.clone()),
                 start_sample,
                 started: false,
+                strip,
             });
         }
         end
@@ -739,16 +788,61 @@ impl AudioEngine {
                     &mut self.oneshot_buffer[..sub_len],
                     &mut self.oneshot_buffer_right[..sub_len],
                 );
+
+                // Track-strip routing (sprint 565): a clip that belongs to a
+                // track gets that track's inserts (per channel), volume, and
+                // pan before it is summed. Inserts run independently on L/R so
+                // the stereo image survives; pan is a constant-power balance,
+                // not a mono collapse. A clip with no strip keeps the legacy
+                // straight-to-master behaviour (identical output).
+                let (vol_l, vol_r) = if let Some(strip) = os.strip.as_mut() {
+                    if !strip.insert_l.is_empty() {
+                        Self::apply_master_effects(
+                            &mut strip.insert_l,
+                            &mut self.master_effect_buffer,
+                            &mut self.oneshot_buffer[..sub_len],
+                            sample_rate,
+                            self.time_samples,
+                            self.tempo,
+                            self.time_sig,
+                            &mut self.buffers,
+                            None,
+                        );
+                    }
+                    if !strip.insert_r.is_empty() {
+                        Self::apply_master_effects(
+                            &mut strip.insert_r,
+                            &mut self.master_effect_buffer,
+                            &mut self.oneshot_buffer_right[..sub_len],
+                            sample_rate,
+                            self.time_samples,
+                            self.tempo,
+                            self.time_sig,
+                            &mut self.buffers,
+                            None,
+                        );
+                    }
+                    let (pan_l, pan_r) = Self::stereo_balance_gains(strip.pan);
+                    (strip.volume * pan_l, strip.volume * pan_r)
+                } else {
+                    (1.0, 1.0)
+                };
+
                 if stereo_output {
                     for i in 0..sub_len {
-                        self.track_mix_left_buffer[local + i] += self.oneshot_buffer[i];
-                        self.track_mix_right_buffer[local + i] += self.oneshot_buffer_right[i];
+                        self.track_mix_left_buffer[local + i] += self.oneshot_buffer[i] * vol_l;
+                        self.track_mix_right_buffer[local + i] +=
+                            self.oneshot_buffer_right[i] * vol_r;
                     }
                 } else {
                     // Mono output: sum the two channels down. For a mono clip
-                    // L == R, so this is the pre-existing single-channel value.
+                    // with no strip L == R, so this is the pre-existing
+                    // single-channel value. With a strip the pan gains still
+                    // apply per channel before the downmix.
                     for i in 0..sub_len {
-                        let mono = 0.5 * (self.oneshot_buffer[i] + self.oneshot_buffer_right[i]);
+                        let mono = 0.5
+                            * (self.oneshot_buffer[i] * vol_l
+                                + self.oneshot_buffer_right[i] * vol_r);
                         self.track_mix_buffer[local + i] += mono;
                     }
                 }
@@ -905,6 +999,23 @@ impl AudioEngine {
         let clamped = pan.clamp(-1.0, 1.0) as f64;
         let angle = (clamped + 1.0) * std::f64::consts::FRAC_PI_4;
         (angle.cos() as f32, angle.sin() as f32)
+    }
+
+    /// Stereo *balance* gains for an already-stereo source (sprint 565 clip
+    /// strips). Unlike the constant-power pan law used to place a mono voice in
+    /// the field, a balance leaves the centre at UNITY on both channels — so a
+    /// centred clip passes through exactly as the sprint-564 direct-to-master
+    /// path did, preserving the recorded L/R image — and only attenuates the
+    /// far channel as the control moves off centre. `pan = -1` → (1, 0),
+    /// `pan = 0` → (1, 1), `pan = +1` → (0, 1).
+    #[inline]
+    fn stereo_balance_gains(pan: f32) -> (f32, f32) {
+        let p = pan.clamp(-1.0, 1.0);
+        if p <= 0.0 {
+            (1.0, 1.0 + p)
+        } else {
+            (1.0 - p, 1.0)
+        }
     }
 
     /// Soft-clip a master-bus sample to the range `[-1.0, 1.0]`.
@@ -1319,7 +1430,24 @@ impl AudioEngine {
 
     /// Schedule a one-shot event (sample trigger, etc.) at a specific beat.
     pub fn schedule_oneshot(&mut self, value: crate::vm::Value, beat: f64) {
-        self.scheduled_oneshots.push((value, beat));
+        self.scheduled_oneshots.push((value, beat, None));
+    }
+
+    /// Schedule a one-shot clip routed through its owning track's channel strip:
+    /// the given `inserts` (already cloned out of the graph), `volume`, and
+    /// `pan`. The clip's stereo image is preserved — inserts run per channel and
+    /// pan is applied as a constant-power balance, never a mono collapse. See
+    /// DAW sprint 565.
+    pub fn schedule_oneshot_with_strip(
+        &mut self,
+        value: crate::vm::Value,
+        beat: f64,
+        volume: f32,
+        pan: f32,
+        inserts: Vec<Box<dyn graph::Processor>>,
+    ) {
+        self.scheduled_oneshots
+            .push((value, beat, Some(OneshotStrip { volume, pan, inserts })));
     }
 
     /// Add an effect to the active effect chain.
@@ -1625,6 +1753,7 @@ mod tests {
             sampler: crate::stdlib::Sampler::new(sample),
             start_sample: 0,
             started: false,
+            strip: None,
         });
 
         let mut out = vec![0.0f32; block * 2];
@@ -1665,6 +1794,7 @@ mod tests {
             sampler: crate::stdlib::Sampler::new(sample),
             start_sample: 0,
             started: false,
+            strip: None,
         });
 
         let mut out = vec![0.0f32; block * 2];
@@ -1673,6 +1803,207 @@ mod tests {
         for frame in out.chunks_exact(2) {
             assert!((frame[0] - 0.5).abs() < 1e-4, "left should be centred mono");
             assert_eq!(frame[0], frame[1], "mono clip must be centred (L == R)");
+        }
+    }
+
+    // ── Sprint 565: audio clips routed through the owning track's channel strip.
+
+    /// Build a `channels`-channel one-shot clip whose L and R samples are given
+    /// by `l`/`r`, `frames` long, and push it onto the engine with `strip`.
+    #[cfg(test)]
+    fn push_clip(engine: &mut AudioEngine, l: f32, r: f32, frames: usize, strip: Option<ClipStrip>) {
+        use crate::audio::sample::SampleData;
+        use std::sync::Arc;
+        let mut buffer = Vec::with_capacity(frames * 2);
+        for _ in 0..frames {
+            buffer.push(l);
+            buffer.push(r);
+        }
+        let sample = Arc::new(SampleData {
+            buffer,
+            channels: 2,
+            sample_rate: 44100,
+            length_samples: frames,
+        });
+        engine.oneshots.push(ScheduledSample {
+            sampler: crate::stdlib::Sampler::new(sample),
+            start_sample: 0,
+            started: false,
+            strip,
+        });
+    }
+
+    #[cfg(test)]
+    fn stereo_peaks(out: &[f32]) -> (f32, f32) {
+        let mut l = 0.0f32;
+        let mut r = 0.0f32;
+        for frame in out.chunks_exact(2) {
+            l = l.max(frame[0].abs());
+            r = r.max(frame[1].abs());
+        }
+        (l, r)
+    }
+
+    #[test]
+    fn clip_on_muted_track_is_silent() {
+        // A clip routed through a track whose volume is 0 (mute) produces no
+        // audible output — the strip's volume scales the clip to nothing.
+        let block = 256usize;
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: block,
+            channels: 2,
+            max_voices: 8,
+        });
+        push_clip(
+            &mut engine,
+            0.7,
+            0.7,
+            512,
+            Some(ClipStrip { volume: 0.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new() }),
+        );
+        let mut out = vec![0.0f32; block * 2];
+        engine.process(&mut out);
+        let (l, r) = stereo_peaks(&out);
+        assert!(l < 1e-6 && r < 1e-6, "muted track's clip must be silent, got L={l} R={r}");
+    }
+
+    #[test]
+    fn track_volume_scales_clip_output() {
+        // Volume 0.5 on the strip halves the clip's peak vs. an unrouted clip.
+        let block = 256usize;
+        let cfg = AudioConfig { sample_rate: 44100.0, block_size: block, channels: 2, max_voices: 8 };
+
+        let mut bare = AudioEngine::new(cfg.clone());
+        push_clip(&mut bare, 0.8, 0.8, 512, None);
+        let mut out_bare = vec![0.0f32; block * 2];
+        bare.process(&mut out_bare);
+        let (bare_l, _) = stereo_peaks(&out_bare);
+
+        let mut scaled = AudioEngine::new(cfg);
+        push_clip(
+            &mut scaled,
+            0.8,
+            0.8,
+            512,
+            Some(ClipStrip { volume: 0.5, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new() }),
+        );
+        let mut out_scaled = vec![0.0f32; block * 2];
+        scaled.process(&mut out_scaled);
+        let (scaled_l, _) = stereo_peaks(&out_scaled);
+
+        assert!(bare_l > 0.5, "sanity: bare clip audible, got {bare_l}");
+        assert!(
+            (scaled_l - bare_l * 0.5).abs() < 1e-3,
+            "volume(0.5) should halve the peak: bare={bare_l} scaled={scaled_l}"
+        );
+    }
+
+    #[test]
+    fn track_insert_lpf_attenuates_clip_high_frequencies() {
+        // A low-pass insert in the strip must change the clip's spectrum: a
+        // Nyquist-rate square (alternating ±1) is high-frequency energy, so a
+        // 400 Hz LPF should crush its RMS well below the unfiltered clip.
+        let block = 256usize;
+        let sample_rate = 44100.0;
+        let cfg = AudioConfig { sample_rate, block_size: block, channels: 2, max_voices: 8 };
+
+        // Alternating ±0.8 clip (highest representable frequency).
+        let make_alternating = |frames: usize| {
+            use crate::audio::sample::SampleData;
+            use std::sync::Arc;
+            let mut buffer = Vec::with_capacity(frames * 2);
+            for i in 0..frames {
+                let v = if i % 2 == 0 { 0.8 } else { -0.8 };
+                buffer.push(v);
+                buffer.push(v);
+            }
+            Arc::new(SampleData { buffer, channels: 2, sample_rate: 44100, length_samples: frames })
+        };
+
+        let rms = |out: &[f32]| -> f32 {
+            let l: Vec<f32> = out.chunks_exact(2).map(|f| f[0]).collect();
+            (l.iter().map(|s| s * s).sum::<f32>() / l.len() as f32).sqrt()
+        };
+
+        // Unfiltered strip (volume 1, no insert).
+        let mut dry = AudioEngine::new(cfg.clone());
+        dry.oneshots.push(ScheduledSample {
+            sampler: crate::stdlib::Sampler::new(make_alternating(512)),
+            start_sample: 0,
+            started: false,
+            strip: Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new() }),
+        });
+        let mut out_dry = vec![0.0f32; block * 2];
+        dry.process(&mut out_dry);
+        let dry_rms = rms(&out_dry);
+
+        // LPF insert at 400 Hz on each channel.
+        let lpf_l: Box<dyn graph::Processor> = Box::new(crate::stdlib::filter::Lpf::new(400.0, 0.7));
+        let lpf_r: Box<dyn graph::Processor> = Box::new(crate::stdlib::filter::Lpf::new(400.0, 0.7));
+        let mut wet = AudioEngine::new(cfg);
+        wet.oneshots.push(ScheduledSample {
+            sampler: crate::stdlib::Sampler::new(make_alternating(512)),
+            start_sample: 0,
+            started: false,
+            strip: Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: vec![lpf_l], insert_r: vec![lpf_r] }),
+        });
+        let mut out_wet = vec![0.0f32; block * 2];
+        wet.process(&mut out_wet);
+        let wet_rms = rms(&out_wet);
+
+        assert!(dry_rms > 0.3, "sanity: dry high-freq clip has energy, got {dry_rms}");
+        assert!(
+            wet_rms < dry_rms * 0.5,
+            "LPF insert should attenuate high-freq clip: dry={dry_rms} wet={wet_rms}"
+        );
+    }
+
+    #[test]
+    fn strip_preserves_stereo_separation() {
+        // A hard-panned stereo clip (L audible, R silent) routed through a
+        // centred strip (volume 1, pan 0, no insert) keeps its L/R image — the
+        // strip must not collapse stereo to mono.
+        let block = 256usize;
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: block,
+            channels: 2,
+            max_voices: 8,
+        });
+        push_clip(
+            &mut engine,
+            0.6,
+            0.0,
+            512,
+            Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new() }),
+        );
+        let mut out = vec![0.0f32; block * 2];
+        engine.process(&mut out);
+        let (l, r) = stereo_peaks(&out);
+        // Centre pan is constant-power: −3 dB per side (×0.707).
+        assert!(l > 0.3, "left channel should carry the clip, got {l}");
+        assert!(r < 1e-4, "right channel should stay silent, got {r}");
+    }
+
+    #[test]
+    fn legacy_clip_without_strip_matches_direct_sum() {
+        // A clip with no strip (None) must be byte-identical to the pre-565
+        // direct-to-master path: a centred mono-content stereo clip lands at
+        // full amplitude on both channels.
+        let block = 256usize;
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: block,
+            channels: 2,
+            max_voices: 8,
+        });
+        push_clip(&mut engine, 0.5, 0.5, 512, None);
+        let mut out = vec![0.0f32; block * 2];
+        engine.process(&mut out);
+        for frame in out.chunks_exact(2) {
+            assert!((frame[0] - 0.5).abs() < 1e-4, "legacy clip unchanged (L)");
+            assert!((frame[1] - 0.5).abs() < 1e-4, "legacy clip unchanged (R)");
         }
     }
 

@@ -1545,7 +1545,23 @@ impl Session {
                     id
                 };
                 let start_beats = c.start_bars * beats_per_bar;
-                audio_placements.push(format!("{} at beat({})", ident, format_float(start_beats)));
+                // Sprint 565: route the clip through its owning track's channel
+                // strip. A non-unity volume / non-centre pan is emitted as a
+                // `|> volume(..) |> pan(..)` chain on the placement so the
+                // runtime renders the one-shot through that strip (its owning
+                // track's volume + pan), preserving the clip's stereo image.
+                // A default track (volume 1, pan 0) emits the bare placement, so
+                // strip-free projects round-trip byte-identically. (Track FX on
+                // audio clips are a documented follow-up — see the sprint doc.)
+                let mut chain = ident.clone();
+                if (t.volume - 1.0).abs() > f64::EPSILON {
+                    chain = format!("{} |> volume({})", chain, format_float(t.volume));
+                }
+                if t.pan.abs() > f64::EPSILON {
+                    chain = format!("{} |> pan({})", chain, format_float(t.pan));
+                }
+                let placed = if chain == ident { chain } else { format!("({})", chain) };
+                audio_placements.push(format!("{} at beat({})", placed, format_float(start_beats)));
             }
         }
 

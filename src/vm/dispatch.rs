@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use super::gc::{Gc, GcHeap};
 use super::stack::{CallFrame, Stack};
-use super::value::{BusValue, DurationRepr, PatternEvent, PatternValue, SampleValue, SectionValue, SignalId, SongValue, TrackValue, Value};
+use super::value::{BusValue, ClipStripSpec, DurationRepr, PatternEvent, PatternValue, SampleValue, SectionValue, SignalId, SongValue, TrackValue, Value};
 use super::{Chunk, Closure, Function, Globals, NativeFunction, RuntimeError, Upvalue};
 use crate::audio::{AudioConfig, AudioEngine};
 
@@ -666,7 +666,7 @@ impl VM {
                         RuntimeError::new("trim(sample, start_sec, end_sec) requires an end time in seconds")
                     })?;
                     let clip = edit::trim(&sample.data, start, end);
-                    let value = SampleValue { data: Arc::new(clip), name: sample.name.clone() };
+                    let value = SampleValue { data: Arc::new(clip), name: sample.name.clone(), strip: sample.strip.clone() };
                     Ok(Value::Sample(vm.heap.alloc(value)))
                 }
                 _ => Err(RuntimeError::new("trim() requires a string or a Sample")),
@@ -3344,6 +3344,7 @@ impl VM {
             let sample_value = SampleValue {
                 data: Arc::new(sample_data),
                 name,
+                strip: ClipStripSpec::default(),
             };
 
             Ok(Value::Sample(vm.heap.alloc(sample_value)))
@@ -3364,6 +3365,7 @@ impl VM {
             let value = SampleValue {
                 data: Arc::new(warped),
                 name: sample.name.clone(),
+                strip: sample.strip.clone(),
             };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
@@ -3383,6 +3385,7 @@ impl VM {
             let value = SampleValue {
                 data: Arc::new(shifted),
                 name: sample.name.clone(),
+                strip: sample.strip.clone(),
             };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
@@ -3405,7 +3408,7 @@ impl VM {
                 .ok_or_else(|| RuntimeError::new("fade() requires a fade-out time in seconds (e.g. fade(s, 0.02, 0.1))"))?;
 
             let faded = edit::fade(&sample.data, fade_in, fade_out);
-            let value = SampleValue { data: Arc::new(faded), name: sample.name.clone() };
+            let value = SampleValue { data: Arc::new(faded), name: sample.name.clone(), strip: sample.strip.clone() };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
 
@@ -3418,7 +3421,7 @@ impl VM {
                 .ok_or_else(|| RuntimeError::new("normalize() requires a Sample argument"))?;
 
             let out = edit::normalize(&sample.data);
-            let value = SampleValue { data: Arc::new(out), name: sample.name.clone() };
+            let value = SampleValue { data: Arc::new(out), name: sample.name.clone(), strip: sample.strip.clone() };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
 
@@ -3433,7 +3436,7 @@ impl VM {
                 .ok_or_else(|| RuntimeError::new("gain() requires a number of decibels (e.g. gain(s, -3))"))?;
 
             let out = edit::gain(&sample.data, db);
-            let value = SampleValue { data: Arc::new(out), name: sample.name.clone() };
+            let value = SampleValue { data: Arc::new(out), name: sample.name.clone(), strip: sample.strip.clone() };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
 
@@ -3605,7 +3608,7 @@ impl VM {
             use std::sync::Arc;
             if let Some(sample) = args.first().and_then(|v| v.as_sample()) {
                 let out = edit::reverse(&sample.data);
-                let value = SampleValue { data: Arc::new(out), name: sample.name.clone() };
+                let value = SampleValue { data: Arc::new(out), name: sample.name.clone(), strip: sample.strip.clone() };
                 return Ok(Value::Sample(vm.heap.alloc(value)));
             }
             let mut obj = HashMap::new();
@@ -4883,6 +4886,42 @@ impl VM {
                                 self.stack.push(result);
                             }
                         }
+                        // Sample |> volume/pan Transform — accumulate a per-clip
+                        // channel strip on the sample so a later `at beat(n)`
+                        // one-shot placement is routed through it (its owning
+                        // track's volume + pan). Non-strip transform objects
+                        // (e.g. a stray pattern transform) leave the sample
+                        // untouched. See DAW sprint 565.
+                        (Value::Sample(sample), Value::Object(transform_obj)) => {
+                            let mut new_sample = (**sample).clone();
+                            match transform_obj.get("__transform__") {
+                                Some(Value::String(t)) if &**t == "volume" => {
+                                    if let Some(level) =
+                                        transform_obj.get("level").and_then(Value::as_float)
+                                    {
+                                        new_sample.strip.volume *= level as f32;
+                                    }
+                                }
+                                Some(Value::String(t)) if &**t == "pan" => {
+                                    if let Some(pos) =
+                                        transform_obj.get("position").and_then(Value::as_float)
+                                    {
+                                        new_sample.strip.pan = (pos as f32).clamp(-1.0, 1.0);
+                                    }
+                                }
+                                _ => {}
+                            }
+                            self.stack.push(Value::Sample(self.heap.alloc(new_sample)));
+                        }
+                        // Sample |> <effect Signal> — an insert effect (lpf, reverb,
+                        // …) placed in the clip's channel strip. The engine clones
+                        // the referenced graph processor into an owned per-channel
+                        // chain at schedule time. See DAW sprint 565.
+                        (Value::Sample(sample), Value::Signal(node_id)) => {
+                            let mut new_sample = (**sample).clone();
+                            new_sample.strip.inserts.push(*node_id);
+                            self.stack.push(Value::Sample(self.heap.alloc(new_sample)));
+                        }
                         // General function application: value |> fn → fn(value)
                         (_, Value::Closure(_)) => {
                             self.stack.push(right); // callee first
@@ -5503,8 +5542,41 @@ impl VM {
                         _ => 0.0,
                     };
 
+                    // A sample carrying a non-identity channel strip (from
+                    // `|> volume/pan/<fx>`) is routed through that strip; a bare
+                    // sample keeps the legacy direct-to-master one-shot path.
+                    // See DAW sprint 565.
+                    let strip = match &value {
+                        Value::Sample(s) if !s.strip.is_identity() => Some(s.strip.clone()),
+                        _ => None,
+                    };
                     if let Some(audio) = &mut self.audio {
-                        audio.schedule_oneshot(value.clone(), beat);
+                        match strip {
+                            Some(spec) => {
+                                // Clone the referenced insert processors out of the
+                                // graph into an owned chain the one-shot can run.
+                                let inserts: Vec<Box<dyn crate::audio::graph::Processor>> = spec
+                                    .inserts
+                                    .iter()
+                                    .filter_map(|sig| {
+                                        audio
+                                            .graph
+                                            .get_node(crate::audio::NodeId(sig.0))
+                                            .and_then(|n| n.processor.clone_processor())
+                                    })
+                                    .collect();
+                                audio.schedule_oneshot_with_strip(
+                                    value.clone(),
+                                    beat,
+                                    spec.volume,
+                                    spec.pan,
+                                    inserts,
+                                );
+                            }
+                            None => {
+                                audio.schedule_oneshot(value.clone(), beat);
+                            }
+                        }
                     }
                     // Return the scheduled value
                     self.stack.push(value);
