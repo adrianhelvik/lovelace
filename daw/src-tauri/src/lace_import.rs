@@ -772,10 +772,23 @@ impl<'a> Importer<'a> {
                     i
                 }
             };
+            // Recover the clip's timeline length from the source trim window
+            // (in seconds) when present: the audio plays one source-second per
+            // real-second, so `length_bars = (end - start) / seconds_per_bar`.
+            // This is how an edge-trim (which writes a `trim(...)` window) round-
+            // trips its length — the whole-take default stays 1 bar because the
+            // WAV's true duration isn't known without loading it.
+            let length_bars = match trim_window_secs(&src) {
+                Some((ts, te)) if te > ts => {
+                    let seconds_per_bar = (60.0 / bpm) * beats_per_bar;
+                    ((te - ts) / seconds_per_bar).max(0.0625)
+                }
+                _ => 1.0,
+            };
             let clip = Clip {
                 id: self.next_clip_id(),
                 start_bars,
-                length_bars: 1.0,
+                length_bars,
                 audio: Some(src),
                 ..Default::default()
             };
@@ -1680,6 +1693,65 @@ enum SongOrderEntry<'a> {
     /// single `ctx` decl sets exactly one (the importer emits one entry per
     /// `ctx` line). The entry takes effect at the current bar cursor.
     TempoChange { bpm: Option<f64>, time_sig: Option<(u8, u8)> },
+}
+
+/// Parse the `trim(SOURCE, START, END)` window (START/END in seconds) out of an
+/// audio-clip source expression, tolerating outer wrappers (`normalize(trim(…))`
+/// etc.) and a nested `file("…")` first argument. Returns `None` when there is
+/// no `trim` call. Mirrors the frontend `parseSampleEdit` on the trim fields, so
+/// an edge-trimmed clip's length round-trips through this window.
+fn trim_window_secs(expr: &str) -> Option<(f64, f64)> {
+    let bytes = expr.as_bytes();
+    // Find a `trim(` token that is a call head (preceded by start / non-ident).
+    let mut search = 0usize;
+    loop {
+        let rel = expr[search..].find("trim(")?;
+        let at = search + rel;
+        let ok_prefix = at == 0 || !{
+            let p = bytes[at - 1];
+            p.is_ascii_alphanumeric() || p == b'_'
+        };
+        if ok_prefix {
+            // Walk the argument list, splitting at top-level commas.
+            let open = at + 4; // index of '('
+            let mut depth = 0i32;
+            let mut in_str = false;
+            let mut args: Vec<String> = Vec::new();
+            let mut start = open + 1;
+            let mut i = open;
+            while i < bytes.len() {
+                let c = bytes[i] as char;
+                if in_str {
+                    if c == '\\' {
+                        i += 2;
+                        continue;
+                    } else if c == '"' {
+                        in_str = false;
+                    }
+                } else if c == '"' {
+                    in_str = true;
+                } else if c == '(' {
+                    depth += 1;
+                } else if c == ')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        args.push(expr[start..i].trim().to_string());
+                        break;
+                    }
+                } else if c == ',' && depth == 1 {
+                    args.push(expr[start..i].trim().to_string());
+                    start = i + 1;
+                }
+                i += 1;
+            }
+            if args.len() >= 3 {
+                if let (Ok(a), Ok(b)) = (args[1].parse::<f64>(), args[2].parse::<f64>()) {
+                    return Some((a, b));
+                }
+            }
+        }
+        search = at + 4;
+    }
 }
 
 /// True if the expression tree contains a `random(…)` / `randomInt(…)` /
@@ -3534,5 +3606,50 @@ play(demo)
         // And the re-emitted program parses cleanly.
         let reparse = lovelace::Parser::parse(&lace);
         assert!(reparse.errors.is_empty(), "re-emit failed to parse: {:?}\n{lace}", reparse.errors);
+    }
+
+    #[test]
+    fn trim_window_secs_parses_edge_trimmed_sources() {
+        assert_eq!(trim_window_secs("file(\"v.wav\")"), None);
+        assert_eq!(trim_window_secs("trim(file(\"v.wav\"), 1, 3)"), Some((1.0, 3.0)));
+        // Outer wrappers + a fractional window.
+        assert_eq!(
+            trim_window_secs("normalize(trim(file(\"v.wav\"), 0.5, 6.25))"),
+            Some((0.5, 6.25))
+        );
+        // A "trim" substring inside a path must not be mistaken for a call.
+        assert_eq!(trim_window_secs("file(\"trim_take.wav\")"), None);
+    }
+
+    #[test]
+    fn edge_trim_length_round_trips_via_the_window() {
+        // A left/right edge-trim writes a `trim(…, START, END)` window; import
+        // must recover the clip length from it (default tempo 120 BPM, 4/4 →
+        // 2 s/bar). Window 0..6 s ⇒ 3 bars; window 2..8 s ⇒ 3 bars starting later.
+        let src = "sample clip_0 = trim(file(\"vox.wav\"), 0, 6)\n\
+                   sample clip_1 = trim(file(\"vox.wav\"), 2, 8)\n\
+                   section main {\n\
+                     clip_0 at beat(0)\n\
+                     clip_1 at beat(0)\n\
+                   }\n\
+                   song s { structure { main } }\n\
+                   play(s)\n";
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "parse: {:?}", parse.errors);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+        let clips: Vec<&Clip> = session
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter(|c| c.audio.is_some())
+            .collect();
+        for c in &clips {
+            assert!(
+                (c.length_bars - 3.0).abs() < 1e-9,
+                "expected 3-bar length from a 6 s window, got {} for {:?}",
+                c.length_bars,
+                c.audio
+            );
+        }
     }
 }

@@ -6,7 +6,7 @@ import { createTransport } from "./transport";
 import { createTrackMeters } from "./trackMeters";
 import { createSessionHistory } from "./history";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
-import { DEFAULT_SNAP_BARS, snapToGrid } from "./snap";
+import { DEFAULT_SNAP_BARS, MIN_CLIP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
 import type { UserEffectChain } from "./effects";
 import { addUserPreset, INSTRUMENT_PRESETS, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
@@ -41,6 +41,7 @@ import {
   nudgeSampleTranspose,
   setSampleStretch,
 } from "./warp";
+import { trimAudioLeft, trimAudioRight } from "./audioTrim";
 
 import Header from "./components/Header";
 import TransportBar from "./components/TransportBar";
@@ -215,6 +216,37 @@ export default function App() {
    *  own source expression. */
   const [clipPeaks, setClipPeaks] = createSignal<Record<number, { path: string; peaks: number[] }>>({});
   const clipPeaksFor = (clipId: number): number[] | undefined => clipPeaks()[clipId]?.peaks;
+  /** Source WAV duration (seconds) per audio-clip id, keyed by clip id. Fetched
+   *  alongside the peaks; used to clamp edge-trim to the source bounds and to
+   *  compute which sub-window of the waveform a trimmed clip displays. */
+  const [clipDurations, setClipDurations] = createSignal<Record<number, { path: string; secs: number }>>({});
+  const clipDurationFor = (clipId: number): number | undefined => clipDurations()[clipId]?.secs;
+  /** The fraction [start, end] of the source waveform a trimmed audio clip shows
+   *  (0..1), or `undefined` when the clip plays the whole take (or its source
+   *  duration isn't known yet). Drives the waveform thumbnail's slice so a
+   *  trimmed clip renders only its retained material. */
+  function clipSampleWindow(clip: Clip): { start: number; end: number } | undefined {
+    if (!clip.audio) return undefined;
+    const secs = clipDurationFor(clip.id);
+    if (secs == null || secs <= 0) return undefined;
+    const edit = parseSampleEdit(clip.audio);
+    if (!edit) return undefined;
+    const ts = Math.max(0, edit.trimStart ?? 0);
+    const te = Math.min(secs, edit.trimEnd ?? secs);
+    if (ts <= 1e-6 && te >= secs - 1e-6) return undefined; // whole take
+    if (te <= ts) return undefined;
+    return { start: ts / secs, end: te / secs };
+  }
+  /** `clipSampleWindow` by clip id — resolves the clip from the live session. */
+  function clipWindowFor(clipId: number): { start: number; end: number } | undefined {
+    const s = session();
+    if (!s) return undefined;
+    for (const t of s.tracks) {
+      const c = t.clips.find((cc) => cc.id === clipId);
+      if (c) return clipSampleWindow(c);
+    }
+    return undefined;
+  }
   /** Read a track's `file("path")` from its instrument expression. */
   function samplePathFromInstrument(expr: string): string | null {
     const m = expr.match(/^\s*file\s*\(\s*"((?:[^"\\]|\\.)+)"/);
@@ -248,6 +280,15 @@ export default function App() {
       }
       return changed ? next : cur;
     });
+    setClipDurations((cur) => {
+      let changed = false;
+      const next: Record<number, { path: string; secs: number }> = {};
+      for (const [k, v] of Object.entries(cur)) {
+        if (liveClipIds.has(Number(k))) next[Number(k)] = v;
+        else changed = true;
+      }
+      return changed ? next : cur;
+    });
   });
 
   /** Kick off a peaks fetch for `trackId` if its instrument references a
@@ -274,6 +315,15 @@ export default function App() {
   async function maybeFetchClipPeaks(clipId: number, audio: string) {
     const path = samplePathFromInstrument(audio);
     if (!path) return;
+    // Source duration is per-source (not per-edit), so a re-trim of the same
+    // file keeps the cached duration — refetch only when the path changes.
+    if (clipDurations()[clipId]?.path !== path) {
+      void readWavDuration(path).then((secs) => {
+        if (secs != null && secs > 0) {
+          setClipDurations((cur) => ({ ...cur, [clipId]: { path, secs } }));
+        }
+      });
+    }
     if (clipPeaks()[clipId]?.path === path) return;
     const peaks = await readWavPeaks(path, SAMPLE_PEAKS_BUCKETS);
     if (!peaks) return;
@@ -4691,6 +4741,13 @@ export default function App() {
     if (!s) return;
     const info = findClipAndTrackIndex(s, clipId);
     if (!info) return;
+    // TRUE audio clips trim non-destructively: the right edge moves the source
+    // trim window's END rather than tiling/clipping notes. Handled on its own
+    // (no multi-select fan-out — audio sources differ per clip).
+    if (info.clip.audio) {
+      trimAudioClipRight(info.clip, s.tracks[info.trackIdx]!.id, newLengthBars);
+      return;
+    }
     const baseLen = info.clip.length_bars;
     const delta = newLengthBars - baseLen;
     // Fan the delta out across a multi-selection that includes the dragged
@@ -4730,6 +4787,12 @@ export default function App() {
     const track = s.tracks.find((t) => t.clips.some((c) => c.id === clipId));
     if (!track) return;
     const clip = track.clips.find((c) => c.id === clipId)!;
+    // TRUE audio clips: left-edge trim keeps the audio anchored in time by
+    // advancing the source offset in lockstep with the clip start.
+    if (clip.audio) {
+      trimAudioClipLeft(clip, track.id, newStartBars);
+      return;
+    }
     const bpb = s.time_signature[0];
     const right = clip.start_bars + clip.length_bars;
     const start = Math.max(0, Math.min(right - 0.0625, newStartBars)); // keep ≥ a 1/16-bar sliver
@@ -4752,6 +4815,92 @@ export default function App() {
                     ...t,
                     clips: t.clips.map((c) =>
                       c.id === clipId ? { ...c, start_bars: start, length_bars: right - start, notes } : c,
+                    ),
+                  }
+                : t,
+            ),
+          }
+        : cur,
+    );
+  }
+
+  /** Seconds a bar spans at the session tempo (audio plays 1 source-second per
+   *  real-second, so this converts a clip's bar length to a trim duration). */
+  function secondsPerBar(s: Session): number {
+    return (60 / Math.max(1, s.bpm)) * s.time_signature[0];
+  }
+
+  /** Right-edge trim of an audio clip: shrink/grow the length and move the
+   *  source `trim(...)` window's END to match, keeping the clip start (and the
+   *  source offset) fixed. Non-destructive — only the trim window and
+   *  `length_bars` change. Clamped so the retained span stays ≥ MIN_CLIP_BARS
+   *  and never runs past the source's end (when the duration is known). */
+  function trimAudioClipRight(clip: Clip, trackId: number, newLengthBars: number) {
+    const s = session();
+    if (!s || !clip.audio) return;
+    const r = trimAudioRight({
+      audio: clip.audio,
+      startBars: clip.start_bars,
+      newLengthBars,
+      secondsPerBar: secondsPerBar(s),
+      minBars: MIN_CLIP_BARS,
+      sourceSecs: clipDurationFor(clip.id),
+    });
+    if (!r) return;
+    if (Math.abs(r.lengthBars - clip.length_bars) < 1e-9 && r.audio === clip.audio) return;
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              t.id === trackId
+                ? {
+                    ...t,
+                    clips: t.clips.map((c) =>
+                      c.id === clip.id ? { ...c, audio: r.audio, length_bars: r.lengthBars } : c,
+                    ),
+                  }
+                : t,
+            ),
+          }
+        : cur,
+    );
+  }
+
+  /** Left-edge trim of an audio clip: move the clip start while holding the
+   *  right edge, advancing the source `trim(...)` window's START by the same
+   *  amount so the audio stays anchored in time (the material after the new
+   *  start plays at the same moment it did before). Clamped so the offset never
+   *  goes below the source start, the clip start never goes below bar 0, and the
+   *  retained span stays ≥ MIN_CLIP_BARS. */
+  function trimAudioClipLeft(clip: Clip, trackId: number, newStartBars: number) {
+    const s = session();
+    if (!s || !clip.audio) return;
+    const r = trimAudioLeft({
+      audio: clip.audio,
+      startBars: clip.start_bars,
+      lengthBars: clip.length_bars,
+      newStartBars,
+      secondsPerBar: secondsPerBar(s),
+      minBars: MIN_CLIP_BARS,
+      sourceSecs: clipDurationFor(clip.id),
+    });
+    if (!r) return;
+    if (Math.abs(r.startBars - clip.start_bars) < 1e-9 && r.audio === clip.audio) return;
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) =>
+              t.id === trackId
+                ? {
+                    ...t,
+                    clips: t.clips.map((c) =>
+                      c.id === clip.id
+                        ? { ...c, audio: r.audio, start_bars: r.startBars, length_bars: r.lengthBars }
+                        : c,
                     ),
                   }
                 : t,
@@ -5521,6 +5670,7 @@ export default function App() {
                 session={s()}
                 samplePeaks={samplePeaksFor}
                 clipPeaks={clipPeaksFor}
+                clipWindow={clipWindowFor}
                 registerScrollEl={(el) => {
                   arrangementScrollEl = el ?? undefined;
                   if (!el) return;

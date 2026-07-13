@@ -180,6 +180,8 @@ interface Props {
    *  non-sample tracks. */
   samplePeaks?: (trackId: number) => number[] | undefined;
   clipPeaks?: (clipId: number) => number[] | undefined;
+  /** Per-clip retained-source window (fraction) for trimmed audio clips. */
+  clipWindow?: (clipId: number) => { start: number; end: number } | undefined;
   /** Tempo in BPM — passed through so the track context menu can render the
    *  per-track delay value as ms. */
   bpm: number;
@@ -536,6 +538,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         }
                         samplePeaks={props.samplePeaks?.(track.id)}
                         clipPeaks={props.clipPeaks}
+                        clipWindow={props.clipWindow}
                       />
                     </>
                   }

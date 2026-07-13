@@ -65,6 +65,11 @@ interface Props {
    *  display). Length doesn't have to match anything — it's stretched to
    *  fit the clip width. */
   samplePeaks?: number[];
+  /** For a trimmed audio clip, the fraction [start, end] (0..1) of the source
+   *  waveform the clip retains. When set, only that slice of `samplePeaks` is
+   *  drawn (stretched to fill the clip), so a trimmed clip shows just its kept
+   *  material. Absent → the whole `samplePeaks` array is drawn. */
+  sampleWindow?: { start: number; end: number };
 }
 
 type DragState =
@@ -186,6 +191,18 @@ export default function Clip(props: Props): JSX.Element {
       }
     }
     return out;
+  });
+
+  // The peaks actually drawn: the whole source envelope, or — for a trimmed
+  // audio clip — just the retained [start, end] slice, stretched to fill.
+  const windowPeaks = createMemo(() => {
+    const peaks = props.samplePeaks;
+    if (!peaks || peaks.length === 0) return peaks ?? [];
+    const w = props.sampleWindow;
+    if (!w) return peaks;
+    const lo = Math.max(0, Math.min(peaks.length, Math.floor(w.start * peaks.length)));
+    const hi = Math.max(lo + 1, Math.min(peaks.length, Math.ceil(w.end * peaks.length)));
+    return peaks.slice(lo, hi);
   });
 
   function onBodyPointerDown(e: PointerEvent) {
@@ -505,10 +522,10 @@ export default function Clip(props: Props): JSX.Element {
               use for audio clips. */}
           <svg
             class="w-full h-full block"
-            viewBox={`0 0 ${props.samplePeaks!.length} 2`}
+            viewBox={`0 0 ${Math.max(1, windowPeaks().length)} 2`}
             preserveAspectRatio="none"
           >
-            <For each={props.samplePeaks!}>
+            <For each={windowPeaks()}>
               {(p, i) => (
                 <rect
                   x={i()}

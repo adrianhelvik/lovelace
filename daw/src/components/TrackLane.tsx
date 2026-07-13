@@ -89,6 +89,9 @@ interface Props {
    *  id. Takes precedence over `samplePeaks` for a clip that carries its own
    *  audio source. */
   clipPeaks?: (clipId: number) => number[] | undefined;
+  /** Per-clip retained-source window (fraction 0..1) for trimmed audio clips,
+   *  keyed by clip id. Drives the waveform thumbnail's slice. */
+  clipWindow?: (clipId: number) => { start: number; end: number } | undefined;
 }
 
 export default function TrackLane(props: Props): JSX.Element {
@@ -200,6 +203,7 @@ export default function TrackLane(props: Props): JSX.Element {
                 onResizeLeft={props.onResizeClipLeft}
                 onDropPattern={props.onDropPattern}
                 samplePeaks={clip.audio ? props.clipPeaks?.(clip.id) : props.samplePeaks}
+                sampleWindow={clip.audio ? props.clipWindow?.(clip.id) : undefined}
               />
             </div>
           );
