@@ -10,6 +10,7 @@ pub mod stdlib;
 pub mod module;
 pub mod plugin;
 pub mod debug;
+pub mod analysis;
 pub mod playback;
 
 pub use lexer::{Lexer, Token, TokenKind};
