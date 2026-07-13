@@ -174,6 +174,7 @@ impl ResolveCtx {
             // Oscillators
             "saw", "sine", "square", "triangle", "tri", "glottal", "pluck", "noise", "wavetable",
             "wavetable_mod",  // morph-swept wavetable oscillator
+            "morph_env", "morph_vel",  // envelope-/velocity-driven wavetable morph
             "supersaw",  // Phase 1: Unison supersaw
             // Filters
             "lpf", "lpf_mod", "hpf", "hpf_mod", "bpf", "bpf_mod", "svf", "comb",

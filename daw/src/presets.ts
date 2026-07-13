@@ -73,6 +73,8 @@ export function synthesisType(expression: string): SynthesisType {
       return SYNTHESIS_TYPES.fm;
     case "wavetable":
     case "wavetable_mod":
+    case "morph_env":
+    case "morph_vel":
       return SYNTHESIS_TYPES.wavetable;
     case "pluck":
       return SYNTHESIS_TYPES.physical;
@@ -463,6 +465,20 @@ export const INSTRUMENT_PRESETS: InstrumentPreset[] = [
     description: "Morph ramps from bright to pure over the note — plucky and alive",
     expression:
       "wavetable_mod(@pitch, ramp(1, 0, 0.4s), 0.6, 0.2) -> lpf(3000, 0.4) -> adsr(0.001, 0.4, 0.0, 0.3)",
+  },
+  {
+    category: "Wavetable",
+    name: "Envelope Morph Lead",
+    description: "Amp envelope drags the morph sine→square as the note swells — no LFO wiring",
+    expression:
+      "morph_env(@pitch, 0.9, 0.0) -> lpf(3000, 0.35) -> adsr(0.01, 0.25, 0.6, 0.3)",
+  },
+  {
+    category: "Wavetable",
+    name: "Velocity Morph",
+    description: "Harder keys land brighter in the morph bank — velocity → timbre",
+    expression:
+      "morph_vel(@pitch, 0.8, 0.1) -> lpf(2600, 0.35) -> adsr(0.005, 0.2, 0.7, 0.25)",
   },
 ];
 

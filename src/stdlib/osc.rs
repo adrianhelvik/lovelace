@@ -1008,6 +1008,19 @@ pub struct WavetableMorph {
     /// How far the embedded modulator displaces the morph position (morph units
     /// per unit modulator amplitude).
     morph_depth: f64,
+    /// How far the note's amp envelope displaces the morph position at its peak
+    /// (morph units). 0 ⇒ no envelope tracking. When set, the synth voice pushes
+    /// its current envelope level each block (`set_param("env_mod")`), so the
+    /// timbre evolves with the note — the wavetable analogue of `lpf_env`.
+    env_depth: f64,
+    /// Latest amp-envelope level (0..1) pushed by the voice each block.
+    env_level: f64,
+    /// How far a full-velocity note displaces the morph position (morph units).
+    /// 0 ⇒ velocity-independent. Mirrors `lpf_vel`: harder notes land brighter
+    /// (or wherever `vel_depth` points) in the frame bank.
+    vel_depth: f64,
+    /// Per-note velocity (0..1) captured at note-on via `set_param("velocity")`.
+    velocity: f64,
     /// Embedded morph modulator (set by `wavetable_mod`), driven internally each
     /// block — mirrors the FM `fm_source` pattern so the oscillator stays the
     /// clean head of its chain and `note_on` still sets its pitch.
@@ -1024,6 +1037,10 @@ impl WavetableMorph {
             freq,
             morph: morph.clamp(0.0, 1.0),
             morph_depth: 0.0,
+            env_depth: 0.0,
+            env_level: 0.0,
+            vel_depth: 0.0,
+            velocity: 0.0,
             morph_source: None,
             morph_buffer: Vec::new(),
         }
@@ -1044,6 +1061,10 @@ impl WavetableMorph {
             freq,
             morph: morph.clamp(0.0, 1.0),
             morph_depth: 0.0,
+            env_depth: 0.0,
+            env_level: 0.0,
+            vel_depth: 0.0,
+            velocity: 0.0,
             morph_source: None,
             morph_buffer: Vec::new(),
         }
@@ -1053,6 +1074,22 @@ impl WavetableMorph {
     /// position (in morph units, i.e. fractions of the full bank).
     pub fn with_morph_depth(mut self, depth: f64) -> Self {
         self.morph_depth = depth;
+        self
+    }
+
+    /// Envelope-tracking morph: the note's amp envelope displaces the morph
+    /// position by `env * depth`, so the timbre sweeps through the frame bank as
+    /// the note evolves (`morph_env`). The synth voice pushes the envelope level
+    /// each block via `set_param("env_mod")`. Mirrors `Lpf::with_env_depth`.
+    pub fn with_env_depth(mut self, depth: f64) -> Self {
+        self.env_depth = depth;
+        self
+    }
+
+    /// Velocity-tracking morph: a note-on at velocity `v` displaces the morph
+    /// position by `v * depth` (`morph_vel`). Mirrors `Lpf::with_vel_depth`.
+    pub fn with_vel_depth(mut self, depth: f64) -> Self {
+        self.vel_depth = depth;
         self
     }
 
@@ -1126,7 +1163,12 @@ impl Processor for WavetableMorph {
             } else {
                 0.0
             };
-            let morph_eff = self.morph + mod_val * self.morph_depth;
+            // Effective morph = static base + signal modulator + amp-envelope
+            // tracking + velocity tracking. `sample()` clamps to [0,1].
+            let morph_eff = self.morph
+                + mod_val * self.morph_depth
+                + self.env_level * self.env_depth
+                + self.velocity * self.vel_depth;
             let wet = self.sample(morph_eff);
 
             self.phase += phase_inc;
@@ -1148,6 +1190,12 @@ impl Processor for WavetableMorph {
             "freq" | "frequency" => self.freq = value as f64,
             "morph" | "position" | "wave" => self.morph = (value as f64).clamp(0.0, 1.0),
             "morph_depth" => self.morph_depth = value as f64,
+            "morph_env_depth" => self.env_depth = value as f64,
+            "morph_vel_depth" => self.vel_depth = value as f64,
+            // Pushed by the synth voice each block / at note-on. Inert unless
+            // this oscillator was built with an env/vel depth.
+            "env_mod" => self.env_level = value as f64,
+            "velocity" => self.velocity = value as f64,
             _ => {}
         }
     }
@@ -1176,6 +1224,10 @@ impl Processor for WavetableMorph {
             freq: self.freq,
             morph: self.morph,
             morph_depth: self.morph_depth,
+            env_depth: self.env_depth,
+            env_level: self.env_level,
+            vel_depth: self.vel_depth,
+            velocity: self.velocity,
             morph_source,
             morph_buffer: Vec::new(),
         }))
@@ -1783,6 +1835,106 @@ mod tests {
         let q1 = energy(&out[..2205]);
         let q3 = energy(&out[4410..6615]);
         assert!((q1 - q3).abs() > 1e-5, "morph LFO should animate timbre: q1={q1} q3={q3}");
+    }
+
+    /// Magnitude of the `harmonic`-th partial via a single-bin DFT (Goertzel-
+    /// style). Used to probe spectral content without pulling in an FFT crate.
+    fn harmonic_magnitude(buf: &[f32], sample_rate: f64, fundamental: f64, harmonic: usize) -> f32 {
+        let freq = fundamental * harmonic as f64;
+        let w = 2.0 * PI * freq / sample_rate;
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (n, &s) in buf.iter().enumerate() {
+            let ph = w * n as f64;
+            re += s as f64 * ph.cos();
+            im -= s as f64 * ph.sin();
+        }
+        ((re * re + im * im).sqrt() / buf.len() as f64) as f32
+    }
+
+    /// "Brightness": summed magnitude of the 3rd + 5th partials. A pure sine
+    /// frame has almost none; a square is rich in odd harmonics.
+    fn upper_harmonic_energy(buf: &[f32], sample_rate: f64, fundamental: f64) -> f32 {
+        harmonic_magnitude(buf, sample_rate, fundamental, 3)
+            + harmonic_magnitude(buf, sample_rate, fundamental, 5)
+    }
+
+    #[test]
+    fn test_morph_env_sweeps_timbre_with_envelope() {
+        // morph_env: env_mod pushes the morph position from base(0=sine) toward
+        // square(1). At env=0 we should sit near sine (few zero crossings beyond
+        // the fundamental); at env=1 near square (many more). Same phase/freq, so
+        // the only difference is the pushed envelope level.
+        let (ctx, _) = make_ctx(44100.0, 4410);
+        let make = || WavetableMorph::new(220.0, 0.0).with_env_depth(1.0);
+
+        let mut closed = make();
+        let mut open = make();
+        closed.set_param("env_mod", 0.0); // base → sine frame
+        open.set_param("env_mod", 1.0); // peak → square frame
+
+        let mut a = vec![0.0f32; 4410];
+        let mut b = vec![0.0f32; 4410];
+        closed.process(&ctx, &[], &mut a);
+        open.process(&ctx, &[], &mut b);
+
+        let sine_bright = upper_harmonic_energy(&a, 44100.0, 220.0);
+        let square_bright = upper_harmonic_energy(&b, 44100.0, 220.0);
+        // A square is rich in odd harmonics; the sine frame is nearly pure.
+        assert!(
+            square_bright > sine_bright * 10.0,
+            "envelope peak should be much brighter (squarer): sine={sine_bright}, square={square_bright}"
+        );
+    }
+
+    #[test]
+    fn test_morph_env_depth_zero_is_static() {
+        // With env_depth 0 the oscillator ignores env_mod entirely — a plain
+        // static morph, so pushing the envelope changes nothing.
+        let (ctx, _) = make_ctx(44100.0, 1024);
+        let mut a = WavetableMorph::new(220.0, 0.3);
+        let mut b = WavetableMorph::new(220.0, 0.3);
+        b.set_param("env_mod", 1.0);
+        let mut out_a = vec![0.0f32; 1024];
+        let mut out_b = vec![0.0f32; 1024];
+        a.process(&ctx, &[], &mut out_a);
+        b.process(&ctx, &[], &mut out_b);
+        let max_diff = out_a
+            .iter()
+            .zip(out_b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-6, "env_mod must be inert without env_depth: diff={max_diff}");
+    }
+
+    #[test]
+    fn test_morph_vel_positions_by_velocity() {
+        // morph_vel: a harder note lands further along the frame bank, so its
+        // timbre differs from a soft note. Same base, same phase.
+        let (ctx, _) = make_ctx(44100.0, 4410);
+        let mut soft = WavetableMorph::new(220.0, 0.0).with_vel_depth(1.0);
+        let mut hard = WavetableMorph::new(220.0, 0.0).with_vel_depth(1.0);
+        soft.set_param("velocity", 0.1);
+        hard.set_param("velocity", 1.0);
+        let mut a = vec![0.0f32; 4410];
+        let mut b = vec![0.0f32; 4410];
+        soft.process(&ctx, &[], &mut a);
+        hard.process(&ctx, &[], &mut b);
+        let diff: f32 = a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).sum();
+        assert!(diff > 10.0, "velocity should reposition the morph: diff={diff}");
+    }
+
+    #[test]
+    fn test_morph_env_clamps_out_of_range_position() {
+        // Overshooting env (base + env*depth > 1) must clamp to the top frame,
+        // never index past the bank or blow up the output range.
+        let (ctx, _) = make_ctx(44100.0, 512);
+        let mut osc = WavetableMorph::new(220.0, 0.8).with_env_depth(2.0);
+        osc.set_param("env_mod", 1.0); // 0.8 + 2.0 = 2.8, clamps to 1.0
+        let mut out = vec![0.0f32; 512];
+        osc.process(&ctx, &[], &mut out);
+        for s in &out {
+            assert!(*s >= -1.001 && *s <= 1.001, "clamped morph out of range: {s}");
+        }
     }
 
     #[test]

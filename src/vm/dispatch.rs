@@ -2307,6 +2307,54 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // Envelope-tracking wavetable morph:
+        //   morph_env(freq, env_depth)        — base morph 0.0
+        //   morph_env(freq, env_depth, base)  — explicit base
+        //
+        // The morph position follows the note's amp envelope to `base + env *
+        // env_depth` each block, so the timbre sweeps through the frame bank as
+        // the note attacks and releases — the per-note timbral gesture, the
+        // wavetable analogue of `lpf_env`. No signal wiring needed: the synth
+        // voice pushes the envelope level via `set_param("env_mod")`.
+        self.define_native_variadic("morph_env", 2, 3, |vm, args| {
+            use crate::stdlib::WavetableMorph;
+            let freq = args[0].as_float().unwrap_or(440.0);
+            let env_depth = args[1].as_float().unwrap_or(1.0);
+            let base = args.get(2).and_then(|v| v.as_float()).unwrap_or(0.0);
+            let processor = Box::new(
+                WavetableMorph::new(freq, base).with_env_depth(env_depth),
+            );
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Velocity-tracking wavetable morph:
+        //   morph_vel(freq, vel_depth)        — base morph 0.0
+        //   morph_vel(freq, vel_depth, base)  — explicit base
+        //
+        // A note-on at velocity `v` sets the morph position to `base + v *
+        // vel_depth`, so harder notes land elsewhere in the frame bank — the
+        // wavetable analogue of `lpf_vel`.
+        self.define_native_variadic("morph_vel", 2, 3, |vm, args| {
+            use crate::stdlib::WavetableMorph;
+            let freq = args[0].as_float().unwrap_or(440.0);
+            let vel_depth = args[1].as_float().unwrap_or(1.0);
+            let base = args.get(2).and_then(|v| v.as_float()).unwrap_or(0.0);
+            let processor = Box::new(
+                WavetableMorph::new(freq, base).with_vel_depth(vel_depth),
+            );
+
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         // FM synthesis: fm(carrier, modulator, depth_hz)
         //
         // Connects `modulator` to `carrier`'s FM input.  The carrier's

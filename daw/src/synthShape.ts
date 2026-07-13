@@ -206,18 +206,38 @@ export function waveformPath(type: BasicWave, w: number, h: number, pad = 2): st
 // ── wavetable morph ──────────────────────────────────────────────────────
 
 /** The morph-capable oscillators. `wavetable(freq, morph)` has a static morph
- *  position; `wavetable_mod(freq, mod, depth, base)` sweeps it with a signal. */
-const MORPH_OSC: ReadonlySet<string> = new Set(["wavetable", "wavetable_mod"]);
+ *  position; `wavetable_mod(freq, mod, depth, base)` sweeps it with a signal;
+ *  `morph_env(freq, env_depth, base)` and `morph_vel(freq, vel_depth, base)`
+ *  sweep it from the note's amp envelope / velocity (sprint 570). */
+const MORPH_OSC: ReadonlySet<string> = new Set([
+  "wavetable",
+  "wavetable_mod",
+  "morph_env",
+  "morph_vel",
+]);
+
+/** Where the *base* morph position lives in each morph oscillator's arg list. */
+const MORPH_BASE_ARG: Record<string, { key: string; index: number }> = {
+  wavetable: { key: "morph", index: 1 },
+  wavetable_mod: { key: "base", index: 3 },
+  morph_env: { key: "base", index: 2 },
+  morph_vel: { key: "base", index: 2 },
+};
 
 export interface Morph {
-  /** Source call name (`wavetable` or `wavetable_mod`). */
+  /** Source call name (`wavetable`, `wavetable_mod`, `morph_env`, `morph_vel`). */
   srcFn: string;
-  /** Static morph position 0..1 — the *base* the modulator moves around for
-   *  `wavetable_mod`. */
+  /** Static morph position 0..1 — the *base* a modulator/envelope/velocity moves
+   *  around for the swept variants. */
   morph: number;
-  /** True for `wavetable_mod`: the morph is swept by a modulator, so the shown
-   *  position is just the centre of the sweep. */
+  /** True when the morph is swept per-note (`wavetable_mod` by a signal,
+   *  `morph_env` by the amp envelope, `morph_vel` by velocity): the shown
+   *  position is just the base/centre. */
   modulated: boolean;
+  /** For `morph_env` / `morph_vel`: how far (in morph units) the envelope /
+   *  velocity displaces the position at full scale. Null for the static and
+   *  signal-swept variants. */
+  depth: number | null;
 }
 
 /** The four frames the morph bank scans through, in order — the same bank the
@@ -232,10 +252,21 @@ export function extractMorph(expr: string): Morph | null {
       if (call.fn === "wavetable_mod") {
         // wavetable_mod(freq, mod_signal, depth, base) — base is the 4th arg.
         const base = arg(call, "base", 3);
-        return { srcFn: call.fn, morph: base == null ? 0.5 : clamp01(base), modulated: true };
+        return { srcFn: call.fn, morph: base == null ? 0.5 : clamp01(base), modulated: true, depth: null };
+      }
+      if (call.fn === "morph_env" || call.fn === "morph_vel") {
+        // morph_env(freq, env_depth, base) / morph_vel(freq, vel_depth, base).
+        const depth = arg(call, "depth", 1);
+        const base = arg(call, "base", 2);
+        return {
+          srcFn: call.fn,
+          morph: base == null ? 0 : clamp01(base),
+          modulated: true,
+          depth: depth == null ? 1 : depth,
+        };
       }
       const m = arg(call, "morph", 1); // wavetable(freq, morph)
-      return { srcFn: call.fn, morph: m == null ? 0 : clamp01(m), modulated: false };
+      return { srcFn: call.fn, morph: m == null ? 0 : clamp01(m), modulated: false, depth: null };
     }
     // Any other recognised oscillator leading the chain wins instead.
     if (call.fn in OSC_TYPE || (BASIC_WAVES as readonly string[]).includes(call.fn)) return null;
@@ -249,9 +280,18 @@ export function withMorph(expr: string, morph: number): string {
   const m = extractMorph(expr);
   if (!m) return expr;
   const v = Math.round(clamp01(morph) * 1000) / 1000;
-  return m.srcFn === "wavetable_mod"
-    ? withChainArg(expr, "wavetable_mod", "base", 3, v)
-    : withChainArg(expr, "wavetable", "morph", 1, v);
+  const slot = MORPH_BASE_ARG[m.srcFn];
+  if (!slot) return expr;
+  return withChainArg(expr, m.srcFn, slot.key, slot.index, v);
+}
+
+/** Write the envelope/velocity depth of a `morph_env` / `morph_vel` oscillator
+ *  (the 2nd arg). No-op for the static or signal-swept variants. */
+export function withMorphDepth(expr: string, depth: number): string {
+  const m = extractMorph(expr);
+  if (!m || (m.srcFn !== "morph_env" && m.srcFn !== "morph_vel")) return expr;
+  const v = Math.round(depth * 1000) / 1000;
+  return withChainArg(expr, m.srcFn, "depth", 1, v);
 }
 
 /** Nearest frame name for a morph position (for the UI caption). */

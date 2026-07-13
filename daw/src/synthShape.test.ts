@@ -20,6 +20,7 @@ import {
   withFilterMode,
   extractMorph,
   withMorph,
+  withMorphDepth,
   morphLabel,
   morphHarmonics,
 } from "./synthShape";
@@ -329,21 +330,47 @@ describe("extractMorph", () => {
       srcFn: "wavetable",
       morph: 0.75,
       modulated: false,
+      depth: null,
     });
   });
   it("defaults morph to 0 when omitted", () => {
-    expect(extractMorph("wavetable(@pitch)")).toEqual({ srcFn: "wavetable", morph: 0, modulated: false });
+    expect(extractMorph("wavetable(@pitch)")).toEqual({ srcFn: "wavetable", morph: 0, modulated: false, depth: null });
   });
   it("reads wavetable_mod's base position and flags it modulated", () => {
     expect(extractMorph("wavetable_mod(@pitch, lfo(0.2hz), 0.5, 0.3)")).toEqual({
       srcFn: "wavetable_mod",
       morph: 0.3,
       modulated: true,
+      depth: null,
     });
   });
   it("defaults wavetable_mod base to 0.5 when omitted", () => {
     const m = extractMorph("wavetable_mod(@pitch, lfo(2hz), 0.5)");
-    expect(m).toEqual({ srcFn: "wavetable_mod", morph: 0.5, modulated: true });
+    expect(m).toEqual({ srcFn: "wavetable_mod", morph: 0.5, modulated: true, depth: null });
+  });
+  it("reads morph_env base + envelope depth, flagged modulated (sprint 570)", () => {
+    expect(extractMorph("morph_env(@pitch, 0.9, 0.2) -> lpf(3000, 0.4)")).toEqual({
+      srcFn: "morph_env",
+      morph: 0.2,
+      modulated: true,
+      depth: 0.9,
+    });
+  });
+  it("defaults morph_env base to 0 and depth to 1 when omitted", () => {
+    expect(extractMorph("morph_env(@pitch, 0.5)")).toEqual({
+      srcFn: "morph_env",
+      morph: 0,
+      modulated: true,
+      depth: 0.5,
+    });
+  });
+  it("reads morph_vel base + velocity depth", () => {
+    expect(extractMorph("morph_vel(@pitch, 0.8, 0.1)")).toEqual({
+      srcFn: "morph_vel",
+      morph: 0.1,
+      modulated: true,
+      depth: 0.8,
+    });
   });
   it("returns null when another oscillator leads", () => {
     expect(extractMorph("saw(@pitch) -> lpf(1000, 0.5)")).toBeNull();
@@ -364,9 +391,32 @@ describe("withMorph", () => {
       "wavetable_mod(@pitch, lfo(0.2hz), 0.5, 0.7)",
     );
   });
+  it("writes the base arg of morph_env / morph_vel", () => {
+    expect(withMorph("morph_env(@pitch, 0.9, 0.2)", 0.6)).toBe("morph_env(@pitch, 0.9, 0.6)");
+    expect(withMorph("morph_vel(@pitch, 0.8, 0.1)", 0.4)).toBe("morph_vel(@pitch, 0.8, 0.4)");
+  });
   it("clamps to [0,1] and round-trips through extractMorph", () => {
     const next = withMorph("wavetable(@pitch, 0.5)", 1.4);
     expect(extractMorph(next)?.morph).toBe(1);
+  });
+});
+
+describe("withMorphDepth (sprint 570)", () => {
+  it("writes the envelope depth of morph_env, preserving base", () => {
+    expect(withMorphDepth("morph_env(@pitch, 0.9, 0.2) -> lpf(3000, 0.4)", 0.5)).toBe(
+      "morph_env(@pitch, 0.5, 0.2) -> lpf(3000, 0.4)",
+    );
+  });
+  it("writes the velocity depth of morph_vel and round-trips", () => {
+    const next = withMorphDepth("morph_vel(@pitch, 0.8, 0.1)", 0.3);
+    expect(next).toBe("morph_vel(@pitch, 0.3, 0.1)");
+    expect(extractMorph(next)?.depth).toBe(0.3);
+  });
+  it("is a no-op for static and signal-swept morph oscillators", () => {
+    expect(withMorphDepth("wavetable(@pitch, 0.5)", 0.9)).toBe("wavetable(@pitch, 0.5)");
+    expect(withMorphDepth("wavetable_mod(@pitch, lfo(2hz), 0.5)", 0.9)).toBe(
+      "wavetable_mod(@pitch, lfo(2hz), 0.5)",
+    );
   });
 });
 

@@ -16,6 +16,7 @@ import {
   BASIC_WAVES,
   extractMorph,
   withMorph,
+  withMorphDepth,
   morphWaveformPath,
   morphLabel,
   MORPH_FRAMES,
@@ -229,6 +230,26 @@ export default function SynthShape(props: Props): JSX.Element {
                   <span class="uppercase">morph</span> · {morphLabel(m().morph)} · {m().morph.toFixed(2)}
                   <Show when={m().modulated}> · <span class="text-(--color-accent-bright)">mod</span></Show>
                 </figcaption>
+                {/* Envelope/velocity depth: how far the note sweeps the morph
+                    position (sprint 570). Only for morph_env / morph_vel. */}
+                <Show when={props.onChange && m().depth != null}>
+                  <label class="flex items-center gap-1 mt-1 text-[8px] text-(--color-text-muted) uppercase tracking-wide">
+                    <span>{m().srcFn === "morph_vel" ? "vel" : "env"}</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      class="flex-1 accent-(--color-accent-bright)"
+                      value={Math.max(0, Math.min(1, m().depth ?? 0))}
+                      aria-label={`${m().srcFn === "morph_vel" ? "velocity" : "envelope"} morph depth: ${(m().depth ?? 0).toFixed(2)}`}
+                      on:input={(e) =>
+                        props.onChange?.(withMorphDepth(props.expression, e.currentTarget.valueAsNumber))
+                      }
+                    />
+                    <span class="tabular">{(m().depth ?? 0).toFixed(2)}</span>
+                  </label>
+                </Show>
               </figure>
             );
           }}
