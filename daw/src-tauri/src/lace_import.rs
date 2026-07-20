@@ -32,8 +32,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::session::{
-    Bus, Clip, Duck, EffectSpec, MasterMixEntry, Note, PreservedKind, PreservedLace,
-    PreservedRegion, Send, Session, Track,
+    AutoPoint, Bus, Clip, CurveKind, Duck, EffectSpec, MasterMixEntry, Note, PreservedKind,
+    PreservedLace, PreservedRegion, Send, Session, Track,
 };
 
 /// Resolve a *literal* duration expression to beats — the inverse of the
@@ -162,6 +162,13 @@ struct Importer<'a> {
     /// `file("…")` sample paths so a whole-take audio clip can read the WAV's
     /// true duration. `None` when importing from an in-memory source string.
     base_dir: Option<PathBuf>,
+    /// Song-level meter and tempo, latched from `ctx time` / `ctx tempo` early in
+    /// [`Importer::import`] — before any track or bus is built. Effect-parameter
+    /// automation envelopes carry their breakpoints as *durations* (`2bars`,
+    /// `1.5s`), so converting them back to the model's absolute beats needs both.
+    /// Defaults match the importer's own `ctx` defaults.
+    beats_per_bar: f64,
+    bpm: f64,
 }
 
 impl<'a> Importer<'a> {
@@ -182,6 +189,8 @@ impl<'a> Importer<'a> {
             preserved: PreservedLace::default(),
             graph_synths: Vec::new(),
             base_dir: None,
+            beats_per_bar: 4.0,
+            bpm: 120.0,
         }
     }
 
@@ -390,6 +399,10 @@ impl<'a> Importer<'a> {
         }
 
         let beats_per_bar = time_sig.0 as f64;
+        // Latch both for the automation-envelope time conversion, which happens
+        // deeper in `build_track` / `build_buses` where the locals aren't in scope.
+        self.beats_per_bar = beats_per_bar;
+        self.bpm = bpm;
 
         // The song's playback order can live in either of two places:
         // - `body.sections`: a Vec<Item> of inline Section decls + Ctx
@@ -1262,16 +1275,12 @@ impl<'a> Importer<'a> {
                         // positional), mirroring `collect_effect_calls` for the
                         // synth `-> fx` path.
                         Some(kind) => {
-                            let params: Vec<f64> = args
-                                .iter()
-                                .filter(|a| a.name.is_none())
-                                .filter_map(|a| self.eval_numeric(&a.value.node))
-                                .collect();
+                            let (params, param_automation) = self.effect_args_to_params(args);
                             fx_rev.push(EffectSpec {
                                 kind: kind.to_string(),
                                 params,
                                 enabled: true,
-                                param_automation: HashMap::new(),
+                                param_automation,
                             });
                         }
                         None => return None,
@@ -1428,20 +1437,118 @@ impl<'a> Importer<'a> {
             }
             Expr::Call { callee, args } => {
                 if let Some(name) = ident_name(&callee.node) {
-                    let params: Vec<f64> = args
-                        .iter()
-                        .filter(|a| a.name.is_none())
-                        .filter_map(|a| self.eval_numeric(&a.value.node))
-                        .collect();
+                    let (params, param_automation) = self.effect_args_to_params(args);
                     out.push(EffectSpec {
                         kind: name.to_string(),
                         params,
                         enabled: true,
-                        param_automation: HashMap::new(),
+                        param_automation,
                     });
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Convert an effect call's argument list into the model's positional
+    /// `params` plus its `param_automation` map — the inverse of
+    /// [`crate::session::EffectSpec::to_call`].
+    ///
+    /// Positional args are walked **in order** and every one of them produces
+    /// exactly one `params` slot, so indices survive the round trip. An arg that
+    /// is an automation envelope (`line { … }` / `curve("…") { … }`) contributes
+    /// its breakpoints to `param_automation` at that index and leaves the first
+    /// breakpoint's value in the static slot, which is what the DAW falls back to
+    /// if the curve is later deleted. Named args are dropped (the DAW's
+    /// `EffectSpec` is positional-only), as are positional args we can't reduce
+    /// to a number or a curve — the latter still shifts later indices, which is
+    /// why anything we *can* model has to be modelled here.
+    fn effect_args_to_params(
+        &self,
+        args: &[lovelace::ast::CallArg],
+    ) -> (Vec<f64>, HashMap<usize, Vec<AutoPoint>>) {
+        let mut params = Vec::new();
+        let mut automation: HashMap<usize, Vec<AutoPoint>> = HashMap::new();
+        for arg in args.iter().filter(|a| a.name.is_none()) {
+            if let Some(points) = self.envelope_to_points(&arg.value.node) {
+                // A one-point envelope can't re-emit as a curve (the emitter
+                // needs ≥2), so it collapses to a plain static value.
+                let first = points.first().map(|p| p.value).unwrap_or(0.0);
+                if points.len() >= 2 {
+                    automation.insert(params.len(), points);
+                }
+                params.push(first);
+            } else if let Some(v) = self.eval_numeric(&arg.value.node) {
+                params.push(v);
+            }
+        }
+        (params, automation)
+    }
+
+    /// Parse a `line { 0: 0.2, 2bars: 0.9 }` / `curve("exponential") { … }`
+    /// envelope into model breakpoints. Returns `None` for any other expression,
+    /// and for an envelope whose times or values we can't resolve — a partially
+    /// read curve would place breakpoints at the wrong beats, which is worse than
+    /// leaving the parameter static.
+    fn envelope_to_points(&self, expr: &Expr) -> Option<Vec<AutoPoint>> {
+        let (easing, points) = match expr {
+            Expr::Paren(inner) => return self.envelope_to_points(&inner.node),
+            Expr::Line { points } => (CurveKind::Linear, points),
+            Expr::Curve { easing, points } => (self.easing_to_curve_kind(&easing.node)?, points),
+            _ => return None,
+        };
+        if points.is_empty() {
+            return None;
+        }
+        points
+            .iter()
+            .map(|(time, value)| {
+                Some(AutoPoint {
+                    beat: self.envelope_time_to_beats(&time.node)?,
+                    value: self.eval_numeric(&value.node)?,
+                    curve: easing,
+                })
+            })
+            .collect()
+    }
+
+    /// An envelope breakpoint's time, in absolute beats. The emitter writes `0`
+    /// or `<n>bars`; hand-authored `.lace` may use any duration unit, so all four
+    /// are honoured against the song's latched meter and tempo.
+    fn envelope_time_to_beats(&self, expr: &Expr) -> Option<f64> {
+        use lovelace::lexer::DurationUnit;
+        let bpb = if self.beats_per_bar > 0.0 { self.beats_per_bar } else { 4.0 };
+        let bpm = if self.bpm > 0.0 { self.bpm } else { 120.0 };
+        match expr {
+            Expr::Paren(inner) => self.envelope_time_to_beats(&inner.node),
+            Expr::Duration { value, unit } => Some(match unit {
+                DurationUnit::Bars => value * bpb,
+                DurationUnit::Beats => *value,
+                DurationUnit::S => value * (bpm / 60.0),
+                DurationUnit::Ms => (value / 1000.0) * (bpm / 60.0),
+            }),
+            // A bare number is beats — and is how the emitter writes beat 0.
+            _ => self.eval_numeric(expr),
+        }
+    }
+
+    /// Map a `curve(<easing>)` argument back to a [`CurveKind`]. The emitter
+    /// writes a quoted string (the runtime resolves easings via `FromStr`), but a
+    /// bare identifier is accepted too so hand-written source imports the same.
+    fn easing_to_curve_kind(&self, expr: &Expr) -> Option<CurveKind> {
+        let name = match expr {
+            Expr::Paren(inner) => return self.easing_to_curve_kind(&inner.node),
+            Expr::String(s) => s.as_str(),
+            _ => ident_name(expr)?,
+        };
+        match name {
+            "linear" => Some(CurveKind::Linear),
+            "exponential" => Some(CurveKind::Exponential),
+            "logarithmic" => Some(CurveKind::Logarithmic),
+            "step" => Some(CurveKind::Step),
+            // An easing the model can't represent: keep the parameter static
+            // rather than silently reshaping the curve to a linear ramp.
+            _ => None,
         }
     }
 
@@ -4364,5 +4471,131 @@ play(demo)
             Some("sub/take.wav")
         );
         assert_eq!(file_path_arg("saw(440hz)"), None);
+    }
+
+    /// PL-000035: an effect param automated with a `line { … }` envelope in
+    /// argument position must import as `param_automation`, and — just as
+    /// important — must still occupy its positional slot. The importer used to
+    /// filter effect args to numerics only, so `lpf(line { … }, 0.4)` came back
+    /// as `params: [0.4]`: the automation was gone AND resonance had slid into
+    /// the cutoff slot.
+    #[test]
+    fn effect_param_line_envelope_imports_as_automation() {
+        let src = r#"
+synth Lead = saw(@pitch)
+pattern p = { C4:4 >> E4:4 }
+track lead {
+  Lead plays p -> lpf(line { 0: 8000.0, 2bars: 200.0 }, 0.4)
+}
+section main { lead }
+song s {
+  ctx tempo = 120
+  ctx time = 4/4
+  structure { main }
+}
+play(s)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+
+        let fx = &session.tracks[0].effects[0];
+        assert_eq!(fx.kind, "lpf");
+        assert_eq!(fx.params.len(), 2, "the automated arg must keep its slot: {:?}", fx.params);
+        assert!((fx.params[1] - 0.4).abs() < 1e-9, "resonance must stay at index 1: {:?}", fx.params);
+        // The static fallback for an automated param is its first breakpoint.
+        assert!((fx.params[0] - 8000.0).abs() < 1e-6, "{:?}", fx.params);
+
+        let curve = fx.param_automation.get(&0).expect("cutoff automation must be imported");
+        assert_eq!(curve.len(), 2, "{curve:?}");
+        assert!((curve[0].beat - 0.0).abs() < 1e-9 && (curve[0].value - 8000.0).abs() < 1e-6, "{curve:?}");
+        // `2bars` @ 4/4 is beat 8 — not 2.
+        assert!((curve[1].beat - 8.0).abs() < 1e-9 && (curve[1].value - 200.0).abs() < 1e-6, "{curve:?}");
+        assert!(curve.iter().all(|p| p.curve == CurveKind::Linear), "{curve:?}");
+    }
+
+    /// The `curve("…") { … }` form carries an easing, which must survive too —
+    /// importing an exponential sweep as a linear ramp is silent data loss.
+    #[test]
+    fn effect_param_curve_envelope_imports_with_its_easing() {
+        let src = r#"
+synth Lead = saw(@pitch)
+pattern p = { C4:4 >> E4:4 }
+track lead {
+  Lead plays p -> lpf(curve("exponential") { 0: 8000.0, 2bars: 200.0 }, 0.4)
+}
+section main { lead }
+song s {
+  ctx tempo = 120
+  ctx time = 4/4
+  structure { main }
+}
+play(s)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+
+        let curve = session.tracks[0].effects[0]
+            .param_automation
+            .get(&0)
+            .expect("curve automation must be imported");
+        assert!(curve.iter().all(|p| p.curve == CurveKind::Exponential), "{curve:?}");
+    }
+
+    /// Emit → import → emit is a fixed point for an automated effect param on
+    /// an audio clip's channel strip — the DAW's own save → load → save path.
+    #[test]
+    fn automated_clip_effect_survives_emit_import_emit() {
+        let src = "sample clip_0 = file(\"vox.wav\")\n\
+                   section main {\n\
+                     (clip_0 |> lpf(line { 0: 400.0, 1bars: 4000.0 }, 0.3) |> volume(0.8)) at beat(0)\n\
+                   }\n\
+                   song s { structure { main } }\n\
+                   play(s)\n";
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+        let emitted = session.to_lace().expect("emit");
+        assert!(emitted.contains("line {"), "envelope must re-emit:\n{emitted}");
+
+        let parse2 = lovelace::Parser::parse(&emitted);
+        assert!(parse2.errors.is_empty(), "re-emit must parse: {:?}\n{emitted}", parse2.errors);
+        let session2 = Importer::new(&emitted).import(&parse2.ast.unwrap()).unwrap();
+        let fx = session2
+            .tracks
+            .iter()
+            .flat_map(|t| t.effects.iter())
+            .find(|e| e.kind == "lpf")
+            .expect("lpf must survive the second import");
+        assert!((fx.params[1] - 0.3).abs() < 1e-9, "resonance must stay at index 1: {:?}", fx.params);
+        let curve = fx.param_automation.get(&0).expect("automation must survive the second import");
+        assert_eq!(curve.len(), 2, "{curve:?}");
+        assert!((curve[1].beat - 4.0).abs() < 1e-9 && (curve[1].value - 4000.0).abs() < 1e-6, "{curve:?}");
+    }
+
+    /// The audio-clip channel strip (`sample |> lpf(line { … }) |> volume(…)`)
+    /// shares the same arg walker, so it gains the same fix.
+    #[test]
+    fn audio_clip_strip_effect_imports_param_automation() {
+        let src = "sample clip_0 = file(\"vox.wav\")\n\
+                   section main {\n\
+                     (clip_0 |> lpf(line { 0: 400.0, 1bars: 4000.0 }, 0.3) |> volume(0.8)) at beat(0)\n\
+                   }\n\
+                   song s { structure { main } }\n\
+                   play(s)\n";
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+        let fx = session
+            .tracks
+            .iter()
+            .flat_map(|t| t.effects.iter())
+            .find(|e| e.kind == "lpf")
+            .expect("clip strip lpf must import");
+        assert_eq!(fx.params.len(), 2, "{:?}", fx.params);
+        assert!((fx.params[1] - 0.3).abs() < 1e-9, "resonance must stay at index 1: {:?}", fx.params);
+        let curve = fx.param_automation.get(&0).expect("clip strip automation must import");
+        assert!((curve[1].beat - 4.0).abs() < 1e-9, "1bars @ 4/4 is beat 4: {curve:?}");
     }
 }

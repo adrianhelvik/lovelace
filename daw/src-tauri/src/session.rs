@@ -7027,3 +7027,4 @@ mod tests {
         assert_eq!(legacy.curve, CurveKind::Linear, "older .lvld points must default to Linear");
     }
 }
+
