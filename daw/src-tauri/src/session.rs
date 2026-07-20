@@ -4198,12 +4198,29 @@ mod tests {
     /// notation (Tier 2.3): a bare integer `N` is a 1/N note ⇒ `4/N` beats; a
     /// ratio `a/b` is `(a/b)·4` beats. This is the inverse of [`beats_to_dur`],
     /// used to assert the emitter round-trips.
+    /// Read an emitted duration token back to beats **through the real
+    /// importer**.
+    ///
+    /// This used to be a private re-implementation of the `4/N` / `(a/b)·4`
+    /// math, which quietly made every "round trip is exact" test below
+    /// self-referential: they proved the emitter agreed with this helper, not
+    /// with `lace_import`. The importer could drift arbitrarily and the whole
+    /// invariant would stay green. Now the token is turned into the same `Expr`
+    /// the lexer would produce and handed to
+    /// [`crate::lace_import::duration_expr_to_beats`] — the one owner of the
+    /// conversion — so the invariant means what it claims.
     fn parse_dur_to_beats(s: &str) -> f64 {
-        if let Some((n, d)) = s.split_once('/') {
-            (n.parse::<f64>().unwrap() / d.parse::<f64>().unwrap()) * 4.0
-        } else {
-            4.0 / s.parse::<f64>().unwrap()
-        }
+        let expr = match s.split_once('/') {
+            Some((n, d)) => lovelace::ast::Expr::Ratio {
+                num: n.parse().expect("emitted ratio numerator is an integer"),
+                denom: d.parse().expect("emitted ratio denominator is an integer"),
+            },
+            None => lovelace::ast::Expr::Integer(
+                s.parse().expect("emitted note value is an integer"),
+            ),
+        };
+        crate::lace_import::duration_expr_to_beats(&expr)
+            .unwrap_or_else(|| panic!("importer could not read emitted duration {s:?}"))
     }
 
     #[test]

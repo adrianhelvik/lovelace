@@ -36,6 +36,33 @@ use crate::session::{
     PreservedRegion, Send, Session, Track,
 };
 
+/// Resolve a *literal* duration expression to beats — the inverse of the
+/// emitter's `beats_to_dur`, and the single owner of that conversion's math.
+///
+/// A bare integer `:N` is a 1/N note ⇒ `4/N` beats (`:4` = 1 beat, a quarter
+/// note); a float `:x` follows the same `4/x` rule; a ratio `:a/b` = `(a/b)·4`
+/// beats (so `:1/4` = 1 beat, coinciding with `:4`). Zero is guarded.
+/// Matches the runtime scheduler (`duration_value_to_beats`).
+///
+/// Free-standing rather than an `Importer` method because the emitter's
+/// round-trip tests must be able to check themselves against the **real**
+/// importer. They previously used a private re-implementation living in
+/// `session.rs`'s test module, which meant the "round trip is exact" invariant
+/// only ever proved the emitter agreed with a mock — if this function drifted,
+/// every one of those tests stayed green. Identifier resolution still needs the
+/// importer's `const` table and stays on [`Importer::duration_to_beats`].
+pub(crate) fn duration_expr_to_beats(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Integer(n) => if *n == 0 { None } else { Some(4.0 / *n as f64) },
+        Expr::Float(f) => if *f == 0.0 { None } else { Some(4.0 / *f) },
+        Expr::Ratio { num, denom } => {
+            if *denom == 0 { None } else { Some(4.0 * (*num as f64) / (*denom as f64)) }
+        }
+        Expr::Paren(inner) => duration_expr_to_beats(&inner.node),
+        _ => None,
+    }
+}
+
 /// Read a `.lace` file, parse it, and convert it to a Session.
 pub fn import_lace_file<P: AsRef<Path>>(path: P) -> Result<Session, String> {
     let source = std::fs::read_to_string(path.as_ref())
@@ -1615,14 +1642,12 @@ impl<'a> Importer<'a> {
     /// Matches the runtime scheduler (`duration_value_to_beats`).
     fn duration_to_beats(&self, expr: &Expr) -> Option<f64> {
         match expr {
-            Expr::Integer(n) => if *n == 0 { None } else { Some(4.0 / *n as f64) },
-            Expr::Float(f) => if *f == 0.0 { None } else { Some(4.0 / *f) },
-            Expr::Ratio { num, denom } => {
-                if *denom == 0 { None } else { Some(4.0 * (*num as f64) / (*denom as f64)) }
-            }
+            // Only the identifier case needs importer state (the `const` table);
+            // everything else is pure literal math owned by
+            // [`duration_expr_to_beats`].
             Expr::Ident(name) => self.consts.get(name).copied(),
             Expr::Paren(inner) => self.duration_to_beats(&inner.node),
-            _ => None,
+            literal => duration_expr_to_beats(literal),
         }
     }
 
