@@ -316,6 +316,59 @@ fn bus_partial_send_level() {
          full_rms={rms_full:.4}  half_rms={rms_half:.4}");
 }
 
+/// A dB-typed send level must be read as dB, not as a raw linear amplitude.
+///
+/// Regression test (PL-000037): `send`'s third arg is a linear 0..1 level, but
+/// `Value::Decibel::as_float` yields the raw dB number, so `send(t, fx, -3db)`
+/// clamped `-3.0` to `0.0` and the routed track went COMPLETELY SILENT — not
+/// merely attenuated. Any negative send gain silenced its track. dB is the
+/// language's unit for levels everywhere else (`master { bus: -3db }` converts
+/// via `db_to_linear`), so `send` now honours the unit tag too.
+///
+/// -3 dB is 10^(-3/20) = 0.7079 linear, so the dB form must match the explicit
+/// linear form and sit clearly between silence and full level.
+#[test]
+fn send_level_in_db_attenuates_instead_of_silencing() {
+    fn make(level: &str) -> String {
+        format!(r#"
+            synth S = saw(@pitch)
+            pattern p = {{ A4:4 }}
+            track t {{ S plays p }}
+            bus fx {{
+                inputs: []
+            }}
+            send(t, fx, {level})
+            section sec {{ t }}
+            song s {{ ctx tempo = 120; sec }}
+            play(s)
+        "#)
+    }
+
+    let full = render(&make("1.0"), 2.0);
+    let db = render(&make("-3.0db"), 2.0);
+    let linear = render(&make("0.7079"), 2.0);
+
+    assert_audible_no_clip(&full, "send(t, fx, 1.0)");
+    // The whole point: a negative dB send is quieter, NOT silent.
+    assert_audible_no_clip(&db, "send(t, fx, -3.0db)");
+
+    let (rms_full, rms_db, rms_linear) = (rms(&full), rms(&db), rms(&linear));
+    assert!(
+        rms_db > rms_full * 0.20,
+        "a -3db send must not silence the track: full={rms_full:.6} db={rms_db:.6}",
+    );
+    assert!(
+        rms_db < rms_full * 0.95,
+        "a -3db send must actually attenuate: full={rms_full:.6} db={rms_db:.6}",
+    );
+    // `-3db` and its linear equivalent must agree — the unit is being converted,
+    // not merely tolerated.
+    assert!(
+        (rms_db - rms_linear).abs() < rms_linear * 0.05,
+        "-3db must match 0.7079 linear: db={rms_db:.6} linear={rms_linear:.6}",
+    );
+}
+
 /// A bus with TWO OR MORE effects in its chain must not be silent.
 ///
 /// Regression test for the bug where `set_bus_effects` connected

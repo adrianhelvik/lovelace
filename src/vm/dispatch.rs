@@ -3609,8 +3609,21 @@ impl VM {
         // levels; the level argument is accepted but ignored for Tracks.  This
         // matches how Ableton Live treats sends on grouped/frozen tracks.
         self.define_native_variadic("send", 2, 3, |vm, args| {
+            // The send level is a LINEAR 0..1 amplitude, but `-3db` is the
+            // natural way to write it and `master { bus: -3db }` already means
+            // dB elsewhere in the language. `Value::Decibel::as_float` yields the
+            // raw dB number, so reading it as a linear level clamped `-3.0` to
+            // `0.0` and silenced the whole send — a track routed to a bus at
+            // level 0 went completely silent. Honour the unit tag instead: a
+            // dB-typed level converts, a bare number stays linear.
+            //
+            // Boosts are still not expressible (the clamp caps at unity), so a
+            // positive dB saturates to full level rather than amplifying.
             let level = args.get(2)
-                .and_then(|v| v.as_float())
+                .and_then(|v| match v {
+                    Value::Decibel(db) => Some(Self::db_to_linear(*db)),
+                    other => other.as_float(),
+                })
                 .unwrap_or(1.0)
                 .clamp(0.0, 1.0) as f32;
 

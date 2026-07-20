@@ -736,10 +736,16 @@ pub struct Send {
     /// id) because that's the bus's `.lace` identity — same convention as
     /// [`MasterMixEntry::bus`] and [`Duck`].
     pub bus: String,
-    /// Optional send gain in dB. `None` for every corpus send (the `send(t, b)`
-    /// syntax carries no gain); reserved for a future UI / language extension.
-    /// The synthesized emit omits it while `None`, so the corpus round trip is
-    /// unaffected. `#[serde(default)]` keeps older project files loading.
+    /// Optional send gain in dB. `None` for every corpus send (the two-arg
+    /// `send(t, b)` form carries no level), and the synthesized emit omits it
+    /// while `None`, so the corpus round trip is unaffected. `#[serde(default)]`
+    /// keeps older project files loading.
+    ///
+    /// Emitted as the runtime's optional third arg (`send(t_1, bus, -3.0db)`)
+    /// and read back by the importer (PL-000037). A hand-authored bare linear
+    /// level (`send(t, b, 0.5)`) is accepted too and converted to dB on import.
+    /// Note the runtime clamps the send at unity, so a POSITIVE gain round-trips
+    /// through the model but does not actually boost.
     #[serde(default)]
     pub gain_db: Option<f64>,
     /// Verbatim `.lace` source of the original `send(...)` statement, captured on
@@ -6206,6 +6212,62 @@ mod tests {
 
         let lace2 = back.to_lace().expect("emit2");
         assert_eq!(lace1, lace2, "automated rack must re-emit identically:\n=== 1 ===\n{lace1}\n=== 2 ===\n{lace2}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// PL-000037: a send gain set in the DAW must survive emit → import, in the
+    /// model and not just in the verbatim text. The emit → EDIT → emit leg is the
+    /// one that used to lose it: while `modified` is false the send re-emits from
+    /// its verbatim `source`, which masked the dropped field entirely; the moment
+    /// the send was edited, emit switched to synthesizing from fields and the
+    /// gain — still `None` in the model — vanished for real.
+    #[test]
+    fn send_gain_survives_emit_import_and_a_later_edit() {
+        let mut s = three_note_session();
+        s.buses = vec![Bus {
+            id: 1,
+            name: "fx_bus".into(),
+            inputs: vec![1],
+            effects: vec![EffectSpec { kind: "reverb".into(), params: vec![0.6, 0.5], ..Default::default() }],
+            source: None,
+            modified: false,
+        }];
+        s.tracks[0].sends = vec![Send {
+            bus: "fx_bus".into(),
+            gain_db: Some(-3.0),
+            source: None,
+            modified: false,
+        }];
+        let lace1 = s.to_lace().expect("emit1");
+        assert!(lace1.contains("-3.0db"), "gain must be emitted:\n{lace1}");
+
+        let dir = std::env::temp_dir().join(format!("lovelace_send_gain_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("send.lace");
+        std::fs::write(&path, &lace1).unwrap();
+        let mut back = crate::lace_import::import_lace_file(&path).expect("import");
+
+        let send = back
+            .tracks
+            .iter()
+            .flat_map(|t| t.sends.iter())
+            .find(|s| s.bus == "fx_bus")
+            .expect("send must survive");
+        assert_eq!(send.gain_db, Some(-3.0), "gain must be in the MODEL, not just the text");
+
+        // Now edit the send so emit synthesizes from fields instead of replaying
+        // the verbatim source — the leg that used to silently drop the gain.
+        for t in back.tracks.iter_mut() {
+            for snd in t.sends.iter_mut() {
+                snd.modified = true;
+            }
+        }
+        let lace2 = back.to_lace().expect("emit2");
+        assert!(
+            lace2.contains("-3.0db"),
+            "an edited send must keep its gain when synthesized from fields:\n{lace2}",
+        );
+        assert!(Parser::parse(&lace2).errors.is_empty(), "must reparse:\n{lace2}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

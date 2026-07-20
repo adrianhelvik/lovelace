@@ -63,6 +63,31 @@ pub(crate) fn duration_expr_to_beats(expr: &Expr) -> Option<f64> {
     }
 }
 
+/// Whether an expression is dB-typed, seeing through parens and a leading minus.
+/// `-3db` parses as `Unary{Neg, Decibel(3.0)}`, NOT `Decibel(-3.0)`, so matching
+/// the bare literal would misread every negative gain — which is the interesting
+/// case, since the runtime clamps sends at unity and only attenuation is
+/// expressible.
+fn is_decibel_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Decibel(_) => true,
+        Expr::Paren(inner) => is_decibel_expr(&inner.node),
+        Expr::Unary { operand, .. } => is_decibel_expr(&operand.node),
+        _ => false,
+    }
+}
+
+/// A linear 0..1 amplitude as dB, for the hand-authored `send(t, b, 0.5)` form.
+/// Silence has no finite dB value, so it maps to the same floor the DAW's faders
+/// treat as −∞ rather than to `f64::NEG_INFINITY`, which would not survive JSON.
+fn linear_to_db(linear: f64) -> f64 {
+    const SILENCE_DB: f64 = -60.0;
+    if linear <= 0.0 {
+        return SILENCE_DB;
+    }
+    (20.0 * linear.log10()).max(SILENCE_DB)
+}
+
 /// One positional effect argument, as far as the DAW's `EffectSpec` can model
 /// it: a static value or an automation envelope. See
 /// [`Importer::classify_effect_arg`].
@@ -1128,7 +1153,8 @@ impl<'a> Importer<'a> {
             if call_callee_name(&e.node) != Some("send") {
                 continue;
             }
-            // `send(track, bus)` — exactly two positional ident args.
+            // `send(track, bus)` — two positional ident args, plus an optional
+            // third level arg.
             let Expr::Call { args, .. } = &e.node else { continue };
             let track_name = args.first().and_then(|a| ident_name(&a.value.node));
             let bus_name = args.get(1).and_then(|a| ident_name(&a.value.node));
@@ -1137,9 +1163,18 @@ impl<'a> Importer<'a> {
             let source = self
                 .source_slice(item.span.start.offset, item.span.end.offset)
                 .map(str::to_string);
+            // The optional send level. The emitter writes it as a `db` literal,
+            // which `eval_numeric` yields as the raw dB number — exactly what
+            // `gain_db` holds. Hand-authored `.lace` may instead write a bare
+            // linear 0..1 amplitude (the runtime accepts both), so convert that
+            // form to dB rather than storing a linear value in a dB field.
+            let gain_db = args.get(2).and_then(|a| {
+                let value = self.eval_numeric(&a.value.node)?;
+                Some(if is_decibel_expr(&a.value.node) { value } else { linear_to_db(value) })
+            });
             daw_tracks[idx].sends.push(Send {
                 bus: bus_name.to_string(),
-                gain_db: None,
+                gain_db,
                 source,
                 modified: false,
             });
@@ -4854,5 +4889,99 @@ play(s)
         let emitted = session.to_lace().expect("emit");
         assert_eq!(emitted.matches("lpf(").count(), 1, "effect emitted twice:\n{emitted}");
         assert!(emitted.contains("out = saw(@pitch) -> lpf(1200.0, 0.4) -> drive(0.5)"), "{emitted}");
+    }
+
+    /// PL-000037: a send's gain must be read back, not hardcoded to `None`. The
+    /// emitter writes it as the runtime's optional third arg
+    /// (`send(t_1, bus, -3.0db)`); import used to drop it, so a per-send gain set
+    /// in the DAW survived save → load in the *text* (via the verbatim `source`)
+    /// while the model said `None` — the UI showed no gain, and the first edit to
+    /// that send re-synthesized from fields and dropped it for real.
+    #[test]
+    fn send_gain_db_is_imported() {
+        let src = r#"
+synth Lead = saw(@pitch)
+pattern p = { C4:4 >> E4:4 }
+track lead { Lead plays p }
+bus fx {
+  inputs: []
+  -> reverb(0.6, 0.5)
+}
+send(lead, fx, -3.0db)
+section main { lead }
+song s {
+  ctx tempo = 120
+  ctx time = 4/4
+  structure { main }
+}
+play(s)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+
+        let send = session
+            .tracks
+            .iter()
+            .flat_map(|t| t.sends.iter())
+            .find(|s| s.bus == "fx")
+            .expect("send must import");
+        assert_eq!(send.gain_db, Some(-3.0), "send gain must be read back, not dropped");
+    }
+
+    /// The two-arg form still carries no gain — the corpus shape must not gain a
+    /// spurious 0 dB.
+    #[test]
+    fn send_without_gain_stays_none() {
+        let src = r#"
+synth Lead = saw(@pitch)
+pattern p = { C4:4 >> E4:4 }
+track lead { Lead plays p }
+bus fx {
+  inputs: []
+  -> reverb(0.6, 0.5)
+}
+send(lead, fx)
+section main { lead }
+song s {
+  ctx tempo = 120
+  ctx time = 4/4
+  structure { main }
+}
+play(s)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+        let send = session.tracks.iter().flat_map(|t| t.sends.iter()).next().expect("send");
+        assert_eq!(send.gain_db, None, "a two-arg send must carry no gain");
+    }
+
+    /// A hand-authored bare linear level is the runtime's other accepted form;
+    /// it must land in the dB field as dB, not as a raw 0..1 number.
+    #[test]
+    fn send_linear_level_converts_to_db() {
+        let src = r#"
+synth Lead = saw(@pitch)
+pattern p = { C4:4 >> E4:4 }
+track lead { Lead plays p }
+bus fx {
+  inputs: []
+  -> reverb(0.6, 0.5)
+}
+send(lead, fx, 0.5)
+section main { lead }
+song s {
+  ctx tempo = 120
+  ctx time = 4/4
+  structure { main }
+}
+play(s)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+        let send = session.tracks.iter().flat_map(|t| t.sends.iter()).next().expect("send");
+        // 0.5 linear is -6.02 dB.
+        let db = send.gain_db.expect("linear level must convert, not vanish");
+        assert!((db - (-6.0206)).abs() < 0.01, "0.5 linear should be about -6.02 dB, got {db}");
     }
 }
