@@ -676,8 +676,11 @@ impl<'a> Lexer<'a> {
                 Some(Accidental::Sharp)
             }
             Some('b') => {
-                // Check it's not the start of an identifier like "Bb"
-                if self.cursor.peek_nth(1).is_some_and(|c| c.is_ascii_digit()) {
+                // Check it's not the start of an identifier like "Bb". An
+                // octave follows a real flat — a digit, or the `-1` below C0.
+                let starts_octave = self.cursor.peek_nth(1).is_some_and(|c| c.is_ascii_digit())
+                    || (self.cursor.peek_nth(1) == Some('-') && self.cursor.peek_nth(2) == Some('1'));
+                if starts_octave {
                     self.cursor.advance();
                     Some(Accidental::Flat)
                 } else {
@@ -687,14 +690,22 @@ impl<'a> Lexer<'a> {
             _ => None,
         };
 
-        // Octave digit (required)
+        // Octave (required). A single digit for 0–9, or the literal `-1` for
+        // the octave below C0 — MIDI 0–11. Only `-1` is accepted, not `-N`
+        // generally: it is the only negative octave MIDI has, and keeping the
+        // rule this narrow means `x-2` still lexes as subtraction.
+        let negative = self.cursor.peek() == Some('-') && self.cursor.peek_nth(1) == Some('1');
+        if negative {
+            self.cursor.advance();
+        }
         let octave_char = self.cursor.peek();
         if !octave_char.is_some_and(|c| c.is_ascii_digit()) {
             self.cursor.restore_state(state);
             return None;
         }
         self.cursor.advance();
-        let octave = octave_char.unwrap().to_digit(10).unwrap() as u8;
+        let magnitude = octave_char.unwrap().to_digit(10).unwrap() as i8;
+        let octave = if negative { -magnitude } else { magnitude };
 
         // Must NOT have trailing alphanumeric (distinguishes C4 from Cmaj7)
         if self.cursor.peek().is_some_and(|c| c.is_alphanumeric() || c == '_') {
@@ -837,6 +848,32 @@ mod tests {
             TokenKind::Pitch { note: NoteName::C, accidental: None, octave: 4 },
             TokenKind::Pitch { note: NoteName::F, accidental: Some(Accidental::Sharp), octave: 3 },
             TokenKind::Pitch { note: NoteName::B, accidental: Some(Accidental::Flat), octave: 2 },
+        ]);
+    }
+
+    #[test]
+    fn octave_minus_one_lexes_as_a_pitch() {
+        // MIDI 0–11. The DAW emitter writes these, so the lexer must read them.
+        assert_eq!(lex("C-1 F#-1 Bb-1"), vec![
+            TokenKind::Pitch { note: NoteName::C, accidental: None, octave: -1 },
+            TokenKind::Pitch { note: NoteName::F, accidental: Some(Accidental::Sharp), octave: -1 },
+            TokenKind::Pitch { note: NoteName::B, accidental: Some(Accidental::Flat), octave: -1 },
+        ]);
+    }
+
+    #[test]
+    fn a_pitch_minus_a_number_is_still_subtraction() {
+        // The `-1` rule must not swallow arithmetic on a real pitch...
+        assert_eq!(lex("C4-1"), vec![
+            TokenKind::Pitch { note: NoteName::C, accidental: None, octave: 4 },
+            TokenKind::Minus,
+            TokenKind::Integer(1),
+        ]);
+        // ...nor turn a bare identifier into one for any octave but -1.
+        assert_eq!(lex("C-2"), vec![
+            TokenKind::Ident("C".to_string()),
+            TokenKind::Minus,
+            TokenKind::Integer(2),
         ]);
     }
 

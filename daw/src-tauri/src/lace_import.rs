@@ -2703,8 +2703,9 @@ fn pitch_to_midi(expr: &Expr) -> Option<u8> {
     if (0..=127).contains(&midi) { Some(midi as u8) } else { None }
 }
 
-/// Look for a `velocity: N` attribute on a note. Default 0.8 matches the
-/// rest of the codebase (see `format_velocity` in session.rs).
+/// Look for a `velocity: N` attribute on a note. Absent one, the note carries
+/// the emitter's default — the same constant `note_attribute_suffix` uses to
+/// decide the attribute can be *omitted*, so the two stay in lockstep.
 fn note_velocity(note: &NoteExpr) -> f32 {
     for (name, value) in &note.attributes {
         if name.node == "velocity" {
@@ -2713,9 +2714,10 @@ fn note_velocity(note: &NoteExpr) -> f32 {
             }
         }
     }
-    0.8
+    crate::session::DEFAULT_VELOCITY
 }
 
+/// As [`note_velocity`], for a chord token.
 fn chord_velocity(chord: &ChordExpr) -> f32 {
     for (name, value) in &chord.attributes {
         if name.node == "velocity" {
@@ -2724,7 +2726,7 @@ fn chord_velocity(chord: &ChordExpr) -> f32 {
             }
         }
     }
-    0.8
+    crate::session::DEFAULT_VELOCITY
 }
 
 /// Tier 1.2: capture every *non-velocity* numeric note/chord attribute into a

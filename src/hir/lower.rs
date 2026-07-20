@@ -1852,7 +1852,7 @@ fn lower_binary_op(op: ast::BinaryOp) -> BinaryOp {
     }
 }
 
-fn note_to_midi(note: NoteName, accidental: Option<Accidental>, octave: u8) -> u8 {
+fn note_to_midi(note: NoteName, accidental: Option<Accidental>, octave: i8) -> u8 {
     let semitone: u8 = match note {
         NoteName::C => 0,
         NoteName::D => 2,
@@ -1869,7 +1869,10 @@ fn note_to_midi(note: NoteName, accidental: Option<Accidental>, octave: u8) -> u
         None => semitone,
     };
 
-    (octave + 1) * 12 + adjusted
+    // Widen before the arithmetic: `B9` is 131, which overflows i8, and `C-1`
+    // is 0, which underflows u8 — neither fits the operand types on its own.
+    let midi = (octave as i32 + 1) * 12 + adjusted as i32;
+    midi.clamp(0, 127) as u8
 }
 
 fn parse_note_name(s: &str) -> Option<u8> {

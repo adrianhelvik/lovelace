@@ -442,11 +442,12 @@ pub enum Expr {
     Bool(bool),
     /// Null literal: `none`
     None,
-    /// Pitch: `C4`, `F#3`
+    /// Pitch: `C4`, `F#3`, `C-1`
     Pitch {
         note: NoteName,
         accidental: Option<Accidental>,
-        octave: u8,
+        /// Signed: octave −1 holds MIDI 0–11. See [`crate::lexer::TokenKind::Pitch`].
+        octave: i8,
     },
     /// Frequency: `440hz`, `2.5khz`
     Frequency { value: f64, unit: FrequencyUnit },

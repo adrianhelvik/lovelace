@@ -2955,8 +2955,10 @@ fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String
 }
 
 /// Lovelace's default note velocity — notes at this velocity emit no
-/// `(velocity: …)` attribute (matches `lane_pattern_body`).
-const DEFAULT_VELOCITY: f32 = 0.8;
+/// `(velocity: …)` attribute, and a note that arrives without one imports back
+/// at this value. Both halves of that round trip read *this* constant
+/// (`lace_import::note_velocity` / `chord_velocity`); they must never drift.
+pub(crate) const DEFAULT_VELOCITY: f32 = 0.8;
 
 /// Render a note's attribute list (Tier 1.2) as `(velocity: …, name: …, …)`,
 /// or `""` when there's nothing to emit. `velocity` is included only when it
@@ -6221,6 +6223,62 @@ mod tests {
     /// its verbatim `source`, which masked the dropped field entirely; the moment
     /// the send was edited, emit switched to synthesizing from fields and the
     /// gain — still `None` in the model — vanished for real.
+    #[test]
+    fn the_omitted_velocity_is_the_one_the_importer_assumes() {
+        // The emitter drops `(velocity: …)` when a note sits at the default;
+        // the importer fills it back in. If those two defaults ever disagree,
+        // every note in every song shifts velocity on a round trip.
+        let mut s = three_note_session();
+        for n in s.tracks[0].clips[0].notes.iter_mut() {
+            n.velocity = DEFAULT_VELOCITY;
+        }
+        let lace = s.to_lace().expect("emit");
+        assert!(!lace.contains("velocity:"), "default velocity must be omitted:\n{lace}");
+
+        let dir = std::env::temp_dir().join(format!("lovelace_default_vel_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vel.lace");
+        std::fs::write(&path, &lace).unwrap();
+        let back = crate::lace_import::import_lace_file(&path).expect("import");
+
+        for n in &back.tracks[0].clips[0].notes {
+            assert_eq!(n.velocity, DEFAULT_VELOCITY, "omitted velocity must import as the default");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sub_bass_notes_round_trip_through_octave_minus_one() {
+        // MIDI 0–11 emit as `C-1` … `B-1`. The lexer used to require a single
+        // digit octave, so a piano roll note down here produced source the
+        // importer could not read back at all.
+        let mut s = three_note_session();
+        s.tracks[0].clips[0].notes = (0u8..12)
+            .map(|pitch| Note {
+                pitch,
+                start_beats: pitch as f64 * 0.25,
+                length_beats: 0.25,
+                velocity: 0.8,
+                muted: false,
+                attributes: std::collections::BTreeMap::new(),
+            })
+            .collect();
+        s.tracks[0].clips[0].length_bars = 1.0;
+
+        let lace = s.to_lace().expect("emit");
+        assert!(lace.contains("C-1"), "MIDI 0 must emit as C-1:\n{lace}");
+
+        let dir = std::env::temp_dir().join(format!("lovelace_octave_neg1_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sub.lace");
+        std::fs::write(&path, &lace).unwrap();
+        let back = crate::lace_import::import_lace_file(&path).expect("import");
+
+        let pitches: Vec<u8> = back.tracks[0].clips[0].notes.iter().map(|n| n.pitch).collect();
+        assert_eq!(pitches, (0u8..12).collect::<Vec<_>>(), "every sub-bass pitch must survive");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn send_gain_survives_emit_import_and_a_later_edit() {
         let mut s = three_note_session();

@@ -110,7 +110,10 @@ pub enum TokenKind {
     Pitch {
         note: NoteName,
         accidental: Option<Accidental>,
-        octave: u8,
+        /// Scientific pitch notation octave. Signed because MIDI 0–11 lives in
+        /// octave −1 (`C-1` … `B-1`) — the DAW's piano roll can reach it, so
+        /// the lexer has to be able to read back what the emitter writes.
+        octave: i8,
     },
     Frequency {
         value: f64,
