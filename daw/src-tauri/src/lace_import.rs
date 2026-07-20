@@ -2752,7 +2752,7 @@ mod tests {
             let emitted = session
                 .to_lace()
                 .unwrap_or_else(|e| panic!("emit {path}: {e}"));
-            let samples = lovelace::render_to_samples(
+            let samples = lovelace::render_to_samples_capped(
                 &emitted,
                 &lovelace::RenderConfig {
                     sample_rate: 44100.0,
@@ -3362,7 +3362,7 @@ play(s)
 
         // It renders (non-silent) — the track references `wobble`, so the
         // synthesized graph synth is on the audio path.
-        let samples = lovelace::render_to_samples(
+        let samples = lovelace::render_to_samples_capped(
             &emitted,
             &lovelace::RenderConfig {
                 sample_rate: 44100.0,
@@ -3744,6 +3744,12 @@ play(daw_session)
         let slow_lace = slow.to_lace().unwrap();
 
         let render = |src: &str| -> f64 {
+            // Deliberately the UNCAPPED render: this test measures the song's
+            // real-time *length* (the last non-silent sample) to prove the tempo
+            // flip shortens the back half. A capped render would truncate both
+            // songs to the same window and the comparison would be meaningless.
+            // The 400s `duration_seconds` is a floor that the scheduled tail
+            // overrides — see `lovelace::render_to_samples`.
             let samples = lovelace::render_to_samples(
                 src,
                 &lovelace::RenderConfig {
@@ -3810,7 +3816,7 @@ play(demo)
         assert!(emitted.contains("ctx time = 3/4"), "{emitted}");
         let parse2 = lovelace::Parser::parse(&emitted);
         assert!(parse2.errors.is_empty(), "reparse: {:?}\n{emitted}", parse2.errors);
-        let samples = lovelace::render_to_samples(
+        let samples = lovelace::render_to_samples_capped(
             &emitted,
             &lovelace::RenderConfig { sample_rate: 22050.0, duration_seconds: 10.0, channels: 1, rng_seed: None },
         )
@@ -3970,7 +3976,7 @@ play(demo)
             "hats pan lost on emit:\n{emitted}");
         // The DnB section name survives.
         assert!(emitted.contains("section dnb_drop"), "dnb_drop name lost:\n{emitted}");
-        let samples = lovelace::render_to_samples(
+        let samples = lovelace::render_to_samples_capped(
             &emitted,
             &lovelace::RenderConfig { sample_rate: 22050.0, duration_seconds: 4.0, channels: 2, rng_seed: None },
         )
@@ -3987,7 +3993,7 @@ play(demo)
         for path in &CORPUS[..6] {
             let session = import_lace_file(path).unwrap_or_else(|e| panic!("import {path}: {e}"));
             let emitted = session.to_lace().unwrap_or_else(|e| panic!("emit {path}: {e}"));
-            let samples = lovelace::render_to_samples(
+            let samples = lovelace::render_to_samples_capped(
                 &emitted,
                 &lovelace::RenderConfig {
                     sample_rate: 44100.0,

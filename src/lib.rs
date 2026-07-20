@@ -128,10 +128,40 @@ fn source_to_chunk(source: &str, base_path: Option<PathBuf>) -> Result<Chunk, Re
     Ok(compile(&hir_program)?)
 }
 
-/// Render Lovelace source code to samples.
+/// Render Lovelace source code to samples, extending to the full scheduled song.
+///
+/// **`config.duration_seconds` is a floor here, not a cap.** The render runs for
+/// `max(duration_seconds, song_tail)`, so a song scheduled to 99s returns 99s of
+/// audio even when the caller asked for 1s. That is the right default for
+/// bouncing and exporting — you want the whole song, and `duration_seconds`
+/// only guarantees a minimum for sources with no scheduled tail (a bare drone).
+///
+/// It is the wrong default when you only want to *sample* a song — a test
+/// asserting "this renders non-silent" pays for the entire tail. Use
+/// [`render_to_samples_capped`] for that; it honours `duration_seconds` exactly.
 pub fn render_to_samples(source: &str, config: &RenderConfig) -> Result<Vec<f32>, RenderError> {
     let chunk = source_to_chunk(source, None)?;
     render_chunk_to_samples(&chunk, config, None, true)
+}
+
+/// Render Lovelace source to exactly `config.duration_seconds` of audio.
+///
+/// The capped counterpart to [`render_to_samples`]: the scheduled song tail is
+/// ignored, so this returns the requested window and nothing more. Both start at
+/// t=0 and share absolute sample coordinates, so a capped render is a prefix of
+/// the full one.
+///
+/// Reach for this whenever the question is "does this produce sound?" rather
+/// than "give me the finished bounce" — rendering a 100s song to answer a
+/// 1s question is ~100x the work. [`render_to_samples_with_base_capped`] is the
+/// same thing for sources whose `import`s need a base directory; this entry
+/// point exists because that one is unreachable without a base path.
+pub fn render_to_samples_capped(
+    source: &str,
+    config: &RenderConfig,
+) -> Result<Vec<f32>, RenderError> {
+    let chunk = source_to_chunk(source, None)?;
+    render_chunk_to_samples(&chunk, config, None, false)
 }
 
 /// Render in-memory Lovelace source whose `import` statements resolve relative
