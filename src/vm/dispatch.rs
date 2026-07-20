@@ -646,7 +646,9 @@ impl VM {
             Ok(Value::Array(vm.heap.alloc(parts)))
         });
 
-        self.define_native("join", 2, |vm, args| {
+        // `join` builds its result string directly — unlike `split`, it never
+        // allocates into the heap, so the vm handle goes unused.
+        self.define_native("join", 2, |_vm, args| {
             let arr = match &args[0] {
                 Value::Array(arr) => arr.clone(),
                 _ => return Err(RuntimeError::new("join() requires an array as first argument")),

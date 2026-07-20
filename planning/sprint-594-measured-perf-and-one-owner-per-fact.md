@@ -141,8 +141,81 @@ rebuilds under the cursor every frame; after, only the touched lane moves.
 
 ## Results
 
-_(filled in as tasks land)_
+| Gate | Target | Actual |
+|---|---|---|
+| Arrangement DOM recreated per note-drag frame | ≤ 15% | 1 of 8 tracks (12.5%) |
+| `notesDiffer`, 500 notes | < 10 µs | < 0.1 ms asserted; ~0.3 µs measured |
+| Rust `--lib` suite | faster | **256s → 71s** (3.6×) |
+| `harness_sketches_render_non_silent` | faster | **49.14s → 1.10s** (45×) |
+| `grep parse_dur_to_beats` = mock | 0 hits | mock deleted; helper calls the real importer |
+| `beats_to_dur(1e18)` | asserted | now `Err`; was `"4294967295/2"` |
+| Tests | all green | 256 daw + 453 lovelace + 262 workflow + 333 frontend |
+| Build warnings | 0 | 0 in both crates |
 
-## Reflection
+All four done-when gates met. Both falsifiability checks passed: the identity
+regression tests fail against the pre-594 implementation (3 reds), and a 0.1%
+perturbation of the importer now fails 5 emitter round-trip tests that were
+green against the mock.
 
-_(end of sprint)_
+## Reflection (honest)
+
+- **The most valuable thing measurement did was delete work.** The
+  `noteIndicesAtCell` O(N·M) hypothesis was mine, it was plausible, and it was
+  wrong — 0.006–0.2 ms against a 16 ms budget. Had I "fixed" it I'd have
+  churned a hot file for nothing and reported a win. The three findings that
+  survived were all things I had not suspected. The lesson isn't "measure
+  first" as a slogan; it's that my prior was confidently wrong about *which* of
+  two adjacent code paths was expensive.
+
+- **I over-trusted an agent's recommendation once and caught it by reading.**
+  The runtime report said all six `render_to_samples` call sites could switch to
+  the capped variant because "the tests only assert `max_amp > 0.001`." True for
+  five. The sixth measures song *length* via `rposition` to prove a tempo flip
+  shortens the back half; capping it would have truncated both songs to the same
+  window and left a green test asserting nothing. The label was accurate about
+  the majority and wrong about the one that mattered — exactly the failure mode
+  where a summary is most persuasive.
+
+- **The API was the bug, not the call sites.** `duration_seconds` is a floor,
+  and the capped variant was unreachable without a `base_path`. Test authors
+  reaching for a cheap render had no entry point to reach for. Fixing six call
+  sites would have left the next author to rediscover it; adding
+  `render_to_samples_capped` means they can't.
+
+- **Not confident about: the coverage I traded for the 45×.** Capping the corpus
+  renders to 1–2s means those tests no longer incidentally prove that the *whole*
+  timeline renders without panicking. `switchback_emitted_audio_changes_tempo`
+  still renders a full song end-to-end, so the property isn't wholly unguarded,
+  but it now rests on one test over one sketch rather than six. If a mid-song
+  panic ever ships, this is the trade that let it through. A dedicated
+  "every corpus sketch renders to completion" test, run in CI but not on the
+  inner loop, would close it properly.
+
+- **Deliberately did NOT go as far as the survey suggested.** It recommended
+  making `beats_to_dur` total and deleting `EmitError::UnsupportedDuration`.
+  Sprint 563 made non-positive a hard error on purpose ("corrupt data, not
+  jitter"), and that intent is only visible in a doc comment and a test. Erasing
+  someone's deliberate error path on a survey's say-so is how contracts get
+  quietly loosened, so I deleted only what was provably unreachable and left the
+  strict/total split standing. Worth an explicit decision later — the error is
+  currently swallowed at every production call site, so it exists only for tests.
+
+- **Shortcut taken:** the DOM-churn win is proven by unit test and by a jsdom
+  measurement the agent ran, not by my hands on a real drag in the running app.
+  jsdom is 50–100× slower than a browser, so the *ratio* is trustworthy but the
+  absolute ms/frame figures are not. Whoever opens the DAW next should confirm a
+  dense-arrangement drag actually feels better; that loop is not closed.
+
+- **What would confuse the next reader:** `beats_to_dur` now has two legal
+  spellings for one duration — 4/1024 beats emits `"1024"` through the fast path
+  and `"1/1024"` through the healing tail. Both round-trip correctly, so nothing
+  is broken, but an equality assertion on the *string* will surprise someone.
+  Found it by writing exactly that assertion and watching it fail. Canonicalising
+  the tail to prefer the integer-note form when one exists would remove the trap.
+
+- **Structural pain left standing (proposed next):** `tests/daw_workflow.rs` is
+  the repo's worst churn×size by 2× — 10130 lines, 69 of the last 200 commits,
+  262 `#[test]` fns, **zero** `mod` blocks, and the line `synth S = sine(@pitch)`
+  repeated 235 times. Now that the suite runs in 71s rather than 256s, the case
+  for grouping it into modules and giving it a `basic_song()` helper is about
+  editing cost, not runtime. That is a Goldilocks sprint on its own.

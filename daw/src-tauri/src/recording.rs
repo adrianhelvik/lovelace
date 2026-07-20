@@ -226,6 +226,13 @@ pub struct RecordResult {
 }
 
 impl Recorder {
+    /// Whether a take is currently being captured.
+    ///
+    /// Only the tests consult this today — the UI tracks arm/record state on the
+    /// frontend — so it is `cfg(test)` rather than dead-code-allowed: if a real
+    /// caller appears, deleting the attribute is the deliberate step that admits
+    /// it into the production surface.
+    #[cfg(test)]
     pub fn is_recording(&self) -> bool {
         self.active.lock().map(|g| g.is_some()).unwrap_or(false)
     }
