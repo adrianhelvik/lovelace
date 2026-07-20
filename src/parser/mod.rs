@@ -11,6 +11,61 @@ use crate::lexer::{Span, Token, TokenKind};
 use ast::*;
 use error::{ParseError, ParseResult};
 
+/// Wire a config-block `mod = …` binding into the chain's modulated effect.
+///
+/// `synth S = saw(49hz) -> lpf_mod(340hz, mod_depth: 900) { mod = lfo(4hz) }`
+/// desugars to a graph whose `out` is the chain — but nothing in that chain
+/// referred to the binding, so the modulator was compiled to a local, never
+/// read, and dropped. The song rendered a *static* filter, silently: byte-for-byte
+/// identical to omitting the block. Five example songs shipped a dead wobble.
+///
+/// The block's whole purpose is to name the modulation source for the `*_mod`
+/// call it is attached to, so that is what it now does — the binding is spliced
+/// in as the modulator argument (slot 1, per `lpf_mod(base, mod_signal, depth,
+/// res)`). Filling that slot also un-shifts the later arguments, which is why
+/// `res:` had no effect before.
+///
+/// Only a binding named exactly `mod` is spliced; `amp_env` and other named
+/// config entries stay ordinary bindings. Only the *last* `*_mod` call in the
+/// chain is targeted — the one the block visually attaches to.
+fn splice_mod_binding(out: &mut Spanned<Expr>, config: &[NodeDecl]) {
+    let Some(binding) = config.iter().find(|n| n.name.node == "mod") else {
+        return;
+    };
+    let span = binding.name.span;
+    if let Some(args) = last_mod_call_args(out) {
+        // Already has a modulator in the slot (positional form) — leave it be.
+        if args.iter().filter(|a| a.name.is_none()).count() >= 2 {
+            return;
+        }
+        let reference = CallArg {
+            name: None,
+            value: Spanned::new(Expr::Ident("mod".to_string()), span),
+        };
+        let insert_at = args.iter().position(|a| a.name.is_some()).unwrap_or(args.len());
+        args.insert(insert_at, reference);
+    }
+}
+
+/// The argument list of the last `*_mod(…)` call in a signal chain, if any.
+fn last_mod_call_args(expr: &mut Spanned<Expr>) -> Option<&mut Vec<CallArg>> {
+    match &mut expr.node {
+        // A chain `a -> b` attaches the block to its right-hand end.
+        Expr::Binary { op: BinaryOp::Arrow, left, right } => {
+            if let found @ Some(_) = last_mod_call_args(right) {
+                return found;
+            }
+            last_mod_call_args(left)
+        }
+        Expr::Paren(inner) => last_mod_call_args(inner),
+        Expr::Call { callee, args } => match &callee.node {
+            Expr::Ident(name) if name.ends_with("_mod") => Some(args),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The Lovelace parser.
 pub struct Parser<'a> {
     tokens: Vec<Token>,
@@ -401,10 +456,13 @@ impl<'a> Parser<'a> {
                 let config = self.parse_synth_config()?;
                 self.expect(&TokenKind::RBrace)?;
 
+                let mut out = expr;
+                splice_mod_binding(&mut out, &config);
+
                 SynthBody::Graph(SynthGraph {
                     nodes: config,
                     mods: Vec::new(),
-                    out: expr,
+                    out,
                 })
             } else {
                 SynthBody::Chain(expr)

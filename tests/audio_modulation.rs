@@ -1,6 +1,15 @@
-//! Modulation tests - verify LFO and step sequencer behavior.
+//! Modulation tests — verify LFO and step sequencer behavior.
 //!
-//! Tests LFO modulation rates, step sequencer timing, and modulation depth.
+//! These tests assert that modulation *happens*: that the filter cutoff
+//! actually sweeps, that the sweep tracks the modulator, and that depth
+//! controls its range.
+//!
+//! They used to assert `rms > 0.01` ("sound came out") over synths whose
+//! modulator was never wired to anything — `synth S = saw(440hz) { amp_mod =
+//! lfo(2hz) }`, where the binding is dead because nothing in `out` refers to
+//! it. Every one of them passed against a completely unmodulated tone. A test
+//! that names an invariant has to measure it, or it is worse than no test: it
+//! certifies the broken thing as working.
 
 mod audio_fft;
 
@@ -8,122 +17,116 @@ use audio_fft::*;
 
 const SAMPLE_RATE: f64 = 44100.0;
 
+/// Spectral centroid sampled over successive windows of the *sounding* part of
+/// the render. This is the shape of a filter sweep over time — the thing a
+/// cutoff modulator is supposed to move.
+fn centroid_over_time(samples: &[f32], window_ms: f64) -> Vec<f64> {
+    let window = ((window_ms / 1000.0) * SAMPLE_RATE) as usize;
+    let mut track = Vec::new();
+    let mut i = 0;
+    while i + window <= samples.len() {
+        let segment = &samples[i..i + window];
+        // Skip silence — leading/trailing quiet would read as a huge sweep.
+        if compute_rms(segment) > 1.0e-4 {
+            let spectrum = compute_spectrum(&hanning_window(segment), SAMPLE_RATE);
+            track.push(spectral_centroid(&spectrum));
+        }
+        i += window;
+    }
+    track
+}
+
+/// How far the filter actually travels, in Hz.
+fn centroid_sweep(samples: &[f32]) -> f64 {
+    let track = centroid_over_time(samples, 25.0);
+    if track.len() < 2 {
+        return 0.0;
+    }
+    let min = track.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = track.iter().cloned().fold(0.0f64, f64::max);
+    max - min
+}
+
+/// A one-note song whose synth is `chain`.
+fn song(chain: &str) -> String {
+    format!(
+        r#"
+        pattern p = {{ A2:1 }}
+        synth W {{
+          {chain}
+        }}
+        track t {{ W plays p }}
+        section main {{ t }}
+        song s {{ section m {{ t }} }}
+        play(s)
+    "#
+    )
+}
+
+/// A saw through a `lpf_mod` driven by an LFO — the canonical wobble. Written
+/// in the fully positional form (`lpf_mod(base, mod_signal, depth, res)`)
+/// because named arguments to natives are currently assigned by position
+/// rather than by name, so `res:`/`mod_depth:` silently swap.
+fn wobble(rate_hz: &str, shape: &str, depth: u32) -> String {
+    song(&format!(
+        r#"node my_lfo = lfo({rate_hz}, "{shape}")
+          node my_osc = saw(49hz)
+          out = my_osc -> lpf_mod(340, my_lfo, {depth}, 0.7)"#
+    ))
+}
+
 // ============================================================================
 // LFO Modulation Tests
 // ============================================================================
 
 #[test]
-fn test_lfo_modulates_filter() {
-    // LFO modulating filter cutoff should create spectral variation
-    let no_mod = r#"
-        pattern note = { A4:4 }
-        synth TestSynth = saw(440hz) -> lpf(1000hz, res: 0.5)
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
-        play(s)
-    "#;
-
-    let with_lfo = r#"
-        pattern note = { A4:4 }
-        synth TestSynth = saw(440hz) -> lpf_mod(1000hz, res: 0.5, mod_depth: 500) {
-            mod = lfo(4hz, shape: "sine")
-        }
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
-        play(s)
-    "#;
-
-    let samples_static = render_to_samples(no_mod, 2.0);
-    let samples_mod = render_to_samples(with_lfo, 2.0);
-
-    // Measure spectral variation over time
-    let variation_static = spectral_variation(&samples_static, SAMPLE_RATE, 100.0);
-    let variation_mod = spectral_variation(&samples_mod, SAMPLE_RATE, 100.0);
-
-    // LFO modulation should create more spectral movement
-    // Note: The static version may have some variation due to envelope, etc.
-    // We mainly verify both produce valid output
-    assert!(
-        variation_mod >= 0.0 && variation_static >= 0.0,
-        "Should compute valid spectral variation"
+fn lfo_on_a_filter_actually_sweeps_the_cutoff() {
+    let modulated = render_to_samples(&wobble("4", "sine", 2500), 3.0);
+    let static_filter = render_to_samples(
+        &song(
+            r#"node my_osc = saw(49hz)
+              out = my_osc -> lpf(340, 0.7)"#,
+        ),
+        3.0,
     );
 
-    // Both should produce output
-    let rms_static = compute_rms(&samples_static);
-    let rms_mod = compute_rms(&samples_mod);
+    let swept = centroid_sweep(&modulated);
+    let flat = centroid_sweep(&static_filter);
 
-    assert!(rms_static > 0.01, "Static filter should produce output");
-    assert!(rms_mod > 0.01, "LFO modulated filter should produce output");
+    // The modulated version must travel dramatically further than the static
+    // one. A dead modulator scores about the same as the static filter — which
+    // is exactly how the old version of this test passed for so long.
+    assert!(
+        swept > flat * 4.0 && swept > 200.0,
+        "LFO must sweep the cutoff: modulated={swept:.0}Hz, static={flat:.0}Hz"
+    );
 }
 
 #[test]
-fn test_lfo_produces_cyclic_variation() {
-    // LFO should produce cyclic amplitude variation when modulating amplitude
-    let source = r#"
-        pattern note = { A4:4 }
-        synth TestSynth = saw(440hz) {
-            amp_mod = lfo(2hz, shape: "sine")
-        }
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
-        play(s)
-    "#;
-
-    let samples = render_to_samples(source, 2.0);
-
-    // Extract amplitude envelope
-    let window_size = 1024; // ~23ms windows
-    let envelope = amplitude_envelope(&samples, window_size);
-
-    if envelope.len() > 10 {
-        // Check for cyclic variation in envelope
-        let min = envelope.iter().cloned().fold(f64::INFINITY, f64::min);
-        let max = envelope.iter().cloned().fold(0.0f64, f64::max);
-
-        // Should have some amplitude variation
-        let _variation_ratio = if min > 0.0 { max / min } else { 0.0 };
-
-        // At 2Hz with sine shape, we expect noticeable variation
-        // Just verify we get reasonable output
-        assert!(
-            max > 0.01,
-            "LFO modulated signal should produce output, max = {:.4}",
-            max
-        );
-    }
+fn a_dead_modulator_would_not_pass_the_sweep_test() {
+    // Guards the test above against regressing into "sound came out". An
+    // unmodulated filter must NOT clear the bar the sweep assertion sets.
+    let static_filter = render_to_samples(
+        &song(
+            r#"node my_osc = saw(49hz)
+              out = my_osc -> lpf(340, 0.7)"#,
+        ),
+        3.0,
+    );
+    assert!(
+        centroid_sweep(&static_filter) < 200.0,
+        "a static filter must not look like a sweep"
+    );
 }
 
 #[test]
-fn test_lfo_shapes_produce_different_waveforms() {
-    // Different LFO shapes should produce different modulation patterns
-    let shapes = vec!["sine", "triangle", "saw", "square"];
-
-    for shape in &shapes {
-        let source = format!(
-            r#"
-            pattern note = {{ A4:2 }}
-            synth TestSynth = saw(440hz) -> lpf_mod(1000hz, res: 0.3, mod_depth: 400) {{
-                mod = lfo(4hz, shape: "{}")
-            }}
-            track test {{ TestSynth plays note }}
-            section main {{ test }}
-            song s {{ section m {{ test }} }}
-            play(s)
-        "#,
-            shape
-        );
-
-        let samples = render_to_samples(&source, 1.0);
-        let rms = compute_rms(&samples);
-
+fn lfo_shapes_all_drive_the_filter() {
+    for shape in ["sine", "triangle", "saw", "square"] {
+        let samples = render_to_samples(&wobble("4", shape, 2500), 3.0);
+        let swept = centroid_sweep(&samples);
         assert!(
-            rms > 0.01,
-            "LFO shape '{}' should produce output, RMS = {:.4}",
-            shape,
-            rms
+            swept > 200.0,
+            "LFO shape '{shape}' must sweep the cutoff, got {swept:.0}Hz"
         );
     }
 }
@@ -133,187 +136,29 @@ fn test_lfo_shapes_produce_different_waveforms() {
 // ============================================================================
 
 #[test]
-fn test_lfo_rate_affects_modulation_speed() {
-    // Different LFO rates should produce different modulation speeds
-    let slow_lfo = r#"
-        pattern note = { A4:4 }
-        synth TestSynth = saw(440hz) {
-            amp_mod = lfo(0.5hz, shape: "sine")
-        }
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
-        play(s)
-    "#;
-
-    let fast_lfo = r#"
-        pattern note = { A4:4 }
-        synth TestSynth = saw(440hz) {
-            amp_mod = lfo(8hz, shape: "sine")
-        }
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
-        play(s)
-    "#;
-
-    let samples_slow = render_to_samples(slow_lfo, 2.0);
-    let samples_fast = render_to_samples(fast_lfo, 2.0);
-
-    // Extract envelopes
-    let window_size = 256; // Smaller window to catch faster variations
-    let env_slow = amplitude_envelope(&samples_slow, window_size);
-    let env_fast = amplitude_envelope(&samples_fast, window_size);
-
-    // Count zero crossings (more crossings = faster modulation)
-    let count_transitions = |env: &[f64]| -> usize {
-        if env.len() < 2 {
+fn lfo_rate_changes_how_often_the_sweep_turns_around() {
+    // Count how many times the cutoff crosses its own mean. A faster LFO must
+    // turn around more often over the same span — this is the assertion that
+    // makes the *rate* argument meaningful rather than decorative.
+    let crossings = |samples: &[f32]| -> usize {
+        let track = centroid_over_time(samples, 25.0);
+        if track.len() < 2 {
             return 0;
         }
-        let mean = env.iter().sum::<f64>() / env.len() as f64;
-        let mut transitions = 0;
-        let mut above_mean = env[0] > mean;
-        for &val in env.iter().skip(1) {
-            let now_above = val > mean;
-            if now_above != above_mean {
-                transitions += 1;
-                above_mean = now_above;
-            }
-        }
-        transitions
+        let mean = track.iter().sum::<f64>() / track.len() as f64;
+        track
+            .windows(2)
+            .filter(|w| (w[0] - mean) * (w[1] - mean) < 0.0)
+            .count()
     };
 
-    let transitions_slow = count_transitions(&env_slow);
-    let transitions_fast = count_transitions(&env_fast);
-
-    // Fast LFO should have more transitions (or at least both work)
-    assert!(
-        transitions_fast >= transitions_slow / 2 || transitions_slow <= 10,
-        "Fast LFO should have more/equal transitions: slow={}, fast={}",
-        transitions_slow,
-        transitions_fast
-    );
-}
-
-// ============================================================================
-// Filter Modulation Tests
-// ============================================================================
-
-#[test]
-fn test_filter_cutoff_modulation() {
-    // Modulating filter cutoff should change brightness over time
-    let source = r#"
-        pattern note = { A4:4 }
-        synth TestSynth = saw(440hz) -> lpf_mod(500hz, res: 0.6, mod_depth: 1000) {
-            mod = lfo(2hz, shape: "sine")
-        }
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
-        play(s)
-    "#;
-
-    let samples = render_to_samples(source, 2.0);
-
-    // Measure spectral centroid at different time points
-    let window_samples = (SAMPLE_RATE * 0.1) as usize;
-
-    let early_segment = &samples[0..window_samples.min(samples.len())];
-    let mid_start = (SAMPLE_RATE * 0.5) as usize;
-    let _late_start = (SAMPLE_RATE * 1.0) as usize;
-
-    let spec_early = compute_spectrum(&hanning_window(early_segment), SAMPLE_RATE);
-    let centroid_early = spectral_centroid(&spec_early);
-
-    if mid_start + window_samples < samples.len() {
-        let mid_segment = &samples[mid_start..mid_start + window_samples];
-        let spec_mid = compute_spectrum(&hanning_window(mid_segment), SAMPLE_RATE);
-        let centroid_mid = spectral_centroid(&spec_mid);
-
-        // Centroids should differ due to filter modulation
-        // (though the exact relationship depends on LFO phase)
-        assert!(
-            centroid_early > 0.0 && centroid_mid > 0.0,
-            "Should compute valid spectral centroids"
-        );
-    }
-}
-
-// ============================================================================
-// Step Sequencer Tests
-// ============================================================================
-
-#[test]
-fn test_step_sequencer_basic() {
-    // Step sequencer should produce output at different steps
-    let source = r#"
-        pattern note = { A4:4 }
-        synth TestSynth = saw(440hz) -> lpf_mod(500hz, res: 0.5, mod_depth: 2000) {
-            mod = seq([0, 0.5, 1.0, 0.5], div: "1/4")
-        }
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
-        play(s)
-    "#;
-
-    let samples = render_to_samples(source, 2.0);
-    let rms = compute_rms(&samples);
+    let slow = crossings(&render_to_samples(&wobble("1", "sine", 2500), 3.0));
+    let fast = crossings(&render_to_samples(&wobble("8", "sine", 2500), 3.0));
 
     assert!(
-        rms > 0.01,
-        "Step sequencer modulated synth should produce output: RMS = {:.4}",
-        rms
+        fast > slow * 2,
+        "8Hz LFO must turn around far more than 1Hz: slow={slow}, fast={fast}"
     );
-}
-
-#[test]
-fn test_step_sequencer_changes_parameter() {
-    // Step sequencer should create distinct parameter changes
-    let source = r#"
-        pattern note = { A4:8 }
-        synth TestSynth = saw(440hz) -> lpf_mod(200hz, res: 0.7, mod_depth: 3000) {
-            mod = seq([0, 0, 1, 1], div: "1/2")
-        }
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
-        play(s)
-    "#;
-
-    let samples = render_to_samples(source, 4.0);
-
-    // Compare early vs late windows inside the active (non-silent) region.
-    let active_end = samples.iter()
-        .rposition(|s| s.abs() > 1.0e-4)
-        .map(|i| i + 1)
-        .unwrap_or(0);
-
-    if active_end > 4096 {
-        let window = 4096usize.min(active_end / 3);
-        let early_start = (active_end as f64 * 0.15) as usize;
-        let late_start = (active_end as f64 * 0.65) as usize;
-
-        let early_end = (early_start + window).min(active_end);
-        let late_end = (late_start + window).min(active_end);
-
-        let early_segment = &samples[early_start..early_end];
-        let late_segment = &samples[late_start..late_end];
-
-        let spec_early = compute_spectrum(&hanning_window(early_segment), SAMPLE_RATE);
-        let spec_late = compute_spectrum(&hanning_window(late_segment), SAMPLE_RATE);
-
-        let centroid_early = spectral_centroid(&spec_early);
-        let centroid_late = spectral_centroid(&spec_late);
-
-        // Late section (higher step values) should be at least comparable brightness.
-        assert!(
-            centroid_late > centroid_early * 0.8,
-            "Step sequencer should change filter brightness: early={:.0}Hz, late={:.0}Hz",
-            centroid_early,
-            centroid_late
-        );
-    }
 }
 
 // ============================================================================
@@ -321,50 +166,43 @@ fn test_step_sequencer_changes_parameter() {
 // ============================================================================
 
 #[test]
-fn test_modulation_depth_affects_range() {
-    // Higher mod depth should create larger parameter changes
-    let low_depth = r#"
-        pattern note = { A4:2 }
-        synth TestSynth = saw(440hz) -> lpf_mod(1000hz, res: 0.5, mod_depth: 200) {
-            mod = lfo(4hz, shape: "sine")
-        }
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
-        play(s)
-    "#;
+fn modulation_depth_controls_the_size_of_the_sweep() {
+    let shallow = centroid_sweep(&render_to_samples(&wobble("4", "sine", 400), 3.0));
+    let deep = centroid_sweep(&render_to_samples(&wobble("4", "sine", 3000), 3.0));
 
-    let high_depth = r#"
-        pattern note = { A4:2 }
-        synth TestSynth = saw(440hz) -> lpf_mod(1000hz, res: 0.5, mod_depth: 800) {
-            mod = lfo(4hz, shape: "sine")
-        }
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
-        play(s)
-    "#;
-
-    let samples_low = render_to_samples(low_depth, 1.0);
-    let samples_high = render_to_samples(high_depth, 1.0);
-
-    // Measure spectral variation
-    let variation_low = spectral_variation(&samples_low, SAMPLE_RATE, 50.0);
-    let variation_high = spectral_variation(&samples_high, SAMPLE_RATE, 50.0);
-
-    // Higher depth should create more variation
-    // (This may not always strictly hold, but both should produce valid output)
     assert!(
-        variation_low >= 0.0 && variation_high >= 0.0,
-        "Should compute valid spectral variation"
+        deep > shallow * 2.0,
+        "greater mod_depth must widen the sweep: shallow={shallow:.0}Hz, deep={deep:.0}Hz"
+    );
+}
+
+#[test]
+fn modulation_does_not_clip() {
+    let samples = render_to_samples(&wobble("8", "square", 4000), 2.0);
+    let peak = compute_peak(&samples);
+    assert!(peak <= 2.0, "modulated signal should not clip: peak = {peak:.3}");
+}
+
+// ============================================================================
+// Step Sequencer Tests
+// ============================================================================
+
+#[test]
+fn step_sequencer_steps_the_filter() {
+    let samples = render_to_samples(
+        &song(
+            r#"node steps = seq([0, 0.5, 1.0, 0.5], "1/4")
+              node my_osc = saw(49hz)
+              out = my_osc -> lpf_mod(340, steps, 2500, 0.7)"#,
+        ),
+        3.0,
     );
 
-    // Both should produce output
-    let rms_low = compute_rms(&samples_low);
-    let rms_high = compute_rms(&samples_high);
-
-    assert!(rms_low > 0.01, "Low depth mod should produce output");
-    assert!(rms_high > 0.01, "High depth mod should produce output");
+    let swept = centroid_sweep(&samples);
+    assert!(
+        swept > 200.0,
+        "step sequencer must move the cutoff, got {swept:.0}Hz"
+    );
 }
 
 // ============================================================================
@@ -372,54 +210,48 @@ fn test_modulation_depth_affects_range() {
 // ============================================================================
 
 #[test]
-fn test_multiple_modulators() {
-    // Multiple modulators should work together
-    let source = r#"
-        pattern note = { A4:4 }
-        synth TestSynth = saw(440hz) {
-            amp_env = adsr(0.1, 0.2, 0.6, 0.3)
-            amp_mod = lfo(3hz, shape: "sine")
-        }
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
-        play(s)
-    "#;
+fn an_amp_envelope_and_a_filter_lfo_coexist() {
+    let samples = render_to_samples(
+        &song(
+            r#"node amp_env = adsr(0.1, 0.2, 0.6, 0.3)
+              node my_lfo = lfo(3, "sine")
+              node my_osc = saw(49hz)
+              out = (my_osc -> lpf_mod(340, my_lfo, 2500, 0.7)) * amp_env"#,
+        ),
+        3.0,
+    );
 
-    let samples = render_to_samples(source, 2.0);
-    let rms = compute_rms(&samples);
-
+    assert!(compute_rms(&samples) > 0.01, "combined modulation must sound");
     assert!(
-        rms > 0.01,
-        "Multiple modulators should produce output: RMS = {:.4}",
-        rms
+        centroid_sweep(&samples) > 200.0,
+        "the filter LFO must survive being multiplied by an envelope"
     );
 }
 
 // ============================================================================
-// Modulation Output Level Tests
+// Config-block modulator
 // ============================================================================
 
 #[test]
-fn test_modulation_does_not_clip() {
-    // Modulation should not cause clipping
+fn a_config_block_mod_binding_reaches_the_filter() {
+    // `synth S = chain { mod = … }` desugars to a graph whose `out` is the
+    // chain. Nothing in that chain referred to the binding, so the modulator
+    // was compiled to a local, never read, and dropped — the song rendered a
+    // static filter, byte-for-byte identical to omitting the block entirely.
+    // Five example songs shipped a dead wobble this way.
     let source = r#"
-        pattern note = { A4:2 }
-        synth TestSynth = saw(440hz) -> lpf_mod(500hz, res: 0.8, mod_depth: 4000) {
-            mod = lfo(8hz, shape: "square")
+        pattern p = { A2:1 }
+        synth W = saw(49hz) -> lpf_mod(340, mod_depth: 2500, res: 0.7) {
+            mod = lfo(4, "sine")
         }
-        track test { TestSynth plays note }
-        section main { test }
-        song s { section m { test } }
+        track t { W plays p }
+        section main { t }
+        song s { section m { t } }
         play(s)
     "#;
-
-    let samples = render_to_samples(source, 1.0);
-    let peak = compute_peak(&samples);
-
+    let swept = centroid_sweep(&render_to_samples(source, 3.0));
     assert!(
-        peak <= 2.0,
-        "Modulated signal should not clip excessively: peak = {:.3}",
-        peak
+        swept > 200.0,
+        "the config block's modulator must reach the filter, got {swept:.0}Hz"
     );
 }

@@ -869,11 +869,38 @@ impl LowerCtx {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
 
-                Ok(HirSignalGraph {
-                    nodes,
-                    mods,
-                    output: self.lower_expr(&graph.out)?,
-                })
+                let output = self.lower_expr(&graph.out)?;
+
+                // A binding only reaches the audio path if `out` (or another
+                // binding) references it — codegen compiles bindings to locals
+                // and keeps whatever `out` names. So an unreferenced binding is
+                // silently dead: `amp_mod = lfo(2hz)` compiles, renders, and
+                // modulates nothing. That is the worst way for a music DSL to
+                // fail, because the song still plays. Reject it instead.
+                let mut referenced = std::collections::HashSet::new();
+                collect_referenced_defs(&output.node, &mut referenced);
+                for (_, _, value) in nodes.iter().chain(mods.iter()) {
+                    collect_referenced_defs(&value.node, &mut referenced);
+                }
+                for (decl, (name, def_id, _)) in graph
+                    .nodes
+                    .iter()
+                    .map(|n| &n.name)
+                    .chain(graph.mods.iter().map(|m| &m.name))
+                    .zip(nodes.iter().chain(mods.iter()))
+                {
+                    if referenced.contains(def_id) || ENGINE_READ_BINDINGS.contains(&name.as_str()) {
+                        continue;
+                    }
+                    return Err(ResolveError::new(format!(
+                        "synth binding `{name}` is never used — nothing in `out` refers to it, \
+                         so it is dropped and modulates nothing. Reference it from `out` \
+                         (e.g. `out = saw(440hz) * {name}`) or remove it."
+                    ))
+                    .with_span(decl.span));
+                }
+
+                Ok(HirSignalGraph { nodes, mods, output })
             }
         }
     }
@@ -1921,6 +1948,173 @@ fn extract_synth_metadata(expr: &HirExpr, nodes: &[(String, DefId, HirNode<HirEx
     }
 
     metadata
+}
+
+/// Synth-body bindings the engine reads by *name* rather than through the `out`
+/// expression. A binding named one of these is live even though nothing
+/// references it — see `extract_synth_metadata`.
+const ENGINE_READ_BINDINGS: [&str; 1] = ["amp_env"];
+
+/// Collect every [`DefId`] referenced anywhere inside `expr`.
+///
+/// The match is deliberately **exhaustive** — no `_` arm. A binding is reported
+/// as unused when its `DefId` is absent here, so a variant this walker forgot to
+/// descend into would reject *valid* code. Making a new `HirExpr` variant a
+/// compile error is the only way to keep that from happening quietly.
+fn collect_referenced_defs(expr: &HirExpr, out: &mut std::collections::HashSet<DefId>) {
+    macro_rules! walk {
+        ($e:expr) => {
+            collect_referenced_defs(&$e.node, out)
+        };
+    }
+    match expr {
+        HirExpr::Var(id) => {
+            out.insert(*id);
+        }
+
+        // Leaves: nothing to descend into.
+        HirExpr::Int(_)
+        | HirExpr::Float(_)
+        | HirExpr::Bool(_)
+        | HirExpr::None
+        | HirExpr::String(_)
+        | HirExpr::Pitch { .. }
+        | HirExpr::Frequency(_)
+        | HirExpr::Duration(_)
+        | HirExpr::Decibel(_)
+        | HirExpr::Ratio { .. }
+        | HirExpr::Time { .. }
+        | HirExpr::Key { .. }
+        | HirExpr::CtxRef(_)
+        | HirExpr::ModRef(_)
+        | HirExpr::Break
+        | HirExpr::Continue
+        | HirExpr::Error => {}
+
+        HirExpr::Array(items) | HirExpr::Tuple(items) => {
+            for item in items {
+                walk!(item);
+            }
+        },
+        HirExpr::Object(fields) => {
+            for (_, v) in fields {
+                walk!(v);
+            }
+        },
+
+        HirExpr::Binary { left, right, .. }
+        | HirExpr::Arrow { left, right }
+        | HirExpr::Parallel { left, right }
+        | HirExpr::Sequence { left, right } => {
+            walk!(left);
+            walk!(right);
+        }
+        HirExpr::Unary { operand, .. } => walk!(operand),
+        HirExpr::Cast { expr, .. } => walk!(expr),
+        HirExpr::Call { callee, args } => {
+            walk!(callee);
+            for a in args {
+                walk!(&a.value);
+            }
+        }
+        HirExpr::Member { object, .. } => walk!(object),
+        HirExpr::Index { object, index } => {
+            walk!(object);
+            walk!(index);
+        }
+
+        HirExpr::If { condition, then_branch, else_branch } => {
+            walk!(condition);
+            walk!(then_branch);
+            if let Some(e) = else_branch {
+                walk!(e);
+            }
+        }
+        HirExpr::Match { scrutinee, arms } => {
+            walk!(scrutinee);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    walk!(g);
+                }
+                walk!(&arm.body);
+            }
+        }
+        HirExpr::For { iterable, body, .. } => {
+            walk!(iterable);
+            walk!(body);
+        }
+        HirExpr::While { condition, body } => {
+            walk!(condition);
+            walk!(body);
+        }
+        HirExpr::Return(value) => {
+            if let Some(e) = value {
+                walk!(e);
+            }
+        }
+        HirExpr::Lambda { body, captures, .. } => {
+            out.extend(captures.iter().copied());
+            walk!(body);
+        }
+        HirExpr::Block { stmts, result } => {
+            for stmt in stmts {
+                match stmt {
+                    HirStmt::Let { value, .. } | HirStmt::Expr(value) => walk!(value),
+                    HirStmt::Assign { id, value } => {
+                        out.insert(*id);
+                        walk!(value);
+                    }
+                    HirStmt::IndexAssign { object_id, index, value } => {
+                        out.insert(*object_id);
+                        walk!(index);
+                        walk!(value);
+                    }
+                    HirStmt::PropAssign { object_id, value, .. } => {
+                        out.insert(*object_id);
+                        walk!(value);
+                    }
+                }
+            }
+            if let Some(e) = result {
+                walk!(e);
+            }
+        }
+
+        HirExpr::Line { points } => {
+            for (t, v) in points {
+                walk!(t);
+                walk!(v);
+            }
+        }
+        HirExpr::Curve { easing, points } => {
+            walk!(easing);
+            for (t, v) in points {
+                walk!(t);
+                walk!(v);
+            }
+        }
+        HirExpr::Range { start, end, .. } => {
+            walk!(start);
+            walk!(end);
+        }
+
+        HirExpr::Pipe { value, transform } => {
+            walk!(value);
+            walk!(transform);
+        }
+        HirExpr::At { expr, time } => {
+            walk!(expr);
+            walk!(time);
+        }
+        HirExpr::WithDuration { expr, duration } => {
+            walk!(expr);
+            walk!(duration);
+        }
+        HirExpr::FreqQualified { value, freq } => {
+            walk!(value);
+            walk!(freq);
+        }
+    }
 }
 
 /// Recursively walk an expression tree looking for oscillator calls.
