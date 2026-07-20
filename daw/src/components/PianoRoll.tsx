@@ -199,8 +199,8 @@ type Drag =
       // pixel delta — so the grabbed note tracks the cursor row-for-row.
       pointerStartGridY: number;
       // True when the drag began as an ⌥-copy. The ⌥ that's still held then
-      // keeps meaning "copy" — only an ⌥ pressed *mid-drag* unlocks free
-      // (unsnapped) movement.
+      // keeps meaning "copy" — only an ⌥ pressed *mid-drag* switches to the
+      // fine (16×-grid) lattice.
       altAtStart: boolean;
       // Index of the grabbed note — its pitch drives the audible preview.
       anchorIndex: number;
@@ -246,6 +246,14 @@ export default function PianoRoll(props: Props): JSX.Element {
   const snap = (beats: number) =>
     Math.max(0, Math.round(beats * gridDenom()) / gridDenom());
   const minLength = () => 1 / gridDenom();
+  /** The ⌥-free lattice: 16× the visible grid (≈1px at default zoom) — feels
+   *  free, but every position stays representable as a `.lace` fraction
+   *  (`beats_to_dur` covers up to 256 steps per beat, triplet grids included).
+   *  Raw floats would brick the emit with "cannot represent … as a clean
+   *  musical fraction". */
+  const fineDenom = () => gridDenom() * 16;
+  const fineSnap = (beats: number) =>
+    Math.max(0, Math.round(beats * fineDenom()) / fineDenom());
   // Cell math + paint-run stamping live in ../noteEntry (unit-tested); these
   // thin wrappers bind the current grid denominator / notes so the call sites
   // below read as they did before the extraction.
@@ -1223,20 +1231,19 @@ export default function PianoRoll(props: Props): JSX.Element {
       // Modifier locks while dragging:
       //   Shift held  → pitch is locked (vertical motion ignored)
       //   ⌘ / Ctrl    → time is locked (horizontal motion ignored)
-      //   ⌥ pressed mid-drag → snapping is off (free, sub-grid placement).
-      //     ⌥ held *since* the press means "this is a copy-drag" instead, so
-      //     it keeps snapping until released and pressed again.
+      //   ⌥ pressed mid-drag → fine grid (16× the visible grid) for sub-grid
+      //     placement. ⌥ held *since* the press means "this is a copy-drag"
+      //     instead, so it keeps the full grid until released and re-pressed.
       const lockPitch = e.shiftKey;
       const lockTime = e.metaKey || e.ctrlKey;
       const free = e.altKey && !d.altAtStart;
       if (!e.altKey && d.altAtStart) d.altAtStart = false;
       // Snap the *delta* (anchored on the first note) so the group keeps shape.
       const anchor = d.origins[0]!;
+      const toGrid = free ? fineSnap : snap;
       const dx = lockTime
         ? 0
-        : free
-          ? Math.max(-anchor.startBeats, dxRaw)
-          : snap(Math.max(0, anchor.startBeats + dxRaw)) - anchor.startBeats;
+        : toGrid(Math.max(0, anchor.startBeats + dxRaw)) - anchor.startBeats;
       const byIndex = new Map(d.origins.map((o) => [o.index, o]));
       const notes = props.clip.notes.map((n, i) => {
         const o = byIndex.get(i);
@@ -1260,10 +1267,10 @@ export default function PianoRoll(props: Props): JSX.Element {
       }
     } else if (d.kind === "resize") {
       const dx = (e.clientX - d.pointerStartX) * beatsPerPx;
-      // ⌥ while resizing sizes freely (down to 1/256β); otherwise snap, with
-      // the grid cell as the floor.
+      // ⌥ while resizing sizes on the fine grid (16× finer, one fine step as
+      // the floor); otherwise snap, with the grid cell as the floor.
       const newLength = e.altKey
-        ? Math.max(1 / 256, d.originLength + dx)
+        ? Math.max(1 / fineDenom(), fineSnap(d.originLength + dx))
         : Math.max(minLength(), snap(d.originLength + dx));
       const want = new Set(d.noteIndices);
       const notes = props.clip.notes.map((n, i) =>
@@ -1748,14 +1755,15 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   /** Nudge each note's start (± up to half a grid cell) and velocity (±0.1) by
-   *  a small random amount — selected notes only if any are selected. */
+   *  a small random amount — selected notes only if any are selected. Jittered
+   *  starts land on the fine lattice so they stay `.lace`-representable. */
   function humanizeNotes() {
     const sel = selection();
     const jitterBeats = (1 / gridDenom()) * 0.5;
     const rand = () => (Math.random() - 0.5) * 2; // -1 … 1
     const apply = (n: Note): Note => ({
       ...n,
-      start_beats: Math.max(0, n.start_beats + rand() * jitterBeats),
+      start_beats: fineSnap(n.start_beats + rand() * jitterBeats),
       velocity: Math.max(0, Math.min(1, n.velocity + rand() * 0.1)),
     });
     const notes = props.clip.notes.map((n, i) =>
@@ -2476,7 +2484,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           </div>
         </div>
         <div class="ml-auto flex items-center gap-2 text-xs text-(--color-text-muted)">
-          <span class="hidden 2xl:inline">click adds · drag moves · ⌘-drag selects · ⌥-drag copies · ⌥ mid-drag unsnaps · right-drag erases · ⌥-right-drag auditions · ⌫ deletes · esc closes</span>
+          <span class="hidden 2xl:inline">click adds · drag moves · ⌘-drag selects · ⌥-drag copies · ⌥ mid-drag = fine grid · right-drag erases · ⌥-right-drag auditions · ⌫ deletes · esc closes</span>
           <label class="flex items-center gap-1 font-mono">
             <span class="text-[10px] uppercase tracking-wider">Grid</span>
             <select

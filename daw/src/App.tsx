@@ -6484,6 +6484,14 @@ export default function App() {
                 onResize={setBrowserWidth}
               />
             </Show>
+            {/* min-w-0 is load-bearing: as a flex item this wrapper's
+                min-width defaults to its content's width, so a wide
+                arrangement silently stretched it past the viewport — and the
+                modal overlays (Instrument Library, Effect Rack, Piano Roll)
+                anchor `absolute inset-0` to it, centring them in the
+                *content* width and pushing them partly or fully off-screen.
+                Opening one could also focus-scroll the clipped ancestor,
+                leaving the whole UI shifted after close. */}
             <div class="flex-1 min-w-0 min-h-0 relative flex flex-col">
               <Arrangement
                 session={s()}

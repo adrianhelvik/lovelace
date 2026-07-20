@@ -110,7 +110,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["⌥-drag note", "Copy the selected notes and drag the copies"],
       ["… while dragging: Shift", "Lock pitch (horizontal only)"],
       ["… while dragging: ⌘/Ctrl", "Lock time (vertical only)"],
-      ["… ⌥ pressed mid-drag", "Free move / resize — ignores grid snapping while held"],
+      ["… ⌥ pressed mid-drag", "Fine grid while held — move / resize at 16× the visible grid"],
       ["right-click note", "Context menu — mute · select-on-pitch · ratchet ×2…×8 · delete (acts on the selection)"],
       [`${MOD}-drag / Shift-drag grid`, "Rubber-band select — fresh selection / add to the selection"],
       ["Shift-click note", "Toggle the note in / out of the selection"],
