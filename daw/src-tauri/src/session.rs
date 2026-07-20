@@ -3570,6 +3570,15 @@ mod tests {
     fn poly_bus_round_trips_idempotent() {
         let mut s = three_note_session();
         make_chord_pad(&mut s, &[60, 64, 67]);
+        // Put the filter in the rack rather than inline in the instrument
+        // string, which is the shape the DAW UI actually produces. (The fixture
+        // default keeps its fx inline on purpose — a legitimate model shape,
+        // covered by `pure_audio_track_*` and `synth_body_emits_instrument`.
+        // Since PL-000039 import decomposes that inline tail into the rack, so a
+        // fixture using it can only be a fixed point from emit2 onward.)
+        s.tracks[0].instrument = "saw(@pitch)".into();
+        s.tracks[0].effects =
+            vec![EffectSpec { kind: "lpf".into(), params: vec![1000.0, 0.5], ..Default::default() }];
         s.buses = vec![Bus {
             id: 1,
             name: "pad_bus".into(),
@@ -3586,31 +3595,11 @@ mod tests {
         std::fs::write(&path, &lace1).unwrap();
         let imported = crate::lace_import::import_lace_file(&path).expect("import");
         let lace2 = imported.to_lace().expect("emit2");
-
-        // The round-trip fixed point is emit2 onward, not emit1 (the same
-        // asymmetry `duck_over_chord_round_trips_idempotent` documents). This
-        // fixture bakes its filter into the *instrument string*
-        // (`saw(@pitch) -> lpf(1000, 0.5)`) with an empty rack; since PL-000039
-        // the importer lifts that tail into `Track.effects`, so the filter now
-        // travels through the model as an f64 and re-emits as `lpf(1000.0, 0.5)`.
-        // Numerically identical, textually normalised — and only on the first
-        // pass. What save → load → save actually needs is that import → emit is
-        // stable, which is exactly `lace2 == lace3`.
-        let path3 = dir.join("s3.lace");
-        std::fs::write(&path3, &lace2).unwrap();
-        let lace3 = crate::lace_import::import_lace_file(&path3)
-            .expect("import2")
-            .to_lace()
-            .expect("emit3");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(lace2, lace3, "poly-bus round trip not idempotent:\n=== emit2 ===\n{lace2}\n=== emit3 ===\n{lace3}");
-        assert_eq!(
-            lace1.replace("lpf(1000, 0.5)", "lpf(1000.0, 0.5)"),
-            lace2,
-            "the ONLY drift from emit1 may be that literal normalising:\n=== emit1 ===\n{lace1}\n=== emit2 ===\n{lace2}",
-        );
-        // PL-000039: the filter is in the editable rack now, not stranded in the
-        // synth body where the UI could not reach it.
+
+        assert_eq!(lace1, lace2, "poly-bus round trip not idempotent:\n=== emit1 ===\n{lace1}\n=== emit2 ===\n{lace2}");
+        // PL-000039: the filter comes back in the editable rack, not stranded in
+        // the synth body where the UI could not reach it.
         let pad = imported.tracks.iter().find(|t| t.name == "t_1").expect("pad track");
         assert_eq!(
             pad.effects.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
