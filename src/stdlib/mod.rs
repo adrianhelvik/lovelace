@@ -3,6 +3,7 @@
 //! Provides oscillators, filters, envelopes, and effects implemented
 //! in Rust for optimal performance in the audio thread.
 
+pub mod native_params;
 pub mod osc;
 pub mod filter;
 pub mod env;

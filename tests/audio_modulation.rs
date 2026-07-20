@@ -255,3 +255,48 @@ fn a_config_block_mod_binding_reaches_the_filter() {
         "the config block's modulator must reach the filter, got {swept:.0}Hz"
     );
 }
+
+#[test]
+fn the_wobble_five_songs_shipped_actually_wobbles() {
+    // Verbatim shape from examples/electronic/harmonic_prism_hangar.lace, which
+    // shipped silent for two reasons at once: the config block's modulator was
+    // dropped (PL-000040), and `res:` written before `mod_depth:` was assigned
+    // by position, putting 0.68 in the depth slot (PL-000042). Either alone
+    // flattens the sweep, so this asserts both stay fixed.
+    let source = r#"
+        pattern p = { A2:1 }
+        synth WobbleGate = saw(49hz)
+          -> lpf_mod(340hz, res: 0.68, mod_depth: 2500) {
+            mod = lfo(4, "triangle")
+          }
+        track t { WobbleGate plays p }
+        section main { t }
+        song s { section m { t } }
+        play(s)
+    "#;
+    let swept = centroid_sweep(&render_to_samples(source, 3.0));
+    assert!(swept > 400.0, "the shipped wobble must sweep, got {swept:.0}Hz");
+}
+
+#[test]
+fn named_argument_order_does_not_change_meaning() {
+    let sweep_of = |call: &str| {
+        centroid_sweep(&render_to_samples(
+            &song(&format!(
+                r#"node my_lfo = lfo(4, "sine")
+                  node my_osc = saw(49hz)
+                  out = my_osc -> {call}"#
+            )),
+            3.0,
+        ))
+    };
+    let depth_first = sweep_of("lpf_mod(340, my_lfo, mod_depth: 2500, res: 0.7)");
+    let res_first = sweep_of("lpf_mod(340, my_lfo, res: 0.7, mod_depth: 2500)");
+    let positional = sweep_of("lpf_mod(340, my_lfo, 2500, 0.7)");
+
+    assert!(
+        (depth_first - res_first).abs() < 1.0 && (depth_first - positional).abs() < 1.0,
+        "spelling must not change the render: depth-first={depth_first:.0}, \
+         res-first={res_first:.0}, positional={positional:.0}"
+    );
+}

@@ -1093,14 +1093,52 @@ impl Compiler {
                 // Compile callee
                 self.compile_expr(&callee.node, callee.span.start.line)?;
 
-                // Compile arguments
-                for arg in args {
-                    self.compile_expr(&arg.value.node, arg.value.span.start.line)?;
-                }
+                // Natives read their arguments positionally, so a named
+                // argument has to be moved to the slot its name occupies in the
+                // signature. Without this it was pushed in *written* order with
+                // the name thrown away, which silently swapped arguments:
+                // `lpf_mod(340, res: 0.7, mod_depth: 2500)` put 0.7 in the depth
+                // slot and stopped the filter moving. Only natives with a
+                // declared signature are reordered; the rest keep the old
+                // behaviour until they are audited.
+                let native = match &callee.node {
+                    HirExpr::ModRef(name) => Some(name.as_str()),
+                    _ => None,
+                };
+                let reordered = native.and_then(|name| {
+                    let pairs = args
+                        .iter()
+                        .map(|a| (a.name.clone(), &a.value))
+                        .collect::<Vec<_>>();
+                    crate::stdlib::native_params::reorder(name, pairs)
+                });
+
+                let arg_count = match reordered {
+                    Some(Ok(slots)) => {
+                        for slot in &slots {
+                            match slot {
+                                Some(value) => {
+                                    self.compile_expr(&value.node, value.span.start.line)?
+                                }
+                                // An unfilled slot before a filled one — the
+                                // native reads it as an absent argument.
+                                None => self.emit_byte(OpCode::None as u8, line),
+                            }
+                        }
+                        slots.len()
+                    }
+                    Some(Err(err)) => return Err(CompileError::new(err.to_string())),
+                    None => {
+                        for arg in args {
+                            self.compile_expr(&arg.value.node, arg.value.span.start.line)?;
+                        }
+                        args.len()
+                    }
+                };
 
                 // Emit call
                 self.emit_byte(OpCode::Call as u8, line);
-                self.emit_byte(args.len() as u8, line);
+                self.emit_byte(arg_count as u8, line);
             }
 
             HirExpr::Member { object, field } => {

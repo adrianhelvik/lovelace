@@ -1322,3 +1322,81 @@ fn test_effects_maintain_reasonable_levels() {
         );
     }
 }
+
+// ============================================================================
+// Named arguments map to slots, not to written order (PL-000042)
+// ============================================================================
+
+/// A one-note song ending in `chain`.
+fn named_arg_song(chain: &str) -> String {
+    format!(
+        r#"
+        pattern p = {{ A3:1 }}
+        synth S = saw(220hz) -> {chain}
+        track t {{ S plays p }}
+        section main {{ t }}
+        song s {{ section m {{ t }} }}
+        play(s)
+    "#
+    )
+}
+
+#[test]
+fn reverb_mix_is_mix_and_not_damping() {
+    // `reverb(size: …, mix: …)` is what 25 example call sites write. Slot 1 is
+    // damping, so before the signature table the mix value silently set damping
+    // and mix fell back to its default. Named and positional must now agree.
+    let named = render_to_samples(&named_arg_song("reverb(size: 0.8, mix: 0.9)"), 2.0);
+    let positional = render_to_samples(&named_arg_song("reverb(0.8, 0.5, 0.9)"), 2.0);
+    let damping_slot = render_to_samples(&named_arg_song("reverb(0.8, 0.9)"), 2.0);
+
+    let rms = compute_rms(&named);
+    assert!(
+        (rms - compute_rms(&positional)).abs() < 1.0e-6,
+        "reverb(size:, mix:) must equal the positional call that sets mix"
+    );
+    assert!(
+        (rms - compute_rms(&damping_slot)).abs() > 1.0e-6,
+        "and must NOT equal the call that puts 0.9 in the damping slot"
+    );
+}
+
+#[test]
+fn bitcrush_mix_is_mix_and_not_rate() {
+    // Two example call sites write `bitcrush(bits: …, mix: …)`. Before the
+    // signature table the mix value went into the rate slot and mix stayed at
+    // its default — fully wet, with a sample-rate reduction nobody asked for.
+    let named = render_to_samples(&named_arg_song("bitcrush(bits: 6, mix: 0.25)"), 2.0);
+    let reversed = render_to_samples(&named_arg_song("bitcrush(mix: 0.25, bits: 6)"), 2.0);
+    let as_written = render_to_samples(&named_arg_song("bitcrush(6, 0.25)"), 2.0);
+
+    assert!(
+        (compute_rms(&named) - compute_rms(&reversed)).abs() < 1.0e-6,
+        "spelling order must not change the render"
+    );
+    assert!(
+        (compute_rms(&named) - compute_rms(&as_written)).abs() > 1.0e-6,
+        "and must NOT be the old behaviour of dropping 0.25 into the rate slot"
+    );
+}
+
+#[test]
+fn adsr_short_names_still_work() {
+    // Every call site in the corpus writes a/d/s/r. Declaring the slots must
+    // not turn those into compile errors.
+    let short = render_to_samples(
+        &named_arg_song("lpf(200) { amp_env = adsr(a: 0.5, d: 0.1, s: 0.8, r: 0.1) }"),
+        2.0,
+    );
+    let long = render_to_samples(
+        &named_arg_song(
+            "lpf(200) { amp_env = adsr(attack: 0.5, decay: 0.1, sustain: 0.8, release: 0.1) }",
+        ),
+        2.0,
+    );
+    assert!(
+        (compute_rms(&short) - compute_rms(&long)).abs() < 1.0e-6,
+        "a/d/s/r and attack/decay/sustain/release must be the same envelope"
+    );
+    assert!(compute_rms(&short) > 0.0, "and must actually sound");
+}
