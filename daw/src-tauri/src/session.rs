@@ -3132,7 +3132,13 @@ fn beats_to_dur(beats: f64) -> Result<String, EmitError> {
         2u32, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024,
     ] {
         let num_f = whole_fraction * den as f64;
-        if (num_f - num_f.round()).abs() < 1e-6 && num_f >= 1.0 {
+        // The `num_f <= u32::MAX` bound is load-bearing, not defensive: a huge
+        // f64 is exactly integral, so it passes the fractional test, and
+        // `as u32` saturates instead of wrapping. Without it, 1e18 beats
+        // matched at den=2 and emitted `4294967295/2` — a plausible-looking
+        // ratio wrong by nine orders of magnitude. Out-of-range values now fall
+        // through to the tail, which rejects them.
+        if (num_f - num_f.round()).abs() < 1e-6 && num_f >= 1.0 && num_f <= u32::MAX as f64 {
             let num = num_f.round() as u32;
             let g = gcd(num, den);
             let n = num / g;
@@ -3154,61 +3160,44 @@ fn beats_to_dur(beats: f64) -> Result<String, EmitError> {
     // ≤ ~2ms at 120 BPM) rather than refusing to emit — one stray note must
     // never brick saving or playback. Positive-but-tiny durations clamp up to
     // one lattice step instead of vanishing.
-    let num = (whole_fraction * 1024.0).round().max(1.0) as u32;
+    let num_f = (whole_fraction * 1024.0).round().max(1.0);
+    // `as u32` SATURATES rather than wrapping, so without this guard a nonsense
+    // duration silently became a plausible-looking one: 1e18 beats emitted as
+    // `4294967295/2`, i.e. ~8.6e9 beats, wrong by nine orders of magnitude and
+    // impossible to spot in a `.lace` file. Beyond the lattice's reach is
+    // corrupt data, not jitter — refuse it and let the caller decide.
+    if num_f > u32::MAX as f64 {
+        return Err(EmitError::UnsupportedDuration(beats));
+    }
+    let num = num_f as u32;
     let g = gcd(num, 1024);
     let (n, d) = (num / g, 1024 / g);
     Ok(if d == 1 { format!("{}/1", n) } else { format!("{}/{}", n, d) })
 }
 
-/// Emit-path duration formatter that **never fails**. A legal `Note.length_beats`
-/// (or rest gap) can be any finite positive f64 — free-drag, humanize, and
-/// MIDI-recorded notes routinely land off the representable grid (e.g. 0.45
-/// beats). The strict [`beats_to_dur`] *rejects* those with
-/// `EmitError::UnsupportedDuration`, which would fail the ENTIRE emit — breaking
-/// playback / save-as-`.lace` for a session the model happily stores. Here we
-/// quantize at the boundary:
+/// The emit **boundary**: turn any `Note.length_beats` (or rest gap) into a
+/// duration token without ever failing, so one corrupt value cannot brick
+/// saving or playback of a session the model happily stores.
 ///
-/// - already-representable values pass through **byte-identically** (the strict
-///   function succeeds first, so triplets, dotted notes, etc. are untouched);
-/// - anything else snaps to the **closest** representable note/ratio (checking
-///   the integer note form and every supported ratio denominator, picking the
-///   globally nearest);
-/// - degenerate lengths (zero, negative, NaN, ±inf) clamp to the **smallest**
-///   representable duration, `4/256 = 1/64` beat.
+/// This is deliberately thin. All the musical work — the 1/1024 lattice and the
+/// healing of off-lattice floats — belongs to [`beats_to_dur`], which is total
+/// for every duration a note can legally have. What remains here is the one
+/// question the strict function refuses to answer: *what should emit do when
+/// the value is not a duration at all?* Zero, negative, NaN, ±inf and
+/// absurd-magnitude values are corrupt data rather than jitter, so they collapse
+/// to the shortest representable note and the emit proceeds.
 ///
-/// The round trip therefore lands within one quantization step (≤ 1/128 beat).
+/// Sprint 594 note: this used to carry its own nearest-candidate search over a
+/// second denominator table. Once `beats_to_dur` learned to heal (sprint 563),
+/// that search became unreachable — verified over 2M positive finite inputs —
+/// and the two tables had already drifted apart, the copy here missing
+/// `192, 384, 512, 768, 1024`. A duplicate that can no longer run is a lie about
+/// how the code works, so it is gone; there is now exactly one lattice.
 fn beats_to_dur_quantized(beats: f64) -> String {
-    // Fast path: exactly representable values emit byte-identically to today.
-    if let Ok(s) = beats_to_dur(beats) {
-        return s;
-    }
-    // Smallest representable duration: ratio 1/256 whole-note = 1/64 beat.
-    const MIN_BEATS: f64 = 4.0 / 256.0;
-    let min_dur = || beats_to_dur(MIN_BEATS).expect("min duration is representable");
-    if !beats.is_finite() || beats <= MIN_BEATS {
-        return min_dur();
-    }
-    // Gather representable candidates near `beats` and keep the closest: the
-    // integer note form N = round(4/beats), plus one per ratio denominator.
-    let mut best: Option<(f64, f64)> = None; // (candidate_beats, distance)
-    let mut consider = |cand: f64| {
-        if cand > 0.0 && cand.is_finite() {
-            let d = (cand - beats).abs();
-            if best.is_none_or(|(_, bd)| d < bd) {
-                best = Some((cand, d));
-            }
-        }
-    };
-    let n = (4.0 / beats).round();
-    if n >= 1.0 {
-        consider(4.0 / n);
-    }
-    for &den in &[2u32, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 256] {
-        let num = (beats / 4.0 * den as f64).round().max(1.0);
-        consider(num / den as f64 * 4.0);
-    }
-    let cand = best.map_or(MIN_BEATS, |(c, _)| c);
-    beats_to_dur(cand).unwrap_or_else(|_| min_dur())
+    beats_to_dur(beats).unwrap_or_else(|_| {
+        // Smallest representable duration: a 1/1024 note = 1/256 beat.
+        beats_to_dur(4.0 / 1024.0).expect("min duration is representable")
+    })
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
@@ -4290,18 +4279,35 @@ mod tests {
 
     #[test]
     fn quantized_never_fails_on_extreme_or_degenerate_values() {
-        // Degenerate lengths clamp to the smallest representable duration; huge
-        // and tiny finite values must not panic.
-        let min = beats_to_dur(4.0 / 256.0).unwrap();
+        // Degenerate lengths clamp to the smallest representable duration: a
+        // 1/1024 note, the finest point on the lattice `beats_to_dur` heals to.
+        let min = beats_to_dur(4.0 / 1024.0).unwrap();
         assert_eq!(beats_to_dur_quantized(0.0), min);
         assert_eq!(beats_to_dur_quantized(-3.0), min);
         assert_eq!(beats_to_dur_quantized(f64::NAN), min);
         assert_eq!(beats_to_dur_quantized(f64::INFINITY), min);
-        // Tiny and huge but finite: must produce *something* without panicking
-        // (1e-9 is strictly representable as an absurd-but-valid 1/4e9 note).
-        let _ = beats_to_dur_quantized(1e-9);
-        let _ = beats_to_dur_quantized(1e6);
-        let _ = beats_to_dur_quantized(1e18);
+
+        // Absurd magnitudes are corrupt data, not jitter. This used to be three
+        // `let _ = ...` lines asserting nothing, which is exactly where a bug
+        // hid: `as u32` SATURATES, so 1e18 beats emitted as `4294967295/2` —
+        // a well-formed ratio wrong by nine orders of magnitude. Assert the
+        // value, not merely the absence of a panic.
+        assert_eq!(beats_to_dur_quantized(1e18), min, "absurd duration must not emit a plausible ratio");
+        assert!(beats_to_dur(1e18).is_err(), "1e18 beats is beyond the lattice");
+
+        // Large-but-real durations still emit exactly: 1e6 beats = 250000 whole
+        // notes, well inside u32.
+        assert_eq!(beats_to_dur_quantized(1e6), "250000/1");
+        assert_eq!(parse_dur_to_beats("250000/1"), 1e6);
+
+        // Tiny-but-positive heals up to one lattice step rather than vanishing.
+        // Compared as a *duration*, not a string: the integer-note and ratio
+        // forms are both legal spellings of the same length, and the healing
+        // tail reaches for `1/1024` where the fast path spells it `1024`.
+        assert_eq!(
+            parse_dur_to_beats(&beats_to_dur_quantized(1e-9)),
+            parse_dur_to_beats(&min),
+        );
     }
 
     #[test]
