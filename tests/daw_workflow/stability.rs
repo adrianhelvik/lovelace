@@ -95,14 +95,7 @@ fn stability_10_second_complex_render() {
 /// feedback accumulation or premature voice-off).
 #[test]
 fn stability_amplitude_consistency() {
-    let source = r#"
-        synth S = saw(@pitch) -> lpf(1000hz, 0.4) -> reverb(0.8, 0.3, 0.4)
-        pattern p = { A3:2 >> A3:2 >> A3:2 >> A3:2 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 60; sec }
-        play(s)
-    "#;
+    let source = song_at("saw(@pitch) -> lpf(1000hz, 0.4) -> reverb(0.8, 0.3, 0.4)", "A3:2 >> A3:2 >> A3:2 >> A3:2", 60);
 
     let samples = render(source, 8.0);
     assert_audible_no_clip(&samples, "amplitude consistency");

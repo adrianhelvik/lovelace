@@ -7,14 +7,7 @@ use crate::common::*;
 /// in the first block and audible after the rest.
 #[test]
 fn timing_first_note_starts_at_sample_zero() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:1 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch)", "A4:1");
     let s = render(source, 1.0);
     // The very first 512 samples (about 12 ms) should already have energy
     let onset = &s[..512.min(s.len())];
@@ -26,14 +19,7 @@ fn timing_first_note_starts_at_sample_zero() {
 /// The second note should be silent in the first 0.3 s and audible after 0.5 s.
 #[test]
 fn timing_rest_produces_silence_then_onset() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { r:1 >> A4:1 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch)", "r:1 >> A4:1");
     let s = render(source, 2.0);
 
     // 120 BPM → 0.5 s per beat → rest lasts 0.5 s → 22050 stereo pairs = 44100 samples
@@ -240,14 +226,7 @@ fn timing_repeated_section_offset() {
 /// instead of 1.0 s, failing the silence assertion.
 #[test]
 fn timing_rest_duration_at_60_bpm() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { r:4 >> A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 60; sec }
-        play(s)
-    "#;
+    let source = song_at("sine(@pitch)", "r:4 >> A4:4", 60);
     // At 60 BPM, 1 beat = 1.0 s. Rest is 1 beat → note starts at 1.0 s.
     let s = render(source, 3.0);
 

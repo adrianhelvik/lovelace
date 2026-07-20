@@ -98,24 +98,10 @@ fn osc_supersaw() {
 #[test]
 fn osc_supersaw_detuning_creates_beating() {
     // Single voice = essentially a saw; stable amplitude.
-    let single = render(r#"
-        synth S = supersaw(@pitch, 1, 0.0, 0.7)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 60; sec }
-        play(s)
-    "#, 3.0);
+    let single = render(song_at("supersaw(@pitch, 1, 0.0, 0.7)", "A4:4", 60), 3.0);
 
     // 7 voices, 25 cents detune → beating at several Hz.
-    let multi = render(r#"
-        synth S = supersaw(@pitch, 7, 25.0, 0.7)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 60; sec }
-        play(s)
-    "#, 3.0);
+    let multi = render(song_at("supersaw(@pitch, 7, 25.0, 0.7)", "A4:4", 60), 3.0);
 
     // Analyse the steady-state window (0.2 s – 2.8 s) to skip attack/release.
     let ch = 2_usize;
@@ -373,14 +359,7 @@ fn fm_depth_scales_sidebands() {
 /// A4 (MIDI 69) plays at 440 Hz — confirmed via zero-crossing count.
 #[test]
 fn pitch_a4_is_440hz() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch)", "A4:4");
     // 4 beats at 120 BPM = 2.0 s; render 1.0 s (captures well within note).
     let samples = render(source, 1.0);
 
@@ -419,14 +398,7 @@ fn pitch_a4_is_440hz() {
 /// a wrong formula on either note would fail at least one test.
 #[test]
 fn pitch_c4_is_261hz() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { C4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch)", "C4:4");
     let samples = render(source, 1.0);
 
     let ch = 2_usize;
@@ -464,14 +436,7 @@ fn pitch_c4_is_261hz() {
 /// cancel out for reference notes but not for intervals.
 #[test]
 fn pitch_e5_perfect_fifth_above_a4() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { E5:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch)", "E5:4");
     let samples = render(source, 1.0);
 
     let ch = 2_usize;
@@ -570,14 +535,7 @@ fn env_adsr_decay_and_sustain() {
 /// because the algorithm is stochastic in the breath component).
 #[test]
 fn osc_glottal_renders_audibly() {
-    let source = r#"
-        synth S = glottal(@pitch, 0.2, 0.7)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("glottal(@pitch, 0.2, 0.7)", "A4:4");
     let samples = render(source, 2.0);
     assert_audible_no_clip(&samples, "glottal(A4, breath=0.2, tenseness=0.7)");
 }
@@ -593,14 +551,7 @@ fn osc_glottal_renders_audibly() {
 fn rapid_same_pitch_retrigger() {
     // `:1` = 1 beat.  At 160 BPM 1 beat = 0.375 s.
     // Six beats total = 2.25 s.  Render 2.5 s to capture all.
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:1 >> A4:1 >> A4:1 >> A4:1 >> A4:1 >> A4:1 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 160; sec }
-        play(s)
-    "#;
+    let source = song_at("sine(@pitch)", "A4:1 >> A4:1 >> A4:1 >> A4:1 >> A4:1 >> A4:1", 160);
     let samples = render(source, 2.5);
 
     // Beat duration at 160 BPM.
@@ -735,23 +686,9 @@ fn pitch_transpose_octave_up() {
 #[test]
 fn poly_voices_accumulate_energy() {
     // Single voice: one note.
-    let source_mono = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 60; sec }
-        play(s)
-    "#;
+    let source_mono = song_at("sine(@pitch)", "A4:8", 60);
     // Four simultaneous voices: a four-note chord.
-    let source_poly = r#"
-        synth S = sine(@pitch)
-        pattern p = { [A4 C5 E5 G5]:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 60; sec }
-        play(s)
-    "#;
+    let source_poly = song_at("sine(@pitch)", "[A4 C5 E5 G5]:8", 60);
     let mono = render(source_mono, 1.0);
     let poly = render(source_poly, 1.0);
     let rms_mono = rms(&mono);
@@ -869,22 +806,8 @@ fn fm_synthesis_adds_sidebands() {
     // plain sine at the same pitch.  This test uses diff-RMS to verify that FM
     // actually modulates the carrier — not that a specific modulator frequency is
     // preserved (a separate modulator-pitch-fix is tracked in the backlog).
-    let dry = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
-    let fm_wet = r#"
-        synth S = fm(sine(@pitch), sine(440hz), 1000)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let dry = song("sine(@pitch)", "A4:4");
+    let fm_wet = song("fm(sine(@pitch), sine(440hz), 1000)", "A4:4");
 
     let s_dry = render(dry,    2.0);
     let s_fm  = render(fm_wet, 2.0);
@@ -922,22 +845,8 @@ fn fm_synthesis_adds_sidebands() {
 /// land sidebands at completely different positions, producing distinct waveforms.
 #[test]
 fn fm_modulator_freq_shapes_timbre() {
-    let harmonic = r#"
-        synth S = fm(sine(@pitch), sine(440hz), 1000)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
-    let inharmonic = r#"
-        synth S = fm(sine(@pitch), sine(1540hz), 1000)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let harmonic = song("fm(sine(@pitch), sine(440hz), 1000)", "A4:4");
+    let inharmonic = song("fm(sine(@pitch), sine(1540hz), 1000)", "A4:4");
 
     let s_h  = render(harmonic,   2.0);
     let s_ih = render(inharmonic, 2.0);
@@ -970,24 +879,10 @@ fn fm_modulator_freq_shapes_timbre() {
 #[test]
 fn fm_carrier_tracks_note_pitch() {
     // A4 (440 Hz) FM synth through HPF(900 Hz) — sidebands above cutoff.
-    let a4_src = r#"
-        synth S = fm(sine(@pitch), sine(110hz), 2000)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let a4_src = song("fm(sine(@pitch), sine(110hz), 2000)", "A4:4");
     // A5 (880 Hz) FM synth — carrier at 880 Hz, sidebands at 880±220=660/1100 Hz.
     // Different carrier → different waveform.
-    let a5_src = r#"
-        synth S = fm(sine(@pitch), sine(110hz), 2000)
-        pattern p = { A5:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let a5_src = song("fm(sine(@pitch), sine(110hz), 2000)", "A5:4");
 
     let s_a4 = render(a4_src, 2.0);
     let s_a5 = render(a5_src, 2.0);
@@ -1023,22 +918,8 @@ fn fm_carrier_tracks_note_pitch() {
 /// complex internal voice state than the basic oscillators.
 #[test]
 fn supersaw_fm_carrier_tracks_pitch() {
-    let c3_src = r#"
-        synth S = fm(supersaw(@pitch), sine(55hz), 500)
-        pattern p = { C3:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
-    let c4_src = r#"
-        synth S = fm(supersaw(@pitch), sine(55hz), 500)
-        pattern p = { C4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let c3_src = song("fm(supersaw(@pitch), sine(55hz), 500)", "C3:4");
+    let c4_src = song("fm(supersaw(@pitch), sine(55hz), 500)", "C4:4");
 
     let s_c3 = render(c3_src, 2.0);
     let s_c4 = render(c4_src, 2.0);
@@ -1075,14 +956,7 @@ fn supersaw_fm_carrier_tracks_pitch() {
 /// don't silently null-out due to a chain-ordering regression.
 #[test]
 fn fm_with_downstream_effects() {
-    let src = r#"
-        synth S = fm(sine(@pitch), sine(330hz), 800) -> lpf(2000hz, 0.3) -> drive(2.0)
-        pattern p = { A3:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let src = song("fm(sine(@pitch), sine(330hz), 800) -> lpf(2000hz, 0.3) -> drive(2.0)", "A3:4");
     let samples = render(src, 2.0);
 
     // Signal must be audible and not clip.
@@ -1197,23 +1071,9 @@ fn equal_temperament_semitone_ratio() {
 #[test]
 fn voice_steal_stays_audible() {
     // 10 notes, forcing 2 voice steals from the default pool of 8.
-    let src_10 = r#"
-        synth S = sine(@pitch)
-        pattern p = { [C3 D3 E3 F3 G3 A3 B3 C4 D4 E4]:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let src_10 = song("sine(@pitch)", "[C3 D3 E3 F3 G3 A3 B3 C4 D4 E4]:4");
     // 4-note chord as a quieter baseline (fewer voices → less summed power).
-    let src_4 = r#"
-        synth S = sine(@pitch)
-        pattern p = { [C3 E3 G3 B3]:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let src_4 = song("sine(@pitch)", "[C3 E3 G3 B3]:4");
 
     let s10 = render(src_10, 2.0);
     let s4  = render(src_4,  2.0);

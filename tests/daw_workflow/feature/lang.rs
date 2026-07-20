@@ -75,14 +75,7 @@ fn rng_seed_determinism() {
 #[test]
 fn synth_if_else_false_takes_else_branch() {
     // if false → else branch (saw).  Before the fix this panicked.
-    let src = r#"
-        synth S = if false { sine(@pitch) } else { saw(@pitch) }
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let src = song("if false { sine(@pitch) } else { saw(@pitch) }", "A4:4");
 
     // Before the fix this panicked; any successful render proves the patch.
     let samples = render(src, 1.5);
@@ -104,14 +97,7 @@ fn synth_if_else_false_takes_else_branch() {
 /// the then-branch (sine) and produce audible, non-clipping output.
 #[test]
 fn synth_if_else_true_takes_then_branch() {
-    let src = r#"
-        synth S = if true { sine(@pitch) } else { saw(@pitch) }
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let src = song("if true { sine(@pitch) } else { saw(@pitch) }", "A4:4");
 
     let samples = render(src, 1.5);
     assert_audible_no_clip(&samples, "if true takes then branch (sine)");
@@ -175,14 +161,7 @@ fn fn_param_branch_selects_sine() {
         play(s)
     "#;
 
-    let sine_ref = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let sine_ref = song("sine(@pitch)", "A4:4");
 
     let samples_fn  = render(src,     1.6);
     let samples_ref = render(sine_ref, 1.6);
@@ -222,14 +201,7 @@ fn fn_param_branch_selects_saw() {
         play(s)
     "#;
 
-    let saw_ref = r#"
-        synth S = saw(@pitch)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let saw_ref = song("saw(@pitch)", "A4:4");
 
     let samples_fn  = render(src,    1.6);
     let samples_ref = render(saw_ref, 1.6);
@@ -377,14 +349,7 @@ fn match_wildcard_is_catch_all() {
     let rms_saw = rms(&samples[lo.min(samples.len())..hi.min(samples.len())]);
 
     // Compare against sine for same note — saw should be noticeably quieter.
-    let sine_src = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let sine_src = song("sine(@pitch)", "A4:4");
     let sine_samples = render(sine_src, 1.5);
     let rms_sine = rms(&sine_samples[lo.min(sine_samples.len())..hi.min(sine_samples.len())]);
 
@@ -401,14 +366,7 @@ fn match_wildcard_is_catch_all() {
 fn match_no_arm_returns_none() {
     // The match produces None which is assigned to `x`.
     // The synth falls back to @pitch (sine) — the important thing is it doesn't panic.
-    let src = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let src = song("sine(@pitch)", "A4:4");
     // Baseline: just ensure we can render a program that uses match near-trivially.
     let _samples = render(src, 0.5);
     // (The core regression is that match doesn't panic; audibility is checked in other tests.)

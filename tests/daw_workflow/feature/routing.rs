@@ -27,14 +27,7 @@ fn track_pan() {
 #[test]
 fn track_volume() {
     let loud = render(
-        r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:2 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-        "#,
+        song("sine(@pitch)", "A4:2"),
         1.5,
     );
     let quiet = render(
@@ -612,14 +605,7 @@ fn track_level_delay_feedback_accumulates() {
 /// dropped the output would be much louder.
 #[test]
 fn track_level_fx_multi_chain() {
-    let dry_src = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:2 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let dry_src = song("sine(@pitch)", "A4:2");
     let wet_src = r#"
         synth S = sine(@pitch)
         pattern p = { A4:2 }
@@ -753,14 +739,7 @@ fn pan_hard_right_isolates_to_right() {
         song s { ctx tempo = 120; sec }
         play(s)
     "#;
-    let source_center = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source_center = song("sine(@pitch)", "A4:8");
 
     let right_pan = render(source_right, 1.0);
     let center = render(source_center, 1.0);
@@ -815,14 +794,7 @@ fn pan_hard_left_isolates_to_left() {
 /// normal ADSR envelope non-linearity while still catching a no-op bug.
 #[test]
 fn volume_scalar_halves_amplitude() {
-    let full = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let full = song("sine(@pitch)", "A4:4");
     let half = r#"
         synth S = sine(@pitch)
         pattern p = { A4:4 }

@@ -239,14 +239,7 @@ fn mod_lfo() {
 #[test]
 fn master_fx_chain_processes_mix() {
     // Baseline: same synth without a master FX chain.
-    let source_plain = r#"
-        synth S = saw(@pitch)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source_plain = song("saw(@pitch)", "A4:4");
 
     // With a 2-effect master FX chain: a moderate compressor followed by
     // a very tight limiter at -20 dB ceiling.  The limiter should noticeably
@@ -864,14 +857,7 @@ fn fx_exciter_renders_audibly() {
 /// panic, produce silence, or clip through the full render pipeline.
 #[test]
 fn fx_transient_renders_audibly() {
-    let source = r#"
-        synth S = sine(@pitch) -> transient(1.0, -0.5, 1.0)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch) -> transient(1.0, -0.5, 1.0)", "A4:4");
     let samples = render(source, 2.0);
     assert_audible_no_clip(&samples, "transient(attack=1.0, sustain=-0.5)");
 }
@@ -882,14 +868,7 @@ fn fx_transient_renders_audibly() {
 /// and slightly attenuate the signal.  The output must be audible and unclipped.
 #[test]
 fn fx_deess_renders_audibly() {
-    let source = r#"
-        synth S = saw(@pitch) -> deess(6000, -26, 4.0, 0.002, 0.08, 1.0)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("saw(@pitch) -> deess(6000, -26, 4.0, 0.002, 0.08, 1.0)", "A4:4");
     let samples = render(source, 2.0);
     assert_audible_no_clip(&samples, "deess(6kHz, threshold=-26dB)");
 }
@@ -1021,14 +1000,7 @@ fn fx_wavefold_changes_signal() {
 /// only assert the signal is audible and unclipped.
 #[test]
 fn fx_doubler_renders_audibly() {
-    let source = r#"
-        synth S = sine(@pitch) -> doubler(0.01, 0.005, 1.0, 0.5)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch) -> doubler(0.01, 0.005, 1.0, 0.5)", "A4:4");
     let samples = render(source, 2.0);
     assert_audible_no_clip(&samples, "doubler(10ms, depth=5ms, rate=1Hz, mix=50%)");
 }
@@ -1042,14 +1014,7 @@ fn fx_doubler_renders_audibly() {
 #[test]
 fn fx_stutter_renders_audibly() {
     // stutter(length_s, retrigger_s) — both args required.
-    let source = r#"
-        synth S = sine(@pitch) -> stutter(0.0625, 0.125)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch) -> stutter(0.0625, 0.125)", "A4:4");
     let samples = render(source, 2.0);
     assert_audible_no_clip(&samples, "stutter(62.5ms length, 125ms retrigger)");
 }
@@ -1287,42 +1252,14 @@ fn reverb_tail_persists_after_note_off() {
 /// produce more energy through a BPF(1000 Hz) than the same noise without EQ.
 #[test]
 fn eq_peak_boosts_target_band() {
-    let source_boosted = r#"
-        synth S = noise() -> eq_peak(1000hz, 12, 8.0)
-        pattern p = { A4:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
-    let source_flat = r#"
-        synth S = noise()
-        pattern p = { A4:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source_boosted = song("noise() -> eq_peak(1000hz, 12, 8.0)", "A4:8");
+    let source_flat = song("noise()", "A4:8");
     let boosted = render(source_boosted, 1.0);
     let flat = render(source_flat, 1.0);
 
     // Run both through a BPF around 1000 Hz to measure band energy.
-    let bpf_src_boosted = r#"
-        synth S = noise() -> eq_peak(1000hz, 12, 8.0) -> bpf(1000hz, 4.0)
-        pattern p = { A4:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
-    let bpf_src_flat = r#"
-        synth S = noise() -> bpf(1000hz, 4.0)
-        pattern p = { A4:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let bpf_src_boosted = song("noise() -> eq_peak(1000hz, 12, 8.0) -> bpf(1000hz, 4.0)", "A4:8");
+    let bpf_src_flat = song("noise() -> bpf(1000hz, 4.0)", "A4:8");
     let band_boosted = render(bpf_src_boosted, 1.0);
     let band_flat = render(bpf_src_flat, 1.0);
 
@@ -1740,23 +1677,9 @@ fn flanger_depth_changes_signal() {
 #[test]
 fn phaser_modifies_signal() {
     // Dry reference: saw with no phaser.
-    let dry_src = r#"
-        synth S = saw(@pitch)
-        pattern p = { A4:2/1 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let dry_src = song("saw(@pitch)", "A4:2/1");
     // Phased: 6 stages, 0.5 Hz sweep, depth=0.8 — noticeable effect.
-    let wet_src = r#"
-        synth S = saw(@pitch) -> phaser(0.5, 0.8, 6)
-        pattern p = { A4:2/1 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let wet_src = song("saw(@pitch) -> phaser(0.5, 0.8, 6)", "A4:2/1");
 
     let s_dry = render(dry_src, 3.0);
     let s_wet = render(wet_src, 3.0);
@@ -1953,14 +1876,7 @@ fn doubler_depth_changes_signal() {
 #[test]
 fn gate_attenuates_below_threshold() {
     // Ungated: full signal amplitude at ~-18.7 dBFS.
-    let ungated = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let ungated = song("sine(@pitch)", "A4:4");
     // Gate threshold = -10 dBFS > signal (-18.7 dBFS) → gate stays closed.
     // range=0 means output = 0 when gate is closed; mix=1 = full wet.
     let gated = r#"

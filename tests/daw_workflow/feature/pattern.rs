@@ -50,25 +50,11 @@ fn seq_steps_at_correct_beat_interval() {
 #[test]
 fn pattern_chord() {
     let single = render(
-        r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:2 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-        "#,
+        song("sine(@pitch)", "A4:2"),
         2.0,
     );
     let chord = render(
-        r#"
-        synth S = sine(@pitch)
-        pattern p = { [A4 C5 E5]:2 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-        "#,
+        song("sine(@pitch)", "[A4 C5 E5]:2"),
         2.0,
     );
     assert_audible_no_clip(&chord, "chord pattern");
@@ -98,14 +84,7 @@ fn pattern_empty() {
 /// Rest (silence) — a pattern that is all rests should produce near-silence.
 #[test]
 fn pattern_rest() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { r:4 >> r:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch)", "r:4 >> r:4");
     let s = render(source, 2.0);
     assert!(peak(&s) < 0.001, "all-rest pattern must be silent; peak={:.5}", peak(&s));
 }
@@ -113,14 +92,7 @@ fn pattern_rest() {
 /// Pattern sequence (>>) — two-bar sequence should have audio in both halves.
 #[test]
 fn pattern_sequence() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:2 >> r:2 >> E5:2 >> r:2 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch)", "A4:2 >> r:2 >> E5:2 >> r:2");
     let s = render(source, 4.0);
     assert_audible_no_clip(&s, "pattern sequence");
     // Both the A4 (early) and E5 (later) sections should be audible.
@@ -137,25 +109,11 @@ fn pattern_velocity() {
     // reserved for `@pitch` / `@velocity` context variables, not velocity
     // assignment in patterns.
     let soft = render(
-        r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:2(velocity: 0.1) }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-        "#,
+        song("sine(@pitch)", "A4:2(velocity: 0.1)"),
         2.0,
     );
     let loud = render(
-        r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:2(velocity: 0.9) }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-        "#,
+        song("sine(@pitch)", "A4:2(velocity: 0.9)"),
         2.0,
     );
     assert_audible_no_clip(&loud, "loud note");
@@ -174,14 +132,7 @@ fn pattern_velocity() {
 #[test]
 fn note_attribute_pan() {
     // Hard-left note.  With per-note pan=-1.0 all energy should land in the L channel.
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:2(pan: -1.0) }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch)", "A4:2(pan: -1.0)");
     let s = render(source, 1.5);
     let left:  Vec<f32> = s.iter().copied().step_by(2).collect();
     let right: Vec<f32> = s.iter().skip(1).copied().step_by(2).collect();
@@ -584,14 +535,7 @@ fn pattern_transpose_chord() {
 #[test]
 fn pattern_chained_transforms_both_apply() {
     // Base: A4, no transforms.
-    let base = render(r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#, 1.5);
+    let base = render(song("sine(@pitch)", "A4:4"), 1.5);
 
     // Transpose only: A4 → A5.
     let transposed = render(r#"
@@ -693,22 +637,8 @@ fn pattern_volume_silence() {
 /// than the same chord at the default velocity (0.8).
 #[test]
 fn chord_attribute_velocity() {
-    let loud = render(r#"
-        synth S = sine(@pitch)
-        pattern p = { [E4 G4 B4]:2 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#, 1.5);
-    let quiet = render(r#"
-        synth S = sine(@pitch)
-        pattern p = { [E4 G4 B4]:2(velocity: 0.15) }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#, 1.5);
+    let loud = render(song("sine(@pitch)", "[E4 G4 B4]:2"), 1.5);
+    let quiet = render(song("sine(@pitch)", "[E4 G4 B4]:2(velocity: 0.15)"), 1.5);
     assert_audible_no_clip(&loud,  "[E4 G4 B4]:2 (default velocity)");
     assert_audible_no_clip(&quiet, "[E4 G4 B4]:2(velocity:0.15)");
     // velocity=0.15 is ~5× smaller than 0.8 default; expect RMS ratio > 2×
@@ -720,14 +650,7 @@ fn chord_attribute_velocity() {
 /// Chord with a per-chord pan attribute hard-left should dominate the L channel.
 #[test]
 fn chord_attribute_pan() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { [E4 G4 B4]:2(pan: -1.0) }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch)", "[E4 G4 B4]:2(pan: -1.0)");
     let s = render(source, 1.5);
     let left:  Vec<f32> = s.iter().copied().step_by(2).collect();
     let right: Vec<f32> = s.iter().skip(1).copied().step_by(2).collect();
@@ -741,14 +664,7 @@ fn chord_attribute_pan() {
 /// should produce audio across all four beat slots.
 #[test]
 fn pattern_element_repeat() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:1 * 4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch)", "A4:1 * 4");
     // At 120 BPM, 4 quarter-notes = 2 s. Render 3 s to capture tails.
     let s = render(source, 3.0);
     assert_audible_no_clip(&s, "A4:1 * 4");
@@ -1071,14 +987,7 @@ fn velocity_linear_scaling() {
 /// We sample energy in narrow windows around each event.
 #[test]
 fn melodic_sequence_timing() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:4 >> r:4 >> C5:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch)", "A4:4 >> r:4 >> C5:4");
     let ch = 2_usize;
     let samples = render(source, 2.5);
 
@@ -1155,14 +1064,7 @@ fn fade_in_velocities_ramp_up() {
 /// notes would show roughly equal energy in both halves.
 #[test]
 fn melodic_sequence_pitch_change() {
-    let source = r#"
-        synth S = sine(@pitch) -> hpf(700hz, 0.0)
-        pattern p = { A4:2 >> A5:2 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("sine(@pitch) -> hpf(700hz, 0.0)", "A4:2 >> A5:2");
     let s = render(source, 2.5);
     assert_audible_no_clip(&s, "A4 → A5 melodic sequence through HPF");
 
@@ -1192,14 +1094,7 @@ fn melodic_sequence_pitch_change() {
 /// a whole note `A4:1` (= 4 beats in musical notation).
 #[test]
 fn note_gate_full_duration() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:1 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 60; sec }
-        play(s)
-    "#;
+    let source = song_at("sine(@pitch)", "A4:1", 60);
     let s = render(source, 6.0);
     let ch = 2_usize;
 

@@ -98,27 +98,13 @@ fn filter_svf_resonance_boosts_cutoff_energy() {
 fn lpf_single_arg_works() {
     // lpf(200hz) with 1 arg — cutoff well below A4=440 Hz.
     // At 200 Hz the filter clearly attenuates the 440 Hz fundamental.
-    let source = r#"
-        synth S = saw(@pitch) -> lpf(200hz)
-        pattern p = { A4:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source = song("saw(@pitch) -> lpf(200hz)", "A4:8");
     let samples = render(source, 1.0);
     let rms_val = rms(&samples);
     assert!(rms_val > 0.001, "lpf(200hz) with 1 arg must produce audio; rms={rms_val:.5}");
 
     // Compare with no filter — 200 Hz LPF must clearly reduce energy.
-    let source_dry = r#"
-        synth S = saw(@pitch)
-        pattern p = { A4:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source_dry = song("saw(@pitch)", "A4:8");
     let dry = render(source_dry, 1.0);
     let rms_dry = rms(&dry);
     assert!(
@@ -134,14 +120,7 @@ fn lpf_single_arg_works() {
 /// via the resonance peak, making RMS comparisons unreliable.
 #[test]
 fn hpf_single_arg_works() {
-    let source_hpf = r#"
-        synth S = saw(@pitch) -> hpf(600hz)
-        pattern p = { A4:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source_hpf = song("saw(@pitch) -> hpf(600hz)", "A4:8");
     let filtered = render(source_hpf, 1.0);
     let rms_filt = rms(&filtered);
     // Must produce audio — the function accepted 1 arg without crashing.
@@ -151,22 +130,8 @@ fn hpf_single_arg_works() {
     // (well below fundamental) vs 4000 Hz (well above fundamental) cutoff.
     // At hpf(100hz), nearly all saw energy passes → similar to dry.
     // At hpf(4000hz), the 440 Hz fundamental is blocked → much quieter.
-    let source_low = r#"
-        synth S = saw(@pitch) -> hpf(100hz)
-        pattern p = { A4:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
-    let source_high = r#"
-        synth S = saw(@pitch) -> hpf(4000hz)
-        pattern p = { A4:8 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let source_low = song("saw(@pitch) -> hpf(100hz)", "A4:8");
+    let source_high = song("saw(@pitch) -> hpf(4000hz)", "A4:8");
     let low_cut = render(source_low, 1.0);
     let high_cut = render(source_high, 1.0);
     let rms_low = rms(&low_cut);
@@ -221,22 +186,8 @@ fn lpf_mod_three_arg_form() {
 /// harmonics near 5 kHz. The centred BPF must produce ≥4× more RMS energy.
 #[test]
 fn bpf_passes_center_rejects_offcenter() {
-    let centered = r#"
-        synth S = saw(@pitch) -> bpf(440hz, 4.0)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
-    let offcenter = r#"
-        synth S = saw(@pitch) -> bpf(5000hz, 4.0)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let centered = song("saw(@pitch) -> bpf(440hz, 4.0)", "A4:4");
+    let offcenter = song("saw(@pitch) -> bpf(5000hz, 4.0)", "A4:4");
     let rms_centered  = rms(&render(centered,  2.0));
     let rms_offcenter = rms(&render(offcenter, 2.0));
 
@@ -263,23 +214,9 @@ fn bpf_passes_center_rejects_offcenter() {
 #[test]
 fn ladder_resonance_creates_peak() {
     // No resonance: Butterworth LP, fundamental at -3 dB.
-    let low_res = r#"
-        synth S = sine(@pitch) -> ladder(440, 0.0)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let low_res = song("sine(@pitch) -> ladder(440, 0.0)", "A4:4");
     // High resonance: peak at cutoff = 440 Hz boosts the fundamental.
-    let high_res = r#"
-        synth S = sine(@pitch) -> ladder(440, 0.9)
-        pattern p = { A4:4 }
-        track t { S plays p }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
+    let high_res = song("sine(@pitch) -> ladder(440, 0.9)", "A4:4");
 
     let s_lo = render(low_res,  2.0);
     let s_hi = render(high_res, 2.0);

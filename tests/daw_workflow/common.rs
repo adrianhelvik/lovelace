@@ -40,7 +40,8 @@ pub fn zero_crossings_l(samples: &[f32]) -> usize {
         .count()
 }
 /// Render inline source or panic with a readable message.
-pub fn render(source: &str, secs: f64) -> Vec<f32> {
+pub fn render(source: impl AsRef<str>, secs: f64) -> Vec<f32> {
+    let source = source.as_ref();
     render_to_samples(source, &cfg(secs))
         .unwrap_or_else(|e| panic!("render failed: {e}"))
 }
@@ -57,32 +58,42 @@ pub fn assert_audible_no_clip(samples: &[f32], ctx: &str) {
     assert!(r > 0.001, "{ctx}: expected audible output, got rms={r:.6}");
     assert!(p <= 1.0, "{ctx}: master bus must not clip, got peak={p:.4}");
 }
+
+/// Build the canonical feature-test song: one synth `S`, one pattern `p`, one
+/// track, one section, at 120 BPM.
+///
+/// The overwhelming majority of tests in this suite differ only in the synth
+/// expression and the pattern body — the six lines of scaffolding around them
+/// were copied verbatim into test after test, which made the interesting part
+/// of each test the hardest thing to see. `song("saw(@pitch) -> lpf(200hz)",
+/// "A4:8")` says what the test is about and nothing else.
+///
+/// Tests needing a second track, a named section, or extra declarations still
+/// write their source out longhand — this helper covers the canonical shape, it
+/// does not try to be a song builder.
+pub fn song(synth: &str, pattern: &str) -> String {
+    song_at(synth, pattern, 120)
+}
+
+/// [`song`] at an explicit tempo, for tests where the BPM is the variable under
+/// test (timing accuracy, note-length maths).
+pub fn song_at(synth: &str, pattern: &str, bpm: u32) -> String {
+    format!(
+        "synth S = {synth}\n\
+         pattern p = {{ {pattern} }}\n\
+         track t {{ S plays p }}\n\
+         section sec {{ t }}\n\
+         song s {{ ctx tempo = {bpm}; sec }}\n\
+         play(s)\n"
+    )
+}
+
 pub fn osc_test(osc_expr: &str) -> Vec<f32> {
-    let source = format!(
-        r#"
-        synth S = {osc_expr}
-        pattern p = {{ A4:2 }}
-        track t {{ S plays p }}
-        section sec {{ t }}
-        song song1 {{ ctx tempo = 120; sec }}
-        play(song1)
-        "#
-    );
-    render(&source, 1.5)
+    render(song(osc_expr, "A4:2"), 1.5)
 }
 pub fn filter_test(osc: &str, filter: &str) -> (Vec<f32>, Vec<f32>) {
     let dry = osc_test(osc);
-    let source = format!(
-        r#"
-        synth S = {osc} -> {filter}
-        pattern p = {{ A4:2 }}
-        track t {{ S plays p }}
-        section sec {{ t }}
-        song song1 {{ ctx tempo = 120; sec }}
-        play(song1)
-        "#
-    );
-    let wet = render(&source, 1.5);
+    let wet = render(song(&format!("{osc} -> {filter}"), "A4:2"), 1.5);
     (dry, wet)
 }
 pub fn count_upward_zero_crossings(samples: &[f32]) -> usize {
