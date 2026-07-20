@@ -10,18 +10,19 @@ pub mod graph;
 pub mod modulation;
 pub mod sample;
 pub mod scheduler;
-pub mod warp;
 pub mod synth_voice;
 pub mod voice;
 
+pub mod warp;
+
 pub use buffer::BufferPool;
 pub use ducker::Ducker;
-pub use graph::{SignalGraph, SignalNode, NodeId, Processor, ProcessContext, VelGain};
-pub use modulation::{Lfo, LfoShape, ModulatedProcessor, ModParam, ModulationRegistry};
+pub use graph::{NodeId, ProcessContext, Processor,SignalGraph, SignalNode, VelGain};
+pub use modulation::{Lfo, LfoShape, ModParam, ModulatedProcessor, ModulationRegistry};
 pub use sample::{SampleData, SampleError, SharedSampleData};
-pub use scheduler::{Scheduler, MusicalEvent, ScheduledEvent};
+pub use scheduler::{ MusicalEvent, NoteTemplate, ScheduledEvent,Scheduler};
 pub use synth_voice::{SynthVoicePool, VoicePoolNode};
-pub use voice::{VoiceManager, Voice, VoiceId, Waveform};
+pub use voice::{ Voice, VoiceId,VoiceManager, Waveform};
 
 /// Audio engine configuration.
 #[derive(Debug, Clone)]
@@ -154,11 +155,17 @@ pub struct AudioEngine {
     active_track_flags: Vec<bool>,
     /// Reusable scheduled-event buffer to avoid per-block allocations.
     event_buffer: Vec<ScheduledEvent>,
-    /// Scheduled one-shot events (value, start_beat, optional channel strip).
+    /// Scheduled one-shot events (sample data, start_beat, optional channel strip).
     /// A `Some` strip routes the clip through its owning track's inserts +
     /// volume + pan (DAW sprint 565); `None` keeps the legacy direct-to-master
     /// one-shot behaviour.
-    pub scheduled_oneshots: Vec<(crate::vm::Value, f64, Option<OneshotStrip>)>,
+    ///
+    /// This deliberately stores the send-safe audio payload rather than a VM
+    /// `Value`. Runtime values use the VM's single-threaded GC; retaining one in
+    /// the render engine prevented an otherwise callback-safe engine from being
+    /// transferred to an audio thread after compilation.
+    pub scheduled_oneshots: Vec<(
+        std::sync::Arc<sample::SampleData>, f64, Option<OneshotStrip>,)>,
     /// Next track ID to assign.
     next_track_id: u32,
     /// Track ID -> index mapping for fast event routing.
@@ -209,6 +216,14 @@ pub struct AudioEngine {
     /// imported stereo take keeps its L/R image through to the stereo bus
     /// instead of being summed to mono and re-centred.
     oneshot_buffer_right: Vec<f32>,
+}
+
+/// Identity needed to release a note triggered by [`AudioEngine::note_on_now`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveNoteHandle {
+    pub voice: VoiceId,
+    pub pitch: u8,
+    pub track_id: Option<u32>,
 }
 
 /// A linear one-shot sample voice with a sample-accurate start time.
@@ -354,10 +369,9 @@ impl AudioEngine {
         };
         let scheduled = std::mem::take(&mut self.scheduled_oneshots);
         let mut end = 0u64;
-        for (value, beat, strip_spec) in scheduled {
-            let Some(sample) = value.as_sample() else { continue };
+        for (sample, beat, strip_spec) in scheduled {
             let start_sample = beat_to_sample(beat);
-            let len_samples = sample.data.length_samples as u64;
+            let len_samples = sample.length_samples as u64;
             end = end.max(start_sample + len_samples);
             // Resolve the channel strip: give each stereo channel its own
             // insert chain so stateful FX keep independent L/R state (mirrors
@@ -376,10 +390,10 @@ impl AudioEngine {
                 } else {
                     (Vec::new(), Vec::new())
                 };
-                ClipStrip { volume: spec.volume, pan: spec.pan, insert_l, insert_r }
+                ClipStrip { volume: spec.volume, pan: spec.pan, insert_l, insert_r, }
             });
             self.oneshots.push(ScheduledSample {
-                sampler: crate::stdlib::Sampler::new(sample.data.clone()),
+                sampler: crate::stdlib::Sampler::new(sample),
                 start_sample,
                 started: false,
                 strip,
@@ -419,7 +433,7 @@ impl AudioEngine {
     pub fn set_bus_fx_right(
         &mut self,
         bus_name: &str,
-        procs: Vec<Box<dyn graph::Processor>>,
+        procs: Vec<Box<dyn graph::Processor>>
     ) {
         self.bus_fx_right.insert(bus_name.to_string(), procs);
     }
@@ -786,7 +800,7 @@ impl AudioEngine {
             } else {
                 // Voice-based path: process voices tagged with this track_id
                 if self.active_track_flags[track_idx] {
-                    self.voices.process_track(track_id, block_size, sample_rate, &mut self.track_buffer);
+                    self.voices.process_track(track_id, block_size, sample_rate, &mut self.track_buffer,);
                 } else if !has_track_effects {
                     continue;
                 } else {
@@ -1164,10 +1178,10 @@ impl AudioEngine {
                 let graph = self.graph_output_buffer[i];
                 let untracked = self.untracked_buffer[i];
                 let left = Self::master_soft_clip(
-                    graph + self.track_mix_left_buffer[i] + untracked,
+                    graph + self.track_mix_left_buffer[i] + untracked
                 );
                 let right = Self::master_soft_clip(
-                    graph + self.track_mix_right_buffer[i] + untracked,
+                    graph + self.track_mix_right_buffer[i] + untracked
                 );
                 frame[0] = left;
                 frame[1] = right;
@@ -1254,7 +1268,7 @@ impl AudioEngine {
 
     fn handle_event(&mut self, event: ScheduledEvent) {
         match event.event {
-            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env, pan } => {
+            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env, pan, } => {
                 let track_idx = track_id.and_then(|tid| self.track_indices.get(&tid).copied());
                 let voice_node = track_idx
                     .and_then(|idx| self.tracks.get(idx))
@@ -1318,7 +1332,7 @@ impl AudioEngine {
                     self.voices.note_on(voice, pitch, velocity);
                 }
             }
-            MusicalEvent::NoteOff { voice, pitch, track_id } => {
+            MusicalEvent::NoteOff { voice, pitch, track_id, } => {
                 let track_idx = track_id.and_then(|tid| self.track_indices.get(&tid).copied());
                 let voice_node = track_idx
                     .and_then(|idx| self.tracks.get(idx))
@@ -1332,7 +1346,7 @@ impl AudioEngine {
                     self.voices.note_off(voice);
                 }
             }
-            MusicalEvent::ParamChange { node_id, param, value } => {
+            MusicalEvent::ParamChange { node_id, param, value, } => {
                 let nid = graph::NodeId(node_id);
                 if let Some(node) = self.graph.get_node_mut(nid) {
                     node.processor.set_param(&param, value);
@@ -1343,6 +1357,96 @@ impl AudioEngine {
             }
             MusicalEvent::SectionStart { id: _ } => {
                 // Handle section start
+            }
+        }
+    }
+
+    /// Capture live-note templates from the pending scheduled `NoteOn` events.
+    pub fn capture_note_templates(&self) -> Vec<NoteTemplate> {
+        self.scheduler.capture_note_templates()
+    }
+
+    /// Query the first pending live-note template for a runtime track.
+    pub fn note_template_for_track(&self, track_id: Option<u32>) -> Option<NoteTemplate> {
+        self.scheduler.note_template_for_track(track_id)
+    }
+
+    /// Remove prepared timeline events while retaining the configured graph,
+    /// tracks, processors, and their state for immediate live rendering.
+    pub fn clear_timeline(&mut self) {
+        self.scheduler.clear();
+        self.event_buffer.clear();
+        self.scheduled_oneshots.clear();
+        self.oneshots.clear();
+        self.song_duration_samples = None;
+    }
+
+    /// Trigger a note immediately through the same event path used by scheduled
+    /// playback.
+    #[must_use = "the live-note handle is needed to release the note"]
+    pub fn note_on_now(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        template: NoteTemplate,
+    ) -> LiveNoteHandle {
+        let voice = self.voices.allocate();
+        let handle = LiveNoteHandle {
+            voice,
+            pitch,
+            track_id: template.track_id,
+        };
+        self.handle_event(ScheduledEvent {
+            time_samples: self.time_samples,
+            event: MusicalEvent::NoteOn {
+                pitch,
+                velocity,
+                voice,
+                waveform: template.waveform,
+                adsr: template.adsr,
+                track_id: template.track_id,
+                pitch_env: template.pitch_env,
+                pan: Some(pan),
+            },
+        });
+        handle
+    }
+
+    /// Release an immediately triggered note through the scheduled event path.
+    pub fn note_off_now(&mut self, handle: LiveNoteHandle) {
+        self.handle_event(ScheduledEvent {
+            time_samples: self.time_samples,
+            event: MusicalEvent::NoteOff {
+                voice: handle.voice,
+                pitch: handle.pitch,
+                track_id: handle.track_id,
+            },
+        });
+    }
+
+    /// Apply a signed semitone pitch bend to every configured voice source.
+    /// Active notes update immediately and later notes inherit the bend.
+    pub fn pitch_bend_now(&mut self, semitones: f32) {
+        self.voices.pitch_bend(semitones);
+        for track in &self.tracks {
+            if let Some(node_id) = track.voice_node {
+                if let Some(node) = self.graph.get_node_mut(node_id) {
+                    node.processor.pitch_bend(semitones);
+                }
+            }
+        }
+    }
+
+    /// Release all currently held notes through their production voice
+    /// implementations. Envelope and downstream effect tails remain active.
+    pub fn stop_all_now(&mut self) {
+        self.voices.stop_all();
+        for track in &self.tracks {
+            if let Some(node_id) = track.voice_node {
+                if let Some(node) = self.graph.get_node_mut(node_id) {
+                    node.processor.stop_all();
+                }
             }
         }
     }
@@ -1379,7 +1483,7 @@ impl AudioEngine {
         adsr: Option<(f64, f64, f32, f64)>,
         track_id: Option<u32>,
     ) -> VoiceId {
-        self.schedule_note_full(pitch, velocity, start_time, duration_samples, waveform, adsr, track_id, None, None)
+        self.schedule_note_full(pitch, velocity, start_time, duration_samples, waveform, adsr, track_id, None, None,)
     }
 
     /// Schedule a note with all parameters including pitch envelope.
@@ -1414,7 +1518,7 @@ impl AudioEngine {
 
         self.scheduler.schedule(ScheduledEvent {
             time_samples: start_time + duration_samples,
-            event: MusicalEvent::NoteOff { voice: voice_id, pitch, track_id },
+            event: MusicalEvent::NoteOff { voice: voice_id, pitch, track_id, },
         });
 
         voice_id
@@ -1692,8 +1796,8 @@ impl AudioEngine {
     }
 
     /// Schedule a one-shot event (sample trigger, etc.) at a specific beat.
-    pub fn schedule_oneshot(&mut self, value: crate::vm::Value, beat: f64) {
-        self.scheduled_oneshots.push((value, beat, None));
+    pub fn schedule_oneshot(&mut self, sample: std::sync::Arc<sample::SampleData>, beat: f64) {
+        self.scheduled_oneshots.push((sample, beat, None));
     }
 
     /// Schedule a one-shot clip routed through its owning track's channel strip:
@@ -1703,14 +1807,15 @@ impl AudioEngine {
     /// DAW sprint 565.
     pub fn schedule_oneshot_with_strip(
         &mut self,
-        value: crate::vm::Value,
+        sample: std::sync::Arc<sample::SampleData>,
         beat: f64,
         volume: f32,
         pan: f32,
         inserts: Vec<Box<dyn graph::Processor>>,
     ) {
         self.scheduled_oneshots
-            .push((value, beat, Some(OneshotStrip { volume, pan, inserts })));
+            .push((
+            sample, beat, Some(OneshotStrip { volume, pan, inserts, }),));
     }
 
     /// Add an effect to the active effect chain.
@@ -1828,6 +1933,87 @@ mod tests {
     }
 
     #[test]
+    fn live_note_template_capture_and_timeline_clear() {
+        let mut engine = AudioEngine::new(AudioConfig::default());
+        let _ = engine.schedule_note_full(
+            36,
+            0.9,
+            128,
+            256,
+            Waveform::Sine,
+            Some((0.01, 0.02, 0.8, 0.1)),
+            Some(17),
+            Some((150.0, 40.0, 0.08)),
+            None,
+        );
+
+        let expected = NoteTemplate {
+            waveform: Waveform::Sine,
+            adsr: Some((0.01, 0.02, 0.8, 0.1)),
+            track_id: Some(17),
+            pitch_env: Some((150.0, 40.0, 0.08)),
+        };
+        assert_eq!(engine.capture_note_templates(), vec![expected]);
+        assert_eq!(engine.note_template_for_track(Some(17)), Some(expected));
+
+        engine.clear_timeline();
+        assert!(!engine.scheduler.has_events());
+        assert!(engine.capture_note_templates().is_empty());
+    }
+
+    #[test]
+    fn live_note_on_now_produces_audio_immediately() {
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 1000.0,
+            block_size: 32,
+            channels: 1,
+            max_voices: 4,
+        });
+        let template = NoteTemplate {
+            waveform: Waveform::Sine,
+            adsr: Some((0.0, 0.0, 1.0, 0.02)),
+            ..NoteTemplate::default()
+        };
+
+        let _handle = engine.note_on_now(69, 1.0, 0.0, template);
+        let mut output = vec![0.0; 32];
+        engine.process(&mut output);
+
+        assert!(output.iter().any(|sample| sample.abs() > 1e-4));
+    }
+
+    #[test]
+    fn live_note_off_now_enters_and_completes_release() {
+        let mut engine = AudioEngine::new(AudioConfig {
+            sample_rate: 1000.0,
+            block_size: 8,
+            channels: 1,
+            max_voices: 4,
+        });
+        let template = NoteTemplate {
+            waveform: Waveform::Sine,
+            adsr: Some((0.0, 0.0, 1.0, 0.012)),
+            ..NoteTemplate::default()
+        };
+        let handle = engine.note_on_now(69, 1.0, 0.0, template);
+        let mut output = vec![0.0; 8];
+        engine.process(&mut output);
+
+        engine.note_off_now(handle);
+        engine.process(&mut output);
+        assert!(output.iter().any(|sample| sample.abs() > 1e-4));
+        assert_eq!(
+            engine.voices.active_count(),
+            1,
+            "release tail should remain active"
+        );
+
+        engine.process(&mut output);
+        engine.process(&mut output);
+        assert_eq!(engine.voices.active_count(),0);
+    }
+
+    #[test]
     fn test_beats_to_samples() {
         let engine = AudioEngine::new(AudioConfig::default());
         // At 120 BPM, 1 beat = 0.5 seconds = 22050 samples at 44100 Hz
@@ -1849,8 +2035,8 @@ mod tests {
         // source, the effects move into the signal graph wired in series from
         // the voice node. The owned `effects` field is cleared; `effect_nodes`
         // and `track_output_node` are populated.
-        use crate::stdlib::osc::Saw;
         use crate::stdlib::fx::Delay;
+        use crate::stdlib::osc::Saw;
 
         let mut engine = AudioEngine::new(AudioConfig::default());
         let fx: Vec<Box<dyn graph::Processor>> = vec![Box::new(Delay::new(0.05, 0.4, 0.5))];
@@ -1882,9 +2068,9 @@ mod tests {
         // + per-track FX) can now be wired into a bus whose effect chain
         // measurably shapes the track's audio. This is the architectural
         // proof that PL-000009 is unblocked at the engine level.
-        use crate::stdlib::osc::Saw;
-        use crate::stdlib::fx::Delay;
         use crate::stdlib::filter::Lpf;
+        use crate::stdlib::fx::Delay;
+        use crate::stdlib::osc::Saw;
 
         fn render(use_bus_lpf: bool) -> f32 {
             let mut engine = AudioEngine::new(AudioConfig {
@@ -2074,7 +2260,7 @@ mod tests {
     /// Build a `channels`-channel one-shot clip whose L and R samples are given
     /// by `l`/`r`, `frames` long, and push it onto the engine with `strip`.
     #[cfg(test)]
-    fn push_clip(engine: &mut AudioEngine, l: f32, r: f32, frames: usize, strip: Option<ClipStrip>) {
+    fn push_clip(engine: &mut AudioEngine, l: f32, r: f32, frames: usize, strip: Option<ClipStrip>,) {
         use crate::audio::sample::SampleData;
         use std::sync::Arc;
         let mut buffer = Vec::with_capacity(frames * 2);
@@ -2123,7 +2309,7 @@ mod tests {
             0.7,
             0.7,
             512,
-            Some(ClipStrip { volume: 0.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new() }),
+            Some(ClipStrip { volume: 0.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new(), }),
         );
         let mut out = vec![0.0f32; block * 2];
         engine.process(&mut out);
@@ -2135,7 +2321,7 @@ mod tests {
     fn track_volume_scales_clip_output() {
         // Volume 0.5 on the strip halves the clip's peak vs. an unrouted clip.
         let block = 256usize;
-        let cfg = AudioConfig { sample_rate: 44100.0, block_size: block, channels: 2, max_voices: 8 };
+        let cfg = AudioConfig { sample_rate: 44100.0, block_size: block, channels: 2, max_voices: 8, };
 
         let mut bare = AudioEngine::new(cfg.clone());
         push_clip(&mut bare, 0.8, 0.8, 512, None);
@@ -2149,7 +2335,7 @@ mod tests {
             0.8,
             0.8,
             512,
-            Some(ClipStrip { volume: 0.5, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new() }),
+            Some(ClipStrip { volume: 0.5, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new(), }),
         );
         let mut out_scaled = vec![0.0f32; block * 2];
         scaled.process(&mut out_scaled);
@@ -2169,7 +2355,7 @@ mod tests {
         // 400 Hz LPF should crush its RMS well below the unfiltered clip.
         let block = 256usize;
         let sample_rate = 44100.0;
-        let cfg = AudioConfig { sample_rate, block_size: block, channels: 2, max_voices: 8 };
+        let cfg = AudioConfig { sample_rate, block_size: block, channels: 2, max_voices: 8, };
 
         // Alternating ±0.8 clip (highest representable frequency).
         let make_alternating = |frames: usize| {
@@ -2181,7 +2367,7 @@ mod tests {
                 buffer.push(v);
                 buffer.push(v);
             }
-            Arc::new(SampleData { buffer, channels: 2, sample_rate: 44100, length_samples: frames })
+            Arc::new(SampleData { buffer, channels: 2, sample_rate: 44100, length_samples: frames, })
         };
 
         let rms = |out: &[f32]| -> f32 {
@@ -2195,7 +2381,7 @@ mod tests {
             sampler: crate::stdlib::Sampler::new(make_alternating(512)),
             start_sample: 0,
             started: false,
-            strip: Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new() }),
+            strip: Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new(), }),
         });
         let mut out_dry = vec![0.0f32; block * 2];
         dry.process(&mut out_dry);
@@ -2209,7 +2395,7 @@ mod tests {
             sampler: crate::stdlib::Sampler::new(make_alternating(512)),
             start_sample: 0,
             started: false,
-            strip: Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: vec![lpf_l], insert_r: vec![lpf_r] }),
+            strip: Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: vec![lpf_l], insert_r: vec![lpf_r], }),
         });
         let mut out_wet = vec![0.0f32; block * 2];
         wet.process(&mut out_wet);
@@ -2239,7 +2425,7 @@ mod tests {
             0.6,
             0.0,
             512,
-            Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new() }),
+            Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new(), }),
         );
         let mut out = vec![0.0f32; block * 2];
         engine.process(&mut out);

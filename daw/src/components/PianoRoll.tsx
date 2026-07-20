@@ -9,7 +9,7 @@ import {
   type JSX,
 } from "solid-js";
 
-import type { Clip, Note } from "../types";
+import type { Clip, Note, Session } from "../types";
 import { copyNotes, pasteNotes } from "../clipboard";
 import { CHORDS, chordByName, chordIsActive, identifyChord } from "../chords";
 import { ARP_DIRECTIONS, ARP_GATES, ARP_RATES, arpeggiate, type ArpDirection } from "../arp";
@@ -174,6 +174,10 @@ interface Props {
   /** The edited track's instrument expression, so the note preview auditions
    *  with its oscillator / filter / envelope rather than a generic saw. */
   instrument?: string;
+  /** Full session + stable track id used to prepare the exact native playback
+   * graph for piano-roll auditioning. */
+  session?: Session;
+  trackId?: number;
   /** Continuous instrument edit (coalesced undo) — drives the in-roll "Sound"
    *  sculpting popover. Absent for tracks whose instrument isn't tweakable. */
   onTweakInstrument?: (expr: string) => void;
@@ -451,12 +455,15 @@ export default function PianoRoll(props: Props): JSX.Element {
     return attrs;
   };
 
-  // Note-preview synth (option-drag scrubbing). Browser-side and independent of
-  // the Rust engine — see preview.ts for why. Torn down with the component.
+  // Note preview (option-drag scrubbing). The frontend sends note events only;
+  // Rust owns the same persistent synth/effect graph used by playback.
   const preview = createNotePreview();
   onCleanup(() => preview.dispose());
-  // Keep the preview voiced like the track's instrument, live as it's sculpted.
-  createEffect(() => preview.setInstrument(props.instrument ?? ""));
+  createEffect(() => {
+    if (props.session && props.trackId != null) {
+      preview.setTrack(props.session, props.trackId);
+    }
+  });
   // While scrubbing: the cursor's beat position (drives the scrub line) and the
   // indices of notes currently under it (drives the sounding-note highlight).
   const [scrubBeat, setScrubBeat] = createSignal<number | null>(null);

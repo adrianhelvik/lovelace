@@ -996,7 +996,8 @@ fn eval_breakpoints(points: &[AutoPoint], beat: f64) -> f64 {
         return 0.0;
     }
     let mut sorted: Vec<&AutoPoint> = points.iter().collect();
-    sorted.sort_by(|a, b| a.beat.partial_cmp(&b.beat).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.sort_by(|a, b| { a.beat.partial_cmp(&b.beat).unwrap_or(std::cmp::Ordering::Equal)
+    });
     if beat <= sorted[0].beat {
         return sorted[0].value;
     }
@@ -1014,13 +1015,14 @@ fn eval_breakpoints(points: &[AutoPoint], beat: f64) -> f64 {
     sorted.last().unwrap().value
 }
 
-fn automation_curve_lace(points: Option<&Vec<AutoPoint>>, scale: f64, beats_per_bar: f64) -> Option<String> {
+fn automation_curve_lace(points: Option<&Vec<AutoPoint>>, scale: f64, beats_per_bar: f64,) -> Option<String> {
     let points = points?;
     if points.len() < 2 {
         return None;
     }
     let mut pts: Vec<&AutoPoint> = points.iter().collect();
-    pts.sort_by(|a, b| a.beat.partial_cmp(&b.beat).unwrap_or(std::cmp::Ordering::Equal));
+    pts.sort_by(|a, b| { a.beat.partial_cmp(&b.beat).unwrap_or(std::cmp::Ordering::Equal)
+    });
     let bpb = if beats_per_bar > 0.0 { beats_per_bar } else { 4.0 };
     let body = pts
         .iter()
@@ -1213,6 +1215,155 @@ impl Session {
         self.emit(false)
     }
 
+    /// Build a minimal, deterministic session that instantiates one selected
+    /// MIDI track for native live-note preview.
+    ///
+    /// The real instrument declaration (including graph synths), active insert
+    /// rack, parent-group mix transform, relevant bus/send path, and master DSP
+    /// stay intact. Arrangement notes and timing metadata are replaced by one
+    /// known seed note; the native preview compiler captures its runtime routing
+    /// metadata and clears the seed schedule before accepting live note events.
+    pub fn for_note_preview(&self, track_id: u32) -> Result<Self, String> {
+        let selected = self
+            .tracks
+            .iter()
+            .find(|track| track.id == track_id)
+            .ok_or_else(|| format!("preview track {track_id} not found"))?;
+        if selected.is_group {
+            return Err(format!(
+                "track {track_id} is a group, not an instrument track"
+            ));
+        }
+        if !selected.clips.is_empty() && selected.clips.iter().all(|clip| clip.audio.is_some()) {
+            return Err(format!(
+                "track {track_id} contains audio clips, not previewable MIDI notes"
+            ));
+        }
+
+        // Graph synths are emitted as standalone declarations, so the normal
+        // generated-synth path cannot append a DAW-owned rack to their `out`.
+        // The isolated preview has one owner, which lets us materialize that
+        // rack into a private copy of the graph without changing the project.
+        let graph_synth_names = self.graph_synth_names();
+        let graph_rack = selected
+            .source_synth
+            .as_deref()
+            .filter(|name| graph_synth_names.contains(*name))
+            .filter(|_| !selected.fx_bypass)
+            .map(|name| {
+                let calls = self
+                    .track_effects(selected)
+                    .iter()
+                    .filter(|effect| effect.enabled)
+                    .map(|effect| effect.to_call(self.time_signature.0 as f64))
+                    .collect::<Vec<_>>();
+                (name.to_string(), calls)
+            });
+
+        let parent_id = selected.group_id;
+        let mut preview = self.clone();
+        preview
+            .tracks
+            .retain(|track| track.id == track_id || Some(track.id) == parent_id);
+        for track in &mut preview.tracks {
+            track.muted = false;
+            track.solo = false;
+            if track.id == track_id {
+                track.clips = vec![Clip {
+                    id: 0,
+                    start_bars: 0.0,
+                    length_bars: 1.0,
+                    notes: vec![Note {
+                        pitch: 69,
+                        start_beats: 0.0,
+                        length_beats: 4.0,
+                        velocity: 0.8,
+                        ..Note::default()
+                    }],
+                    ..Clip::default()
+                }];
+                for send in &mut track.sends {
+                    // A preserved send can name tracks removed by isolation;
+                    // synthesize it from the now-authoritative model instead.
+                    send.source = None;
+                    send.modified = true;
+                }
+            } else {
+                track.clips.clear();
+            }
+        }
+
+        if let Some((graph_name, rack)) = graph_rack {
+            if !rack.is_empty() {
+                let graph = preview
+                    .graph_synths
+                    .iter_mut()
+                    .find(|graph| graph.name == graph_name)
+                    .ok_or_else(|| format!("preview graph synth {graph_name} not found"))?;
+                for call in rack {
+                    graph.out.push_str(" -> ");
+                    graph.out.push_str(&call);
+                }
+                graph.source = None;
+                graph.modified = true;
+                if let Some(track) = preview.tracks.iter_mut().find(|track| track.id == track_id) {
+                    track.effects.clear();
+                    track.effect_chain_id = None;
+                }
+            }
+        }
+
+        preview.patterns.clear();
+        preview.sections.clear();
+        preview.tempo_changes.clear();
+        preview.markers.clear();
+        preview.loop_region = None;
+        preview.master_muted = false;
+
+        let selected_track = preview
+            .tracks
+            .iter()
+            .find(|track| track.id == track_id)
+            .expect("selected preview track retained");
+        let mut bus_names: std::collections::HashSet<String> = selected_track
+            .sends
+            .iter()
+            .map(|send| send.bus.clone())
+            .collect();
+        bus_names.extend(
+            preview
+                .buses
+                .iter()
+                .filter(|bus| bus.inputs.contains(&track_id))
+                .map(|bus| bus.name.clone()),
+        );
+        preview.buses.retain(|bus| bus_names.contains(&bus.name));
+        for bus in &mut preview.buses {
+            bus.inputs.retain(|id| *id == track_id);
+            bus.source = None;
+            bus.modified = true;
+        }
+        preview
+            .master_mix
+            .retain(|entry| bus_names.contains(&entry.bus));
+        // Cross-track sidechains have no truthful trigger in an isolated
+        // preview. Other tracks are silent, so omit their routing declarations.
+        preview.ducks.clear();
+
+        let shared_chain_id = selected_track.effect_chain_id;
+        preview
+            .effect_chains
+            .retain(|chain| Some(chain.id) == shared_chain_id);
+        preview.preserved.regions.retain(|region| {
+            matches!(
+                region.kind,
+                PreservedKind::GraphSynth | PreservedKind::RandomConst | PreservedKind::Other
+            )
+        });
+        preview.preserved.song_name = None;
+        Ok(preview)
+    }
+
     /// Tier 1.3: the effect chain a track emits. A track that references a
     /// shared [`EffectChain`] (`effect_chain_id`) uses that chain's effects;
     /// otherwise it uses its own `Track.effects`. A dangling reference (the
@@ -1255,7 +1406,7 @@ impl Session {
     ///
     /// `MidSongCtx` is the caller's responsibility to filter (it differs between
     /// the flat and segmented paths); everything passed here is emitted.
-    fn emit_preserved_region(&self, region: &PreservedRegion, buf: &mut String, beats_per_bar: f64) {
+    fn emit_preserved_region(&self, region: &PreservedRegion, buf: &mut String, beats_per_bar: f64,) {
         match region.kind {
             PreservedKind::Bus => {
                 // Match the model bus by name (the preserved region's label).
@@ -1462,7 +1613,8 @@ impl Session {
             return None;
         }
         let mut clips: Vec<&Clip> = t.clips.iter().collect();
-        clips.sort_by(|a, b| a.start_bars.partial_cmp(&b.start_bars).unwrap_or(std::cmp::Ordering::Equal));
+        clips.sort_by(|a, b| { a.start_bars.partial_cmp(&b.start_bars).unwrap_or(std::cmp::Ordering::Equal)
+        });
         let mut segments: Vec<(f64, u32)> = Vec::new();
         let mut cursor_beats = 0.0_f64;
         for c in &clips {
@@ -2015,7 +2167,8 @@ impl Session {
             // breakpoints are scaled by the same fold-in factor.
             let volume_transform = automation_curve_lace(t.automation.get("volume"), vol_scale, beats_per_bar)
                 .map(|env| format!(" |> volume({env})"))
-                .or_else(|| ((eff_volume - 1.0).abs() > 1e-6).then(|| format!(" |> volume({})", format_float(eff_volume))));
+                .or_else(|| { ((eff_volume - 1.0).abs() > 1e-6).then(|| format!(" |> volume({})", format_float(eff_volume)))
+                    });
             // Master volume automation as an additional |> volume(curve)
             // — composes multiplicatively with the per-track transform
             // above (each |> volume(N) scales velocities; chained calls
@@ -2487,7 +2640,8 @@ impl Session {
                 // this segment, re-based so the segment starts at beat 0.
                 let events: Vec<NoteEvent> = track_note_events(t, beats_per_bar)
                     .into_iter()
-                    .filter(|ev| ev.start >= seg_start_beats - 1e-9 && ev.start < seg_end_beats - 1e-9)
+                    .filter(|ev| { ev.start >= seg_start_beats - 1e-9 && ev.start < seg_end_beats - 1e-9
+                    })
                     .map(|ev| NoteEvent { start: ev.start - seg_start_beats, ..ev })
                     .collect();
                 if events.is_empty() {
@@ -2672,7 +2826,8 @@ impl Session {
 fn sanitize_section_ident(name: &str) -> String {
     let mut out: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| { if c.is_ascii_alphanumeric() || c == '_' { c } else { '_'
+            } })
         .collect();
     if out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         out.insert_str(0, "s_");
@@ -2838,7 +2993,7 @@ fn clip_note_events_attr(
             let end = (start + n.length_beats).min(clip_len_beats);
             let len = (end - start).max(0.0);
             if len > EPS {
-                out.push((start, len, pitch_of(n.pitch), vel_of(n.velocity, start), n.attributes.clone()));
+                out.push((start, len, pitch_of(n.pitch), vel_of(n.velocity, start), n.attributes.clone(),));
             }
         }
     };
@@ -2892,14 +3047,14 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
             if len <= 1e-9 {
                 continue;
             }
-            events.push(NoteEvent { start, length: len, pitch, velocity: vel, attributes });
+            events.push(NoteEvent { start, length: len, pitch, velocity: vel, attributes, });
         }
     }
     events.sort_by(|a, b| {
         a.start
             .partial_cmp(&b.start)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.length.partial_cmp(&b.length).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.length.partial_cmp(&b.length).unwrap_or(std::cmp::Ordering::Equal),)
     });
     events
 }
@@ -2914,9 +3069,8 @@ fn allocate_voice_lanes(events: Vec<NoteEvent>) -> Vec<Vec<NoteEvent>> {
     for ev in events {
         let start = ev.start;
         // Index of the first lane that has already ended by `start`, if any.
-        let target = lanes.iter().position(|lane| {
-            lane.last().map(|e| e.start + e.length).unwrap_or(0.0) <= start + EPS
-        });
+        let target = lanes.iter().position(|lane|
+            lane.last().map(|e| e.start + e.length).unwrap_or(0.0) <= start + EPS);
         match target {
             Some(i) => lanes[i].push(ev),
             None => lanes.push(vec![ev]),
@@ -2945,7 +3099,7 @@ fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String
         // Tier 1.2: a single note's velocity + extra attributes share one
         // `(velocity: …, name: …)` suffix (`note_or_chord_token` does the same
         // for the shared-pattern path).
-        parts.push(note_or_chord_token(&[ev.pitch], &dur, ev.velocity, &ev.attributes));
+        parts.push(note_or_chord_token(&[ev.pitch], &dur, ev.velocity, &ev.attributes,));
         cursor = start + ev.length;
     }
     if cursor + EPS < total_song_beats {
@@ -3023,7 +3177,7 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
         a.start_beats
             .partial_cmp(&b.start_beats)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.length_beats.partial_cmp(&b.length_beats).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.length_beats.partial_cmp(&b.length_beats).unwrap_or(std::cmp::Ordering::Equal),)
     });
     // Build groups keyed by (q(start), q(length), q(velocity), attributes).
     // Tier 1.2: notes that share a start/length/velocity but carry *different*
@@ -3032,13 +3186,12 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
     type AttrMap = std::collections::BTreeMap<String, f64>;
     let mut groups: Vec<(f64, f64, f32, AttrMap, Vec<u8>)> = Vec::new();
     for n in &active {
-        let key = (q(n.start_beats), q(n.length_beats), (n.velocity * 1000.0).round() as i64);
-        if let Some(g) = groups.iter_mut().find(|g| {
-            (q(g.0), q(g.1), (g.2 * 1000.0).round() as i64) == key && g.3 == n.attributes
-        }) {
+        let key = (q(n.start_beats), q(n.length_beats), (n.velocity * 1000.0).round() as i64,);
+        if let Some(g) = groups.iter_mut().find(|g|
+            (q(g.0), q(g.1), (g.2 * 1000.0).round() as i64) == key && g.3 == n.attributes) {
             g.4.push(n.pitch);
         } else {
-            groups.push((n.start_beats, n.length_beats, n.velocity, n.attributes.clone(), vec![n.pitch]));
+            groups.push((n.start_beats, n.length_beats, n.velocity, n.attributes.clone(), vec![n.pitch],));
         }
     }
     groups.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -3219,7 +3372,7 @@ fn gcd(a: u32, b: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lovelace::{render_to_samples, Parser, RenderConfig};
+    use lovelace::{prepare_audio_engine,render_to_samples, Parser, RenderConfig};
 
     /// Write a short mono 16-bit sine WAV so audio-clip emit tests can render
     /// `file("…")` through the real runtime.
@@ -3375,7 +3528,7 @@ mod tests {
             source: None,
             modified: false,
         }];
-        s.master_mix = vec![MasterMixEntry { bus: "lead_bus".into(), gain_db: -3.0 }];
+        s.master_mix = vec![MasterMixEntry { bus: "lead_bus".into(), gain_db: -3.0, }];
 
         let lace = s.to_lace().expect("emit synthesized bus");
 
@@ -3451,7 +3604,7 @@ mod tests {
         // Every identifier resolves — parse clean AND render non-silent.
         let parse = Parser::parse(&lace);
         assert!(parse.errors.is_empty(), "dangling ident / parse error: {:?}\n{lace}", parse.errors);
-        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None, };
         let samples = render_to_samples(&lace, &cfg)
             .unwrap_or_else(|e| panic!("render chord-track bus: {e}\n--- emitted ---\n{lace}"));
         assert!(samples.iter().any(|&x| x.abs() > 0.001), "chord-track bus rendered silent:\n{lace}");
@@ -3498,8 +3651,8 @@ mod tests {
         s.tracks.push(kick);
 
         s.buses = vec![
-            Bus { id: 1, name: "pad_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false },
-            Bus { id: 2, name: "kick_bus".into(), inputs: vec![2], effects: vec![], source: None, modified: false },
+            Bus { id: 1, name: "pad_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false, },
+            Bus { id: 2, name: "kick_bus".into(), inputs: vec![2], effects: vec![], source: None, modified: false, },
         ];
         s.ducks = vec![Duck {
             trigger: "kick_bus".into(),
@@ -3519,7 +3672,7 @@ mod tests {
         // All identifiers resolve; the program renders without error.
         let parse = Parser::parse(&lace);
         assert!(parse.errors.is_empty(), "duck/bus idents dangle: {:?}\n{lace}", parse.errors);
-        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None, };
         let samples = render_to_samples(&lace, &cfg)
             .unwrap_or_else(|e| panic!("render duck over chord pad: {e}\n--- emitted ---\n{lace}"));
         assert!(samples.iter().any(|&x| x.abs() > 0.001), "duck program rendered silent:\n{lace}");
@@ -3645,8 +3798,8 @@ mod tests {
         }];
         s.tracks.push(kick);
         s.buses = vec![
-            Bus { id: 1, name: "pad_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false },
-            Bus { id: 2, name: "kick_bus".into(), inputs: vec![2], effects: vec![], source: None, modified: false },
+            Bus { id: 1, name: "pad_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false, },
+            Bus { id: 2, name: "kick_bus".into(), inputs: vec![2], effects: vec![], source: None, modified: false, },
         ];
         s.ducks = vec![Duck {
             trigger: "kick_bus".into(),
@@ -3715,7 +3868,7 @@ mod tests {
         let parse = Parser::parse(&lace);
         assert!(parse.errors.is_empty(), "emitted lace failed to parse: {:?}\n{lace}", parse.errors);
 
-        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None, };
         let samples = lovelace::render_to_samples_with_base(&lace, &dir, &cfg)
             .unwrap_or_else(|e| panic!("render audio clips: {e}\n{lace}"));
         let max_amp = samples.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
@@ -3746,7 +3899,7 @@ mod tests {
             ..Default::default()
         }];
         // A mid-song tempo change (120 → 60 at bar 1) forces the segmented path.
-        s.tempo_changes = vec![TempoChange { bar: 1.0, bpm: 60.0, time_signature: None }];
+        s.tempo_changes = vec![TempoChange { bar: 1.0, bpm: 60.0, time_signature: None, }];
 
         let lace = s.to_lace().expect("segmented emit");
         assert!(lace.contains("ctx tempo = 60"), "expected a segmented tempo section:\n{lace}");
@@ -3758,7 +3911,7 @@ mod tests {
         let parse = Parser::parse(&lace);
         assert!(parse.errors.is_empty(), "segmented lace failed to parse: {:?}\n{lace}", parse.errors);
 
-        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 8.0, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 8.0, channels: 2, rng_seed: None, };
         let samples = lovelace::render_to_samples_with_base(&lace, &dir, &cfg)
             .unwrap_or_else(|e| panic!("render segmented clip: {e}\n{lace}"));
         assert!(samples.iter().any(|&x| x.abs() > 0.001), "segmented clip rendered silent\n{lace}");
@@ -3808,11 +3961,11 @@ mod tests {
             audio: Some("file(\"tone.wav\")".into()),
             ..Default::default()
         }];
-        s.tempo_changes = vec![TempoChange { bar: 1.0, bpm: 60.0, time_signature: None }];
+        s.tempo_changes = vec![TempoChange { bar: 1.0, bpm: 60.0, time_signature: None, }];
 
         let lace = s.to_lace().expect("segmented emit");
         let sr = 44100.0;
-        let cfg = RenderConfig { sample_rate: sr, duration_seconds: 7.0, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: sr, duration_seconds: 7.0, channels: 2, rng_seed: None, };
         let samples = lovelace::render_to_samples_with_base(&lace, &dir, &cfg)
             .unwrap_or_else(|e| panic!("render: {e}\n{lace}"));
 
@@ -3886,7 +4039,7 @@ mod tests {
         dry.tracks[0].effects.clear();
         let dry_lace = dry.to_lace().expect("emit dry");
 
-        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None, };
         let wet = lovelace::render_to_samples_with_base(&lace, &dir, &cfg)
             .unwrap_or_else(|e| panic!("render wet: {e}\n{lace}"));
         let dry_s = lovelace::render_to_samples_with_base(&dry_lace, &dir, &cfg)
@@ -3932,7 +4085,7 @@ mod tests {
         let parse = Parser::parse(&lace);
         assert!(parse.errors.is_empty(), "mixed lace failed to parse: {:?}\n{lace}", parse.errors);
 
-        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None, };
         let samples = lovelace::render_to_samples_with_base(&lace, &dir, &cfg)
             .unwrap_or_else(|e| panic!("render mixed: {e}\n{lace}"));
         let max_amp = samples.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
@@ -3971,7 +4124,7 @@ mod tests {
         }];
 
         let lace = s.to_lace().expect("emit gesture session");
-        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None, };
         let samples = render_to_samples(&lace, &cfg)
             .unwrap_or_else(|e| panic!("render gesture session: {e}\n{lace}"));
 
@@ -4043,7 +4196,7 @@ mod tests {
             source: None,
             modified: false,
         }];
-        s.master_mix = vec![MasterMixEntry { bus: "lead_bus".into(), gain_db: 0.0 }];
+        s.master_mix = vec![MasterMixEntry { bus: "lead_bus".into(), gain_db: 0.0, }];
         // The model send: track 1 → lead_bus, no verbatim source.
         s.tracks[0].sends = vec![Send {
             bus: "lead_bus".into(),
@@ -4099,8 +4252,8 @@ mod tests {
             },
         ];
         s.master_mix = vec![
-            MasterMixEntry { bus: "drum_bus".into(), gain_db: 0.0 },
-            MasterMixEntry { bus: "music_bus".into(), gain_db: 0.0 },
+            MasterMixEntry { bus: "drum_bus".into(), gain_db: 0.0, },
+            MasterMixEntry { bus: "music_bus".into(), gain_db: 0.0, },
         ];
         s.ducks = vec![Duck {
             trigger: "drum_bus".into(),
@@ -4141,12 +4294,12 @@ mod tests {
         // `modified` must emit from the MODEL fields, not the stale source.
         let mut s = three_note_session();
         s.buses = vec![
-            Bus { id: 1, name: "drum_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false },
-            Bus { id: 2, name: "low_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false },
+            Bus { id: 1, name: "drum_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false, },
+            Bus { id: 2, name: "low_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false, },
         ];
         s.master_mix = vec![
-            MasterMixEntry { bus: "drum_bus".into(), gain_db: 0.0 },
-            MasterMixEntry { bus: "low_bus".into(), gain_db: 0.0 },
+            MasterMixEntry { bus: "drum_bus".into(), gain_db: 0.0, },
+            MasterMixEntry { bus: "low_bus".into(), gain_db: 0.0, },
         ];
         let stale = "duck {\n  trigger: drum_bus\n  target: low_bus\n  amount: -1db\n}";
         s.ducks = vec![Duck {
@@ -4241,9 +4394,10 @@ mod tests {
                 num: n.parse().expect("emitted ratio numerator is an integer"),
                 denom: d.parse().expect("emitted ratio denominator is an integer"),
             },
-            None => lovelace::ast::Expr::Integer(
-                s.parse().expect("emitted note value is an integer"),
-            ),
+            None => { lovelace::ast::Expr::Integer(
+                s.parse().expect("emitted note value is an integer")
+            )
+            }
         };
         crate::lace_import::duration_expr_to_beats(&expr)
             .unwrap_or_else(|| panic!("importer could not read emitted duration {s:?}"))
@@ -4277,7 +4431,7 @@ mod tests {
 
         // The load-bearing invariant: every emitted duration reads back to the
         // exact beat count it was generated from.
-        for &b in &[0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 1.0 / 3.0, 2.0 / 3.0] {
+        for &b in &[0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 1.0 / 3.0, 2.0 / 3.0,] {
             let emitted = beats_to_dur(b).unwrap();
             let round_tripped = parse_dur_to_beats(&emitted);
             assert!(
@@ -4445,9 +4599,9 @@ mod tests {
         let mut session = three_note_session();
         let third = 1.0 / 3.0;
         session.tracks[0].clips[0].notes = vec![
-            Note { pitch: 60, start_beats: 0.0, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
-            Note { pitch: 64, start_beats: third, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
-            Note { pitch: 67, start_beats: 2.0 * third, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
+            Note { pitch: 60, start_beats: 0.0, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
+            Note { pitch: 64, start_beats: third, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
+            Note { pitch: 67, start_beats: 2.0 * third, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
         ];
         let lace = session.to_lace().expect("emit");
         // A 1/3-beat note is a 1/12 note → emitted as the integer note `:12`
@@ -5043,10 +5197,10 @@ mod tests {
             color: None,
             muted: false,
             notes: vec![
-                Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
-                Note { pitch: 64, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
-                Note { pitch: 67, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
-                Note { pitch: 72, start_beats: 1.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() },
+                Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
+                Note { pitch: 64, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
+                Note { pitch: 67, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
+                Note { pitch: 72, start_beats: 1.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
             ],
             comment: None,
             audio: None,
@@ -5205,9 +5359,9 @@ mod tests {
         s.tracks[0]
             .automation
             .insert("transpose".to_string(), vec![
-                AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear },
-                AutoPoint { beat: 8.0, value: 12.0, curve: CurveKind::Linear },
-            ]);
+                AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear, },
+                AutoPoint { beat: 8.0, value: 12.0, curve: CurveKind::Linear, },
+            ],);
         let lace = s.to_lace().expect("emit");
         assert!(
             lace.contains("|> transpose(line {"),
@@ -5293,7 +5447,7 @@ mod tests {
         let static_left = render_to_samples(&make_lace("-1.0"), &cfg).expect("render static");
         let curve_left = render_to_samples(
             &make_lace("line { 0: -1.0, 1bars: -1.0 }"),
-            &cfg,
+            &cfg
         )
         .expect("render curve");
         let chan_peaks = |b: &[f32]| {
@@ -5348,7 +5502,7 @@ mod tests {
         let dry = render_to_samples(&make_lace("1.0"), &cfg).expect("render dry");
         let curve = render_to_samples(
             &make_lace("line { 0: 0.25, 1bars: 0.25 }"),
-            &cfg,
+            &cfg
         )
         .expect("render curve");
         let peak = |b: &[f32]| b.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
@@ -5374,8 +5528,8 @@ mod tests {
         s.master_automation.insert(
             "volume".to_string(),
             vec![
-                AutoPoint { beat: 0.0, value: 0.25, curve: CurveKind::Linear },
-                AutoPoint { beat: 16.0, value: 0.25, curve: CurveKind::Linear },
+                AutoPoint { beat: 0.0, value: 0.25, curve: CurveKind::Linear, },
+                AutoPoint { beat: 16.0, value: 0.25, curve: CurveKind::Linear, },
             ],
         );
 
@@ -5425,8 +5579,8 @@ mod tests {
         s.master_automation.insert(
             "pan".to_string(),
             vec![
-                AutoPoint { beat: 0.0, value: -1.0, curve: CurveKind::Linear },
-                AutoPoint { beat: 16.0, value: -1.0, curve: CurveKind::Linear },
+                AutoPoint { beat: 0.0, value: -1.0, curve: CurveKind::Linear, },
+                AutoPoint { beat: 16.0, value: -1.0, curve: CurveKind::Linear, },
             ],
         );
         let lace = s.to_lace().expect("emit");
@@ -5579,7 +5733,7 @@ mod tests {
         assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{lace}", parsed.errors);
         let samples = render_to_samples(
             &lace,
-            &RenderConfig { sample_rate: 44100.0, duration_seconds: 2.5, channels: 2, rng_seed: None },
+            &RenderConfig { sample_rate: 44100.0, duration_seconds: 2.5, channels: 2, rng_seed: None, },
         )
         .expect("render");
         assert!(samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max) > 0.01);
@@ -5683,13 +5837,13 @@ mod tests {
                     locked: false,
                     color: None,
                     muted: false,
-                    notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel, muted: false, attributes: std::collections::BTreeMap::new() }],
+                    notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel, muted: false, attributes: std::collections::BTreeMap::new(), }],
                     comment: None,
                     audio: None,
                 }],
             }],
         };
-        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 0.4, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 0.4, channels: 2, rng_seed: None, };
         let loud = render_to_samples(&one_note(1.0).to_lace().unwrap(), &cfg).expect("render loud");
         let quiet = render_to_samples(&one_note(0.25).to_lace().unwrap(), &cfg).expect("render quiet");
         let peak = |s: &[f32]| s.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
@@ -6096,7 +6250,7 @@ mod tests {
         let mut pa = std::collections::HashMap::new();
         pa.insert(
             0usize,
-            vec![AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Linear }, AutoPoint { beat: 8.0, value: 200.0, curve: CurveKind::Linear }],
+            vec![AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Linear, }, AutoPoint { beat: 8.0, value: 200.0, curve: CurveKind::Linear, },],
         );
         session.tracks[0].effects = vec![EffectSpec {
             kind: "lpf".into(),
@@ -6113,12 +6267,12 @@ mod tests {
         assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{lace}", parsed.errors);
         let samples = render_to_samples(
             &lace,
-            &RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None },
+            &RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None, },
         )
         .expect("render");
         assert!(samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max) > 0.01, "produced silence");
         // A curve with <2 points is ignored — the static value stays.
-        session.tracks[0].effects[0].param_automation.insert(0, vec![AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Linear }]);
+        session.tracks[0].effects[0].param_automation.insert(0, vec![AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Linear, }],);
         let lace2 = session.to_lace().expect("emit");
         assert!(lace2.contains("lpf(8000.0, 0.4)") && !lace2.contains("line {"), "single-point curve must not emit a line:\n{lace2}");
     }
@@ -6169,7 +6323,7 @@ mod tests {
         // And the audio still has the filter after the round trip.
         let samples = render_to_samples(
             &lace2,
-            &RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None },
+            &RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None, },
         )
         .expect("render");
         assert!(samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max) > 0.01, "produced silence");
@@ -6186,8 +6340,8 @@ mod tests {
         pa.insert(
             0usize,
             vec![
-                AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Linear },
-                AutoPoint { beat: 8.0, value: 200.0, curve: CurveKind::Linear },
+                AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Linear, },
+                AutoPoint { beat: 8.0, value: 200.0, curve: CurveKind::Linear, },
             ],
         );
         session.tracks[0].effects = vec![EffectSpec {
@@ -6433,7 +6587,7 @@ mod tests {
                 start_bars: 0.0,
                 length_bars: 1.0,
                 pattern_id: None,
-                notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() }],
+                notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), }],
                 name: None,
                 transpose: 0,
                 loop_clip: false,
@@ -6451,7 +6605,7 @@ mod tests {
                 start_bars: 1.0,
                 length_bars: 1.0,
                 pattern_id: None,
-                notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() }],
+                notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), }],
                 name: None,
                 transpose: 0,
                 loop_clip: false,
@@ -6474,7 +6628,7 @@ mod tests {
         // It must still render (the unmuted clip is audible).
         let samples = render_to_samples(
             &lace,
-            &RenderConfig { sample_rate: 44100.0, duration_seconds: 4.5, channels: 2, rng_seed: None },
+            &RenderConfig { sample_rate: 44100.0, duration_seconds: 4.5, channels: 2, rng_seed: None, },
         )
         .expect("render");
         assert!(samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max) > 0.01);
@@ -6851,7 +7005,7 @@ mod tests {
             fade_in_beats: 2.0,
             fade_out_beats: 2.0,
             notes: (0..8)
-                .map(|i| Note { pitch: 60, start_beats: i as f64, length_beats: 0.5, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new() })
+                .map(|i| Note { pitch: 60, start_beats: i as f64, length_beats: 0.5, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), })
                 .collect(),
             ..Default::default()
         };
@@ -7064,9 +7218,9 @@ mod tests {
         s.tracks[0].automation.insert(
             "volume".into(),
             vec![
-                AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear },
-                AutoPoint { beat: 4.0, value: 1.0, curve: CurveKind::Linear },
-                AutoPoint { beat: 8.0, value: 0.5, curve: CurveKind::Linear },
+                AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear, },
+                AutoPoint { beat: 4.0, value: 1.0, curve: CurveKind::Linear, },
+                AutoPoint { beat: 8.0, value: 0.5, curve: CurveKind::Linear, },
             ],
         );
         let lace = s.to_lace().expect("emit must succeed");
@@ -7082,7 +7236,7 @@ mod tests {
         s.tracks[0].pan = -0.7; // should be ignored once a curve exists
         s.tracks[0].automation.insert(
             "pan".into(),
-            vec![AutoPoint { beat: 0.0, value: -1.0, curve: CurveKind::Linear }, AutoPoint { beat: 16.0, value: 1.0, curve: CurveKind::Linear }],
+            vec![AutoPoint { beat: 0.0, value: -1.0, curve: CurveKind::Linear, }, AutoPoint { beat: 16.0, value: 1.0, curve: CurveKind::Linear, },],
         );
         let lace = s.to_lace().expect("emit must succeed");
         assert!(lace.contains("|> pan(line {"), "expected a pan line envelope: {lace}");
@@ -7094,7 +7248,7 @@ mod tests {
     fn one_point_automation_falls_back_to_static() {
         let mut s = three_note_session();
         s.tracks[0].volume = 0.5;
-        s.tracks[0].automation.insert("volume".into(), vec![AutoPoint { beat: 2.0, value: 0.9, curve: CurveKind::Linear }]);
+        s.tracks[0].automation.insert("volume".into(), vec![AutoPoint { beat: 2.0, value: 0.9, curve: CurveKind::Linear, }],);
         let lace = s.to_lace().expect("emit must succeed");
         assert!(!lace.contains("line {"), "a single point can't be interpolated: {lace}");
         assert!(lace.contains("volume(0.5)"), "should use the static value: {lace}");
@@ -7109,9 +7263,9 @@ mod tests {
     #[test]
     fn all_linear_points_emit_identical_line_form() {
         let pts = vec![
-            AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear },
-            AutoPoint { beat: 4.0, value: 1.0, curve: CurveKind::Linear },
-            AutoPoint { beat: 8.0, value: 0.5, curve: CurveKind::Linear },
+            AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear, },
+            AutoPoint { beat: 4.0, value: 1.0, curve: CurveKind::Linear, },
+            AutoPoint { beat: 8.0, value: 0.5, curve: CurveKind::Linear, },
         ];
         let env = automation_curve_lace(Some(&pts), 1.0, 4.0).unwrap();
         assert_eq!(env, "line { 0: 0.0, 1.0bars: 1.0, 2.0bars: 0.5 }", "Linear must stay byte-identical to the historic line form: {env}");
@@ -7126,8 +7280,8 @@ mod tests {
         s.tracks[0].automation.insert(
             "volume".into(),
             vec![
-                AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Exponential },
-                AutoPoint { beat: 8.0, value: 1.0, curve: CurveKind::Exponential },
+                AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Exponential, },
+                AutoPoint { beat: 8.0, value: 1.0, curve: CurveKind::Exponential, },
             ],
         );
         let lace = s.to_lace().expect("emit must succeed");
@@ -7138,7 +7292,7 @@ mod tests {
         assert!(!lace.contains("volume(line {"), "exponential must NOT degrade to line: {lace}");
         let parsed = Parser::parse(&lace);
         assert!(parsed.errors.is_empty(), "curve(exponential) must parse: {:#?}\n{lace}", parsed.errors);
-        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None, };
         let out = render_to_samples(&lace, &cfg).unwrap();
         assert!(out.iter().any(|x| x.abs() > 0.01), "exponential-curve render silent:\n{lace}");
     }
@@ -7150,8 +7304,8 @@ mod tests {
         s.tracks[0].automation.insert(
             "pan".into(),
             vec![
-                AutoPoint { beat: 0.0, value: -1.0, curve: CurveKind::Logarithmic },
-                AutoPoint { beat: 8.0, value: 1.0, curve: CurveKind::Logarithmic },
+                AutoPoint { beat: 0.0, value: -1.0, curve: CurveKind::Logarithmic, },
+                AutoPoint { beat: 8.0, value: 1.0, curve: CurveKind::Logarithmic, },
             ],
         );
         let lace = s.to_lace().expect("emit must succeed");
@@ -7161,7 +7315,7 @@ mod tests {
         );
         let parsed = Parser::parse(&lace);
         assert!(parsed.errors.is_empty(), "curve(logarithmic) must parse: {:#?}\n{lace}", parsed.errors);
-        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None, };
         let out = render_to_samples(&lace, &cfg).unwrap();
         assert!(out.iter().any(|x| x.abs() > 0.01), "logarithmic-curve render silent:\n{lace}");
     }
@@ -7175,8 +7329,8 @@ mod tests {
         fx.param_automation.insert(
             0,
             vec![
-                AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Exponential },
-                AutoPoint { beat: 8.0, value: 200.0, curve: CurveKind::Exponential },
+                AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Exponential, },
+                AutoPoint { beat: 8.0, value: 200.0, curve: CurveKind::Exponential, },
             ],
         );
         s.tracks[0].effects.push(fx);
@@ -7192,7 +7346,7 @@ mod tests {
     /// no `curve` field defaults to `Linear` (no serialization break).
     #[test]
     fn curve_kind_survives_lvld_serde_and_defaults_linear() {
-        let p = AutoPoint { beat: 1.0, value: 0.5, curve: CurveKind::Exponential };
+        let p = AutoPoint { beat: 1.0, value: 0.5, curve: CurveKind::Exponential, };
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"curve\":\"exponential\""), "curve must serialize: {json}");
         let back: AutoPoint = serde_json::from_str(&json).unwrap();
@@ -7208,9 +7362,9 @@ mod tests {
     #[test]
     fn mixed_kinds_pick_first_non_linear_easing() {
         let pts = vec![
-            AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear },
-            AutoPoint { beat: 4.0, value: 1.0, curve: CurveKind::Logarithmic },
-            AutoPoint { beat: 8.0, value: 0.5, curve: CurveKind::Linear },
+            AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear, },
+            AutoPoint { beat: 4.0, value: 1.0, curve: CurveKind::Logarithmic, },
+            AutoPoint { beat: 8.0, value: 0.5, curve: CurveKind::Linear, },
         ];
         let env = automation_curve_lace(Some(&pts), 1.0, 4.0).unwrap();
         assert!(env.starts_with("curve(\"logarithmic\") {"), "first non-linear segment wins: {env}");
@@ -7225,9 +7379,9 @@ mod tests {
         s.tracks[0].automation.insert(
             "volume".into(),
             vec![
-                AutoPoint { beat: 0.0, value: 0.3, curve: CurveKind::Step },
-                AutoPoint { beat: 4.0, value: 0.9, curve: CurveKind::Step },
-                AutoPoint { beat: 8.0, value: 0.6, curve: CurveKind::Step },
+                AutoPoint { beat: 0.0, value: 0.3, curve: CurveKind::Step, },
+                AutoPoint { beat: 4.0, value: 0.9, curve: CurveKind::Step, },
+                AutoPoint { beat: 8.0, value: 0.6, curve: CurveKind::Step, },
             ],
         );
         let lace = s.to_lace().expect("emit must succeed");
@@ -7238,7 +7392,7 @@ mod tests {
         assert!(!lace.contains("volume(line {"), "step must NOT degrade to line: {lace}");
         let parsed = Parser::parse(&lace);
         assert!(parsed.errors.is_empty(), "curve(step) must parse: {:#?}\n{lace}", parsed.errors);
-        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None };
+        let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None, };
         let out = render_to_samples(&lace, &cfg).unwrap();
         assert!(out.iter().any(|x| x.abs() > 0.01), "step-curve render silent:\n{lace}");
     }
@@ -7248,7 +7402,7 @@ mod tests {
     /// defaults to `Linear` — no `.lvld` break.
     #[test]
     fn step_curve_kind_survives_lvld_serde() {
-        let p = AutoPoint { beat: 1.0, value: 0.5, curve: CurveKind::Step };
+        let p = AutoPoint { beat: 1.0, value: 0.5, curve: CurveKind::Step, };
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"curve\":\"step\""), "step must serialize snake_case: {json}");
         let back: AutoPoint = serde_json::from_str(&json).unwrap();
@@ -7258,5 +7412,121 @@ mod tests {
         let legacy: AutoPoint = serde_json::from_str(r#"{"beat":2.0,"value":0.9}"#).unwrap();
         assert_eq!(legacy.curve, CurveKind::Linear, "older .lvld points must default to Linear");
     }
-}
 
+    #[test]
+    fn note_preview_session_uses_real_graph_synth_and_rack() {
+        let mut session = three_note_session();
+        let track_id = session.tracks[0].id;
+        session.tracks[0].instrument = "sine(@pitch)".into();
+        session.tracks[0].source_synth = Some("lead_graph".into());
+        session.tracks[0].effects = vec![EffectSpec {
+            kind: "drive".into(),
+            params: vec![0.65],
+            ..EffectSpec::default()
+}];
+        session.graph_synths.push(GraphSynth {
+            name: "lead_graph".into(),
+            nodes: vec![GraphNode {
+                name: "osc".into(),
+                value: "saw(@pitch)".into(),
+            }],
+            out: "osc -> lpf(1400hz, 0.45)".into(),
+            modified: true,
+            ..GraphSynth::default()
+        });
+
+        let preview = session
+            .for_note_preview(track_id)
+            .expect("isolate preview track");
+        assert_eq!(
+            preview
+                .tracks
+                .iter()
+                .filter(|track| !track.is_group)
+                .count(),
+            1
+        );
+        assert_eq!(
+            preview
+                .tracks
+                .iter()
+                .find(|track| track.id == track_id)
+                .unwrap()
+                .clips[0]
+                .notes
+                .len(),
+            1
+        );
+        let lace = preview.to_lace().expect("emit preview session");
+        assert!(
+            lace.contains("node osc = saw(@pitch)"),
+            "real graph source missing:\n{lace}"
+        );
+        assert!(lace.contains("drive(0.65)"), "track rack missing:\n{lace}");
+
+        let cfg = RenderConfig {
+            sample_rate: 44_100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: Some(19),
+        };
+        let mut engine = prepare_audio_engine(&lace, &cfg).expect("prepare exact preview graph");
+        let templates = engine.capture_note_templates();
+        assert_eq!(
+            templates.len(),
+            1,
+            "preview must expose one unambiguous live target"
+        );
+        assert!(
+            templates[0].track_id.is_some(),
+            "preview target must retain runtime track identity"
+        );
+        engine.clear_timeline();
+        let _handle = engine.note_on_now(62, 0.8, 0.0, templates[0]);
+        let mut block = vec![0.0; 512];
+        engine.process(&mut block);
+        assert!(
+            block.iter().any(|sample| sample.abs() > 1e-4),
+            "live graph preview was silent"
+        );
+    }
+
+    #[test]
+    fn note_preview_session_rejects_missing_group_and_audio_only_tracks() {
+        let mut session = three_note_session();
+        assert!(session.for_note_preview(u32::MAX).is_err());
+
+        session.tracks[0].is_group = true;
+        assert!(session.for_note_preview(session.tracks[0].id).is_err());
+
+        session.tracks[0].is_group = false;
+        session.tracks[0].clips[0].audio = Some("file(\"voice.wav\")".into());
+        assert!(session.for_note_preview(session.tracks[0].id).is_err());
+    }
+
+    #[test]
+    fn note_preview_keeps_named_chain_synths_on_the_generated_path() {
+        let mut session = three_note_session();
+        let track_id = session.tracks[0].id;
+        session.tracks[0].source_synth = Some("named_lead".into());
+        session.tracks[0].instrument = "square(@pitch)".into();
+        session.tracks[0].effects = vec![EffectSpec {
+            kind: "drive".into(),
+            params: vec![0.4],
+            ..EffectSpec::default()
+        }];
+
+        let preview = session
+            .for_note_preview(track_id)
+            .expect("named chain synth preview");
+        let lace = preview.to_lace().expect("emit named chain synth preview");
+        assert!(
+            lace.contains("synth named_lead"),
+            "named synth was not retained:\n{lace}"
+        );
+        assert!(
+            lace.contains("square(@pitch) -> drive(0.4)"),
+            "rack was not retained:\n{lace}"
+        );
+    }
+}

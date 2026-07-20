@@ -99,6 +99,8 @@ pub struct Voice {
     /// Optional pitch envelope for drum synthesis (start_hz, end_hz, decay_samples).
     /// When set, the oscillator frequency sweeps exponentially from start to end.
     pub pitch_env: Option<(f64, f64, u64)>,
+    /// Current signed pitch-bend offset in semitones.
+    pitch_bend_semitones: f32,
     /// Envelope level captured at note_off time.
     release_start_level: f32,
 }
@@ -124,6 +126,7 @@ impl Voice {
             sustain: 0.7,
             release: (sample_rate * 0.1) as u64,
             pitch_env: None,
+            pitch_bend_semitones: 0.0,
             release_start_level: 0.0,
         }
     }
@@ -138,7 +141,7 @@ impl Voice {
         self.state = VoiceState::Playing;
 
         // Create a fresh polyBLEP oscillator at the note's frequency
-        let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0) / 12.0);
+        let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0 + self.pitch_bend_semitones as f64) / 12.0);
         let mut osc = self.waveform.create_oscillator(freq);
         osc.reset();
         self.oscillator = Some(osc);
@@ -150,6 +153,21 @@ impl Voice {
         self.gate = 0.0;
         self.release_time = 0;
         self.state = VoiceState::Releasing;
+    }
+
+    /// Apply a signed semitone pitch bend to this voice immediately.
+    pub fn pitch_bend(&mut self, semitones: f32) {
+        self.pitch_bend_semitones = if semitones.is_finite() {
+            semitones
+        } else {
+            0.0
+        };
+        if self.pitch_env.is_none() {
+            let freq = self.frequency() * 2.0_f64.powf(self.pitch_bend_semitones as f64 / 12.0);
+            if let Some(osc) = &mut self.oscillator {
+                osc.set_param("freq", freq as f32);
+            }
+        }
     }
 
     /// Mark voice as finished.
@@ -171,6 +189,7 @@ impl Voice {
         self.oscillator = None;
         self.track_id = None;
         self.pitch_env = None;
+        self.pitch_bend_semitones = 0.0;
         self.release_start_level = 0.0;
         // Keep ADSR values (they're set per-voice at note_on)
     }
@@ -244,7 +263,8 @@ impl Voice {
             // (end_hz / 0.0).powf(t), which poisons the oscillator frequency.
             let start = start_hz.max(0.001);
             let t = (self.age as f64 / decay_samples.max(1) as f64).min(1.0);
-            let freq = start * (end_hz / start).powf(t);
+            let bend_ratio = 2.0_f64.powf(self.pitch_bend_semitones as f64 / 12.0);
+            let freq = start * (end_hz / start).powf(t) * bend_ratio;
             osc.set_param("freq", freq as f32);
         }
 
@@ -323,6 +343,8 @@ pub struct VoiceManager {
     /// Scratch buffers reused during voice oscillator processing.
     scratch_buffers: BufferPool,
     scratch_block_size: usize,
+    /// Bend inherited by active voices and notes triggered after the bend.
+    pitch_bend_semitones: f32,
 }
 
 impl VoiceManager {
@@ -360,6 +382,7 @@ impl VoiceManager {
             mix_buffer: vec![0.0; block_size],
             scratch_buffers: BufferPool::new(block_size, 8),
             scratch_block_size: block_size,
+            pitch_bend_semitones: 0.0,
         }
     }
 
@@ -446,6 +469,7 @@ impl VoiceManager {
     /// Trigger a note on a voice.
     pub fn note_on(&mut self, voice_id: VoiceId, pitch: u8, velocity: f64) {
         if let Some(&idx) = self.voice_index.get(&voice_id) {
+            self.voices[idx].pitch_bend(self.pitch_bend_semitones);
             self.voices[idx].note_on(pitch, velocity);
         }
     }
@@ -454,6 +478,30 @@ impl VoiceManager {
     pub fn note_off(&mut self, voice_id: VoiceId) {
         if let Some(&idx) = self.voice_index.get(&voice_id) {
             self.voices[idx].note_off();
+        }
+    }
+
+    /// Apply a signed semitone bend to active voices and retain it for notes
+    /// triggered afterwards.
+    pub fn pitch_bend(&mut self, semitones: f32) {
+        self.pitch_bend_semitones = if semitones.is_finite() {
+            semitones
+        } else {
+            0.0
+        };
+        for voice in &mut self.voices {
+            if voice.state == VoiceState::Playing || voice.state == VoiceState::Releasing {
+                voice.pitch_bend(self.pitch_bend_semitones);
+            }
+        }
+    }
+
+    /// Release all held voices, leaving existing release tails intact.
+    pub fn stop_all(&mut self) {
+        for voice in &mut self.voices {
+            if voice.state == VoiceState::Playing {
+                voice.note_off();
+            }
         }
     }
 

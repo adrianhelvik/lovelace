@@ -79,6 +79,8 @@ pub struct SynthVoice {
     /// so releasing mid-attack or mid-decay produces a smooth fade instead
     /// of a discontinuous jump to sustain followed by a fade (audible click).
     release_start_level: f32,
+    /// Current signed pitch-bend offset in semitones.
+    pitch_bend_semitones: f32,
 }
 
 impl SynthVoice {
@@ -119,6 +121,7 @@ impl SynthVoice {
             decay_samples: (sample_rate * 0.05) as u64,
             sustain_level: 0.7,
             release_start_level: 0.0,
+            pitch_bend_semitones: 0.0,
         })
     }
 
@@ -149,7 +152,7 @@ impl SynthVoice {
         // it with zeros, leaving the tail of every KS period silent for the
         // rest of the note.  Setting freq first ensures `reset()` / `excite()`
         // fills the correctly-sized delay line.
-        let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0) / 12.0);
+        let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0 + self.pitch_bend_semitones as f64) / 12.0);
         if let Some(osc) = self.chain.first_mut() {
             osc.set_param("freq", freq as f32);
             osc.reset();
@@ -170,6 +173,20 @@ impl SynthVoice {
         self.release_start_level = self.envelope(0);
         self.gate = 0.0;
         self.release_time = 0;
+    }
+
+    /// Apply a signed semitone pitch bend to this voice immediately.
+    fn pitch_bend(&mut self, semitones: f32) {
+        self.pitch_bend_semitones = if semitones.is_finite() {
+            semitones
+        } else {
+            0.0
+        };
+        let freq = 440.0
+            * 2.0_f64.powf((self.pitch as f64 - 69.0 + self.pitch_bend_semitones as f64) / 12.0);
+        if let Some(osc) = self.chain.first_mut() {
+            osc.set_param("freq", freq as f32);
+        }
     }
 
     /// Calculate ADSR envelope value.
@@ -318,6 +335,8 @@ pub struct SynthVoicePool {
     /// for the engine's stereo per-track path.
     mix_left: Vec<f32>,
     mix_right: Vec<f32>,
+    /// Bend inherited by active voices and notes triggered after the bend.
+    pitch_bend_semitones: f32,
 }
 
 impl SynthVoicePool {
@@ -352,6 +371,7 @@ impl SynthVoicePool {
             mix_buffer: vec![0.0; block_size],
             mix_left: vec![0.0; block_size],
             mix_right: vec![0.0; block_size],
+            pitch_bend_semitones: 0.0,
         })
     }
 
@@ -384,6 +404,7 @@ impl SynthVoicePool {
 
         if let Some(i) = idx {
             let was_active = self.voices[i].active;
+            self.voices[i].pitch_bend(self.pitch_bend_semitones);
             self.voices[i].note_on(pitch, velocity, pan, adsr, self._sample_rate);
             if !was_active {
                 self.active_voice_count += 1;
@@ -395,6 +416,30 @@ impl SynthVoicePool {
     pub fn note_off(&mut self, pitch: u8) {
         for voice in &mut self.voices {
             if voice.active && voice.pitch == pitch && voice.gate > 0.5 {
+                voice.note_off();
+            }
+        }
+    }
+
+    /// Apply a signed semitone bend to active voices and retain it for notes
+    /// triggered afterwards.
+    pub fn pitch_bend(&mut self, semitones: f32) {
+        self.pitch_bend_semitones = if semitones.is_finite() {
+            semitones
+        } else {
+            0.0
+        };
+        for voice in &mut self.voices {
+            if voice.active {
+                voice.pitch_bend(self.pitch_bend_semitones);
+            }
+        }
+    }
+
+    /// Release all held voices, leaving existing release tails intact.
+    pub fn stop_all(&mut self) {
+        for voice in &mut self.voices {
+            if voice.active && voice.gate > 0.5 {
                 voice.note_off();
             }
         }
@@ -489,6 +534,14 @@ impl VoicePoolNode {
         self.pool.note_off(pitch);
     }
 
+    pub fn pitch_bend(&mut self, semitones: f32) {
+        self.pool.pitch_bend(semitones);
+    }
+
+    pub fn stop_all(&mut self) {
+        self.pool.stop_all();
+    }
+
     pub fn active_count(&self) -> usize {
         self.pool.active_count()
     }
@@ -539,6 +592,14 @@ impl Processor for VoicePoolNode {
 
     fn note_off(&mut self, pitch: u8) {
         self.pool.note_off(pitch);
+    }
+
+    fn pitch_bend(&mut self, semitones: f32) {
+        self.pool.pitch_bend(semitones);
+    }
+
+    fn stop_all(&mut self) {
+        self.pool.stop_all();
     }
 
     fn active_count(&self) -> usize {
