@@ -18,6 +18,7 @@ import type { UserPattern } from "./patterns";
 import type { InstrumentPreset } from "./presets";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
 import { PITCH_CLASS_NAMES, SCALES, scaleIsActive, snapPitchToScale } from "./scales";
+import { applyTrackEffects, notesDiffer, propagatePatternNotes, updateClipInSession } from "./sessionEdit";
 import {
   bounceToWav,
   exportMidi,
@@ -128,65 +129,10 @@ const TRACK_COLORS = [
   "var(--color-track-6)",
 ];
 
-function updateClipInSession(
-  session: Session,
-  clipId: number,
-  next: Clip,
-): Session {
-  return {
-    ...session,
-    tracks: session.tracks.map((t) => ({
-      ...t,
-      clips: t.clips.map((c) => (c.id === clipId ? next : c)),
-    })),
-  };
-}
-
-/** True when two note lists differ in any musical field (Tier 1.1). Used to
- *  decide whether a clip edit is a *note* edit (propagates to its shared
- *  pattern) vs an overlay edit (transpose / gain / fade — stays per-clip). */
-function notesDiffer(a: readonly Note[], b: readonly Note[]): boolean {
-  return JSON.stringify(a) !== JSON.stringify(b);
-}
-
-/** Propagate an edited clip's notes to its shared {@link Pattern} and re-sync the
- *  denormalised `notes` cache of every other clip that references it — the
- *  edit-once-update-all heart of Tier 1.1. Per-clip overlays (transpose / gain /
- *  fade / loop / mute) are untouched: they compose on top of the shared notes at
- *  emit. The edited clip itself already carries the new notes. */
-function propagatePatternNotes(session: Session, patternId: number, notes: Note[]): Session {
-  return {
-    ...session,
-    patterns: (session.patterns ?? []).map((p) =>
-      p.id === patternId ? { ...p, notes } : p,
-    ),
-    tracks: session.tracks.map((t) => ({
-      ...t,
-      clips: t.clips.map((c) => (c.pattern_id === patternId ? { ...c, notes } : c)),
-    })),
-  };
-}
-
-/** Write `effects` to track `trackId`, chain-aware (Tier 1.3). If the track is
- *  linked to a shared {@link EffectChain} (`effect_chain_id`), the chain is
- *  updated and every track referencing it has its `effects` cache re-synced —
- *  edit-once-update-all for FX, the chain analogue of {@link propagatePatternNotes}.
- *  Otherwise only the track's own `effects` change. */
-function applyTrackEffects(session: Session, trackId: number, effects: EffectSpec[]): Session {
-  const track = session.tracks.find((t) => t.id === trackId);
-  const cid = track?.effect_chain_id;
-  if (cid != null) {
-    return {
-      ...session,
-      effect_chains: (session.effect_chains ?? []).map((c) => (c.id === cid ? { ...c, effects } : c)),
-      tracks: session.tracks.map((t) => (t.effect_chain_id === cid ? { ...t, effects } : t)),
-    };
-  }
-  return {
-    ...session,
-    tracks: session.tracks.map((t) => (t.id === trackId ? { ...t, effects } : t)),
-  };
-}
+// `updateClipInSession`, `notesDiffer`, `propagatePatternNotes` and
+// `applyTrackEffects` live in ./sessionEdit — they are pure, run once per
+// pointermove frame, and are unit-tested there for the reference-identity
+// property the arrangement's `<For>` reconciliation depends on.
 
 function findClipAndTrackIndex(
   session: Session,
