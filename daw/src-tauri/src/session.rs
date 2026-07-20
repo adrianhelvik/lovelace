@@ -3586,9 +3586,38 @@ mod tests {
         std::fs::write(&path, &lace1).unwrap();
         let imported = crate::lace_import::import_lace_file(&path).expect("import");
         let lace2 = imported.to_lace().expect("emit2");
-        let _ = std::fs::remove_dir_all(&dir);
 
-        assert_eq!(lace1, lace2, "poly-bus round trip not idempotent:\n=== emit1 ===\n{lace1}\n=== emit2 ===\n{lace2}");
+        // The round-trip fixed point is emit2 onward, not emit1 (the same
+        // asymmetry `duck_over_chord_round_trips_idempotent` documents). This
+        // fixture bakes its filter into the *instrument string*
+        // (`saw(@pitch) -> lpf(1000, 0.5)`) with an empty rack; since PL-000039
+        // the importer lifts that tail into `Track.effects`, so the filter now
+        // travels through the model as an f64 and re-emits as `lpf(1000.0, 0.5)`.
+        // Numerically identical, textually normalised — and only on the first
+        // pass. What save → load → save actually needs is that import → emit is
+        // stable, which is exactly `lace2 == lace3`.
+        let path3 = dir.join("s3.lace");
+        std::fs::write(&path3, &lace2).unwrap();
+        let lace3 = crate::lace_import::import_lace_file(&path3)
+            .expect("import2")
+            .to_lace()
+            .expect("emit3");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(lace2, lace3, "poly-bus round trip not idempotent:\n=== emit2 ===\n{lace2}\n=== emit3 ===\n{lace3}");
+        assert_eq!(
+            lace1.replace("lpf(1000, 0.5)", "lpf(1000.0, 0.5)"),
+            lace2,
+            "the ONLY drift from emit1 may be that literal normalising:\n=== emit1 ===\n{lace1}\n=== emit2 ===\n{lace2}",
+        );
+        // PL-000039: the filter is in the editable rack now, not stranded in the
+        // synth body where the UI could not reach it.
+        let pad = imported.tracks.iter().find(|t| t.name == "t_1").expect("pad track");
+        assert_eq!(
+            pad.effects.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+            vec!["lpf"],
+            "the synth body's filter must be lifted into the track rack",
+        );
+        assert_eq!(pad.instrument, "saw(@pitch)", "instrument keeps only the generator");
         // Exactly one merged pad track (lanes fused), not three.
         assert_eq!(
             imported.tracks.iter().filter(|t| t.name == "t_1").count(),
@@ -6095,6 +6124,100 @@ mod tests {
         session.tracks[0].effects[0].param_automation.insert(0, vec![AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Linear }]);
         let lace2 = session.to_lace().expect("emit");
         assert!(lace2.contains("lpf(8000.0, 0.4)") && !lace2.contains("line {"), "single-point curve must not emit a line:\n{lace2}");
+    }
+
+    /// PL-000039: a track's FX rack must survive the DAW's own save → load. The
+    /// emitter writes the rack as the tail of the synth body
+    /// (`synth s_1 { out = saw(@pitch) -> lpf(…) -> drive(…) }`), and import used
+    /// to read a rack only from a `track` decl's own chain — so a node-less graph
+    /// body was preserved verbatim and `Track.effects` came back EMPTY. The sound
+    /// still had the filter, the rack UI did not, and the next edit re-emitted
+    /// without it. Both halves are asserted: the rack is back, and the instrument
+    /// keeps only the generator (so nothing is emitted twice).
+    #[test]
+    fn track_fx_rack_survives_emit_import_emit() {
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "saw(@pitch)".into();
+        session.tracks[0].effects = vec![
+            EffectSpec { kind: "lpf".into(), params: vec![1200.0, 0.4], ..Default::default() },
+            EffectSpec { kind: "drive".into(), params: vec![0.5], ..Default::default() },
+        ];
+        let lace1 = session.to_lace().expect("emit1");
+
+        let dir = std::env::temp_dir().join(format!("lovelace_rack_rt_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rack.lace");
+        std::fs::write(&path, &lace1).unwrap();
+        let back = crate::lace_import::import_lace_file(&path).expect("import");
+
+        let t = &back.tracks[0];
+        assert_eq!(
+            t.effects.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+            vec!["lpf", "drive"],
+            "the rack must come back in chain order, not vanish into the synth body:\n{lace1}",
+        );
+        assert_eq!(t.effects[0].params, vec![1200.0, 0.4]);
+        assert_eq!(t.effects[1].params, vec![0.5]);
+        assert_eq!(t.instrument, "saw(@pitch)", "instrument must keep only the generator");
+
+        // Re-emit is unchanged — the rack is emitted from the model exactly once.
+        let lace2 = back.to_lace().expect("emit2");
+        assert_eq!(lace1, lace2, "rack must re-emit identically:\n=== 1 ===\n{lace1}\n=== 2 ===\n{lace2}");
+        assert_eq!(
+            lace2.matches("lpf(").count(),
+            1,
+            "the lifted rack must not be emitted twice:\n{lace2}",
+        );
+
+        // And the audio still has the filter after the round trip.
+        let samples = render_to_samples(
+            &lace2,
+            &RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None },
+        )
+        .expect("render");
+        assert!(samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max) > 0.01, "produced silence");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// PL-000035 + PL-000039 together: an *automated* rack param makes the whole
+    /// DAW round trip — the case that originally proved the rack was being lost.
+    #[test]
+    fn automated_track_fx_rack_survives_emit_import_emit() {
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "saw(@pitch)".into();
+        let mut pa = std::collections::HashMap::new();
+        pa.insert(
+            0usize,
+            vec![
+                AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Linear },
+                AutoPoint { beat: 8.0, value: 200.0, curve: CurveKind::Linear },
+            ],
+        );
+        session.tracks[0].effects = vec![EffectSpec {
+            kind: "lpf".into(),
+            params: vec![8000.0, 0.4],
+            param_automation: pa,
+            ..Default::default()
+        }];
+        let lace1 = session.to_lace().expect("emit1");
+
+        let dir = std::env::temp_dir().join(format!("lovelace_auto_rack_rt_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("auto_rack.lace");
+        std::fs::write(&path, &lace1).unwrap();
+        let back = crate::lace_import::import_lace_file(&path).expect("import");
+
+        let fx = &back.tracks[0].effects[0];
+        assert_eq!(fx.kind, "lpf");
+        assert!((fx.params[1] - 0.4).abs() < 1e-9, "resonance must stay at index 1: {:?}", fx.params);
+        let curve = fx.param_automation.get(&0).expect("cutoff automation must survive");
+        assert_eq!(curve.len(), 2, "{curve:?}");
+        // 8 beats @ 4/4 emits as `2.0bars` and must read back as 8 beats.
+        assert!((curve[1].beat - 8.0).abs() < 1e-6 && (curve[1].value - 200.0).abs() < 1e-3, "{curve:?}");
+
+        let lace2 = back.to_lace().expect("emit2");
+        assert_eq!(lace1, lace2, "automated rack must re-emit identically:\n=== 1 ===\n{lace1}\n=== 2 ===\n{lace2}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

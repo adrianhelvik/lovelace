@@ -63,6 +63,42 @@ pub(crate) fn duration_expr_to_beats(expr: &Expr) -> Option<f64> {
     }
 }
 
+/// One positional effect argument, as far as the DAW's `EffectSpec` can model
+/// it: a static value or an automation envelope. See
+/// [`Importer::classify_effect_arg`].
+enum EffectArg {
+    Static(f64),
+    Curve(Vec<AutoPoint>),
+}
+
+/// The `out = <expr>` of a graph-form synth body that is really just a chain —
+/// no `node` / `mod` declarations. That is exactly the shape this DAW's own
+/// emitter writes for a track (`synth s_1 { out = saw(@pitch) -> lpf(…) }`,
+/// instrument followed by the rack), so recognising it is what lets import undo
+/// the emit. A genuine multi-node graph returns `None` and stays preserved
+/// verbatim — its `out` chain is graph wiring, not a track's effect rack.
+fn plain_chain_out(body: &SynthBody) -> Option<&Spanned<Expr>> {
+    match body {
+        SynthBody::Graph(g) if g.nodes.is_empty() && g.mods.is_empty() => Some(&g.out),
+        _ => None,
+    }
+}
+
+/// Split `gen(…) -> fx1(…) -> fx2(…)` into the generator at the head of the
+/// chain and the effect tail, in chain order. `->` is left-associative, so the
+/// generator is the leftmost leaf and unwinding the spine right-to-left then
+/// reversing yields the effects in the order they were written.
+fn split_generator_and_fx(expr: &Spanned<Expr>) -> (&Spanned<Expr>, Vec<&Spanned<Expr>>) {
+    let mut tail = Vec::new();
+    let mut head = expr;
+    while let Expr::Binary { op: lovelace::ast::BinaryOp::Arrow, left, right } = &head.node {
+        tail.push(&**right);
+        head = &**left;
+    }
+    tail.reverse();
+    (head, tail)
+}
+
 /// Read a `.lace` file, parse it, and convert it to a Session.
 pub fn import_lace_file<P: AsRef<Path>>(path: P) -> Result<Session, String> {
     let source = std::fs::read_to_string(path.as_ref())
@@ -169,6 +205,16 @@ struct Importer<'a> {
     /// Defaults match the importer's own `ctx` defaults.
     beats_per_bar: f64,
     bpm: f64,
+    /// PL-000039: synth name → the effect rack lifted out of its node-less graph
+    /// body (`synth s_1 { out = saw(@pitch) -> lpf(…) }`, the shape our own
+    /// emitter writes for `instrument -> rack`). Populated once, in
+    /// [`Importer::collect_preserved`], and read by both
+    /// [`Importer::synth_body_as_instrument`] and [`Importer::build_track`].
+    ///
+    /// Recording the decision instead of recomputing it is load-bearing: the
+    /// three sites must agree exactly. If one lifted the tail and another kept it
+    /// in the instrument string, the effects would be emitted twice.
+    lifted_racks: HashMap<String, Vec<EffectSpec>>,
 }
 
 impl<'a> Importer<'a> {
@@ -191,6 +237,7 @@ impl<'a> Importer<'a> {
             base_dir: None,
             beats_per_bar: 4.0,
             bpm: 120.0,
+            lifted_racks: HashMap::new(),
         }
     }
 
@@ -259,6 +306,18 @@ impl<'a> Importer<'a> {
                 // Graph-form synths: preserve the whole decl verbatim (0.3) AND
                 // build the Tier-4.1 structured model so a future node-graph UI
                 // can read/edit it. The referencing track points at it by name.
+                // A graph body with no nodes/mods is not a real graph — it's the
+                // shape our own emitter writes for `instrument -> rack`
+                // (PL-000039). Preserving it verbatim would pin the rack inside
+                // the synth decl where nothing can edit it, so when the whole
+                // tail is modellable we lift it here and let the emitter
+                // regenerate the decl from the model. When it is NOT fully
+                // modellable — a hand-authored `lpf(lfo(2hz))`, say — we fall
+                // back to preserving verbatim, because a partial lift would
+                // re-emit as `lpf()` and silently change the sound.
+                Item::Synth(d) if matches!(d.body, SynthBody::Graph(_)) && self.try_lift_rack(d) => {
+                    None
+                }
                 Item::Synth(d) if matches!(d.body, SynthBody::Graph(_)) => {
                     if let SynthBody::Graph(graph) = &d.body {
                         let verbatim = self
@@ -1166,15 +1225,25 @@ impl<'a> Importer<'a> {
             .filter(|name| self.synths.contains_key(*name))
             .map(|name| name.to_string());
 
-        // The track's effect chain (`Synth plays pattern -> effect(…)`) is
-        // parsed as an `Arrow`-binary expression in `decl.body.effects`. We
-        // extract a flat list of (name, [params…]) calls.
-        let effects = decl
-            .body
-            .effects
-            .as_ref()
-            .map(|expr| self.collect_effect_calls(&expr.node))
+        // The rack is assembled from two places, in signal order.
+        //
+        // First, the referenced synth's own body: our emitter writes a track's
+        // rack as the tail of `synth s_N { out = instrument -> fx… }`, so that
+        // tail IS the rack and must come back (PL-000039). Without this the rack
+        // survived as audio but vanished from the model — the UI showed an empty
+        // rack while the sound still had the filter, and the next edit re-emitted
+        // without it.
+        let mut effects = ident_name(&decl.body.instrument.node)
+            .and_then(|name| self.lifted_racks.get(name))
+            .cloned()
             .unwrap_or_default();
+
+        // Then the track's own chain (`Synth plays pattern -> effect(…)`),
+        // parsed as an `Arrow`-binary expression in `decl.body.effects`. It sits
+        // downstream of the synth body, so it appends.
+        if let Some(expr) = decl.body.effects.as_ref() {
+            effects.extend(self.collect_effect_calls(&expr.node));
+        }
 
         Track {
             id: self.next_track_id(),
@@ -1393,17 +1462,30 @@ impl<'a> Importer<'a> {
     /// call's first arg to `@pitch`. Falls back to `saw(@pitch)` if the body
     /// shape doesn't fit any pattern we recognise.
     ///
-    /// Graph-form bodies (`synth S { node…; out = … }`) are NOT mapped to a
+    /// True graph bodies (`synth S { node…; out = … }`) are NOT mapped to a
     /// fallback here (Phase 0.3): the whole `synth` decl is preserved verbatim
     /// in [`collect_preserved`] and the referencing track points at it by name
     /// (`Track.source_synth`), so the emitter never uses this string for a
     /// graph synth. We return a harmless placeholder for the (unreachable in
     /// practice) case where the body string is needed anyway — never a saw that
     /// would silently replace the user's instrument in the audible output.
+    ///
+    /// A node-less graph body is our own emitted `out = instrument -> rack`
+    /// (PL-000039): the instrument is only the generator at the head, since the
+    /// tail is lifted into `Track.effects` by [`Self::try_lift_rack`].
+    /// Taking the whole chain here would emit every effect twice.
     fn synth_body_as_instrument(&self, synth: &SynthDecl) -> String {
         let span = match &synth.body {
             SynthBody::Chain(expr) => expr.span,
-            // Graph body: preserved verbatim elsewhere; this string is dead.
+            // Only when the rack was actually lifted does the instrument shrink
+            // to the generator — otherwise the body is preserved verbatim and
+            // this string is dead.
+            SynthBody::Graph(_) if self.lifted_racks.contains_key(&synth.name.node) => {
+                match plain_chain_out(&synth.body) {
+                    Some(out) => split_generator_and_fx(out).0.span,
+                    None => return "sine(@pitch)".to_string(),
+                }
+            }
             SynthBody::Graph(_) => return "sine(@pitch)".to_string(),
         };
         let raw = match self.source_slice(span.start.offset, span.end.offset) {
@@ -1411,6 +1493,29 @@ impl<'a> Importer<'a> {
             None => return "saw(@pitch)".to_string(),
         };
         rewrite_first_arg_to_at_pitch(raw)
+    }
+
+    /// Try to lift a node-less graph synth's `out = instrument -> fx…` tail into
+    /// an editable rack, recording it under the synth's name. Returns whether the
+    /// lift happened — `false` means the caller should preserve the decl verbatim
+    /// (a true multi-node graph, or a tail carrying something the positional rack
+    /// model can't hold without mangling it).
+    fn try_lift_rack(&mut self, synth: &SynthDecl) -> bool {
+        let Some(out) = plain_chain_out(&synth.body) else {
+            return false;
+        };
+        let (_, tail) = split_generator_and_fx(out);
+        let mut rack = Vec::with_capacity(tail.len());
+        for call in &tail {
+            match self.effect_call_to_spec_strict(&call.node) {
+                Some(spec) => rack.push(spec),
+                // All or nothing: one unmodellable call and the whole body stays
+                // verbatim, so we never emit a half-translated chain.
+                None => return false,
+            }
+        }
+        self.lifted_racks.insert(synth.name.node.clone(), rack);
+        true
     }
 
     fn source_slice(&self, start: usize, end: usize) -> Option<&str> {
@@ -1454,15 +1559,17 @@ impl<'a> Importer<'a> {
     /// `params` plus its `param_automation` map — the inverse of
     /// [`crate::session::EffectSpec::to_call`].
     ///
-    /// Positional args are walked **in order** and every one of them produces
-    /// exactly one `params` slot, so indices survive the round trip. An arg that
-    /// is an automation envelope (`line { … }` / `curve("…") { … }`) contributes
-    /// its breakpoints to `param_automation` at that index and leaves the first
-    /// breakpoint's value in the static slot, which is what the DAW falls back to
-    /// if the curve is later deleted. Named args are dropped (the DAW's
-    /// `EffectSpec` is positional-only), as are positional args we can't reduce
-    /// to a number or a curve — the latter still shifts later indices, which is
-    /// why anything we *can* model has to be modelled here.
+    /// Positional args are walked **in order** and every one we can model
+    /// produces exactly one `params` slot, so indices survive the round trip. An
+    /// arg that is an automation envelope (`line { … }` / `curve("…") { … }`)
+    /// contributes its breakpoints to `param_automation` at that index and leaves
+    /// the first breakpoint's value in the static slot, which is what the DAW
+    /// falls back to if the curve is later deleted.
+    ///
+    /// Args we can't model are DROPPED, which shifts every later index — so this
+    /// is only safe on paths that were already lossy that way (a `track`/`bus`
+    /// decl chain, an audio clip's `|>` strip). Anywhere the drop would be a new
+    /// regression, gate on [`Self::effect_call_to_spec_strict`] first.
     fn effect_args_to_params(
         &self,
         args: &[lovelace::ast::CallArg],
@@ -1470,19 +1577,63 @@ impl<'a> Importer<'a> {
         let mut params = Vec::new();
         let mut automation: HashMap<usize, Vec<AutoPoint>> = HashMap::new();
         for arg in args.iter().filter(|a| a.name.is_none()) {
-            if let Some(points) = self.envelope_to_points(&arg.value.node) {
-                // A one-point envelope can't re-emit as a curve (the emitter
-                // needs ≥2), so it collapses to a plain static value.
-                let first = points.first().map(|p| p.value).unwrap_or(0.0);
-                if points.len() >= 2 {
-                    automation.insert(params.len(), points);
+            match self.classify_effect_arg(&arg.value.node) {
+                Some(EffectArg::Curve(points)) => {
+                    // A one-point envelope can't re-emit as a curve (the emitter
+                    // needs ≥2), so it collapses to a plain static value.
+                    let first = points.first().map(|p| p.value).unwrap_or(0.0);
+                    if points.len() >= 2 {
+                        automation.insert(params.len(), points);
+                    }
+                    params.push(first);
                 }
-                params.push(first);
-            } else if let Some(v) = self.eval_numeric(&arg.value.node) {
-                params.push(v);
+                Some(EffectArg::Static(v)) => params.push(v),
+                None => {}
             }
         }
         (params, automation)
+    }
+
+    /// Classify one positional effect argument as either an automation envelope
+    /// or a static value. `None` means the DAW's positional-`f64` model can't
+    /// represent it (a modulator like `lfo(2hz)`, a `@pitch` reference, …) — the
+    /// single place that judgement is made, so the lossy and strict paths can
+    /// never disagree about it.
+    fn classify_effect_arg(&self, expr: &Expr) -> Option<EffectArg> {
+        if let Some(points) = self.envelope_to_points(expr) {
+            return Some(EffectArg::Curve(points));
+        }
+        self.eval_numeric(expr).map(EffectArg::Static)
+    }
+
+    /// An effect call converted **only if nothing would be lost** — every arg is
+    /// positional and every one of them is modellable. `None` the moment that
+    /// isn't true, so a caller can leave the source untouched instead of
+    /// silently emitting a mangled call.
+    fn effect_call_to_spec_strict(&self, expr: &Expr) -> Option<EffectSpec> {
+        let Expr::Call { callee, args } = expr else {
+            return None;
+        };
+        let kind = ident_name(&callee.node)?;
+        // A named arg has no slot in a positional rack, so it can't survive.
+        if args.iter().any(|a| a.name.is_some()) {
+            return None;
+        }
+        let mut params = Vec::new();
+        let mut param_automation: HashMap<usize, Vec<AutoPoint>> = HashMap::new();
+        for arg in args {
+            match self.classify_effect_arg(&arg.value.node)? {
+                EffectArg::Curve(points) => {
+                    let first = points.first().map(|p| p.value).unwrap_or(0.0);
+                    if points.len() >= 2 {
+                        param_automation.insert(params.len(), points);
+                    }
+                    params.push(first);
+                }
+                EffectArg::Static(v) => params.push(v),
+            }
+        }
+        Some(EffectSpec { kind: kind.to_string(), params, enabled: true, param_automation })
     }
 
     /// Parse a `line { 0: 0.2, 2bars: 0.9 }` / `curve("exponential") { … }`
@@ -4597,5 +4748,111 @@ play(s)
         assert!((fx.params[1] - 0.3).abs() < 1e-9, "resonance must stay at index 1: {:?}", fx.params);
         let curve = fx.param_automation.get(&0).expect("clip strip automation must import");
         assert!((curve[1].beat - 4.0).abs() < 1e-9, "1bars @ 4/4 is beat 4: {curve:?}");
+    }
+
+    /// PL-000039 guard: a node-less graph body whose chain carries something the
+    /// positional rack model can't hold — here a modulator, `lpf(lfo(2hz), 0.4)`
+    /// — must NOT be lifted. A partial lift would drop the `lfo(...)` arg and
+    /// re-emit as `lpf(0.4)`, silently changing the sound. It stays verbatim.
+    #[test]
+    fn unmodellable_chain_arg_keeps_the_synth_verbatim() {
+        let src = r#"
+synth Wobble {
+  out = saw(@pitch) -> lpf(lfo(2hz), 0.4)
+}
+pattern p = { C4:4 >> E4:4 }
+track bass { Wobble plays p }
+section main { bass }
+song s {
+  ctx tempo = 120
+  ctx time = 4/4
+  structure { main }
+}
+play(s)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+
+        assert!(
+            session.tracks[0].effects.is_empty(),
+            "an unmodellable chain must not be half-lifted: {:?}",
+            session.tracks[0].effects,
+        );
+        let emitted = session.to_lace().expect("emit");
+        assert!(
+            emitted.contains("lpf(lfo(2hz), 0.4)"),
+            "the modulator must survive verbatim, not collapse to lpf(0.4):\n{emitted}",
+        );
+        assert!(!emitted.contains("lpf(0.4)"), "arg was dropped:\n{emitted}");
+        assert!(lovelace::Parser::parse(&emitted).errors.is_empty(), "must reparse:\n{emitted}");
+    }
+
+    /// A *true* multi-node graph synth keeps its `out` chain as wiring — that
+    /// chain is not a track rack and must never be lifted.
+    #[test]
+    fn true_graph_synth_chain_is_not_lifted_into_the_rack() {
+        let src = r#"
+synth Lead {
+  node osc = saw(@pitch)
+  out = osc -> lpf(2000, 0.4)
+}
+pattern p = { C4:4 >> E4:4 }
+track lead { Lead plays p }
+section main { lead }
+song s {
+  ctx tempo = 120
+  ctx time = 4/4
+  structure { main }
+}
+play(s)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+        assert!(
+            session.tracks[0].effects.is_empty(),
+            "a real graph's wiring must not become a rack: {:?}",
+            session.tracks[0].effects,
+        );
+        let emitted = session.to_lace().expect("emit");
+        assert!(emitted.contains("node osc = saw(@pitch)"), "graph must stay verbatim:\n{emitted}");
+    }
+
+    /// The DAW's own shape round-trips into an editable rack, and the generator
+    /// stays behind as the instrument — the inverse of the emitter appending the
+    /// rack to the synth body.
+    #[test]
+    fn node_less_graph_body_lifts_its_chain_into_the_rack() {
+        let src = r#"
+synth s_1 {
+  out = saw(@pitch) -> lpf(1200.0, 0.4) -> drive(0.5)
+}
+pattern p = { C4:4 >> E4:4 }
+track t_1 { s_1 plays p }
+section main { t_1 }
+song s {
+  ctx tempo = 120
+  ctx time = 4/4
+  structure { main }
+}
+play(s)
+"#;
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
+
+        let t = &session.tracks[0];
+        assert_eq!(
+            t.effects.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+            vec!["lpf", "drive"],
+            "chain must lift in order",
+        );
+        assert_eq!(t.effects[0].params, vec![1200.0, 0.4]);
+        assert_eq!(t.instrument, "saw(@pitch)", "instrument keeps only the generator");
+        // Emitted exactly once — not doubled by both the instrument and the rack.
+        let emitted = session.to_lace().expect("emit");
+        assert_eq!(emitted.matches("lpf(").count(), 1, "effect emitted twice:\n{emitted}");
+        assert!(emitted.contains("out = saw(@pitch) -> lpf(1200.0, 0.4) -> drive(0.5)"), "{emitted}");
     }
 }
