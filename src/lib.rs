@@ -1,29 +1,31 @@
-pub mod lexer;
-pub mod parser;
-pub mod types;
-pub mod hir;
-pub mod vm;
-pub mod codegen;
+pub mod analysis;
 pub mod audio;
+pub mod codegen;
+pub mod debug;
+pub mod hir;pub mod lexer;
+pub mod module;
+pub mod parser;
+pub mod playback;
+pub mod plugin;
 pub mod runtime;
 pub mod stdlib;
-pub mod module;
-pub mod plugin;
-pub mod debug;
-pub mod analysis;
-pub mod playback;
+pub mod types;
+pub mod vm;
+pub use audio::{AudioConfig, AudioEngine, NodeId, Processor, SignalGraph};
+pub use codegen::{compile, CompileError};
+pub use hir::{DefId, HirExpr, HirProgram};
 
 pub use lexer::{Lexer, Token, TokenKind};
+pub use module::{ModuleEntry, ModuleError, ModuleLoader};
 pub use parser::{ast, error, Parser};
+pub use plugin::{
+    inspect_package, DeviceKind, DeviceSchema, InspectError, PackageManifest, ParamSchema,
+};
+pub use runtime::{Builtins, Context, PatternEvaluator};
+pub use stdlib::{
+    Adsr, Delay, Hpf, Lpf, Mixer, Noise, PitchShift, Reverb, Saw, Sine, Square, Svf, Triangle,};
 pub use types::{Type, TypeEnv, TypeError, TypeScheme};
-pub use hir::{HirProgram, HirExpr, DefId};
-pub use vm::{VM, Value, Chunk, RuntimeError};
-pub use codegen::{compile, CompileError};
-pub use audio::{AudioEngine, AudioConfig, SignalGraph, NodeId, Processor};
-pub use runtime::{Context, PatternEvaluator, Builtins};
-pub use stdlib::{Saw, Sine, Square, Triangle, Noise, Lpf, Hpf, Svf, Adsr, Delay, Reverb, Mixer, PitchShift};
-pub use module::{ModuleLoader, ModuleEntry, ModuleError};
-pub use plugin::{inspect_package, DeviceKind, DeviceSchema, PackageManifest, ParamSchema, InspectError};
+pub use vm::{Chunk, RuntimeError, Value,VM};
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -105,12 +107,11 @@ fn source_to_chunk(source: &str, base_path: Option<PathBuf>) -> Result<Chunk, Re
             parse_result.errors.iter()
                 .map(|e| format!("{}", e))   // Display, not Debug — includes line:col
                 .collect::<Vec<_>>()
-                .join("; ")
+                .join("; "),
         ));
     }
-    let ast = parse_result.ast.ok_or_else(|| {
-        RenderError::Parser("failed to parse program".to_string())
-    })?;
+    let ast = parse_result.ast.ok_or_else(||
+        RenderError::Parser("failed to parse program".to_string()))?;
 
     let mut lower_ctx = match base_path {
         Some(ref p) => hir::lower::LowerCtx::with_module_loader(p.clone()),
@@ -121,7 +122,7 @@ fn source_to_chunk(source: &str, base_path: Option<PathBuf>) -> Result<Chunk, Re
             errs.iter()
                 .map(|e| format!("{}", e))   // Display, not Debug — includes line:col
                 .collect::<Vec<_>>()
-                .join("; ")
+                .join("; "),
         )
     })?;
 
@@ -245,7 +246,7 @@ where
     let source = std::fs::read_to_string(file_path).map_err(RenderError::Io)?;
     let base_path = file_path.parent().unwrap_or(Path::new(".")).to_path_buf();
     let chunk = source_to_chunk(&source, Some(base_path.clone()))?;
-    render_chunk_with_callback(&chunk, config, Some(base_path), include_scheduled_tail, &mut on_block)
+    render_chunk_with_callback(&chunk, config, Some(base_path), include_scheduled_tail, &mut on_block,)
 }
 
 /// Render in-memory source (imports anchored to `base_path`) and stream the
@@ -273,7 +274,60 @@ where
 {
     let base = base_path.into();
     let chunk = source_to_chunk(source, Some(base.clone()))?;
-    render_chunk_with_callback(&chunk, config, Some(base), include_scheduled_tail, &mut on_block)
+    render_chunk_with_callback(&chunk, config, Some(base), include_scheduled_tail, &mut on_block,
+    )
+}
+
+/// Compile and execute Lovelace source into its configured audio engine without
+/// rendering any samples.
+///
+/// This is the live counterpart to the render helpers: it runs the exact same
+/// parser, compiler, VM, graph construction, track routing, and plugin setup,
+/// then transfers ownership of the persistent engine to the caller. Scheduled
+/// events are intentionally retained so a live host can capture their routing
+/// metadata before calling [`AudioEngine::clear_timeline`].
+pub fn prepare_audio_engine(
+    source: &str,
+    config: &RenderConfig,
+) -> Result<AudioEngine, RenderError> {
+    let chunk = source_to_chunk(source, None)?;
+    prepare_chunk_audio_engine(&chunk, config, None)
+}
+
+/// Compile an in-memory Lovelace program into a persistent audio engine while
+/// resolving imports relative to `base_path`.
+pub fn prepare_audio_engine_with_base<P: Into<PathBuf>>(
+    source: &str,
+    base_path: P,
+    config: &RenderConfig,
+) -> Result<AudioEngine, RenderError> {
+    let base = base_path.into();
+    let chunk = source_to_chunk(source, Some(base.clone()))?;
+    prepare_chunk_audio_engine(&chunk, config, Some(base))
+}
+
+fn prepare_chunk_audio_engine(
+    chunk: &Chunk,
+    config: &RenderConfig,
+    base_path: Option<PathBuf>,
+) -> Result<AudioEngine, RenderError> {
+    let audio_config = AudioConfig {
+        sample_rate: config.sample_rate,
+        block_size: 256,
+        channels: config.channels,
+        max_voices: 64,
+    };
+    let mut vm = VM::new().with_audio(audio_config);
+    vm.set_random_seed(config.rng_seed.unwrap_or(DEFAULT_RNG_SEED));
+    if let Some(base) = base_path {
+        vm = vm.with_base_path(base);
+    }
+    vm.run(chunk)?;
+    let mut audio = vm.audio.take().ok_or_else(|| {
+        RenderError::Runtime(RuntimeError::new("program did not configure audio"))
+    })?;
+    select_render_output_node(&mut audio);
+    Ok(audio)
 }
 
 fn select_render_output_node(audio: &mut AudioEngine) {
@@ -366,7 +420,7 @@ fn render_chunk_to_samples(
     render_chunk_with_callback(chunk, config, base_path, include_scheduled_tail, &mut |block| {
         output.extend_from_slice(block);
         true
-    })?;
+    },)?;
     Ok(output)
 }
 
@@ -377,7 +431,7 @@ pub fn render<P: AsRef<Path>>(
     config: RenderConfig,
 ) -> Result<(), RenderError> {
     let samples = render_to_samples(source, &config)?;
-    write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16)?;
+    write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16,)?;
     Ok(())
 }
 
@@ -391,7 +445,7 @@ pub fn render_file<P: AsRef<Path>, Q: AsRef<Path>>(
     config: RenderConfig,
 ) -> Result<(), RenderError> {
     let samples = render_file_to_samples(&file_path, &config)?;
-    write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16)?;
+    write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16,)?;
     Ok(())
 }
 
@@ -442,7 +496,7 @@ pub fn write_wav<P: AsRef<Path>>(
 
 #[cfg(test)]
 mod tests {
-    use super::write_wav;
+    use super::{prepare_audio_engine,write_wav, RenderConfig};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -521,5 +575,43 @@ mod tests {
 
         assert_eq!(streamed.len(), full.len(), "streamed length differs");
         assert_eq!(streamed, full, "streamed samples are not bit-identical");
+    }
+
+    #[test]
+    fn live_note_matches_scheduled_note_through_effect_chain() {
+        let src = "synth S = saw(@pitch) -> lpf(1400hz, 0.45) -> drive(0.65)\n\
+                   pattern p { A4:4 }\n\
+                   track t { S plays p }\n\
+                   section m { t }\n\
+                   song s { section m { t } }\n\
+                   play(s)\n";
+        let cfg = RenderConfig {
+            sample_rate: 44_100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: Some(77),
+};
+
+        let mut scheduled = prepare_audio_engine(src, &cfg).expect("prepare scheduled engine");
+        let templates = scheduled.capture_note_templates();
+        assert_eq!(
+            templates.len(),
+            1,
+            "fixture must expose one unambiguous target"
+        );
+        let template = templates[0];
+        let mut scheduled_block = vec![0.0; 256 * 2];
+        scheduled.process(&mut scheduled_block);
+
+        let mut live = prepare_audio_engine(src, &cfg).expect("prepare live engine");
+        live.clear_timeline();
+        let _handle = live.note_on_now(69, 0.8, 0.0, template);
+        let mut live_block = vec![0.0; 256 * 2];
+        live.process(&mut live_block);
+
+        assert_eq!(
+            live_block, scheduled_block,
+            "live dispatch must traverse the exact scheduled graph/effect path",
+        );
     }
 }

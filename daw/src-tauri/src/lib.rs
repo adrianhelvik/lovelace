@@ -320,6 +320,84 @@ fn transport_set_loop(
     engine.set_loop(enabled, to_offset(start_beat), to_offset(end_beat))
 }
 
+/// Compile the selected track into the same persistent native graph used by
+/// scheduled playback, then atomically publish it to the output callback.
+/// Parsing, VM execution, plugin loading, and graph construction all happen on
+/// a blocking worker; the callback only swaps an already-prepared engine.
+#[tauri::command]
+async fn preview_prepare(
+    session: Session,
+    track_id: u32,
+    client_id: u64,
+    generation: u64,
+    engine: State<'_, AudioEngine>,
+) -> Result<(), String> {
+    let sender = engine.preview_sender();
+    sender.prepare_requested(client_id.clone(), generation)?;
+
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        let mut preview_session = session.for_note_preview(track_id)?;
+        apply_plugin_imports(&mut preview_session);
+        let source = preview_session.to_lace().map_err(|e| e.to_string())?;
+        let config = lovelace::RenderConfig {
+            sample_rate: SAMPLE_RATE as f64,
+            duration_seconds: 1.0,
+            channels: CHANNELS as usize,
+            rng_seed: None,
+        };
+        let core =
+            lovelace::prepare_audio_engine_with_base(&source, plugins::plugins_dir(), &config)
+                .map_err(|e| format!("preview compile: {e}"))?;
+        audio::PreparedPreview::from_engine(core)
+    })
+    .await
+    .map_err(|e| format!("preview preparation join: {e}"))??;
+
+    sender.swap(client_id, generation, prepared)
+}
+
+#[tauri::command]
+fn preview_set_sounding(
+    client_id: u64,
+    generation: u64,
+    notes: Vec<audio::PreviewNote>,
+    engine: State<'_, AudioEngine>,
+) -> Result<(), String> {
+    engine
+        .preview_sender()
+        .set_sounding(client_id, generation, notes)
+}
+
+#[tauri::command]
+fn preview_set_bend(
+    client_id: u64,
+    generation: u64,
+    semitones: f32,
+    engine: State<'_, AudioEngine>,
+) -> Result<(), String> {
+    engine
+        .preview_sender()
+        .pitch_bend(client_id, generation, semitones)
+}
+
+#[tauri::command]
+fn preview_stop_all(
+    client_id: u64,
+    generation: u64,
+    engine: State<'_, AudioEngine>,
+) -> Result<(), String> {
+    engine.preview_sender().stop_all(client_id, generation)
+}
+
+#[tauri::command]
+fn preview_dispose(
+    client_id: u64,
+    generation: u64,
+    engine: State<'_, AudioEngine>,
+) -> Result<(), String> {
+    engine.preview_sender().dispose(client_id, generation)
+}
+
 /// Write the session out as a Standard MIDI File (format 1).
 #[tauri::command]
 fn export_midi(session: Session, path: String) -> Result<(), String> {
@@ -754,6 +832,11 @@ pub fn run() {
             transport_stop,
             transport_seek,
             transport_set_loop,
+            preview_prepare,
+            preview_set_sounding,
+            preview_set_bend,
+            preview_stop_all,
+            preview_dispose,
             bounce_session,
             export_stems,
             analyze_levels,

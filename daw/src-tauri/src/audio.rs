@@ -1,9 +1,13 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use crossbeam_channel::{
+    Receiver as PreviewReceiver, Sender as PreviewChannelSender,
+    TryRecvError as PreviewTryRecvError, TrySendError as PreviewTrySendError,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
@@ -18,6 +22,461 @@ const POSITION_INTERVAL_MS: u64 = 1000 / POSITION_HZ;
 
 pub const SAMPLE_RATE: u32 = 44_100;
 pub const CHANNELS: u16 = 2;
+const PREVIEW_BLOCK_FRAMES: usize = 256;
+const PREVIEW_BLOCK_SAMPLES: usize = PREVIEW_BLOCK_FRAMES * CHANNELS as usize;
+const PREVIEW_RETIRED_CAPACITY: usize = 8;
+const PREVIEW_CLIENT_CAPACITY: usize = 8;
+
+/// One currently sounding piano-roll note. The frontend sends a complete set;
+/// the callback computes the note-on/note-off/update diff at a block boundary.
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewNote {
+    pub pitch: u8,
+    pub velocity: f64,
+    pub pan: f32,
+}
+
+#[derive(Clone, Copy)]
+struct PreviewNoteSet([Option<PreviewNote>; 128]);
+
+impl PreviewNoteSet {
+    fn from_notes(notes: Vec<PreviewNote>) -> Result<Self, String> {
+        let mut set = [None; 128];
+        for note in notes {
+            if note.pitch > 127 || !note.velocity.is_finite() || !note.pan.is_finite() {
+                return Err(
+                    "preview notes require MIDI pitches 0..127 and finite velocity/pan".into(),
+                );
+            }
+            set[note.pitch as usize] = Some(PreviewNote {
+                velocity: note.velocity.clamp(0.0, 1.0),
+                pan: note.pan.clamp(-1.0, 1.0),
+                ..note
+            });
+        }
+        Ok(Self(set))
+    }
+}
+
+/// Fully compiled preview graph produced away from the audio callback.
+pub struct PreparedPreview {
+    engine: lovelace::AudioEngine,
+    template: lovelace::audio::NoteTemplate,
+}
+
+impl PreparedPreview {
+    /// Capture the one deterministic seed note before clearing its timeline.
+    /// More or fewer templates means preparation did not isolate one track, so
+    /// publishing that graph would make live-note routing ambiguous.
+    pub fn from_engine(mut engine: lovelace::AudioEngine) -> Result<Self, String> {
+        let templates = engine.capture_note_templates();
+        if templates.len() != 1 {
+            return Err(format!(
+                "preview preparation expected exactly one note template, found {}",
+                templates.len()
+            ));
+        }
+        let template = templates[0];
+        engine.clear_timeline();
+        Ok(Self { engine, template })
+    }
+}
+
+enum PreviewCmd {
+    PrepareRequested {
+        client_id: u64,
+        generation: u64,
+    },
+    Swap {
+        client_id: u64,
+        generation: u64,
+        prepared: PreparedPreview,
+    },
+    SetSounding {
+        client_id: u64,
+        generation: u64,
+        notes: PreviewNoteSet,
+    },
+    PitchBend {
+        client_id: u64,
+        generation: u64,
+        semitones: f32,
+    },
+    StopAll {
+        client_id: u64,
+        generation: u64,
+    },
+    Dispose {
+        client_id: u64,
+        generation: u64,
+    },
+}
+
+#[derive(Clone)]
+pub struct PreviewSender(PreviewChannelSender<PreviewCmd>);
+
+impl PreviewSender {
+    fn send(&self, cmd: PreviewCmd) -> Result<(), String> {
+        self.0
+            .try_send(cmd)
+            .map_err(|e| format!("preview command queue: {e}"))
+    }
+
+    pub fn prepare_requested(&self, client_id: u64, generation: u64) -> Result<(), String> {
+        self.send(PreviewCmd::PrepareRequested {
+            client_id,
+            generation,
+        })
+    }
+
+    pub fn swap(
+        &self,
+        client_id: u64,
+        generation: u64,
+        prepared: PreparedPreview,
+    ) -> Result<(), String> {
+        self.send(PreviewCmd::Swap {
+            client_id,
+            generation,
+            prepared,
+        })
+    }
+
+    pub fn set_sounding(
+        &self,
+        client_id: u64,
+        generation: u64,
+        notes: Vec<PreviewNote>,
+    ) -> Result<(), String> {
+        let notes = PreviewNoteSet::from_notes(notes)?;
+        self.send(PreviewCmd::SetSounding {
+            client_id,
+            generation,
+            notes,
+        })
+    }
+
+    pub fn pitch_bend(
+        &self,
+        client_id: u64,
+        generation: u64,
+        semitones: f32,
+    ) -> Result<(), String> {
+        if !semitones.is_finite() {
+            return Err("preview pitch bend must be finite".into());
+        }
+        self.send(PreviewCmd::PitchBend {
+            client_id,
+            generation,
+            semitones,
+        })
+    }
+
+    pub fn stop_all(&self, client_id: u64, generation: u64) -> Result<(), String> {
+        self.send(PreviewCmd::StopAll {
+            client_id,
+            generation,
+        })
+    }
+
+    pub fn dispose(&self, client_id: u64, generation: u64) -> Result<(), String> {
+        self.send(PreviewCmd::Dispose {
+            client_id,
+            generation,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ActivePreviewNote {
+    handle: lovelace::audio::LiveNoteHandle,
+    velocity: f64,
+    pan: f32,
+}
+
+struct PreviewGraph {
+    client_id: u64,
+    generation: u64,
+    engine: lovelace::AudioEngine,
+    template: lovelace::audio::NoteTemplate,
+    active: [Option<ActivePreviewNote>; 128],
+    block: [f32; PREVIEW_BLOCK_SAMPLES],
+    block_cursor: usize,
+}
+
+impl PreviewGraph {
+    fn new(client_id: u64, generation: u64, prepared: PreparedPreview) -> Self {
+        Self {
+            client_id,
+            generation,
+            engine: prepared.engine,
+            template: prepared.template,
+            active: [None; 128],
+            block: [0.0; PREVIEW_BLOCK_SAMPLES],
+            block_cursor: PREVIEW_BLOCK_SAMPLES,
+        }
+    }
+
+    fn matches(&self, client_id: u64, generation: u64) -> bool {
+        self.client_id == client_id && self.generation == generation
+    }
+
+    fn set_sounding(&mut self, notes: PreviewNoteSet) {
+        for pitch in 0..self.active.len() {
+            let next = notes.0[pitch];
+            let changed = match (self.active[pitch], next) {
+                (Some(active), Some(note)) => {
+                    active.velocity != note.velocity || active.pan != note.pan
+                }
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if changed {
+                if let Some(active) = self.active[pitch].take() {
+                    self.engine.note_off_now(active.handle);
+                }
+            }
+            if self.active[pitch].is_none() {
+                if let Some(note) = next {
+                    let velocity = note.velocity;
+                    let pan = note.pan;
+                    let handle = self
+                        .engine
+                        .note_on_now(note.pitch, velocity, pan, self.template);
+                    self.active[pitch] = Some(ActivePreviewNote {
+                        handle,
+                        velocity,
+                        pan,
+                    });
+                }
+            }
+        }
+    }
+
+    fn stop_all(&mut self) {
+        self.engine.stop_all_now();
+        self.active.fill(None);
+    }
+
+    fn mix_into(&mut self, output: &mut [f32]) {
+        let mut written = 0;
+        while written < output.len() {
+            if self.block_cursor == self.block.len() {
+                self.engine.process(&mut self.block);
+                self.block_cursor = 0;
+            }
+            let available = self.block.len() - self.block_cursor;
+            let count = available.min(output.len() - written);
+            for i in 0..count {
+                output[written + i] += self.block[self.block_cursor + i];
+            }
+            self.block_cursor += count;
+            written += count;
+        }
+    }
+}
+
+/// Callback-owned preview command processor and fixed-block sample adapter.
+/// No audio hardware is involved, so generation, diff, and mixing behavior can
+/// be exercised directly in unit tests.
+struct PreviewMixer {
+    rx: PreviewReceiver<PreviewCmd>,
+    desired: Vec<(u64, u64)>,
+    graphs: Vec<PreviewGraph>,
+    pending: Option<PreviewCmd>,
+    retire_tx: PreviewChannelSender<lovelace::AudioEngine>,
+}
+
+impl PreviewMixer {
+    fn new(
+        rx: PreviewReceiver<PreviewCmd>,
+        retire_tx: PreviewChannelSender<lovelace::AudioEngine>,
+    ) -> Self {
+        Self {
+            rx,
+            desired: Vec::with_capacity(PREVIEW_CLIENT_CAPACITY),
+            graphs: Vec::with_capacity(PREVIEW_CLIENT_CAPACITY),
+            pending: None,
+            retire_tx,
+        }
+    }
+
+    fn desired_generation(&self, client_id: u64) -> Option<u64> {
+        self.desired
+            .iter()
+            .find_map(|(id, generation)| (*id == client_id).then_some(*generation))
+    }
+
+    fn retire(&self, engine: lovelace::AudioEngine) -> Result<(), lovelace::AudioEngine> {
+        match self.retire_tx.try_send(engine) {
+            Ok(()) => Ok(()),
+            Err(
+                PreviewTrySendError::Full(engine)
+                | PreviewTrySendError::Disconnected(engine),
+            ) => Err(engine),
+        }
+    }
+
+    /// Returns the command unchanged when bounded retirement backpressure means
+    /// it must be retried next callback instead of dropping a graph on this one.
+    fn apply(&mut self, cmd: PreviewCmd) -> Option<PreviewCmd> {
+        match cmd {
+            PreviewCmd::PrepareRequested {
+                client_id,
+                generation,
+            } => match self.desired.iter_mut().find(|(id, _)| *id == client_id) {
+                Some((_, current)) if generation >= *current => {
+                    *current = generation;
+                    if let Some(graph) = self
+                        .graphs
+                        .iter_mut()
+                        .find(|graph| graph.client_id == client_id)
+                    {
+                        if !graph.matches(client_id, generation) {
+                            graph.stop_all();
+                        }
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    self.desired.push((client_id, generation));
+                }
+            },
+            PreviewCmd::Swap {
+                client_id,
+                generation,
+                prepared,
+            } => {
+                if self.desired_generation(client_id) != Some(generation) {
+                    if let Err(engine) = self.retire(prepared.engine) {
+                        return Some(PreviewCmd::Swap {
+                            client_id,
+                            generation,
+                            prepared: PreparedPreview {
+                                engine,
+                                template: prepared.template,
+                            },
+                        });
+                    }
+                    return None;
+                }
+
+                if let Some(index) = self
+                    .graphs
+                    .iter()
+                    .position(|graph| graph.client_id == client_id)
+                {
+                    let mut old = self.graphs.remove(index);
+                    old.stop_all();
+                    if let Err(engine) = self.retire(old.engine) {
+                        old.engine = engine;
+                        self.graphs.insert(index, old);
+                        return Some(PreviewCmd::Swap {
+                            client_id,
+                            generation,
+                            prepared,
+                        });
+                    }
+                }
+                self.graphs
+                    .push(PreviewGraph::new(client_id, generation, prepared));
+            }
+            PreviewCmd::SetSounding {
+                client_id,
+                generation,
+                notes,
+            } => {
+                if let Some(graph) = self
+                    .graphs
+                    .iter_mut()
+                    .find(|graph| graph.matches(client_id, generation))
+                {
+                    graph.set_sounding(notes);
+                }
+            }
+            PreviewCmd::PitchBend {
+                client_id,
+                generation,
+                semitones,
+            } => {
+                if let Some(graph) = self
+                    .graphs
+                    .iter_mut()
+                    .find(|graph| graph.matches(client_id, generation))
+                {
+                    graph.engine.pitch_bend_now(semitones);
+                }
+            }
+            PreviewCmd::StopAll {
+                client_id,
+                generation,
+            } => {
+                if let Some(graph) = self
+                    .graphs
+                    .iter_mut()
+                    .find(|graph| graph.matches(client_id, generation))
+                {
+                    graph.stop_all();
+                }
+            }
+            PreviewCmd::Dispose {
+                client_id,
+                generation,
+            } => {
+                if self.desired_generation(client_id) == Some(generation) {
+                    if let Some(index) = self
+                        .graphs
+                        .iter()
+                        .position(|graph| graph.client_id == client_id)
+                    {
+                        let mut graph = self.graphs.remove(index);
+                        graph.stop_all();
+                        if let Err(engine) = self.retire(graph.engine) {
+                            graph.engine = engine;
+                            self.graphs.insert(index, graph);
+                            return Some(PreviewCmd::Dispose {
+                                client_id,
+                                generation,
+                            });
+                        }
+                    }
+                    if let Some(index) = self.desired.iter().position(|(id, _)| *id == client_id) {
+                        self.desired.swap_remove(index);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn drain_commands(&mut self) {
+        if let Some(cmd) = self.pending.take() {
+            if let Some(cmd) = self.apply(cmd) {
+                self.pending = Some(cmd);
+                return;
+            }
+        }
+        loop {
+            match self.rx.try_recv() {
+                Ok(cmd) => {
+                    if let Some(cmd) = self.apply(cmd) {
+                        self.pending = Some(cmd);
+                        break;
+                    }
+                }
+                Err(PreviewTryRecvError::Empty | PreviewTryRecvError::Disconnected) => break,
+            }
+        }
+    }
+
+    fn mix_into(&mut self, output: &mut [f32]) {
+        self.drain_commands();
+        for graph in &mut self.graphs {
+            graph.mix_into(output);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -167,6 +626,7 @@ enum Cmd {
 
 pub struct AudioEngine {
     cmd: Mutex<Sender<Cmd>>,
+    preview: PreviewSender,
     /// Monotonic counter identifying the current playback "epoch". Bumped
     /// whenever a new play/stop/swap supersedes an in-flight streaming render so
     /// the background render thread can notice it is stale and cancel promptly
@@ -313,11 +773,15 @@ impl AudioEngine {
     pub fn new(app: AppHandle, monitor: Arc<MonitorBus>) -> Result<Self, String> {
         let shared = Arc::new(Shared::default());
         let (tx, rx) = mpsc::channel::<Cmd>();
+        // Preview control is intentionally bounded: pointer scrubbing can emit
+        // faster than an overloaded device callback drains, and an unbounded
+        // queue would turn input latency into steadily-growing memory usage.
+        let (preview_tx, preview_rx) = crossbeam_channel::bounded::<PreviewCmd>(256);
 
         let ctrl_shared = shared.clone();
         let ctrl_app = app.clone();
         std::thread::spawn(move || {
-            if let Err(e) = audio_control_loop(rx, ctrl_shared, ctrl_app.clone(), monitor) {
+            if let Err(e) = audio_control_loop(rx, preview_rx, ctrl_shared, ctrl_app.clone(), monitor) {
                 let _ = ctrl_app.emit("transport://error", e);
             }
         });
@@ -329,8 +793,13 @@ impl AudioEngine {
 
         Ok(Self {
             cmd: Mutex::new(tx),
+            preview: PreviewSender(preview_tx),
             render_generation: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    pub fn preview_sender(&self) -> PreviewSender {
+        self.preview.clone()
     }
 
     fn send(&self, cmd: Cmd) -> Result<(), String> {
@@ -430,6 +899,7 @@ impl AudioEngine {
 
 fn audio_control_loop(
     rx: mpsc::Receiver<Cmd>,
+    preview_rx: PreviewReceiver<PreviewCmd>,
     shared: Arc<Shared>,
     app: AppHandle,
     monitor: Arc<MonitorBus>,
@@ -446,6 +916,12 @@ fn audio_control_loop(
     };
 
     let cb_shared = shared.clone();
+    // Graph destruction and plugin unloads are not callback-safe. A bounded
+    // handoff lets the callback relinquish obsolete graphs without blocking;
+    // backpressure simply defers the swap/dispose command to the next block.
+    let (retire_tx, retire_rx) = crossbeam_channel::bounded(PREVIEW_RETIRED_CAPACITY);
+    std::thread::spawn(move || while retire_rx.recv().is_ok() {});
+    let mut preview_mixer = PreviewMixer::new(preview_rx, retire_tx);
     // The monitor reader (resampler state) is owned by this one output callback.
     // It mixes the live input into `data` on top of whatever playback wrote —
     // so monitoring is audible even with the transport stopped (sprint 575).
@@ -455,7 +931,9 @@ fn audio_control_loop(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 audio_callback(&cb_shared, data);
+                preview_mixer.mix_into(data);
                 monitor_reader.mix_into(data, CHANNELS as usize);
+                finalize_output(&cb_shared, data);
             },
             |err| eprintln!("cpal stream error: {err}"),
             None,
@@ -611,9 +1089,6 @@ fn update_level(slot: &AtomicU32, block_peak: f32) {
 fn audio_callback(shared: &Shared, data: &mut [f32]) {
     if shared.state.load(Ordering::Acquire) != STATE_PLAYING {
         data.fill(0.0);
-        // Keep the meter decaying toward zero while stopped/paused.
-        update_level(&shared.level_l, 0.0);
-        update_level(&shared.level_r, 0.0);
         return;
     }
 
@@ -763,8 +1238,14 @@ fn audio_callback(shared: &Shared, data: &mut [f32]) {
             shared.cursor.store(cur, Ordering::Release);
         }
     }
+}
 
-    // Meter: block peak per channel (data is interleaved, CHANNELS == 2).
+/// Apply the final safety clamp and meter after transport, preview, and monitor
+/// have all been summed. Keeping this last makes the three sources symmetric.
+fn finalize_output(shared: &Shared, data: &mut [f32]) {
+    for sample in data.iter_mut() {
+        *sample = sample.clamp(-1.0, 1.0);
+    }
     let mut peak_l = 0.0_f32;
     let mut peak_r = 0.0_f32;
     for frame in data.chunks_exact(2) {
@@ -821,6 +1302,97 @@ fn emit_state(app: &AppHandle, shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_prepared_preview() -> PreparedPreview {
+        let engine = lovelace::AudioEngine::new(lovelace::audio::AudioConfig {
+            sample_rate: SAMPLE_RATE as f64,
+            block_size: PREVIEW_BLOCK_FRAMES,
+            channels: CHANNELS as usize,
+            max_voices: 16,
+        });
+        PreparedPreview {
+            engine,
+            template: lovelace::audio::NoteTemplate::default(),
+        }
+    }
+
+    fn test_preview_mixer() -> (
+        PreviewChannelSender<PreviewCmd>,
+        PreviewMixer,
+        PreviewReceiver<lovelace::AudioEngine>,
+    ) {
+        let (tx, rx) = crossbeam_channel::bounded(32);
+        let (retire_tx, retire_rx) = crossbeam_channel::bounded(PREVIEW_RETIRED_CAPACITY);
+        (tx, PreviewMixer::new(rx, retire_tx), retire_rx)
+    }
+
+    #[test]
+    fn preview_mixer_renders_immediate_native_notes() {
+        let (tx, mut mixer, _retire_rx) = test_preview_mixer();
+        tx.send(PreviewCmd::PrepareRequested {
+            client_id: 1,
+            generation: 1,
+        })
+        .unwrap();
+        tx.send(PreviewCmd::Swap {
+            client_id: 1,
+            generation: 1,
+            prepared: test_prepared_preview(),
+        })
+        .unwrap();
+        tx.send(PreviewCmd::SetSounding {
+            client_id: 1,
+            generation: 1,
+            notes: PreviewNoteSet::from_notes(vec![PreviewNote {
+                pitch: 69,
+                velocity: 0.8,
+                pan: 0.0,
+            }])
+            .unwrap(),
+        })
+        .unwrap();
+
+        let mut output = [0.0; PREVIEW_BLOCK_SAMPLES];
+        mixer.mix_into(&mut output);
+        assert!(output.iter().any(|sample| sample.abs() > 1e-6));
+    }
+
+    #[test]
+    fn preview_mixer_rejects_stale_graphs_and_keeps_clients_independent() {
+        let (tx, mut mixer, _retire_rx) = test_preview_mixer();
+        for client_id in [11, 22] {
+            tx.send(PreviewCmd::PrepareRequested {
+                client_id,
+                generation: 2,
+            })
+            .unwrap();
+            tx.send(PreviewCmd::Swap {
+                client_id,
+                generation: 1,
+                prepared: test_prepared_preview(),
+            })
+            .unwrap();
+            tx.send(PreviewCmd::Swap {
+                client_id,
+                generation: 2,
+                prepared: test_prepared_preview(),
+            })
+            .unwrap();
+        }
+        let mut output = [0.0; PREVIEW_BLOCK_SAMPLES];
+        mixer.mix_into(&mut output);
+        assert_eq!(mixer.graphs.len(), 2);
+        assert!(mixer.graphs.iter().all(|graph| graph.generation == 2));
+
+        tx.send(PreviewCmd::Dispose {
+            client_id: 11,
+            generation: 2,
+        })
+        .unwrap();
+        mixer.mix_into(&mut output);
+        assert_eq!(mixer.graphs.len(), 1);
+        assert_eq!(mixer.graphs[0].client_id, 22);
+    }
 
     fn playing_shared(buffer: Vec<f32>) -> Shared {
         let s = Shared::default();

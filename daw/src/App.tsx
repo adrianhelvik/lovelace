@@ -324,8 +324,8 @@ export default function App() {
   const [midiInputs, setMidiInputs] = createSignal<string[]>([]);
   const [midiInputPort, setMidiInputPort] = createSignal<string | null>(null);
   const [midiActive, setMidiActive] = createSignal(false);
-  // The App-owned preview voice bank for live MIDI play (separate from the piano
-  // roll's own, which only sounds while that view is open).
+  // The App-owned native preview graph for live MIDI play (separate from the
+  // piano roll's scrub client, so both can sound without stealing ownership).
   const midiPreview = createNotePreview();
   // The open piano roll registers its live-MIDI handler here (sprint 589); the
   // App forwards events to it only when no track is armed (armed recording wins).
@@ -390,13 +390,13 @@ export default function App() {
   }
   void refreshMidiInputs();
 
-  /** Point the live-MIDI preview at the armed track's instrument, so played
-   *  notes take its osc/filter/envelope (re-runs when the instrument changes). */
+  /** Prepare the armed track's exact native graph for live MIDI, including its
+   * inserts, sends, buses, and master effects. */
   createEffect(() => {
     const s = session();
     const id = armedTrackId();
     const tr = id != null ? s?.tracks.find((t) => t.id === id) : undefined;
-    midiPreview.setInstrument(tr?.instrument ?? "");
+    if (s && tr) midiPreview.setTrack(s, tr.id);
   });
 
   /** Open the MIDI port while a track is armed OR the piano roll is open
@@ -6695,6 +6695,8 @@ export default function App() {
                     pixelsPerBeat={pixelsPerBeat()}
                     trackColor={resolveTrackColor(info().trackIdx)}
                     instrument={session()?.tracks[info().trackIdx]?.instrument}
+                    session={session()}
+                    trackId={session()?.tracks[info().trackIdx]?.id}
                     onTweakInstrument={(expr) => {
                       const id = session()?.tracks[info().trackIdx]?.id;
                       if (id != null) handleTweakInstrument(id, expr);

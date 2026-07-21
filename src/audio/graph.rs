@@ -146,6 +146,14 @@ pub trait Processor: Send {
     /// Release a note on this processor. Default: ignore.
     fn note_off(&mut self, _pitch: u8) {}
 
+    /// Apply a pitch bend, expressed as a signed semitone offset, to active
+    /// voices and retain it for notes triggered afterwards. Default: ignore.
+    fn pitch_bend(&mut self, _semitones: f32) {}
+
+    /// Release every currently held voice while preserving its normal release
+    /// envelope. Default: ignore.
+    fn stop_all(&mut self) {}
+
     /// The processor's stereo (L, R) output from the most recent `process`
     /// block, if it maintains a genuine stereo image internally. Default: `None`
     /// (mono processors expose their single output through the graph node buffer

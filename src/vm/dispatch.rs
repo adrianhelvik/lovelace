@@ -5843,13 +5843,15 @@ impl VM {
                     // `|> volume/pan/<fx>`) is routed through that strip; a bare
                     // sample keeps the legacy direct-to-master one-shot path.
                     // See DAW sprint 565.
+                    let sample = value.as_sample().map(|sample| sample.data.clone());
                     let strip = match &value {
                         Value::Sample(s) if !s.strip.is_identity() => Some(s.strip.clone()),
                         _ => None,
                     };
                     if let Some(audio) = &mut self.audio {
-                        match strip {
-                            Some(spec) => {
+                        match (sample, strip) {
+                            (Some(sample),
+                            Some(spec)) => {
                                 // Clone the referenced insert processors out of the
                                 // graph into an owned chain the one-shot can run.
                                 let inserts: Vec<Box<dyn crate::audio::graph::Processor>> = spec
@@ -5863,15 +5865,18 @@ impl VM {
                                     })
                                     .collect();
                                 audio.schedule_oneshot_with_strip(
-                                    value.clone(),
+                                    sample,
                                     beat,
                                     spec.volume,
                                     spec.pan,
                                     inserts,
                                 );
                             }
-                            None => {
-                                audio.schedule_oneshot(value.clone(), beat);
+                            (Some(sample),
+                            None) => {
+                                audio.schedule_oneshot(sample, beat);
+                            }
+                            (None, _) => {
                             }
                         }
                     }

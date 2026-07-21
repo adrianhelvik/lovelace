@@ -1848,6 +1848,7 @@ name = "lovelace-daw"
 version = "0.0.0"
 dependencies = [
  "cpal",
+ "crossbeam-channel",
  "lovelace",
  "midir",
  "serde",

@@ -8,6 +8,31 @@ use std::collections::BinaryHeap;
 
 use super::voice::{VoiceId, Waveform};
 
+/// Copyable routing and synthesis settings for triggering a note outside the
+/// scheduled timeline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoteTemplate {
+    /// Waveform used by legacy [`super::VoiceManager`] voices.
+    pub waveform: Waveform,
+    /// Optional ADSR override (attack, decay, sustain, release in seconds).
+    pub adsr: Option<(f64, f64, f32, f64)>,
+    /// Runtime track identity used to select the configured graph/effect path.
+    pub track_id: Option<u32>,
+    /// Optional pitch envelope (start_hz, end_hz, decay_seconds).
+    pub pitch_env: Option<(f64, f64, f64)>,
+}
+
+impl Default for NoteTemplate {
+    fn default() -> Self {
+        Self {
+            waveform: Waveform::default(),
+            adsr: None,
+            track_id: None,
+            pitch_env: None,
+        }
+    }
+}
+
 /// A scheduled event.
 #[derive(Debug, Clone)]
 pub struct ScheduledEvent {
@@ -243,6 +268,66 @@ impl Scheduler {
         !self.events.is_empty()
     }
 
+    /// Capture the note templates represented by pending `NoteOn` events.
+    ///
+    /// Templates are returned in timeline order without consuming the events.
+    /// This lets a prepared engine retain the routing metadata it needs for
+    /// live notes before its scheduled seed events are cleared.
+    pub fn capture_note_templates(&self) -> Vec<NoteTemplate> {
+        let mut note_ons: Vec<_> = self
+            .events
+            .iter()
+            .filter_map(|Reverse(scheduled)| match &scheduled.event {
+                MusicalEvent::NoteOn {
+                    waveform,
+                    adsr,
+                    track_id,
+                    pitch_env,
+                    ..
+                } => Some((
+                    scheduled.time_samples,
+                    NoteTemplate {
+                        waveform: *waveform,
+                        adsr: *adsr,
+                        track_id: *track_id,
+                        pitch_env: *pitch_env,
+                    },
+                )),
+                _ => None,
+            })
+            .collect();
+        note_ons.sort_by_key(|(time_samples, _)| *time_samples);
+        note_ons.into_iter().map(|(_, template)| template).collect()
+    }
+
+    /// Query the first pending note template for a runtime track.
+    pub fn note_template_for_track(&self, track_id: Option<u32>) -> Option<NoteTemplate> {
+        let mut matching: Vec<_> = self
+            .events
+            .iter()
+            .filter_map(|Reverse(scheduled)| match &scheduled.event {
+                MusicalEvent::NoteOn {
+                    waveform,
+                    adsr,
+                    track_id: event_track_id,
+                    pitch_env,
+                    ..
+                } if *event_track_id == track_id => Some((
+                    scheduled.time_samples,
+                    NoteTemplate {
+                        waveform: *waveform,
+                        adsr: *adsr,
+                        track_id: *event_track_id,
+                        pitch_env: *pitch_env,
+                    },
+                )),
+                _ => None,
+            })
+            .collect();
+        matching.sort_by_key(|(time_samples, _)| *time_samples);
+        matching.first().map(|(_, template)| *template)
+    }
+
     /// Clear all scheduled events.
     pub fn clear(&mut self) {
         self.events.clear();
@@ -398,5 +483,46 @@ mod tests {
 
         // At 60 BPM, 1 beat = 1 second = 44100 samples
         assert_eq!(scheduler.beats_to_samples(1.0), 44100);
+    }
+
+    #[test]
+    fn capture_note_templates_is_ordered_and_non_consuming() {
+        let mut scheduler = Scheduler::new(44100.0);
+        let later = NoteTemplate {
+            waveform: Waveform::Square,
+            adsr: Some((0.1, 0.2, 0.3, 0.4)),
+            track_id: Some(9),
+            pitch_env: Some((150.0, 40.0, 0.08)),
+};
+        let earlier = NoteTemplate {
+            waveform: Waveform::Sine,
+            track_id: Some(4),
+            ..NoteTemplate::default()
+        };
+        for (time_samples, pitch, template) in [(200, 64, later), (100, 60, earlier)] {
+            scheduler.schedule(ScheduledEvent {
+                time_samples,
+                event: MusicalEvent::NoteOn {
+                    pitch,
+                    velocity: 0.8,
+                    voice: VoiceId::new(),
+                    waveform: template.waveform,
+                    adsr: template.adsr,
+                    track_id: template.track_id,
+                    pitch_env: template.pitch_env,
+                    pan: None,
+                },
+            });
+        }
+
+        assert_eq!(scheduler.capture_note_templates(), vec![earlier, later]);
+        assert_eq!(scheduler.note_template_for_track(Some(9)), Some(later));
+        assert!(
+            scheduler.has_events(),
+            "capturing templates must not consume events"
+        );
+
+        scheduler.clear();
+        assert!(scheduler.capture_note_templates().is_empty());
     }
 }
