@@ -4890,7 +4890,8 @@ play(s)
         // Emitted exactly once — not doubled by both the instrument and the rack.
         let emitted = session.to_lace().expect("emit");
         assert_eq!(emitted.matches("lpf(").count(), 1, "effect emitted twice:\n{emitted}");
-        assert!(emitted.contains("out = saw(@pitch) -> lpf(1200.0, 0.4) -> drive(0.5)"), "{emitted}");
+        assert!(emitted.contains("out = saw(@pitch)\n"), "{emitted}");
+        assert!(emitted.contains("plays p -> lpf(1200.0, 0.4) -> drive(0.5)"), "{emitted}");
     }
 
     /// PL-000037: a send's gain must be read back, not hardcoded to `None`. The

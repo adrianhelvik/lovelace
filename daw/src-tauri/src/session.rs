@@ -560,14 +560,14 @@ pub struct Track {
     /// Transpose all the track's notes by this many semitones. Default 0.
     #[serde(default)]
     pub transpose: i32,
-    /// Post-instrument effect chain, appended to the synth body as
+    /// Post-voice effect chain, emitted on the track's `plays` expression as
     /// `… -> kind(p1, p2, …)` in declaration order. Used when the track has no
     /// shared `effect_chain_id` (Tier 1.3) — i.e. the track owns its own chain.
     #[serde(default)]
     pub effects: Vec<EffectSpec>,
     /// When set, this track REFERENCES a shared [`EffectChain`]
     /// (`Session.effect_chains`) instead of its own `effects` (Tier 1.3). The
-    /// referenced chain's effects are emitted inline on this track's synth body
+    /// referenced chain's effects are emitted inline on each referencing track
     /// (Lovelace has no shared-chain syntax, so inline emission is the lossless
     /// form), and editing the shared chain updates every referencing track —
     /// edit-once-update-all, like Tier 1.1 patterns. `None` → the track uses its
@@ -1240,26 +1240,6 @@ impl Session {
             ));
         }
 
-        // Graph synths are emitted as standalone declarations, so the normal
-        // generated-synth path cannot append a DAW-owned rack to their `out`.
-        // The isolated preview has one owner, which lets us materialize that
-        // rack into a private copy of the graph without changing the project.
-        let graph_synth_names = self.graph_synth_names();
-        let graph_rack = selected
-            .source_synth
-            .as_deref()
-            .filter(|name| graph_synth_names.contains(*name))
-            .filter(|_| !selected.fx_bypass)
-            .map(|name| {
-                let calls = self
-                    .track_effects(selected)
-                    .iter()
-                    .filter(|effect| effect.enabled)
-                    .map(|effect| effect.to_call(self.time_signature.0 as f64))
-                    .collect::<Vec<_>>();
-                (name.to_string(), calls)
-            });
-
         let parent_id = selected.group_id;
         let mut preview = self.clone();
         preview
@@ -1290,26 +1270,6 @@ impl Session {
                 }
             } else {
                 track.clips.clear();
-            }
-        }
-
-        if let Some((graph_name, rack)) = graph_rack {
-            if !rack.is_empty() {
-                let graph = preview
-                    .graph_synths
-                    .iter_mut()
-                    .find(|graph| graph.name == graph_name)
-                    .ok_or_else(|| format!("preview graph synth {graph_name} not found"))?;
-                for call in rack {
-                    graph.out.push_str(" -> ");
-                    graph.out.push_str(&call);
-                }
-                graph.source = None;
-                graph.modified = true;
-                if let Some(track) = preview.tracks.iter_mut().find(|track| track.id == track_id) {
-                    track.effects.clear();
-                    track.effect_chain_id = None;
-                }
             }
         }
 
@@ -1378,6 +1338,17 @@ impl Session {
             }
         }
         &track.effects
+    }
+
+    /// Render a DAW rack after the runtime's voice pool. Effects inside
+    /// `synth out` would instead be cloned into every voice.
+    fn track_effect_suffix(&self, track: &Track, beats_per_bar: f64) -> String {
+        if track.fx_bypass { return String::new(); }
+        self.track_effects(track)
+            .iter()
+            .filter(|effect| effect.enabled)
+            .map(|effect| format!(" -> {}", effect.to_call(beats_per_bar)))
+            .collect()
     }
 
     /// Tier 4.1: the set of names that are declared by a graph-synth decl —
@@ -1962,14 +1933,7 @@ impl Session {
             if is_pure_audio(t) {
                 continue;
             }
-            let mut body = t.instrument.clone();
-            if !t.fx_bypass {
-                for fx in self.track_effects(t).iter().filter(|fx| fx.enabled) {
-                    body.push_str(" -> ");
-                    body.push_str(&fx.to_call(beats_per_bar));
-                }
-            }
-            buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, body));
+            buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, t.instrument));
         }
 
         // Audio-clip sources: one `sample <id> = <expr>` per distinct source
@@ -2105,10 +2069,11 @@ impl Session {
                 refs.push(pattern_ident(pid));
             }
             buf.push_str(&format!(
-                "track t_{} {{\n  {} plays {}\n}}\n\n",
+                "track t_{} {{\n  {} plays {}{}\n}}\n\n",
                 t.id,
                 synth_ident,
                 refs.join(" >> "),
+                self.track_effect_suffix(t, beats_per_bar),
             ));
         }
 
@@ -2117,10 +2082,11 @@ impl Session {
             let synth_ident = synth_ident_for(t);
             for li in 0..lane_count {
                 buf.push_str(&format!(
-                    "track {} {{\n  {} plays {}\n}}\n\n",
+                    "track {} {{\n  {} plays {}{}\n}}\n\n",
                     lane_ident("t", t.id, li, lane_count),
                     synth_ident,
                     lane_ident("p", t.id, li, lane_count),
+                    self.track_effect_suffix(t, beats_per_bar),
                 ));
             }
         }
@@ -2581,14 +2547,7 @@ impl Session {
             if graph_synth_names.contains(synth_ident.as_str()) {
                 continue;
             }
-            let mut body = t.instrument.clone();
-            if !t.fx_bypass {
-                for fx in self.track_effects(t).iter().filter(|fx| fx.enabled) {
-                    body.push_str(" -> ");
-                    body.push_str(&fx.to_call(beats_per_bar));
-                }
-            }
-            buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, body));
+            buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, t.instrument));
         }
         self.emit_model_graph_synths(&mut buf);
         // Audio-clip sources: one `sample <id> = <expr>` per distinct source
@@ -2659,8 +2618,8 @@ impl Session {
                         lane_pattern_body(lane, seg_total_beats)?
                     ));
                     buf.push_str(&format!(
-                        "track {} {{\n  {} plays {}\n}}\n\n",
-                        tid, synth_ident, pid
+                        "track {} {{\n  {} plays {}{}\n}}\n\n",
+                        tid, synth_ident, pid, self.track_effect_suffix(t, beats_per_bar)
                     ));
                     // Volume / pan / transpose folded into the line. Tier 2.2:
                     // the per-section override (from the covering section) wins
@@ -6141,7 +6100,7 @@ mod tests {
     }
 
     #[test]
-    fn track_effects_appended_to_synth_body() {
+    fn track_effects_emit_after_the_voice_sum() {
         let mut session = three_note_session();
         session.tracks[0].instrument = "saw(@pitch)".into();
         session.tracks[0].effects = vec![
@@ -6150,7 +6109,11 @@ mod tests {
         ];
         let lace = session.to_lace().expect("emit must succeed");
         assert!(
-            lace.contains("out = saw(@pitch) -> lpf(1200.0, 0.4) -> drive(0.5)"),
+            lace.contains("out = saw(@pitch)\n"),
+            "instrument-local chain changed:\n{lace}"
+        );
+        assert!(
+            lace.contains("plays p_1 -> lpf(1200.0, 0.4) -> drive(0.5)"),
             "lace:\n{lace}"
         );
         let result = Parser::parse(&lace);
@@ -6172,8 +6135,8 @@ mod tests {
     #[test]
     fn shared_effect_chain_emits_inline_on_every_referencing_track() {
         // Tier 1.3: two tracks reference ONE shared EffectChain. The emitter
-        // resolves the reference and emits the chain inline on each track's
-        // synth body (Lovelace has no shared-chain syntax — inline is the
+        // resolves the reference and emits the chain inline on each runtime
+        // track (Lovelace has no shared-chain syntax — inline is the
         // lossless emission). The model holds one chain + two refs
         // (edit-once-update-all); the `.lace` text has the chain twice.
         let mut session = three_note_session();
@@ -6196,13 +6159,23 @@ mod tests {
         }];
 
         let lace = session.to_lace().expect("emit");
-        // The shared chain is emitted inline on BOTH tracks' synth bodies.
+        // The synth bodies stay voice-local; the chain follows `plays`.
         assert!(
-            lace.contains("out = saw(@pitch) -> reverb(0.3, 0.5) -> lpf(2000.0, 0.4)"),
-            "chain not inline on track 1:\n{lace}"
+            lace.contains("out = saw(@pitch)\n"),
+            "track 1 instrument changed:\n{lace}"
         );
         assert!(
-            lace.contains("out = square(@pitch) -> reverb(0.3, 0.5) -> lpf(2000.0, 0.4)"),
+            lace.contains("out = square(@pitch)\n"),
+            "track 2 instrument changed:\n{lace}"
+        );
+        assert_eq!(
+            lace.matches("plays p_1 -> reverb(0.3, 0.5) -> lpf(2000.0, 0.4)").count(),
+            1,
+            "chain not inline on track 1:\n{lace}"
+        );
+        assert_eq!(
+            lace.matches("plays p_2 -> reverb(0.3, 0.5) -> lpf(2000.0, 0.4)").count(),
+            1,
             "chain not inline on track 2:\n{lace}"
         );
         // The chain decl appears once in the MODEL (one EffectChain, two refs).
@@ -6494,7 +6467,7 @@ mod tests {
         ];
         let lace = session.to_lace().expect("emit must succeed");
         assert!(
-            lace.contains("out = saw(@pitch) -> lpf(1200.0, 0.4) -> reverb(0.6, 0.5, 0.3)"),
+            lace.contains("plays p_1 -> lpf(1200.0, 0.4) -> reverb(0.6, 0.5, 0.3)"),
             "bypassed effect must not appear in the chain:\n{lace}"
         );
         assert!(!lace.contains("drive("), "drive was bypassed but still emitted:\n{lace}");
@@ -7525,7 +7498,7 @@ mod tests {
             "named synth was not retained:\n{lace}"
         );
         assert!(
-            lace.contains("square(@pitch) -> drive(0.4)"),
+            lace.contains("named_lead plays p_1 -> drive(0.4)"),
             "rack was not retained:\n{lace}"
         );
     }

@@ -10,6 +10,7 @@ import {
   withChainArg,
   withEnvelope,
   withFilterMode,
+  withFilterKeyTracking,
   firstOscFn,
   withOscType,
   waveformPath,
@@ -441,6 +442,29 @@ export default function SynthShape(props: Props): JSX.Element {
                       </div>
                     );
                   })()}
+                </Show>
+                <Show when={props.onChange}>
+                  <label
+                    class="flex items-center gap-1 mt-1 text-[8px] text-(--color-text-muted) uppercase tracking-wide"
+                    title="Keyboard tracking: at 100%, the cutoff doubles for each octave above the root note"
+                  >
+                    <span>key</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      class="flex-1 accent-(--color-accent-bright)"
+                      value={Math.max(0, Math.min(1, f().keyTracking ?? 0))}
+                      aria-label={`Filter keyboard tracking: ${Math.round((f().keyTracking ?? 0) * 100)}%`}
+                      on:input={(e) =>
+                        props.onChange?.(
+                          withFilterKeyTracking(props.expression, e.currentTarget.valueAsNumber),
+                        )
+                      }
+                    />
+                    <span class="w-7 text-right tabular">{Math.round((f().keyTracking ?? 0) * 100)}%</span>
+                  </label>
                 </Show>
               </figure>
             );

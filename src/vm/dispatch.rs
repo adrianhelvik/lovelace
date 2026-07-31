@@ -1038,6 +1038,18 @@ impl VM {
             .unwrap_or(0)
     }
 
+    /// Read a filter key-tracking reference as a MIDI note. Pitch literals are
+    /// preferred; numeric MIDI values and frequency literals are also accepted.
+    fn filter_root_note(value: &Value) -> f64 {
+        match value {
+            Value::Pitch { midi, cents } => *midi as f64 + *cents as f64 / 100.0,
+            Value::Frequency(hz) if hz.is_finite() && *hz > 0.0 => {
+                69.0 + 12.0 * (*hz / 440.0).log2()
+            }
+            _ => value.as_float().filter(|v| v.is_finite()).unwrap_or(60.0),
+        }
+    }
+
     fn parse_freq_qualified(value: &Value) -> Option<(f64, f64)> {
         if let Value::Object(obj) = value {
             let gain = obj.get("value").and_then(Value::as_float)?;
@@ -2569,8 +2581,10 @@ impl VM {
         });
 
         // Filters - these create filter nodes but need to be connected to inputs
-        self.define_native_variadic("lpf", 1, 2, |vm, args| {
+        self.define_native_variadic("lpf", 1, 4, |vm, args| {
             let res = args[1].as_float().unwrap_or(0.5);
+            let keytrack = args[2].as_float().unwrap_or(0.0);
+            let root_note = Self::filter_root_note(&args[3]);
             // Per-note velocity modulation: if the cutoff expression referenced
             // `@velocity` (e.g. `lpf(500 + @velocity*4000)`), args[0] arrives as a
             // NoteParam `base + vel*velocity`. Wire the velocity coefficient into
@@ -2578,11 +2592,12 @@ impl VM {
             // recomputes the cutoff — the same path `lpf_vel` uses. See sprint 580.
             let processor: Box<Lpf> = match args[0].as_affine() {
                 Some((base, vel)) if vel != 0.0 => {
-                    Box::new(Lpf::new(base, res).with_vel_depth(vel))
+                    Box::new(Lpf::new(base, res).with_vel_depth(vel)
+                        .with_key_tracking(keytrack, root_note))
                 }
                 _ => {
                     let freq = args[0].as_float().unwrap_or(1000.0);
-                    Box::new(Lpf::new(freq, res))
+                    Box::new(Lpf::new(freq, res).with_key_tracking(keytrack, root_note))
                 }
             };
 
@@ -2616,11 +2631,14 @@ impl VM {
         // The per-note velocity (0..1) opens the cutoff to
         // `base_freq + velocity * vel_depth` Hz at note-on, so harder notes are
         // brighter — the synth-voice analogue of a velocity→filter mod route.
-        self.define_native_variadic("lpf_vel", 1, 3, |vm, args| {
+        self.define_native_variadic("lpf_vel", 1, 5, |vm, args| {
             let base_freq = args[0].as_float().unwrap_or(1000.0);
             let vel_depth = args[1].as_float().unwrap_or(2000.0);
             let res = args[2].as_float().unwrap_or(0.5);
-            let processor = Box::new(Lpf::new(base_freq, res).with_vel_depth(vel_depth));
+            let keytrack = args[3].as_float().unwrap_or(0.0);
+            let root_note = Self::filter_root_note(&args[4]);
+            let processor = Box::new(Lpf::new(base_freq, res).with_vel_depth(vel_depth)
+                .with_key_tracking(keytrack, root_note));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -2633,11 +2651,14 @@ impl VM {
         // cutoff follows the note's amp envelope to `base_freq + env * env_depth`
         // Hz each block, so the filter opens on attack and closes on release —
         // the "plucky / breathing" lead sweep.
-        self.define_native_variadic("lpf_env", 1, 3, |vm, args| {
+        self.define_native_variadic("lpf_env", 1, 5, |vm, args| {
             let base_freq = args[0].as_float().unwrap_or(1000.0);
             let env_depth = args[1].as_float().unwrap_or(3000.0);
             let res = args[2].as_float().unwrap_or(0.5);
-            let processor = Box::new(Lpf::new(base_freq, res).with_env_depth(env_depth));
+            let keytrack = args[3].as_float().unwrap_or(0.0);
+            let root_note = Self::filter_root_note(&args[4]);
+            let processor = Box::new(Lpf::new(base_freq, res).with_env_depth(env_depth)
+                .with_key_tracking(keytrack, root_note));
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -2779,19 +2800,21 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native_variadic("hpf", 1, 2, |vm, args| {
+        self.define_native_variadic("hpf", 1, 4, |vm, args| {
             let res = args[1].as_float().unwrap_or(0.5);
+            let keytrack = args[2].as_float().unwrap_or(0.0);
+            let root_note = Self::filter_root_note(&args[3]);
 
             // Check if frequency is a modulated parameter
             let processor: Box<dyn crate::audio::Processor> = match &args[0] {
                 Value::ModulatedParam { base, source, depth } => {
-                    let filter = Box::new(Hpf::new(*base, res));
+                    let filter = Box::new(Hpf::new(*base, res).with_key_tracking(keytrack, root_note));
                     Box::new(ModulatedProcessor::new(filter)
                         .with_mod("freq", *base, source, *depth))
                 }
                 _ => {
                     let freq = args[0].as_float().unwrap_or(1000.0);
-                    Box::new(Hpf::new(freq, res))
+                    Box::new(Hpf::new(freq, res).with_key_tracking(keytrack, root_note))
                 }
             };
 
@@ -2802,19 +2825,21 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native_variadic("bpf", 1, 2, |vm, args| {
+        self.define_native_variadic("bpf", 1, 4, |vm, args| {
             let q = args[1].as_float().unwrap_or(1.0);
+            let keytrack = args[2].as_float().unwrap_or(0.0);
+            let root_note = Self::filter_root_note(&args[3]);
 
             // Check if frequency is a modulated parameter
             let processor: Box<dyn crate::audio::Processor> = match &args[0] {
                 Value::ModulatedParam { base, source, depth } => {
-                    let filter = Box::new(Bpf::new(*base, q));
+                    let filter = Box::new(Bpf::new(*base, q).with_key_tracking(keytrack, root_note));
                     Box::new(ModulatedProcessor::new(filter)
                         .with_mod("freq", *base, source, *depth))
                 }
                 _ => {
                     let freq = args[0].as_float().unwrap_or(1000.0);
-                    Box::new(Bpf::new(freq, q))
+                    Box::new(Bpf::new(freq, q).with_key_tracking(keytrack, root_note))
                 }
             };
 
@@ -2975,7 +3000,9 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native_variadic("doubler", 1, 4, |vm, args| {
+        // All doubler parameters have musical defaults, so an imported rack's
+        // shorthand `doubler()` is valid in both synth and track-effect chains.
+        self.define_native_variadic("doubler", 0, 4, |vm, args| {
             use crate::stdlib::Doubler;
             let (time, depth, rate, mix) = Self::parse_doubler_params(args);
             let processor = Box::new(Doubler::new(time, depth, rate, mix));
@@ -3189,19 +3216,22 @@ impl VM {
         });
 
         // Ladder filter - 4-pole Moog-style with self-oscillation.
-        // Usage: ladder(freq, resonance) or ladder(freq, resonance, drive, mod_depth)
-        self.define_native_variadic("ladder", 2, 4, |vm, args| {
+        // Usage: ladder(freq, resonance, drive, mod_depth, keytrack, root)
+        self.define_native_variadic("ladder", 2, 6, |vm, args| {
             use crate::stdlib::LadderFilter;
 
             let freq = args[0].as_float().unwrap_or(1000.0);
             let resonance = args[1].as_float().unwrap_or(0.5);
             let drive = args[2].as_float().unwrap_or(0.0);
             let mod_depth = args[3].as_float().unwrap_or(0.0);
+            let keytrack = args[4].as_float().unwrap_or(0.0);
+            let root_note = Self::filter_root_note(&args[5]);
 
             let processor = Box::new(
                 LadderFilter::new(freq, resonance)
                     .with_drive(drive)
                     .with_mod_depth(mod_depth)
+                    .with_key_tracking(keytrack, root_note)
             );
 
             let audio = vm.audio.as_mut()

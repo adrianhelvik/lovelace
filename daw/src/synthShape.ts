@@ -540,6 +540,8 @@ export interface Filter {
   /** True for `lpf_env`: the cutoff sweeps with the amp envelope (sprint 552). */
   envTracking?: boolean;
   velDepth?: number;
+  /** Per-note keyboard tracking amount. 1.0 = cutoff doubles per octave. */
+  keyTracking?: number;
 }
 
 const FILTER_KINDS: ReadonlySet<string> = new Set(["lpf", "hpf", "bpf", "ladder", "lpf_vel", "lpf_env"]);
@@ -578,6 +580,9 @@ export function extractFilter(expr: string): Filter | null {
       arg(call, "res", resIndex) ?? arg(call, "q", resIndex) ?? arg(call, "resonance", resIndex);
     const q = res == null ? 0.707 : resonanceToQ(res);
     const velDepth = hasDepth ? arg(call, "depth", 1) ?? undefined : undefined;
+    const keytrackIndex = hasDepth ? 3 : call.fn === "ladder" ? 4 : 2;
+    const keyTracking =
+      arg(call, "keytrack", keytrackIndex) ?? arg(call, "key_tracking", keytrackIndex) ?? 0;
     const kind = (hasDepth ? "lpf" : call.fn) as FilterKind;
     return {
       kind,
@@ -590,6 +595,7 @@ export function extractFilter(expr: string): Filter | null {
       velTracking: mode === "vel",
       envTracking: mode === "env",
       velDepth: velDepth ?? undefined,
+      keyTracking,
     };
   }
   return null;
@@ -604,14 +610,38 @@ export function withFilterMode(expr: string, mode: FilterMode): string {
     locateCall(expr, "lpf_vel") ?? locateCall(expr, "lpf_env") ?? locateCall(expr, "lpf");
   if (!loc) return expr;
   if (filterMode(loc.fn) === mode) return expr;
-  const raws = loc.spans.map((s) => s.raw);
+  const positional = loc.spans.filter((s) => s.key == null);
+  const named = (keys: string[]) => loc.spans.find((s) => s.key != null && keys.includes(s.key));
   const hadDepth = filterMode(loc.fn) !== "fixed";
-  const freq = raws[0] ?? "1000";
-  const res = (hadDepth ? raws[2] : raws[1]) ?? "0.4";
-  const depth = hadDepth ? raws[1] ?? formatWithUnit(DEFAULT_VEL_DEPTH, freq) : formatWithUnit(DEFAULT_VEL_DEPTH, freq);
-  const next =
-    mode === "fixed" ? `lpf(${freq}, ${res})` : `${MODE_FN[mode]}(${freq}, ${depth}, ${res})`;
+  const freq = named(["freq"])?.raw ?? positional[0]?.raw ?? "1000";
+  const res = named(["res", "q", "resonance"])?.raw ?? positional[hadDepth ? 2 : 1]?.raw ?? "0.4";
+  const depth =
+    named(["depth", "vel_depth", "env_depth"])?.raw ??
+    (hadDepth ? positional[1]?.raw : undefined) ??
+    formatWithUnit(DEFAULT_VEL_DEPTH, freq);
+  const preserved = loc.spans
+    .filter((s) => s.key != null && ["keytrack", "key_tracking", "root", "root_note"].includes(s.key))
+    .map((s) => `${s.key}: ${s.raw}`);
+  const core = mode === "fixed" ? [freq, res] : [freq, depth, res];
+  const next = `${MODE_FN[mode]}(${[...core, ...preserved].join(", ")})`;
   return expr.slice(0, loc.nameStart) + next + expr.slice(loc.close + 1);
+}
+
+/** Set keyboard tracking on the first supported filter. The argument is written
+ * by name so a filter with omitted optional positional args remains unambiguous. */
+export function withFilterKeyTracking(expr: string, amount: number): string {
+  const filter = extractFilter(expr);
+  if (!filter) return expr;
+  const fn = filter.srcFn ?? filter.kind;
+  const loc = locateCall(expr, fn);
+  if (!loc) return expr;
+  const value = Math.round(clamp(amount, 0, 1) * 100) / 100;
+  const existing = loc.spans.find((s) => s.key === "keytrack" || s.key === "key_tracking");
+  if (existing) {
+    return expr.slice(0, existing.valStart) + fmt(value) + expr.slice(existing.valEnd);
+  }
+  const insert = `${loc.spans.length > 0 ? ", " : ""}keytrack: ${fmt(value)}`;
+  return expr.slice(0, loc.close) + insert + expr.slice(loc.close);
 }
 
 /** Analog 2-pole magnitude response at frequency `f` for a filter with corner

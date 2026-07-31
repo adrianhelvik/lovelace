@@ -13,6 +13,16 @@ fn resonance_to_q(resonance: f64) -> f64 {
     0.707 + resonance * resonance * 9.293
 }
 
+/// Apply keyboard tracking to a filter cutoff. `amount = 1` follows pitch at
+/// one octave of cutoff per octave of note pitch; `0` leaves the cutoff fixed.
+fn key_tracked_freq(base_freq: f64, note: f64, amount: f64, root_note: f64) -> f64 {
+    // Preserve the exact legacy cutoff when tracking is disabled. In
+    // particular, modulation filters intentionally use a 0 Hz base and add the
+    // modulation signal later; eagerly clamping that base changes their sweep.
+    if amount == 0.0 { return base_freq; }
+    (base_freq * 2.0_f64.powf((note - root_note) * amount / 12.0)).clamp(20.0, 20000.0)
+}
+
 /// Filter mode for SVF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterMode {
@@ -44,6 +54,12 @@ pub struct Lpf {
     /// value each block (`set_param("env_mod")`), so the filter opens and closes
     /// with the note — the classic "plucky / breathing" filter sweep.
     env_depth: f64,
+    /// Retained per-note sources so velocity, envelope, and key tracking compose.
+    velocity: f64,
+    env_level: f64,
+    keytrack: f64,
+    root_note: f64,
+    note: f64,
     // State variables
     x1: f64,
     x2: f64,
@@ -77,6 +93,11 @@ impl Lpf {
             base_freq: freq,
             vel_depth: 0.0,
             env_depth: 0.0,
+            velocity: 0.0,
+            env_level: 0.0,
+            keytrack: 0.0,
+            root_note: 60.0,
+            note: 60.0,
             x1: 0.0,
             x2: 0.0,
             y1: 0.0,
@@ -114,6 +135,20 @@ impl Lpf {
     pub fn with_env_depth(mut self, depth: f64) -> Self {
         self.env_depth = depth;
         self
+    }
+
+    /// `amount = 1.0` is conventional 100% tracking: cutoff doubles per octave.
+    pub fn with_key_tracking(mut self, amount: f64, root_note: f64) -> Self {
+        self.keytrack = amount.clamp(-2.0, 2.0);
+        self.root_note = root_note;
+        self.recompute_freq();
+        self
+    }
+
+    fn recompute_freq(&mut self) {
+        let base = self.base_freq + self.velocity * self.vel_depth + self.env_level * self.env_depth;
+        self.freq = key_tracked_freq(base, self.note, self.keytrack, self.root_note);
+        self.needs_update = true;
     }
 
     fn update_coefficients(&mut self) {
@@ -222,9 +257,8 @@ impl Processor for Lpf {
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" | "cutoff" => {
-                self.freq = (value as f64).clamp(20.0, 20000.0);
-                self.base_freq = self.freq;
-                self.needs_update = true;
+                self.base_freq = (value as f64).clamp(20.0, 20000.0);
+                self.recompute_freq();
             }
             "res" | "resonance" | "q" => {
                 self.resonance = (value as f64).clamp(0.0, 1.0);
@@ -237,16 +271,22 @@ impl Processor for Lpf {
             // Only moves the cutoff when this is a velocity-tracking filter.
             "velocity" => {
                 if self.vel_depth != 0.0 {
-                    self.freq = (self.base_freq + value as f64 * self.vel_depth).clamp(20.0, 20000.0);
-                    self.needs_update = true;
+                    self.velocity = (value as f64).clamp(0.0, 1.0);
+                    self.recompute_freq();
                 }
             }
             // Current amp-envelope level (0..1), pushed by the voice each block.
             // Only moves the cutoff when this is an envelope-tracking filter.
             "env_mod" => {
                 if self.env_depth != 0.0 {
-                    self.freq = (self.base_freq + value as f64 * self.env_depth).clamp(20.0, 20000.0);
-                    self.needs_update = true;
+                    self.env_level = (value as f64).clamp(0.0, 1.0);
+                    self.recompute_freq();
+                }
+            }
+            "note" | "midi_note" => {
+                self.note = value as f64;
+                if self.keytrack != 0.0 {
+                    self.recompute_freq();
                 }
             }
             _ => {}
@@ -268,8 +308,10 @@ impl Processor for Lpf {
         let mut filter = Lpf::new(self.freq, self.resonance)
             .with_mod_depth(self.mod_depth)
             .with_vel_depth(self.vel_depth)
-            .with_env_depth(self.env_depth);
+            .with_env_depth(self.env_depth)
+            .with_key_tracking(self.keytrack, self.root_note);
         filter.base_freq = self.base_freq;
+        filter.freq = key_tracked_freq(filter.base_freq, filter.note, filter.keytrack, filter.root_note);
         if let Some(ref source) = self.mod_source {
             filter.mod_source = source.clone_processor();
         }
@@ -284,6 +326,10 @@ impl Processor for Lpf {
 /// Highpass filter (2-pole).
 pub struct Hpf {
     freq: f64,
+    base_freq: f64,
+    keytrack: f64,
+    root_note: f64,
+    note: f64,
     resonance: f64,
     // State variables
     x1: f64,
@@ -304,6 +350,10 @@ impl Hpf {
     pub fn new(freq: f64, resonance: f64) -> Self {
         Self {
             freq,
+            base_freq: freq,
+            keytrack: 0.0,
+            root_note: 60.0,
+            note: 60.0,
             resonance: resonance.clamp(0.0, 1.0),
             x1: 0.0,
             x2: 0.0,
@@ -317,6 +367,18 @@ impl Hpf {
             needs_update: true,
             sample_rate: 44100.0,
         }
+    }
+
+    pub fn with_key_tracking(mut self, amount: f64, root_note: f64) -> Self {
+        self.keytrack = amount.clamp(-2.0, 2.0);
+        self.root_note = root_note;
+        self.recompute_freq();
+        self
+    }
+
+    fn recompute_freq(&mut self) {
+        self.freq = key_tracked_freq(self.base_freq, self.note, self.keytrack, self.root_note);
+        self.needs_update = true;
     }
 
     fn update_coefficients(&mut self) {
@@ -382,12 +444,16 @@ impl Processor for Hpf {
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" | "cutoff" => {
-                self.freq = (value as f64).clamp(20.0, 20000.0);
-                self.needs_update = true;
+                self.base_freq = (value as f64).clamp(20.0, 20000.0);
+                self.recompute_freq();
             }
             "res" | "resonance" | "q" => {
                 self.resonance = (value as f64).clamp(0.0, 1.0);
                 self.needs_update = true;
+            }
+            "note" | "midi_note" => {
+                self.note = value as f64;
+                if self.keytrack != 0.0 { self.recompute_freq(); }
             }
             _ => {}
         }
@@ -405,13 +471,18 @@ impl Processor for Hpf {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Hpf::new(self.freq, self.resonance)))
+        Some(Box::new(Hpf::new(self.base_freq, self.resonance)
+            .with_key_tracking(self.keytrack, self.root_note)))
     }
 }
 
 /// Bandpass filter.
 pub struct Bpf {
     freq: f64,
+    base_freq: f64,
+    keytrack: f64,
+    root_note: f64,
+    note: f64,
     q: f64,
     // State variables
     x1: f64,
@@ -432,6 +503,10 @@ impl Bpf {
     pub fn new(freq: f64, q: f64) -> Self {
         Self {
             freq,
+            base_freq: freq,
+            keytrack: 0.0,
+            root_note: 60.0,
+            note: 60.0,
             q: q.max(0.1),
             x1: 0.0,
             x2: 0.0,
@@ -445,6 +520,18 @@ impl Bpf {
             needs_update: true,
             sample_rate: 44100.0,
         }
+    }
+
+    pub fn with_key_tracking(mut self, amount: f64, root_note: f64) -> Self {
+        self.keytrack = amount.clamp(-2.0, 2.0);
+        self.root_note = root_note;
+        self.recompute_freq();
+        self
+    }
+
+    fn recompute_freq(&mut self) {
+        self.freq = key_tracked_freq(self.base_freq, self.note, self.keytrack, self.root_note);
+        self.needs_update = true;
     }
 
     fn update_coefficients(&mut self) {
@@ -509,12 +596,16 @@ impl Processor for Bpf {
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" | "cutoff" => {
-                self.freq = (value as f64).clamp(20.0, 20000.0);
-                self.needs_update = true;
+                self.base_freq = (value as f64).clamp(20.0, 20000.0);
+                self.recompute_freq();
             }
             "q" => {
                 self.q = (value as f64).max(0.1);
                 self.needs_update = true;
+            }
+            "note" | "midi_note" => {
+                self.note = value as f64;
+                if self.keytrack != 0.0 { self.recompute_freq(); }
             }
             _ => {}
         }
@@ -532,7 +623,8 @@ impl Processor for Bpf {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Bpf::new(self.freq, self.q)))
+        Some(Box::new(Bpf::new(self.base_freq, self.q)
+            .with_key_tracking(self.keytrack, self.root_note)))
     }
 }
 
@@ -806,6 +898,10 @@ impl Processor for Svf {
 pub struct LadderFilter {
     /// Cutoff frequency in Hz.
     freq: f64,
+    base_freq: f64,
+    keytrack: f64,
+    root_note: f64,
+    note: f64,
     /// Resonance (0.0 - 1.25+). Values > 1.0 enable self-oscillation.
     resonance: f64,
     /// Input drive for saturation (0.0 - 1.0).
@@ -837,6 +933,10 @@ impl LadderFilter {
     pub fn new(freq: f64, resonance: f64) -> Self {
         let mut filter = Self {
             freq: freq.clamp(20.0, 20000.0),
+            base_freq: freq.clamp(20.0, 20000.0),
+            keytrack: 0.0,
+            root_note: 60.0,
+            note: 60.0,
             resonance: resonance.clamp(0.0, 1.25),
             drive: 0.0,
             mod_depth: 0.0,
@@ -862,6 +962,18 @@ impl LadderFilter {
     pub fn with_mod_depth(mut self, depth: f64) -> Self {
         self.mod_depth = depth;
         self
+    }
+
+    pub fn with_key_tracking(mut self, amount: f64, root_note: f64) -> Self {
+        self.keytrack = amount.clamp(-2.0, 2.0);
+        self.root_note = root_note;
+        self.recompute_freq();
+        self
+    }
+
+    fn recompute_freq(&mut self) {
+        self.freq = key_tracked_freq(self.base_freq, self.note, self.keytrack, self.root_note);
+        self.last_freq = 0.0;
     }
 
     fn update_coefficients(&mut self, freq: f64) {
@@ -984,8 +1096,8 @@ impl Processor for LadderFilter {
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" | "cutoff" => {
-                self.freq = (value as f64).clamp(20.0, 20000.0);
-                self.last_freq = 0.0; // Force recalculation
+                self.base_freq = (value as f64).clamp(20.0, 20000.0);
+                self.recompute_freq();
             }
             "res" | "resonance" | "q" => {
                 self.resonance = (value as f64).clamp(0.0, 1.25);
@@ -995,6 +1107,10 @@ impl Processor for LadderFilter {
             }
             "mod_depth" | "depth" => {
                 self.mod_depth = value as f64;
+            }
+            "note" | "midi_note" => {
+                self.note = value as f64;
+                if self.keytrack != 0.0 { self.recompute_freq(); }
             }
             _ => {}
         }
@@ -1010,9 +1126,10 @@ impl Processor for LadderFilter {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        let mut filter = LadderFilter::new(self.freq, self.resonance)
+        let mut filter = LadderFilter::new(self.base_freq, self.resonance)
             .with_drive(self.drive)
-            .with_mod_depth(self.mod_depth);
+            .with_mod_depth(self.mod_depth)
+            .with_key_tracking(self.keytrack, self.root_note);
         if let Some(ref source) = self.mod_source {
             filter.mod_source = source.clone_processor();
         }
@@ -1340,6 +1457,48 @@ mod tests {
             brightness(loud.as_mut(), &ctx) > brightness(quiet.as_mut(), &ctx) * 2.0,
             "cloned velocity-filter must still open with velocity",
         );
+    }
+
+    #[test]
+    fn lpf_key_tracking_follows_each_note_in_semitones() {
+        let mut filter = Lpf::new(1000.0, 0.3).with_key_tracking(1.0, 60.0);
+        filter.set_param("note", 48.0);
+        assert!((filter.freq - 500.0).abs() < 1e-9);
+        filter.set_param("note", 60.0);
+        assert!((filter.freq - 1000.0).abs() < 1e-9);
+        filter.set_param("note", 72.0);
+        assert!((filter.freq - 2000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn zero_key_tracking_preserves_fixed_cutoff() {
+        let mut filter = Lpf::new(1000.0, 0.3).with_key_tracking(0.0, 60.0);
+        filter.set_param("note", 84.0);
+        assert!((filter.freq - 1000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn key_tracking_composes_with_velocity_and_envelope() {
+        let mut filter = Lpf::new(500.0, 0.3)
+            .with_vel_depth(1000.0)
+            .with_env_depth(500.0)
+            .with_key_tracking(1.0, 60.0);
+        filter.set_param("velocity", 0.5);
+        filter.set_param("env_mod", 1.0);
+        filter.set_param("note", 72.0);
+        assert!((filter.freq - 3000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn key_tracking_survives_voice_clone() {
+        let template = Lpf::new(1000.0, 0.3).with_key_tracking(0.5, 60.0);
+        let mut voice_filter = template.clone_processor().expect("Lpf is clonable");
+        voice_filter.set_param("note", 84.0);
+        let ctx = make_ctx(44100.0, 256);
+        let mut reference = Lpf::new(2000.0, 0.3);
+        let tracked_brightness = brightness(voice_filter.as_mut(), &ctx);
+        let reference_brightness = brightness(&mut reference, &ctx);
+        assert!((tracked_brightness - reference_brightness).abs() < 1e-4);
     }
 
     #[test]

@@ -55,9 +55,21 @@ pub fn params_for(native: &str) -> Option<Signature> {
         ],
 
         // Filters.
-        "lpf" => &[&["freq"], &["res"]],
-        "hpf" => &[&["freq"], &["res"]],
-        "bpf" => &[&["freq"], &["q"]],
+        "lpf" => &[&["freq"], &["res"], &["keytrack", "key_tracking"], &["root", "root_note"]],
+        "lpf_vel" => &[
+            &["freq"], &["depth", "vel_depth"], &["res"],
+            &["keytrack", "key_tracking"], &["root", "root_note"],
+        ],
+        "lpf_env" => &[
+            &["freq"], &["depth", "env_depth"], &["res"],
+            &["keytrack", "key_tracking"], &["root", "root_note"],
+        ],
+        "hpf" => &[&["freq"], &["res"], &["keytrack", "key_tracking"], &["root", "root_note"]],
+        "bpf" => &[&["freq"], &["q"], &["keytrack", "key_tracking"], &["root", "root_note"]],
+        "ladder" => &[
+            &["freq"], &["res", "resonance"], &["drive"], &["mod_depth", "depth"],
+            &["keytrack", "key_tracking"], &["root", "root_note"],
+        ],
         "eq_peak" => &[&["freq"], &["gain_db"], &["q"]],
 
         // Oscillators.

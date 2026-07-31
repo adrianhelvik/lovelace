@@ -18,6 +18,7 @@ import {
   withOscType,
   waveformPath,
   withFilterMode,
+  withFilterKeyTracking,
   extractMorph,
   withMorph,
   withMorphDepth,
@@ -165,6 +166,12 @@ describe("extractFilter", () => {
     const f = extractFilter("saw(@pitch) -> lpf_env(300hz, 7000hz, 0.4)");
     expect(f).toMatchObject({ kind: "lpf", srcFn: "lpf_env", cutoff: 300, resIndex: 2, envTracking: true, velDepth: 7000 });
   });
+  it("reads named and positional keyboard tracking without disturbing filter mode", () => {
+    expect(extractFilter("saw(@pitch) -> lpf(800hz, 0.4, keytrack: 0.75)"))
+      .toMatchObject({ keyTracking: 0.75, srcFn: "lpf" });
+    expect(extractFilter("saw(@pitch) -> lpf_env(300hz, 7000hz, 0.4, 0.5, C4)"))
+      .toMatchObject({ keyTracking: 0.5, envTracking: true });
+  });
 });
 
 describe("withFilterMode", () => {
@@ -187,6 +194,22 @@ describe("withFilterMode", () => {
   it("is a no-op when already in the requested mode or there's no lpf", () => {
     expect(withFilterMode("saw(@pitch) -> lpf(2000, 0.5)", "fixed")).toBe("saw(@pitch) -> lpf(2000, 0.5)");
     expect(withFilterMode("saw(@pitch) -> ladder(1200, 0.5)", "vel")).toBe("saw(@pitch) -> ladder(1200, 0.5)");
+  });
+  it("preserves keyboard tracking and its root while switching modulation mode", () => {
+    expect(withFilterMode("saw(@pitch) -> lpf(800hz, 0.4, keytrack: 0.75, root: C3)", "env")).toBe(
+      "saw(@pitch) -> lpf_env(800hz, 4000hz, 0.4, keytrack: 0.75, root: C3)",
+    );
+  });
+});
+
+describe("withFilterKeyTracking", () => {
+  it("adds an unambiguous named argument and updates it in place", () => {
+    const added = withFilterKeyTracking("saw(@pitch) -> lpf(800hz)", 0.75);
+    expect(added).toBe("saw(@pitch) -> lpf(800hz, keytrack: 0.75)");
+    expect(withFilterKeyTracking(added, 0.4)).toBe("saw(@pitch) -> lpf(800hz, keytrack: 0.4)");
+  });
+  it("clamps UI-authored tracking to the conventional 0–100% range", () => {
+    expect(withFilterKeyTracking("saw(@pitch) -> ladder(1200, 0.5)", 2)).toContain("keytrack: 1");
   });
 });
 

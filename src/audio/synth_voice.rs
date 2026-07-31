@@ -158,11 +158,12 @@ impl SynthVoice {
             osc.reset();
         }
 
-        // Push the note's velocity into the chain so velocity-tracking
-        // processors (e.g. a `lpf_vel` filter) can open up on harder notes.
-        // Inert for every processor that doesn't read "velocity" (the default),
-        // so it never changes an existing patch's sound.
+        // Push per-note expression into the whole voice chain. Filters can use
+        // the MIDI note for keyboard tracking and velocity-aware processors can
+        // respond independently for every voice. Unknown params are inert.
+        let note = pitch as f32 + self.pitch_bend_semitones;
         for proc in self.chain.iter_mut() {
+            proc.set_param("note", note);
             proc.set_param("velocity", velocity as f32);
         }
     }
@@ -186,6 +187,10 @@ impl SynthVoice {
             * 2.0_f64.powf((self.pitch as f64 - 69.0 + self.pitch_bend_semitones as f64) / 12.0);
         if let Some(osc) = self.chain.first_mut() {
             osc.set_param("freq", freq as f32);
+        }
+        let note = self.pitch as f32 + self.pitch_bend_semitones;
+        for proc in self.chain.iter_mut() {
+            proc.set_param("note", note);
         }
     }
 
@@ -731,6 +736,34 @@ mod tests {
 
         assert!(filt_rms < dry_rms, "filter should reduce energy: dry_rms={}, filt_rms={}", dry_rms, filt_rms);
         assert!(filt_rms > 0.001, "filter should not kill signal entirely, got rms={}", filt_rms);
+    }
+
+    #[test]
+    fn note_on_drives_per_voice_filter_key_tracking() {
+        use crate::stdlib::filter::Lpf;
+        use crate::stdlib::osc::Saw;
+
+        let fixed_template: Vec<Box<dyn Processor>> = vec![
+            Box::new(Saw::new(440.0)),
+            Box::new(Lpf::new(500.0, 0.0)),
+        ];
+        let tracked_template: Vec<Box<dyn Processor>> = vec![
+            Box::new(Saw::new(440.0)),
+            Box::new(Lpf::new(500.0, 0.0).with_key_tracking(1.0, 60.0)),
+        ];
+        let mut fixed = SynthVoicePool::new(&fixed_template, 2, 256, 44100.0).unwrap();
+        let mut tracked = SynthVoicePool::new(&tracked_template, 2, 256, 44100.0).unwrap();
+        fixed.note_on(84, 1.0, None);
+        tracked.note_on(84, 1.0, None);
+        let mut fixed_ctx = TestCtx::new(44100.0, 256);
+        let mut tracked_ctx = TestCtx::new(44100.0, 256);
+        let fixed_out = fixed.process(&fixed_ctx.ctx()).to_vec();
+        let tracked_out = tracked.process(&tracked_ctx.ctx()).to_vec();
+        assert!(
+            rms(&tracked_out) > rms(&fixed_out) * 1.25,
+            "the high note should open its own tracked filter: fixed={}, tracked={}",
+            rms(&fixed_out), rms(&tracked_out),
+        );
     }
 
     #[test]

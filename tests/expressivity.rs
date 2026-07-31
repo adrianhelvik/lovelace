@@ -35,6 +35,31 @@ fn rms_window(samples: &[f32], sample_rate: f64, start_sec: f64, end_sec: f64) -
     rms(&samples[start..end])
 }
 
+#[test]
+fn filter_key_tracking_named_args_match_positional_form() {
+    let positional = r#"
+        synth s = saw(@pitch) -> lpf(500hz, 0.2, 1.0, C4)
+        pattern p = { C5:1/4 }
+        track t { s plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let named = r#"
+        synth s = saw(@pitch) -> lpf(500hz, root: C4, keytrack: 1.0, res: 0.2)
+        pattern p = { C5:1/4 }
+        track t { s plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+
+    let a = render(positional, 0.75);
+    let b = render(named, 0.75);
+    assert_eq!(a, b, "named key-tracking args must map to the same native slots");
+    assert!(rms(&a) > 0.001, "key-tracked filter render should be audible");
+}
+
 // ============================================================================
 // Pattern reference expansion (concatenation as named values)
 // ============================================================================
