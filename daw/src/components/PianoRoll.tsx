@@ -34,7 +34,6 @@ import {
   inheritedNoteLength,
   inheritedNoteVelocity,
   noteIndicesAtCell,
-  stampNoteInCell,
 } from "../noteEntry";
 import type { MidiEvent } from "../midiInput";
 import { SUSTAIN_DOWN_THRESHOLD, midiVelocityToUnit, pitchBendSemitones } from "../midiInput";
@@ -144,7 +143,7 @@ interface Props {
   onChangeScale: (rootPc: number, scaleName: string) => void;
   onChangeChord: (chordName: string) => void;
   /** Commit a clip edit. The updater form `(prev) => next` reads the freshest
-   *  clip at apply time, so burst writers (paint-drag, chord step-entry) that
+   *  clip at apply time, so burst writers (step erase, chord step-entry) that
    *  fire faster than a Solid prop round-trip never build on a stale
    *  `props.clip` (sprint 590 — killed the paint/chord shadow-array hacks). */
   onChange: (next: Clip | ((prev: Clip) => Clip)) => void;
@@ -218,19 +217,10 @@ type Drag =
   // point to the cursor, applied to every note whose bar falls between them.
   | { kind: "velRamp"; stripTop: number; stripLeft: number; anchorX: number; anchorVel: number }
   | { kind: "marquee"; x0: number; y0: number; baseSelection: ReadonlySet<number> }
-  // Click-and-drag paint: traverse cells along the path, laying one note per
-  // cell. `mode` is fixed at press time — "add" if the first cell was empty,
-  // "remove" if it had notes. Re-stamping a cell is prevented by the commit
-  // updater itself (stampNoteInCell sees the just-added note in the freshest
-  // `prev`), so no touched-cell shadow set is needed (sprint 590).
-  // `length`/`velocity` are captured at press: one grid cell in step mode, the
-  // inherited last-drawn length + velocity in normal mode (FL paint).
-  | {
-      kind: "stepPaint";
-      mode: "add" | "remove";
-      length: number;
-      velocity: number;
-    }
+  // Step-mode drag over existing notes: traverse cells along the path and
+  // remove matching notes. Empty-grid presses create and immediately grab a
+  // note just like normal mode; they never turn into a paint-add gesture.
+  | { kind: "stepErase" }
   // Option (Alt) + right-button drag over the grid: a scrub that auditions
   // whatever notes sit under the cursor's time position — FL Studio's
   // Playback/Scrub gesture. No notes are edited; it only drives the preview
@@ -258,9 +248,8 @@ export default function PianoRoll(props: Props): JSX.Element {
   const fineDenom = () => gridDenom() * 16;
   const fineSnap = (beats: number) =>
     Math.max(0, Math.round(beats * fineDenom()) / fineDenom());
-  // Cell math + paint-run stamping live in ../noteEntry (unit-tested); these
-  // thin wrappers bind the current grid denominator / notes so the call sites
-  // below read as they did before the extraction.
+  // Cell math lives in ../noteEntry (unit-tested); this thin wrapper binds the
+  // current grid denominator so the call sites stay compact.
   const cellIdxAt = (beat: number) => beatToCellIdx(beat, gridDenom());
 
   const scale = createMemo(() => scaleByName(props.scaleName));
@@ -423,6 +412,44 @@ export default function PianoRoll(props: Props): JSX.Element {
   });
 
   const [drag, setDrag] = createSignal<Drag | null>(null);
+  // Active editing gestures are tracked on `window`, not on the DOM node that
+  // received the press. Note edits replace note objects (and therefore their
+  // rendered nodes), while a drag can also cross into the keys/sidebar. A
+  // stable window target keeps move + release delivery intact in both cases.
+  let activePointerId: number | null = null;
+
+  function stopWindowPointerTracking() {
+    activePointerId = null;
+    window.removeEventListener("pointermove", onWindowPointerMove);
+    window.removeEventListener("pointerup", onWindowPointerEnd);
+    window.removeEventListener("pointercancel", onWindowPointerEnd);
+    window.removeEventListener("blur", onWindowBlur);
+  }
+
+  function startWindowPointerTracking(e: PointerEvent) {
+    stopWindowPointerTracking();
+    activePointerId = e.pointerId;
+    window.addEventListener("pointermove", onWindowPointerMove);
+    window.addEventListener("pointerup", onWindowPointerEnd);
+    window.addEventListener("pointercancel", onWindowPointerEnd);
+    window.addEventListener("blur", onWindowBlur);
+  }
+
+  function onWindowPointerMove(e: PointerEvent) {
+    if (e.pointerId !== activePointerId) return;
+    onPointerMove(e);
+  }
+
+  function onWindowPointerEnd(e: PointerEvent) {
+    if (e.pointerId !== activePointerId) return;
+    onPointerUp();
+  }
+
+  function onWindowBlur() {
+    onPointerUp();
+  }
+
+  onCleanup(stopWindowPointerTracking);
   const [marqueeRect, setMarqueeRect] = createSignal<
     { x: number; y: number; w: number; h: number } | null
   >(null);
@@ -729,7 +756,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   let panStart: { x: number; y: number; sx: number; sy: number } | null = null;
   // Last left-press on a note body: index + timestamp. A second press on the
   // *same* note within the double-click window deletes it (FL). Because a plain
-  // click on empty grid paints onto a *new* note index, double-clicking empty
+  // click on empty grid places a *new* note index, double-clicking empty
   // space only ever lands one press on that fresh note — so it stays; only a
   // genuine double-tap on a pre-existing note deletes.
   let lastNoteDown: { idx: number; t: number } | null = null;
@@ -935,7 +962,7 @@ export default function PianoRoll(props: Props): JSX.Element {
 
   /** Commit a notes edit. Pass an array to replace the notes wholesale, or an
    *  updater `(prev) => next` to derive them from the freshest clip at apply
-   *  time — the latter is what burst writers (paint-drag, chord step-entry) use
+   *  time — the latter is what burst writers (step erase, chord step-entry) use
    *  so a run of synchronous commits each sees the prior one, without a shadow
    *  array to bridge the Solid prop round-trip. */
   function commitNotes(next: Note[] | ((prev: Note[]) => Note[])) {
@@ -971,7 +998,6 @@ export default function PianoRoll(props: Props): JSX.Element {
       // the note itself and never reach here). The matching onContextMenu
       // suppresses the native menu so the drag isn't interrupted.
       e.preventDefault();
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       if (e.altKey) {
         // ⌥ + right-drag → audition / scrub the notes under the cursor
         // (FL Studio's Playback/Scrub gesture).
@@ -982,6 +1008,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         setDrag({ kind: "erase" });
         eraseAt(e);
       }
+      startWindowPointerTracking(e);
       return;
     }
     if (e.button !== 0) return;
@@ -994,17 +1021,14 @@ export default function PianoRoll(props: Props): JSX.Element {
       setDrag({ kind: "marquee", x0: x, y0: y, baseSelection: base });
       if (!e.shiftKey) clearSelection();
       setMarqueeRect({ x, y, w: 0, h: 0 });
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      startWindowPointerTracking(e);
       return;
     }
-    // Draw a note (or, in chord mode, a whole chord) and enter a paint drag:
-    // dragging across empty cells lays a run of same-length notes, one per cell
-    // crossed, the pitch following the cursor row (FL paint). Step mode uses a
-    // one-cell length; normal mode inherits the last-drawn length + velocity —
-    // so a 1/16 line is one swipe, no per-note resize. The same paint machinery
-    // drives both; existing notes under the path are skipped (add-only), and
-    // the note's right-edge handle still resizes when a bespoke length is
-    // wanted (updating the inheritance for the next note).
+    // Draw a note (or, in chord mode, a whole chord) and immediately grab the
+    // new selection. Continuing the same pointer gesture moves what was just
+    // placed; it never sprays more notes across later cells. Step mode still
+    // chooses a one-cell length, while normal mode inherits the last-drawn
+    // length and velocity.
     const { beat, pitch } = eventToCell(e);
     const startBeats = snap(beat);
     const length = stepMode()
@@ -1023,12 +1047,23 @@ export default function PianoRoll(props: Props): JSX.Element {
     commitNotes([...props.clip.notes, ...added]);
     const newIndices = added.map((_, k) => base + k);
     setSelection(new Set<number>(newIndices));
-    // Audition what was just placed (the whole chord in chord mode) — the
-    // voices hold while the paint drag runs and release on pointer-up. Placing
-    // a note should *sound* like placing a note.
+    // Audition what was just placed (the whole chord in chord mode). The voices
+    // hold while the new selection is dragged and release on pointer-up.
     preview.setSounding(new Map(added.map((n) => [n.pitch, { velocity: n.velocity, pan: n.attributes?.pan ?? 0 }])));
-    setDrag({ kind: "stepPaint", mode: "add", length, velocity });
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setDrag({
+      kind: "move",
+      origins: added.map((n, k) => ({
+        index: base + k,
+        startBeats: n.start_beats,
+        pitch: n.pitch,
+      })),
+      pointerStartX: e.clientX,
+      pointerStartGridY: eventToGridXY(e).y,
+      altAtStart: false,
+      anchorIndex: base,
+      lastPreviewPitch: added[0]?.pitch ?? -1,
+    });
+    startWindowPointerTracking(e);
   }
 
   /** Velocity at a vertical position inside the strip (0 at the bottom, 1 at
@@ -1051,7 +1086,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       anchorX: e.clientX - rect.left,
       anchorVel: velAtY(e.clientY, rect.top),
     });
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    startWindowPointerTracking(e);
     applyVelRamp(e.clientX, e.clientY, e.clientX - rect.left, velAtY(e.clientY, rect.top), rect.left, rect.top);
   }
 
@@ -1097,7 +1132,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       stripTop: stripRect?.top ?? 0,
       alsoSelected: grp,
     });
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    startWindowPointerTracking(e);
     applyVelocity(e.clientY, grp, stripRect?.top ?? 0);
   }
 
@@ -1128,24 +1163,19 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (mode === "move" && stepMode()) {
       // Step mode: clicking a note removes it (the toggle-off half of step
       // editing). The resize handle still works for lengthening a step.
-      // Dragging continues into paint-remove mode.
+      // Dragging continues as an erase gesture over subsequent cells.
       const removed = props.clip.notes[idx];
       commitNotes(props.clip.notes.filter((_, i) => i !== idx));
       clearSelection();
       if (removed) {
-        setDrag({
-          kind: "stepPaint",
-          mode: "remove",
-          length: fallbackNoteLength(gridDenom()),
-          velocity: inheritedNoteVelocity(lastVelocity()),
-        });
-        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        setDrag({ kind: "stepErase" });
+        startWindowPointerTracking(e);
       }
       return;
     }
     // Double-click a note deletes it (FL). A second left-press on the *same*
-    // note within the window is a double-click; because empty-grid paint lands
-    // on a fresh note index, double-clicking empty space never trips this.
+    // note within the window is a double-click; because empty-grid placement
+    // lands on a fresh note index, double-clicking empty space never trips this.
     if (mode === "move" && !e.altKey) {
       const now =
         typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -1199,7 +1229,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         pointerStartX: e.clientX,
       });
     }
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    startWindowPointerTracking(e);
   }
 
   function onPanPointerDown(e: PointerEvent) {
@@ -1211,7 +1241,14 @@ export default function PianoRoll(props: Props): JSX.Element {
       sx: gridRef.scrollLeft,
       sy: gridRef.scrollTop,
     };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    startWindowPointerTracking(e);
+  }
+
+  function onGridPointerMove(e: PointerEvent) {
+    // The same event bubbles to window during a gesture; only window should
+    // apply it. With no gesture active, the grid still owns hover feedback.
+    if (activePointerId !== null) return;
+    onPointerMove(e);
   }
 
   function onPointerMove(e: PointerEvent) {
@@ -1307,41 +1344,29 @@ export default function PianoRoll(props: Props): JSX.Element {
         if (intersects) next.add(i);
       });
       setSelection(next);
-    } else if (d.kind === "stepPaint") {
+    } else if (d.kind === "stepErase") {
       const { beat, pitch } = eventToCell(e);
       const cellIdx = cellIdxAt(snap(beat));
       const pitches = stampPitches(pitch);
       if (pitches.length === 0) return;
       const denom = gridDenom();
-      // Best-effort gate off the current props: skip a commit when this cell is
-      // already in the target state (cursor jittering inside a stamped cell), so
-      // we don't re-voice or churn the store. The updater below still folds over
-      // the *freshest* notes, so correctness never depends on this read — a
-      // stale gate at worst lets an idempotent commit through.
+      // Skip a commit when cursor jitter stays inside an already-empty cell.
+      // The updater still folds over the freshest notes so fast erase moves
+      // cannot resurrect a note from stale props.
       const cur = props.clip.notes;
-      const needsWork =
-        d.mode === "add"
-          ? pitches.some((p) => noteIndicesAtCell(cur, p, cellIdx, denom).length === 0)
-          : pitches.some((p) => noteIndicesAtCell(cur, p, cellIdx, denom).length > 0);
+      const needsWork = pitches.some(
+        (p) => noteIndicesAtCell(cur, p, cellIdx, denom).length > 0,
+      );
       if (!needsWork) return;
       commitNotes((prev) => {
         let notes = prev;
         for (const p of pitches) {
-          if (d.mode === "add") {
-            const r = stampNoteInCell(notes, p, cellIdx, denom, d.length, d.velocity);
-            if (r.added) notes = r.notes;
-          } else {
-            const drop = new Set(noteIndicesAtCell(notes, p, cellIdx, denom));
-            if (drop.size > 0) notes = notes.filter((_, i) => !drop.has(i));
-          }
+          const drop = new Set(noteIndicesAtCell(notes, p, cellIdx, denom));
+          if (drop.size > 0) notes = notes.filter((_, i) => !drop.has(i));
         }
         return notes;
       });
       clearSelection();
-      // Voice the cells the paint-drag just stamped (silent when erasing).
-      if (d.mode === "add") {
-        preview.setSounding(new Map(pitches.map((p) => [p, d.velocity])));
-      }
     } else if (d.kind === "scrub") {
       updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);
     } else if (d.kind === "erase") {
@@ -1350,6 +1375,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onPointerUp() {
+    stopWindowPointerTracking();
     const d = drag();
     if (d?.kind === "scrub") endScrub();
     // Release any placement / drag preview voices (scrub cleans up its own).
@@ -2926,9 +2952,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           ref={gridRef}
           class="flex-1 overflow-auto relative"
           onPointerDown={onPanPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
+          onPointerMove={onGridPointerMove}
           onScroll={syncKeysScroll}
           onWheel={onGridWheel}
         >
