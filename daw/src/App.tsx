@@ -53,6 +53,11 @@ import { recordedClip } from "./recordingClip";
 import { createNotePreview } from "./preview";
 import { preparePresetAudition } from "./presetAudition";
 import {
+  createLaceSourceDocument,
+  emitLaceSource,
+  evaluateLaceSource,
+} from "./laceSource";
+import {
   activeMidiPort,
   pitchBendSemitones,
   recordedMidiClip,
@@ -119,6 +124,7 @@ import ContextMenuHost from "./components/ContextMenuHost";
 import BrowserSidebar from "./components/BrowserSidebar";
 import ToastHost from "./components/ToastHost";
 import StartWorkspace from "./components/StartWorkspace";
+import SourceWorkspace from "./components/SourceWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
@@ -165,7 +171,13 @@ export default function App() {
   const session = history.session;
   const setSession = history.setSession;
   const [projectPath, setProjectPath] = createSignal<string | null>(null);
-  const [emitted, setEmitted] = createSignal("");
+  const [showSource, setShowSource] = createSignal(false);
+  const {
+    source: emitted,
+    setSource: setEmitted,
+    loading: sourceLoading,
+    error: sourceLoadError,
+  } = createLaceSourceDocument(session, showSource);
   const [selectedClipIds, setSelectedClipIds] = createSignal<ReadonlySet<number>>(new Set<number>());
   const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
   /** Anchor for shift-range track selection (the last plain-clicked track). */
@@ -949,6 +961,24 @@ export default function App() {
   const [favorites, setFavorites] = createSignal<ReadonlySet<string>>(new Set());
   const [showMixer, setShowMixer] = createSignal(false);
   const [showBrowser, setShowBrowser] = createSignal(false);
+  function openBrowserSidebar() {
+    setShowSource(false);
+    setShowBrowser(true);
+  }
+  function toggleBrowserSidebar() {
+    setShowBrowser((open) => {
+      if (!open) setShowSource(false);
+      return !open;
+    });
+  }
+  function toggleSourceWorkspace() {
+    setShowSource((open) => {
+      if (!open) {
+        setShowBrowser(false);
+      }
+      return !open;
+    });
+  }
   /** Persisted width of the left browser sidebar (px) — drag-resizable. */
   const [browserWidth, setBrowserWidth] = createSignal(280);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
@@ -1269,6 +1299,7 @@ export default function App() {
         const ws = JSON.parse(raw) as Partial<{
           showMixer: boolean;
           showBrowser: boolean;
+          showSource: boolean;
           followPlayhead: boolean;
           pixelsPerBeat: number;
           arrangementScrollLeft: number;
@@ -1286,7 +1317,11 @@ export default function App() {
           setMidiInputPort(ws.midiInputPort);
         }
         if (typeof ws.showMixer === "boolean") setShowMixer(ws.showMixer);
-        if (typeof ws.showBrowser === "boolean") setShowBrowser(ws.showBrowser);
+        // The two side workspaces intentionally share one width budget.
+        // Source wins if an older persisted state happened to contain both.
+        const restoreSource = ws.showSource === true;
+        setShowSource(restoreSource);
+        setShowBrowser(!restoreSource && ws.showBrowser === true);
         if (typeof ws.followPlayhead === "boolean") setFollowPlayhead(ws.followPlayhead);
         if (typeof ws.browserWidth === "number" && Number.isFinite(ws.browserWidth)) {
           setBrowserWidth(Math.max(200, Math.min(520, ws.browserWidth)));
@@ -1321,6 +1356,7 @@ export default function App() {
           JSON.stringify({
             showMixer: showMixer(),
             showBrowser: showBrowser(),
+            showSource: showSource(),
             followPlayhead: followPlayhead(),
             pixelsPerBeat: pixelsPerBeat(),
             arrangementScrollLeft: arrangementScrollLeft(),
@@ -1469,6 +1505,11 @@ export default function App() {
           e.preventDefault();
           setShowClipFinder((v) => !v);
         }
+        return;
+      }
+      if (mod && e.shiftKey && (e.key === "l" || e.key === "L")) {
+        e.preventDefault();
+        toggleSourceWorkspace();
         return;
       }
       if (mod && (e.key === "s" || e.key === "S")) {
@@ -1769,7 +1810,7 @@ export default function App() {
         // disambiguates "browser" from "bar marker".
         if (editingClipId() == null) {
           e.preventDefault();
-          setShowBrowser((v) => !v);
+          toggleBrowserSidebar();
         }
       } else if (!mod && !e.shiftKey && (e.key === "b" || e.key === "B")) {
         // B — add a marker at the playhead's current bar (closest preceding
@@ -2098,6 +2139,36 @@ export default function App() {
       !history.isDirty() ||
       confirm(`You have unsaved changes. ${action} anyway?`)
     );
+  }
+
+  async function handleSourceApplyAndPlay(draft: string): Promise<string> {
+    const current = session();
+    if (!current) throw new Error("No project is loaded");
+
+    // A synced source pane doubles as the fastest way to hear the current
+    // program. Do not manufacture a history entry when nothing changed.
+    if (draft === emitted() && !sourceLoading() && !sourceLoadError()) {
+      await transport.play(current);
+      return draft;
+    }
+
+    // Evaluation returns only after parse, import, canonical emit, and native
+    // graph construction all succeed. Until then the last valid Session and
+    // playback remain untouched.
+    const next = await evaluateLaceSource(draft, projectDir(projectPath()));
+    const canonical = await emitLaceSource(next);
+    history.beginTransaction();
+    setSession(next);
+    setEmitted(canonical);
+    clearClipSelection();
+    clearTrackSelection();
+    setLibraryTrackId(null);
+    setEffectRackTrackId(null);
+    setMacroPanelTrackId(null);
+    setEditingClipId(null);
+    await restoreLoopFromSession(next);
+    await transport.play(next);
+    return canonical;
   }
 
   async function handleNew() {
@@ -3774,7 +3845,7 @@ export default function App() {
     const added = addInstrumentTrack();
     if (!added) return;
     setShowMixer(false);
-    setShowBrowser(true);
+    openBrowserSidebar();
     setEditingClipId(added.clipId);
   }
 
@@ -6354,7 +6425,9 @@ export default function App() {
         mixerOpen={showMixer()}
         onToggleMixer={() => setShowMixer((v) => !v)}
         browserOpen={showBrowser()}
-        onToggleBrowser={() => setShowBrowser((v) => !v)}
+        onToggleBrowser={toggleBrowserSidebar}
+        sourceOpen={showSource()}
+        onToggleSource={toggleSourceWorkspace}
       />
       <TransportBar
         state={transport.state()}
@@ -6450,7 +6523,7 @@ export default function App() {
             onAddSample={() => void handleAddSampleTrack()}
             onBrowseSound={(trackId) => {
               setBrowserTargetTrackId(trackId);
-              setShowBrowser(true);
+              openBrowserSidebar();
             }}
             onOpenEffects={(trackId) => setEffectRackTrackId(trackId)}
             onToggleRecordArm={handleToggleRecordArm}
@@ -7276,6 +7349,15 @@ export default function App() {
                 )}
               </Show>
             </div>
+            <Show when={showSource()}>
+              <SourceWorkspace
+                source={emitted()}
+                loading={sourceLoading()}
+                loadError={sourceLoadError()}
+                onApplyAndPlay={handleSourceApplyAndPlay}
+                onClose={() => setShowSource(false)}
+              />
+            </Show>
             </div>
             <SessionDetails
               session={s()}

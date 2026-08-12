@@ -1,6 +1,6 @@
 import { Show, type JSX } from "solid-js";
-import { invoke } from "@tauri-apps/api/core";
 import type { Session } from "../types";
+import { emitLaceSource } from "../laceSource";
 
 interface Props {
   session: Session;
@@ -11,7 +11,7 @@ interface Props {
 export default function SessionDetails(props: Props): JSX.Element {
   async function refresh() {
     try {
-      const lace = await invoke<string>("emit_lace", { session: props.session });
+      const lace = await emitLaceSource(props.session);
       props.onEmit(lace);
     } catch (e) {
       const msg = String(e);

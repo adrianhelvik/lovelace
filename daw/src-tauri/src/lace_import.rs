@@ -129,16 +129,22 @@ fn split_generator_and_fx(expr: &Spanned<Expr>) -> (&Spanned<Expr>, Vec<&Spanned
 pub fn import_lace_file<P: AsRef<Path>>(path: P) -> Result<Session, String> {
     let source = std::fs::read_to_string(path.as_ref())
         .map_err(|e| format!("read lace: {e}"))?;
-    let parse = Parser::parse(&source);
+    import_lace_source(&source, path.as_ref().parent())
+}
+
+/// Parse in-memory `.lace` source into the same editable Session produced by
+/// file import. `base_dir` resolves relative samples when the editor belongs to
+/// a saved project; `None` keeps ordinary DSL-only drafts self-contained.
+pub fn import_lace_source(source: &str, base_dir: Option<&Path>) -> Result<Session, String> {
+    let parse = Parser::parse(source);
     if !parse.errors.is_empty() {
         let msgs: Vec<String> = parse.errors.iter().map(|e| format!("{e:?}")).collect();
         return Err(format!("parse errors: {}", msgs.join("; ")));
     }
     let program = parse.ast.ok_or_else(|| "parser produced no AST".to_string())?;
-    let mut importer = Importer::new(&source);
-    // Base directory for resolving relative `file("…")` paths (so a whole-take
-    // audio clip can read the WAV's true duration on import).
-    importer.base_dir = path.as_ref().parent().map(|p| p.to_path_buf());
+    let mut importer = Importer::new(source);
+    // Resolve relative `file("…")` paths so imported audio keeps its duration.
+    importer.base_dir = base_dir.map(Path::to_path_buf);
     importer.import(&program)
 }
 

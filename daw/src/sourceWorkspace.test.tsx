@@ -1,0 +1,75 @@
+// @vitest-environment jsdom
+import { createSignal } from "solid-js";
+import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { describe, expect, it, vi } from "vitest";
+
+import SourceWorkspace from "./components/SourceWorkspace";
+
+describe("Lovelace source workspace", () => {
+  it("keeps an invalid draft and the last valid project in place", async () => {
+    const apply = vi.fn(async () => {
+      throw new Error("parse errors: expected `}` at line 3");
+    });
+    const view = render(() => (
+      <SourceWorkspace
+        source={"song valid { }\nplay(valid)"}
+        loading={false}
+        loadError={null}
+        onApplyAndPlay={apply}
+        onClose={() => {}}
+      />
+    ));
+    const editor = view.getByRole("textbox", {
+      name: "Lovelace source editor",
+    }) as HTMLTextAreaElement;
+
+    await fireEvent.input(editor, { target: { value: "song broken {" } });
+    await fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => expect(apply).toHaveBeenCalledWith("song broken {"));
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toContain(
+        "parse errors: expected `}` at line 3",
+      ),
+    );
+    expect(editor.value).toBe("song broken {");
+  });
+
+  it("normalizes a valid apply and protects a draft from later GUI edits", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    const [source, setSource] = createSignal("song first { }\nplay(first)");
+    const apply = vi.fn(async () => "song normalized { }\nplay(normalized)");
+    const view = render(() => (
+      <SourceWorkspace
+        source={source()}
+        loading={false}
+        loadError={null}
+        onApplyAndPlay={apply}
+        onClose={() => {}}
+      />
+    ));
+    const editor = view.getByRole("textbox", {
+      name: "Lovelace source editor",
+    }) as HTMLTextAreaElement;
+
+    await fireEvent.input(editor, { target: { value: "song draft { }" } });
+    await fireEvent.keyDown(editor, { key: "Enter", metaKey: true });
+    await waitFor(() =>
+      expect(editor.value).toBe("song normalized { }\nplay(normalized)"),
+    );
+    expect(view.getByRole("status").textContent).toContain("Applied and playing");
+
+    await fireEvent.input(editor, { target: { value: "song local_draft { }" } });
+    setSource("song changed_in_gui { }\nplay(changed_in_gui)");
+    await waitFor(() =>
+      expect(view.getByRole("status").textContent).toContain(
+        "The GUI changed after this draft began",
+      ),
+    );
+    expect(editor.value).toBe("song local_draft { }");
+
+    await fireEvent.click(view.getByRole("button", { name: "Reset from GUI" }));
+    expect(editor.value).toBe("song changed_in_gui { }\nplay(changed_in_gui)");
+    vi.unstubAllGlobals();
+  });
+});

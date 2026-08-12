@@ -12,6 +12,8 @@ The DSL and GUI are two editors for one musical model. Parity does not mean ever
 
 `planning/lossless-shared-model.md` established the storage foundation. This map extends the contract from “does not corrupt” to “can be fluently understood and changed.”
 
+[`source-evaluation-flow.strok`](source-evaluation-flow.strok) diagrams the current last-valid evaluation boundary and the remaining ownership bridge.
+
 ## Entity parity matrix
 
 | Entity | DSL operation | GUI operation | Crossing behavior | Evidence required |
@@ -31,6 +33,8 @@ The DSL and GUI are two editors for one musical model. Parity does not mean ever
 
 Select object → **Show in source** → editor opens the owning declaration/range with the object still selected. Generated or inlined objects should explain their owner (for example, a note produced by a pattern transform) and offer the nearest editable source rather than pretending a nonexistent literal exists.
 
+**Current state (sprint 602):** the docked source workspace opens from the global surface and starts from the entire emitted GUI program. Entity/source ownership ranges and selection synchronization are not yet available.
+
 ## UC-D2 — Show source declaration in GUI
 
 Place cursor/select syntax → **Show in GUI** → arrange/piano/device/routing surface opens on the represented object. If the GUI cannot edit it, show the preserved source card, ownership, playback relevance, and safe next actions.
@@ -40,6 +44,8 @@ Place cursor/select syntax → **Show in GUI** → arrange/piano/device/routing 
 Evaluate expression/declaration/selection → compile off the audio path → if valid, swap at a musically appropriate boundary while preserving transport; if invalid, keep the last valid graph playing and attach diagnostics to source. The user chooses immediate versus next beat/bar when that difference matters.
 
 **Evidence:** live-edit scheduler scenarios use a virtual clock and real compiler/session diff; an audio render across the swap checks discontinuities and new content.
+
+**Current state (sprint 602):** whole-song `⌘/Ctrl-Enter` evaluation runs parse → editable import → canonical emit → native audio-graph construction on a blocking worker. Failure retains the draft and never mutates the last valid Session/playback. Success is one undoable Session replacement followed by normal transport playback. Scoped evaluation, mapped diagnostics, and explicit immediate/beat/bar swap policy remain.
 
 ## UC-D4 — Resolve an unsupported or ambiguous edit
 

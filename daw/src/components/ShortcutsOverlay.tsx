@@ -40,6 +40,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["?", "This help"],
       [`${MOD}-P`, "Project info — title / author / notes"],
       [`${MOD}-F / ${MOD}-K / /`, "Find clip — fuzzy-jump to any clip in the session"],
+      [`${MOD}-Shift-L`, "Show / hide the Lovelace source workspace"],
     ],
   },
   {
@@ -159,7 +160,8 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     title: "Browser & library",
     items: [
       ["Shift-B  ·  Browser button", "Toggle the instrument / effect sidebar"],
-      ["Browser search", "Filter the instruments / effects lists by name or description"],
+      ["Browser search → ↓", "Filter, focus, and audition the first instrument result"],
+      ["Enter again / Esc", "Use the auditioned sound / cancel without changing the project"],
       ["♪ (track header)", "Open the searchable instrument-preset library"],
       ["Effect rack ON / BYP", "Enable or bypass an effect (kept in the chain)"],
       ["Effect rack ↑ / ↓ / ✕", "Reorder · remove an effect"],

@@ -429,6 +429,46 @@ fn import_lace(path: String) -> Result<Session, String> {
     lace_import::import_lace_file(&path)
 }
 
+/// Parse, import, and compile an in-memory editor draft before it is allowed to
+/// replace the GUI Session. The returned Session is therefore both editable
+/// and known to construct the same native audio graph used by playback.
+fn evaluate_lace_source_impl(
+    source: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Result<Session, String> {
+    let mut session = lace_import::import_lace_source(source, base_dir)?;
+    apply_plugin_imports(&mut session);
+    if session.tracks.iter().any(|track| !track.is_group) {
+        let canonical_source = session.to_lace().map_err(|e| format!("emit: {e}"))?;
+        let config = lovelace::RenderConfig {
+            sample_rate: SAMPLE_RATE as f64,
+            duration_seconds: 1.0,
+            channels: CHANNELS as usize,
+            rng_seed: None,
+        };
+        lovelace::prepare_audio_engine_with_base(
+            &canonical_source,
+            plugins::plugins_dir(),
+            &config,
+        )
+        .map_err(|e| format!("compile: {e}"))?;
+    }
+    Ok(session)
+}
+
+#[tauri::command]
+async fn evaluate_lace_source(
+    source: String,
+    base_dir: Option<String>,
+) -> Result<Session, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = base_dir.as_deref().map(std::path::Path::new);
+        evaluate_lace_source_impl(&source, base)
+    })
+    .await
+    .map_err(|e| format!("source evaluation join: {e}"))?
+}
+
 /// Render a `.lace` file end-to-end (parser → HIR → compiler → renderer) and
 /// drop the samples into the audio engine for playback. The current Session
 /// is untouched — this is a listen-only "audition" of the script, useful for
@@ -850,6 +890,7 @@ pub fn run() {
             import_midi,
             audition_lace,
             import_lace,
+            evaluate_lace_source,
             start_recording,
             stop_recording,
             list_input_devices,
@@ -872,6 +913,25 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_evaluation_keeps_invalid_drafts_out_of_the_session() {
+        let valid = r#"
+            synth Lead { out = saw(@pitch) }
+            pattern hook = { C4:1/4 >> E4:1/4 >> G4:1/2 }
+            track lead_track { Lead plays hook }
+            section main { lead_track }
+            song sketch { main }
+            play(sketch)
+        "#;
+        let session = evaluate_lace_source_impl(valid, None).expect("valid source evaluates");
+        assert_eq!(session.tracks.len(), 1);
+        assert_eq!(session.tracks[0].clips[0].notes.len(), 3);
+
+        let error = evaluate_lace_source_impl("song broken {", None)
+            .expect_err("invalid source must not produce a replacement session");
+        assert!(error.contains("parse errors"), "unexpected error: {error}");
+    }
 
     #[test]
     fn analyze_levels_one_envelope_per_non_group_track() {

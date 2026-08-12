@@ -1,0 +1,249 @@
+# The source workspace's safety contract: drafts cross the full parser/importer/
+# native-graph gate before one history edit; failure never replaces playback.
+documentsize 1600x780
+use "std/arrows" as arr
+
+palette
+  canvas #111319
+  panel #1b2029
+  panel_hi #242c38
+  line #526071
+  text #f2f0e9
+  muted #aeb7c4
+  accent #e6a84a
+  good #70c59c
+  bad #e17b73
+  safe #20372f
+
+shape background template=rectangle
+  fill $canvas
+
+shape node template=rectangle
+  fill $panel
+  stroke $line
+  stroke-width 2
+  round-corners 18
+
+shape draft-node template=rectangle
+  fill $panel_hi
+  stroke $accent
+  stroke-width 4
+  round-corners 18
+
+shape gate-node template=rectangle
+  fill $panel_hi
+  stroke $accent
+  stroke-width 3
+  round-corners 22
+
+shape success-node template=rectangle
+  fill $panel
+  stroke $good
+  stroke-width 3
+  round-corners 18
+
+shape error-node template=rectangle
+  fill $panel
+  stroke $bad
+  stroke-width 3
+  round-corners 18
+
+shape safety-node template=rectangle
+  fill $safe
+  stroke $good
+  stroke-width 2
+  round-corners 20
+
+shape safety-link template=rectangle
+  fill $good
+
+shape title template=text
+  content "Source editing keeps the last valid song alive"
+  fill $text
+  font-size 40
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape subtitle template=text
+  content "A draft becomes project state only after the same parser, importer, emitter, and native audio graph all agree."
+  fill $muted
+  font-size 19
+  font-family "Helvetica, Arial, sans-serif"
+
+shape gui-label template=text
+  content "GUI SESSION"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape gui-note template=text
+  content "current editable truth"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape emit-label template=text
+  content "EMITTED SOURCE"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape emit-note template=text
+  content "normalized GUI snapshot"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape draft-label template=text
+  content "LOCAL DRAFT"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape draft-note template=text
+  content "type freely · Reset is explicit"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape gate-label template=text
+  content "EVALUATION GATE"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape gate-one template=text
+  content "1  parse + resolve"
+  fill $muted
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape gate-two template=text
+  content "2  import editable model"
+  fill $muted
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape gate-three template=text
+  content "3  emit + construct audio graph"
+  fill $muted
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape success-label template=text
+  content "COMMIT + PLAY"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape success-note template=text
+  content "one undo step · same playhead"
+  fill $muted
+  font-size 12
+  font-family "Helvetica, Arial, sans-serif"
+
+shape error-label template=text
+  content "DIAGNOSTIC"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape error-note template=text
+  content "draft stays open · fix and retry"
+  fill $muted
+  font-size 14
+  font-family "Helvetica, Arial, sans-serif"
+
+shape safe-label template=text
+  content "LAST VALID SESSION + PLAYBACK"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape safe-note template=text
+  content "unchanged throughout evaluation; replaced only on success"
+  fill $good
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape reset-note template=text
+  content "Reset from GUI"
+  fill $accent
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape pass-note template=text
+  content "valid"
+  fill $good
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape fail-note template=text
+  content "invalid"
+  fill $bad
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+place bg shape=background at=0,0 size=1600x780
+place heading shape=title at=64,58
+place deck shape=subtitle at=66,100
+
+place gui shape=node at=55,190 size=230x125
+place gui-title shape=gui-label at=gui.center align=center offset=0,-17
+place gui-detail shape=gui-note at=gui.center align=center offset=0,21
+
+place emitted shape=node at=345,190 size=245x125
+place emitted-title shape=emit-label at=emitted.center align=center offset=0,-17
+place emitted-detail shape=emit-note at=emitted.center align=center offset=0,21
+
+place draft shape=draft-node at=650,180 size=260x145
+place draft-title shape=draft-label at=draft.center align=center offset=0,-20
+place draft-detail shape=draft-note at=draft.center align=center offset=0,23
+
+place gate shape=gate-node at=990,150 size=300x205
+place gate-title shape=gate-label at=gate.top align=top offset=0,34
+place gate-step-one shape=gate-one at=1020,236
+place gate-step-two shape=gate-two at=1020,272
+place gate-step-three shape=gate-three at=1020,308
+
+place success shape=success-node at=1360,175 size=200x145
+place success-title shape=success-label at=success.center align=center offset=0,-19
+place success-detail shape=success-note at=success.center align=center offset=0,23
+
+place error shape=error-node at=990,440 size=300x125
+place error-title shape=error-label at=error.center align=center offset=0,-17
+place error-detail shape=error-note at=error.center align=center offset=0,21
+
+place safe shape=safety-node at=160,640 size=1380x90
+place safe-title shape=safe-label at=safe.center align=center offset=0,-15
+place safe-detail shape=safe-note at=safe.center align=center offset=0,19
+
+place gui-to-emit shape=arr.arrow-right at=300,235 size=30x25
+  fill $accent
+place emit-to-draft shape=arr.arrow-double at=605,235 size=30x25
+  fill $accent
+place reset-label shape=reset-note at=590,174 align=center
+place draft-to-gate shape=arr.arrow-right at=930,235 size=40x25
+  fill $accent
+place gate-to-success shape=arr.arrow-right at=1310,235 size=30x25
+  fill $good
+place valid-label shape=pass-note at=1325,220 align=center offset=0,-24
+
+place gate-to-error shape=arr.arrow-right at=1125,370 size=30x50 rotation=90deg
+  fill $bad
+place invalid-label shape=fail-note at=1170,397 align=left
+place retry shape=arr.arrow-right at=690,485 size=280x28 flip=x
+  fill $bad
+
+place commit-to-safe shape=safety-link at=1458,320 size=4x320
+place current-to-safe shape=safety-link at=168,315 size=4x325

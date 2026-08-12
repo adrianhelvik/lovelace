@@ -43,6 +43,7 @@ Guardrails prevent a short path from becoming a shallow or dangerous path:
 - [Current gap audit](current-gap-audit.md) — verified friction and the prioritized improvement queue.
 - [`idea-to-sound-loop.strok`](idea-to-sound-loop.strok) — source for the core feedback-loop diagram.
 - [`surface-parity.strok`](surface-parity.strok) — source for the shared-model diagram.
+- [`source-evaluation-flow.strok`](source-evaluation-flow.strok) — source for the last-valid hot-evaluation contract.
 
 ## How decisions are made
 
@@ -61,4 +62,4 @@ Bitwig is useful because its official guide treats clips as the smallest loopabl
 
 ## Current status
 
-The map begins from repository and live-app evidence on 2026-08-12. Frequency values are product hypotheses until Lovelace has task telemetry or observed usability sessions. The first implementation focus is the blank-project-to-first-loop path, followed by contextual sound selection and a less overloaded global surface.
+The map begins from repository and live-app evidence on 2026-08-12. Frequency values are product hypotheses until Lovelace has task telemetry or observed usability sessions. Implemented vertical slices now cover blank-project ownership, contextual sound selection/audition, calmer global controls, selection actions, and guarded whole-song source evaluation. The complete first-loop proof, source↔GUI ownership, scoped evaluation, and nonlinear composition remain open.

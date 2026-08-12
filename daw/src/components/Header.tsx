@@ -30,6 +30,8 @@ interface Props {
   onToggleMixer: () => void;
   browserOpen: boolean;
   onToggleBrowser: () => void;
+  sourceOpen: boolean;
+  onToggleSource: () => void;
 }
 
 function basename(path: string): string {
@@ -175,6 +177,14 @@ export default function Header(props: Props): JSX.Element {
           title="show the mixer (M)"
         >
           Mixer
+        </button>
+        <button
+          class="chip-button hover:chip-button-hover"
+          classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": props.sourceOpen }}
+          onClick={props.onToggleSource}
+          title="show the Lovelace source workspace (⌘/Ctrl-Shift-L)"
+        >
+          Source
         </button>
         <button
           class="chip-button hover:chip-button-hover"

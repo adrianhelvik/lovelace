@@ -64,7 +64,7 @@ These scenarios are release-level evidence and should become executable incremen
 |---|---|---|
 | W1 | Blank GUI → choose instrument → one-bar melody → loop | screen/action trace, project, audible render, elapsed steps/time |
 | W2 | Blank GUI → drum beat with accent/ratchet/probability | project + deterministic seeded render |
-| W3 | DSL pattern → hot evaluate → GUI edit → source round trip | semantic/source diff + render |
+| W3 | DSL pattern → hot evaluate → GUI edit → source round trip | **Partial:** whole-song guarded evaluation + GUI re-emission; source-range selection, semantic diff ledger, and rendered swap artifact remain |
 | W4 | MIDI preview → count-in record → quantize → undo | event trace + project + onset analysis |
 | W5 | Mic/audio capture → trim/fade → bus/master | loopback WAV + routed render |
 | W6 | Linked pattern → unique variation → arrange sections | reference graph + complete render |

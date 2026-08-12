@@ -56,7 +56,7 @@ Global setup should inherit safe defaults: an audible master, a usable tempo and
 
 **Trigger:** new `.lace`, an idea copied from notes/chat, or a source edit in an existing project.
 
-**Observed capability:** `.lace` can be opened/auditioned and the DAW emits `.lace`; compiler-to-audio workflow tests are broad. The running main view exposes emitted source in session details, but a clear in-context source editing/evaluation workflow is not yet evidenced as a primary DAW surface.
+**Observed capability (sprint 602):** `.lace` can be opened/auditioned and the DAW emits `.lace`; compiler-to-audio workflow tests are broad. A docked Source workspace now starts from the current GUI program, protects a local draft from GUI changes, evaluates the whole song through the real parser/importer/audio-graph path, and commits one undoable Session only after validation. Invalid drafts remain editable while the last valid project keeps playing. Source ranges, scoped evaluation, completion, and source↔GUI object identity are not yet available.
 
 **Target path:**
 
