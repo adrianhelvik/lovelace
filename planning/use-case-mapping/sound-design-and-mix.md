@@ -56,6 +56,8 @@ This is narrower than Bitwig’s gain/pan/timbre expression breadth documented i
 
 **Target behavior:** volume, pan, mute, solo, meter, arm, and sends are large and visually stable in the mixer; compact track-header versions support sketching but defer deeper controls. Selecting a track synchronizes arrangement, mixer, browser, inspector, and device chain. Multi-selection supports relative or absolute changes with clear semantics.
 
+**Current selection path (sprint 606):** Properties on the selection bar exposes level, pan, and transpose for expanded or collapsed tracks. Multi-selection names absolute editing, shows Mixed until touched, updates all selected tracks, and restores their distinct values with one Undo. Relative editing, sends, curve navigation, and deeper channel properties remain mixer/inspector work.
+
 **Acceptance evidence:** mix a multi-track fixture using mouse and keyboard, compare before/after at matched loudness, save/reopen, and validate per-track/stereo/master renders.
 
 ## UC-S7 — Create buses, sends, and ducking

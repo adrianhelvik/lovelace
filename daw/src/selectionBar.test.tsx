@@ -28,6 +28,11 @@ const callbacks = () => ({
   onToggleClipMute: vi.fn(),
   onToggleClipLoop: vi.fn(),
   onDuplicateClips: vi.fn(),
+  onBeginTrackPropertyEdit: vi.fn(),
+  onChangeTrackVolume: vi.fn(),
+  onChangeTrackPan: vi.fn(),
+  onChangeTrackTranspose: vi.fn(),
+  onResetTrackProperties: vi.fn(),
 });
 
 describe("selection action bar", () => {
@@ -71,5 +76,65 @@ describe("selection action bar", () => {
     expect(actions.onOpenClip).toHaveBeenCalledWith(10);
     expect(actions.onToggleClipLoop).toHaveBeenCalledWith(10);
     expect(actions.onBrowseSound).toHaveBeenCalledWith(1);
+  });
+
+  it("discloses mixed track properties and applies absolute selection values", async () => {
+    const actions = callbacks();
+    const mixedTracks: Track[] = [
+      { ...tracks[0]!, volume: 1, pan: 0, transpose: 0 },
+      {
+        id: 2,
+        name: "Lead",
+        instrument: "saw(@pitch)",
+        clips: [],
+        volume: 0.5,
+        pan: 0,
+        transpose: 12,
+        automation: {
+          volume: [
+            { beat: 0, value: 0.5 },
+            { beat: 4, value: 0.8 },
+          ],
+        },
+      },
+    ];
+    render(() => (
+      <SelectionBar
+        {...actions}
+        tracks={mixedTracks}
+        selectedTrackIds={new Set([1, 2])}
+        selectedClipIds={new Set()}
+        armedTrackId={null}
+      />
+    ));
+
+    await fireEvent.click(screen.getByRole("button", { name: /properties/i }));
+    expect(screen.getByRole("region", { name: "track properties" })).not.toBeNull();
+    expect(screen.getByText("Absolute values")).not.toBeNull();
+    expect(screen.getByText("Level · auto")).not.toBeNull();
+
+    const level = screen.getByRole("slider", { name: "Selected track level" });
+    expect(level.getAttribute("aria-valuetext")).toContain("Mixed");
+    await fireEvent.pointerDown(level);
+    await fireEvent.input(level, { target: { value: "0.75" } });
+    expect(actions.onBeginTrackPropertyEdit).toHaveBeenCalledOnce();
+    expect(actions.onChangeTrackVolume).toHaveBeenCalledWith(1, 0.75);
+
+    const pan = screen.getByRole("slider", { name: "Selected track pan" });
+    expect(pan.getAttribute("aria-valuetext")).toBe("C");
+    await fireEvent.keyDown(pan, { key: "ArrowLeft" });
+    await fireEvent.input(pan, { target: { value: "-0.4" } });
+    expect(actions.onBeginTrackPropertyEdit).toHaveBeenCalledTimes(2);
+    expect(actions.onChangeTrackPan).toHaveBeenCalledWith(1, -0.4);
+
+    const transpose = screen.getByRole("spinbutton", {
+      name: "Selected track transpose",
+    });
+    expect(transpose.getAttribute("placeholder")).toBe("Mixed");
+    await fireEvent.change(transpose, { target: { value: "7" } });
+    expect(actions.onChangeTrackTranspose).toHaveBeenCalledWith(1, 7);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    expect(actions.onResetTrackProperties).toHaveBeenCalledWith(1);
   });
 });

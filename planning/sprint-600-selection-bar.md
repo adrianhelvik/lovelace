@@ -38,7 +38,7 @@ The bar exposes high-frequency next steps; it does not attempt to become a full 
 
 ## Honest remainder
 
-- The bar does not yet expose editable numeric fields or automation for a selected track/clip. Those belong in a deeper inspector with mixed-value handling for multi-selection.
+- Sprint 606 adds progressively disclosed track level/pan/transpose with mixed-value handling. Clip/note/device properties and direct curve navigation still belong in deeper selection contexts.
 - The bar’s supported geometry is desktop-first; a narrower-window collapse strategy should group creation and secondary actions instead of allowing wrapping chaos.
 - Instrument and effect Browser application is still immediate rather than transactional.
 - Record arm is visible, but device/count-in/monitoring preflight remains split between the track and Record context menu.

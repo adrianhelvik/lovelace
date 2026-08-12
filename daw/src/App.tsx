@@ -4423,6 +4423,16 @@ export default function App() {
     );
   }
 
+  function handleChangeSelectedTrackVolume(trackId: number, volume: number) {
+    const targets = new Set(targetTrackIds(trackId));
+    if (targets.size === 1) {
+      handleChangeVolume(trackId, volume);
+      return;
+    }
+    const clamped = Math.max(0, Math.min(1.5, volume));
+    patchTrackValuesLive(targets, () => ({ volume: clamped }));
+  }
+
   function handleChangeMasterVolume(volume: number) {
     recordAutoSample({ kind: "master-vol" }, volume);
     setSession((s) => (s ? { ...s, master_volume: volume } : s));
@@ -4518,6 +4528,16 @@ export default function App() {
     );
   }
 
+  function handleChangeSelectedTrackPan(trackId: number, pan: number) {
+    const targets = new Set(targetTrackIds(trackId));
+    if (targets.size === 1) {
+      handleChangePan(trackId, pan);
+      return;
+    }
+    const clamped = Math.max(-1, Math.min(1, pan));
+    patchTrackValuesLive(targets, () => ({ pan: clamped }));
+  }
+
   /** Save a track's current instrument expression as a User preset. Prompts
    *  for a name (defaults to the track's name); the description defaults to
    *  the expression itself. Stored in localStorage via `addUserPreset`. */
@@ -4606,6 +4626,14 @@ export default function App() {
     patchTracks(targetTrackIds(trackId), () => ({ transpose: clamped }));
   }
 
+  function handleResetSelectedTrackProperties(trackId: number) {
+    patchTracks(targetTrackIds(trackId), () => ({
+      volume: 1,
+      pan: 0,
+      transpose: 0,
+    }));
+  }
+
   /** Set a track's expanded row height (clamped). Called live during the
    *  bottom-edge drag; history coalesces the run into one undo step. */
   function handleResizeTrack(trackId: number, newHeight: number) {
@@ -4660,6 +4688,26 @@ export default function App() {
   function targetTrackIds(trackId: number): number[] {
     const sel = selectedTrackIds();
     return sel.has(trackId) && sel.size > 1 ? [...sel] : [trackId];
+  }
+
+  /** Apply continuous fader values without starting a new transaction for
+   * every input event. The caller starts one transaction on pointer-down. */
+  function patchTrackValuesLive(
+    targets: Iterable<number>,
+    patch: (track: Track) => Partial<Track>,
+  ) {
+    const ids = new Set(targets);
+    if (ids.size === 0) return;
+    setSession((current) =>
+      current
+        ? {
+            ...current,
+            tracks: current.tracks.map((track) =>
+              ids.has(track.id) ? { ...track, ...patch(track) } : track,
+            ),
+          }
+        : current,
+    );
   }
 
   /** Merge `patch(t)` into every track in `targets` in one undo step. */
@@ -6598,6 +6646,11 @@ export default function App() {
             onToggleClipMute={handleToggleClipMute}
             onToggleClipLoop={handleToggleClipLoop}
             onDuplicateClips={handleDuplicateSelectedClips}
+            onBeginTrackPropertyEdit={() => history.beginTransaction()}
+            onChangeTrackVolume={handleChangeSelectedTrackVolume}
+            onChangeTrackPan={handleChangeSelectedTrackPan}
+            onChangeTrackTranspose={handleChangeTranspose}
+            onResetTrackProperties={handleResetSelectedTrackProperties}
           />
         )}
       </Show>

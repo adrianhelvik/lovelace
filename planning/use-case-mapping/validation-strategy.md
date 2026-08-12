@@ -72,7 +72,7 @@ These scenarios are release-level evidence and should become executable incremen
 | W8 | Bus/send/duck stereo fixture | topology + L/R/gain/envelope analysis |
 | W9 | Export mix/stems/MIDI → independent parse/re-import | artifact metadata + normalized equivalence |
 | W10 | Crash during edit/save/record → restart recovery | recovered project/source + orphan-file audit |
-| W11 | 100-track/10-minute navigation/edit | frame/input latency, stable selection, memory ceiling |
+| W11 | 100-track/10-minute navigation/edit | **Partial:** selection-aware one/many track property workflow and actual gesture-level Undo; large-fixture frame/input latency, stable selection, and memory ceiling remain |
 | W12 | Launcher improvise → capture arrangement | quantized event trace + deterministic replay |
 
 ## Interaction performance
