@@ -59,14 +59,18 @@ describe("blank project to first instrument", () => {
       "sine(@pitch) -> adsr(0.01, 0.1, 0.7, 0.2)",
     ).session;
     const [target, setTarget] = createSignal<number | null>(null);
+    const audition = vi.fn();
     const apply = vi.fn();
+    const stopAudition = vi.fn();
 
     render(() => (
       <BrowserSidebar
         tracks={session.tracks}
         targetTrackId={target()}
         onChangeTarget={setTarget}
+        onAuditionPreset={audition}
         onApplyPreset={apply}
+        onStopPresetAudition={stopAudition}
         onAddEffect={() => {}}
         userPresets={[]}
         onRemoveUserPreset={() => {}}
@@ -88,6 +92,7 @@ describe("blank project to first instrument", () => {
     const preset = screen.getByRole("button", { name: /sub sine/i });
     expect((preset as HTMLButtonElement).disabled).toBe(true);
     await fireEvent.click(preset);
+    expect(audition).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
 
     await fireEvent.change(screen.getByRole("combobox", { name: /apply to/i }), {
@@ -96,6 +101,97 @@ describe("blank project to first instrument", () => {
     expect(target()).toBe(1);
 
     await fireEvent.click(preset);
+    expect(audition).toHaveBeenCalledTimes(1);
+    expect(apply).not.toHaveBeenCalled();
+    expect(screen.getByRole("status").textContent).toContain(
+      "Previewing Sub Sine on track 1",
+    );
+
+    await fireEvent.click(screen.getByRole("button", { name: /use sound/i }));
     expect(apply).toHaveBeenCalledTimes(1);
+    expect(stopAudition).toHaveBeenCalledTimes(1);
+
+    await fireEvent.click(preset);
+    await fireEvent.keyDown(preset, { key: "Escape" });
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(stopAudition).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("status")).toBeNull();
+
+    const search = screen.getByPlaceholderText(/filter instruments/i);
+    await fireEvent.input(search, { target: { value: "sub sine" } });
+    await fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(preset);
+    expect(audition).toHaveBeenCalledTimes(3);
+    await fireEvent.keyDown(preset, { key: "Enter" });
+    expect(apply).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps effect and pattern library actions on the selected destination", async () => {
+    const session = appendInstrumentTrack(blank(), "sine(@pitch)").session;
+    const addEffect = vi.fn();
+    const appendChain = vi.fn();
+    const applyPattern = vi.fn();
+    const managePatterns = vi.fn();
+    const pattern = {
+      name: "Hook",
+      notes: [{ pitch: 64, start_beats: 0, duration_beats: 1 }],
+      length_bars: 1,
+      saved_at: 1,
+    };
+
+    const view = render(() => (
+      <BrowserSidebar
+        tracks={session.tracks}
+        targetTrackId={1}
+        onChangeTarget={() => {}}
+        onAuditionPreset={() => {}}
+        onApplyPreset={() => {}}
+        onStopPresetAudition={() => {}}
+        onAddEffect={addEffect}
+        userPresets={[]}
+        onRemoveUserPreset={() => {}}
+        userEffectChains={[
+          {
+            name: "Wide Space",
+            description: "A roomy send",
+            chain: [{ kind: "reverb", params: [0.4] }],
+          },
+        ]}
+        onAppendEffectChain={appendChain}
+        onRemoveUserEffectChain={() => {}}
+        favorites={new Set()}
+        onToggleFavorite={() => {}}
+        userPatterns={[pattern]}
+        onApplyPattern={applyPattern}
+        onRemoveUserPattern={() => {}}
+        onOpenPatternManager={managePatterns}
+        onClose={() => {}}
+        width={280}
+        onResize={() => {}}
+      />
+    ));
+
+    await fireEvent.click(view.getByRole("button", { name: "Effects" }));
+    await fireEvent.click(view.getByRole("button", { name: /wide space/i }));
+    expect(appendChain).toHaveBeenCalledWith(1, [
+      { kind: "reverb", params: [0.4] },
+    ]);
+
+    await fireEvent.click(
+      view.getByRole("button", { name: /low-pass filter/i }),
+    );
+    expect(addEffect).toHaveBeenCalledWith(1, {
+      kind: "lpf",
+      params: [2000, 0.4],
+    });
+
+    await fireEvent.click(view.getByRole("button", { name: "Patterns" }));
+    expect(view.getByPlaceholderText("Filter patterns…")).not.toBeNull();
+    await fireEvent.click(view.getByRole("button", { name: /hook/i }));
+    expect(applyPattern).toHaveBeenCalledWith(pattern);
+    await fireEvent.click(
+      view.getByRole("button", { name: /manage patterns/i }),
+    );
+    expect(managePatterns).toHaveBeenCalledOnce();
   });
 });

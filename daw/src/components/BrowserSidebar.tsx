@@ -1,9 +1,21 @@
-import { For, Show, createMemo, createSignal, onMount, type JSX } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onMount,
+  type JSX,
+} from "solid-js";
 import type { EffectSpec, Track } from "../types";
 import { FAV_CATEGORY, INSTRUMENT_PRESETS, PRESET_CATEGORIES, USER_CATEGORY } from "../presets";
 import type { InstrumentPreset } from "../presets";
 import { EFFECT_CATALOG } from "../effects";
 import type { UserEffectChain } from "../effects";
+import BrowserEffects from "./BrowserEffects";
+import BrowserPatterns from "./BrowserPatterns";
+import PresetAuditionBar from "./PresetAuditionBar";
 
 type Tab = "instruments" | "effects" | "patterns";
 
@@ -13,8 +25,12 @@ interface Props {
    *  in-panel dropdown. `null` deliberately means no destination. */
   targetTrackId: number | null;
   onChangeTarget: (trackId: number | null) => void;
-  /** Apply a preset's Lovelace expression to the target track (Instruments). */
+  /** Audition without changing the canonical session or undo history. */
+  onAuditionPreset: (trackId: number, expression: string) => void;
+  /** Commit an auditioned preset as one undoable edit. */
   onApplyPreset: (trackId: number, expression: string) => void;
+  /** Release any note currently sounding in the preset preview engine. */
+  onStopPresetAudition: () => void;
   /** Append an effect (with its default params) to the target track's chain
    *  (Effects tab). */
   onAddEffect: (trackId: number, effect: EffectSpec) => void;
@@ -25,7 +41,10 @@ interface Props {
   /** User-saved effect chains. */
   userEffectChains: UserEffectChain[];
   /** Append the chain to the target track's effects. */
-  onAppendEffectChain: (trackId: number, chain: import("../types").EffectSpec[]) => void;
+  onAppendEffectChain: (
+    trackId: number,
+    chain: import("../types").EffectSpec[],
+  ) => void;
   onRemoveUserEffectChain: (name: string) => void;
   /** Favourite preset names (by preset.name). */
   favorites: ReadonlySet<string>;
@@ -50,10 +69,14 @@ interface Props {
 const MIN_BROWSER_WIDTH = 200;
 const MAX_BROWSER_WIDTH = 520;
 
-/** Persistent left-side panel listing the instrument presets by category and
- *  the effect catalog, with a text filter over both. Lightweight cousin of
- *  `<InstrumentLibrary>` — no inline expression preview, just one click to
- *  apply to whichever track the user picked in the header dropdown. */
+interface AuditionedPreset {
+  trackId: number;
+  name: string;
+  expression: string;
+}
+
+/** Persistent, target-aware library for auditioning instruments and adding
+ * effects or patterns without leaving the arrangement. */
 export default function BrowserSidebar(props: Props): JSX.Element {
   const [tab, setTab] = createSignal<Tab>("instruments");
   const [openCats, setOpenCats] = createSignal<ReadonlySet<string>>(
@@ -62,10 +85,18 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     new Set([FAV_CATEGORY, USER_CATEGORY, ...PRESET_CATEGORIES.slice(0, 3)]),
   );
   const [query, setQuery] = createSignal("");
+  const [auditionedPreset, setAuditionedPreset] =
+    createSignal<AuditionedPreset | null>(null);
+  let sidebar: HTMLElement | undefined;
   let searchInput: HTMLInputElement | undefined;
   onMount(() => queueMicrotask(() => searchInput?.focus()));
   const q = () => query().trim().toLowerCase();
   const searching = () => q() !== "";
+  const searchPlaceholder = () => {
+    if (tab() === "instruments") return "Filter instruments…";
+    if (tab() === "patterns") return "Filter patterns…";
+    return "Filter effects…";
+  };
   const hit = (...fields: string[]) =>
     !searching() || fields.some((f) => f.toLowerCase().includes(q()));
 
@@ -84,13 +115,18 @@ export default function BrowserSidebar(props: Props): JSX.Element {
    *  Favorites category collects favourited presets from anywhere. */
   const presetsIn = (cat: string) => {
     if (cat === FAV_CATEGORY) {
-      return allPresets().filter((p) => props.favorites.has(p.name) && hit(p.name, p.description, p.category));
+      return allPresets().filter(
+        (preset) =>
+          props.favorites.has(preset.name) &&
+          hit(preset.name, preset.description, preset.category),
+      );
     }
-    return allPresets().filter((p) => p.category === cat && hit(p.name, p.description, p.category));
+    return allPresets().filter(
+      (preset) =>
+        preset.category === cat &&
+        hit(preset.name, preset.description, preset.category),
+    );
   };
-  const filteredEffects = createMemo(() =>
-    EFFECT_CATALOG.filter((d) => hit(d.label, d.description, d.kind)),
-  );
   /** Open while searching (so matches are visible) or when expanded manually. */
   const catOpen = (cat: string) => searching() || openCats().has(cat);
 
@@ -111,10 +147,88 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     return null;
   });
 
-  function applyInstrument(expression: string) {
-    const id = effectiveTargetId();
-    if (id != null) props.onApplyPreset(id, expression);
+  const targetTrackName = () =>
+    props.tracks.find((track) => track.id === auditionedPreset()?.trackId)
+      ?.name ?? "track";
+
+  function isAuditioning(preset: InstrumentPreset) {
+    const current = auditionedPreset();
+    return (
+      current != null &&
+      current.trackId === effectiveTargetId() &&
+      current.expression === preset.expression
+    );
   }
+
+  function auditionInstrument(preset: InstrumentPreset) {
+    const id = effectiveTargetId();
+    if (id == null) return;
+    setAuditionedPreset({
+      trackId: id,
+      name: preset.name,
+      expression: preset.expression,
+    });
+    props.onAuditionPreset(id, preset.expression);
+  }
+
+  function stopAudition() {
+    if (auditionedPreset() == null) return;
+    props.onStopPresetAudition();
+    setAuditionedPreset(null);
+  }
+
+  function acceptAudition() {
+    const current = auditionedPreset();
+    if (current == null || current.trackId !== effectiveTargetId()) return;
+    props.onStopPresetAudition();
+    setAuditionedPreset(null);
+    props.onApplyPreset(current.trackId, current.expression);
+  }
+
+  function presetButtons(): HTMLButtonElement[] {
+    return sidebar
+      ? Array.from(
+          sidebar.querySelectorAll<HTMLButtonElement>(
+            "button[data-instrument-preset]:not(:disabled)",
+          ),
+        )
+      : [];
+  }
+
+  function movePresetFocus(current: HTMLButtonElement, delta: -1 | 1) {
+    const buttons = presetButtons();
+    const index = buttons.indexOf(current);
+    const next = buttons[index + delta];
+    if (!next) return;
+    next.focus();
+    next.click();
+  }
+
+  function onPresetKeyDown(event: KeyboardEvent, preset: InstrumentPreset) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (isAuditioning(preset)) acceptAudition();
+      else auditionInstrument(preset);
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      movePresetFocus(
+        event.currentTarget as HTMLButtonElement,
+        event.key === "ArrowDown" ? 1 : -1,
+      );
+    }
+  }
+
+  createEffect(() => {
+    const targetId = effectiveTargetId();
+    if (auditionedPreset() != null && auditionedPreset()!.trackId !== targetId) {
+      stopAudition();
+    }
+  });
+  onCleanup(() => {
+    if (auditionedPreset() != null) props.onStopPresetAudition();
+  });
 
   function addEffect(kind: string) {
     const id = effectiveTargetId();
@@ -133,42 +247,28 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   // shows a drag image and other tracks-of-thought drop targets see *some*
   // text).
   const INSTR_MIME = "application/x-lovelace-instrument";
-  const FX_MIME = "application/x-lovelace-effect";
-  function onInstrumentDragStart(e: DragEvent, expression: string, label: string) {
+  function onInstrumentDragStart(
+    e: DragEvent,
+    expression: string,
+    label: string,
+  ) {
     if (!e.dataTransfer) return;
     e.dataTransfer.setData(INSTR_MIME, expression);
     e.dataTransfer.setData("text/plain", label);
     e.dataTransfer.effectAllowed = "copy";
   }
-  function onEffectDragStart(e: DragEvent, kind: string, label: string) {
-    if (!e.dataTransfer) return;
-    e.dataTransfer.setData(FX_MIME, kind);
-    e.dataTransfer.setData("text/plain", label);
-    e.dataTransfer.effectAllowed = "copy";
-  }
-  const FX_CHAIN_MIME = "application/x-lovelace-effect-chain";
-  function onEffectChainDragStart(e: DragEvent, chain: import("../types").EffectSpec[], label: string) {
-    if (!e.dataTransfer) return;
-    e.dataTransfer.setData(FX_CHAIN_MIME, JSON.stringify(chain));
-    e.dataTransfer.setData("text/plain", label);
-    e.dataTransfer.effectAllowed = "copy";
-  }
-  const PATTERN_MIME = "application/x-lovelace-pattern";
-  function onPatternDragStart(e: DragEvent, pattern: import("../patterns").UserPattern) {
-    if (!e.dataTransfer) return;
-    e.dataTransfer.setData(PATTERN_MIME, JSON.stringify(pattern));
-    e.dataTransfer.setData("text/plain", pattern.name);
-    e.dataTransfer.effectAllowed = "copy";
-  }
-
-  const instrumentHasAnyMatch = () => allCategories().some((c) => presetsIn(c).length > 0);
+  const instrumentHasAnyMatch = () =>
+    allCategories().some((category) => presetsIn(category).length > 0);
 
   function onResizePointerDown(e: PointerEvent) {
     e.preventDefault();
     const startX = e.clientX;
     const startW = props.width;
     const move = (ev: PointerEvent) => {
-      const next = Math.max(MIN_BROWSER_WIDTH, Math.min(MAX_BROWSER_WIDTH, startW + (ev.clientX - startX)));
+      const next = Math.max(
+        MIN_BROWSER_WIDTH,
+        Math.min(MAX_BROWSER_WIDTH, startW + (ev.clientX - startX)),
+      );
       props.onResize(next);
     };
     const up = () => {
@@ -181,8 +281,16 @@ export default function BrowserSidebar(props: Props): JSX.Element {
 
   return (
     <aside
+      ref={sidebar}
       class="shrink-0 relative flex flex-col bg-(--color-surface) border-r border-(--color-border) overflow-hidden"
       style={{ width: `${props.width}px` }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || auditionedPreset() == null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        stopAudition();
+        searchInput?.focus();
+      }}
     >
       <header class="shrink-0 flex items-center px-3 py-2 border-b border-(--color-border)">
         <h2 class="text-[11px] font-semibold tracking-wider uppercase text-(--color-text-muted)">
@@ -190,7 +298,10 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         </h2>
         <button
           class="ml-auto w-5 h-5 rounded text-xs text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
-          onClick={props.onClose}
+          onClick={() => {
+            stopAudition();
+            props.onClose();
+          }}
           title="hide browser (Shift-B)"
           aria-label="hide browser sidebar"
         >
@@ -231,7 +342,10 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)/50":
               tab() !== "effects",
           }}
-          onClick={() => setTab("effects")}
+          onClick={() => {
+            stopAudition();
+            setTab("effects");
+          }}
         >
           Effects
         </button>
@@ -243,7 +357,10 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)/50":
               tab() !== "patterns",
           }}
-          onClick={() => setTab("patterns")}
+          onClick={() => {
+            stopAudition();
+            setTab("patterns");
+          }}
           title="user-saved MIDI patterns (save a clip's notes from its context menu)"
         >
           Patterns
@@ -258,7 +375,15 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             type="text"
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
-            placeholder={tab() === "instruments" ? "Filter instruments…" : "Filter effects…"}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowDown") return;
+              const first = presetButtons()[0];
+              if (!first) return;
+              event.preventDefault();
+              first.focus();
+              first.click();
+            }}
+            placeholder={searchPlaceholder()}
             class="w-full bg-(--color-bg) border border-(--color-border) rounded px-2 py-1 pr-6 text-xs text-(--color-text) outline-none focus:border-(--color-accent) placeholder:text-(--color-text-muted)"
           />
           <Show when={query() !== ""}>
@@ -283,6 +408,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
           value={effectiveTargetId() ?? ""}
           onChange={(e) => {
             const v = e.currentTarget.value;
+            stopAudition();
             props.onChangeTarget(v === "" ? null : Number(v));
           }}
           disabled={props.tracks.length === 0}
@@ -293,6 +419,20 @@ export default function BrowserSidebar(props: Props): JSX.Element {
           </For>
         </select>
       </div>
+
+      <Show when={auditionedPreset()}>
+        {(preset) => (
+          <PresetAuditionBar
+            presetName={preset().name}
+            trackName={targetTrackName()}
+            onAccept={acceptAudition}
+            onCancel={() => {
+              stopAudition();
+              searchInput?.focus();
+            }}
+          />
+        )}
+      </Show>
 
       <div class="flex-1 min-h-0 overflow-y-auto">
         <Show when={tab() === "instruments"}>
@@ -319,8 +459,16 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                             <li class="relative group/preset">
                               <button
                                 class="w-full flex flex-col items-start px-4 py-1 pr-8 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
-                                onClick={() => applyInstrument(p.expression)}
-                                title={`${p.description}\n\nClick to apply to “Apply to” track, or drag onto a track header.`}
+                                classList={{
+                                  "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
+                                    isAuditioning(p),
+                                }}
+                                data-instrument-preset
+                                aria-pressed={isAuditioning(p)}
+                                onClick={() => auditionInstrument(p)}
+                                onDblClick={acceptAudition}
+                                onKeyDown={(event) => onPresetKeyDown(event, p)}
+                                title={`${p.description}\n\nClick to preview. Double-click or press Enter again to use this sound. Drag onto a track header to apply directly.`}
                                 disabled={effectiveTargetId() == null}
                                 draggable={true}
                                 onDragStart={(e) => onInstrumentDragStart(e, p.expression, p.name)}
@@ -376,128 +524,27 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         </Show>
 
         <Show when={tab() === "effects"}>
-          <Show when={props.userEffectChains.length > 0 && hit(USER_CATEGORY)}>
-            <section>
-              <div class="px-3 py-1.5 text-xs font-semibold text-(--color-text-dim) border-b border-(--color-border)/50">
-                User chains
-              </div>
-              <ul class="py-0.5">
-                <For each={props.userEffectChains.filter((c) => hit(c.name, c.description))}>
-                  {(chain) => (
-                    <li class="relative group/chain">
-                      <button
-                        class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
-                        onClick={() => {
-                          const id = effectiveTargetId();
-                          if (id != null) props.onAppendEffectChain(id, chain.chain);
-                        }}
-                        title={`${chain.description}\n\nClick to append, or drag onto a track header.`}
-                        disabled={effectiveTargetId() == null}
-                        draggable={true}
-                        onDragStart={(e) => onEffectChainDragStart(e, chain.chain, chain.name)}
-                      >
-                        <span class="text-xs leading-tight">{chain.name}</span>
-                        <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
-                          {chain.description}
-                        </span>
-                      </button>
-                      <button
-                        class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/chain:opacity-100"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (confirm(`Remove effect chain "${chain.name}"?`)) {
-                            props.onRemoveUserEffectChain(chain.name);
-                          }
-                        }}
-                        title="remove user chain"
-                      >
-                        ✕
-                      </button>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </section>
-          </Show>
-          <ul class="py-1">
-            <For each={filteredEffects()}>
-              {(def) => (
-                <li>
-                  <button
-                    class="w-full flex flex-col items-start px-3 py-1.5 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
-                    onClick={() => addEffect(def.kind)}
-                    title={`${def.description}\n\nClick to append to “Apply to” track, or drag onto a track header.`}
-                    disabled={effectiveTargetId() == null}
-                    draggable={true}
-                    onDragStart={(e) => onEffectDragStart(e, def.kind, def.label)}
-                  >
-                    <span class="text-xs leading-tight">{def.label}</span>
-                    <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
-                      {def.description}
-                    </span>
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
-          <Show when={filteredEffects().length === 0}>
-            <p class="px-4 py-3 text-xs text-(--color-text-muted)">No effects match “{query()}”.</p>
-          </Show>
+          <BrowserEffects
+            targetTrackId={effectiveTargetId()}
+            query={query()}
+            userEffectChains={props.userEffectChains}
+            onAddEffect={addEffect}
+            onAppendEffectChain={(chain) => {
+              const id = effectiveTargetId();
+              if (id != null) props.onAppendEffectChain(id, chain);
+            }}
+            onRemoveUserEffectChain={props.onRemoveUserEffectChain}
+          />
         </Show>
 
         <Show when={tab() === "patterns"}>
-          <Show
-            when={props.userPatterns.length > 0}
-            fallback={
-              <div class="px-4 py-3 text-xs text-(--color-text-muted)">
-                No saved patterns yet. Right-click a clip → "Save notes as
-                pattern…" to add one.
-              </div>
-            }
-          >
-            <ul class="py-1">
-              <For
-                each={props.userPatterns.filter((p) =>
-                  searching() ? p.name.toLowerCase().includes(q()) : true,
-                )}
-              >
-                {(p) => (
-                  <li class="relative group/pattern">
-                    <button
-                      class="w-full flex flex-col items-start px-3 py-1.5 pr-7 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
-                      onClick={() => props.onApplyPattern(p)}
-                      title="click to apply to the current clip selection, or drag onto a clip in the arrangement"
-                      draggable={true}
-                      onDragStart={(e) => onPatternDragStart(e, p)}
-                    >
-                      <span class="text-xs leading-tight">{p.name}</span>
-                      <span class="text-[10px] text-(--color-text-muted) tabular">
-                        {p.length_bars} bar{p.length_bars === 1 ? "" : "s"} · {p.notes.length} note{p.notes.length === 1 ? "" : "s"}
-                      </span>
-                    </button>
-                    <button
-                      class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/pattern:opacity-100"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (confirm(`Remove pattern "${p.name}"?`)) props.onRemoveUserPattern(p.name);
-                      }}
-                      title="remove user pattern"
-                    >
-                      ✕
-                    </button>
-                  </li>
-                )}
-              </For>
-            </ul>
-            <div class="px-3 py-2 border-t border-(--color-border)">
-              <button
-                class="w-full chip-button hover:chip-button-hover text-[11px]"
-                onClick={() => props.onOpenPatternManager()}
-              >
-                Manage patterns…
-              </button>
-            </div>
-          </Show>
+          <BrowserPatterns
+            query={query()}
+            patterns={props.userPatterns}
+            onApply={props.onApplyPattern}
+            onRemove={props.onRemoveUserPattern}
+            onManage={props.onOpenPatternManager}
+          />
         </Show>
       </div>
     </aside>

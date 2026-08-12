@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, untrack } from "solid-js";
+import { isTauri } from "@tauri-apps/api/core";
 
 import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, Session, TempoChange, Track, WavPeaks } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
@@ -50,6 +51,7 @@ import {
 } from "./project";
 import { recordedClip } from "./recordingClip";
 import { createNotePreview } from "./preview";
+import { preparePresetAudition } from "./presetAudition";
 import {
   activeMidiPort,
   pitchBendSemitones,
@@ -361,6 +363,29 @@ export default function App() {
   // The App-owned native preview graph for live MIDI play (separate from the
   // piano roll's scrub client, so both can sound without stealing ownership).
   const midiPreview = createNotePreview();
+  // Browser presets audition through their own native graph so rapid sound
+  // comparison cannot steal held notes from live MIDI or mutate the session.
+  const presetPreview = isTauri() ? createNotePreview() : null;
+  let presetPreviewStopTimer: ReturnType<typeof setTimeout> | undefined;
+  function stopPresetAudition() {
+    if (presetPreviewStopTimer !== undefined) {
+      clearTimeout(presetPreviewStopTimer);
+      presetPreviewStopTimer = undefined;
+    }
+    presetPreview?.stopAll();
+  }
+  function auditionPreset(trackId: number, instrument: string) {
+    const current = untrack(session);
+    if (!current || !presetPreview) return;
+    const audition = preparePresetAudition(current, trackId, instrument);
+    if (!audition) return;
+    presetPreview.setTrack(audition.session, trackId);
+    presetPreview.setSounding(new Map([[audition.pitch, 0.82]]));
+    if (presetPreviewStopTimer !== undefined) {
+      clearTimeout(presetPreviewStopTimer);
+    }
+    presetPreviewStopTimer = setTimeout(stopPresetAudition, 900);
+  }
   // The open piano roll registers its live-MIDI handler here (sprint 589); the
   // App forwards events to it only when no track is armed (armed recording wins).
   let rollMidiHandler: ((ev: MidiEvent) => void) | null = null;
@@ -452,6 +477,8 @@ export default function App() {
     if (midiActivityTimer !== undefined) clearTimeout(midiActivityTimer);
     if (macroCcRaf !== null) cancelAnimationFrame(macroCcRaf);
     midiPreview.dispose();
+    stopPresetAudition();
+    presetPreview?.dispose();
   });
 
   /** Handle one live MIDI note event: sound it on the armed track's instrument
@@ -6467,9 +6494,11 @@ export default function App() {
                   }
                   handleSelectTrack(trackId, false, false);
                 }}
+                onAuditionPreset={auditionPreset}
                 onApplyPreset={(trackId, expression) =>
                   handleChangeInstrument(trackId, expression)
                 }
+                onStopPresetAudition={stopPresetAudition}
                 onAddEffect={(trackId, effect) => {
                   const t = session()?.tracks.find((t) => t.id === trackId);
                   if (!t) return;

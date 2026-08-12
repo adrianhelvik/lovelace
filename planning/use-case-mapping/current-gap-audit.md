@@ -4,6 +4,7 @@ Audit date: 2026-08-12. Evidence combines repository inspection and the running 
 
 ## Progress log
 
+- **2026-08-12 — safe sound-audition vertical slice (`planning/sprint-601-safe-sound-audition.md`):** Browser instrument clicks now audition an isolated candidate through the real native preview graph; search → ArrowDown previews, Enter/double-click/Use sound commits once, and Escape/Cancel/context changes stop without mutating the project. Candidate construction prefers real track material and does not touch undo state. The Browser's effect and pattern views were split into workflow components while preserving their destination-aware actions. Effect-chain audition and a packaged-app audible smoke harness remain.
 - **2026-08-12 — selection-action vertical slice (`planning/sprint-600-selection-bar.md`):** populated projects now have a stable context bar that keeps Add Instrument/Sample visible and presents the shortest next actions for zero, one, or many selected tracks/clips. It uses the unified selection model, suppresses ambiguous parent-sound actions, and leaves the blank start state uncluttered. This is the first B-context inspector slice; numeric property editing, automation, responsive collapse, and menu telemetry remain.
 - **2026-08-12 — selection-context vertical slice (`planning/sprint-599-selection-context.md`):** clip selection now derives its parent track context and Browser destination; cross-track clip selections disable ambiguous Browser mutation; choosing a Browser destination selects that track and clears clip selection; track duplicate/group/remove paths clean stale context. Live two-track checks cover same-track targeting, cross-track ambiguity, and explicit retargeting. This completes the dangerous implicit-target part of A3; transactional audition/cancel remains.
 - **2026-08-12 — track-action vertical slice (`planning/sprint-598-track-actions.md`):** track headers now keep larger recurrent M/S, collapse, browse, FX, and mix targets while one persistent `⋯` route replaces four 16 px hover-only administrative/destructive buttons. Long context menus are viewport-clamped, scrollable, and keyboard navigable; track transpose moved to a labeled, selection-aware menu strip; and the previously broken Alt-click exclusive-solo route now works through Arrangement. This reduces the immediate Fitts/error cost in work package B, but the 60-action track menu confirms the need for a real selection-aware inspector.
@@ -22,7 +23,7 @@ The largest issue is coherence. Capability has accumulated faster than the top-l
 - The global header exposes New, Open, Save, Export, Browser, Mixer, Sections, Buses, and Help simultaneously, plus conditional Recent/Synths/Preserved actions.
 - The transport now keeps its core performance state visible and groups secondary loop/timing/playback and master adjustments in two named panels. It fits at 1024 and 1280 px without horizontal overflow; live-recording expansion is not yet measured.
 - Expanded 200 px track headers now retain larger recurrent performance/mix targets and one persistent action-menu route. The menu is reachable and scrollable but exposes roughly 60 peer actions, so selected-context hierarchy—not mere availability—is the remaining issue.
-- The persistent browser now follows explicit track selection and the parent of same-track clip selection. Cross-track clip selections clear the destination and disable mutation; transactional audition/cancel is the remaining high-frequency safety gap.
+- The persistent browser follows explicit track selection and the parent of same-track clip selection. Cross-track clip selections clear the destination and disable mutation. Instrument choices now preview in isolation and commit once; effects still append immediately and need their own safe comparison model.
 - The emitted `.lace` is visible in session details, but the main composition flow does not present an obvious source-edit/hot-evaluate surface or source↔GUI navigation.
 - No launcher/scene/take-lane component or model is evident. Sections are mix/structure metadata rather than independently launchable clip scenes.
 - `daw/src/App.tsx` owns thousands of lines of state and workflow handlers. This increases the cost of keeping selection, panel context, persistence, and history coherent across new UX work.
@@ -34,7 +35,7 @@ Formula inputs are `frequency × friction × flow sensitivity × reach × confid
 | Rank | Opportunity | F | Friction | Flow | Reach | Conf. | Effort | Score | Why now |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---|
 | 1 | Persistent contextual **Add sound/track** from blank or arrangement | 3 | 5 | 4 | 3 | 1.0 | 2 | 90 | First creation is presently below fold and underspecified |
-| 2 | Make browser destination follow selected/created context; preview/cancel safely | 4 | 5 | 4 | 3 | 0.9 | 3 | 72 | Sound choice is recurrent and implicit first-track mutation is dangerous |
+| 2 | Finish browser preview across instruments, effects, samples, and phrases | 4 | 4 | 4 | 3 | 0.9 | 4 | 43.2 | Instrument destination/audition is safe; effects and richer musical context remain |
 | 3 | Larger targets and contextual disclosure in track headers | 5 | 4 | 3 | 3 | 0.9 | 3 | Tiny repeated controls tax nearly every GUI session |
 | 4 | Blank New + explicit Demo/Templates/Recent start | 2 | 5 | 4 | 3 | 1.0 | 2 | 60 | Familiar expectation and idea ownership are currently broken |
 | 5 | Contextual inspector/action strip tied to selection | 5 | 4 | 3 | 3 | 0.8 | 4 | Reduces repeated headers/menus and provides one home for object state |
@@ -66,7 +67,8 @@ Scores do not capture dependencies. Work packages below combine related opportun
 
 - Track selection is a first-class App state shared by arrangement, browser, mixer, inspector, and device panels.
 - Opening a browser from a track carries that target; global Add browser creates its own target on commit.
-- Preview changes are transactional; Cancel restores original state.
+- Instrument preview is isolated from project state; Cancel/Escape/context changes stop it and commit creates one undo step.
+- Extend the same safe comparison contract to effects and sample/phrase browsing without forcing one mechanism onto unlike content.
 - Remove the browser’s silent first-track fallback.
 
 ### A4. Prove the path
