@@ -19,6 +19,7 @@ import type { InstrumentPreset } from "./presets";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
 import { PITCH_CLASS_NAMES, SCALES, scaleIsActive, snapPitchToScale } from "./scales";
 import { applyTrackEffects, notesDiffer, propagatePatternNotes, updateClipInSession } from "./sessionEdit";
+import { contextForClipSelection } from "./selectionContext";
 import {
   bounceToWav,
   exportMidi,
@@ -163,6 +164,12 @@ export default function App() {
   const [projectPath, setProjectPath] = createSignal<string | null>(null);
   const [emitted, setEmitted] = createSignal("");
   const [selectedClipIds, setSelectedClipIds] = createSignal<ReadonlySet<number>>(new Set<number>());
+  const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
+  /** Anchor for shift-range track selection (the last plain-clicked track). */
+  let trackSelectAnchor: number | null = null;
+  /** Browser-sidebar destination. `null` means no target: the browser disables
+   * mutating choices until selection or Add establishes one explicitly. */
+  const [browserTargetTrackId, setBrowserTargetTrackId] = createSignal<number | null>(null);
   const [editingClipId, setEditingClipId] = createSignal<number | null>(null);
   // Arrangement clip move-drag. `clipDragOrigins` holds each dragged clip's
   // start_bars at drag start; `clipDragDelta` is the live (bars) offset the
@@ -180,6 +187,33 @@ export default function App() {
 
   const selectClips = (ids: Iterable<number>) => setSelectedClipIds(new Set<number>(ids));
   const clearClipSelection = () => setSelectedClipIds(new Set<number>());
+  const clearTrackSelection = () => {
+    trackSelectAnchor = null;
+    setSelectedTrackIds(new Set<number>());
+    setBrowserTargetTrackId(null);
+  };
+
+  // A clip always carries its parent-track context. Keep Arrangement, Mixer,
+  // and Browser aligned even after cross-track moves or programmatic clip
+  // operations. Cross-track clip selections intentionally disable Browser
+  // mutation because there is no single safe destination.
+  createEffect(() => {
+    const clipIds = selectedClipIds();
+    const currentSession = session();
+    if (clipIds.size === 0 || !currentSession) return;
+    const context = contextForClipSelection(currentSession, clipIds);
+    if (context.trackIds.length === 0) return;
+
+    const currentTracks = untrack(selectedTrackIds);
+    if (
+      currentTracks.size !== context.trackIds.length ||
+      context.trackIds.some((trackId) => !currentTracks.has(trackId))
+    ) {
+      setSelectedTrackIds(new Set(context.trackIds));
+    }
+    trackSelectAnchor = context.trackIds.at(-1) ?? null;
+    setBrowserTargetTrackId(context.browserTargetTrackId);
+  });
   /** The one selected clip — or `null` when zero / many are selected. Used by
    *  ops that need an unambiguous target (split, the piano roll, …). */
   const soleSelectedClipId = (): number | null => {
@@ -889,12 +923,6 @@ export default function App() {
   const [showBrowser, setShowBrowser] = createSignal(false);
   /** Persisted width of the left browser sidebar (px) — drag-resizable. */
   const [browserWidth, setBrowserWidth] = createSignal(280);
-  const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
-  /** Anchor for shift-range track selection (the last plain-clicked track). */
-  let trackSelectAnchor: number | null = null;
-  /** Browser-sidebar destination. `null` means no target: the browser disables
-   * mutating choices until selection or Add establishes one explicitly. */
-  const [browserTargetTrackId, setBrowserTargetTrackId] = createSignal<number | null>(null);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
   // The arrangement's scroll offset, mirrored into signals so the workspace
   // effect can persist it. The Arrangement reports back via `onScrollChange`
@@ -2322,11 +2350,9 @@ export default function App() {
   function handleSelectClip(clipId: number, additive: boolean) {
     clipDragOrigins = null;
     if (additive) {
-      setSelectedClipIds((s) => {
-        const n = new Set<number>(s);
-        n.has(clipId) ? n.delete(clipId) : n.add(clipId);
-        return n;
-      });
+      const next = new Set<number>(selectedClipIds());
+      next.has(clipId) ? next.delete(clipId) : next.add(clipId);
+      selectClips(next);
     } else if (!selectedClipIds().has(clipId)) {
       selectClips([clipId]);
     }
@@ -3950,6 +3976,7 @@ export default function App() {
       tracks.splice(insertAfter + 1, 0, ...copies);
       return { ...cur, tracks };
     });
+    clearClipSelection();
     setSelectedTrackIds(new Set<number>(copies.map((c) => c.id)));
     trackSelectAnchor = copies[0]?.id ?? null;
     setBrowserTargetTrackId(copies[0]?.id ?? null);
@@ -4434,16 +4461,12 @@ export default function App() {
   }
 
   // --- Track selection -----------------------------------------------------
-  const clearTrackSelection = () => {
-    trackSelectAnchor = null;
-    setSelectedTrackIds(new Set<number>());
-  };
-
   /** Click on a track header. Plain = replace selection (and set the range
    *  anchor); ⌘/Ctrl = toggle; Shift = select the contiguous run from the
    *  anchor to the clicked track. Also makes the clicked track the browser
    *  sidebar's "apply to" target. */
   function handleSelectTrack(trackId: number, additive: boolean, toggle: boolean) {
+    clearClipSelection();
     setBrowserTargetTrackId(trackId);
     const s = session();
     if (toggle) {
@@ -4725,6 +4748,9 @@ export default function App() {
       if (macroPanelTrackId() != null && idSet.has(macroPanelTrackId()!)) setMacroPanelTrackId(null);
       return next;
     });
+    if (browserTargetTrackId() != null && idSet.has(browserTargetTrackId()!)) {
+      setBrowserTargetTrackId(null);
+    }
   }
 
   function handleRemoveTrack(trackId: number) {
@@ -4785,6 +4811,7 @@ export default function App() {
       const tracks = [...rest.slice(0, insertAt), groupTrack, ...members, ...rest.slice(insertAt)];
       return { ...cur, tracks };
     });
+    clearClipSelection();
     setSelectedTrackIds(new Set<number>([groupId]));
     trackSelectAnchor = groupId;
     setBrowserTargetTrackId(null);
@@ -5018,6 +5045,7 @@ export default function App() {
     });
     setSelectedTrackIds((sel) => new Set<number>([...sel].filter((id) => id !== groupId)));
     if (trackSelectAnchor === groupId) trackSelectAnchor = null;
+    if (browserTargetTrackId() === groupId) setBrowserTargetTrackId(null);
   }
 
   function handleOpenClip(clipId: number) {
@@ -6405,7 +6433,13 @@ export default function App() {
               <BrowserSidebar
                 tracks={s().tracks}
                 targetTrackId={browserTargetTrackId()}
-                onChangeTarget={setBrowserTargetTrackId}
+                onChangeTarget={(trackId) => {
+                  if (trackId == null) {
+                    setBrowserTargetTrackId(null);
+                    return;
+                  }
+                  handleSelectTrack(trackId, false, false);
+                }}
                 onApplyPreset={(trackId, expression) =>
                   handleChangeInstrument(trackId, expression)
                 }
