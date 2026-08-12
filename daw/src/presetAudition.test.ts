@@ -36,14 +36,17 @@ describe("preset audition isolation", () => {
   it("prepares the candidate against real track material without mutating the project", () => {
     const audition = preparePresetAudition(session, 1, "square(@pitch)");
 
-    expect(audition?.pitch).toBe(67);
+    expect(audition?.fallbackPitch).toBe(67);
+    expect(audition?.notes).toEqual(session.tracks[0]?.clips[0]?.notes);
+    expect(audition?.maxBeats).toBe(4);
     expect(audition?.session.tracks[0]?.instrument).toBe("square(@pitch)");
     expect(audition?.session.tracks[1]).toBe(session.tracks[1]);
     expect(session.tracks[0]?.instrument).toBe("sine(@pitch)");
   });
 
   it("uses middle C for an empty track and rejects a missing destination", () => {
-    expect(preparePresetAudition(session, 2, "tri(@pitch)")?.pitch).toBe(60);
+    expect(preparePresetAudition(session, 2, "tri(@pitch)")?.fallbackPitch).toBe(60);
+    expect(preparePresetAudition(session, 2, "tri(@pitch)")?.notes).toEqual([]);
     expect(preparePresetAudition(session, 99, "tri(@pitch)")).toBeNull();
   });
 
@@ -51,7 +54,7 @@ describe("preset audition isolation", () => {
     const effect = { kind: "lpf", params: [1200, 0.5] };
     const audition = prepareEffectAudition(session, 1, [effect]);
 
-    expect(audition?.pitch).toBe(67);
+    expect(audition?.fallbackPitch).toBe(67);
     expect(audition?.session.tracks[0]?.effects).toEqual([effect]);
     expect(audition?.session.tracks[1]).toBe(session.tracks[1]);
     expect(session.tracks[0]?.effects).toBeUndefined();

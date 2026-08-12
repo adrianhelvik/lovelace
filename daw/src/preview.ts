@@ -12,8 +12,9 @@ type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
 export interface NotePreview {
   /** Compile and publish the selected track's exact native synth, inserts,
    * sends, buses, and master path. Calls are generation-safe: a late compile
-   * can never replace a newer selection. */
-  setTrack(session: Session, trackId: number): void;
+   * can never replace a newer selection. Resolves `true` only when this exact
+   * request owns the ready graph; superseded/failed requests resolve `false`. */
+  setTrack(session: Session, trackId: number): Promise<boolean>;
   /** Reconcile the complete pitch → voice-parameter set at the next native
    * audio block boundary. */
   setSounding(active: ReadonlyMap<number, VoiceParams>): void;
@@ -75,6 +76,8 @@ export function createNotePreview(invokeImpl: Invoke = tauriInvoke): NotePreview
   let sounding = new Map<number, VoiceParams>();
   let bend = 0;
   let prepareTimer: ReturnType<typeof setTimeout> | undefined;
+  let currentReady = Promise.resolve(false);
+  let resolveCurrentReady: ((ready: boolean) => void) | undefined;
 
   function report(command: string, error: unknown) {
     console.error(`native note preview ${command} failed`, error);
@@ -101,7 +104,12 @@ export function createNotePreview(invokeImpl: Invoke = tauriInvoke): NotePreview
     });
   }
 
-  function prepare(session: Session, trackId: number, requestedGeneration: number) {
+  function prepare(
+    session: Session,
+    trackId: number,
+    requestedGeneration: number,
+    resolveReady: (ready: boolean) => void,
+  ) {
     prepareTimer = undefined;
     void invokeImpl<void>("preview_prepare", {
       session,
@@ -110,37 +118,54 @@ export function createNotePreview(invokeImpl: Invoke = tauriInvoke): NotePreview
       generation: requestedGeneration,
     })
       .then(() => {
-        if (disposed || generation !== requestedGeneration) return;
+        if (disposed || generation !== requestedGeneration) {
+          resolveReady(false);
+          return;
+        }
         readyGeneration = requestedGeneration;
         sendState(requestedGeneration);
+        resolveReady(true);
+        if (resolveCurrentReady === resolveReady) resolveCurrentReady = undefined;
       })
-      .catch((error) => report("preview_prepare", error));
+      .catch((error) => {
+        report("preview_prepare", error);
+        if (!disposed && generation === requestedGeneration) currentKey = "";
+        resolveReady(false);
+        if (resolveCurrentReady === resolveReady) resolveCurrentReady = undefined;
+      });
   }
 
   return {
     setTrack(session, trackId) {
-      if (disposed) return;
+      if (disposed) return Promise.resolve(false);
       // Session JSON is the authoritative preparation input. Avoid recompiling
       // when reactive effects run with identical data, while still rebuilding
       // for any routing/plugin/effect edit that can change audible output.
       const key = preparationKey(session, trackId);
-      if (key === currentKey) return;
+      if (key === currentKey) return currentReady;
       currentKey = key;
+      resolveCurrentReady?.(false);
       const previousGeneration = generation;
       const requestedGeneration = ++generation;
+      let resolveReady!: (ready: boolean) => void;
+      currentReady = new Promise<boolean>((resolve) => {
+        resolveReady = resolve;
+        resolveCurrentReady = resolve;
+      });
       if (previousGeneration > 0 && readyGeneration === previousGeneration) {
         send("preview_stop_all", { clientId, generation: previousGeneration });
       }
       readyGeneration = 0;
       if (prepareTimer !== undefined) clearTimeout(prepareTimer);
       if (previousGeneration === 0) {
-        prepare(session, trackId, requestedGeneration);
+        prepare(session, trackId, requestedGeneration, resolveReady);
       } else {
         prepareTimer = setTimeout(
-          () => prepare(session, trackId, requestedGeneration),
+          () => prepare(session, trackId, requestedGeneration, resolveReady),
           REPREPARE_DEBOUNCE_MS,
         );
       }
+      return currentReady;
     },
 
     setSounding(active) {
@@ -174,6 +199,8 @@ export function createNotePreview(invokeImpl: Invoke = tauriInvoke): NotePreview
       if (disposed) return;
       disposed = true;
       if (prepareTimer !== undefined) clearTimeout(prepareTimer);
+      resolveCurrentReady?.(false);
+      resolveCurrentReady = undefined;
       sounding.clear();
       send("preview_dispose", { clientId, generation });
     },

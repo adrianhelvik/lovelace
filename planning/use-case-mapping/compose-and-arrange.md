@@ -58,6 +58,8 @@ The focused editor should accept MIDI and computer-keyboard notes for preview; r
 4. DSL pattern transforms remain references when they can be represented; baking is explicit.
 5. Compare or undo returns the exact reference topology.
 
+**Current saved-pattern path (sprint 605):** a Browser pattern click now sounds the pattern through the explicit target track without changing the Session; Use pattern, Enter again, or double-click crosses the commit boundary, while Escape/Cancel discards. The commit still replaces the current clip selection, so future placement-oriented browsing must make audition track and edit scope unambiguous when those contexts differ.
+
 **Acceptance evidence:** a chorus pattern referenced four times, edited once, forked once, transformed once, and round-tripped through `.lace` retains exactly three shared references and one unique variant.
 
 ## UC-C5 — Build structure from a loop

@@ -68,7 +68,7 @@ These scenarios are release-level evidence and should become executable incremen
 | W4 | MIDI preview → count-in record → quantize → undo | event trace + project + onset analysis |
 | W5 | Mic/audio capture → trim/fade → bus/master | loopback WAV + routed render |
 | W6 | Linked pattern → unique variation → arrange sections | reference graph + complete render |
-| W7 | Instrument/effect browse A/B → automate → MIDI macro | **Partial:** instrument/effect candidate isolation, explicit commit/cancel, shared-chain semantics, native preview/render composition; loop-context A/B → automation → MIDI macro remains |
+| W7 | Instrument/effect browse A/B → automate → MIDI macro | **Partial:** phrase-context instrument/effect/pattern isolation, explicit commit/cancel, shared-chain semantics, readiness/event ordering, and native preview/render composition; transport-aligned packaged A/B → automation → MIDI macro remains |
 | W8 | Bus/send/duck stereo fixture | topology + L/R/gain/envelope analysis |
 | W9 | Export mix/stems/MIDI → independent parse/re-import | artifact metadata + normalized equivalence |
 | W10 | Crash during edit/save/record → restart recovery | recovered project/source + orphan-file audit |

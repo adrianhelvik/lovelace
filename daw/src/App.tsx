@@ -51,6 +51,7 @@ import {
 } from "./project";
 import { recordedClip } from "./recordingClip";
 import { createNotePreview } from "./preview";
+import { createPhraseAuditionScheduler } from "./phraseAudition";
 import {
   prepareEffectAudition,
   preparePresetAudition,
@@ -383,45 +384,71 @@ export default function App() {
   // The App-owned native preview graph for live MIDI play (separate from the
   // piano roll's scrub client, so both can sound without stealing ownership).
   const midiPreview = createNotePreview();
-  // Browser instruments and effects audition through their own native graph
-  // so rapid comparison cannot steal held notes or mutate the Session.
+  // Browser sounds, effects, and patterns audition through their own native
+  // graph so rapid comparison cannot steal held notes or mutate the Session.
   const browserPreview = isTauri() ? createNotePreview() : null;
-  let browserPreviewStopTimer: ReturnType<typeof setTimeout> | undefined;
+  const browserPhrase = browserPreview
+    ? createPhraseAuditionScheduler((voices) =>
+        browserPreview.setSounding(voices),
+      )
+    : null;
+  let browserAuditionGeneration = 0;
   function stopBrowserAudition() {
-    if (browserPreviewStopTimer !== undefined) {
-      clearTimeout(browserPreviewStopTimer);
-      browserPreviewStopTimer = undefined;
-    }
+    browserAuditionGeneration += 1;
+    browserPhrase?.stop();
     browserPreview?.stopAll();
   }
-  function playBrowserAudition(
+  async function playBrowserAudition(
     previewSession: Session,
     trackId: number,
-    pitch: number,
+    notes: readonly Note[],
+    maxBeats: number,
+    fallbackPitch: number,
   ) {
-    if (!browserPreview) return;
-    browserPreview.setTrack(previewSession, trackId);
-    browserPreview.setSounding(new Map([[pitch, 0.82]]));
-    if (browserPreviewStopTimer !== undefined) {
-      clearTimeout(browserPreviewStopTimer);
-    }
-    // Long enough to expose dynamics and time-based tails without leaving a
-    // forgotten Browser note hanging indefinitely.
-    browserPreviewStopTimer = setTimeout(stopBrowserAudition, 1200);
+    if (!browserPreview || !browserPhrase) return;
+    const request = ++browserAuditionGeneration;
+    browserPhrase.stop();
+    const ready = await browserPreview.setTrack(previewSession, trackId);
+    if (!ready || request !== browserAuditionGeneration) return;
+    browserPhrase.play(notes, previewSession.bpm, maxBeats, fallbackPitch);
   }
   function auditionPreset(trackId: number, instrument: string) {
     const current = untrack(session);
     if (!current) return;
     const audition = preparePresetAudition(current, trackId, instrument);
     if (!audition) return;
-    playBrowserAudition(audition.session, trackId, audition.pitch);
+    void playBrowserAudition(
+      audition.session,
+      trackId,
+      audition.notes,
+      audition.maxBeats,
+      audition.fallbackPitch,
+    );
   }
   function auditionEffects(trackId: number, effects: EffectSpec[]) {
     const current = untrack(session);
     if (!current) return;
     const audition = prepareEffectAudition(current, trackId, effects);
     if (!audition) return;
-    playBrowserAudition(audition.session, trackId, audition.pitch);
+    void playBrowserAudition(
+      audition.session,
+      trackId,
+      audition.notes,
+      audition.maxBeats,
+      audition.fallbackPitch,
+    );
+  }
+  function auditionPattern(trackId: number, pattern: UserPattern) {
+    const current = untrack(session);
+    if (!current) return;
+    const beatsPerBar = Math.max(1, current.time_signature[0]);
+    void playBrowserAudition(
+      current,
+      trackId,
+      pattern.notes,
+      Math.min(8, Math.max(beatsPerBar, pattern.length_bars * beatsPerBar)),
+      pattern.notes[0]?.pitch ?? 60,
+    );
   }
   // The open piano roll registers its live-MIDI handler here (sprint 589); the
   // App forwards events to it only when no track is armed (armed recording wins).
@@ -6608,6 +6635,7 @@ export default function App() {
                   handleChangeInstrument(trackId, expression)
                 }
                 onAuditionEffects={auditionEffects}
+                onAuditionPattern={auditionPattern}
                 onApplyEffects={(trackId, effects) => {
                   const t = session()?.tracks.find((t) => t.id === trackId);
                   if (!t) return;

@@ -76,6 +76,7 @@ describe("blank project to first instrument", () => {
         onAuditionPreset={audition}
         onApplyPreset={apply}
         onAuditionEffects={() => {}}
+        onAuditionPattern={() => {}}
         onApplyEffects={() => {}}
         onStopBrowserAudition={stopAudition}
         userPresets={[]}
@@ -134,6 +135,7 @@ describe("blank project to first instrument", () => {
   it("auditions effects before one commit and keeps patterns on the selected destination", async () => {
     const session = appendInstrumentTrack(blank(), "sine(@pitch)").session;
     const auditionEffects = vi.fn();
+    const auditionPattern = vi.fn();
     const applyEffects = vi.fn();
     const applyPattern = vi.fn();
     const managePatterns = vi.fn();
@@ -159,6 +161,7 @@ describe("blank project to first instrument", () => {
         onAuditionPreset={() => {}}
         onApplyPreset={() => {}}
         onAuditionEffects={auditionEffects}
+        onAuditionPattern={auditionPattern}
         onApplyEffects={applyEffects}
         onStopBrowserAudition={() => {}}
         userPresets={[]}
@@ -220,6 +223,12 @@ describe("blank project to first instrument", () => {
     await fireEvent.click(view.getByRole("button", { name: "Patterns" }));
     expect(view.getByPlaceholderText("Filter patterns…")).not.toBeNull();
     await fireEvent.click(view.getByRole("button", { name: /hook/i }));
+    expect(auditionPattern).toHaveBeenCalledWith(1, pattern);
+    expect(applyPattern).not.toHaveBeenCalled();
+    expect(view.getByRole("status").textContent).toContain(
+      "Previewing Hook on track 1",
+    );
+    await fireEvent.click(view.getByRole("button", { name: "Use pattern" }));
     expect(applyPattern).toHaveBeenCalledWith(pattern);
     await fireEvent.click(
       view.getByRole("button", { name: /manage patterns/i }),
@@ -257,6 +266,7 @@ describe("blank project to first instrument", () => {
         onAuditionPreset={() => {}}
         onApplyPreset={() => {}}
         onAuditionEffects={auditionEffects}
+        onAuditionPattern={() => {}}
         onApplyEffects={applyEffects}
         onStopBrowserAudition={() => {}}
         userPresets={[]}

@@ -1,17 +1,31 @@
-import type { EffectSpec, Session, Track } from "./types";
+import type { EffectSpec, Note, Session, Track } from "./types";
 import { applyTrackEffects } from "./sessionEdit";
 
 export interface PresetAudition {
   session: Session;
-  pitch: number;
+  notes: Note[];
+  maxBeats: number;
+  fallbackPitch: number;
 }
 
-function representativePitch(track: Track): number {
-  return (
-    track.clips
-      .flatMap((clip) => clip.notes ?? [])
-      .find((note) => Number.isFinite(note.pitch))?.pitch ?? 60
-  );
+function trackPhrase(track: Track, beatsPerBar: number) {
+  const clip = [...track.clips]
+    .filter((candidate) => candidate.audio == null)
+    .sort(
+      (left, right) =>
+        left.start_bars - right.start_bars || left.id - right.id,
+    )
+    .find((candidate) => candidate.notes.length > 0);
+  const notes = clip?.notes ?? [];
+  return {
+    notes,
+    maxBeats: Math.min(
+      8,
+      Math.max(beatsPerBar, (clip?.length_bars ?? 1) * beatsPerBar),
+    ),
+    fallbackPitch:
+      notes.find((note) => Number.isFinite(note.pitch))?.pitch ?? 60,
+  };
 }
 
 /** Build an isolated sound-preview session without touching project state. */
@@ -22,6 +36,7 @@ export function preparePresetAudition(
 ): PresetAudition | null {
   const track = session.tracks.find((candidate) => candidate.id === trackId);
   if (!track) return null;
+  const phrase = trackPhrase(track, Math.max(1, session.time_signature[0]));
 
   return {
     session: {
@@ -30,9 +45,7 @@ export function preparePresetAudition(
         candidate.id === trackId ? { ...candidate, instrument } : candidate,
       ),
     },
-    // Existing material makes comparison relevant; C4 keeps an empty starter
-    // track immediately audible.
-    pitch: representativePitch(track),
+    ...phrase,
   };
 }
 
@@ -45,6 +58,7 @@ export function prepareEffectAudition(
 ): PresetAudition | null {
   const track = session.tracks.find((candidate) => candidate.id === trackId);
   if (!track) return null;
+  const phrase = trackPhrase(track, Math.max(1, session.time_signature[0]));
 
   const effects = [
     ...(track.effects ?? []),
@@ -53,6 +67,6 @@ export function prepareEffectAudition(
 
   return {
     session: applyTrackEffects(session, trackId, effects),
-    pitch: representativePitch(track),
+    ...phrase,
   };
 }

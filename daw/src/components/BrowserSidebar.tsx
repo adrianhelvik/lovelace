@@ -12,6 +12,7 @@ import type { EffectSpec, Track } from "../types";
 import { FAV_CATEGORY, INSTRUMENT_PRESETS, PRESET_CATEGORIES, USER_CATEGORY } from "../presets";
 import type { InstrumentPreset } from "../presets";
 import type { UserEffectChain } from "../effects";
+import type { UserPattern } from "../patterns";
 import BrowserEffects from "./BrowserEffects";
 import BrowserPatterns from "./BrowserPatterns";
 import BrowserAuditionBar from "./BrowserAuditionBar";
@@ -46,10 +47,12 @@ interface Props {
   /** Toggle a preset's favourite status. */
   onToggleFavorite: (name: string) => void;
   /** User-saved MIDI patterns (newest-first). */
-  userPatterns: import("../patterns").UserPattern[];
+  userPatterns: UserPattern[];
+  /** Audition a saved pattern through the destination track without editing. */
+  onAuditionPattern: (trackId: number, pattern: UserPattern) => void;
   /** Apply a pattern to the *current* clip selection (App resolves "current"
    *  and shows the resize confirmation). */
-  onApplyPattern: (pattern: import("../patterns").UserPattern) => void;
+  onApplyPattern: (pattern: UserPattern) => void;
   /** Remove a saved pattern by name. */
   onRemoveUserPattern: (name: string) => void;
   /** Open the standalone Pattern Manager modal — full rename / delete UI. */
@@ -81,7 +84,19 @@ interface AuditionedEffects {
   previewing: boolean;
 }
 
-type AuditionedChoice = AuditionedInstrument | AuditionedEffects;
+interface AuditionedPattern {
+  kind: "pattern";
+  trackId: number;
+  key: string;
+  name: string;
+  pattern: UserPattern;
+  previewing: boolean;
+}
+
+type AuditionedChoice =
+  | AuditionedInstrument
+  | AuditionedEffects
+  | AuditionedPattern;
 
 /** Persistent, target-aware library for auditioning instruments and adding
  * effects or patterns without leaving the arrangement. */
@@ -160,18 +175,25 @@ export default function BrowserSidebar(props: Props): JSX.Element {
       ?.name ?? "track";
 
   function auditionMessage(choice: AuditionedChoice): string | undefined {
-    return choice.kind === "effects" && !choice.previewing
+    if (choice.kind === "instrument" || choice.previewing) return undefined;
+    return choice.kind === "effects"
       ? "Ready to add (audio preview unavailable) "
-      : undefined;
+      : "Ready to use (audio preview unavailable) ";
   }
 
   function auditionAcceptLabel(choice: AuditionedChoice): string {
-    return choice.kind === "instrument" ? "Use sound" : choice.acceptLabel;
+    if (choice.kind === "instrument") return "Use sound";
+    return choice.kind === "effects" ? choice.acceptLabel : "Use pattern";
   }
 
   function auditionedEffectKey(): string | null {
     const choice = auditionedChoice();
     return choice?.kind === "effects" ? choice.key : null;
+  }
+
+  function auditionedPatternKey(): string | null {
+    const choice = auditionedChoice();
+    return choice?.kind === "pattern" ? choice.key : null;
   }
 
   function isAuditioning(preset: InstrumentPreset) {
@@ -208,8 +230,10 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     setAuditionedChoice(null);
     if (current.kind === "instrument") {
       props.onApplyPreset(current.trackId, current.expression);
-    } else {
+    } else if (current.kind === "effects") {
       props.onApplyEffects(current.trackId, structuredClone(current.effects));
+    } else {
+      props.onApplyPattern(structuredClone(current.pattern));
     }
   }
 
@@ -248,7 +272,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     }
   }
 
-  function canPreviewEffects(trackId: number): boolean {
+  function canPreviewNotes(trackId: number): boolean {
     const track = props.tracks.find((candidate) => candidate.id === trackId);
     return (
       track != null &&
@@ -268,7 +292,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   ) {
     const id = effectiveTargetId();
     if (id == null) return;
-    const previewing = canPreviewEffects(id);
+    const previewing = canPreviewNotes(id);
     setAuditionedChoice({
       kind: "effects",
       trackId: id,
@@ -282,7 +306,23 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     else props.onStopBrowserAudition();
   }
 
-  function onEffectKeyDown(
+  function auditionPattern(key: string, pattern: UserPattern) {
+    const id = effectiveTargetId();
+    if (id == null) return;
+    const previewing = canPreviewNotes(id);
+    setAuditionedChoice({
+      kind: "pattern",
+      trackId: id,
+      key,
+      name: pattern.name,
+      pattern: structuredClone(pattern),
+      previewing,
+    });
+    if (previewing) props.onAuditionPattern(id, pattern);
+    else props.onStopBrowserAudition();
+  }
+
+  function onCandidateKeyDown(
     event: KeyboardEvent,
     key: string,
     audition: () => void,
@@ -291,7 +331,8 @@ export default function BrowserSidebar(props: Props): JSX.Element {
       event.preventDefault();
       const current = auditionedChoice();
       if (
-        current?.kind === "effects" &&
+        current != null &&
+        current.kind !== "instrument" &&
         current.trackId === effectiveTargetId() &&
         current.key === key
       ) {
@@ -616,16 +657,21 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             onAudition={auditionEffects}
             onAccept={acceptAudition}
             onCancel={stopAudition}
-            onCandidateKeyDown={onEffectKeyDown}
+            onCandidateKeyDown={onCandidateKeyDown}
             onRemoveUserEffectChain={props.onRemoveUserEffectChain}
           />
         </Show>
 
         <Show when={tab() === "patterns"}>
           <BrowserPatterns
+            targetTrackId={effectiveTargetId()}
             query={query()}
             patterns={props.userPatterns}
-            onApply={props.onApplyPattern}
+            auditionedKey={auditionedPatternKey()}
+            onAudition={auditionPattern}
+            onAccept={acceptAudition}
+            onCancel={stopAudition}
+            onCandidateKeyDown={onCandidateKeyDown}
             onRemove={props.onRemoveUserPattern}
             onManage={props.onOpenPatternManager}
           />

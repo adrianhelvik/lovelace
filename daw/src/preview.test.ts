@@ -34,13 +34,14 @@ describe("native note preview command client", () => {
     const fake = deferredInvoker();
     const preview = createNotePreview(fake.invoke);
 
-    preview.setTrack(session, 7);
+    const ready = preview.setTrack(session, 7);
     preview.setBend(2);
     preview.setSounding(new Map([[60, { velocity: 0.8, pan: -0.25 }]]));
     expect(fake.calls.map((call) => call.command)).toEqual(["preview_prepare"]);
 
     fake.prepareResolvers[0]!();
     await flushPromises();
+    await expect(ready).resolves.toBe(true);
     expect(fake.calls.map((call) => call.command)).toEqual([
       "preview_prepare",
       "preview_set_bend",
@@ -55,12 +56,13 @@ describe("native note preview command client", () => {
     vi.useFakeTimers();
     const fake = deferredInvoker();
     const preview = createNotePreview(fake.invoke);
-    preview.setTrack(session, 1);
-    preview.setTrack({ ...session, bpm: 121 }, 2);
+    const stale = preview.setTrack(session, 1);
+    const current = preview.setTrack({ ...session, bpm: 121 }, 2);
     preview.setSounding(new Map([[64, 1]]));
 
     fake.prepareResolvers[0]!();
     await flushPromises();
+    await expect(stale).resolves.toBe(false);
     expect(fake.calls.map((call) => call.command)).toEqual([
       "preview_prepare",
     ]);
@@ -72,6 +74,7 @@ describe("native note preview command client", () => {
     ]);
     fake.prepareResolvers[1]!();
     await flushPromises();
+    await expect(current).resolves.toBe(true);
     expect(fake.calls[fake.calls.length - 1]).toMatchObject({
       command: "preview_set_sounding",
       args: { notes: [{ pitch: 64, velocity: 1, pan: 0 }] },
@@ -111,5 +114,31 @@ describe("native note preview command client", () => {
     preview.setTrack(session, 9);
     preview.setTrack(session, 9);
     expect(fake.calls.map((call) => call.command)).toEqual(["preview_prepare"]);
+  });
+
+  it("allows the same graph to retry after preparation fails", async () => {
+    vi.useFakeTimers();
+    const commands: string[] = [];
+    let attempts = 0;
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    const preview = createNotePreview(<T>(command: string): Promise<T> => {
+      commands.push(command);
+      if (command !== "preview_prepare") {
+        return Promise.resolve(undefined as T);
+      }
+      attempts += 1;
+      return (attempts === 1
+        ? Promise.reject(new Error("compile failed"))
+        : Promise.resolve(undefined)) as Promise<T>;
+    });
+
+    await expect(preview.setTrack(session, 4)).resolves.toBe(false);
+    const retry = preview.setTrack(session, 4);
+    vi.advanceTimersByTime(50);
+    await expect(retry).resolves.toBe(true);
+
+    expect(commands.filter((command) => command === "preview_prepare")).toHaveLength(2);
+    report.mockRestore();
+    vi.useRealTimers();
   });
 });

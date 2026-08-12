@@ -3,9 +3,18 @@ import { For, Show, type JSX } from "solid-js";
 import type { UserPattern } from "../patterns";
 
 interface Props {
+  targetTrackId: number | null;
   query: string;
   patterns: UserPattern[];
-  onApply: (pattern: UserPattern) => void;
+  auditionedKey: string | null;
+  onAudition: (key: string, pattern: UserPattern) => void;
+  onAccept: () => void;
+  onCancel: () => void;
+  onCandidateKeyDown: (
+    event: KeyboardEvent,
+    key: string,
+    audition: () => void,
+  ) => void;
   onRemove: (name: string) => void;
   onManage: () => void;
 }
@@ -49,37 +58,53 @@ export default function BrowserPatterns(props: Props): JSX.Element {
       >
         <ul class="py-1">
           <For each={patterns()}>
-            {(pattern) => (
-              <li class="relative group/pattern">
-                <button
-                  class="w-full flex flex-col items-start px-3 py-1.5 pr-7 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
-                  onClick={() => props.onApply(pattern)}
-                  title="click to apply to the current clip selection, or drag onto a clip in the arrangement"
-                  draggable={true}
-                  onDragStart={(event) => onPatternDragStart(event, pattern)}
-                >
-                  <span class="text-xs leading-tight">{pattern.name}</span>
-                  <span class="text-[10px] text-(--color-text-muted) tabular">
-                    {pattern.length_bars} bar
-                    {pattern.length_bars === 1 ? "" : "s"} ·{" "}
-                    {pattern.notes.length} note
-                    {pattern.notes.length === 1 ? "" : "s"}
-                  </span>
-                </button>
-                <button
-                  class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/pattern:opacity-100"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    if (confirm(`Remove pattern "${pattern.name}"?`)) {
-                      props.onRemove(pattern.name);
+            {(pattern) => {
+              const key = `pattern:${pattern.name}:${pattern.saved_at}`;
+              const audition = () => props.onAudition(key, pattern);
+              return (
+                <li class="relative group/pattern">
+                  <button
+                    class="w-full flex flex-col items-start px-3 py-1.5 pr-7 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
+                    classList={{
+                      "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
+                        props.auditionedKey === key,
+                    }}
+                    data-browser-audition
+                    aria-pressed={props.auditionedKey === key}
+                    onClick={audition}
+                    onDblClick={props.onAccept}
+                    onKeyDown={(event) =>
+                      props.onCandidateKeyDown(event, key, audition)
                     }
-                  }}
-                  title="remove user pattern"
-                >
-                  ✕
-                </button>
-              </li>
-            )}
+                    title="Click to preview on the target track. Double-click or press Enter again to replace the selected clip's notes. Drag onto a clip to apply directly."
+                    disabled={props.targetTrackId == null}
+                    draggable={true}
+                    onDragStart={(event) => onPatternDragStart(event, pattern)}
+                  >
+                    <span class="text-xs leading-tight">{pattern.name}</span>
+                    <span class="text-[10px] text-(--color-text-muted) tabular">
+                      {pattern.length_bars} bar
+                      {pattern.length_bars === 1 ? "" : "s"} ·{" "}
+                      {pattern.notes.length} note
+                      {pattern.notes.length === 1 ? "" : "s"}
+                    </span>
+                  </button>
+                  <button
+                    class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/pattern:opacity-100"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (confirm(`Remove pattern "${pattern.name}"?`)) {
+                        if (props.auditionedKey === key) props.onCancel();
+                        props.onRemove(pattern.name);
+                      }
+                    }}
+                    title="remove user pattern"
+                  >
+                    ✕
+                  </button>
+                </li>
+              );
+            }}
           </For>
         </ul>
       </Show>

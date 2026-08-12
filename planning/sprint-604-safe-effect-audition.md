@@ -14,7 +14,7 @@ Effects use the same explicit preview/commit grammar as instruments while respec
 4. Escape, Cancel, target/tab change, Browser close, or unmount stops and discards the candidate.
 5. Audio-only and group targets cannot use the note-preview engine. They remain non-mutating and explicitly say audio preview is unavailable before offering Add/Cancel. Drag-to-track remains a deliberate direct-commit gesture.
 
-The representative note remains a bounded first slice. Previewing the currently looping phrase is musically better for dynamics and time effects, but requires transport-owned candidate-graph swapping rather than a longer synthetic note.
+This sprint deliberately began with a representative note. Sprint 605 replaced it with bounded track/pattern phrases; transport-phase alignment and audio-region preview remain separate problems.
 
 ## Changes
 
@@ -36,6 +36,6 @@ The representative note remains a bounded first slice. Previewing the currently 
 ## Honest remainder
 
 - The web shell cannot hear native preview. Audible confidence is compositional: candidate Session + preview IPC contract + native graph/rack render. A packaged loopback smoke trace remains.
-- One held note is not enough context for compressors, gates, delays, reverbs, or tempo-synchronized modulation. Loop/phrase audition is the next material sound-comparison improvement.
+- Sprint 605 adds bounded MIDI phrase context. Remaining compressor/delay/reverb confidence depends on transport-phase alignment, stable tails between candidates, and packaged audible timing evidence.
 - Audio clips need a native isolated audio-region preview path rather than the note engine; this slice keeps them safe but not audible.
 - Applying to a shared chain intentionally previews and commits the consequence on every linked track, but the Browser bar does not yet name that multi-track reach before commit.

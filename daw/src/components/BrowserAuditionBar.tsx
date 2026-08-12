@@ -9,7 +9,7 @@ interface Props {
   onCancel: () => void;
 }
 
-/** Explicit commit boundary shared by Browser instruments and effects. */
+/** Explicit commit boundary shared by Browser sounds, effects, and patterns. */
 export default function BrowserAuditionBar(props: Props): JSX.Element {
   return (
     <section
