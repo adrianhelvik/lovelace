@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createSignal } from "solid-js";
+import { Show, createSignal } from "solid-js";
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 
@@ -72,5 +72,57 @@ describe("Lovelace source workspace", () => {
     await fireEvent.click(view.getByRole("button", { name: "Reset from GUI" }));
     expect(editor.value).toBe("song changed_in_gui { }\nplay(changed_in_gui)");
     vi.unstubAllGlobals();
+  });
+
+  it("restores and reports an unapplied draft without discarding it on close", async () => {
+    const close = vi.fn();
+    const onDraftChange = vi.fn();
+    const recovered = {
+      text: "song unfinished {",
+      baseline: "song safe { }\nplay(safe)",
+    };
+    const [open, setOpen] = createSignal(true);
+    const [retained, setRetained] = createSignal(recovered);
+    const view = render(() => (
+      <Show when={open()}>
+        <SourceWorkspace
+          source={recovered.baseline}
+          loading={false}
+          loadError={null}
+          initialDraft={retained()}
+          onDraftChange={(draft) => {
+            onDraftChange(draft);
+            if (draft) setRetained(draft);
+          }}
+          onApplyAndPlay={async (source) => source}
+          onClose={() => {
+            close();
+            setOpen(false);
+          }}
+        />
+      </Show>
+    ));
+
+    expect(
+      (view.getByRole("textbox", {
+        name: "Lovelace source editor",
+      }) as HTMLTextAreaElement).value,
+    ).toBe(recovered.text);
+    expect(onDraftChange).toHaveBeenLastCalledWith(recovered);
+    await fireEvent.click(
+      view.getByRole("button", { name: /close source workspace/i }),
+    );
+    expect(close).toHaveBeenCalledOnce();
+    expect(onDraftChange).toHaveBeenLastCalledWith(recovered);
+    expect(view.queryByRole("textbox")).toBeNull();
+
+    setOpen(true);
+    await waitFor(() =>
+      expect(
+        (view.getByRole("textbox", {
+          name: "Lovelace source editor",
+        }) as HTMLTextAreaElement).value,
+      ).toBe(recovered.text),
+    );
   });
 });

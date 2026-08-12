@@ -1,0 +1,237 @@
+# Recovery is both durable and non-destructive: alternating slots retain the
+# prior valid checkpoint, and startup never overwrites an explicit save.
+documentsize 1600x850
+use "std/arrows" as arr
+
+palette
+  canvas #111319
+  panel #1b2029
+  panel_hi #242c38
+  line #526071
+  text #f2f0e9
+  muted #aeb7c4
+  accent #e6a84a
+  good #70c59c
+  bad #e17b73
+  safe #20372f
+
+shape background template=rectangle
+  fill $canvas
+
+shape node template=rectangle
+  fill $panel
+  stroke $line
+  stroke-width 2
+  round-corners 18
+
+shape active-node template=rectangle
+  fill $panel_hi
+  stroke $accent
+  stroke-width 4
+  round-corners 20
+
+shape safe-node template=rectangle
+  fill $safe
+  stroke $good
+  stroke-width 3
+  round-corners 20
+
+shape warning-node template=rectangle
+  fill $panel
+  stroke $bad
+  stroke-width 3
+  round-corners 18
+
+shape title template=text
+  content "A crash cannot erase the last useful sketch"
+  fill $text
+  font-size 40
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape subtitle template=text
+  content "The newest valid recovery point is offered, never forced; the last explicit save remains a separate fact."
+  fill $muted
+  font-size 19
+  font-family "Helvetica, Arial, sans-serif"
+
+shape edit-label template=text
+  content "EDIT / DSL DRAFT"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape edit-note template=text
+  content "quiet window ≤ 750 ms"
+  fill $accent
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape slot-a-label template=text
+  content "SLOT A"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape slot-b-label template=text
+  content "SLOT B"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape slot-note template=text
+  content "write temp · sync · publish"
+  fill $good
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape crash-label template=text
+  content "PROCESS STOPS"
+  fill $bad
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape crash-note template=text
+  content "partial temp is ignored"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape read-label template=text
+  content "READ NEWEST VALID"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape read-note template=text
+  content "corrupt newest → previous slot"
+  fill $good
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape prompt-label template=text
+  content "RECOVER OR DISCARD"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape prompt-note template=text
+  content "explicit startup decision"
+  fill $accent
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape restore-label template=text
+  content "RECOVER"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape restore-note template=text
+  content "open as unsaved · source draft intact"
+  fill $good
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape discard-label template=text
+  content "DISCARD"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape discard-note template=text
+  content "clear both slots · reopen normally"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape saved-label template=text
+  content "LAST EXPLICIT SAVE"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape saved-note template=text
+  content "never overwritten by recovery; replaced only when the user saves"
+  fill $good
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape alternate-note template=text
+  content "alternate"
+  fill $accent
+  font-size 14
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape connector template=rectangle
+  fill $accent
+
+place bg shape=background at=0,0 size=1600x850
+place heading shape=title at=64,58
+place deck shape=subtitle at=66,101
+
+place edit shape=active-node at=55,205 size=245x135
+place edit-title shape=edit-label at=edit.center align=center offset=0,-18
+place edit-note shape=edit-note at=edit.center align=center offset=0,22
+
+place slot-a shape=safe-node at=405,165 size=250x115
+place slot-a-title shape=slot-a-label at=slot-a.center align=center offset=0,-15
+place slot-a-note shape=slot-note at=slot-a.center align=center offset=0,20
+
+place slot-b shape=safe-node at=405,315 size=250x115
+place slot-b-title shape=slot-b-label at=slot-b.center align=center offset=0,-15
+place slot-b-note shape=slot-note at=slot-b.center align=center offset=0,20
+
+place crash shape=warning-node at=760,220 size=245x135
+place crash-title shape=crash-label at=crash.center align=center offset=0,-18
+place crash-note shape=crash-note at=crash.center align=center offset=0,22
+
+place read shape=safe-node at=1110,205 size=280x165
+place read-title shape=read-label at=read.center align=center offset=0,-22
+place read-note shape=read-note at=read.center align=center offset=0,24
+
+place edit-to-slot-a shape=arr.arrow-right at=320,228 size=60x24
+  fill $accent
+place edit-to-slot-b shape=arr.arrow-right at=320,292 size=60x24
+  fill $accent
+place slot-a-to-crash shape=arr.arrow-right at=680,230 size=55x24
+  fill $bad
+place slot-b-to-crash shape=arr.arrow-right at=680,335 size=55x24 rotation=-22deg
+  fill $bad
+place crash-to-read shape=arr.arrow-right at=1030,270 size=55x24
+  fill $good
+place alternate-label shape=alternate-note at=530,296 align=center
+
+place prompt shape=active-node at=650,505 size=300x140
+place prompt-title shape=prompt-label at=prompt.center align=center offset=0,-18
+place prompt-note shape=prompt-note at=prompt.center align=center offset=0,22
+place read-down shape=connector at=1233,385 size=4x74
+place read-to-prompt shape=arr.arrow-right at=950,447 size=285x24 flip=x
+  fill $accent
+
+place recover shape=safe-node at=1045,535 size=320x115
+place recover-title shape=restore-label at=recover.center align=center offset=0,-15
+place recover-note shape=restore-note at=recover.center align=center offset=0,20
+
+place discard shape=node at=235,535 size=320x115
+place discard-title shape=discard-label at=discard.center align=center offset=0,-15
+place discard-note shape=discard-note at=discard.center align=center offset=0,20
+
+place prompt-to-recover shape=arr.arrow-right at=970,557 size=55x24
+  fill $good
+place prompt-to-discard shape=arr.arrow-right at=575,590 size=55x24 flip=x
+  fill $muted
+
+place saved shape=safe-node at=180,745 size=1240x70
+place saved-title shape=saved-label at=saved.center align=center offset=-300,-12
+place saved-note shape=saved-note at=saved.center align=center offset=235,14

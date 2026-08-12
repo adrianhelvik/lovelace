@@ -4,6 +4,7 @@ Audit date: 2026-08-12. Evidence combines repository inspection and the running 
 
 ## Progress log
 
+- **2026-08-12 — crash-safe sketch vertical slice (`planning/sprint-610-crash-recovery.md`):** dirty Sessions and unapplied Source text now publish debounced recovery points to two alternating, synced native slots. Startup reads the newest valid slot, falls back from corruption, blocks normal editing until the decision is known, and offers an explicit focused Recover/Discard summary without touching the last explicit save. Recovery opens dirty; Source drafts survive panel closure; save/replace paths reconcile recovery deliberately. In-flight microphone samples remain memory-only until Stop and need their own recording journal.
 - **2026-08-12 — audio-region effect-audition vertical slice (`planning/sprint-609-audio-region-effect-audition.md`):** effect and saved-chain candidates on pure-audio tracks now autoplay the first real region through an isolated candidate signal path for at most eight beats. Add/Cancel still owns the only project mutation; Escape silences at the next callback; immediate generation announcement prevents a stale compile from starting after a newer selection. Audio targets now disclose Effects instead of offering dead instrument/pattern actions. Sample-library audition, region choice, effect-tail policy, and transport phase alignment remain.
 - **2026-08-12 — shared drum-kit vertical slice (`planning/sprint-608-shared-drum-kit.md`):** Drum intent now uses one pitch-addressed `drum_kit()` whose GM row identities agree across the step editor, DSL lowering, native scheduler, isolated preview, canonical source, and re-import. The eleven visible rows have distinct synthesized recipes, and `X`/`x`/`o` carry accent/normal/ghost dynamics. Diagnostic renders distinguish kick/snare/hat, while native and round-trip tests cover preview and persistence. Kit/sample replacement, choke groups, per-row routing, probability/ratchet editing, and whole-beat operations remain rack-level work.
 - **2026-08-12 — Add-by-intent vertical slice (`planning/sprint-607-add-by-intent.md`):** Blank now exposes Instrument, Sample, Drums, Audio, and Lovelace as direct musical intents; populated projects keep the two recurrent actions visible and disclose the others in one compact, keyboard-safe menu. Clip-producing intents land at the snapped playhead, WAV drops respect arrangement time, Drums opens a labelled looping kick grid, Audio creates a selected armed silent destination, and Lovelace opens Source on a valid starter. A true multi-voice drum rack and release-grade audio-device capture evidence remain.
@@ -39,17 +40,17 @@ The largest issue is coherence. Capability has accumulated faster than the top-l
 ## Ranked opportunities
 
 Formula inputs are `frequency × friction × flow sensitivity × reach × confidence ÷ effort`.
-This table is rebased after sprint 609; completed slices remain in the progress log and no longer occupy a current-opportunity row.
+This table is rebased after sprint 610; completed slices remain in the progress log and no longer occupy a current-opportunity row.
 
 | Rank | Opportunity | F | Friction | Flow | Reach | Conf. | Effort | Score | Why now |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---|
-| 1 | Crash recovery for unsaved sketches and in-flight recording | 3 | 5 | 5 | 3 | 0.7 | 5 | 31.5 | Timed autosave protects projects only after a path exists; losing a pathless idea is a product gate, not ordinary friction |
-| 2 | Clip/note/device properties and track-action hierarchy | 5 | 3 | 3 | 3 | 0.9 | 4 | 30.4 | Track level/pan/transpose now have a coherent selection surface; other property contexts and the long menu remain scattered |
-| 3 | Drum rack depth and whole-beat operations | 5 | 3 | 4 | 2 | 0.9 | 4 | 27 | Shared row identity and voices are real; sample/kit replacement, choke/routing, probability/ratchet editing, and beat transforms remain |
-| 4 | Launcher/scenes with capture to arrangement | 4 | 5 | 4 | 2 | 0.8 | 5 | 25.6 | High strategic value for loop composition, but needs model/design work |
-| 5 | Transport-aligned and sample-library Browser audition | 4 | 2 | 4 | 3 | 0.9 | 4 | 21.6 | Real MIDI phrases and audio-region effect A/B exist; running-loop phase, tails, sample choice, and explicit region scope remain |
-| 6 | Source ownership, scoped evaluation, and Show in source/GUI | 4 | 4 | 4 | 2 | 0.8 | 5 | 20.5 | Whole-song guarded editing exists; fluent hybrid crossing still needs identity/range infrastructure |
-| 7 | Adaptive global chrome for live/recording/diagnostic states | 5 | 2 | 2 | 3 | 0.8 | 3 | 16 | The stable desktop base fits; exceptional-state expansion and narrower behavior are not yet proven |
+| 1 | Clip/note/device properties and track-action hierarchy | 5 | 3 | 3 | 3 | 0.9 | 4 | 30.4 | Track level/pan/transpose now have a coherent selection surface; other property contexts and the long menu remain scattered |
+| 2 | Drum rack depth and whole-beat operations | 5 | 3 | 4 | 2 | 0.9 | 4 | 27 | Shared row identity and voices are real; sample/kit replacement, choke/routing, probability/ratchet editing, and beat transforms remain |
+| 3 | Launcher/scenes with capture to arrangement | 4 | 5 | 4 | 2 | 0.8 | 5 | 25.6 | High strategic value for loop composition, but needs model/design work |
+| 4 | Transport-aligned and sample-library Browser audition | 4 | 2 | 4 | 3 | 0.9 | 4 | 21.6 | Real MIDI phrases and audio-region effect A/B exist; running-loop phase, tails, sample choice, and explicit region scope remain |
+| 5 | Source ownership, scoped evaluation, and Show in source/GUI | 4 | 4 | 4 | 2 | 0.8 | 5 | 20.5 | Whole-song guarded editing exists; fluent hybrid crossing still needs identity/range infrastructure |
+| 6 | Adaptive global chrome for live/recording/diagnostic states | 5 | 2 | 2 | 3 | 0.8 | 3 | 16 | The stable desktop base fits; exceptional-state expansion and narrower behavior are not yet proven |
+| 7 | In-flight audio-recording journal and orphan-take recovery | 3 | 5 | 5 | 2 | 0.8 | 4 | 15 | Session/source recovery is durable; microphone samples are still memory-only until Stop writes the WAV |
 | 8 | Take lanes and comping | 3 | 4 | 3 | 2 | 0.7 | 5 | 10.1 | Important recording depth after capture reliability and basic path are solid |
 | 9 | Unified signal-path/routing inspection | 3 | 3 | 2 | 2 | 0.8 | 4 | 7.2 | Helps diagnosis and advanced mix work; common routing actions should improve first |
 | 10 | Curated templates in the now-correct Blank/Demo/Recent start model | 2 | 3 | 2 | 2 | 0.8 | 3 | 6.4 | Blank ownership and recents work; reusable composition starts remain track-local rather than project-level |

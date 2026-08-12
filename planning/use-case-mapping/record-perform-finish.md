@@ -88,6 +88,8 @@ The launcher use case in [Compose and arrange](compose-and-arrange.md#uc-c6--imp
 
 **Target path:** autosave/recovery protects active work; explicit Save communicates dirty/saved state; Save As/version is discoverable without a right-click secret; opening a recovery state is transparent and never overwrites the last explicit save without consent.
 
+**Current state (sprint 610):** dirty Sessions and unapplied Source drafts publish after a 750 ms quiet window into two alternating, synced native slots. Startup selects the newest valid checkpoint, falls back from a corrupt newest slot, and requires an explicit focused Recover/Discard choice. Recover opens dirty and leaves the explicit project untouched; Source text survives panel closure. In-flight microphone audio is not yet journaled and remains the critical recording-specific gap.
+
 **Evidence:** kill/restart at controlled points during edits, recording, and save; recover either the last committed project or a clearly newer autosave, never a corrupt mixture. Golden project/source round trips remain in CI.
 
 ## Completion definition

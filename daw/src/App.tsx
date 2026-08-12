@@ -139,6 +139,14 @@ import SourceWorkspace from "./components/SourceWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
+import {
+  createRecoveryStore,
+  createRecoveryWriter,
+  recoveryDraft,
+  type RecoverableSourceDraft,
+  type RecoveryDraft,
+} from "./recovery";
+import RecoveryPrompt from "./components/RecoveryPrompt";
 
 const DEFAULT_PIXELS_PER_BEAT = 64;
 const MIN_PIXELS_PER_BEAT = 16;
@@ -182,6 +190,31 @@ export default function App() {
   const session = history.session;
   const setSession = history.setSession;
   const [projectPath, setProjectPath] = createSignal<string | null>(null);
+  const recoveryStore = createRecoveryStore();
+  let recoveryWarningShown = false;
+  const recoveryWriter = createRecoveryWriter(
+    recoveryStore,
+    750,
+    (error) => {
+      console.error("recovery snapshot failed", error);
+      if (recoveryWarningShown) return;
+      recoveryWarningShown = true;
+      showToast(
+        `Crash recovery is unavailable: ${String(error)}`,
+        "error",
+        6000,
+      );
+    },
+  );
+  const [pendingRecovery, setPendingRecovery] =
+    createSignal<RecoveryDraft | null>(null);
+  const [recoveryBusy, setRecoveryBusy] = createSignal(false);
+  const [recoveryTrackingReady, setRecoveryTrackingReady] =
+    createSignal(false);
+  const [sourceDraftState, setSourceDraftState] =
+    createSignal<RecoverableSourceDraft | null>(null);
+  const hasUnsavedWork = () =>
+    history.isDirty() || sourceDraftState() != null;
   const [showSource, setShowSource] = createSignal(false);
   const {
     source: emitted,
@@ -1222,6 +1255,25 @@ export default function App() {
     return same ? s : { ...s, loop_region: next };
   }
 
+  createEffect(() => {
+    if (!recoveryTrackingReady()) return;
+    const current = session();
+    const sourceDraft = sourceDraftState();
+    if (!current || pendingRecovery() != null) return;
+    if (!history.isDirty() && sourceDraft == null) {
+      recoveryWriter.schedule(null);
+      return;
+    }
+    recoveryWriter.schedule(
+      recoveryDraft(
+        sessionWithLoopRegion(current),
+        projectPath(),
+        sourceDraft,
+      ),
+    );
+  });
+  onCleanup(() => recoveryWriter.dispose());
+
   /** Zoom horizontally so the whole arranged content (bar 0 → last clip end +
    *  ~1 bar of breathing room) fits in the arrangement viewport, accounting
    *  for the sticky track-header column. Idempotent; no-op if there are no
@@ -1322,9 +1374,108 @@ export default function App() {
     onCleanup(() => unlisten?.());
   });
 
+  let startupRecents: string[] = [];
+  let recoveryStorageReady = true;
+
+  async function reopenMostRecentProject() {
+    if (startupRecents.length === 0) return;
+    const path = startupRecents[0]!;
+    try {
+      const result = await openProjectAt(path);
+      history.resetSession(result.session);
+      setProjectPath(result.path);
+      await restoreLoopFromSession(result.session);
+    } catch {
+      // Stale / missing file — leave the blank project and let the user re-pick.
+    }
+  }
+
+  async function loadMeaningfulRecovery(): Promise<RecoveryDraft | null> {
+    let draft: RecoveryDraft | null;
+    try {
+      draft = await recoveryStore.get();
+    } catch (error) {
+      console.error("couldn't read crash recovery", error);
+      recoveryStorageReady = false;
+      showToast(
+        "Recovery storage is unavailable; existing recovery data was left untouched.",
+        "error",
+        6000,
+      );
+      return null;
+    }
+    if (!draft?.project_path || draft.source_draft != null) return draft;
+
+    // A crash immediately after Save can leave an identical recovery slot.
+    // Do not interrupt startup when the explicit project already contains the
+    // complete snapshot.
+    try {
+      const saved = await openProjectAt(draft.project_path);
+      if (JSON.stringify(saved.session) === JSON.stringify(draft.session)) {
+        await recoveryWriter.clear();
+        return null;
+      }
+    } catch {
+      // The explicit file may have moved or become unreadable. The recovery is
+      // then more important, not less, so keep offering it.
+    }
+    return draft;
+  }
+
+  async function recoverStartupDraft() {
+    const draft = pendingRecovery();
+    if (!draft || recoveryBusy()) return;
+    setRecoveryBusy(true);
+    try {
+      await transport.stop();
+      await restoreLoopFromSession(draft.session);
+      history.restoreSession(draft.session);
+      setProjectPath(draft.project_path);
+      setEmitted("");
+      setSourceDraftState(draft.source_draft);
+      clearClipSelection();
+      clearTrackSelection();
+      setLibraryTrackId(null);
+      setEffectRackTrackId(null);
+      setMacroPanelTrackId(null);
+      setEditingClipId(null);
+      setShowBrowser(false);
+      setShowMixer(false);
+      setShowSource(draft.source_draft != null);
+      setPendingRecovery(null);
+      showToast("Recovered unfinished work", "success", 3500);
+    } catch (error) {
+      showToast(`Couldn't recover work: ${String(error)}`, "error", 6000);
+    } finally {
+      setRecoveryBusy(false);
+    }
+  }
+
+  async function discardStartupRecovery() {
+    if (!pendingRecovery() || recoveryBusy()) return;
+    setRecoveryBusy(true);
+    try {
+      await recoveryWriter.clear();
+      setPendingRecovery(null);
+      setSourceDraftState(null);
+      await reopenMostRecentProject();
+    } catch (error) {
+      showToast(
+        `Couldn't discard recovery safely: ${String(error)}`,
+        "error",
+        6000,
+      );
+    } finally {
+      setRecoveryBusy(false);
+    }
+  }
+
   onMount(async () => {
-    history.resetSession(await newProject());
-    const initialRecents = await getRecents();
+    const [fresh, initialRecents] = await Promise.all([
+      newProject(),
+      getRecents(),
+    ]);
+    startupRecents = initialRecents;
     setRecents(initialRecents);
     setUserPresets(loadUserPresets());
     setUserPatterns(loadUserPatterns());
@@ -1334,20 +1485,12 @@ export default function App() {
     // catalog is reactive, so the pickers fill in once it arrives.
     void loadPlugins();
 
-    // Auto-reopen the most-recent project. If it's gone / corrupt the load
-    // throws; we swallow and stay on the default starter session. This means
-    // the workspace feels persistent across launches (the standard DAW behaviour).
-    if (initialRecents.length > 0) {
-      const path = initialRecents[0]!;
-      try {
-        const result = await openProjectAt(path);
-        history.resetSession(result.session);
-        setProjectPath(result.path);
-        await restoreLoopFromSession(result.session);
-      } catch {
-        // Stale / missing file — leave the default and let the user re-pick.
-      }
-    }
+    // Recovery owns startup priority. Auto-reopening a recent project behind a
+    // recovery prompt would blur which state the user is deciding about.
+    const recovery = await loadMeaningfulRecovery();
+    history.resetSession(fresh);
+    if (recovery) setPendingRecovery(recovery);
+    else await reopenMostRecentProject();
 
     // Restore the persisted workspace before subscribing — so the next
     // createEffect's first run writes back identical bytes (no spurious save).
@@ -1430,10 +1573,13 @@ export default function App() {
       }
     });
 
-    // Autosave: every AUTOSAVE_MS, if the project has a path AND there are
-    // unsaved changes, silently save to that path. We don't auto-save unsaved
-    // ("untitled") projects — there's no path yet, and prompting in the
-    // background would surprise the user. Silent ignore on IPC failures.
+    // Recovery snapshots cover untitled work and unapplied source drafts after
+    // a short quiet window. Native storage alternates two synced files; the web
+    // shell uses localStorage only so the restart UX remains testable.
+    setRecoveryTrackingReady(recoveryStorageReady);
+
+    // Autosave the explicit project path every minute. Untitled work never
+    // triggers a surprise file dialog; the recovery path above protects it.
     const AUTOSAVE_MS = 60_000; // 1 minute
     const autosaveTimer = window.setInterval(async () => {
       if (!history.isDirty()) return;
@@ -1443,7 +1589,7 @@ export default function App() {
       const s = sessionWithLoopRegion(cur);
       try {
         await saveProjectTo(s, path);
-        history.markSaved(s);
+        await markSavedAndReconcileRecovery(s, path);
         setBounceStatus("autosaved");
         window.setTimeout(() => setBounceStatus((v) => (v === "autosaved" ? null : v)), 2500);
       } catch {
@@ -1452,11 +1598,22 @@ export default function App() {
     }, AUTOSAVE_MS);
     onCleanup(() => window.clearInterval(autosaveTimer));
 
+    const flushHiddenRecovery = () => {
+      if (document.visibilityState === "hidden") {
+        void recoveryWriter.flush();
+      }
+    };
+    document.addEventListener("visibilitychange", flushHiddenRecovery);
+    onCleanup(() =>
+      document.removeEventListener("visibilitychange", flushHiddenRecovery),
+    );
+
     const beforeUnload = (e: BeforeUnloadEvent) => {
       // Modern WebKit / Blink show the leave-confirmation purely from
       // preventDefault — we used to also set `returnValue = ""` for older
       // Firefox / Chrome, but both have since deprecated that path.
-      if (history.isDirty()) e.preventDefault();
+      void recoveryWriter.flush();
+      if (history.isDirty() || sourceDraftState() != null) e.preventDefault();
     };
     window.addEventListener("beforeunload", beforeUnload);
     onCleanup(() => window.removeEventListener("beforeunload", beforeUnload));
@@ -2194,10 +2351,52 @@ export default function App() {
   }
 
   function confirmDiscard(action: string): boolean {
-    return (
-      !history.isDirty() ||
-      confirm(`You have unsaved changes. ${action} anyway?`)
-    );
+    const projectDirty = history.isDirty();
+    const sourceDirty = sourceDraftState() != null;
+    if (!projectDirty && !sourceDirty) return true;
+    const work = projectDirty && sourceDirty
+      ? "unsaved project changes and an unapplied source draft"
+      : projectDirty
+        ? "unsaved project changes"
+        : "an unapplied source draft";
+    return confirm(`You have ${work}. ${action} anyway?`);
+  }
+
+  async function discardWorkingRecovery() {
+    setSourceDraftState(null);
+    try {
+      await recoveryWriter.clear();
+    } catch (error) {
+      showToast(
+        `Couldn't clear the old recovery copy: ${String(error)}`,
+        "error",
+        6000,
+      );
+    }
+  }
+
+  async function markSavedAndReconcileRecovery(
+    savedSession: Session,
+    path: string,
+  ) {
+    history.markSaved(savedSession);
+    const sourceDraft = sourceDraftState();
+    try {
+      if (sourceDraft == null) {
+        await recoveryWriter.clear();
+        return;
+      }
+      recoveryWriter.schedule(
+        recoveryDraft(savedSession, path, sourceDraft),
+      );
+      await recoveryWriter.flush();
+    } catch (error) {
+      showToast(
+        `Project saved, but its source draft recovery failed: ${String(error)}`,
+        "error",
+        6000,
+      );
+    }
   }
 
   async function handleSourceApplyAndPlay(draft: string): Promise<string> {
@@ -2233,6 +2432,7 @@ export default function App() {
   async function handleNew() {
     if (!confirmDiscard("Start a new project")) return;
     const fresh = await newProject();
+    await discardWorkingRecovery();
     history.resetSession(fresh);
     setProjectPath(null);
     setEmitted("");
@@ -2243,6 +2443,7 @@ export default function App() {
     setEditingClipId(null);
     setShowBrowser(false);
     setShowMixer(false);
+    setShowSource(false);
     await transport.stop();
     await restoreLoopFromSession(fresh);
   }
@@ -2250,6 +2451,7 @@ export default function App() {
   async function handleOpenDemo() {
     if (!confirmDiscard("Open the Copper Sunrise demo")) return;
     const demo = await demoProject();
+    await discardWorkingRecovery();
     history.resetSession(demo);
     setProjectPath(null);
     setEmitted("");
@@ -2260,6 +2462,7 @@ export default function App() {
     setEditingClipId(null);
     setShowBrowser(false);
     setShowMixer(false);
+    setShowSource(false);
     await transport.stop();
     await restoreLoopFromSession(demo);
   }
@@ -2271,6 +2474,7 @@ export default function App() {
     });
     if (!result) return;
     if (!confirmDiscard("Open another project")) return;
+    await discardWorkingRecovery();
     history.resetSession(result.session);
     setProjectPath(result.path);
     setEmitted("");
@@ -2278,6 +2482,7 @@ export default function App() {
     clearTrackSelection();
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
+    setShowSource(false);
     await transport.stop();
     await restoreLoopFromSession(result.session);
     if (result.path) {
@@ -2292,13 +2497,16 @@ export default function App() {
     if (!confirmDiscard("Open another project")) return;
     try {
       const result = await openProjectAt(path);
+      await recoveryWriter.clear();
       history.resetSession(result.session);
       setProjectPath(result.path);
       setEmitted("");
+      setSourceDraftState(null);
       clearClipSelection();
       clearTrackSelection();
       setLibraryTrackId(null);
       setEffectRackTrackId(null);
+      setShowSource(false);
       await transport.stop();
       await restoreLoopFromSession(result.session);
       const next = await pushRecent(result.path);
@@ -2318,14 +2526,14 @@ export default function App() {
     const path = projectPath();
     if (path) {
       await saveProjectTo(s, path);
-      history.markSaved(s);
+      await markSavedAndReconcileRecovery(s, path);
       const next = await pushRecent(path);
       if (next) setRecents(next);
     } else {
       const result = await saveProjectAs(s);
       if (result) {
         setProjectPath(result.path);
-        history.markSaved(s);
+        await markSavedAndReconcileRecovery(s, result.path);
         const next = await pushRecent(result.path);
         if (next) setRecents(next);
       }
@@ -2339,7 +2547,7 @@ export default function App() {
     const result = await saveProjectAs(s);
     if (result) {
       setProjectPath(result.path);
-      history.markSaved(s);
+      await markSavedAndReconcileRecovery(s, result.path);
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
     }
@@ -6602,7 +6810,7 @@ export default function App() {
     <main class="h-screen w-screen flex flex-col bg-(--color-bg) text-(--color-text) overflow-hidden">
       <Header
         projectName={projectName()}
-        isDirty={history.isDirty()}
+        isDirty={hasUnsavedWork()}
         bounceStatus={bounceStatus()}
         onNew={handleNew}
         onOpen={handleOpen}
@@ -7561,6 +7769,8 @@ export default function App() {
                 source={emitted()}
                 loading={sourceLoading()}
                 loadError={sourceLoadError()}
+                initialDraft={sourceDraftState()}
+                onDraftChange={setSourceDraftState}
                 onApplyAndPlay={handleSourceApplyAndPlay}
                 onClose={() => setShowSource(false)}
               />
@@ -7919,8 +8129,14 @@ export default function App() {
                 })()}
               </Show>
               <span class="ml-auto" title={projectPath() ?? "unsaved"}>
-                <Show when={history.isDirty()} fallback={<>● saved</>}>
-                  <span class="text-(--color-accent-bright)">● unsaved changes</span>
+                <Show when={hasUnsavedWork()} fallback={<>● saved</>}>
+                  <span class="text-(--color-accent-bright)">
+                    {history.isDirty() && sourceDraftState() != null
+                      ? "● unsaved changes + source draft"
+                      : sourceDraftState() != null
+                        ? "● unapplied source draft"
+                        : "● unsaved changes"}
+                  </span>
                 </Show>
               </span>
             </footer>
@@ -7928,6 +8144,16 @@ export default function App() {
         }}
       </Show>
 
+      <Show when={pendingRecovery()}>
+        {(draft) => (
+          <RecoveryPrompt
+            draft={draft()}
+            busy={recoveryBusy()}
+            onRecover={() => void recoverStartupDraft()}
+            onDiscard={() => void discardStartupRecovery()}
+          />
+        )}
+      </Show>
       <ContextMenuHost />
       <ToastHost />
     </main>

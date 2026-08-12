@@ -19,6 +19,8 @@ export interface SessionHistory {
   ) => void;
   /** Replace without touching history (used when loading a project). */
   resetSession: (next: Session | null) => void;
+  /** Replace history with a recovered draft that must remain visibly dirty. */
+  restoreSession: (next: Session) => void;
   undo: () => void;
   redo: () => void;
   canUndo: () => boolean;
@@ -75,6 +77,14 @@ export function createSessionHistory(initial: Session | null = null): SessionHis
     lastPushAt = performance.now();
   }
 
+  function restoreSession(next: Session) {
+    setPast([]);
+    setFuture([]);
+    setPresent(next);
+    setSaved(null);
+    lastPushAt = performance.now();
+  }
+
   function undo() {
     const p = past();
     if (p.length === 0) return;
@@ -104,6 +114,7 @@ export function createSessionHistory(initial: Session | null = null): SessionHis
     session: present,
     setSession,
     resetSession,
+    restoreSession,
     undo,
     redo,
     canUndo: () => past().length > 0,

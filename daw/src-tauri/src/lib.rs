@@ -6,6 +6,7 @@ mod monitor;
 mod plugins;
 mod project;
 mod recents;
+mod recovery;
 mod recording;
 mod session;
 
@@ -935,6 +936,9 @@ pub fn run() {
             recents::recents_get,
             recents::recents_push,
             recents::recents_clear,
+            recovery::recovery_get,
+            recovery::recovery_put,
+            recovery::recovery_clear,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

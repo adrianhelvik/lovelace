@@ -8,10 +8,15 @@ import {
   type JSX,
 } from "solid-js";
 
+import type { RecoverableSourceDraft } from "../recovery";
+
 interface Props {
   source: string;
   loading: boolean;
   loadError: string | null;
+  /** A local draft retained across panel closure or restored after a crash. */
+  initialDraft?: RecoverableSourceDraft | null;
+  onDraftChange?: (draft: RecoverableSourceDraft | null) => void;
   onApplyAndPlay: (source: string) => Promise<string>;
   onClose: () => void;
 }
@@ -23,9 +28,14 @@ function errorText(error: unknown): string {
 /** A guarded draft surface: GUI/project state remains on the last valid
  * program until parse + import + native graph construction all succeed. */
 export default function SourceWorkspace(props: Props): JSX.Element {
-  const [draft, setDraft] = createSignal(props.source);
-  const [baseline, setBaseline] = createSignal(props.source);
-  const [guiChanged, setGuiChanged] = createSignal(false);
+  const initialDraft = props.initialDraft;
+  const [draft, setDraft] = createSignal(initialDraft?.text ?? props.source);
+  const [baseline, setBaseline] = createSignal(
+    initialDraft?.baseline ?? props.source,
+  );
+  const [guiChanged, setGuiChanged] = createSignal(
+    initialDraft != null && initialDraft.baseline !== props.source,
+  );
   const [applying, setApplying] = createSignal(false);
   const [applyError, setApplyError] = createSignal<string | null>(null);
   const [applied, setApplied] = createSignal(false);
@@ -39,7 +49,10 @@ export default function SourceWorkspace(props: Props): JSX.Element {
   createEffect(() => {
     const incoming = props.source;
     const previous = untrack(baseline);
-    if (incoming === previous) return;
+    if (incoming === previous) {
+      setGuiChanged(false);
+      return;
+    }
     if (untrack(draft) === previous) {
       setBaseline(incoming);
       setDraft(incoming);
@@ -49,6 +62,12 @@ export default function SourceWorkspace(props: Props): JSX.Element {
       setGuiChanged(true);
       setApplied(false);
     }
+  });
+
+  createEffect(() => {
+    props.onDraftChange?.(
+      dirty() ? { text: draft(), baseline: baseline() } : null,
+    );
   });
 
   onMount(() => queueMicrotask(() => editor?.focus()));
@@ -69,7 +88,8 @@ export default function SourceWorkspace(props: Props): JSX.Element {
   }
 
   function requestClose() {
-    if (dirty() && !confirm("Discard the unapplied source draft?")) return;
+    // Closing is only a workspace change. The parent keeps a dirty draft so
+    // switching to Browser/Arrangement cannot silently discard source work.
     props.onClose();
   }
 
