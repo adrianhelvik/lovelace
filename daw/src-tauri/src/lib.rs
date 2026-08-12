@@ -10,7 +10,7 @@ mod recording;
 mod session;
 
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
-use project::{default_session, ProjectFile, PROJECT_EXTENSION};
+use project::{blank_session, default_session, ProjectFile, PROJECT_EXTENSION};
 use midi_input::MidiListener;
 use monitor::MonitorBus;
 use recording::{InputDeviceInfo, InputMeter, RecordInfo, RecordResult, Recorder};
@@ -35,6 +35,11 @@ fn emit_lace(mut session: Session) -> Result<String, String> {
 
 #[tauri::command]
 fn new_project_session() -> Session {
+    blank_session()
+}
+
+#[tauri::command]
+fn demo_project_session() -> Session {
     default_session()
 }
 
@@ -820,6 +825,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             emit_lace,
             new_project_session,
+            demo_project_session,
             save_project,
             open_project,
             project_extension,

@@ -2,6 +2,10 @@
 
 Audit date: 2026-08-12. Evidence combines repository inspection and the running browser build at a 1280×800 viewport. Scores use the model in [task-priority-model.md](task-priority-model.md) and are sequencing aids, not false precision.
 
+## Progress log
+
+- **2026-08-12 — first-sound vertical slice (`planning/sprint-596-first-sound.md`):** `New` now creates a quiet blank session; Copper Sunrise is an explicit demo; the blank state puts Add instrument/sample/open in the initial viewport; Add instrument creates and selects one track plus one starter clip, opens the piano roll and browser, and focuses search; browser mutation now requires an explicit valid target. This completes the first coherent slice of A1/A2/A3. Remaining work includes transactional preset audition/cancel, richer intent types, direct creation on arrangement time, and the complete W1 audible/save/reopen benchmark.
+
 ## What is already useful
 
 Lovelace is not an empty DAW shell. The current application exposes arrangement clips, detailed track manipulation, note/drum editing, live preview/edit scheduling, MIDI and microphone capture, audio clips, effects, automation, macros, sections, buses, sends, ducking, mixing, imports/exports, and source emission. Recent workflow/render tests give many of those features substantially better evidence than a typical prototype.

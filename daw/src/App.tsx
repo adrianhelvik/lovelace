@@ -23,6 +23,7 @@ import {
   bounceToWav,
   exportMidi,
   exportStems,
+  demoProject,
   getRecents,
   newProject,
   openProject,
@@ -80,6 +81,7 @@ import {
   setSampleStretch,
 } from "./warp";
 import { trimAudioLeft, trimAudioRight } from "./audioTrim";
+import { appendInstrumentTrack, nextId } from "./sessionCreate";
 
 import Header from "./components/Header";
 import TransportBar from "./components/TransportBar";
@@ -112,6 +114,7 @@ import Mixer from "./components/Mixer";
 import ContextMenuHost from "./components/ContextMenuHost";
 import BrowserSidebar from "./components/BrowserSidebar";
 import ToastHost from "./components/ToastHost";
+import StartWorkspace from "./components/StartWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
@@ -143,10 +146,6 @@ function findClipAndTrackIndex(
     if (c) return { trackIdx: ti, clip: c };
   }
   return null;
-}
-
-function nextId(existing: number[]): number {
-  return existing.length === 0 ? 1 : Math.max(...existing) + 1;
 }
 
 const DEFAULT_INSTRUMENTS = [
@@ -893,8 +892,8 @@ export default function App() {
   const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
   /** Anchor for shift-range track selection (the last plain-clicked track). */
   let trackSelectAnchor: number | null = null;
-  /** Browser-sidebar target track for instrument apply. `null` means "fall
-   *  back to the first track" — the sidebar resolves it lazily. */
+  /** Browser-sidebar destination. `null` means no target: the browser disables
+   * mutating choices until selection or Add establishes one explicitly. */
   const [browserTargetTrackId, setBrowserTargetTrackId] = createSignal<number | null>(null);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
   // The arrangement's scroll offset, mirrored into signals so the workspace
@@ -2055,8 +2054,28 @@ export default function App() {
     clearTrackSelection();
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
+    setEditingClipId(null);
+    setShowBrowser(false);
+    setShowMixer(false);
     await transport.stop();
     await restoreLoopFromSession(fresh);
+  }
+
+  async function handleOpenDemo() {
+    if (!confirmDiscard("Open the Copper Sunrise demo")) return;
+    const demo = await demoProject();
+    history.resetSession(demo);
+    setProjectPath(null);
+    setEmitted("");
+    clearClipSelection();
+    clearTrackSelection();
+    setLibraryTrackId(null);
+    setEffectRackTrackId(null);
+    setEditingClipId(null);
+    setShowBrowser(false);
+    setShowMixer(false);
+    await transport.stop();
+    await restoreLoopFromSession(demo);
   }
 
   async function handleOpen() {
@@ -3679,30 +3698,30 @@ export default function App() {
     if (wasPlaying) await transport.stop();
   }
 
-  function handleAddTrack() {
+  function addInstrumentTrack() {
+    const current = session();
+    if (!current) return null;
+    const instrument =
+      DEFAULT_INSTRUMENTS[current.tracks.length % DEFAULT_INSTRUMENTS.length] ??
+      DEFAULT_INSTRUMENTS[0]!;
+    const added = appendInstrumentTrack(current, instrument);
     history.beginTransaction();
-    setSession((s) => {
-      if (!s) return s;
-      const trackIds = s.tracks.map((t) => t.id);
-      const trackId = nextId(trackIds);
-      const clipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
-      const instrument =
-        DEFAULT_INSTRUMENTS[s.tracks.length % DEFAULT_INSTRUMENTS.length];
-      const track: Track = {
-        id: trackId,
-        name: `track ${trackId}`,
-        instrument,
-        clips: [
-          {
-            id: clipId,
-            start_bars: 0,
-            length_bars: 1,
-            notes: [],
-          },
-        ],
-      };
-      return { ...s, tracks: [...s.tracks, track] };
-    });
+    setSession(added.session);
+    handleSelectTrack(added.trackId, false, false);
+    selectClips([added.clipId]);
+    return added;
+  }
+
+  function handleAddTrack() {
+    addInstrumentTrack();
+  }
+
+  function handleStartInstrument() {
+    const added = addInstrumentTrack();
+    if (!added) return;
+    setShowMixer(false);
+    setShowBrowser(true);
+    setEditingClipId(added.clipId);
   }
 
   /** Import a .mid file's tracks into the current session. New track / clip
@@ -3766,6 +3785,7 @@ export default function App() {
     const durSeconds = await readWavDuration(path);
     history.beginTransaction();
     let newTrackId: number | null = null;
+    let newClipId: number | null = null;
     setSession((s) => {
       if (!s) return s;
       const beatsPerBar = s.time_signature[0];
@@ -3779,6 +3799,7 @@ export default function App() {
       const trackId = nextId(s.tracks.map((t) => t.id));
       newTrackId = trackId;
       const clipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+      newClipId = clipId;
       const track: Track = {
         id: trackId,
         name: base || `track ${trackId}`,
@@ -3787,7 +3808,11 @@ export default function App() {
       };
       return { ...s, tracks: [...s.tracks, track] };
     });
-    if (newTrackId != null) void maybeFetchPeaks(newTrackId, expr);
+    if (newTrackId != null) {
+      handleSelectTrack(newTrackId, false, false);
+      if (newClipId != null) selectClips([newClipId]);
+      void maybeFetchPeaks(newTrackId, expr);
+    }
   }
 
   /** Pick a WAV file via the OS dialog and add it as a sample track. */
@@ -6439,7 +6464,18 @@ export default function App() {
                 Opening one could also focus-scroll the clipped ancestor,
                 leaving the whole UI shifted after close. */}
             <div class="flex-1 min-w-0 min-h-0 relative flex flex-col">
-              <Arrangement
+              <Show
+                when={s().tracks.length > 0}
+                fallback={
+                  <StartWorkspace
+                    onAddInstrument={handleStartInstrument}
+                    onAddSample={() => void handleAddSampleTrack()}
+                    onOpen={() => void handleOpen()}
+                    onOpenDemo={() => void handleOpenDemo()}
+                  />
+                }
+              >
+                <Arrangement
                 session={s()}
                 samplePeaks={samplePeaksFor}
                 clipPeaks={clipPeaksFor}
@@ -6686,7 +6722,8 @@ export default function App() {
                 onClipMoveEnd={handleClipMoveEnd}
                 onResizeClip={handleResizeClip}
                 onResizeClipLeft={handleResizeClipLeft}
-              />
+                />
+              </Show>
               <Show when={editingClipInfo()}>
                 {(info) => (
                   <PianoRoll

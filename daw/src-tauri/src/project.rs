@@ -70,8 +70,44 @@ impl ProjectFile {
     }
 }
 
-/// Default starter session for `New Project` — one track, one empty bar of bell.
-/// A single note. Thin ctor so the composition below reads like a score.
+/// A quiet, structurally complete project for `New`.
+///
+/// New means the user's music, not the bundled demo. Keeping this as a real
+/// `Session` (rather than a frontend-only special case) makes browser fallback,
+/// Tauri, save/reopen, and tests agree on the blank-project contract.
+pub fn blank_session() -> Session {
+    Session {
+        bpm: 120.0,
+        time_signature: (4, 4),
+        tracks: Vec::new(),
+        master_volume: 1.0,
+        master_pan: 0.0,
+        swing: 0.0,
+        markers: Vec::new(),
+        title: None,
+        author: None,
+        notes: None,
+        metronome_volume: 0.5,
+        master_effects: Vec::new(),
+        loop_region: None,
+        master_automation_view: None,
+        master_fx_bypass: false,
+        master_automation: std::collections::HashMap::new(),
+        master_muted: false,
+        imports: Vec::new(),
+        preserved: Default::default(),
+        patterns: Vec::new(),
+        tempo_changes: Vec::new(),
+        effect_chains: Vec::new(),
+        sections: Vec::new(),
+        buses: Vec::new(),
+        master_mix: Vec::new(),
+        ducks: Vec::new(),
+        graph_synths: Vec::new(),
+    }
+}
+
+/// Thin ctor so the demo composition below reads like a score.
 fn note(pitch: u8, start_beats: f64, length_beats: f64, velocity: f32) -> Note {
     Note { pitch, start_beats, length_beats, velocity, ..Default::default() }
 }
@@ -122,7 +158,7 @@ fn fx(kind: &str, params: &[f64]) -> EffectSpec {
     EffectSpec { kind: kind.into(), params: params.to_vec(), ..Default::default() }
 }
 
-/// The default / "New" song — "Copper Sunrise": 16 bars of melodic house in
+/// Bundled demo song — "Copper Sunrise": 16 bars of melodic house in
 /// F minor at 124 BPM (i–VI–III–VII: Fm–D♭–A♭–E♭). It arranges itself: a soft
 /// pad + arp intro, drums and a plucky offbeat bass build in, and a
 /// velocity-shaped lead hook lands the drop — with a sidechain-style volume
@@ -380,6 +416,20 @@ mod tests {
     }
 
     #[test]
+    fn blank_session_is_quiet_and_ready_for_the_users_first_track() {
+        let session = blank_session();
+
+        assert!(session.tracks.is_empty());
+        assert_eq!(session.bpm, 120.0);
+        assert_eq!(session.time_signature, (4, 4));
+        assert_eq!(session.master_volume, 1.0);
+        assert!(session.title.is_none());
+        assert!(session.master_effects.is_empty());
+        assert!(session.buses.is_empty());
+        assert!(session.preserved.regions.is_empty());
+    }
+
+    #[test]
     fn round_trip_default_session() {
         let session = default_session();
         let original = ProjectFile::new(session);
@@ -407,9 +457,8 @@ mod tests {
 
     #[test]
     fn default_session_emits_and_renders_below_full_scale() {
-        // The default / "New" song must emit a valid `.lace` program that the
-        // runtime renders without error and whose peak stays under 0 dBFS (no
-        // clipping) — the contract every fresh session starts from.
+        // The bundled demo must emit a valid `.lace` program that the runtime
+        // renders without error and whose peak stays under 0 dBFS (no clipping).
         let session = default_session();
         let lace = session.to_lace().expect("default session emits valid .lace");
         assert!(lace.contains("play("), "emitted program must end in a play(...)");

@@ -6,10 +6,10 @@ import type { WavPeaks } from "./types";
 
 let cachedExtension: string | null = null;
 
-// ── The default / "New" song — "Copper Sunrise" (see the Rust
-// `default_session()` in src-tauri/src/project.rs, which is authoritative for
-// the real app; this mirror is only used outside Tauri, e.g. a dev-browser
-// visit). 16 bars of melodic house in F minor at 124 BPM, Fm–D♭–A♭–E♭.
+// ── The bundled demo — "Copper Sunrise" (see the Rust `default_session()` in
+// src-tauri/src/project.rs, which is authoritative for the real app; this
+// mirror is used outside Tauri). New projects are deliberately blank below.
+// 16 bars of melodic house in F minor at 124 BPM, Fm–D♭–A♭–E♭.
 const n = (pitch: number, start: number, len: number, vel: number): Note => ({
   pitch,
   start_beats: start,
@@ -18,7 +18,7 @@ const n = (pitch: number, start: number, len: number, vel: number): Note => ({
 });
 const fx = (kind: string, params: number[]): EffectSpec => ({ kind, params, enabled: true });
 
-function buildFallbackDefault(): Session {
+function buildFallbackDemo(): Session {
   const padNotes: Note[] = [
     n(53, 0, 4, 0.62), n(56, 0, 4, 0.62), n(60, 0, 4, 0.62),
     n(49, 4, 4, 0.62), n(53, 4, 4, 0.62), n(56, 4, 4, 0.62),
@@ -120,7 +120,19 @@ function buildFallbackDefault(): Session {
   };
 }
 
-const FALLBACK_DEFAULT: Session = buildFallbackDefault();
+const FALLBACK_DEMO: Session = buildFallbackDemo();
+
+function blankSession(): Session {
+  return {
+    bpm: 120,
+    time_signature: [4, 4],
+    master_volume: 1,
+    master_pan: 0,
+    swing: 0,
+    metronome_volume: 0.5,
+    tracks: [],
+  };
+}
 
 async function projectExtension(): Promise<string> {
   if (cachedExtension !== null) return cachedExtension;
@@ -136,8 +148,19 @@ export async function newProject(): Promise<Session> {
   try {
     return await invoke<Session>("new_project_session");
   } catch {
-    // Outside Tauri (e.g. plain dev-browser visit) — fall back to a default
-    return JSON.parse(JSON.stringify(FALLBACK_DEFAULT));
+    // Outside Tauri (e.g. plain dev-browser visit) — keep the same blank-New
+    // contract as the desktop shell.
+    return blankSession();
+  }
+}
+
+/** Load the bundled composition explicitly. It demonstrates Lovelace without
+ * making the user delete someone else's music before starting their own. */
+export async function demoProject(): Promise<Session> {
+  try {
+    return await invoke<Session>("demo_project_session");
+  } catch {
+    return JSON.parse(JSON.stringify(FALLBACK_DEMO));
   }
 }
 

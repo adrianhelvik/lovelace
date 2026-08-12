@@ -1,5 +1,5 @@
 import { createSignal, onCleanup, onMount } from "solid-js";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { PlayState, Session, TransportStateEvent } from "./types";
@@ -88,6 +88,10 @@ export function createTransport(): TransportApi {
     hasRegion() ? [loopStart(), loopEnd()] : null;
 
   async function pushLoop(bpm: number) {
+    if (!isTauri()) {
+      setError(null);
+      return;
+    }
     try {
       await invoke("transport_set_loop", {
         enabled: loopEnabled() && hasRegion(),
@@ -195,6 +199,13 @@ export function createTransport(): TransportApi {
       }
     },
     stop: async () => {
+      if (!isTauri()) {
+        setState("stopped");
+        setPositionSamples(0);
+        setLevel({ l: 0, r: 0 });
+        setError(null);
+        return;
+      }
       try {
         await invoke("transport_stop");
       } catch (e) {

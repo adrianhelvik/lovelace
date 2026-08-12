@@ -82,7 +82,11 @@ export default function Header(props: Props): JSX.Element {
             {props.bounceStatus}
           </span>
         )}
-        <button class="chip-button hover:chip-button-hover" onClick={props.onNew}>
+        <button
+          class="chip-button hover:chip-button-hover"
+          onClick={props.onNew}
+          title="start a blank project"
+        >
           New
         </button>
         <button

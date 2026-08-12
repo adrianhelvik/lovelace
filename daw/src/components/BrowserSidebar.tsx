@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, onMount, type JSX } from "solid-js";
 import type { EffectSpec, Track } from "../types";
 import { FAV_CATEGORY, INSTRUMENT_PRESETS, PRESET_CATEGORIES, USER_CATEGORY } from "../presets";
 import type { InstrumentPreset } from "../presets";
@@ -9,8 +9,8 @@ type Tab = "instruments" | "effects" | "patterns";
 
 interface Props {
   tracks: Track[];
-  /** Which track receives the next click; the user picks via the in-panel
-   *  dropdown. `null` falls back to the first track. */
+  /** Which track receives the next click; the user picks via selection or the
+   *  in-panel dropdown. `null` deliberately means no destination. */
   targetTrackId: number | null;
   onChangeTarget: (trackId: number | null) => void;
   /** Apply a preset's Lovelace expression to the target track (Instruments). */
@@ -62,6 +62,8 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     new Set([FAV_CATEGORY, USER_CATEGORY, ...PRESET_CATEGORIES.slice(0, 3)]),
   );
   const [query, setQuery] = createSignal("");
+  let searchInput: HTMLInputElement | undefined;
+  onMount(() => queueMicrotask(() => searchInput?.focus()));
   const q = () => query().trim().toLowerCase();
   const searching = () => q() !== "";
   const hit = (...fields: string[]) =>
@@ -100,13 +102,13 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     });
   }
 
-  /** Resolve the effective target id (the dropdown's value, else first track,
-   *  else null). */
+  /** Resolve only an explicit, still-existing target. Browsing must never
+   * silently rewrite the first track because selection context was lost. */
   const effectiveTargetId = createMemo<number | null>(() => {
     const explicit = props.targetTrackId;
     if (explicit != null && props.tracks.some((t) => t.id === explicit))
       return explicit;
-    return props.tracks[0]?.id ?? null;
+    return null;
   });
 
   function applyInstrument(expression: string) {
@@ -252,6 +254,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
       <div class="shrink-0 px-3 py-2 border-b border-(--color-border)">
         <div class="relative">
           <input
+            ref={searchInput}
             type="text"
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
@@ -275,6 +278,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
           Apply to
         </span>
         <select
+          aria-label="Apply to track"
           class="flex-1 min-w-0 bg-(--color-bg) border border-(--color-border) rounded px-1.5 py-0.5 text-xs text-(--color-text) outline-none focus:border-(--color-accent)"
           value={effectiveTargetId() ?? ""}
           onChange={(e) => {
@@ -283,6 +287,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
           }}
           disabled={props.tracks.length === 0}
         >
+          <option value="">Select a track…</option>
           <For each={props.tracks}>
             {(t) => <option value={t.id}>{t.name}</option>}
           </For>
@@ -313,7 +318,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                           {(p) => (
                             <li class="relative group/preset">
                               <button
-                                class="w-full flex flex-col items-start px-4 py-1 pr-8 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
+                                class="w-full flex flex-col items-start px-4 py-1 pr-8 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
                                 onClick={() => applyInstrument(p.expression)}
                                 title={`${p.description}\n\nClick to apply to “Apply to” track, or drag onto a track header.`}
                                 disabled={effectiveTargetId() == null}
@@ -381,7 +386,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                   {(chain) => (
                     <li class="relative group/chain">
                       <button
-                        class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
+                        class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
                         onClick={() => {
                           const id = effectiveTargetId();
                           if (id != null) props.onAppendEffectChain(id, chain.chain);
@@ -419,7 +424,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
               {(def) => (
                 <li>
                   <button
-                    class="w-full flex flex-col items-start px-3 py-1.5 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
+                    class="w-full flex flex-col items-start px-3 py-1.5 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
                     onClick={() => addEffect(def.kind)}
                     title={`${def.description}\n\nClick to append to “Apply to” track, or drag onto a track header.`}
                     disabled={effectiveTargetId() == null}
