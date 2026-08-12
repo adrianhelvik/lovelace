@@ -430,6 +430,67 @@ mod tests {
     }
 
     #[test]
+    fn first_instrument_loop_survives_every_persistent_boundary_and_renders() {
+        use crate::session::LoopRegion;
+
+        // Mirrors the GUI's primary blank-project path: one default instrument,
+        // one editable bar, four drawn notes, and the starter bar looping.
+        let mut session = blank_session();
+        let notes = vec![
+            note(60, 0.0, 0.5, 0.8),
+            note(64, 1.0, 0.5, 0.8),
+            note(67, 2.0, 0.5, 0.8),
+            note(72, 3.0, 0.5, 0.8),
+        ];
+        let mut track = base_track(
+            1,
+            "track 1",
+            "sine(@pitch) -> adsr(0.01, 0.1, 0.7, 0.2)",
+        );
+        track.clips = vec![clip(1, 0.0, 1.0, false, notes.clone())];
+        session.tracks.push(track);
+        session.loop_region = Some(LoopRegion {
+            start_beats: 0.0,
+            end_beats: 4.0,
+            enabled: true,
+        });
+
+        let path = unique_path();
+        ProjectFile::new(session).save(&path).expect("save first loop");
+        let reopened = ProjectFile::load(&path).expect("reopen first loop");
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(reopened.session.tracks.len(), 1);
+        assert_eq!(reopened.session.tracks[0].clips[0].notes, notes);
+        assert_eq!(
+            reopened.session.loop_region,
+            Some(LoopRegion {
+                start_beats: 0.0,
+                end_beats: 4.0,
+                enabled: true,
+            })
+        );
+
+        let source = reopened.session.to_lace().expect("emit reopened loop");
+        let reimported = crate::lace_import::import_lace_source(&source, None)
+            .expect("re-import emitted loop");
+        assert_eq!(reimported.tracks[0].clips[0].notes, notes);
+
+        let samples = lovelace::render_to_samples(
+            &source,
+            &lovelace::RenderConfig {
+                sample_rate: 44_100.0,
+                duration_seconds: 2.0,
+                channels: 2,
+                rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
+            },
+        )
+        .expect("render first loop");
+        let peak = samples.iter().fold(0.0f32, |max, sample| max.max(sample.abs()));
+        assert!(peak > 0.01, "first loop should be audible, peak={peak}");
+    }
+
+    #[test]
     fn round_trip_default_session() {
         let session = default_session();
         let original = ProjectFile::new(session);

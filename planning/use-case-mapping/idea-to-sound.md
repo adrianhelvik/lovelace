@@ -24,13 +24,13 @@ Global setup should inherit safe defaults: an audible master, a usable tempo and
 
 **Trigger:** New project.
 
-**Current path (2026-08-12, through sprint 601):** `New` opens a focused blank workspace. **Add an instrument** creates one selected track plus a one-bar starter clip, opens the Browser and piano roll, and focuses sound search. The Browser follows the explicit selection; typing a filter and pressing ArrowDown auditions an isolated candidate, Enter commits once, and Escape cancels without changing the project. Copper Sunrise remains available as an explicit demo.
+**Current path (2026-08-12, through sprint 603):** `New` opens a focused blank workspace. **Add an instrument** or `⌘/Ctrl-Shift-T` creates one selected track plus a one-bar starter clip, enables that bar as the transport loop, opens the Browser and piano roll, and focuses sound search. The Browser follows the explicit selection; typing a filter and pressing ArrowDown auditions an isolated candidate, Enter commits once, and Escape cancels without changing the project. Copper Sunrise remains available as an explicit demo.
 
 **Remaining problems:**
 
 - The first intent chooser covers instruments and samples but not drums, mic/audio, or DSL with equally direct routes.
 - Browser audition uses one representative note rather than a selected phrase or running loop.
-- The browser-preview portion is contract-tested but still needs a packaged-app audible smoke harness.
+- The browser-preview and first-loop paths are proven compositionally through UI state, project save/reopen, emitted-source re-import, and native render, but still need one packaged-app audible/file smoke harness and elapsed-time measurements.
 - Direct creation at an arrangement time and compatible drop-between-tracks behavior remain incomplete.
 
 **Target path:**
@@ -48,7 +48,7 @@ Global setup should inherit safe defaults: an audible master, a usable tempo and
 - Press a global Add shortcut → type a sound/category → Enter creates and selects it.
 - “Open demo” and curated templates remain explicit alternatives, not the meaning of New.
 
-**Acceptance evidence:** the cold-start GUI now creates an editable bar without scrolling, deleting demo material, choosing a target twice, or opening a modal. Search → audition → commit/cancel and one-step undo are exercised in interaction tests and the running browser; packaged native audible capture and the complete draw-notes → loop/play → save/reopen workflow remain.
+**Acceptance evidence:** the cold-start GUI now creates an editable, already-looping bar without scrolling, deleting demo material, choosing a target twice, opening a modal, or separately defining a loop. Search → audition → commit/cancel and one-step undo are exercised in interaction tests and the running browser. A four-note project survives native save/reopen and source re-import and renders audibly. One packaged interaction/audio trace and elapsed-time distribution remain before W1 is release-complete.
 
 ## UC-I2 — DSL-first sketch
 

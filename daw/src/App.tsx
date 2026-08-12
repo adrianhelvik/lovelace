@@ -89,7 +89,11 @@ import {
   setSampleStretch,
 } from "./warp";
 import { trimAudioLeft, trimAudioRight } from "./audioTrim";
-import { appendInstrumentTrack, nextId } from "./sessionCreate";
+import {
+  appendInstrumentTrack,
+  nextId,
+  startInstrumentSketch,
+} from "./sessionCreate";
 
 import Header from "./components/Header";
 import TransportBar from "./components/TransportBar";
@@ -1524,7 +1528,8 @@ export default function App() {
         handleNew();
       } else if (mod && e.shiftKey && (e.key === "T" || e.key === "t")) {
         e.preventDefault();
-        handleAddTrack();
+        if ((session()?.tracks.length ?? 0) === 0) handleStartInstrument();
+        else handleAddTrack();
       } else if (mod && e.shiftKey && (e.key === "b" || e.key === "B")) {
         // ⌘⇧B — toggle fx_bypass on the selected track(s). Falls back to
         // every non-folder track if no track is selected (whole-mix A/B).
@@ -3842,11 +3847,21 @@ export default function App() {
   }
 
   function handleStartInstrument() {
-    const added = addInstrumentTrack();
-    if (!added) return;
+    const current = session();
+    if (!current) return;
+    const started = startInstrumentSketch(current, DEFAULT_INSTRUMENTS[0]!);
+    history.beginTransaction();
+    setSession(started.session);
+    handleSelectTrack(started.trackId, false, false);
+    selectClips([started.clipId]);
     setShowMixer(false);
     openBrowserSidebar();
-    setEditingClipId(added.clipId);
+    setEditingClipId(started.clipId);
+    void transport.setLoopRegion(
+      started.loopRegion[0],
+      started.loopRegion[1],
+      started.session.bpm,
+    );
   }
 
   /** Import a .mid file's tracks into the current session. New track / clip

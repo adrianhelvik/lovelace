@@ -46,7 +46,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
   {
     title: "Arrangement",
     items: [
-      [`${MOD}-Shift-T`, "Add track"],
+      [`${MOD}-Shift-T`, "Start an instrument sketch · add another track later"],
       ["click track header", "Select the track (shift = range · ⌘/Ctrl = toggle · Esc = clear)"],
       ["click / shift-click clip", "Select · add to selection"],
       [`${MOD}-A`, "Select all clips"],

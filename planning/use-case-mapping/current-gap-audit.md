@@ -4,6 +4,7 @@ Audit date: 2026-08-12. Evidence combines repository inspection and the running 
 
 ## Progress log
 
+- **2026-08-12 — loop-ready first-sketch vertical slice (`planning/sprint-603-loop-ready-first-sketch.md`):** the primary blank-state action and `⌘/Ctrl-Shift-T` now converge on one selected instrument/clip/editor/browser journey with the starter bar already looping. The default-sound route reaches its first preview in two actions and a four-note repeating loop in six. A native workflow proves the notes and loop through save/reopen, source re-import, and audible render; one packaged interaction/audio trace and elapsed timing remain.
 - **2026-08-12 — guarded source-workspace vertical slice (`planning/sprint-602-source-workspace.md`):** Source is now a docked, persisted composing surface. It emits the GUI program, protects local drafts from GUI overwrite, runs whole-song drafts through parser → importer → canonical emitter → native graph construction off-thread, keeps the last valid project/playback on error, and commits/playbacks success as one undoable edit. Whole-song GUI↔DSL crossing is real; source ownership ranges, inline diagnostics, scoped evaluation, and boundary-quantized swaps remain.
 - **2026-08-12 — safe sound-audition vertical slice (`planning/sprint-601-safe-sound-audition.md`):** Browser instrument clicks now audition an isolated candidate through the real native preview graph; search → ArrowDown previews, Enter/double-click/Use sound commits once, and Escape/Cancel/context changes stop without mutating the project. Candidate construction prefers real track material and does not touch undo state. The Browser's effect and pattern views were split into workflow components while preserving their destination-aware actions. Effect-chain audition and a packaged-app audible smoke harness remain.
 - **2026-08-12 — selection-action vertical slice (`planning/sprint-600-selection-bar.md`):** populated projects now have a stable context bar that keeps Add Instrument/Sample visible and presents the shortest next actions for zero, one, or many selected tracks/clips. It uses the unified selection model, suppresses ambiguous parent-sound actions, and leaves the blank start state uncluttered. This is the first B-context inspector slice; numeric property editing, automation, responsive collapse, and menu telemetry remain.
@@ -20,7 +21,7 @@ The largest issue is coherence. Capability has accumulated faster than the top-l
 
 ## Measured surface observations
 
-- `New` opens a focused start workspace, and populated projects now keep Add Instrument/Sample in the selection bar even when the arrangement’s terminal add row is far below the viewport.
+- `New` opens a focused start workspace. Its instrument button and expert shortcut establish one selected one-bar clip, editor/browser focus, and an enabled one-bar loop; populated projects keep Add Instrument/Sample in the selection bar even when the arrangement’s terminal add row is far below the viewport.
 - The global header exposes New, Open, Save, Export, Browser, Mixer, Sections, Buses, and Help simultaneously, plus conditional Recent/Synths/Preserved actions.
 - The transport now keeps its core performance state visible and groups secondary loop/timing/playback and master adjustments in two named panels. It fits at 1024 and 1280 px without horizontal overflow; live-recording expansion is not yet measured.
 - Expanded 200 px track headers now retain larger recurrent performance/mix targets and one persistent action-menu route. The menu is reachable and scrollable but exposes roughly 60 peer actions, so selected-context hierarchy—not mere availability—is the remaining issue.
@@ -32,19 +33,20 @@ The largest issue is coherence. Capability has accumulated faster than the top-l
 ## Ranked opportunities
 
 Formula inputs are `frequency × friction × flow sensitivity × reach × confidence ÷ effort`.
+This table is rebased after sprint 603; completed slices remain in the progress log and no longer occupy a current-opportunity row.
 
 | Rank | Opportunity | F | Friction | Flow | Reach | Conf. | Effort | Score | Why now |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---|
-| 1 | Persistent contextual **Add sound/track** from blank or arrangement | 3 | 5 | 4 | 3 | 1.0 | 2 | 90 | First creation is presently below fold and underspecified |
-| 2 | Finish browser preview across instruments, effects, samples, and phrases | 4 | 4 | 4 | 3 | 0.9 | 4 | 43.2 | Instrument destination/audition is safe; effects and richer musical context remain |
-| 3 | Larger targets and contextual disclosure in track headers | 5 | 4 | 3 | 3 | 0.9 | 3 | 54 | Tiny repeated controls tax nearly every GUI session |
-| 4 | Blank New + explicit Demo/Templates/Recent start | 2 | 5 | 4 | 3 | 1.0 | 2 | 60 | Familiar expectation and idea ownership are currently broken |
-| 5 | Contextual inspector/action strip tied to selection | 5 | 4 | 3 | 3 | 0.8 | 4 | 36 | Reduces repeated headers/menus and provides one home for object state |
-| 6 | Simplify global header/transport with stable core + contextual overflow | 5 | 3 | 3 | 3 | 1.0 | 4 | 33.8 | Global controls overflow at normal desktop width and compete for attention |
-| 7 | Complete source ownership, scoped evaluation, and show-in-source/GUI | 4 | 4 | 4 | 2 | 0.8 | 5 | 20.5 | Whole-song guarded editing now exists; fluent hybrid crossing still needs identity/range infrastructure |
-| 8 | Launcher/scenes with capture to arrangement | 4 | 5 | 4 | 2 | 0.8 | 5 | 25.6 | High strategic value for loop composition, but needs model/design work |
-| 9 | Take lanes and comping | 3 | 4 | 3 | 2 | 0.7 | 5 | 10.1 | Important recording depth after capture reliability and basic path are solid |
-| 10 | Unified signal-path/routing inspection | 3 | 3 | 2 | 2 | 0.8 | 4 | 7.2 | Helps diagnosis and advanced mix work; common routing actions should improve first |
+| 1 | Safe contextual comparison for effects, samples, and phrases | 4 | 4 | 4 | 3 | 0.9 | 4 | 43.2 | Instrument audition is transactional; adjacent Browser choices still mutate immediately or lack musical-context preview |
+| 2 | Selection-aware property inspector and track-action hierarchy | 5 | 4 | 3 | 3 | 0.9 | 4 | 40.5 | The selection strip handles next actions, but numeric state remains scattered and the track menu has roughly 60 peers |
+| 3 | Direct Add intent for drums, mic/audio, sample, and DSL at the current time | 3 | 4 | 4 | 3 | 0.9 | 4 | 32.4 | Instrument sketching is short; other common starts still require different, longer routes |
+| 4 | Crash recovery for unsaved sketches and in-flight recording | 3 | 5 | 5 | 3 | 0.7 | 5 | 31.5 | Timed autosave protects projects only after a path exists; losing a pathless idea is a product gate, not ordinary friction |
+| 5 | Launcher/scenes with capture to arrangement | 4 | 5 | 4 | 2 | 0.8 | 5 | 25.6 | High strategic value for loop composition, but needs model/design work |
+| 6 | Source ownership, scoped evaluation, and Show in source/GUI | 4 | 4 | 4 | 2 | 0.8 | 5 | 20.5 | Whole-song guarded editing exists; fluent hybrid crossing still needs identity/range infrastructure |
+| 7 | Adaptive global chrome for live/recording/diagnostic states | 5 | 2 | 2 | 3 | 0.8 | 3 | 16 | The stable desktop base fits; exceptional-state expansion and narrower behavior are not yet proven |
+| 8 | Take lanes and comping | 3 | 4 | 3 | 2 | 0.7 | 5 | 10.1 | Important recording depth after capture reliability and basic path are solid |
+| 9 | Unified signal-path/routing inspection | 3 | 3 | 2 | 2 | 0.8 | 4 | 7.2 | Helps diagnosis and advanced mix work; common routing actions should improve first |
+| 10 | Curated templates in the now-correct Blank/Demo/Recent start model | 2 | 3 | 2 | 2 | 0.8 | 3 | 6.4 | Blank ownership and recents work; reusable composition starts remain track-local rather than project-level |
 
 Scores do not capture dependencies. Work packages below combine related opportunities so one improvement does not create another competing target model.
 
@@ -75,6 +77,8 @@ Scores do not capture dependencies. Work packages below combine related opportun
 ### A4. Prove the path
 
 Executable workflow: blank → Add instrument → type/filter → audition → commit → starter clip → draw four notes → loop/play → save/reopen. Assert visible state, one destination, history, session, emitted source, and audible render. Track step count and time separately for novice GUI, expert GUI, and DSL.
+
+**Sprint 603 evidence:** the default-sound GUI route is six intentional actions through a repeating four-note loop; the instrument-choice variant adds three keyboard actions. UI context, project save/reopen, source re-import, and native audible output are covered compositionally. A packaged trace crossing the native dialog/audio device plus elapsed p50/p95 timing remains.
 
 ## Work package B — Put context where the hands are
 

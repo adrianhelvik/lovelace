@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import BrowserSidebar from "./components/BrowserSidebar";
 import StartWorkspace from "./components/StartWorkspace";
-import { appendInstrumentTrack } from "./sessionCreate";
+import { appendInstrumentTrack, startInstrumentSketch } from "./sessionCreate";
 import type { Session } from "./types";
 
 const blank = (): Session => ({
@@ -21,11 +21,14 @@ describe("blank project to first instrument", () => {
     const [selectedTrack, setSelectedTrack] = createSignal<number | null>(null);
     const [editingClip, setEditingClip] = createSignal<number | null>(null);
     const [browserOpen, setBrowserOpen] = createSignal(false);
+    const [loopRegion, setLoopRegion] = createSignal<[number, number] | null>(
+      null,
+    );
 
     render(() => (
       <StartWorkspace
         onAddInstrument={() => {
-          const added = appendInstrumentTrack(
+          const added = startInstrumentSketch(
             session(),
             "sine(@pitch) -> adsr(0.01, 0.1, 0.7, 0.2)",
           );
@@ -33,6 +36,7 @@ describe("blank project to first instrument", () => {
           setSelectedTrack(added.trackId);
           setEditingClip(added.clipId);
           setBrowserOpen(true);
+          setLoopRegion(added.loopRegion);
         }}
         onAddSample={() => {}}
         onOpen={() => {}}
@@ -51,6 +55,7 @@ describe("blank project to first instrument", () => {
     expect(selectedTrack()).toBe(1);
     expect(editingClip()).toBe(1);
     expect(browserOpen()).toBe(true);
+    expect(loopRegion()).toEqual([0, 4]);
   });
 
   it("never applies a browser choice to the first track without a target", async () => {
