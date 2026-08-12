@@ -17,6 +17,9 @@ const tracks: Track[] = [
 const callbacks = () => ({
   onAddInstrument: vi.fn(),
   onAddSample: vi.fn(),
+  onAddDrums: vi.fn(),
+  onAddAudio: vi.fn(),
+  onOpenDsl: vi.fn(),
   onBrowseSound: vi.fn(),
   onOpenEffects: vi.fn(),
   onToggleRecordArm: vi.fn(),
@@ -52,6 +55,29 @@ describe("selection action bar", () => {
     await fireEvent.click(screen.getByRole("button", { name: "+ Sample" }));
     expect(actions.onAddInstrument).toHaveBeenCalledOnce();
     expect(actions.onAddSample).toHaveBeenCalledOnce();
+
+    await fireEvent.click(screen.getByRole("button", { name: "More ▾" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Drums/i }));
+    expect(actions.onAddDrums).toHaveBeenCalledOnce();
+
+    await fireEvent.click(screen.getByRole("button", { name: "More ▾" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Audio \/ mic/i }));
+    expect(actions.onAddAudio).toHaveBeenCalledOnce();
+
+    const more = screen.getByRole("button", { name: "More ▾" });
+    more.focus();
+    await fireEvent.keyDown(more, { key: "ArrowDown" });
+    await Promise.resolve();
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitem", { name: /Drums/i }),
+    );
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await Promise.resolve();
+    expect(document.activeElement).toBe(more);
+
+    await fireEvent.click(more);
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Lovelace DSL/i }));
+    expect(actions.onOpenDsl).toHaveBeenCalledOnce();
   });
 
   it("offers the shortest common actions for one selected clip", async () => {

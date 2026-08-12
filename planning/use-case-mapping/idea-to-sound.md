@@ -24,14 +24,15 @@ Global setup should inherit safe defaults: an audible master, a usable tempo and
 
 **Trigger:** New project.
 
-**Current path (2026-08-12, through sprint 603):** `New` opens a focused blank workspace. **Add an instrument** or `⌘/Ctrl-Shift-T` creates one selected track plus a one-bar starter clip, enables that bar as the transport loop, opens the Browser and piano roll, and focuses sound search. The Browser follows the explicit selection; typing a filter and pressing ArrowDown auditions an isolated candidate, Enter commits once, and Escape cancels without changing the project. Copper Sunrise remains available as an explicit demo.
+**Current path (2026-08-12, through sprint 607):** `New` opens a focused blank workspace with direct Instrument, Sample, Drums, Audio, and Lovelace intents. **Add an instrument** or `⌘/Ctrl-Shift-T` creates one selected track plus a one-bar starter clip, enables that bar as the transport loop, opens the Browser and piano roll, and focuses sound search. Drums opens a labelled one-bar kick step grid; Audio creates and arms an empty capture destination; Lovelace creates a valid starter track and opens Source. Populated projects keep Instrument and Sample direct while a compact More menu discloses the other three intents. Clip-producing Add actions land at the snapped playhead, and a dropped WAV now lands at its arrangement drop time. The Browser follows the explicit selection; typing a filter and pressing ArrowDown auditions an isolated candidate, Enter commits once, and Escape cancels without changing the project. Copper Sunrise remains available as an explicit demo.
 
 **Remaining problems:**
 
-- The first intent chooser covers instruments and samples but not drums, mic/audio, or DSL with equally direct routes.
-- Browser audition uses one representative note rather than a selected phrase or running loop.
+- Browser audition uses a bounded real phrase but does not yet phase-lock to the running transport or preview audio regions.
+- The Drum intent honestly starts one kick voice; a true kit-aware rack with separately auditionable rows, choke groups, and per-row routing does not exist yet.
+- The armed Audio destination is ready for the existing capture path, but it is represented by a silent placeholder instrument until the first audio clip exists; device/permission preflight still needs a release-grade loopback workflow.
 - The browser-preview and first-loop paths are proven compositionally through UI state, project save/reopen, emitted-source re-import, and native render, but still need one packaged-app audible/file smoke harness and elapsed-time measurements.
-- Direct creation at an arrangement time and compatible drop-between-tracks behavior remain incomplete.
+- Double-click creation and compatible preset/sample drop-between-tracks behavior remain incomplete.
 
 **Target path:**
 
@@ -56,7 +57,7 @@ Global setup should inherit safe defaults: an audible master, a usable tempo and
 
 **Trigger:** new `.lace`, an idea copied from notes/chat, or a source edit in an existing project.
 
-**Observed capability (sprint 602):** `.lace` can be opened/auditioned and the DAW emits `.lace`; compiler-to-audio workflow tests are broad. A docked Source workspace now starts from the current GUI program, protects a local draft from GUI changes, evaluates the whole song through the real parser/importer/audio-graph path, and commits one undoable Session only after validation. Invalid drafts remain editable while the last valid project keeps playing. Source ranges, scoped evaluation, completion, and source↔GUI object identity are not yet available.
+**Observed capability (sprints 602 and 607):** `.lace` can be opened/auditioned and the DAW emits `.lace`; compiler-to-audio workflow tests are broad. A docked Source workspace now starts from the current GUI program, protects a local draft from GUI changes, evaluates the whole song through the real parser/importer/audio-graph path, and commits one undoable Session only after validation. Invalid drafts remain editable while the last valid project keeps playing. From Blank or the populated Add menu, **Write Lovelace** creates a valid starter track/clip at the current musical time and puts Source under the user's hands instead of opening a generic chooser. Source ranges, scoped evaluation, completion, and source↔GUI object identity are not yet available.
 
 **Target path:**
 
@@ -105,6 +106,8 @@ Global setup should inherit safe defaults: an audible master, a usable tempo and
 
 ## UC-I5 — Record microphone or line input
 
+**Observed entry (sprint 607):** **Record audio** creates an empty, selected destination, arms it, closes competing workspaces, and points directly to Input and Record. The destination emits, reparses, and renders valid silence before a take, so setup cannot add accidental sound. This removes track-construction friction; it does not replace the capture/device evidence below.
+
 **Target path:**
 
 1. Add/choose audio track; the input meter confirms signal before record.
@@ -116,6 +119,8 @@ Global setup should inherit safe defaults: an audible master, a usable tempo and
 **Acceptance evidence:** fault-injected permissions and missing devices are recoverable; a loopback fixture verifies captured duration/alignment; a rendered session proves the new clip enters the same track strip, buses, and master chain as imported audio.
 
 ## UC-I6 — Start from a sample or audio file
+
+**Observed entry (sprint 607):** Sample remains a direct action in Blank and the populated selection bar. Picker-created samples now preserve the musical time captured when the dialog opened, and OS-dropped WAVs create at the snapped arrangement drop time instead of always at bar one. Target replacement and new-track creation already share the same import helper; region audition, explicit landing affordances, broader formats, and drop-between-track distinction remain.
 
 **Target path:**
 

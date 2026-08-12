@@ -18,6 +18,8 @@
 
 **Preflight:** input permission/device, meter, channel choice, monitoring, arm, count-in, expected destination and disk capacity.
 
+**Current entry (sprint 607):** Blank and populated projects now expose **Record audio** by intent. One action creates an empty selected lane, arms it, removes competing panels, and leaves Input plus Record visible; no naming, instrument, clip, or routing prompt intervenes. The empty destination is proven to emit, parse, and render silence. Real-device permission, meter, capture alignment, durable-file, and immediate-audition evidence remain the acceptance bar.
+
 **Target path:** select/add audio track → arm and confirm meter → Record → perform → Stop → immediately audition. The clip begins at the intended musical time; the capture file is durable before destructive edits.
 
 **Safety:** monitoring defaults avoid feedback, input clipping is visible, disk/device failure surfaces early, and the existing project remains playable if capture fails.

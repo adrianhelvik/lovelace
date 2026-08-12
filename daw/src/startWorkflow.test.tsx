@@ -5,7 +5,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import BrowserSidebar from "./components/BrowserSidebar";
 import StartWorkspace from "./components/StartWorkspace";
-import { appendInstrumentTrack, startInstrumentSketch } from "./sessionCreate";
+import {
+  appendAudioTrack,
+  appendDrumTrack,
+  appendInstrumentTrack,
+  startInstrumentSketch,
+} from "./sessionCreate";
 import type { Session } from "./types";
 
 const blank = (): Session => ({
@@ -39,6 +44,9 @@ describe("blank project to first instrument", () => {
           setLoopRegion(added.loopRegion);
         }}
         onAddSample={() => {}}
+        onAddDrums={() => {}}
+        onAddAudio={() => {}}
+        onOpenDsl={() => {}}
         onOpen={() => {}}
         onOpenDemo={() => {}}
       />
@@ -56,6 +64,54 @@ describe("blank project to first instrument", () => {
     expect(editingClip()).toBe(1);
     expect(browserOpen()).toBe(true);
     expect(loopRegion()).toEqual([0, 4]);
+  });
+
+  it("builds honest drum and audio destinations without setup prompts", () => {
+    const drum = appendDrumTrack(blank(), 2.5);
+    expect(drum.session.tracks[0]).toMatchObject({
+      name: "Drums",
+      instrument: "kick(0.55)",
+      drum_view: true,
+      icon: "🥁",
+    });
+    expect(drum.session.tracks[0]!.clips[0]).toMatchObject({
+      start_bars: 2.5,
+      length_bars: 1,
+    });
+
+    const audio = appendAudioTrack(drum.session);
+    expect(audio.session.tracks[1]).toMatchObject({
+      id: 2,
+      name: "Audio 2",
+      instrument: "sine(@pitch) -> volume(0)",
+      clips: [],
+      icon: "●",
+    });
+  });
+
+  it("dispatches each blank-project intent directly", async () => {
+    const addDrums = vi.fn();
+    const addAudio = vi.fn();
+    const openDsl = vi.fn();
+    const view = render(() => (
+      <StartWorkspace
+        onAddInstrument={() => {}}
+        onAddSample={() => {}}
+        onAddDrums={addDrums}
+        onAddAudio={addAudio}
+        onOpenDsl={openDsl}
+        onOpen={() => {}}
+        onOpenDemo={() => {}}
+      />
+    ));
+
+    await fireEvent.click(view.getByRole("button", { name: /program drums/i }));
+    await fireEvent.click(view.getByRole("button", { name: /record audio/i }));
+    await fireEvent.click(view.getByRole("button", { name: /write lovelace/i }));
+
+    expect(addDrums).toHaveBeenCalledOnce();
+    expect(addAudio).toHaveBeenCalledOnce();
+    expect(openDsl).toHaveBeenCalledOnce();
   });
 
   it("never applies a browser choice to the first track without a target", async () => {

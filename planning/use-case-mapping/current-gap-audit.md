@@ -4,6 +4,7 @@ Audit date: 2026-08-12. Evidence combines repository inspection and the running 
 
 ## Progress log
 
+- **2026-08-12 — Add-by-intent vertical slice (`planning/sprint-607-add-by-intent.md`):** Blank now exposes Instrument, Sample, Drums, Audio, and Lovelace as direct musical intents; populated projects keep the two recurrent actions visible and disclose the others in one compact, keyboard-safe menu. Clip-producing intents land at the snapped playhead, WAV drops respect arrangement time, Drums opens a labelled looping kick grid, Audio creates a selected armed silent destination, and Lovelace opens Source on a valid starter. A true multi-voice drum rack and release-grade audio-device capture evidence remain.
 - **2026-08-12 — selected-track property vertical slice (`planning/sprint-606-selection-properties.md`):** the selection bar now progressively discloses level, pan, and transpose for one or many tracks. Mixed values are explicit, multi-edits are labeled absolute, automation ownership is visible, Reset is narrowly scoped, and one Undo restores distinct pre-gesture values. Live 1024×768 state/geometry proves the row and actual two-track mutation path. Clip/note/device properties, curve jumps, relative edits, and menu hierarchy remain.
 - **2026-08-12 — phrase-context Browser vertical slice (`planning/sprint-605-phrase-browser-audition.md`):** instrument and effect candidates now play a bounded polyphonic phrase from real target-track material after the exact native graph is ready; saved patterns preview their own rhythm through the target sound and commit only through Use/Enter-again/double-click. Timing preserves chords, velocity, pan, rests, and same-pitch retriggers; Escape/context changes cancel scheduled events. Audio-region audition, transport-phase alignment, and a packaged audible trace remain.
 - **2026-08-12 — safe effect-audition vertical slice (`planning/sprint-604-safe-effect-audition.md`):** effects and saved chains now select into a non-mutating Add/Cancel boundary, audition on MIDI tracks through the real native preview graph, preserve shared-chain semantics, commit once, and cancel on Escape/context changes. Audio-only/group destinations explicitly retain the guard without claiming an audible preview. Phrase/loop context and native audio-region preview remain.
@@ -24,7 +25,7 @@ The largest issue is coherence. Capability has accumulated faster than the top-l
 
 ## Measured surface observations
 
-- `New` opens a focused start workspace. Its instrument button and expert shortcut establish one selected one-bar clip, editor/browser focus, and an enabled one-bar loop; populated projects keep Add Instrument/Sample in the selection bar even when the arrangement’s terminal add row is far below the viewport.
+- `New` opens a focused start workspace. Instrument remains the dominant action, with Sample beside it and Drums, Audio, and Lovelace as smaller direct intents below. Each route establishes its destination and next working surface without a setup modal. Populated projects keep Add Instrument/Sample in the selection bar even when the arrangement’s terminal add row is far below the viewport, while More discloses the other three routes.
 - The global header exposes New, Open, Save, Export, Browser, Mixer, Sections, Buses, and Help simultaneously, plus conditional Recent/Synths/Preserved actions.
 - The transport now keeps its core performance state visible and groups secondary loop/timing/playback and master adjustments in two named panels. It fits at 1024 and 1280 px without horizontal overflow; live-recording expansion is not yet measured.
 - Expanded 200 px track headers retain recurrent performance/mix targets and one persistent action-menu route. Selected tracks now gain a 44 px disclosed level/pan/transpose row with explicit mixed-value semantics even when headers are collapsed. The menu remains reachable and scrollable but still exposes roughly 60 peer actions; clip/note/device properties and hierarchy—not mere availability—are the remaining issue.
@@ -36,11 +37,11 @@ The largest issue is coherence. Capability has accumulated faster than the top-l
 ## Ranked opportunities
 
 Formula inputs are `frequency × friction × flow sensitivity × reach × confidence ÷ effort`.
-This table is rebased after sprint 606; completed slices remain in the progress log and no longer occupy a current-opportunity row.
+This table is rebased after sprint 607; completed slices remain in the progress log and no longer occupy a current-opportunity row.
 
 | Rank | Opportunity | F | Friction | Flow | Reach | Conf. | Effort | Score | Why now |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---|
-| 1 | Direct Add intent for drums, mic/audio, sample, and DSL at the current time | 3 | 4 | 4 | 3 | 0.9 | 4 | 32.4 | Instrument sketching is short; other common starts still require different, longer routes |
+| 1 | Kit-aware drum rack and unified step workflow | 5 | 4 | 4 | 3 | 0.9 | 5 | 43.2 | Drum intent now reaches an honest kick grid, but the frequent job still needs separately audible rows, kit choice, choke/routing, and whole-beat editing |
 | 2 | Transport-aligned and audio-region Browser audition | 4 | 3 | 4 | 3 | 0.9 | 4 | 32.4 | MIDI candidates now use musical phrases; running-loop phase/tails and sample/audio choices still need faithful in-context preview |
 | 3 | Crash recovery for unsaved sketches and in-flight recording | 3 | 5 | 5 | 3 | 0.7 | 5 | 31.5 | Timed autosave protects projects only after a path exists; losing a pathless idea is a product gate, not ordinary friction |
 | 4 | Clip/note/device properties and track-action hierarchy | 5 | 3 | 3 | 3 | 0.9 | 4 | 30.4 | Track level/pan/transpose now have a coherent selection surface; other property contexts and the long menu remain scattered |
@@ -64,8 +65,8 @@ Scores do not capture dependencies. Work packages below combine related opportun
 
 ### A2. Add from intent, in place
 
-- Persistent `+ Add` near track list/empty canvas and a keyboard command.
-- Small intent chooser: Instrument, Drums, Audio/Mic, Sample, DSL. Recent/default action can be one click.
+- Blank exposes Instrument, Sample, Drums, Audio/Mic, and DSL directly. Populated projects retain direct Instrument/Sample and disclose the other three from a compact More menu.
+- Instrument, Sample, Drum, and DSL starter clips use the snapped playhead; WAV file-drop uses the snapped pointer time. Audio creates an armed empty destination for capture at transport time.
 - Double-click arrangement empty space can create track + starter clip at that time.
 - Drop instrument/sample between tracks creates a compatible destination.
 
@@ -82,6 +83,8 @@ Scores do not capture dependencies. Work packages below combine related opportun
 Executable workflow: blank → Add instrument → type/filter → audition → commit → starter clip → draw four notes → loop/play → save/reopen. Assert visible state, one destination, history, session, emitted source, and audible render. Track step count and time separately for novice GUI, expert GUI, and DSL.
 
 **Sprint 603 evidence:** the default-sound GUI route is six intentional actions through a repeating four-note loop; the instrument-choice variant adds three keyboard actions. UI context, project save/reopen, source re-import, and native audible output are covered compositionally. A packaged trace crossing the native dialog/audio device plus elapsed p50/p95 timing remains.
+
+**Sprint 607 evidence:** every high-level start intent has a named, direct route from Blank and remains reachable after content exists. Interaction tests cover direct callbacks and the populated menu's pointer/keyboard behavior; constructor tests cover destination identity and arbitrary start time; native emission proves the empty audio destination stays valid and silent. Live 1280×800 runs exercised blank Audio, Drum, and DSL state transitions with no page overflow. The playhead path depends on the native transport and is covered structurally rather than by the browser-only transport shim.
 
 ## Work package B — Put context where the hands are
 

@@ -63,10 +63,10 @@ These scenarios are release-level evidence and should become executable incremen
 | ID | Scenario | Artifact/evidence |
 |---|---|---|
 | W1 | Blank GUI → choose instrument → one-bar melody → loop | **Substantial:** 6-action default-sound path, live UI state, exact project round trip, note-stable source re-import, audible native render; packaged interaction/audio trace and elapsed p50/p95 remain |
-| W2 | Blank GUI → drum beat with accent/ratchet/probability | project + deterministic seeded render |
+| W2 | Blank GUI → drum beat with accent/ratchet/probability | **Partial:** direct one-bar kick-step destination, loop, selection, and persisted drum view; real kit rows plus accent/ratchet/probability render remain |
 | W3 | DSL pattern → hot evaluate → GUI edit → source round trip | **Partial:** whole-song guarded evaluation + GUI re-emission; source-range selection, semantic diff ledger, and rendered swap artifact remain |
 | W4 | MIDI preview → count-in record → quantize → undo | event trace + project + onset analysis |
-| W5 | Mic/audio capture → trim/fade → bus/master | loopback WAV + routed render |
+| W5 | Mic/audio capture → trim/fade → bus/master | **Partial:** direct armed empty destination and emit/parse/silent-render contract; loopback capture, device failures, editing, and routed render remain |
 | W6 | Linked pattern → unique variation → arrange sections | reference graph + complete render |
 | W7 | Instrument/effect browse A/B → automate → MIDI macro | **Partial:** phrase-context instrument/effect/pattern isolation, explicit commit/cancel, shared-chain semantics, readiness/event ordering, and native preview/render composition; transport-aligned packaged A/B → automation → MIDI macro remains |
 | W8 | Bus/send/duck stereo fixture | topology + L/R/gain/envelope analysis |

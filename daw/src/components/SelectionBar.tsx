@@ -1,6 +1,7 @@
 import { Show, createMemo, createSignal, type JSX } from "solid-js";
 import type { Clip, Track } from "../types";
 import TrackProperties from "./TrackProperties";
+import AddIntentMenu from "./AddIntentMenu";
 
 interface Props {
   tracks: Track[];
@@ -9,6 +10,9 @@ interface Props {
   armedTrackId: number | null;
   onAddInstrument: () => void;
   onAddSample: () => void;
+  onAddDrums: () => void;
+  onAddAudio: () => void;
+  onOpenDsl: () => void;
   onBrowseSound: (trackId: number) => void;
   onOpenEffects: (trackId: number) => void;
   onToggleRecordArm: (trackId: number) => void;
@@ -252,6 +256,11 @@ export default function SelectionBar(props: Props): JSX.Element {
         <button class={buttonClass} onClick={props.onAddSample}>
           + Sample
         </button>
+        <AddIntentMenu
+          onAddDrums={props.onAddDrums}
+          onAddAudio={props.onAddAudio}
+          onOpenDsl={props.onOpenDsl}
+        />
       </div>
       <Show
         when={

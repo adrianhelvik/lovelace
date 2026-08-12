@@ -94,6 +94,8 @@ import {
 } from "./warp";
 import { trimAudioLeft, trimAudioRight } from "./audioTrim";
 import {
+  appendAudioTrack,
+  appendDrumTrack,
   appendInstrumentTrack,
   nextId,
   startInstrumentSketch,
@@ -1304,7 +1306,7 @@ export default function App() {
             if (i === 0 && replaceTarget && targetTrackId != null) {
               replaceTrackSample(targetTrackId, path);
             } else {
-              await addSampleTrackFromPath(path);
+              await addSampleTrackFromPath(path, dropBar);
             }
           }
         },
@@ -3876,13 +3878,21 @@ export default function App() {
     if (wasPlaying) await transport.stop();
   }
 
+  function creationStartBar(current: Session): number {
+    const raw = transport.positionBeats(current.bpm) /
+      Math.max(1, current.time_signature[0]);
+    return snapToGrid(raw, clipSnapBars() || DEFAULT_SNAP_BARS);
+  }
+
   function addInstrumentTrack() {
     const current = session();
     if (!current) return null;
     const instrument =
       DEFAULT_INSTRUMENTS[current.tracks.length % DEFAULT_INSTRUMENTS.length] ??
       DEFAULT_INSTRUMENTS[0]!;
-    const added = appendInstrumentTrack(current, instrument);
+    const added = appendInstrumentTrack(current, instrument, {
+      startBars: creationStartBar(current),
+    });
     history.beginTransaction();
     setSession(added.session);
     handleSelectTrack(added.trackId, false, false);
@@ -3892,6 +3902,71 @@ export default function App() {
 
   function handleAddTrack() {
     addInstrumentTrack();
+  }
+
+  function handleAddDrumTrack() {
+    const current = session();
+    if (!current) return;
+    const wasBlank = current.tracks.length === 0;
+    const added = appendDrumTrack(current, creationStartBar(current));
+    history.beginTransaction();
+    setSession(added.session);
+    handleSelectTrack(added.trackId, false, false);
+    selectClips([added.clipId]);
+    setShowMixer(false);
+    setShowSource(false);
+    setShowBrowser(false);
+    setEditingClipId(added.clipId);
+    if (wasBlank) {
+      const beatsPerBar = Math.max(1, current.time_signature[0]);
+      const clip = added.session.tracks
+        .find((track) => track.id === added.trackId)!
+        .clips.find((candidate) => candidate.id === added.clipId)!;
+      void transport.setLoopRegion(
+        clip.start_bars * beatsPerBar,
+        (clip.start_bars + clip.length_bars) * beatsPerBar,
+        current.bpm,
+      );
+    }
+  }
+
+  function handleAddAudioTrack() {
+    const current = session();
+    if (!current) return;
+    const added = appendAudioTrack(current);
+    history.beginTransaction();
+    setSession(added.session);
+    handleSelectTrack(added.trackId, false, false);
+    clearClipSelection();
+    setEditingClipId(null);
+    setShowMixer(false);
+    setShowSource(false);
+    setShowBrowser(false);
+    setArmedTrackId(added.trackId);
+    showToast("Audio track armed — check Input, then press Record", "success");
+  }
+
+  function handleOpenDslTrack() {
+    const current = session();
+    if (!current) return;
+    const wasBlank = current.tracks.length === 0;
+    const added = addInstrumentTrack();
+    if (!added) return;
+    setEditingClipId(null);
+    setShowBrowser(false);
+    setShowMixer(false);
+    setShowSource(true);
+    if (wasBlank) {
+      const beatsPerBar = Math.max(1, current.time_signature[0]);
+      const clip = added.session.tracks
+        .find((track) => track.id === added.trackId)!
+        .clips.find((candidate) => candidate.id === added.clipId)!;
+      void transport.setLoopRegion(
+        clip.start_bars * beatsPerBar,
+        (clip.start_bars + clip.length_bars) * beatsPerBar,
+        current.bpm,
+      );
+    }
   }
 
   function handleStartInstrument() {
@@ -3965,7 +4040,7 @@ export default function App() {
    *  touching the piano roll). Falls back to a 1-bar empty clip if the WAV's
    *  duration can't be read. Used by both the "Add sample track…" picker and
    *  the OS file-drop handler. */
-  async function addSampleTrackFromPath(path: string) {
+  async function addSampleTrackFromPath(path: string, startBars = 0) {
     const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     const expr = `file("${escaped}") -> adsr(0.0, 0.0, 1.0, 0.1)`;
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
@@ -3992,7 +4067,14 @@ export default function App() {
         id: trackId,
         name: base || `track ${trackId}`,
         instrument: expr,
-        clips: [{ id: clipId, start_bars: 0, length_bars: lengthBars, notes }],
+        clips: [
+          {
+            id: clipId,
+            start_bars: Math.max(0, startBars),
+            length_bars: lengthBars,
+            notes,
+          },
+        ],
       };
       return { ...s, tracks: [...s.tracks, track] };
     });
@@ -4005,9 +4087,11 @@ export default function App() {
 
   /** Pick a WAV file via the OS dialog and add it as a sample track. */
   async function handleAddSampleTrack() {
+    const current = session();
+    const startBars = current ? creationStartBar(current) : 0;
     const path = await pickSampleFile();
     if (!path) return;
-    await addSampleTrackFromPath(path);
+    await addSampleTrackFromPath(path, startBars);
   }
 
   /** Insert a fresh default track immediately above or below an existing one,
@@ -6632,6 +6716,9 @@ export default function App() {
             armedTrackId={armedTrackId()}
             onAddInstrument={handleAddTrack}
             onAddSample={() => void handleAddSampleTrack()}
+            onAddDrums={handleAddDrumTrack}
+            onAddAudio={handleAddAudioTrack}
+            onOpenDsl={handleOpenDslTrack}
             onBrowseSound={(trackId) => {
               setBrowserTargetTrackId(trackId);
               openBrowserSidebar();
@@ -6737,6 +6824,9 @@ export default function App() {
                   <StartWorkspace
                     onAddInstrument={handleStartInstrument}
                     onAddSample={() => void handleAddSampleTrack()}
+                    onAddDrums={handleAddDrumTrack}
+                    onAddAudio={handleAddAudioTrack}
+                    onOpenDsl={handleOpenDslTrack}
                     onOpen={() => void handleOpen()}
                     onOpenDemo={() => void handleOpenDemo()}
                   />

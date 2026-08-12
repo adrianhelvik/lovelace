@@ -22,6 +22,7 @@ describe("Lovelace source workspace", () => {
     const editor = view.getByRole("textbox", {
       name: "Lovelace source editor",
     }) as HTMLTextAreaElement;
+    await waitFor(() => expect(document.activeElement).toBe(editor));
 
     await fireEvent.input(editor, { target: { value: "song broken {" } });
     await fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });

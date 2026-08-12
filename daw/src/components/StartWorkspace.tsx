@@ -3,6 +3,9 @@ import type { JSX } from "solid-js";
 interface Props {
   onAddInstrument: () => void;
   onAddSample: () => void;
+  onAddDrums: () => void;
+  onAddAudio: () => void;
+  onOpenDsl: () => void;
   onOpen: () => void;
   onOpenDemo: () => void;
 }
@@ -60,6 +63,42 @@ export default function StartWorkspace(props: Props): JSX.Element {
             <span class="mt-2 block text-sm leading-5 text-(--color-text-muted)">
               Choose a WAV and hear it from bar one. You can also drop audio
               onto this window.
+            </span>
+          </button>
+        </div>
+
+        <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <button
+            class="min-h-24 rounded-lg border border-(--color-border) bg-(--color-surface) px-4 py-3 text-left transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel-hi)"
+            onClick={props.onAddDrums}
+          >
+            <span class="block text-sm font-semibold text-(--color-text)">
+              Program drums
+            </span>
+            <span class="mt-1 block text-xs leading-4 text-(--color-text-muted)">
+              Start with a one-bar kick voice and labelled step grid.
+            </span>
+          </button>
+          <button
+            class="min-h-24 rounded-lg border border-(--color-border) bg-(--color-surface) px-4 py-3 text-left transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel-hi)"
+            onClick={props.onAddAudio}
+          >
+            <span class="block text-sm font-semibold text-(--color-text)">
+              Record audio
+            </span>
+            <span class="mt-1 block text-xs leading-4 text-(--color-text-muted)">
+              Creates an armed lane; check the input meter, then Record.
+            </span>
+          </button>
+          <button
+            class="min-h-24 rounded-lg border border-(--color-border) bg-(--color-surface) px-4 py-3 text-left transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel-hi)"
+            onClick={props.onOpenDsl}
+          >
+            <span class="block text-sm font-semibold text-(--color-text)">
+              Write Lovelace
+            </span>
+            <span class="mt-1 block text-xs leading-4 text-(--color-text-muted)">
+              Starts a valid track and puts the source editor under your hands.
             </span>
           </button>
         </div>

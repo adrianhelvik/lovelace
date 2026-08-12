@@ -7606,6 +7606,34 @@ mod tests {
     }
 
     #[test]
+    fn empty_audio_capture_destination_emits_valid_silence() {
+        let mut session = three_note_session();
+        session.tracks.truncate(1);
+        session.tracks[0].name = "Audio 1".into();
+        session.tracks[0].instrument = "sine(@pitch) -> volume(0)".into();
+        session.tracks[0].clips.clear();
+
+        let lace = session.to_lace().expect("empty capture track must emit");
+        let parsed = Parser::parse(&lace);
+        assert!(
+            parsed.errors.is_empty(),
+            "empty capture track must parse: {:#?}\n{lace}",
+            parsed.errors
+        );
+        let cfg = RenderConfig {
+            sample_rate: 44_100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: Some(23),
+        };
+        let output = render_to_samples(&lace, &cfg).expect("empty capture track must render");
+        assert!(
+            output.iter().all(|sample| sample.abs() < 1e-8),
+            "an empty armed destination must remain silent before a take"
+        );
+    }
+
+    #[test]
     fn note_preview_session_uses_real_graph_synth_and_rack() {
         let mut session = three_note_session();
         let track_id = session.tracks[0].id;

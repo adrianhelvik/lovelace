@@ -34,6 +34,8 @@ The editor should preserve selection, loop, zoom, and playback context across th
 
 **Entry:** add Drum intent, choose a kit/sample folder, or mark an existing track as drums.
 
+**Current entry (sprint 607):** **Program drums** is now one action from Blank and one compact More disclosure in a populated project. It creates a selected one-bar clip at the snapped playhead, marks the track for persisted GM-labelled drum rows, opens the step editor immediately, and makes the starter bar the loop when the project was blank. The sound is deliberately described as a kick voice: presenting the cosmetic GM rows as a multi-sound kit would be false. A real kit/rack model is the next material drum gap.
+
 **Target path:** a short looping clip and drum rows appear together; clicking paints steps; dragging paints/erases; row audition identifies the sound; velocity/accent and ratchet are reachable without mode hunting; duplicate/fill creates longer patterns.
 
 **Common accelerators:** fill every N steps, rotate, probability, flam/ratchet, per-row length, choke groups, mute/solo row, swing, and copy variation. These belong close to rows/selection, while kit routing and layered sample design can live deeper.
