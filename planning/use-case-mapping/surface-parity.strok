@@ -1,0 +1,202 @@
+# Lovelace's defining architecture: GUI and DSL are peers around one musical
+# model, while project/source and audio are proofs/consumers of that truth.
+documentsize 1600x820
+use "std/arrows" as arr
+
+palette
+  canvas #111319
+  panel #1b2029
+  panel_hi #242c38
+  line #526071
+  text #f2f0e9
+  muted #aeb7c4
+  accent #e6a84a
+  teal #70c5bd
+  red #e17b73
+
+shape background template=rectangle
+  fill $canvas
+
+shape surface template=rectangle
+  fill $panel
+  stroke $line
+  stroke-width 2
+  round-corners 20
+
+shape truth template=rectangle
+  fill $panel_hi
+  stroke $accent
+  stroke-width 4
+  round-corners 24
+
+shape consumer template=rectangle
+  fill $panel
+  stroke $teal
+  stroke-width 2
+  round-corners 18
+
+shape preserved template=rectangle
+  fill $panel
+  stroke $red
+  stroke-width 2
+  stroke-dasharray 8 6
+  round-corners 18
+
+shape title template=text
+  content "One musical truth, two first-class surfaces"
+  fill $text
+  font-size 40
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape subtitle template=text
+  content "GUI and DSL project the same named entities; playback and round-trip evidence keep both honest."
+  fill $muted
+  font-size 20
+  font-family "Helvetica, Arial, sans-serif"
+
+shape gui-label template=text
+  content "GUI / DAW"
+  fill $text
+  font-size 28
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape gui-note template=text
+  content "draw · play · record · arrange · mix"
+  fill $muted
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape dsl-label template=text
+  content "LOVELACE DSL"
+  fill $text
+  font-size 28
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape dsl-note template=text
+  content "name · compose · transform · generate"
+  fill $muted
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape model-label template=text
+  content "SHARED MUSICAL MODEL"
+  fill $text
+  font-size 28
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape model-note template=text
+  content "identity · time · references · expression · routing"
+  fill $muted
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape audio-label template=text
+  content "AUDIO RUNTIME"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape audio-note template=text
+  content "audible consequence"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape storage-label template=text
+  content "PROJECT + SOURCE"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape storage-note template=text
+  content "save · reopen · semantic diff"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape preserve-label template=text
+  content "PRESERVED SOURCE"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape preserve-note template=text
+  content "visible · read-only · byte-lossless"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape cross-label template=text
+  content "show in source / show in GUI"
+  fill $accent
+  font-size 17
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape proof-label template=text
+  content "compile + render"
+  fill $teal
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape round-label template=text
+  content "round trip"
+  fill $teal
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+place bg shape=background at=0,0 size=1600x820
+place heading shape=title at=70,62
+place deck shape=subtitle at=72,101
+
+place gui shape=surface at=120,175 size=420x150
+place gui-title shape=gui-label at=gui.center align=center offset=0,-20
+place gui-detail shape=gui-note at=gui.center align=center offset=0,24
+
+place dsl shape=surface at=1060,175 size=420x150
+place dsl-title shape=dsl-label at=dsl.center align=center offset=0,-20
+place dsl-detail shape=dsl-note at=dsl.center align=center offset=0,24
+
+place cross shape=arr.arrow-double at=575,236 size=450x30
+  fill $accent
+place cross-text shape=cross-label at=cross.center align=center offset=0,-33
+
+place model shape=truth at=510,390 size=580x165
+place model-title shape=model-label at=model.center align=center offset=0,-22
+place model-detail shape=model-note at=model.center align=center offset=0,26
+
+place gui-model shape=arr.arrow-double at=430,333 size=190x30 rotation=30deg
+  fill $accent
+place dsl-model shape=arr.arrow-double at=980,333 size=190x30 rotation=-30deg
+  fill $accent
+
+place audio shape=consumer at=110,650 size=390x115
+place audio-title shape=audio-label at=audio.center align=center offset=0,-15
+place audio-detail shape=audio-note at=audio.center align=center offset=0,20
+
+place storage shape=consumer at=605,650 size=390x115
+place storage-title shape=storage-label at=storage.center align=center offset=0,-15
+place storage-detail shape=storage-note at=storage.center align=center offset=0,20
+
+place preserve shape=preserved at=1100,650 size=390x115
+place preserve-title shape=preserve-label at=preserve.center align=center offset=0,-15
+place preserve-detail shape=preserve-note at=preserve.center align=center offset=0,20
+
+place model-audio shape=arr.arrow-right at=420,570 size=220x28 rotation=155deg
+  fill $teal
+place model-storage shape=arr.arrow-double at=785,570 size=170x28 rotation=90deg
+  fill $teal
+place model-preserve shape=arr.arrow-double at=980,570 size=220x28 rotation=25deg
+  fill $red
+
+place proof-text shape=proof-label at=audio.top align=bottom offset=0,-30
+place round-text shape=round-label at=storage.top align=bottom offset=0,-30

@@ -1,0 +1,209 @@
+# The core Lovelace composition loop. Production diagram source; render at
+# 1200px or wider so the supporting labels remain readable.
+documentsize 1600x700
+use "std/arrows" as arr
+
+palette
+  canvas #111319
+  panel #1b2029
+  panel_hi #242c38
+  line #526071
+  text #f2f0e9
+  muted #aeb7c4
+  accent #e6a84a
+  accent_soft #5f4825
+  good #7bc49b
+
+shape background template=rectangle
+  fill $canvas
+
+shape node template=rectangle
+  fill $panel
+  stroke $line
+  stroke-width 2
+  round-corners 18
+
+shape active-node template=rectangle
+  fill $panel_hi
+  stroke $accent
+  stroke-width 4
+  round-corners 18
+
+shape metric template=rectangle
+  fill $accent_soft
+  stroke $accent
+  stroke-width 1.5
+  round-corners 16
+
+shape title template=text
+  content "The shortest path is a feedback loop"
+  fill $text
+  font-size 40
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape subtitle template=text
+  content "Carry context forward so each musical decision reaches sound—and the next decision—without setup."
+  fill $muted
+  font-size 20
+  font-family "Helvetica, Arial, sans-serif"
+
+shape intent-label template=text
+  content "INTENT"
+  fill $text
+  font-size 24
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape intent-note template=text
+  content "rhythm · melody · texture"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape create-label template=text
+  content "CREATE IN CONTEXT"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape create-note template=text
+  content "GUI · DSL · play · record · drop"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape edit-label template=text
+  content "CHANGE ONE FACT"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape edit-note template=text
+  content "direct · reversible · focused"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape hear-label template=text
+  content "HEAR"
+  fill $text
+  font-size 24
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape hear-note template=text
+  content "immediate · in musical context"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape judge-label template=text
+  content "JUDGE"
+  fill $text
+  font-size 24
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape judge-note template=text
+  content "keep · vary · undo"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape return-label template=text
+  content "variation and recovery return to the editable fact"
+  fill $accent
+  font-size 17
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape metric-one template=text
+  content "FIRST SOUND"
+  fill $text
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape metric-two template=text
+  content "EDIT → AUDITION"
+  fill $text
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape metric-three template=text
+  content "RECOVERY"
+  fill $text
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape metric-note-one template=text
+  content "idea until relevant sound"
+  fill $muted
+  font-size 13
+  font-family "Helvetica, Arial, sans-serif"
+
+shape metric-note-two template=text
+  content "gesture until updated sound"
+  fill $muted
+  font-size 13
+  font-family "Helvetica, Arial, sans-serif"
+
+shape metric-note-three template=text
+  content "mistake until useful state"
+  fill $muted
+  font-size 13
+  font-family "Helvetica, Arial, sans-serif"
+
+place bg shape=background at=0,0 size=1600x700
+place heading shape=title at=70,62
+place deck shape=subtitle at=72,101
+
+place intent shape=node at=60,185 size=240x130
+place intent-title shape=intent-label at=intent.center align=center offset=0,-18
+place intent-detail shape=intent-note at=intent.center align=center offset=0,23
+
+place create shape=node at=370,185 size=260x130
+place create-title shape=create-label at=create.center align=center offset=0,-18
+place create-detail shape=create-note at=create.center align=center offset=0,23
+
+place edit shape=active-node at=700,185 size=260x130
+place edit-title shape=edit-label at=edit.center align=center offset=0,-18
+place edit-detail shape=edit-note at=edit.center align=center offset=0,23
+
+place hear shape=active-node at=1030,185 size=230x130
+place hear-title shape=hear-label at=hear.center align=center offset=0,-18
+place hear-detail shape=hear-note at=hear.center align=center offset=0,23
+
+place judge shape=node at=1330,185 size=210x130
+place judge-title shape=judge-label at=judge.center align=center offset=0,-18
+place judge-detail shape=judge-note at=judge.center align=center offset=0,23
+
+place a1 shape=arr.arrow-right at=315,237 size=40x26
+  fill $accent
+place a2 shape=arr.arrow-right at=645,237 size=40x26
+  fill $accent
+place a3 shape=arr.arrow-right at=975,237 size=40x26
+  fill $accent
+place a4 shape=arr.arrow-right at=1275,237 size=40x26
+  fill $accent
+
+place return shape=arr.arrow-right at=795,370 size=640x28 flip=x
+  fill $accent
+place return-text shape=return-label at=return.center align=center offset=0,46
+
+place m1 shape=metric at=230,535 size=300x105
+place m1-title shape=metric-one at=m1.center align=center offset=0,-16
+place m1-note shape=metric-note-one at=m1.center align=center offset=0,18
+
+place m2 shape=metric at=650,535 size=300x105
+place m2-title shape=metric-two at=m2.center align=center offset=0,-16
+place m2-note shape=metric-note-two at=m2.center align=center offset=0,18
+
+place m3 shape=metric at=1070,535 size=300x105
+place m3-title shape=metric-three at=m3.center align=center offset=0,-16
+place m3-note shape=metric-note-three at=m3.center align=center offset=0,18

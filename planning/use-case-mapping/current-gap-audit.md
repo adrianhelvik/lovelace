@@ -1,0 +1,135 @@
+# Current UX gap audit
+
+Audit date: 2026-08-12. Evidence combines repository inspection and the running browser build at a 1280×800 viewport. Scores use the model in [task-priority-model.md](task-priority-model.md) and are sequencing aids, not false precision.
+
+## What is already useful
+
+Lovelace is not an empty DAW shell. The current application exposes arrangement clips, detailed track manipulation, note/drum editing, live preview/edit scheduling, MIDI and microphone capture, audio clips, effects, automation, macros, sections, buses, sends, ducking, mixing, imports/exports, and source emission. Recent workflow/render tests give many of those features substantially better evidence than a typical prototype.
+
+The largest issue is coherence. Capability has accumulated faster than the top-level task model, so controls are often present without being placed on the shortest path from current context to next musical judgment.
+
+## Measured surface observations
+
+- `New` loads “Copper Sunrise”: seven populated tracks and a sixteen-bar arrangement. A blank personal idea begins by interpreting or removing someone else’s song.
+- At 1280×800, the add-track region begins around y=855, below the initial viewport. It is not represented by a persistent primary `+` near the track list or header.
+- The global header exposes New, Open, Save, Export, Browser, Mixer, Sections, Buses, and Help simultaneously, plus conditional Recent/Synths/Preserved actions.
+- The transport exposes Play, Pause, Record, Loop, two quick-loop targets, Metronome plus volume, Follow, Automation write, Markers, position, BPM/decrement/increment/tap, signature, Swing, Master level, Master pan, and status in one horizontal strip.
+- At 1280 px, the transport scrolls horizontally: some master controls are positioned beyond x=1350/1520. Global state exists but is not simultaneously visible.
+- Expanded 200 px track headers repeat instrument, FX, volume, pan, transpose, mute, solo, collapse, move, duplicate, and delete affordances. Several repeated targets are 12–20 px.
+- The persistent browser can apply to an explicit dropdown target; otherwise it falls back to the first track. Selection and destination are not one guaranteed concept.
+- The emitted `.lace` is visible in session details, but the main composition flow does not present an obvious source-edit/hot-evaluate surface or source↔GUI navigation.
+- No launcher/scene/take-lane component or model is evident. Sections are mix/structure metadata rather than independently launchable clip scenes.
+- `daw/src/App.tsx` owns thousands of lines of state and workflow handlers. This increases the cost of keeping selection, panel context, persistence, and history coherent across new UX work.
+
+## Ranked opportunities
+
+Formula inputs are `frequency × friction × flow sensitivity × reach × confidence ÷ effort`.
+
+| Rank | Opportunity | F | Friction | Flow | Reach | Conf. | Effort | Score | Why now |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | Persistent contextual **Add sound/track** from blank or arrangement | 3 | 5 | 4 | 3 | 1.0 | 2 | 90 | First creation is presently below fold and underspecified |
+| 2 | Make browser destination follow selected/created context; preview/cancel safely | 4 | 5 | 4 | 3 | 0.9 | 3 | 72 | Sound choice is recurrent and implicit first-track mutation is dangerous |
+| 3 | Larger targets and contextual disclosure in track headers | 5 | 4 | 3 | 3 | 0.9 | 3 | Tiny repeated controls tax nearly every GUI session |
+| 4 | Blank New + explicit Demo/Templates/Recent start | 2 | 5 | 4 | 3 | 1.0 | 2 | 60 | Familiar expectation and idea ownership are currently broken |
+| 5 | Contextual inspector/action strip tied to selection | 5 | 4 | 3 | 3 | 0.8 | 4 | Reduces repeated headers/menus and provides one home for object state |
+| 6 | Simplify global header/transport with stable core + contextual overflow | 5 | 3 | 3 | 3 | 1.0 | 4 | Global controls overflow at normal desktop width and compete for attention |
+| 7 | Embedded source editor + hot evaluate + show-in-source/GUI | 4 | 5 | 4 | 2 | 0.8 | 5 | Required for DSL to be first-class inside the DAW rather than an import/export path |
+| 8 | Launcher/scenes with capture to arrangement | 4 | 5 | 4 | 2 | 0.8 | 5 | 25.6 | High strategic value for loop composition, but needs model/design work |
+| 9 | Take lanes and comping | 3 | 4 | 3 | 2 | 0.7 | 5 | 10.1 | Important recording depth after capture reliability and basic path are solid |
+| 10 | Unified signal-path/routing inspection | 3 | 3 | 2 | 2 | 0.8 | 4 | 7.2 | Helps diagnosis and advanced mix work; common routing actions should improve first |
+
+Scores do not capture dependencies. Work packages below combine related opportunities so one improvement does not create another competing target model.
+
+## Work package A — Own the first sound
+
+### A1. Separate blank, demo, and template semantics
+
+- `New` creates a blank session with one clear empty state.
+- “Copper Sunrise” becomes **Open demo** or a named template.
+- Recent projects and templates are available from the blank state and File/New menu without dominating it.
+- Unsaved-change behavior is explicit before replacement.
+
+### A2. Add from intent, in place
+
+- Persistent `+ Add` near track list/empty canvas and a keyboard command.
+- Small intent chooser: Instrument, Drums, Audio/Mic, Sample, DSL. Recent/default action can be one click.
+- Double-click arrangement empty space can create track + starter clip at that time.
+- Drop instrument/sample between tracks creates a compatible destination.
+
+### A3. One selection, one destination
+
+- Track selection is a first-class App state shared by arrangement, browser, mixer, inspector, and device panels.
+- Opening a browser from a track carries that target; global Add browser creates its own target on commit.
+- Preview changes are transactional; Cancel restores original state.
+- Remove the browser’s silent first-track fallback.
+
+### A4. Prove the path
+
+Executable workflow: blank → Add instrument → type/filter → audition → commit → starter clip → draw four notes → loop/play → save/reopen. Assert visible state, one destination, history, session, emitted source, and audible render. Track step count and time separately for novice GUI, expert GUI, and DSL.
+
+## Work package B — Put context where the hands are
+
+- Introduce a selection-aware inspector/action strip for track, clip, note, device, time range, and empty state.
+- Keep only highest-frequency state on compact track headers; move reorder/delete/metadata and advanced timing to the inspector or menu while retaining keyboard/accessible paths.
+- Increase hit areas without necessarily increasing visual density.
+- Make status text during gestures teach snap/copy/precision modifiers.
+- Unify selected track across mixer and arrangement.
+
+Refactor seam: extract App-owned selection and panel target coordination into a named workspace controller/store before adding more parallel signals. This is not abstraction for its own sake: the same selected-context fact currently fans into many panel-local targets.
+
+## Work package C — Calm the global chrome
+
+- Preserve always-visible: play/stop, record, position, tempo, loop state, project identity/dirty state, Add, and view switch.
+- Group project operations under a familiar File/project menu or compact split controls.
+- Let metronome volume, count-in, swing, signature, follow, automation write, markers, master controls, and routing appear contextually or in stable secondary groups without hiding their state when active.
+- Eliminate horizontal transport scrolling at the supported minimum desktop width; collapse intentionally instead.
+- Ensure every removed label remains keyboard discoverable and accessible; do not replace words with unexplained icon confetti.
+
+## Work package D — Make the dual surface real
+
+- Embed an editor with diagnostics, evaluate-scope commands, and last-valid playback.
+- Add source ownership ranges to shared entities.
+- Add Show in source/GUI and selection synchronization.
+- Present preserved source as a precise read-only capability state rather than an obscure info panel.
+- Benchmark edit-to-audition latency and source churn.
+
+## Work package E — Nonlinear ideation and performance
+
+Write the launcher model/design before UI code:
+
+- clips/slots/scenes and relationship to `Pattern`/Arrangement `Clip`;
+- trigger quantization, stop, follow, overdub, and seed semantics;
+- DSL syntax that remains compositional rather than a serialized GUI dump;
+- capture-to-arrangement representation;
+- controller mapping and deterministic tests.
+
+Then build the smallest vertical slice: slots for existing clips, scene launch, per-track stop/switch-to-arranger, and capture. Add recording/comping depth after the core identity is proven.
+
+## Refactoring cadence
+
+After each coherent work package:
+
+1. inspect changed files by size, churn, and ownership;
+2. remove temporary adapters and duplicated facts;
+3. split components by stable workflow responsibility, not by arbitrary line count;
+4. inline abstractions that obscure a one-use rule;
+5. extract repeated musical policies only after their common contract is evident;
+6. rerun workflow and artifact evidence after structure changes;
+7. update this audit and commit the coherent checkpoint.
+
+Immediate candidate: App’s project I/O, recording, clip editing, track editing, routing, and workspace/panel coordination are distinct responsibilities currently co-located. Extract only alongside a workflow that proves the boundary.
+
+## Re-audit questions
+
+At the end of every package, use the running app and ask:
+
+- Can a blank user make a sound faster than before, and did any route become less safe?
+- Is the current target obvious without remembering the last panel interaction?
+- Are the top five next actions closer than rare actions?
+- Can a novice finish the job without a shortcut or right-click?
+- Can an expert keep hands on keyboard/controller and avoid modal churn?
+- Does the same edit survive GUI ↔ project ↔ `.lace` ↔ render?
+- Did target size, overflow, focus order, status, empty, error, and cancellation states improve?
+- Which visible control can now be removed because context carries its meaning?
+
+The audit is complete only when the next material gap cannot be found through the use-case set, real interaction, code/model inspection, or confidence suite—not when the backlog happens to be empty.

@@ -1,0 +1,147 @@
+# Idea to sound
+
+## Outcome
+
+A user should be able to choose the most natural input—GUI, DSL, MIDI, microphone, sample, or existing file—and reach an audible, editable result before setup displaces the idea. The path must not force an early commitment to arrangement structure, naming, routing, or detailed synthesis.
+
+The minimum successful state is not “the project contains data.” It is: the user heard the intended material in musical context, knows what object now owns it, and can change or undo it.
+
+## Shared entry contract
+
+Every start path should answer five questions without a tutorial:
+
+1. What will I hear if I act now?
+2. Where will the result go?
+3. Is record, preview, or playback active?
+4. How do I stop or undo it?
+5. What is the next likely refinement?
+
+Global setup should inherit safe defaults: an audible master, a usable tempo and signature, a short loop, monitoring that never feeds back unexpectedly, and a selected destination. Advanced choices remain available in context.
+
+## UC-I1 — GUI-first blank sketch
+
+**User:** a novice or GUI-first composer with a rhythm, melody, chord, texture, or sample in mind.
+
+**Trigger:** New project.
+
+**Observed path (2026-08-12):** `New` immediately loads the seven-track, sixteen-bar “Copper Sunrise” demonstration. Adding an empty track is a large area below all tracks and can be below the initial viewport. The header browser can apply a preset to a dropdown target, defaulting to the first track when no explicit target survives.
+
+**Problems:**
+
+- “New” violates the familiar blank-project expectation and begins with deletion/interpretation work.
+- The primary first action is spatially distant from the top-level start command.
+- An implicit first-track target makes exploratory browsing risky.
+- The demo is useful evidence, but it is serving as a project template and a default document simultaneously.
+
+**Target path:**
+
+1. `New` opens a quiet, blank composition shell with one obvious **Add sound** action and optional small recent/template affordances.
+2. The user chooses a high-level intent—instrument, drums, microphone/audio, sample, or DSL—without choosing a full routing topology.
+3. The contextual browser opens already narrowed to compatible material, focuses search, and previews under keyboard/pointer navigation.
+4. Committing creates/selects the destination and a starter clip or recording slot; playback/loop is ready.
+5. First input is heard immediately. The editor discloses the most likely next controls for that object.
+
+**Shortest useful variants:**
+
+- Double-click empty arrangement space → create compatible track + clip at that time → open editor.
+- Drag a preset/sample into empty space → create the appropriate track and clip automatically.
+- Press a global Add shortcut → type a sound/category → Enter creates and selects it.
+- “Open demo” and curated templates remain explicit alternatives, not the meaning of New.
+
+**Acceptance evidence:** a cold-start browser workflow can create and hear one editable bar without scrolling, deleting demo material, selecting a target from a dropdown, or opening more than one modal.
+
+## UC-I2 — DSL-first sketch
+
+**User:** a seasoned Lovelace author who can express a musical structure faster in text.
+
+**Trigger:** new `.lace`, an idea copied from notes/chat, or a source edit in an existing project.
+
+**Observed capability:** `.lace` can be opened/auditioned and the DAW emits `.lace`; compiler-to-audio workflow tests are broad. The running main view exposes emitted source in session details, but a clear in-context source editing/evaluation workflow is not yet evidenced as a primary DAW surface.
+
+**Target path:**
+
+1. Open the source workspace with a minimal valid song or a scratch evaluator.
+2. Type or paste an expression/pattern; diagnostics appear at the responsible range without blocking unrelated valid material where safe.
+3. Evaluate the smallest meaningful scope: expression, pattern, track, section, or song.
+4. Hear the change while preserving playhead/loop and, when musically safe, active playback.
+5. Select the corresponding GUI object or remain in source. Both show the same named musical entity.
+
+**Key accelerators:** evaluate selection, evaluate current declaration, jump source ↔ GUI object, command completion from the actual stdlib/plugin catalog, inline duration/note previews, and error recovery that never destroys the last audible version.
+
+**Acceptance evidence:** edit one note, transform, effect parameter, and section in source while looping; each becomes audible and appears in the GUI without reopening or flattening the project.
+
+## UC-I3 — Hybrid GUI/DSL sketch
+
+**User:** a composer who wants graphical timing and textual structure or generative logic.
+
+**Trigger:** the current representation becomes slower than the other.
+
+**Target path:**
+
+1. Select a clip, pattern, track, device, automation curve, or section.
+2. Invoke **Show in source** or **Show in GUI**.
+3. The destination opens on the same entity, with selection and playback context retained.
+4. Edit and audition.
+5. Cross back without a save/export/import ceremony.
+
+**Failure states:** unsupported source remains visible and safe; concurrent incompatible edits require an explicit choice; generated formatting changes never masquerade as semantic edits.
+
+**Acceptance evidence:** a named pattern can be drawn, transformed in DSL, expression-edited in the piano roll, and saved with reference identity and audible meaning intact.
+
+## UC-I4 — Play a MIDI idea
+
+**Preconditions:** one input is available; an instrument track is selected or can be created.
+
+**Target path:**
+
+1. Playing a controller previews the selected instrument without requiring record arm.
+2. `Record` makes the destination and count-in state explicit; the most recently used input is selected.
+3. The take lands at the playhead/loop, preserves note velocity, sustain, and pitch bend, and begins looping when capture ends if loop capture was chosen.
+4. Timing correction is offered as a reversible next action, not silently baked.
+
+**Exceptional paths:** no device, device disconnect, permission failure, latency overload, no selected destination, overdub collision. Each must keep the existing project safe and offer one direct recovery action.
+
+**Acceptance evidence:** a real or simulated MIDI stream travels through input → preview → capture → clip → playback → save/reopen with timing and controllers intact.
+
+## UC-I5 — Record microphone or line input
+
+**Target path:**
+
+1. Add/choose audio track; the input meter confirms signal before record.
+2. Arm exposes input, monitoring mode, and count-in together. Feedback-prone monitoring defaults conservatively.
+3. Record starts predictably and shows elapsed/count-in state near transport and track.
+4. Stop creates an audio clip aligned to the target beat; playback is one action away.
+5. Rename, trim, normalize, fade, comp, or discard remain contextual.
+
+**Acceptance evidence:** fault-injected permissions and missing devices are recoverable; a loopback fixture verifies captured duration/alignment; a rendered session proves the new clip enters the same track strip, buses, and master chain as imported audio.
+
+## UC-I6 — Start from a sample or audio file
+
+**Target path:**
+
+1. Drag or choose an audio file anywhere an audio object can exist.
+2. Hover/selection previews it; tempo-sync/original-speed choice is contextual and remembered.
+3. Dropping between tracks creates an appropriate track; dropping on a track creates a clip; dropping on an instrument slot creates a playable sampler. The landing indication makes this distinction explicit.
+4. The user hears the result at the drop time and can trim, loop, warp, reverse, fade, normalize, or repurpose it.
+
+This follows the useful pattern in Bitwig’s [arranger clip workflow](https://www.bitwig.com/userguide/latest/arranger_clips_and_the_browser_panel/): context determines compatible content, and dropping between tracks can create the destination automatically.
+
+## UC-I7 — Import MIDI, Lovelace, or a project
+
+**Target path:** one Open/Drop surface identifies the file and previews the consequence before replacing the current document.
+
+- Native project → restore complete state and view context.
+- MIDI → import into new/existing tracks with channel and tempo choices only when ambiguous.
+- `.lace` → audition safely, then open/merge as structured musical entities with preserved source.
+- Unsupported/corrupt input → explain the exact failing object and keep the current project untouched.
+
+**Acceptance evidence:** corpus-driven import → inspect → edit → save → reopen workflows, including multi-track MIDI, tempo changes, unsupported source regions, and malformed files.
+
+## Cross-cutting optimization rules
+
+- Creation carries destination context; never make a user choose the same track twice.
+- Browsing begins focused and auditionable; “whatever you are thinking, start typing” is the benchmark behavior described by Bitwig’s [browser guide](https://www.bitwig.com/userguide/latest/common_browser_elements/).
+- Preview and commit are distinct but adjacent. Cancel restores the prior sound.
+- Safe defaults handle the common path; the interface asks questions only when the answer changes musical meaning or safety.
+- The first loop should fit without horizontal navigation, and its editor should open with an appropriate note/drum/audio view.
+- Every entry path produces the same shared objects so later arrangement, mixing, and source work does not care how the material began.
