@@ -86,7 +86,7 @@ interface Props {
   onRenameTrack: (trackId: number, name: string) => void;
   onChangeInstrument: (trackId: number, instrument: string) => void;
   onToggleMute: (trackId: number) => void;
-  onToggleSolo: (trackId: number) => void;
+  onToggleSolo: (trackId: number, exclusive?: boolean) => void;
   onOpenLibrary: (trackId: number) => void;
   onLoadSample: (trackId: number) => void;
   onAddAudioClip: (trackId: number) => void;
@@ -458,7 +458,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onRename={(name) => props.onRenameTrack(track.id, name)}
                         onChangeInstrument={(inst) => props.onChangeInstrument(track.id, inst)}
                         onToggleMute={() => props.onToggleMute(track.id)}
-                        onToggleSolo={() => props.onToggleSolo(track.id)}
+                        onToggleSolo={(exclusive) => props.onToggleSolo(track.id, exclusive)}
                         onOpenLibrary={() => props.onOpenLibrary(track.id)}
                         onLoadSample={() => props.onLoadSample(track.id)}
                         onAddAudioClip={() => props.onAddAudioClip(track.id)}

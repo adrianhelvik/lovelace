@@ -4414,16 +4414,7 @@ export default function App() {
   function handleChangeTranspose(trackId: number, transpose: number) {
     history.beginTransaction();
     const clamped = Math.max(-48, Math.min(48, Math.round(transpose)));
-    setSession((s) =>
-      s
-        ? {
-            ...s,
-            tracks: s.tracks.map((t) =>
-              t.id === trackId ? { ...t, transpose: clamped } : t,
-            ),
-          }
-        : s,
-    );
+    patchTracks(targetTrackIds(trackId), () => ({ transpose: clamped }));
   }
 
   /** Set a track's expanded row height (clamped). Called live during the

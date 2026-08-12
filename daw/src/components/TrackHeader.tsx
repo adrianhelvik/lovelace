@@ -29,6 +29,7 @@ import { CLIP_COLORS } from "./PianoRoll";
 import { effectDef } from "../effects";
 import { buildFxChipMenu } from "../fxChipMenu";
 import { MeterBarV, linearToDb } from "./Meter";
+import TrackAudibilityButtons from "./TrackAudibilityButtons";
 
 interface Props {
   track: Track;
@@ -446,6 +447,17 @@ export default function TrackHeader(props: Props): JSX.Element {
               : (collapsed() ? "Expand track" : "Collapse track"),
         () => props.onToggleCollapse(),
       ),
+      menuButtons(
+        multi ? `Track transpose (${n})` : "Track transpose",
+        [
+          { label: "−12", title: "octave down", onSelect: () => props.onChangeTranspose(transpose() - 12) },
+          { label: "−1", title: "semitone down", onSelect: () => props.onChangeTranspose(transpose() - 1) },
+          { label: "0", title: "reset", onSelect: () => props.onChangeTranspose(0) },
+          { label: "+1", title: "semitone up", onSelect: () => props.onChangeTranspose(transpose() + 1) },
+          { label: "+12", title: "octave up", onSelect: () => props.onChangeTranspose(transpose() + 12) },
+        ],
+        { hint: `${transpose() > 0 ? "+" : ""}${transpose()} st` },
+      ),
       menuItem(
         multi ? (props.track.locked ? `Unlock ${n} tracks` : `Lock ${n} tracks`)
               : (props.track.locked ? "Unlock track" : "Lock track (no move / resize)"),
@@ -658,7 +670,7 @@ export default function TrackHeader(props: Props): JSX.Element {
 
   return (
     <div
-      class="relative flex items-stretch gap-2 border-b border-(--color-border) shrink-0 sticky left-0 z-10 group"
+      class="relative flex items-stretch gap-2 border-b border-(--color-border) shrink-0 sticky left-0 z-10"
       // `data-track-id` lets the App-level OS file-drop handler (sprint 334)
       // walk up from `document.elementFromPoint` and figure out which track
       // a .wav was dropped on. Sprint 337 uses this to replace a sample
@@ -694,12 +706,12 @@ export default function TrackHeader(props: Props): JSX.Element {
         title="click to select this track"
       />
       <div
-        class="flex-1 min-w-0 flex flex-col justify-center pr-2 py-1 gap-1 transition-opacity"
+        class="flex-1 min-w-0 flex flex-col justify-center pr-2 py-0.5 gap-0.5 transition-opacity"
         classList={{ "opacity-40": props.dimmed }}
       >
         <div class="text-xs font-semibold leading-tight flex items-center gap-1">
           <button
-            class="shrink-0 w-3.5 h-3.5 rounded text-[8px] leading-none text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
+            class="shrink-0 w-6 h-6 rounded text-[9px] leading-none text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
             onClick={(e) => {
               e.stopPropagation();
               props.onToggleCollapse();
@@ -718,7 +730,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           </Show>
           <Show when={props.track.icon && props.track.icon.length > 0}>
             <button
-              class="shrink-0 text-[13px] leading-none hover:opacity-70"
+              class="shrink-0 w-6 h-6 rounded text-[13px] leading-none hover:bg-(--color-panel-hi) hover:opacity-80"
               onClick={(e) => {
                 e.stopPropagation();
                 const next = window.prompt(
@@ -735,7 +747,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           </Show>
           <Show when={props.track.drum_view && !(props.track.icon && props.track.icon.length > 0)}>
             <button
-              class="shrink-0 text-[12px] leading-none hover:opacity-70"
+              class="shrink-0 w-6 h-6 rounded text-[12px] leading-none hover:bg-(--color-panel-hi) hover:opacity-80"
               onClick={(e) => {
                 e.stopPropagation();
                 props.onToggleDrumView();
@@ -801,8 +813,17 @@ export default function TrackHeader(props: Props): JSX.Element {
               📝
             </span>
           </Show>
+          <button
+            class="shrink-0 w-6 h-6 rounded text-sm leading-none text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
+            onClick={onContextMenu}
+            title="track actions"
+            aria-label={`track actions for ${props.track.name}`}
+            aria-haspopup="menu"
+          >
+            ⋯
+          </button>
         </div>
-        <Show when={!collapsed()}>
+        <Show when={!collapsed() && liveHeight() >= 90}>
         <div class="text-[10px] text-(--color-text-muted) leading-tight flex items-center gap-1">
           <span class="flex-1 min-w-0">
             <InlineEdit
@@ -815,7 +836,7 @@ export default function TrackHeader(props: Props): JSX.Element {
             />
           </span>
           <button
-            class="shrink-0 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-(--color-accent) hover:bg-(--color-panel-hi)"
+            class="shrink-0 w-6 h-6 rounded text-xs text-(--color-text-muted) hover:text-(--color-accent) hover:bg-(--color-panel-hi)"
             onClick={(e) => {
               e.stopPropagation();
               props.onOpenLibrary();
@@ -825,7 +846,7 @@ export default function TrackHeader(props: Props): JSX.Element {
             ♪
           </button>
           <button
-            class="shrink-0 h-4 px-1 rounded text-[9px] font-semibold leading-none hover:bg-(--color-panel-hi)"
+            class="shrink-0 min-w-6 min-h-6 px-1.5 rounded text-[9px] font-semibold leading-none hover:bg-(--color-panel-hi)"
             classList={{
               "text-(--color-accent)": fxCount() > 0 && !props.track.fx_bypass,
               "text-(--color-text-muted) hover:text-(--color-accent)": fxCount() === 0,
@@ -884,9 +905,10 @@ export default function TrackHeader(props: Props): JSX.Element {
             onContextMenu={(e) => {
               // Standard DAW gesture: right-click a fader to reset to unity.
               e.preventDefault();
+              e.stopPropagation();
               props.onChangeVolume(1.0);
             }}
-            class="flex-1 h-1 accent-(--color-accent)"
+            class="flex-1 h-5 accent-(--color-accent)"
             classList={{ "opacity-40": volAutomated() }}
             title={volAutomated()
               ? "automated — edit the curve on the lane"
@@ -914,9 +936,10 @@ export default function TrackHeader(props: Props): JSX.Element {
               // slider's right-click-resets gesture so the channel-strip
               // controls feel consistent.
               e.preventDefault();
+              e.stopPropagation();
               props.onChangePan(0);
             }}
-            class="flex-1 h-1 accent-(--color-accent)"
+            class="flex-1 h-5 accent-(--color-accent)"
             classList={{ "opacity-40": panAutomated() }}
             title={panAutomated() ? "automated — edit the curve on the lane" : `pan ${pan().toFixed(2)} (double-click or right-click to centre)`}
           />
@@ -924,149 +947,17 @@ export default function TrackHeader(props: Props): JSX.Element {
             {pan() === 0 ? "C" : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
           </span>
         </div>
-        <div class="flex items-center gap-1.5 text-[9px] font-mono text-(--color-text-muted) tabular">
-          <span class="w-3 shrink-0">T</span>
-          <button
-            class="w-4 h-3 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
-            onClick={(e) => {
-              e.stopPropagation();
-              props.onChangeTranspose(transpose() - 1);
-            }}
-            title="transpose down a semitone"
-            aria-label="transpose down one semitone"
-          >
-            −
-          </button>
-          <span
-            class="flex-1 text-center cursor-pointer hover:text-(--color-text)"
-            onDblClick={() => props.onChangeTranspose(0)}
-            title="semitones (double-click to reset)"
-          >
-            {transpose() > 0 ? `+${transpose()}` : transpose()} st
-          </span>
-          <button
-            class="w-4 h-3 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
-            onClick={(e) => {
-              e.stopPropagation();
-              props.onChangeTranspose(transpose() + 1);
-            }}
-            title="transpose up a semitone"
-            aria-label="transpose up one semitone"
-          >
-            +
-          </button>
-        </div>
         </Show>
       </div>
-      <div
-        class="flex gap-0.5 shrink-0 px-2"
-        classList={{
-          "flex-col py-2": !collapsed(),
-          "items-center": collapsed(),
-        }}
-      >
-        <button
-          class="text-[10px] w-5 h-5 rounded font-semibold border transition-colors"
-          classList={{
-            "bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-dim) border-(--color-border)":
-              !props.track.muted,
-            "bg-red-700 hover:bg-red-600 text-red-50 border-red-500":
-              !!props.track.muted,
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onToggleMute();
-          }}
-          title={props.track.muted ? "unmute" : "mute"}
-          aria-label={props.track.muted ? `unmute track ${props.track.name}` : `mute track ${props.track.name}`}
-          aria-pressed={props.track.muted}
-        >
-          M
-        </button>
-        <button
-          class="text-[10px] w-5 h-5 rounded font-semibold border transition-colors"
-          classList={{
-            "bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-dim) border-(--color-border)":
-              !props.track.solo && !props.track.solo_defeat,
-            "bg-(--color-accent) hover:bg-(--color-accent-bright) text-[#18130a] border-(--color-accent-bright)":
-              !!props.track.solo,
-            // Solo-defeat: track is exempt from the solo system. Show a hint
-            // by tinting the border without engaging the active look (solo
-            // is moot for this track).
-            "bg-(--color-panel) text-(--color-text-muted) border-dashed border-(--color-text-muted)":
-              !!props.track.solo_defeat && !props.track.solo,
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onToggleSolo(e.altKey);
-          }}
-          title={
-            props.track.solo_defeat
-              ? "solo defeat — track is exempt from the solo system (always audible)"
-              : props.track.solo
-                ? "unsolo (Alt-click = solo only this)"
-                : "solo (Alt-click = solo only this)"
-          }
-          aria-label={
-            props.track.solo_defeat
-              ? `track ${props.track.name} solo defeat`
-              : props.track.solo
-                ? `unsolo track ${props.track.name}`
-                : `solo track ${props.track.name}`
-          }
-          aria-pressed={props.track.solo}
-        >
-          {props.track.solo_defeat ? "S✕" : "S"}
-        </button>
-      </div>
-      <div class="absolute top-0.5 right-0.5 flex gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity bg-(--color-surface)/80 rounded">
-        <button
-          class="w-4 h-4 rounded text-[10px] leading-none text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text) disabled:opacity-25"
-          disabled={props.index === 0}
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onMoveUp();
-          }}
-          title="move track up"
-          aria-label={`move track ${props.track.name} up`}
-        >
-          ↑
-        </button>
-        <button
-          class="w-4 h-4 rounded text-[10px] leading-none text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text) disabled:opacity-25"
-          disabled={props.isLast}
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onMoveDown();
-          }}
-          title="move track down"
-          aria-label={`move track ${props.track.name} down`}
-        >
-          ↓
-        </button>
-        <button
-          class="w-4 h-4 rounded text-[10px] leading-none text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onDuplicate();
-          }}
-          title="duplicate track"
-          aria-label={`duplicate track ${props.track.name}`}
-        >
-          ⧉
-        </button>
-        <button
-          class="w-4 h-4 rounded text-[10px] leading-none text-(--color-text-muted) hover:bg-red-900/50 hover:text-red-200"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (confirm(`Remove track "${props.track.name}"?`)) props.onRemove();
-          }}
-          title="remove track"
-          aria-label={`remove track ${props.track.name}`}
-        >
-          ×
-        </button>
-      </div>
+      <TrackAudibilityButtons
+        trackName={props.track.name}
+        muted={!!props.track.muted}
+        solo={!!props.track.solo}
+        soloDefeat={!!props.track.solo_defeat}
+        collapsed={collapsed()}
+        onToggleMute={props.onToggleMute}
+        onToggleSolo={props.onToggleSolo}
+      />
       {/* Bottom-edge resize handle (hidden when collapsed — the caret is the
        *  way to grow it back). Spans the header width; cursor flips to a
        *  vertical resize while hovering. */}

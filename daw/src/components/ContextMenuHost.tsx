@@ -22,10 +22,25 @@ export default function ContextMenuHost(): JSX.Element {
       if (e.key === "Escape") {
         e.stopPropagation();
         closeContextMenu();
+        return;
       }
+      if (!menuEl || !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+      const buttons = [...menuEl.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+      if (buttons.length === 0) return;
+      e.preventDefault();
+      const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      const next = e.key === "Home"
+        ? 0
+        : e.key === "End"
+          ? buttons.length - 1
+          : e.key === "ArrowDown"
+            ? (current + 1 + buttons.length) % buttons.length
+            : (current - 1 + buttons.length) % buttons.length;
+      buttons[next]?.focus();
     };
     const onScrollOrResize = () => closeContextMenu();
     const id = setTimeout(() => {
+      menuEl?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
       window.addEventListener("pointerdown", onPointerDown, true);
       window.addEventListener("keydown", onKeyDown, true);
       window.addEventListener("resize", onScrollOrResize);
@@ -64,9 +79,11 @@ export default function ContextMenuHost(): JSX.Element {
           <Portal>
             <div
               ref={menuEl}
-              class="fixed z-[100] min-w-[180px] py-1 rounded-md bg-(--color-surface) border border-(--color-border-strong) shadow-2xl text-xs select-none"
+              class="fixed z-[100] min-w-[180px] max-h-[calc(100vh-8px)] overflow-y-auto overscroll-contain py-1 rounded-md bg-(--color-surface) border border-(--color-border-strong) shadow-2xl text-xs select-none"
               style={{ top: `${top()}px`, left: `${left()}px` }}
               onContextMenu={(e) => e.preventDefault()}
+              role="menu"
+              aria-label="Context menu"
             >
               <For each={m().items}>
                 {(it) => {
@@ -90,12 +107,13 @@ export default function ContextMenuHost(): JSX.Element {
                           <For each={bs.buttons}>
                             {(b) => (
                               <button
-                                class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                                class="min-w-7 min-h-7 text-[10px] font-mono px-2 py-1 rounded bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
                                 onClick={() => {
                                   closeContextMenu();
                                   b.onSelect();
                                 }}
                                 title={b.title}
+                                role="menuitem"
                               >
                                 {b.label}
                               </button>
@@ -117,7 +135,7 @@ export default function ContextMenuHost(): JSX.Element {
                           <For each={sw.colors}>
                             {(c) => (
                               <button
-                                class="w-4 h-4 rounded-sm border border-black/30"
+                                class="w-6 h-6 rounded-sm border border-black/30"
                                 classList={{
                                   "ring-2 ring-(--color-text)": sw.selected === c,
                                 }}
@@ -127,13 +145,14 @@ export default function ContextMenuHost(): JSX.Element {
                                   sw.onSelect(c);
                                 }}
                                 title={c}
+                                role="menuitem"
                               />
                             )}
                           </For>
                         </div>
                         <Show when={sw.clearLabel}>
                           <button
-                            class="mt-1.5 w-full text-[10px] font-mono px-1 py-0.5 rounded bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
+                            class="mt-1.5 w-full min-h-8 text-[10px] font-mono px-2 py-1 rounded bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
                             classList={{
                               "ring-1 ring-(--color-text)": sw.selected == null,
                             }}
@@ -141,6 +160,7 @@ export default function ContextMenuHost(): JSX.Element {
                               closeContextMenu();
                               sw.onSelect(undefined);
                             }}
+                            role="menuitem"
                           >
                             {sw.clearLabel}
                           </button>
@@ -150,7 +170,7 @@ export default function ContextMenuHost(): JSX.Element {
                   }
                   return (
                     <button
-                      class="w-full flex items-center gap-4 px-3 py-1 text-left transition-colors"
+                      class="w-full min-h-8 flex items-center gap-4 px-3 py-1.5 text-left transition-colors"
                       classList={{
                         "text-(--color-text-muted) cursor-default": !!it.disabled,
                         "text-red-300 hover:bg-red-900/40": !it.disabled && !!it.danger,
@@ -158,6 +178,7 @@ export default function ContextMenuHost(): JSX.Element {
                           !it.disabled && !it.danger,
                       }}
                       disabled={it.disabled}
+                      role="menuitem"
                       onClick={() => {
                         closeContextMenu();
                         it.onSelect();

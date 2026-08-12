@@ -145,9 +145,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     items: [
       ["right-click header", "Track context menu (mute · solo · move · dup · group · automation · remove)"],
       ["Alt-click S (solo)", "Solo only this track (clear other solos)"],
-      ["hover header → ↑ ↓", "Move track up / down"],
-      ["hover header → ⧉", "Duplicate track"],
-      ["hover header → ×", "Remove track"],
+      ["track header → ⋯", "Move · duplicate · group · configure · remove"],
       ["♪ / fx buttons", "Instrument library / effect rack"],
       [`${MOD}-G  ·  ${MOD}-Shift-G`, "Group selected tracks into a folder · ungroup the selected folder"],
       ["folder caret ▾/▸", "Show / hide the folder's member tracks (folder M/S/volume fold into them)"],
