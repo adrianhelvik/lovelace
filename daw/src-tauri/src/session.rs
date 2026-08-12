@@ -1189,6 +1189,57 @@ pub struct Note {
     /// `planning/design-docs/tier1.2-note-attributes.md`.
     #[serde(default)]
     pub attributes: std::collections::BTreeMap<String, f64>,
+    /// Structured, runtime-honoured gesture local to this note. Kept separate
+    /// from the open attribute map so expression data is typed, discoverable,
+    /// and cannot collide with a user-authored attribute name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<NoteExpression>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteExpressionCurve {
+    #[default]
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+pub struct NoteExpressionRange {
+    pub from: f64,
+    pub to: f64,
+    pub curve: NoteExpressionCurve,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum NoteExpressionRate {
+    Beats(f64),
+    Hz(f64),
+}
+
+impl Default for NoteExpressionRate {
+    fn default() -> Self {
+        Self::Beats(0.5)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+pub struct PeriodicNoteExpression {
+    pub rate: NoteExpressionRate,
+    pub depth: NoteExpressionRange,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+pub struct NoteExpression {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend: Option<NoteExpressionRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vibrato: Option<PeriodicNoteExpression>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tremolo: Option<PeriodicNoteExpression>,
 }
 
 #[derive(Debug)]
@@ -2832,6 +2883,7 @@ struct NoteEvent {
     pitch: u8,
     velocity: f32,
     attributes: std::collections::BTreeMap<String, f64>,
+    expression: Option<NoteExpression>,
 }
 
 /// The notes a single clip contributes, positioned **relative to the clip's
@@ -2917,7 +2969,14 @@ pub(crate) fn clip_note_events(clip: &Clip, beats_per_bar: f64) -> Vec<(f64, f64
 fn clip_note_events_attr(
     clip: &Clip,
     beats_per_bar: f64,
-) -> Vec<(f64, f64, u8, f32, std::collections::BTreeMap<String, f64>)> {
+) -> Vec<(
+    f64,
+    f64,
+    u8,
+    f32,
+    std::collections::BTreeMap<String, f64>,
+    Option<NoteExpression>,
+)> {
     const EPS: f64 = 1e-9;
     let clip_len_beats = clip.length_bars * beats_per_bar;
     let pitch_of = |p: u8| (p as i32 + clip.transpose).clamp(0, 127) as u8;
@@ -2940,7 +2999,14 @@ fn clip_note_events_attr(
     let vel_of = |v: f32, start: f64| ((v as f64) * gain * fade_at(start)).clamp(0.0, 1.0) as f32;
 
     let push_copy = |offset: f64,
-                     out: &mut Vec<(f64, f64, u8, f32, std::collections::BTreeMap<String, f64>)>| {
+                     out: &mut Vec<(
+        f64,
+        f64,
+        u8,
+        f32,
+        std::collections::BTreeMap<String, f64>,
+        Option<NoteExpression>,
+    )>| {
         for n in &clip.notes {
             if n.muted {
                 continue;
@@ -2952,7 +3018,14 @@ fn clip_note_events_attr(
             let end = (start + n.length_beats).min(clip_len_beats);
             let len = (end - start).max(0.0);
             if len > EPS {
-                out.push((start, len, pitch_of(n.pitch), vel_of(n.velocity, start), n.attributes.clone(),));
+                out.push((
+                    start,
+                    len,
+                    pitch_of(n.pitch),
+                    vel_of(n.velocity, start),
+                    n.attributes.clone(),
+                    n.expression,
+                ));
             }
         }
     };
@@ -2997,7 +3070,9 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
             continue;
         }
         let clip_start_beats = clip.start_bars * beats_per_bar;
-        for (rel_start, len, pitch, vel, attributes) in clip_note_events_attr(clip, beats_per_bar) {
+        for (rel_start, len, pitch, vel, attributes, expression) in
+            clip_note_events_attr(clip, beats_per_bar)
+        {
             let raw = clip_start_beats + rel_start + delay;
             let start = raw.max(0.0);
             // A negative delay shaves any length that would have spilled into
@@ -3006,7 +3081,14 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
             if len <= 1e-9 {
                 continue;
             }
-            events.push(NoteEvent { start, length: len, pitch, velocity: vel, attributes, });
+            events.push(NoteEvent {
+                start,
+                length: len,
+                pitch,
+                velocity: vel,
+                attributes,
+                expression,
+            });
         }
     }
     events.sort_by(|a, b| {
@@ -3058,7 +3140,13 @@ fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String
         // Tier 1.2: a single note's velocity + extra attributes share one
         // `(velocity: …, name: …)` suffix (`note_or_chord_token` does the same
         // for the shared-pattern path).
-        parts.push(note_or_chord_token(&[ev.pitch], &dur, ev.velocity, &ev.attributes,));
+        parts.push(note_or_chord_token(
+            &[ev.pitch],
+            &dur,
+            ev.velocity,
+            &ev.attributes,
+            ev.expression.as_ref(),
+        ));
         cursor = start + ev.length;
     }
     if cursor + EPS < total_song_beats {
@@ -3097,6 +3185,57 @@ fn note_attribute_suffix(
     }
 }
 
+fn note_expression_curve(curve: NoteExpressionCurve) -> &'static str {
+    match curve {
+        NoteExpressionCurve::Linear => "linear",
+        NoteExpressionCurve::EaseIn => "ease_in",
+        NoteExpressionCurve::EaseOut => "ease_out",
+        NoteExpressionCurve::EaseInOut => "ease_in_out",
+    }
+}
+
+fn format_expression_float(value: f64) -> String {
+    if (value - value.round()).abs() < 1e-6 {
+        format!("{}", value.round() as i64)
+    } else {
+        format_float(value)
+    }
+}
+
+fn note_expression_suffix(expression: Option<&NoteExpression>) -> String {
+    let Some(expression) = expression else {
+        return String::new();
+    };
+    let mut out = String::new();
+    if let Some(bend) = expression.bend {
+        out.push_str(&format!(
+            " |> bend(semitones: {}..{}, curve: \"{}\")",
+            format_expression_float(bend.from),
+            format_expression_float(bend.to),
+            note_expression_curve(bend.curve),
+        ));
+    }
+    for (name, periodic, depth_name) in [
+        ("vibrato", expression.vibrato, "cents"),
+        ("tremolo", expression.tremolo, "depth"),
+    ] {
+        let Some(periodic) = periodic else {
+            continue;
+        };
+        let rate = match periodic.rate {
+            NoteExpressionRate::Beats(beats) => beats_to_dur_quantized(beats),
+            NoteExpressionRate::Hz(hz) => format!("{}hz", format_expression_float(hz)),
+        };
+        out.push_str(&format!(
+            " |> {name}(rate: {rate}, {depth_name}: {}..{}, curve: \"{}\")",
+            format_expression_float(periodic.depth.from),
+            format_expression_float(periodic.depth.to),
+            note_expression_curve(periodic.depth.curve),
+        ));
+    }
+    out
+}
+
 /// Format one note/chord token at a given velocity + attributes. `pitches` with
 /// >1 entry is a chord `[P1 P2 …]:dur`; a single pitch is `P:dur`. A
 /// non-default velocity and any extra per-note attributes are appended as
@@ -3106,6 +3245,7 @@ fn note_or_chord_token(
     dur: &str,
     velocity: f32,
     attributes: &std::collections::BTreeMap<String, f64>,
+    expression: Option<&NoteExpression>,
 ) -> String {
     let body = if pitches.len() == 1 {
         format!("{}:{}", midi_to_pitch(pitches[0]), dur)
@@ -3113,7 +3253,15 @@ fn note_or_chord_token(
         let names: Vec<String> = pitches.iter().map(|&p| midi_to_pitch(p)).collect();
         format!("[{}]:{}", names.join(" "), dur)
     };
-    format!("{}{}", body, note_attribute_suffix(velocity, attributes))
+    let token = format!("{}{}", body, note_attribute_suffix(velocity, attributes));
+    let expression = note_expression_suffix(expression);
+    if expression.is_empty() {
+        token
+    } else {
+        // A pattern transform binds looser than `>>`; grouping is therefore
+        // required to keep this pipeline local to exactly this note/chord.
+        format!("({token}{expression})")
+    }
 }
 
 /// Tier 1.1: render a [`Pattern`]'s notes as a *flat* Lovelace pattern body
@@ -3143,14 +3291,23 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
     // attributes must NOT be merged into one chord token (a chord emits a single
     // attribute list), so the attribute map is part of the chord-grouping key.
     type AttrMap = std::collections::BTreeMap<String, f64>;
-    let mut groups: Vec<(f64, f64, f32, AttrMap, Vec<u8>)> = Vec::new();
+    let mut groups: Vec<(f64, f64, f32, AttrMap, Option<NoteExpression>, Vec<u8>)> = Vec::new();
     for n in &active {
         let key = (q(n.start_beats), q(n.length_beats), (n.velocity * 1000.0).round() as i64,);
         if let Some(g) = groups.iter_mut().find(|g|
-            (q(g.0), q(g.1), (g.2 * 1000.0).round() as i64) == key && g.3 == n.attributes) {
-            g.4.push(n.pitch);
+            (q(g.0), q(g.1), (g.2 * 1000.0).round() as i64) == key
+                && g.3 == n.attributes
+                && g.4 == n.expression) {
+            g.5.push(n.pitch);
         } else {
-            groups.push((n.start_beats, n.length_beats, n.velocity, n.attributes.clone(), vec![n.pitch],));
+            groups.push((
+                n.start_beats,
+                n.length_beats,
+                n.velocity,
+                n.attributes.clone(),
+                n.expression,
+                vec![n.pitch],
+            ));
         }
     }
     groups.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -3158,7 +3315,7 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
     // group's end. If two distinct groups overlap, this isn't flat-representable.
     let mut cursor = 0.0_f64;
     let mut parts: Vec<String> = Vec::new();
-    for (start, length, velocity, attributes, mut pitches) in groups {
+    for (start, length, velocity, attributes, expression, mut pitches) in groups {
         if start + EPS < cursor {
             return None; // overlap — needs real lane splitting
         }
@@ -3168,7 +3325,13 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
         }
         pitches.sort_unstable();
         let dur = beats_to_dur_quantized(length);
-        parts.push(note_or_chord_token(&pitches, &dur, velocity, &attributes));
+        parts.push(note_or_chord_token(
+            &pitches,
+            &dur,
+            velocity,
+            &attributes,
+            expression.as_ref(),
+        ));
         cursor = start + length;
     }
     if parts.is_empty() {
@@ -3442,6 +3605,7 @@ mod tests {
                             velocity: 0.8,
                             muted: false,
                             attributes: std::collections::BTreeMap::new(),
+                        expression: None,
                         },
                         Note {
                             pitch: 64,
@@ -3450,6 +3614,7 @@ mod tests {
                             velocity: 0.8,
                             muted: false,
                             attributes: std::collections::BTreeMap::new(),
+                        expression: None,
                         },
                         Note {
                             pitch: 67,
@@ -3458,6 +3623,7 @@ mod tests {
                             velocity: 0.8,
                             muted: false,
                             attributes: std::collections::BTreeMap::new(),
+                        expression: None,
                         },
                     ],
                     comment: None,
@@ -3533,6 +3699,7 @@ mod tests {
                 velocity: 0.8,
                 muted: false,
                 attributes: std::collections::BTreeMap::new(),
+            expression: None,
             })
             .collect();
     }
@@ -3606,6 +3773,7 @@ mod tests {
             velocity: 1.0,
             muted: false,
             attributes: std::collections::BTreeMap::new(),
+        expression: None,
         }];
         s.tracks.push(kick);
 
@@ -3754,6 +3922,7 @@ mod tests {
             velocity: 1.0,
             muted: false,
             attributes: std::collections::BTreeMap::new(),
+        expression: None,
         }];
         s.tracks.push(kick);
         s.buses = vec![
@@ -4419,6 +4588,44 @@ mod tests {
     }
 
     #[test]
+    fn typed_note_expression_emits_as_grouped_note_local_dsl_pipes() {
+        let expression = NoteExpression {
+            bend: Some(NoteExpressionRange {
+                from: 0.0,
+                to: 7.0,
+                curve: NoteExpressionCurve::EaseIn,
+            }),
+            vibrato: Some(PeriodicNoteExpression {
+                rate: NoteExpressionRate::Beats(0.5),
+                depth: NoteExpressionRange {
+                    from: 0.0,
+                    to: 30.0,
+                    curve: NoteExpressionCurve::EaseIn,
+                },
+            }),
+            tremolo: Some(PeriodicNoteExpression {
+                rate: NoteExpressionRate::Hz(5.0),
+                depth: NoteExpressionRange {
+                    from: 0.0,
+                    to: 0.65,
+                    curve: NoteExpressionCurve::Linear,
+                },
+            }),
+        };
+        let emitted = note_or_chord_token(
+            &[79],
+            "1",
+            DEFAULT_VELOCITY,
+            &Default::default(),
+            Some(&expression),
+        );
+        assert_eq!(
+            emitted,
+            "(G5:1 |> bend(semitones: 0..7, curve: \"ease_in\") |> vibrato(rate: 8, cents: 0..30, curve: \"ease_in\") |> tremolo(rate: 5hz, depth: 0..0.65, curve: \"linear\"))"
+        );
+    }
+
+    #[test]
     fn quantized_off_grid_duration_emits_nearest() {
         // 0.45 beats lands off the visible grid. Since sprint 563 `beats_to_dur`
         // itself heals off-lattice positives (rather than rejecting them), so the
@@ -4495,6 +4702,7 @@ mod tests {
             velocity: 0.8,
             muted: false,
             attributes: std::collections::BTreeMap::new(),
+        expression: None,
         }];
         let lace = session.to_lace().expect("off-grid note must emit, not fail");
         // The program must actually render through the real runtime.
@@ -4558,9 +4766,9 @@ mod tests {
         let mut session = three_note_session();
         let third = 1.0 / 3.0;
         session.tracks[0].clips[0].notes = vec![
-            Note { pitch: 60, start_beats: 0.0, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
-            Note { pitch: 64, start_beats: third, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
-            Note { pitch: 67, start_beats: 2.0 * third, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
+            Note { pitch: 60, start_beats: 0.0, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, },
+            Note { pitch: 64, start_beats: third, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, },
+            Note { pitch: 67, start_beats: 2.0 * third, length_beats: third, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, },
         ];
         let lace = session.to_lace().expect("emit");
         // A 1/3-beat note is a 1/12 note → emitted as the integer note `:12`
@@ -4710,6 +4918,7 @@ mod tests {
                             velocity: 0.7,
                             muted: false,
                             attributes: std::collections::BTreeMap::new(),
+                        expression: None,
                         }],
                         comment: None,
                         audio: None,
@@ -4766,6 +4975,7 @@ mod tests {
                                 velocity: 0.9,
                                 muted: false,
                                 attributes: std::collections::BTreeMap::new(),
+                            expression: None,
                             },
                             Note {
                                 pitch: 38,
@@ -4774,6 +4984,7 @@ mod tests {
                                 velocity: 0.9,
                                 muted: false,
                                 attributes: std::collections::BTreeMap::new(),
+                            expression: None,
                             },
                         ],
                         comment: None,
@@ -4940,6 +5151,7 @@ mod tests {
                             velocity: 0.8,
                             muted: false,
                             attributes: std::collections::BTreeMap::new(),
+                        expression: None,
                         }],
                         comment: None,
                         audio: None,
@@ -4965,6 +5177,7 @@ mod tests {
                             velocity: 0.8,
                             muted: false,
                             attributes: std::collections::BTreeMap::new(),
+                        expression: None,
                         }],
                         comment: None,
                         audio: None,
@@ -5082,6 +5295,7 @@ mod tests {
                             velocity: 0.8,
                             muted: false,
                             attributes: std::collections::BTreeMap::new(),
+                        expression: None,
                         }],
                         comment: None,
                         audio: None,
@@ -5107,6 +5321,7 @@ mod tests {
                             velocity: 0.8,
                             muted: false,
                             attributes: std::collections::BTreeMap::new(),
+                        expression: None,
                         }],
                         comment: None,
                         audio: None,
@@ -5156,10 +5371,10 @@ mod tests {
             color: None,
             muted: false,
             notes: vec![
-                Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
-                Note { pitch: 64, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
-                Note { pitch: 67, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
-                Note { pitch: 72, start_beats: 1.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), },
+                Note { pitch: 60, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, },
+                Note { pitch: 64, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, },
+                Note { pitch: 67, start_beats: 0.0, length_beats: 4.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, },
+                Note { pitch: 72, start_beats: 1.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, },
             ],
             comment: None,
             audio: None,
@@ -5205,6 +5420,7 @@ mod tests {
             pitch,
             velocity: 0.8,
             attributes: std::collections::BTreeMap::new(),
+        expression: None,
         };
         let lanes = allocate_voice_lanes(vec![ev(0.0, 2.0, 60), ev(1.0, 2.0, 64), ev(3.0, 1.0, 67)]);
         assert_eq!(lanes.len(), 2);
@@ -5796,7 +6012,7 @@ mod tests {
                     locked: false,
                     color: None,
                     muted: false,
-                    notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel, muted: false, attributes: std::collections::BTreeMap::new(), }],
+                    notes: vec![Note { pitch: 69, start_beats: 0.0, length_beats: 1.0, velocity: vel, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, }],
                     comment: None,
                     audio: None,
                 }],
@@ -5894,6 +6110,7 @@ mod tests {
                         velocity: 0.7,
                         muted: false,
                         attributes: std::collections::BTreeMap::new(),
+                    expression: None,
                     }],
                     comment: None,
                     audio: None,
@@ -6388,6 +6605,7 @@ mod tests {
                 velocity: 0.8,
                 muted: false,
                 attributes: std::collections::BTreeMap::new(),
+            expression: None,
             })
             .collect();
         s.tracks[0].clips[0].length_bars = 1.0;
@@ -6560,7 +6778,7 @@ mod tests {
                 start_bars: 0.0,
                 length_bars: 1.0,
                 pattern_id: None,
-                notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), }],
+                notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, }],
                 name: None,
                 transpose: 0,
                 loop_clip: false,
@@ -6578,7 +6796,7 @@ mod tests {
                 start_bars: 1.0,
                 length_bars: 1.0,
                 pattern_id: None,
-                notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), }],
+                notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, }],
                 name: None,
                 transpose: 0,
                 loop_clip: false,
@@ -6773,6 +6991,7 @@ mod tests {
             velocity: 0.8,
             muted: false,
             attributes: std::collections::BTreeMap::new(),
+        expression: None,
         }];
         session.tracks[0].clips[0].transpose = 24;
         let lace = session.to_lace().expect("emit");
@@ -6978,7 +7197,7 @@ mod tests {
             fade_in_beats: 2.0,
             fade_out_beats: 2.0,
             notes: (0..8)
-                .map(|i| Note { pitch: 60, start_beats: i as f64, length_beats: 0.5, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), })
+                .map(|i| Note { pitch: 60, start_beats: i as f64, length_beats: 0.5, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, })
                 .collect(),
             ..Default::default()
         };

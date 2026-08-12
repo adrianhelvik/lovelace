@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::gc::Gc;
 use super::{Closure, NativeFunction};
 use crate::audio::sample::SampleData;
+use crate::audio::NoteExpression;
 
 /// Unique identifier for signal nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -464,6 +465,7 @@ pub enum PatternEvent {
         offset: f64, // Offset in beats from pattern start
         #[doc = "Per-event pan override (-1..1). None = use track pan."]
         pan: Option<f64>,
+        expression: NoteExpression,
     },
     Rest {
         duration: Value,
@@ -475,6 +477,7 @@ pub enum PatternEvent {
         velocity: f64,
         offset: f64,
         pan: Option<f64>,
+        expression: NoteExpression,
     },
 }
 

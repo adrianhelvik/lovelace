@@ -143,6 +143,19 @@ pub trait Processor: Send {
         self.note_on(pitch, velocity, adsr);
     }
 
+    /// Trigger a note with structured per-note pitch/amplitude expression.
+    /// Processors that are not voice pools retain the panned-note behaviour.
+    fn note_on_expressive(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        _expression: super::scheduler::NoteExpression,
+    ) {
+        self.note_on_panned(pitch, velocity, pan, adsr);
+    }
+
     /// Release a note on this processor. Default: ignore.
     fn note_off(&mut self, _pitch: u8) {}
 

@@ -5,8 +5,12 @@ use std::rc::Rc;
 
 use super::bytecode::OpCode;
 use super::CompileError;
+use crate::audio::{
+    NoteExpression, NoteExpressionCurve, NoteExpressionRange, NoteExpressionRate,
+    PeriodicNoteExpression,
+};
 use crate::hir::{
-    BinaryOp, DefId, DefKind, DurationLiteral, HirDef, HirExpr, HirItem, HirMatchPattern,
+    BinaryOp, DefId, DefKind, DurationLiteral, HirArg, HirDef, HirExpr, HirItem, HirMatchPattern,
     HirNode, HirPattern, HirPatternElement, HirProgram, HirStmt, HirSynth, UnaryOp,
 };
 use crate::vm::value::DurationRepr;
@@ -256,9 +260,34 @@ impl Compiler {
                         // peeling the nested Transform wrapper).
                         let mut transforms_innermost_first = Vec::new();
                         let mut current = &pat.elements[0].node;
-                        while let HirPatternElement::Transform { pattern: inner, transform } = current {
-                            transforms_innermost_first.push(transform);
-                            current = &inner.node;
+                        let mut followed_references = HashSet::new();
+                        loop {
+                            if let HirPatternElement::Transform { pattern: inner, transform } = current {
+                                transforms_innermost_first.push(transform);
+                                current = &inner.node;
+                                continue;
+                            }
+                            // A transformed pattern can itself reference another
+                            // transformed pattern (`p |> swing`, then `ps |>
+                            // quantize`). Inline that single-element pipeline so
+                            // neither layer is dropped at the reference boundary.
+                            let HirPatternElement::Reference(id) = current else {
+                                break;
+                            };
+                            if !followed_references.insert(*id) {
+                                break;
+                            }
+                            let Some(DefKind::Pattern(target)) =
+                                program.defs.get(id).map(|def| &def.kind)
+                            else {
+                                break;
+                            };
+                            if target.elements.len() != 1
+                                || !matches!(target.elements[0].node, HirPatternElement::Transform { .. })
+                            {
+                                break;
+                            }
+                            current = &target.elements[0].node;
                         }
                         // `current` is now the innermost non-Transform element.
                         // `transforms_innermost_first` holds transforms outermost-first
@@ -266,20 +295,38 @@ impl Compiler {
                         // We need them innermost-first for correct application order:
                         transforms_innermost_first.reverse();
 
+                        // Note-local expression is compiled into each event;
+                        // ordinary transforms still operate on the completed
+                        // Pattern value. Partitioning the same source-ordered
+                        // chain preserves both instead of letting the presence
+                        // of bend/vibrato/tremolo disable transpose, swing, etc.
+                        let mut expression = NoteExpression::default();
+                        let mut pattern_transforms = Vec::new();
+                        for transform in transforms_innermost_first {
+                            if let Some(next) =
+                                self.with_note_transform(expression, &transform.node, program)
+                            {
+                                expression = next;
+                            } else {
+                                pattern_transforms.push(transform);
+                            }
+                        }
+
                         self.expanding_patterns.insert(def.id);
                         let mut current_offset = 0.0;
-                        let inner_count = self.compile_pattern_element(
+                        let inner_count = self.compile_pattern_element_with_expression(
                             current,
                             &mut current_offset,
                             program,
                             line,
+                            expression,
                         )?;
                         self.expanding_patterns.remove(&def.id);
                         self.emit_byte(OpCode::MakePattern as u8, line);
                         self.emit_u16(inner_count as u16, line);
 
                         // Apply each transform layer in order (innermost first).
-                        for transform in transforms_innermost_first {
+                        for transform in pattern_transforms {
                             self.compile_expr(&transform.node, line)?;
                             self.emit_byte(OpCode::Arrow as u8, line);
                         }
@@ -1973,6 +2020,210 @@ impl Compiler {
     // Music construct compilation
     // =========================================================================
 
+    fn literal_number(&self, expr: &HirExpr, program: &HirProgram) -> Option<f32> {
+        match expr {
+            HirExpr::Int(v) => Some(*v as f32),
+            HirExpr::Float(v) => Some(*v as f32),
+            HirExpr::Var(id) => match &program.defs.get(id)?.kind {
+                DefKind::Const(value) => self.literal_number(&value.node, program),
+                _ => None,
+            },
+            HirExpr::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => self.literal_number(&operand.node, program).map(|v| -v),
+            HirExpr::Binary { op, left, right } => {
+                let left = self.literal_number(&left.node, program)?;
+                let right = self.literal_number(&right.node, program)?;
+                match op {
+                    BinaryOp::Add => Some(left + right),
+                    BinaryOp::Sub => Some(left - right),
+                    BinaryOp::Mul => Some(left * right),
+                    BinaryOp::Div if right != 0.0 => Some(left / right),
+                    BinaryOp::Mod if right != 0.0 => Some(left % right),
+                    BinaryOp::Pow => Some(left.powf(right)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn literal_range(&self, expr: &HirExpr, program: &HirProgram) -> Option<(f32, f32)> {
+        match expr {
+            HirExpr::Range { start, end, .. } => Some((
+                self.literal_number(&start.node, program)?,
+                self.literal_number(&end.node, program)?,
+            )),
+            HirExpr::Var(id) => match &program.defs.get(id)?.kind {
+                DefKind::Const(value) => self.literal_range(&value.node, program),
+                _ => None,
+            },
+            _ => self.literal_number(expr, program).map(|v| (v, v)),
+        }
+    }
+
+    fn note_arg<'a>(args: &'a [HirArg], name: &str, positional: usize) -> Option<&'a HirExpr> {
+        args.iter()
+            .find(|arg| arg.name.as_deref() == Some(name))
+            .or_else(|| args.iter().filter(|arg| arg.name.is_none()).nth(positional))
+            .map(|arg| &arg.value.node)
+    }
+
+    fn note_curve(&self, expr: Option<&HirExpr>, program: &HirProgram) -> NoteExpressionCurve {
+        match expr {
+            Some(HirExpr::String(name)) => match name.as_str() {
+                "ease_in" | "exponential" => NoteExpressionCurve::EaseIn,
+                "ease_out" | "logarithmic" => NoteExpressionCurve::EaseOut,
+                "ease_in_out" | "smooth" => NoteExpressionCurve::EaseInOut,
+                _ => NoteExpressionCurve::Linear,
+            },
+            Some(HirExpr::Var(id)) => match program.defs.get(id).map(|d| &d.kind) {
+                Some(DefKind::Const(value)) => self.note_curve(Some(&value.node), program),
+                _ => NoteExpressionCurve::Linear,
+            },
+            _ => NoteExpressionCurve::Linear,
+        }
+    }
+
+    fn note_rate(&self, expr: Option<&HirExpr>, program: &HirProgram) -> NoteExpressionRate {
+        match expr {
+            Some(HirExpr::Frequency(hz)) => NoteExpressionRate::Hertz(*hz as f32),
+            Some(HirExpr::Duration(_)) | Some(HirExpr::Ratio { .. }) => {
+                NoteExpressionRate::Beats(self.estimate_note_rate_beats(expr.unwrap(), program).max(1e-4))
+            }
+            Some(HirExpr::Var(id)) => match program.defs.get(id).map(|d| &d.kind) {
+                Some(DefKind::Const(value)) => self.note_rate(Some(&value.node), program),
+                _ => NoteExpressionRate::default(),
+            },
+            Some(other) => NoteExpressionRate::Hertz(
+                self.literal_number(other, program).unwrap_or(5.0),
+            ),
+            None => NoteExpressionRate::Beats(0.5),
+        }
+    }
+
+    fn estimate_note_rate_beats(&self, expr: &HirExpr, program: &HirProgram) -> f32 {
+        match expr {
+            HirExpr::Duration(DurationLiteral::Beats(v)) => *v as f32,
+            HirExpr::Duration(DurationLiteral::Bars(v)) => (*v * 4.0) as f32,
+            HirExpr::Duration(DurationLiteral::Seconds(v)) => (v * 2.0) as f32,
+            HirExpr::Duration(DurationLiteral::Milliseconds(v)) => (v / 500.0) as f32,
+            HirExpr::Ratio { num, denom } if *denom != 0 => {
+                (4.0 * *num as f64 / *denom as f64) as f32
+            }
+            HirExpr::Var(id) => match program.defs.get(id).map(|d| &d.kind) {
+                Some(DefKind::Const(value)) => self.estimate_note_rate_beats(&value.node, program),
+                _ => 0.5,
+            },
+            _ => 0.5,
+        }
+    }
+
+    fn note_transform_name(&self, transform: &HirExpr, program: &HirProgram) -> Option<String> {
+        let HirExpr::Call { callee, .. } = transform else {
+            return None;
+        };
+        match &callee.node {
+            HirExpr::Var(id) => program
+                .defs
+                .get(id)
+                .map(|def| def.name.clone())
+                .or_else(|| self.builtin_names.get(id).cloned()),
+            HirExpr::ModRef(name) => Some(name.clone()),
+            _ => None,
+        }
+    }
+
+    fn with_note_transform(
+        &self,
+        mut expression: NoteExpression,
+        transform: &HirExpr,
+        program: &HirProgram,
+    ) -> Option<NoteExpression> {
+        let HirExpr::Call { args, .. } = transform else {
+            return None;
+        };
+        let name = self.note_transform_name(transform, program)?;
+        let curve = self.note_curve(Self::note_arg(args, "curve", usize::MAX), program);
+
+        match name.as_str() {
+            "bend" => {
+                let (from, to) = Self::note_arg(args, "semitones", 0)
+                    .and_then(|value| self.literal_range(value, program))
+                    .unwrap_or((0.0, 0.0));
+                expression.bend = Some(NoteExpressionRange { from, to, curve });
+            }
+            "vibrato" => {
+                let (from, to) = Self::note_arg(args, "cents", 1)
+                    .and_then(|value| self.literal_range(value, program))
+                    .unwrap_or((0.0, 25.0));
+                expression.vibrato = Some(PeriodicNoteExpression {
+                    rate: self.note_rate(Self::note_arg(args, "rate", 0), program),
+                    depth: NoteExpressionRange { from, to, curve },
+                });
+            }
+            "tremolo" => {
+                let (from, to) = Self::note_arg(args, "depth", 1)
+                    .and_then(|value| self.literal_range(value, program))
+                    .unwrap_or((0.0, 0.5));
+                expression.tremolo = Some(PeriodicNoteExpression {
+                    rate: self.note_rate(Self::note_arg(args, "rate", 0), program),
+                    depth: NoteExpressionRange {
+                        from: from.clamp(0.0, 1.0),
+                        to: to.clamp(0.0, 1.0),
+                        curve,
+                    },
+                });
+            }
+            _ => return None,
+        }
+        Some(expression)
+    }
+
+    fn emit_note_expression_pairs(&mut self, expression: NoteExpression, line: u32) -> usize {
+        let mut count = 0;
+        let mut emit = |this: &mut Self, key: &str, value: f64| {
+            let key_idx = this.add_string_constant(key);
+            this.emit_const(key_idx, line);
+            let value_idx = this.chunk.add_constant(Value::Float(value));
+            this.emit_const(value_idx, line);
+            count += 1;
+        };
+        let curve_code = |curve: NoteExpressionCurve| match curve {
+            NoteExpressionCurve::Linear => 0.0,
+            NoteExpressionCurve::EaseIn => 1.0,
+            NoteExpressionCurve::EaseOut => 2.0,
+            NoteExpressionCurve::EaseInOut => 3.0,
+        };
+
+        if let Some(bend) = expression.bend {
+            emit(self, "bend_from", bend.from as f64);
+            emit(self, "bend_to", bend.to as f64);
+            emit(self, "bend_curve", curve_code(bend.curve));
+        }
+        for (prefix, periodic) in [
+            ("vibrato", expression.vibrato),
+            ("tremolo", expression.tremolo),
+        ] {
+            let Some(periodic) = periodic else { continue };
+            match periodic.rate {
+                NoteExpressionRate::Beats(v) => {
+                    emit(self, &format!("{prefix}_rate_beats"), v as f64)
+                }
+                NoteExpressionRate::Hertz(v) => emit(self, &format!("{prefix}_rate_hz"), v as f64),
+            }
+            emit(self, &format!("{prefix}_from"), periodic.depth.from as f64);
+            emit(self, &format!("{prefix}_to"), periodic.depth.to as f64);
+            emit(
+                self,
+                &format!("{prefix}_curve"),
+                curve_code(periodic.depth.curve),
+            );
+        }
+        count
+    }
+
     /// Compile a pattern definition to bytecode.
     /// Returns the number of events compiled.
     fn compile_pattern(
@@ -2001,6 +2252,23 @@ impl Compiler {
         current_offset: &mut f64,
         program: &HirProgram,
         line: u32,
+    ) -> Result<usize, CompileError> {
+        self.compile_pattern_element_with_expression(
+            element,
+            current_offset,
+            program,
+            line,
+            NoteExpression::default(),
+        )
+    }
+
+    fn compile_pattern_element_with_expression(
+        &mut self,
+        element: &HirPatternElement,
+        current_offset: &mut f64,
+        program: &HirProgram,
+        line: u32,
+        expression: NoteExpression,
     ) -> Result<usize, CompileError> {
         match element {
             HirPatternElement::Note {
@@ -2037,7 +2305,15 @@ impl Compiler {
                 // Extract per-note pan from the note's attribute map, if present.
                 // e.g. `A4:2(pan: -0.8)` sets pan=-0.8 for just this note.
                 let pan = attributes.get("pan");
-                self.emit_note_event_with_pan(actual_pitch, actual_duration, velocity, current_offset, line, pan)?;
+                self.emit_note_event_with_pan(
+                    actual_pitch,
+                    actual_duration,
+                    velocity,
+                    current_offset,
+                    line,
+                    pan,
+                    expression,
+                )?;
                 *current_offset += self.estimate_duration_beats_from_expr(actual_duration);
                 Ok(1)
             }
@@ -2115,7 +2391,7 @@ impl Compiler {
 
                 // Per-chord pan attribute: `[E4 G4]:2(pan: -0.5)` places the
                 // entire chord in the L channel.
-                let num_pairs = if let Some(pan_node) = attributes.get("pan") {
+                let mut num_pairs = if let Some(pan_node) = attributes.get("pan") {
                     let pan_key = self.add_string_constant("pan");
                     self.emit_const(pan_key, line);
                     self.compile_expr(&pan_node.node, pan_node.span.start.line)?;
@@ -2124,8 +2400,10 @@ impl Compiler {
                     4
                 };
 
+                num_pairs += self.emit_note_expression_pairs(expression, line);
+
                 self.emit_byte(OpCode::MakeObject as u8, line);
-                self.emit_u16(num_pairs, line);
+                self.emit_u16(num_pairs as u16, line);
 
                 *current_offset += self.estimate_duration_beats(&duration.node);
 
@@ -2138,8 +2416,13 @@ impl Compiler {
             HirPatternElement::Sequence(elements) => {
                 let mut count = 0;
                 for elem in elements {
-                    count +=
-                        self.compile_pattern_element(&elem.node, current_offset, program, line)?;
+                    count += self.compile_pattern_element_with_expression(
+                        &elem.node,
+                        current_offset,
+                        program,
+                        line,
+                        expression,
+                    )?;
                 }
                 Ok(count)
             }
@@ -2152,8 +2435,13 @@ impl Compiler {
                 for elem in elements {
                     let elem_start = start_offset;
                     *current_offset = elem_start;
-                    count +=
-                        self.compile_pattern_element(&elem.node, current_offset, program, line)?;
+                    count += self.compile_pattern_element_with_expression(
+                        &elem.node,
+                        current_offset,
+                        program,
+                        line,
+                        expression,
+                    )?;
                     if *current_offset > max_end {
                         max_end = *current_offset;
                     }
@@ -2183,11 +2471,12 @@ impl Compiler {
                     Some(DefKind::Pattern(target)) => {
                         let mut count = 0;
                         for elem in &target.elements {
-                            count += self.compile_pattern_element(
+                            count += self.compile_pattern_element_with_expression(
                                 &elem.node,
                                 current_offset,
                                 program,
                                 line,
+                                expression,
                             )?;
                         }
                         Ok(count)
@@ -2205,10 +2494,21 @@ impl Compiler {
                 result
             }
 
-            HirPatternElement::Transform { pattern, transform: _ } => {
-                // Transforms would modify pattern elements
-                // For now, just compile the base pattern
-                self.compile_pattern_element(&pattern.node, current_offset, program, line)
+            HirPatternElement::Transform { pattern, transform } => {
+                let Some(next) =
+                    self.with_note_transform(expression, &transform.node, program)
+                else {
+                    return Err(CompileError::new(
+                        "a pattern-wide transform cannot be nested inside a sequence; group the complete pattern pipeline instead",
+                    ));
+                };
+                self.compile_pattern_element_with_expression(
+                    &pattern.node,
+                    current_offset,
+                    program,
+                    line,
+                    next,
+                )
             }
 
             HirPatternElement::DrumHit {
@@ -2312,7 +2612,15 @@ impl Compiler {
         current_offset: &f64,
         line: u32,
     ) -> Result<(), CompileError> {
-        self.emit_note_event_with_pan(pitch, duration, velocity, current_offset, line, None)
+        self.emit_note_event_with_pan(
+            pitch,
+            duration,
+            velocity,
+            current_offset,
+            line,
+            None,
+            NoteExpression::default(),
+        )
     }
 
     /// Emit a single note event object, with an optional per-note pan override.
@@ -2328,6 +2636,7 @@ impl Compiler {
         current_offset: &f64,
         line: u32,
         pan: Option<&HirNode<HirExpr>>,
+        expression: NoteExpression,
     ) -> Result<(), CompileError> {
         // Push key-value pairs for the note object
         let pitch_key = self.add_string_constant("pitch");
@@ -2352,7 +2661,7 @@ impl Compiler {
         let offset_idx = self.chunk.add_constant(Value::Float(*current_offset));
         self.emit_const(offset_idx, line);
 
-        let num_pairs = if let Some(pan_node) = pan {
+        let mut num_pairs = if let Some(pan_node) = pan {
             let pan_key = self.add_string_constant("pan");
             self.emit_const(pan_key, line);
             self.compile_expr(&pan_node.node, pan_node.span.start.line)?;
@@ -2361,8 +2670,10 @@ impl Compiler {
             4
         };
 
+        num_pairs += self.emit_note_expression_pairs(expression, line);
+
         self.emit_byte(OpCode::MakeObject as u8, line);
-        self.emit_u16(num_pairs, line);
+        self.emit_u16(num_pairs as u16, line);
 
         Ok(())
     }

@@ -20,7 +20,8 @@ pub use ducker::Ducker;
 pub use graph::{NodeId, ProcessContext, Processor,SignalGraph, SignalNode, VelGain};
 pub use modulation::{Lfo, LfoShape, ModParam, ModulatedProcessor, ModulationRegistry};
 pub use sample::{SampleData, SampleError, SharedSampleData};
-pub use scheduler::{ MusicalEvent, NoteTemplate, ScheduledEvent,Scheduler};
+pub use scheduler::{MusicalEvent, NoteExpression, NoteExpressionCurve, NoteExpressionRange,
+    NoteExpressionRate, NoteTemplate, PeriodicNoteExpression, ScheduledEvent, Scheduler};
 pub use synth_voice::{SynthVoicePool, VoicePoolNode};
 pub use voice::{ Voice, VoiceId,VoiceManager, Waveform};
 
@@ -1268,7 +1269,7 @@ impl AudioEngine {
 
     fn handle_event(&mut self, event: ScheduledEvent) {
         match event.event {
-            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env, pan, } => {
+            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env, pan, expression, } => {
                 let track_idx = track_id.and_then(|tid| self.track_indices.get(&tid).copied());
                 let voice_node = track_idx
                     .and_then(|idx| self.tracks.get(idx))
@@ -1309,7 +1310,7 @@ impl AudioEngine {
                     // Processor trait so the graph (not the engine) owns the pool.
                     let note_pan = if per_voice_pan { pan.unwrap_or(0.0) } else { 0.0 };
                     if let Some(node) = self.graph.get_node_mut(node_id) {
-                        node.processor.note_on_panned(pitch, velocity, note_pan, adsr);
+                        node.processor.note_on_expressive(pitch, velocity, note_pan, adsr, expression);
                     }
                 } else {
                     // Route to the VoiceManager
@@ -1329,7 +1330,8 @@ impl AudioEngine {
                             v.pitch_env = Some((start_hz, end_hz, (decay_sec * sr) as u64));
                         }
                     }
-                    self.voices.note_on(voice, pitch, velocity);
+                    self.voices
+                        .note_on_expressive(voice, pitch, velocity, expression);
                 }
             }
             MusicalEvent::NoteOff { voice, pitch, track_id, } => {
@@ -1408,6 +1410,7 @@ impl AudioEngine {
                 track_id: template.track_id,
                 pitch_env: template.pitch_env,
                 pan: Some(pan),
+                expression: NoteExpression::default(),
             },
         });
         handle
@@ -1500,7 +1503,39 @@ impl AudioEngine {
         pitch_env: Option<(f64, f64, f64)>,
         pan: Option<f32>,
     ) -> VoiceId {
+        self.schedule_note_expressive(
+            pitch,
+            velocity,
+            start_time,
+            duration_samples,
+            waveform,
+            adsr,
+            track_id,
+            pitch_env,
+            pan,
+            NoteExpression::default(),
+        )
+    }
+
+    /// Schedule a note with a per-voice expression gesture. The duration is
+    /// copied into the expression so normalized ranges follow note resizing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn schedule_note_expressive(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        start_time: u64,
+        duration_samples: u64,
+        waveform: Waveform,
+        adsr: Option<(f64, f64, f32, f64)>,
+        track_id: Option<u32>,
+        pitch_env: Option<(f64, f64, f64)>,
+        pan: Option<f32>,
+        mut expression: NoteExpression,
+    ) -> VoiceId {
         let voice_id = self.voices.allocate();
+        expression.duration_samples = duration_samples;
+        expression.tempo_bpm = self.tempo;
 
         self.scheduler.schedule(ScheduledEvent {
             time_samples: start_time,
@@ -1513,6 +1548,7 @@ impl AudioEngine {
                 track_id,
                 pitch_env,
                 pan,
+                expression,
             },
         });
 

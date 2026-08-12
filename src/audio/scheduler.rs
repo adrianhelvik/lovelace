@@ -8,6 +8,89 @@ use std::collections::BinaryHeap;
 
 use super::voice::{VoiceId, Waveform};
 
+/// Easing used by a note-local expression range. Values are intentionally
+/// compact/copyable because every scheduled note carries one by value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NoteExpressionCurve {
+    #[default]
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+}
+
+impl NoteExpressionCurve {
+    #[inline]
+    pub fn apply(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => t,
+            Self::EaseIn => t * t,
+            Self::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
+            Self::EaseInOut => t * t * (3.0 - 2.0 * t),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct NoteExpressionRange {
+    pub from: f32,
+    pub to: f32,
+    pub curve: NoteExpressionCurve,
+}
+
+impl NoteExpressionRange {
+    #[inline]
+    pub fn at(self, progress: f32) -> f32 {
+        self.from + (self.to - self.from) * self.curve.apply(progress)
+    }
+}
+
+/// A modulation cycle can follow song tempo (period measured in beats) or use
+/// an absolute Hertz rate. The DAW defaults to beat-sync; hand-authored Lace
+/// can use either `1/8` or `5hz`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NoteExpressionRate {
+    Beats(f32),
+    Hertz(f32),
+}
+
+impl Default for NoteExpressionRate {
+    fn default() -> Self {
+        Self::Beats(0.5)
+    }
+}
+
+impl NoteExpressionRate {
+    #[inline]
+    pub fn hz(self, tempo: f64) -> f32 {
+        match self {
+            Self::Beats(period) => (tempo.max(1.0) as f32 / 60.0) / period.max(1e-4),
+            Self::Hertz(hz) => hz.max(0.01),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PeriodicNoteExpression {
+    pub rate: NoteExpressionRate,
+    pub depth: NoteExpressionRange,
+}
+
+/// Structured expression carried from a pattern event into one synth voice.
+/// `duration_samples` is filled by the scheduler so all ranges normalize to
+/// the note's current length and survive piano-roll resizing. `tempo_bpm` is
+/// captured at scheduling time, so beat-synced gestures retain the tempo of
+/// their section after the VM restores the song-level context.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct NoteExpression {
+    pub bend: Option<NoteExpressionRange>,
+    pub vibrato: Option<PeriodicNoteExpression>,
+    pub tremolo: Option<PeriodicNoteExpression>,
+    pub duration_samples: u64,
+    pub tempo_bpm: f64,
+}
+
 /// Copyable routing and synthesis settings for triggering a note outside the
 /// scheduled timeline.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -92,6 +175,8 @@ pub enum MusicalEvent {
         /// sprint 369 — populated when the pan pattern transform was
         /// driven by a curve so each onset has its own pan value).
         pan: Option<f32>,
+        /// Per-voice pitch/amplitude gesture authored on this note.
+        expression: NoteExpression,
     },
     /// End a note.
     NoteOff {
@@ -222,6 +307,11 @@ impl Scheduler {
                 track_id,
                 pitch_env: None,
                 pan: None,
+                expression: NoteExpression {
+                    duration_samples,
+                    tempo_bpm: self.tempo,
+                    ..NoteExpression::default()
+                },
             },
         });
 
@@ -429,6 +519,7 @@ mod tests {
                 track_id: None,
                 pitch_env: None,
                 pan: None,
+                expression: NoteExpression::default(),
             },
         });
 
@@ -511,6 +602,7 @@ mod tests {
                     track_id: template.track_id,
                     pitch_env: template.pitch_env,
                     pan: None,
+                    expression: NoteExpression::default(),
                 },
             });
         }

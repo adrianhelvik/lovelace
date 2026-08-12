@@ -8,6 +8,32 @@ export interface WavPeaks {
   right: number[] | null;
 }
 
+export type NoteExpressionCurve = "linear" | "ease_in" | "ease_out" | "ease_in_out";
+
+export type NoteExpressionRate =
+  | { kind: "beats"; value: number }
+  | { kind: "hz"; value: number };
+
+export interface NoteExpressionRange {
+  from: number;
+  to: number;
+  curve: NoteExpressionCurve;
+}
+
+export interface PeriodicNoteExpression {
+  rate: NoteExpressionRate;
+  depth: NoteExpressionRange;
+}
+
+/** Typed, runtime-honoured gestures local to one note. This is deliberately
+ * separate from the open attribute map: expression must be discoverable in
+ * the GUI and must never collide with an authored custom attribute. */
+export interface NoteExpression {
+  bend?: NoteExpressionRange;
+  vibrato?: PeriodicNoteExpression;
+  tremolo?: PeriodicNoteExpression;
+}
+
 export interface Note {
   pitch: number;
   start_beats: number;
@@ -22,6 +48,8 @@ export interface Note {
    *  authored intent. This map holds the *non-velocity* numeric attributes so
    *  they round-trip. Mirrors the Rust `BTreeMap<String, f64>`. */
   attributes?: Record<string, number>;
+  /** Pitch and amplitude gestures that play over this note's own lifetime. */
+  expression?: NoteExpression;
 }
 
 export interface Clip {

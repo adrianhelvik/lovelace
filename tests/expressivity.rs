@@ -35,6 +35,193 @@ fn rms_window(samples: &[f32], sample_rate: f64, start_sec: f64, end_sec: f64) -
     rms(&samples[start..end])
 }
 
+fn positive_crossing_hz(samples: &[f32], sample_rate: f64, start_sec: f64, end_sec: f64) -> f64 {
+    let start = (start_sec * sample_rate) as usize;
+    let end = ((end_sec * sample_rate) as usize).min(samples.len());
+    if start + 1 >= end {
+        return 0.0;
+    }
+    let crossings = samples[start..end]
+        .windows(2)
+        .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+        .count();
+    crossings as f64 / ((end - start) as f64 / sample_rate)
+}
+
+#[test]
+fn note_local_bend_rises_over_the_note_lifetime() {
+    let source = r#"
+        synth s = sine(@pitch)
+        pattern p = { A4:1/2 |> bend(semitones: 0..12, curve: "linear") }
+        track t { s plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let samples = render(source, 1.1);
+    let early = positive_crossing_hz(&samples, 44100.0, 0.12, 0.28);
+    let late = positive_crossing_hz(&samples, 44100.0, 0.78, 0.94);
+    assert!(
+        early > 400.0,
+        "bend start should remain near A4, got {early:.1}Hz"
+    );
+    assert!(
+        late > early * 1.55,
+        "bend should rise materially: {early:.1}Hz -> {late:.1}Hz"
+    );
+}
+
+#[test]
+fn note_local_tremolo_depth_can_grow() {
+    let source = r#"
+        synth s = sine(@pitch)
+        pattern p = { A4:1bars |> tremolo(rate: 1/8, depth: 0..1, curve: "linear") }
+        track t { s plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let samples = render(source, 2.0);
+    let early = rms_window(&samples, 44100.0, 0.25, 0.45);
+    let late = rms_window(&samples, 44100.0, 1.65, 1.85);
+    assert!(
+        early > late * 1.2,
+        "growing tremolo should reduce late RMS: early={early:.5}, late={late:.5}"
+    );
+}
+
+#[test]
+fn note_local_vibrato_is_true_voice_pitch_modulation() {
+    let dry = render(
+        r#"
+        synth s = sine(@pitch)
+        pattern p = { A4:1/2 }
+        track t { s plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+        "#,
+        1.0,
+    );
+    let expressive = render(
+        r#"
+        synth s = sine(@pitch)
+        pattern p = { A4:1/2 |> vibrato(rate: 6hz, cents: 0..80, curve: "ease_in") }
+        track t { s plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+        "#,
+        1.0,
+    );
+    let mean_difference = dry
+        .iter()
+        .zip(&expressive)
+        .map(|(a, b)| (*a as f64 - *b as f64).abs())
+        .sum::<f64>()
+        / dry.len().min(expressive.len()) as f64;
+    assert!(
+        mean_difference > 0.01,
+        "voice-local vibrato must change oscillator pitch, diff={mean_difference:.6}"
+    );
+}
+
+#[test]
+fn grouped_expression_stays_on_exactly_one_note() {
+    let source = r#"
+        synth s = sine(@pitch)
+        pattern p = { (A4:1/4 |> bend(semitones: 0..12)) >> A4:1/4 }
+        track t { s plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let samples = render(source, 1.0);
+    let first_late = positive_crossing_hz(&samples, 44100.0, 0.35, 0.47);
+    let second_early = positive_crossing_hz(&samples, 44100.0, 0.58, 0.72);
+    assert!(first_late > 700.0, "first note should bend upward, got {first_late:.1}Hz");
+    assert!(
+        (second_early - 440.0).abs() < 35.0,
+        "following note must remain dry, got {second_early:.1}Hz"
+    );
+}
+
+#[test]
+fn note_expression_composes_with_pattern_transforms_and_constants() {
+    let source = r#"
+        const OCTAVE = 12
+        const BEND_TOP = 7
+        synth s = sine(@pitch)
+        pattern base = { A4:1/2 }
+        pattern p = base |> transpose(OCTAVE) |> bend(semitones: 0..BEND_TOP, curve: "linear")
+        track t { s plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let samples = render(source, 1.0);
+    let early = positive_crossing_hz(&samples, 44100.0, 0.10, 0.24);
+    let late = positive_crossing_hz(&samples, 44100.0, 0.78, 0.92);
+    assert!(early > 820.0, "transpose must survive beside expression, got {early:.1}Hz");
+    assert!(late > early * 1.3, "constant-driven bend must still rise: {early:.1} -> {late:.1}Hz");
+}
+
+#[test]
+fn beat_synced_expression_retains_section_tempo() {
+    let section_override = r#"
+        synth s = sine(@pitch)
+        pattern p = { A4:1 |> tremolo(rate: 1/4, depth: 1..1) }
+        track t { s plays p }
+        section sec { ctx tempo = 60; t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+    "#;
+    let song_tempo = r#"
+        synth s = sine(@pitch)
+        pattern p = { A4:1 |> tremolo(rate: 1/4, depth: 1..1) }
+        track t { s plays p }
+        section sec { t }
+        song so { ctx tempo = 60; sec }
+        play(so)
+    "#;
+    assert_eq!(
+        render(section_override, 2.0),
+        render(song_tempo, 2.0),
+        "a beat-synced voice must use the tempo active when its section was scheduled"
+    );
+}
+
+#[test]
+fn drum_voice_path_honours_note_expression() {
+    let dry = render(
+        r#"
+        pattern p = { C2:1/4 }
+        track t { kick(0.5) plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+        "#,
+        0.5,
+    );
+    let expressive = render(
+        r#"
+        pattern p = { C2:1/4 |> bend(semitones: 0..12) |> tremolo(rate: 8hz, depth: 1..1) }
+        track t { kick(0.5) plays p }
+        section sec { t }
+        song so { ctx tempo = 120; sec }
+        play(so)
+        "#,
+        0.5,
+    );
+    let difference = dry
+        .iter()
+        .zip(&expressive)
+        .map(|(a, b)| (*a as f64 - *b as f64).abs())
+        .sum::<f64>()
+        / dry.len().min(expressive.len()) as f64;
+    assert!(difference > 0.001, "drum/legacy voices must honor expression, diff={difference:.6}");
+}
+
 #[test]
 fn filter_key_tracking_named_args_match_positional_form() {
     let positional = r#"

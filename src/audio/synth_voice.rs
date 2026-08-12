@@ -5,6 +5,7 @@
 
 use super::buffer::BufferPool;
 use super::graph::{Processor, ProcessContext};
+use super::scheduler::NoteExpression;
 
 /// Constant-power pan law used to place a *mono* voice in the stereo field.
 ///
@@ -81,6 +82,8 @@ pub struct SynthVoice {
     release_start_level: f32,
     /// Current signed pitch-bend offset in semitones.
     pitch_bend_semitones: f32,
+    /// Note-local bend/vibrato/tremolo, reset independently for every voice.
+    note_expression: NoteExpression,
 }
 
 impl SynthVoice {
@@ -122,11 +125,20 @@ impl SynthVoice {
             sustain_level: 0.7,
             release_start_level: 0.0,
             pitch_bend_semitones: 0.0,
+            note_expression: NoteExpression::default(),
         })
     }
 
     /// Trigger a note on this voice, optionally overriding the ADSR envelope.
-    fn note_on(&mut self, pitch: u8, velocity: f64, pan: f32, adsr: Option<(f64, f64, f32, f64)>, sample_rate: f64) {
+    fn note_on(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        sample_rate: f64,
+        expression: NoteExpression,
+    ) {
         self.pitch = pitch;
         self.velocity = velocity;
         self.pan = pan.clamp(-1.0, 1.0);
@@ -134,6 +146,7 @@ impl SynthVoice {
         self.age = 0;
         self.release_time = 0;
         self.active = true;
+        self.note_expression = expression;
 
         // Apply ADSR if provided
         if let Some((attack, decay, sustain, release)) = adsr {
@@ -219,6 +232,64 @@ impl SynthVoice {
         }
     }
 
+    #[inline]
+    fn expression_progress(&self, sample_offset: u64) -> f32 {
+        if self.note_expression.duration_samples == 0 {
+            0.0
+        } else {
+            ((self.age + sample_offset) as f64 / self.note_expression.duration_samples as f64)
+                .clamp(0.0, 1.0) as f32
+        }
+    }
+
+    #[inline]
+    fn expression_cycles(&self, rate_hz: f32, sample_offset: u64, sample_rate: f64) -> f32 {
+        (self.age + sample_offset) as f32 * rate_hz / sample_rate.max(1.0) as f32
+    }
+
+    fn expression_pitch_offset(&self, sample_offset: u64, ctx: &ProcessContext) -> f32 {
+        let progress = self.expression_progress(sample_offset);
+        let bend = self
+            .note_expression
+            .bend
+            .map(|v| v.at(progress))
+            .unwrap_or(0.0);
+        let vibrato = self
+            .note_expression
+            .vibrato
+            .map(|v| {
+                let tempo = if self.note_expression.tempo_bpm > 0.0 {
+                    self.note_expression.tempo_bpm
+                } else {
+                    ctx.tempo
+                };
+                let hz = v.rate.hz(tempo);
+                let phase = self.expression_cycles(hz, sample_offset, ctx.sample_rate)
+                    * std::f32::consts::TAU;
+                v.depth.at(progress) * 0.01 * phase.sin()
+            })
+            .unwrap_or(0.0);
+        self.pitch_bend_semitones + bend + vibrato
+    }
+
+    fn tremolo_gain(&self, sample_offset: u64, ctx: &ProcessContext) -> f32 {
+        let Some(tremolo) = self.note_expression.tremolo else {
+            return 1.0;
+        };
+        let progress = self.expression_progress(sample_offset);
+        let depth = tremolo.depth.at(progress).clamp(0.0, 1.0);
+        let tempo = if self.note_expression.tempo_bpm > 0.0 {
+            self.note_expression.tempo_bpm
+        } else {
+            ctx.tempo
+        };
+        let phase =
+            self.expression_cycles(tremolo.rate.hz(tempo), sample_offset, ctx.sample_rate)
+                * std::f32::consts::TAU;
+        let lfo = 0.5 * (1.0 + phase.sin());
+        (1.0 - depth) + depth * lfo
+    }
+
     /// Process this voice for one block, *accumulating* its panned output into
     /// the pool's L/R mix buffers.
     ///
@@ -232,6 +303,22 @@ impl SynthVoice {
 
         if !self.active {
             return;
+        }
+
+        // Bend and vibrato are voice-local oscillator modulation, not a
+        // delay-line insert. Updating at the audio block boundary keeps the
+        // cloned chain architecture allocation-free while remaining smooth at
+        // the engine's ~5 ms blocks.
+        if self.note_expression.bend.is_some() || self.note_expression.vibrato.is_some() {
+            let semitones = self.expression_pitch_offset(0, ctx);
+            let freq = 440.0 * 2.0_f64.powf((self.pitch as f64 - 69.0 + semitones as f64) / 12.0);
+            if let Some(osc) = self.chain.first_mut() {
+                osc.set_param("freq", freq as f32);
+            }
+            let note = self.pitch as f32 + semitones;
+            for proc in self.chain.iter_mut() {
+                proc.set_param("note", note);
+            }
         }
 
         // Push the current amp-envelope level into the chain so envelope-tracking
@@ -265,7 +352,10 @@ impl SynthVoice {
             let (bal_l, bal_r) = stereo_balance(self.pan);
             let n = frames.min(out_l.len()).min(out_r.len());
             for i in 0..n {
-                let env = self.envelope(i as u64) * self.velocity as f32 * 0.3;
+                let env = self.envelope(i as u64)
+                    * self.tremolo_gain(i as u64, ctx)
+                    * self.velocity as f32
+                    * 0.3;
                 let l = self.stereo_scratch[i * 2] * env * bal_l;
                 let r = self.stereo_scratch[i * 2 + 1] * env * bal_r;
                 out_l[i] += l;
@@ -300,7 +390,7 @@ impl SynthVoice {
             let (pan_l, pan_r) = constant_power_pan(self.pan);
             let n = block_size.min(out_l.len()).min(out_r.len());
             for i in 0..n {
-                let env = self.envelope(i as u64);
+                let env = self.envelope(i as u64) * self.tremolo_gain(i as u64, ctx);
                 let sample = chain_output.get(i).copied().unwrap_or(0.0)
                     * env * self.velocity as f32 * 0.3;
                 out_l[i] += sample * pan_l;
@@ -388,6 +478,18 @@ impl SynthVoicePool {
     /// Trigger a note at pan position `pan` (−1 left … +1 right), stealing the
     /// oldest finished voice if needed.
     pub fn note_on_panned(&mut self, pitch: u8, velocity: f64, pan: f32, adsr: Option<(f64, f64, f32, f64)>) {
+        self.note_on_expressive(pitch, velocity, pan, adsr, NoteExpression::default());
+    }
+
+    /// Trigger one voice with a note-local expression gesture.
+    pub fn note_on_expressive(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        expression: NoteExpression,
+    ) {
         // Find a free voice index, or steal the oldest
         let mut idx = None;
         for (i, v) in self.voices.iter().enumerate() {
@@ -410,7 +512,7 @@ impl SynthVoicePool {
         if let Some(i) = idx {
             let was_active = self.voices[i].active;
             self.voices[i].pitch_bend(self.pitch_bend_semitones);
-            self.voices[i].note_on(pitch, velocity, pan, adsr, self._sample_rate);
+            self.voices[i].note_on(pitch, velocity, pan, adsr, self._sample_rate, expression);
             if !was_active {
                 self.active_voice_count += 1;
             }
@@ -593,6 +695,18 @@ impl Processor for VoicePoolNode {
 
     fn note_on_panned(&mut self, pitch: u8, velocity: f64, pan: f32, adsr: Option<(f64, f64, f32, f64)>) {
         self.pool.note_on_panned(pitch, velocity, pan, adsr);
+    }
+
+    fn note_on_expressive(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        expression: NoteExpression,
+    ) {
+        self.pool
+            .note_on_expressive(pitch, velocity, pan, adsr, expression);
     }
 
     fn note_off(&mut self, pitch: u8) {

@@ -105,9 +105,8 @@ export function applyTrackEffects(
  *  short-circuits nearly every note — which makes this *faster* on longer
  *  lists, where stringifying got linearly worse (500 notes: 1.30 ms → <1 µs).
  *
- *  `attributes` is an open-ended map, so it still goes through `JSON.stringify`
- *  — but only for notes that already failed the reference check, and only after
- *  the four scalar fields matched. */
+ *  Open-ended attributes use a key-wise comparison; the small typed expression
+ *  object is compared only after the scalar fast path. */
 export function notesDiffer(a: readonly Note[], b: readonly Note[]): boolean {
   if (a === b) return false;
   if (a.length !== b.length) return true;
@@ -126,6 +125,7 @@ export function notesDiffer(a: readonly Note[], b: readonly Note[]): boolean {
       return true;
     }
     if (attributesDiffer(x.attributes, y.attributes)) return true;
+    if (JSON.stringify(x.expression ?? {}) !== JSON.stringify(y.expression ?? {})) return true;
   }
   return false;
 }

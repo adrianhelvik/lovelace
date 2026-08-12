@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createSignal } from "solid-js";
-import { render } from "@solidjs/testing-library";
+import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Clip } from "../types";
@@ -115,5 +115,25 @@ describe("PianoRoll pointer gestures", () => {
     expect(clip().notes[0]?.start_beats).toBe(2);
 
     window.dispatchEvent(pointerEvent("pointerup", { clientX: 200, clientY: 180 }));
+  });
+
+  it("opens note expressions on double-click without deleting the note", async () => {
+    const { container, clip } = renderRoll({
+      id: 1,
+      start_bars: 0,
+      length_bars: 2,
+      notes: [{ pitch: 60, start_beats: 1, length_beats: 2, velocity: 0.8 }],
+    });
+    const note = container.querySelector<HTMLElement>('div[title^="C4 · vel"]');
+    expect(note).not.toBeNull();
+
+    await fireEvent.dblClick(note!, { clientX: 220, clientY: 180 });
+
+    expect(clip().notes).toHaveLength(1);
+    expect(screen.getByRole("dialog", { name: "Edit C4 note expression" })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: /bend/i }));
+    expect(clip().notes[0]?.expression?.bend?.from).toBe(0);
+    expect(clip().notes[0]?.expression?.bend?.to).toBe(7);
   });
 });

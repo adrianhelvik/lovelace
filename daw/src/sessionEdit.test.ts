@@ -185,6 +185,16 @@ describe("notesDiffer", () => {
     expect(notesDiffer([a], [d])).toBe(true);
   });
 
+  it("detects a typed note-expression edit", () => {
+    const a = note(60, 0);
+    const b = {
+      ...a,
+      expression: { bend: { from: 0, to: 7, curve: "ease_in" as const } },
+    };
+    expect(notesDiffer([a], [b])).toBe(true);
+    expect(notesDiffer([b], [{ ...b, expression: { ...b.expression } }])).toBe(false);
+  });
+
   it("treats absent and empty attributes as the same", () => {
     const a = { ...note(60, 0) };
     const b = { ...note(60, 0), attributes: {} };

@@ -32,8 +32,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::session::{
-    AutoPoint, Bus, Clip, CurveKind, Duck, EffectSpec, MasterMixEntry, Note, PreservedKind,
-    PreservedLace, PreservedRegion, Send, Session, Track,
+    AutoPoint, Bus, Clip, CurveKind, Duck, EffectSpec, MasterMixEntry, Note, NoteExpression,
+    NoteExpressionCurve, NoteExpressionRange, NoteExpressionRate, PeriodicNoteExpression,
+    PreservedKind, PreservedLace, PreservedRegion, Send, Session, Track,
 };
 
 /// Resolve a *literal* duration expression to beats — the inverse of the
@@ -153,6 +154,7 @@ struct NoteEvent {
     /// (which has its own field). Captured so they round-trip into the emitted
     /// `.lace` instead of being dropped on import.
     attributes: std::collections::BTreeMap<String, f64>,
+    expression: Option<NoteExpression>,
 }
 
 /// A `|> name(args)` transform extracted from a track or pattern expression.
@@ -861,6 +863,7 @@ impl<'a> Importer<'a> {
                             velocity: n.velocity,
                             muted: false,
                             attributes: n.attributes,
+                            expression: n.expression,
                         })
                         .collect(),
                     ..Default::default()
@@ -1242,6 +1245,7 @@ impl<'a> Importer<'a> {
                     velocity: n.velocity,
                     muted: false,
                     attributes: n.attributes.clone(),
+                    expression: n.expression,
                 })
                 .collect(),
             length_beats,
@@ -1845,7 +1849,14 @@ impl<'a> Importer<'a> {
                 if let Some(pitch) = pitch_to_midi(&note.pitch.node) {
                     let velocity = note_velocity(note);
                     let attributes = note_attributes(&note.attributes);
-                    out.push(NoteEvent { pitch, start_beats, length_beats: len, velocity, attributes });
+                    out.push(NoteEvent {
+                        pitch,
+                        start_beats,
+                        length_beats: len,
+                        velocity,
+                        attributes,
+                        expression: None,
+                    });
                 }
                 len
             }
@@ -1861,6 +1872,7 @@ impl<'a> Importer<'a> {
                             length_beats: len,
                             velocity,
                             attributes: attributes.clone(),
+                            expression: None,
                         });
                     }
                 }
@@ -1890,6 +1902,7 @@ impl<'a> Importer<'a> {
                         length_beats: n.length_beats,
                         velocity: n.velocity,
                         attributes: n.attributes.clone(),
+                        expression: n.expression,
                     });
                 }
                 max_end
@@ -1911,10 +1924,14 @@ impl<'a> Importer<'a> {
                 }
                 max_end
             }
-            PatternElement::Pipeline(inner, _xform) => {
-                // The transform is a runtime operation (`|> swing(0.2)`, etc.)
-                // — we drop it and just expand the inner pattern.
-                self.expand_element(&inner.node, start_beats, out, seen)
+            PatternElement::Pipeline(inner, xform) => {
+                // Most transforms remain runtime operations. Note expression is
+                // different: it belongs to the produced notes and must survive
+                // into the DAW's editable model.
+                let first = out.len();
+                let len = self.expand_element(&inner.node, start_beats, out, seen);
+                apply_note_expression_transform(&mut out[first..], &xform.node);
+                len
             }
             PatternElement::Repeat(inner, count) => {
                 // `inner * N` lays N copies end-to-end starting at `start_beats`.
@@ -2771,6 +2788,121 @@ fn numeric_literal(expr: &Expr) -> Option<f64> {
     }
 }
 
+fn range_literal(expr: &Expr) -> Option<(f64, f64)> {
+    match expr {
+        Expr::Range { start, end, .. } => {
+            Some((numeric_literal(&start.node)?, numeric_literal(&end.node)?))
+        }
+        // The current parser represents `a..b` as a binary expression. Keep
+        // accepting the older dedicated AST node above so saved sessions from
+        // either parser shape import identically.
+        Expr::Binary {
+            op: lovelace::ast::BinaryOp::Range | lovelace::ast::BinaryOp::RangeInclusive,
+            left,
+            right,
+        } => Some((numeric_literal(&left.node)?, numeric_literal(&right.node)?)),
+        Expr::Paren(inner) => range_literal(&inner.node),
+        _ => numeric_literal(expr).map(|v| (v, v)),
+    }
+}
+
+fn expression_curve(expr: Option<&Expr>) -> NoteExpressionCurve {
+    let name = match expr {
+        Some(Expr::String(s)) | Some(Expr::Ident(s)) => s.as_str(),
+        Some(Expr::Paren(inner)) => return expression_curve(Some(&inner.node)),
+        _ => "linear",
+    };
+    match name {
+        "ease_in" | "exponential" => NoteExpressionCurve::EaseIn,
+        "ease_out" | "logarithmic" => NoteExpressionCurve::EaseOut,
+        "ease_in_out" | "smooth" => NoteExpressionCurve::EaseInOut,
+        _ => NoteExpressionCurve::Linear,
+    }
+}
+
+fn call_arg<'a>(
+    args: &'a [lovelace::ast::CallArg],
+    name: &str,
+    positional: usize,
+) -> Option<&'a Expr> {
+    args.iter()
+        .find(|a| a.name.as_ref().is_some_and(|n| n.node == name))
+        .or_else(|| args.iter().filter(|a| a.name.is_none()).nth(positional))
+        .map(|a| &a.value.node)
+}
+
+fn expression_rate(expr: Option<&Expr>) -> NoteExpressionRate {
+    match expr {
+        Some(Expr::Frequency { value, unit }) => {
+            let hz = match unit {
+                lovelace::lexer::FrequencyUnit::Hz => *value,
+                lovelace::lexer::FrequencyUnit::Khz => *value * 1000.0,
+            };
+            NoteExpressionRate::Hz(hz.max(0.01))
+        }
+        Some(Expr::Duration { value, unit }) => {
+            let beats = match unit {
+                lovelace::lexer::DurationUnit::Beats => *value,
+                lovelace::lexer::DurationUnit::Bars => *value * 4.0,
+                lovelace::lexer::DurationUnit::S => {
+                    return NoteExpressionRate::Hz(1.0 / value.max(0.001));
+                }
+                lovelace::lexer::DurationUnit::Ms => {
+                    return NoteExpressionRate::Hz(1000.0 / value.max(1.0));
+                }
+            };
+            NoteExpressionRate::Beats(beats.max(1e-6))
+        }
+        Some(e) => duration_expr_to_beats(e)
+            .map(|beats| NoteExpressionRate::Beats(beats.max(1e-6)))
+            .or_else(|| numeric_literal(e).map(|hz| NoteExpressionRate::Hz(hz.max(0.01))))
+            .unwrap_or_default(),
+        None => NoteExpressionRate::default(),
+    }
+}
+
+fn apply_note_expression_transform(notes: &mut [NoteEvent], transform: &Expr) {
+    let Expr::Call { callee, args } = transform else {
+        return;
+    };
+    let Some(name) = ident_name(&callee.node) else {
+        return;
+    };
+    let curve = expression_curve(call_arg(args, "curve", usize::MAX));
+
+    match name {
+        "bend" => {
+            let Some((from, to)) = call_arg(args, "semitones", 0).and_then(range_literal) else {
+                return;
+            };
+            for note in notes {
+                note.expression.get_or_insert_default().bend =
+                    Some(NoteExpressionRange { from, to, curve });
+            }
+        }
+        "vibrato" | "tremolo" => {
+            let depth_name = if name == "vibrato" { "cents" } else { "depth" };
+            let Some((from, to)) = call_arg(args, depth_name, 1).and_then(range_literal) else {
+                return;
+            };
+            let rate = expression_rate(call_arg(args, "rate", 0));
+            let periodic = PeriodicNoteExpression {
+                rate,
+                depth: NoteExpressionRange { from, to, curve },
+            };
+            for note in notes {
+                let expression = note.expression.get_or_insert_default();
+                if name == "vibrato" {
+                    expression.vibrato = Some(periodic);
+                } else {
+                    expression.tremolo = Some(periodic);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Rewrite the first call's first argument to `@pitch`, handling the few
 /// shapes we expect:
 ///
@@ -3274,6 +3406,58 @@ play(s)
             .filter_map(|n| n.attributes.get("dirt").copied())
             .collect();
         assert_eq!(still_dirty.len(), 3, "dirt attributes lost across round trip: {still_dirty:?}");
+    }
+
+    #[test]
+    fn note_expression_pipes_import_into_typed_model() {
+        let src = r#"
+synth Lead { out = sine(@pitch) }
+pattern rise = {
+  (G5:1
+    |> bend(semitones: 0..7, curve: "ease_in")
+    |> vibrato(rate: 1/8, cents: 0..30, curve: "ease_in")
+    |> tremolo(rate: 5hz, depth: 0..0.65, curve: "linear"))
+  >> A5:1
+}
+track lead { Lead plays rise }
+section main { lead }
+song s { ctx tempo = 120; main }
+play(s)
+"#;
+        let parsed = lovelace::Parser::parse(src);
+        assert!(parsed.errors.is_empty(), "fixture parse errors: {:?}", parsed.errors);
+        let session = Importer::new(src).import(&parsed.ast.unwrap()).expect("import");
+        let notes: Vec<_> = session.patterns.iter().flat_map(|p| &p.notes).collect();
+        assert_eq!(notes.len(), 2);
+        let note = notes[0];
+        let expression = note.expression.expect("typed expression");
+        assert_eq!(expression.bend.expect("bend").to, 7.0);
+        let vibrato = expression.vibrato.expect("vibrato");
+        assert_eq!(vibrato.rate, NoteExpressionRate::Beats(0.5));
+        assert_eq!(vibrato.depth.to, 30.0);
+        let tremolo = expression.tremolo.expect("tremolo");
+        assert_eq!(tremolo.rate, NoteExpressionRate::Hz(5.0));
+        assert_eq!(tremolo.depth.to, 0.65);
+
+        let emitted = session.to_lace().expect("re-emit");
+        assert!(emitted.contains("|> bend(semitones: 0..7"), "{emitted}");
+        assert!(emitted.contains("|> vibrato(rate: 8, cents: 0..30"), "{emitted}");
+        assert!(emitted.contains("|> tremolo(rate: 5hz, depth: 0..0.65"), "{emitted}");
+        assert!(emitted.contains("(G5:1 |> bend"), "expression must be explicitly grouped: {emitted}");
+
+        let reparsed = lovelace::Parser::parse(&emitted);
+        assert!(reparsed.errors.is_empty(), "round-trip parse errors: {:?}\n{emitted}", reparsed.errors);
+        let reimported = Importer::new(&emitted)
+            .import(&reparsed.ast.unwrap())
+            .expect("re-import");
+        let round_trip_notes: Vec<_> = reimported
+            .patterns
+            .iter()
+            .flat_map(|pattern| &pattern.notes)
+            .collect();
+        assert_eq!(round_trip_notes.len(), 2);
+        assert!(round_trip_notes[0].expression.is_some());
+        assert!(round_trip_notes[1].expression.is_none(), "gesture leaked into the following note");
     }
 
     #[test]

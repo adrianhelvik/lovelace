@@ -943,6 +943,19 @@ impl<'a> Parser<'a> {
     fn parse_pattern_primary(&mut self) -> Result<Spanned<PatternElement>, ParseError> {
         let start_span = self.peek().span;
 
+        // Parentheses give a pattern element an explicit scope. This is
+        // especially important for note-local pipelines inside a sequence:
+        // `(C4:4 |> bend(...)) >> D4:4` must not parse as a transform over the
+        // whole `C4 >> D4` sequence. The grouping is syntactic only, so the AST
+        // can return the inner element with an expanded span.
+        if self.check(&TokenKind::LParen) {
+            self.advance();
+            let mut grouped = self.parse_pattern_element()?;
+            let end = self.expect(&TokenKind::RParen)?;
+            grouped.span = self.span_from(start_span, end.span);
+            return Ok(grouped);
+        }
+
         // Check for chord: [C4 E4 G4]:duration
         if self.check(&TokenKind::LBracket) {
             return self.parse_chord();

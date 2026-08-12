@@ -9,7 +9,10 @@ use super::gc::{Gc, GcHeap};
 use super::stack::{CallFrame, Stack};
 use super::value::{BusValue, ClipStripSpec, DurationRepr, PatternEvent, PatternValue, SampleValue, SectionValue, SignalId, SongValue, TrackValue, Value};
 use super::{Chunk, Closure, Function, Globals, NativeFunction, RuntimeError, Upvalue};
-use crate::audio::{AudioConfig, AudioEngine};
+use crate::audio::{
+    AudioConfig, AudioEngine, NoteExpression, NoteExpressionCurve, NoteExpressionRange,
+    NoteExpressionRate, PeriodicNoteExpression,
+};
 
 /// Resolved drum-generator params: `(waveform, adsr, pitch_env)`. Produced when
 /// a synth closure body evaluates to a [`Value::DrumSynth`] so the track can be
@@ -4450,6 +4453,39 @@ impl VM {
         Ok(None)
     }
 
+    fn note_expression_from_object(obj: &HashMap<String, Value>) -> NoteExpression {
+        let number = |key: &str| obj.get(key).and_then(Value::as_float).map(|v| v as f32);
+        let curve = |key: &str| match number(key).unwrap_or(0.0).round() as i32 {
+            1 => NoteExpressionCurve::EaseIn,
+            2 => NoteExpressionCurve::EaseOut,
+            3 => NoteExpressionCurve::EaseInOut,
+            _ => NoteExpressionCurve::Linear,
+        };
+        let range = |prefix: &str| {
+            Some(NoteExpressionRange {
+                from: number(&format!("{prefix}_from"))?,
+                to: number(&format!("{prefix}_to"))?,
+                curve: curve(&format!("{prefix}_curve")),
+            })
+        };
+        let periodic = |prefix: &str| {
+            let depth = range(prefix)?;
+            let rate = number(&format!("{prefix}_rate_beats"))
+                .map(NoteExpressionRate::Beats)
+                .or_else(|| number(&format!("{prefix}_rate_hz")).map(NoteExpressionRate::Hertz))
+                .unwrap_or_default();
+            Some(PeriodicNoteExpression { rate, depth })
+        };
+
+        NoteExpression {
+            bend: range("bend"),
+            vibrato: periodic("vibrato"),
+            tremolo: periodic("tremolo"),
+            duration_samples: 0,
+            tempo_bpm: 0.0,
+        }
+    }
+
     /// Schedule all events in `pattern` starting at `sample_offset` (an
     /// absolute sample position).  By operating in the sample domain, sections
     /// at different tempos never corrupt each other's start offsets.
@@ -4470,7 +4506,7 @@ impl VM {
 
         for event in &pattern.elements {
             match event {
-                PatternEvent::Note { pitch, duration, velocity, offset, pan } => {
+                PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
                     let midi = match pitch {
                         Value::Pitch { midi, .. } => *midi,
                         Value::Int(n) => (*n).clamp(0, 127) as u8,
@@ -4491,13 +4527,13 @@ impl VM {
 
                     // VoiceId discarded intentionally — notes are released via
                     // their scheduled duration; the VM has no early-release API.
-                    let _ = audio.schedule_note_full(
+                    let _ = audio.schedule_note_expressive(
                         midi, *velocity, start_samples, dur_samples,
                         waveform, synth_adsr, Some(track_id), pitch_env,
-                        pan.map(|p| p as f32),
+                        pan.map(|p| p as f32), *expression,
                     );
                 }
-                PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
+                PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
                     let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
                         .unwrap_or(1.0);
 
@@ -4516,10 +4552,10 @@ impl VM {
                         };
                         // VoiceId discarded intentionally — chord notes are released
                         // via their scheduled duration.
-                        let _ = audio.schedule_note_full(
+                        let _ = audio.schedule_note_expressive(
                             midi, *velocity, start_samples, dur_samples,
                             waveform, synth_adsr, Some(track_id), pitch_env,
-                            pan.map(|p| p as f32),
+                            pan.map(|p| p as f32), *expression,
                         );
                     }
                 }
@@ -5449,6 +5485,7 @@ impl VM {
                             // Per-note pan override: emitted by `emit_note_event_with_pan` when
                             // the note has a `(pan: N)` attribute.  Absent means use track pan.
                             let note_pan = obj.get("pan").and_then(|v| v.as_float());
+                            let expression = Self::note_expression_from_object(&obj);
 
                             if is_rest {
                                 elements.push(PatternEvent::Rest { duration, offset });
@@ -5460,6 +5497,7 @@ impl VM {
                                     velocity,
                                     offset,
                                     pan: note_pan,
+                                    expression,
                                 });
                             } else {
                                 // Single note
@@ -5469,6 +5507,7 @@ impl VM {
                                     velocity,
                                     offset,
                                     pan: note_pan,
+                                    expression,
                                 });
                             }
                         }
@@ -6731,7 +6770,7 @@ impl VM {
 
                 pattern.elements.iter().map(|event| {
                     match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan } => {
+                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
                             let semis = if use_curve {
                                 eval_curve(*offset * beats_to_seconds).round() as i16
                             } else {
@@ -6750,9 +6789,10 @@ impl VM {
                                 velocity: *velocity,
                                 offset: *offset,
                                 pan: *pan,
+                            expression: *expression,
                             }
                         }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
+                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
                             let semis = if use_curve {
                                 eval_curve(*offset * beats_to_seconds).round() as i16
                             } else {
@@ -6773,6 +6813,7 @@ impl VM {
                                 velocity: *velocity,
                                 offset: *offset,
                                 pan: *pan,
+                                expression: *expression,
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
@@ -6794,7 +6835,7 @@ impl VM {
                 let eval_curve = |time_s: f64| Self::eval_curve_points(&pan_points, time_s, 0.0);
                 pattern.elements.iter().map(|event| {
                     match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan: _ } => {
+                        PatternEvent::Note { pitch, duration, velocity, offset, pan: _, expression } => {
                             let p = eval_curve(*offset * beats_to_seconds).clamp(-1.0, 1.0);
                             PatternEvent::Note {
                                 pitch: pitch.clone(),
@@ -6802,9 +6843,10 @@ impl VM {
                                 velocity: *velocity,
                                 offset: *offset,
                                 pan: Some(p),
+                            expression: *expression,
                             }
                         }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan: _ } => {
+                        PatternEvent::Chord { pitches, duration, velocity, offset, pan: _, expression } => {
                             let p = eval_curve(*offset * beats_to_seconds).clamp(-1.0, 1.0);
                             PatternEvent::Chord {
                                 pitches: pitches.clone(),
@@ -6812,6 +6854,7 @@ impl VM {
                                 velocity: *velocity,
                                 offset: *offset,
                                 pan: Some(p),
+                                expression: *expression,
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
@@ -6840,7 +6883,7 @@ impl VM {
 
                 pattern.elements.iter().map(|event| {
                     match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan } => {
+                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
                             let level = if use_curve {
                                 eval_curve(*offset * beats_to_seconds)
                             } else {
@@ -6852,9 +6895,10 @@ impl VM {
                                 velocity: (*velocity * level).clamp(0.0, 1.0),
                                 offset: *offset,
                                 pan: *pan,
+                            expression: *expression,
                             }
                         }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
+                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
                             let level = if use_curve {
                                 eval_curve(*offset * beats_to_seconds)
                             } else {
@@ -6866,6 +6910,7 @@ impl VM {
                                 velocity: (*velocity * level).clamp(0.0, 1.0),
                                 offset: *offset,
                                 pan: *pan,
+                                expression: *expression,
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
@@ -6888,7 +6933,7 @@ impl VM {
                 let mut events = Vec::with_capacity(pattern.elements.len());
                 for event in &pattern.elements {
                     match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan } => {
+                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
                             let time_rand = self.next_random_f64() * 2.0 - 1.0;
                             let vel_rand = self.next_random_f64() * 2.0 - 1.0;
                             events.push(PatternEvent::Note {
@@ -6897,9 +6942,10 @@ impl VM {
                                 velocity: (*velocity * (1.0 + vel_rand * velocity_jitter)).clamp(0.0, 1.0),
                                 offset: (*offset + time_rand * time_jitter).max(0.0),
                                 pan: *pan,
+                            expression: *expression,
                             });
                         }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
+                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
                             let time_rand = self.next_random_f64() * 2.0 - 1.0;
                             let vel_rand = self.next_random_f64() * 2.0 - 1.0;
                             events.push(PatternEvent::Chord {
@@ -6908,6 +6954,7 @@ impl VM {
                                 velocity: (*velocity * (1.0 + vel_rand * velocity_jitter)).clamp(0.0, 1.0),
                                 offset: (*offset + time_rand * time_jitter).max(0.0),
                                 pan: *pan,
+                            expression: *expression,
                             });
                         }
                         PatternEvent::Rest { duration, offset } => {
@@ -6953,22 +7000,24 @@ impl VM {
 
                 pattern.elements.iter().map(|event| {
                     match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan } => {
+                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
                             PatternEvent::Note {
                                 pitch: pitch.clone(),
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: apply_swing(*offset),
                                 pan: *pan,
+                            expression: *expression,
                             }
                         }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
+                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
                             PatternEvent::Chord {
                                 pitches: pitches.clone(),
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: apply_swing(*offset),
                                 pan: *pan,
+                            expression: *expression,
                             }
                         }
                         PatternEvent::Rest { duration, offset } => {
@@ -7010,22 +7059,24 @@ impl VM {
 
                 pattern.elements.iter().map(|event| {
                     match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan } => {
+                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
                             PatternEvent::Note {
                                 pitch: pitch.clone(),
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: quantize_offset(*offset),
                                 pan: *pan,
+                            expression: *expression,
                             }
                         }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
+                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
                             PatternEvent::Chord {
                                 pitches: pitches.clone(),
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: quantize_offset(*offset),
                                 pan: *pan,
+                            expression: *expression,
                             }
                         }
                         PatternEvent::Rest { duration, offset } => {
@@ -7064,22 +7115,24 @@ impl VM {
                         }
                     };
                     match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan } => {
+                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
                             PatternEvent::Note {
                                 pitch: pitch.clone(),
                                 duration: duration.clone(),
                                 velocity: (*velocity * scale(*offset)).clamp(0.0, 1.0),
                                 offset: *offset,
                                 pan: *pan,
+                            expression: *expression,
                             }
                         }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
+                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
                             PatternEvent::Chord {
                                 pitches: pitches.clone(),
                                 duration: duration.clone(),
                                 velocity: (*velocity * scale(*offset)).clamp(0.0, 1.0),
                                 offset: *offset,
                                 pan: *pan,
+                            expression: *expression,
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
@@ -7112,21 +7165,23 @@ impl VM {
                     let (old_offset, dur_beats) = event_offset_and_dur(event);
                     let new_offset = (total_dur - old_offset - dur_beats).max(0.0);
                     match event {
-                        PatternEvent::Note { pitch, duration, velocity, pan, .. } =>
+                        PatternEvent::Note { pitch, duration, velocity, pan, expression, .. } =>
                             PatternEvent::Note {
                                 pitch: pitch.clone(),
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: new_offset,
                                 pan: *pan,
+                            expression: *expression,
                             },
-                        PatternEvent::Chord { pitches, duration, velocity, pan, .. } =>
+                        PatternEvent::Chord { pitches, duration, velocity, pan, expression, .. } =>
                             PatternEvent::Chord {
                                 pitches: pitches.clone(),
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: new_offset,
                                 pan: *pan,
+                            expression: *expression,
                             },
                         PatternEvent::Rest { duration, .. } =>
                             PatternEvent::Rest {
@@ -7176,22 +7231,24 @@ impl VM {
 
                 pattern.elements.iter().map(|event| {
                     match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan } => {
+                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
                             PatternEvent::Note {
                                 pitch: pitch.clone(),
                                 duration: duration.clone(),
                                 velocity: if *offset < silence_beats { 0.0 } else { *velocity },
                                 offset: *offset,
                                 pan: *pan,
+                            expression: *expression,
                             }
                         }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan } => {
+                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
                             PatternEvent::Chord {
                                 pitches: pitches.clone(),
                                 duration: duration.clone(),
                                 velocity: if *offset < silence_beats { 0.0 } else { *velocity },
                                 offset: *offset,
                                 pan: *pan,
+                            expression: *expression,
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
@@ -7449,14 +7506,16 @@ mod tests {
                     duration: Value::Int(4), // quarter note = 1 beat
                     velocity: 0.8,
                     offset: 0.0,
-                pan: None,
+                    pan: None,
+                    expression: NoteExpression::default(),
                 },
                 PatternEvent::Note {
                     pitch: Value::Int(62),
                     duration: Value::Int(2), // half note = 2 beats
                     velocity: 0.8,
                     offset: 1.0,
-                pan: None,
+                    pan: None,
+                    expression: NoteExpression::default(),
                 },
                 PatternEvent::Rest {
                     duration: Value::Int(4), // quarter rest = 1 beat
@@ -7475,7 +7534,8 @@ mod tests {
                     duration: Value::Duration(DurationRepr::Bars(2.0)),
                     velocity: 0.8,
                     offset: 0.0,
-                pan: None,
+                    pan: None,
+                    expression: NoteExpression::default(),
                 },
                 PatternEvent::Note {
                     pitch: Value::Int(60),
@@ -7483,6 +7543,7 @@ mod tests {
                     velocity: 0.8,
                     offset: 8.0,
                     pan: None,
+                    expression: NoteExpression::default(),
                 },
             ],
         };
@@ -8383,6 +8444,7 @@ mod tests {
                     velocity: 0.8,
                     offset: 0.0,
                     pan: None,
+                    expression: NoteExpression::default(),
                 },
                 PatternEvent::Note {
                     pitch: Value::Pitch { midi: 62, cents: 0 },
@@ -8390,6 +8452,7 @@ mod tests {
                     velocity: 0.8,
                     offset: 0.5,
                     pan: None,
+                    expression: NoteExpression::default(),
                 },
             ],
         };
@@ -8424,6 +8487,7 @@ mod tests {
                 velocity: 0.8,
                 offset: 0.37,
                 pan: None,
+                expression: NoteExpression::default(),
             }],
         };
         let gc = vm.heap.alloc(pattern);
@@ -8454,6 +8518,7 @@ mod tests {
                     velocity: 0.7,
                     offset: 0.0,
                     pan: None,
+                    expression: NoteExpression::default(),
                 },
                 PatternEvent::Chord {
                     pitches: vec![
@@ -8464,6 +8529,7 @@ mod tests {
                     velocity: 0.75,
                     offset: 0.5,
                     pan: None,
+                    expression: NoteExpression::default(),
                 },
             ],
         };

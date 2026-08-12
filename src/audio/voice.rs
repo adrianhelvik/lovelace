@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use crate::audio::graph::{Processor, ProcessContext};
+use crate::audio::scheduler::NoteExpression;
 use crate::audio::BufferPool;
 
 /// Waveform type for oscillator synthesis.
@@ -103,6 +104,8 @@ pub struct Voice {
     pitch_bend_semitones: f32,
     /// Envelope level captured at note_off time.
     release_start_level: f32,
+    /// Pitch/amplitude gesture local to the currently playing note.
+    note_expression: NoteExpression,
 }
 
 impl Voice {
@@ -128,20 +131,36 @@ impl Voice {
             pitch_env: None,
             pitch_bend_semitones: 0.0,
             release_start_level: 0.0,
+            note_expression: NoteExpression::default(),
         }
     }
 
     /// Trigger the voice with a note.
     pub fn note_on(&mut self, pitch: u8, velocity: f64) {
+        self.note_on_expressive(pitch, velocity, NoteExpression::default());
+    }
+
+    /// Trigger the voice with a note-local expression gesture.
+    pub fn note_on_expressive(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        expression: NoteExpression,
+    ) {
         self.pitch = pitch;
         self.velocity = velocity;
         self.gate = 1.0;
         self.age = 0;
         self.release_time = 0;
         self.state = VoiceState::Playing;
+        self.note_expression = expression;
 
         // Create a fresh polyBLEP oscillator at the note's frequency
-        let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0 + self.pitch_bend_semitones as f64) / 12.0);
+        let freq = 440.0
+            * 2.0_f64.powf(
+                (pitch as f64 - 69.0 + self.expression_pitch_offset(0, 44100.0) as f64)
+                    / 12.0,
+            );
         let mut osc = self.waveform.create_oscillator(freq);
         osc.reset();
         self.oscillator = Some(osc);
@@ -191,6 +210,7 @@ impl Voice {
         self.pitch_env = None;
         self.pitch_bend_semitones = 0.0;
         self.release_start_level = 0.0;
+        self.note_expression = NoteExpression::default();
         // Keep ADSR values (they're set per-voice at note_on)
     }
 
@@ -228,6 +248,41 @@ impl Voice {
         }
     }
 
+    #[inline]
+    fn expression_progress(&self, sample_offset: u64) -> f32 {
+        if self.note_expression.duration_samples == 0 {
+            0.0
+        } else {
+            ((self.age + sample_offset) as f64 / self.note_expression.duration_samples as f64)
+                .clamp(0.0, 1.0) as f32
+        }
+    }
+
+    fn expression_pitch_offset(&self, sample_offset: u64, sample_rate: f64) -> f32 {
+        let progress = self.expression_progress(sample_offset);
+        let bend = self.note_expression.bend.map(|v| v.at(progress)).unwrap_or(0.0);
+        let vibrato = self.note_expression.vibrato.map(|v| {
+            let tempo = self.note_expression.tempo_bpm.max(1.0);
+            let cycles = (self.age + sample_offset) as f32 * v.rate.hz(tempo)
+                / sample_rate.max(1.0) as f32;
+            v.depth.at(progress) * 0.01 * (cycles * std::f32::consts::TAU).sin()
+        }).unwrap_or(0.0);
+        self.pitch_bend_semitones + bend + vibrato
+    }
+
+    fn tremolo_gain(&self, sample_offset: u64, sample_rate: f64) -> f32 {
+        let Some(tremolo) = self.note_expression.tremolo else {
+            return 1.0;
+        };
+        let progress = self.expression_progress(sample_offset);
+        let depth = tremolo.depth.at(progress).clamp(0.0, 1.0);
+        let tempo = self.note_expression.tempo_bpm.max(1.0);
+        let cycles = (self.age + sample_offset) as f32 * tremolo.rate.hz(tempo)
+            / sample_rate.max(1.0) as f32;
+        let lfo = 0.5 * (1.0 + (cycles * std::f32::consts::TAU).sin());
+        (1.0 - depth) + depth * lfo
+    }
+
     /// Process this voice and fill output buffer with audio samples.
     ///
     /// Uses polyBLEP oscillators from stdlib for alias-free waveform generation,
@@ -256,15 +311,21 @@ impl Voice {
             return;
         }
 
-        // Apply pitch envelope if set (for drum synthesis)
-        if let (Some(osc), Some((start_hz, end_hz, decay_samples))) = (&mut self.oscillator, self.pitch_env) {
+        // Combine the drum pitch envelope, global pitch bend, and note-local
+        // bend/vibrato at the audio block boundary.
+        let expression_offset = self.expression_pitch_offset(0, sample_rate);
+        let base_frequency = if let Some((start_hz, end_hz, decay_samples)) = self.pitch_env {
             // Exponential pitch sweep from start_hz to end_hz over decay_samples.
             // Clamp start_hz away from zero: start_hz == 0 produces NaN via
             // (end_hz / 0.0).powf(t), which poisons the oscillator frequency.
             let start = start_hz.max(0.001);
             let t = (self.age as f64 / decay_samples.max(1) as f64).min(1.0);
-            let bend_ratio = 2.0_f64.powf(self.pitch_bend_semitones as f64 / 12.0);
-            let freq = start * (end_hz / start).powf(t) * bend_ratio;
+            start * (end_hz / start).powf(t)
+        } else {
+            self.frequency()
+        };
+        let freq = base_frequency * 2.0_f64.powf(expression_offset as f64 / 12.0);
+        if let Some(osc) = &mut self.oscillator {
             osc.set_param("freq", freq as f32);
         }
 
@@ -288,7 +349,8 @@ impl Voice {
 
         // Apply ADSR envelope, velocity, and headroom
         for i in 0..block_size {
-            let env = self.calculate_envelope(i as u64);
+            let env = self.calculate_envelope(i as u64)
+                * self.tremolo_gain(i as u64, sample_rate);
             self.output[i] = self.osc_buffer[i] * env * self.velocity as f32 * 0.3;
         }
 
@@ -468,9 +530,20 @@ impl VoiceManager {
 
     /// Trigger a note on a voice.
     pub fn note_on(&mut self, voice_id: VoiceId, pitch: u8, velocity: f64) {
+        self.note_on_expressive(voice_id, pitch, velocity, NoteExpression::default());
+    }
+
+    /// Trigger a managed voice with a note-local expression gesture.
+    pub fn note_on_expressive(
+        &mut self,
+        voice_id: VoiceId,
+        pitch: u8,
+        velocity: f64,
+        expression: NoteExpression,
+    ) {
         if let Some(&idx) = self.voice_index.get(&voice_id) {
             self.voices[idx].pitch_bend(self.pitch_bend_semitones);
-            self.voices[idx].note_on(pitch, velocity);
+            self.voices[idx].note_on_expressive(pitch, velocity, expression);
         }
     }
 
