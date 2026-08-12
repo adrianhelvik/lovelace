@@ -1,26 +1,30 @@
 import type { JSX } from "solid-js";
 
 interface Props {
-  presetName: string;
+  itemName: string;
   trackName: string;
+  message?: string;
+  acceptLabel: string;
   onAccept: () => void;
   onCancel: () => void;
 }
 
-/** The small, explicit commit boundary for Browser sound auditioning. */
-export default function PresetAuditionBar(props: Props): JSX.Element {
+/** Explicit commit boundary shared by Browser instruments and effects. */
+export default function BrowserAuditionBar(props: Props): JSX.Element {
   return (
     <section
       class="shrink-0 px-3 py-2 border-b border-(--color-border) bg-(--color-accent)/10"
-      aria-label="Preset audition"
+      aria-label="Browser audition"
     >
       <div
         class="min-w-0 text-[11px] text-(--color-text)"
         role="status"
         aria-live="polite"
       >
-        <span class="text-(--color-text-muted)">Previewing </span>
-        <span class="font-medium">{props.presetName}</span>
+        <span class="text-(--color-text-muted)">
+          {props.message ?? "Previewing "}
+        </span>
+        <span class="font-medium">{props.itemName}</span>
         <span class="text-(--color-text-muted)"> on {props.trackName}</span>
       </div>
       <div class="mt-1.5 flex gap-1.5">
@@ -34,9 +38,9 @@ export default function PresetAuditionBar(props: Props): JSX.Element {
         <button
           class="h-7 flex-1 rounded bg-(--color-accent) text-[11px] font-medium text-(--color-bg) hover:brightness-110"
           onClick={props.onAccept}
-          title="use this sound (Enter)"
+          title="commit this Browser choice (Enter)"
         >
-          Use sound
+          {props.acceptLabel}
         </button>
       </div>
     </section>

@@ -62,4 +62,4 @@ Bitwig is useful because its official guide treats clips as the smallest loopabl
 
 ## Current status
 
-The map begins from repository and live-app evidence on 2026-08-12. Frequency values are product hypotheses until Lovelace has task telemetry or observed usability sessions. Implemented vertical slices now cover blank-project ownership, a loop-ready first instrument, contextual sound selection/audition, calmer global controls, selection actions, and guarded whole-song source evaluation. A packaged first-loop interaction/audio trace, source↔GUI ownership, scoped evaluation, and nonlinear composition remain open.
+The map begins from repository and live-app evidence on 2026-08-12. Frequency values are product hypotheses until Lovelace has task telemetry or observed usability sessions. Implemented vertical slices now cover blank-project ownership, a loop-ready first instrument, guarded instrument/effect audition, calmer global controls, selection actions, and guarded whole-song source evaluation. Phrase/audio-region audition, a packaged first-loop interaction/audio trace, source↔GUI ownership, scoped evaluation, and nonlinear composition remain open.

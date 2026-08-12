@@ -72,7 +72,7 @@ describe("native note preview command client", () => {
     ]);
     fake.prepareResolvers[1]!();
     await flushPromises();
-    expect(fake.calls.at(-1)).toMatchObject({
+    expect(fake.calls[fake.calls.length - 1]).toMatchObject({
       command: "preview_set_sounding",
       args: { notes: [{ pitch: 64, velocity: 1, pan: 0 }] },
     });
@@ -102,7 +102,7 @@ describe("native note preview command client", () => {
       call.args!.clientId,
       call.args!.generation,
     ]);
-    expect(new Set(identities.map(JSON.stringify)).size).toBe(1);
+    expect(new Set(identities.map((identity) => JSON.stringify(identity))).size).toBe(1);
   });
 
   it("does not recompile an identical track snapshot", () => {

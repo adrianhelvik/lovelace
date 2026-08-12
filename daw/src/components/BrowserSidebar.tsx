@@ -11,11 +11,10 @@ import {
 import type { EffectSpec, Track } from "../types";
 import { FAV_CATEGORY, INSTRUMENT_PRESETS, PRESET_CATEGORIES, USER_CATEGORY } from "../presets";
 import type { InstrumentPreset } from "../presets";
-import { EFFECT_CATALOG } from "../effects";
 import type { UserEffectChain } from "../effects";
 import BrowserEffects from "./BrowserEffects";
 import BrowserPatterns from "./BrowserPatterns";
-import PresetAuditionBar from "./PresetAuditionBar";
+import BrowserAuditionBar from "./BrowserAuditionBar";
 
 type Tab = "instruments" | "effects" | "patterns";
 
@@ -29,22 +28,18 @@ interface Props {
   onAuditionPreset: (trackId: number, expression: string) => void;
   /** Commit an auditioned preset as one undoable edit. */
   onApplyPreset: (trackId: number, expression: string) => void;
-  /** Release any note currently sounding in the preset preview engine. */
-  onStopPresetAudition: () => void;
-  /** Append an effect (with its default params) to the target track's chain
-   *  (Effects tab). */
-  onAddEffect: (trackId: number, effect: EffectSpec) => void;
+  /** Audition effects through an isolated candidate chain. */
+  onAuditionEffects: (trackId: number, effects: EffectSpec[]) => void;
+  /** Commit previewed effects as one undoable chain edit. */
+  onApplyEffects: (trackId: number, effects: EffectSpec[]) => void;
+  /** Release anything currently sounding in the Browser preview engine. */
+  onStopBrowserAudition: () => void;
   /** User-saved presets (loaded from localStorage by App). */
   userPresets: InstrumentPreset[];
   /** Remove a user preset by name (the trash button next to each User row). */
   onRemoveUserPreset: (name: string) => void;
   /** User-saved effect chains. */
   userEffectChains: UserEffectChain[];
-  /** Append the chain to the target track's effects. */
-  onAppendEffectChain: (
-    trackId: number,
-    chain: import("../types").EffectSpec[],
-  ) => void;
   onRemoveUserEffectChain: (name: string) => void;
   /** Favourite preset names (by preset.name). */
   favorites: ReadonlySet<string>;
@@ -69,11 +64,24 @@ interface Props {
 const MIN_BROWSER_WIDTH = 200;
 const MAX_BROWSER_WIDTH = 520;
 
-interface AuditionedPreset {
+interface AuditionedInstrument {
+  kind: "instrument";
   trackId: number;
   name: string;
   expression: string;
 }
+
+interface AuditionedEffects {
+  kind: "effects";
+  trackId: number;
+  key: string;
+  name: string;
+  effects: EffectSpec[];
+  acceptLabel: string;
+  previewing: boolean;
+}
+
+type AuditionedChoice = AuditionedInstrument | AuditionedEffects;
 
 /** Persistent, target-aware library for auditioning instruments and adding
  * effects or patterns without leaving the arrangement. */
@@ -85,8 +93,8 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     new Set([FAV_CATEGORY, USER_CATEGORY, ...PRESET_CATEGORIES.slice(0, 3)]),
   );
   const [query, setQuery] = createSignal("");
-  const [auditionedPreset, setAuditionedPreset] =
-    createSignal<AuditionedPreset | null>(null);
+  const [auditionedChoice, setAuditionedChoice] =
+    createSignal<AuditionedChoice | null>(null);
   let sidebar: HTMLElement | undefined;
   let searchInput: HTMLInputElement | undefined;
   onMount(() => queueMicrotask(() => searchInput?.focus()));
@@ -148,13 +156,28 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   });
 
   const targetTrackName = () =>
-    props.tracks.find((track) => track.id === auditionedPreset()?.trackId)
+    props.tracks.find((track) => track.id === auditionedChoice()?.trackId)
       ?.name ?? "track";
 
+  function auditionMessage(choice: AuditionedChoice): string | undefined {
+    return choice.kind === "effects" && !choice.previewing
+      ? "Ready to add (audio preview unavailable) "
+      : undefined;
+  }
+
+  function auditionAcceptLabel(choice: AuditionedChoice): string {
+    return choice.kind === "instrument" ? "Use sound" : choice.acceptLabel;
+  }
+
+  function auditionedEffectKey(): string | null {
+    const choice = auditionedChoice();
+    return choice?.kind === "effects" ? choice.key : null;
+  }
+
   function isAuditioning(preset: InstrumentPreset) {
-    const current = auditionedPreset();
+    const current = auditionedChoice();
     return (
-      current != null &&
+      current?.kind === "instrument" &&
       current.trackId === effectiveTargetId() &&
       current.expression === preset.expression
     );
@@ -163,7 +186,8 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   function auditionInstrument(preset: InstrumentPreset) {
     const id = effectiveTargetId();
     if (id == null) return;
-    setAuditionedPreset({
+    setAuditionedChoice({
+      kind: "instrument",
       trackId: id,
       name: preset.name,
       expression: preset.expression,
@@ -172,31 +196,35 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   }
 
   function stopAudition() {
-    if (auditionedPreset() == null) return;
-    props.onStopPresetAudition();
-    setAuditionedPreset(null);
+    if (auditionedChoice() == null) return;
+    props.onStopBrowserAudition();
+    setAuditionedChoice(null);
   }
 
   function acceptAudition() {
-    const current = auditionedPreset();
+    const current = auditionedChoice();
     if (current == null || current.trackId !== effectiveTargetId()) return;
-    props.onStopPresetAudition();
-    setAuditionedPreset(null);
-    props.onApplyPreset(current.trackId, current.expression);
+    props.onStopBrowserAudition();
+    setAuditionedChoice(null);
+    if (current.kind === "instrument") {
+      props.onApplyPreset(current.trackId, current.expression);
+    } else {
+      props.onApplyEffects(current.trackId, structuredClone(current.effects));
+    }
   }
 
-  function presetButtons(): HTMLButtonElement[] {
+  function auditionButtons(): HTMLButtonElement[] {
     return sidebar
       ? Array.from(
           sidebar.querySelectorAll<HTMLButtonElement>(
-            "button[data-instrument-preset]:not(:disabled)",
+            "button[data-browser-audition]:not(:disabled)",
           ),
         )
       : [];
   }
 
-  function movePresetFocus(current: HTMLButtonElement, delta: -1 | 1) {
-    const buttons = presetButtons();
+  function moveAuditionFocus(current: HTMLButtonElement, delta: -1 | 1) {
+    const buttons = auditionButtons();
     const index = buttons.indexOf(current);
     const next = buttons[index + delta];
     if (!next) return;
@@ -213,7 +241,69 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      movePresetFocus(
+      moveAuditionFocus(
+        event.currentTarget as HTMLButtonElement,
+        event.key === "ArrowDown" ? 1 : -1,
+      );
+    }
+  }
+
+  function canPreviewEffects(trackId: number): boolean {
+    const track = props.tracks.find((candidate) => candidate.id === trackId);
+    return (
+      track != null &&
+      track.is_group !== true &&
+      !(
+        track.clips.length > 0 &&
+        track.clips.every((clip) => clip.audio != null)
+      )
+    );
+  }
+
+  function auditionEffects(
+    key: string,
+    name: string,
+    effects: EffectSpec[],
+    acceptLabel: string,
+  ) {
+    const id = effectiveTargetId();
+    if (id == null) return;
+    const previewing = canPreviewEffects(id);
+    setAuditionedChoice({
+      kind: "effects",
+      trackId: id,
+      key,
+      name,
+      effects: structuredClone(effects),
+      acceptLabel,
+      previewing,
+    });
+    if (previewing) props.onAuditionEffects(id, effects);
+    else props.onStopBrowserAudition();
+  }
+
+  function onEffectKeyDown(
+    event: KeyboardEvent,
+    key: string,
+    audition: () => void,
+  ) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const current = auditionedChoice();
+      if (
+        current?.kind === "effects" &&
+        current.trackId === effectiveTargetId() &&
+        current.key === key
+      ) {
+        acceptAudition();
+      } else {
+        audition();
+      }
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveAuditionFocus(
         event.currentTarget as HTMLButtonElement,
         event.key === "ArrowDown" ? 1 : -1,
       );
@@ -222,24 +312,13 @@ export default function BrowserSidebar(props: Props): JSX.Element {
 
   createEffect(() => {
     const targetId = effectiveTargetId();
-    if (auditionedPreset() != null && auditionedPreset()!.trackId !== targetId) {
+    if (auditionedChoice() != null && auditionedChoice()!.trackId !== targetId) {
       stopAudition();
     }
   });
   onCleanup(() => {
-    if (auditionedPreset() != null) props.onStopPresetAudition();
+    if (auditionedChoice() != null) props.onStopBrowserAudition();
   });
-
-  function addEffect(kind: string) {
-    const id = effectiveTargetId();
-    if (id == null) return;
-    const def = EFFECT_CATALOG.find((d) => d.kind === kind);
-    if (!def) return;
-    props.onAddEffect(id, {
-      kind: def.kind,
-      params: def.params.map((p) => p.default),
-    });
-  }
 
   // Drag-and-drop: each tile sets a custom MIME type so a track header can
   // accept it as a drop and apply / append directly. We set both the custom
@@ -285,7 +364,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
       class="shrink-0 relative flex flex-col bg-(--color-surface) border-r border-(--color-border) overflow-hidden"
       style={{ width: `${props.width}px` }}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || auditionedPreset() == null) return;
+        if (event.key !== "Escape" || auditionedChoice() == null) return;
         event.preventDefault();
         event.stopPropagation();
         stopAudition();
@@ -330,7 +409,10 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)/50":
               tab() !== "instruments",
           }}
-          onClick={() => setTab("instruments")}
+          onClick={() => {
+            stopAudition();
+            setTab("instruments");
+          }}
         >
           Instruments
         </button>
@@ -377,7 +459,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             onInput={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(event) => {
               if (event.key !== "ArrowDown") return;
-              const first = presetButtons()[0];
+              const first = auditionButtons()[0];
               if (!first) return;
               event.preventDefault();
               first.focus();
@@ -420,11 +502,13 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         </select>
       </div>
 
-      <Show when={auditionedPreset()}>
-        {(preset) => (
-          <PresetAuditionBar
-            presetName={preset().name}
+      <Show when={auditionedChoice()}>
+        {(choice) => (
+          <BrowserAuditionBar
+            itemName={choice().name}
             trackName={targetTrackName()}
+            message={auditionMessage(choice())}
+            acceptLabel={auditionAcceptLabel(choice())}
             onAccept={acceptAudition}
             onCancel={() => {
               stopAudition();
@@ -463,7 +547,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                                   "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
                                     isAuditioning(p),
                                 }}
-                                data-instrument-preset
+                                data-browser-audition
                                 aria-pressed={isAuditioning(p)}
                                 onClick={() => auditionInstrument(p)}
                                 onDblClick={acceptAudition}
@@ -528,11 +612,11 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             targetTrackId={effectiveTargetId()}
             query={query()}
             userEffectChains={props.userEffectChains}
-            onAddEffect={addEffect}
-            onAppendEffectChain={(chain) => {
-              const id = effectiveTargetId();
-              if (id != null) props.onAppendEffectChain(id, chain);
-            }}
+            auditionedKey={auditionedEffectKey()}
+            onAudition={auditionEffects}
+            onAccept={acceptAudition}
+            onCancel={stopAudition}
+            onCandidateKeyDown={onEffectKeyDown}
             onRemoveUserEffectChain={props.onRemoveUserEffectChain}
           />
         </Show>

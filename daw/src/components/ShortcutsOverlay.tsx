@@ -160,8 +160,8 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     title: "Browser & library",
     items: [
       ["Shift-B  ·  Browser button", "Toggle the instrument / effect sidebar"],
-      ["Browser search → ↓", "Filter, focus, and audition the first instrument result"],
-      ["Enter again / Esc", "Use the auditioned sound / cancel without changing the project"],
+      ["Browser search → ↓", "Filter, focus, and audition the first instrument or effect result"],
+      ["Enter again / Esc", "Commit the auditioned choice / cancel without changing the project"],
       ["♪ (track header)", "Open the searchable instrument-preset library"],
       ["Effect rack ON / BYP", "Enable or bypass an effect (kept in the chain)"],
       ["Effect rack ↑ / ↓ / ✕", "Reorder · remove an effect"],

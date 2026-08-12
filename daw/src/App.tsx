@@ -51,7 +51,10 @@ import {
 } from "./project";
 import { recordedClip } from "./recordingClip";
 import { createNotePreview } from "./preview";
-import { preparePresetAudition } from "./presetAudition";
+import {
+  prepareEffectAudition,
+  preparePresetAudition,
+} from "./presetAudition";
 import {
   createLaceSourceDocument,
   emitLaceSource,
@@ -230,7 +233,8 @@ export default function App() {
     ) {
       setSelectedTrackIds(new Set(context.trackIds));
     }
-    trackSelectAnchor = context.trackIds.at(-1) ?? null;
+    trackSelectAnchor =
+      context.trackIds[context.trackIds.length - 1] ?? null;
     setBrowserTargetTrackId(context.browserTargetTrackId);
   });
   /** The one selected clip — or `null` when zero / many are selected. Used by
@@ -379,28 +383,45 @@ export default function App() {
   // The App-owned native preview graph for live MIDI play (separate from the
   // piano roll's scrub client, so both can sound without stealing ownership).
   const midiPreview = createNotePreview();
-  // Browser presets audition through their own native graph so rapid sound
-  // comparison cannot steal held notes from live MIDI or mutate the session.
-  const presetPreview = isTauri() ? createNotePreview() : null;
-  let presetPreviewStopTimer: ReturnType<typeof setTimeout> | undefined;
-  function stopPresetAudition() {
-    if (presetPreviewStopTimer !== undefined) {
-      clearTimeout(presetPreviewStopTimer);
-      presetPreviewStopTimer = undefined;
+  // Browser instruments and effects audition through their own native graph
+  // so rapid comparison cannot steal held notes or mutate the Session.
+  const browserPreview = isTauri() ? createNotePreview() : null;
+  let browserPreviewStopTimer: ReturnType<typeof setTimeout> | undefined;
+  function stopBrowserAudition() {
+    if (browserPreviewStopTimer !== undefined) {
+      clearTimeout(browserPreviewStopTimer);
+      browserPreviewStopTimer = undefined;
     }
-    presetPreview?.stopAll();
+    browserPreview?.stopAll();
+  }
+  function playBrowserAudition(
+    previewSession: Session,
+    trackId: number,
+    pitch: number,
+  ) {
+    if (!browserPreview) return;
+    browserPreview.setTrack(previewSession, trackId);
+    browserPreview.setSounding(new Map([[pitch, 0.82]]));
+    if (browserPreviewStopTimer !== undefined) {
+      clearTimeout(browserPreviewStopTimer);
+    }
+    // Long enough to expose dynamics and time-based tails without leaving a
+    // forgotten Browser note hanging indefinitely.
+    browserPreviewStopTimer = setTimeout(stopBrowserAudition, 1200);
   }
   function auditionPreset(trackId: number, instrument: string) {
     const current = untrack(session);
-    if (!current || !presetPreview) return;
+    if (!current) return;
     const audition = preparePresetAudition(current, trackId, instrument);
     if (!audition) return;
-    presetPreview.setTrack(audition.session, trackId);
-    presetPreview.setSounding(new Map([[audition.pitch, 0.82]]));
-    if (presetPreviewStopTimer !== undefined) {
-      clearTimeout(presetPreviewStopTimer);
-    }
-    presetPreviewStopTimer = setTimeout(stopPresetAudition, 900);
+    playBrowserAudition(audition.session, trackId, audition.pitch);
+  }
+  function auditionEffects(trackId: number, effects: EffectSpec[]) {
+    const current = untrack(session);
+    if (!current) return;
+    const audition = prepareEffectAudition(current, trackId, effects);
+    if (!audition) return;
+    playBrowserAudition(audition.session, trackId, audition.pitch);
   }
   // The open piano roll registers its live-MIDI handler here (sprint 589); the
   // App forwards events to it only when no track is armed (armed recording wins).
@@ -493,8 +514,8 @@ export default function App() {
     if (midiActivityTimer !== undefined) clearTimeout(midiActivityTimer);
     if (macroCcRaf !== null) cancelAnimationFrame(macroCcRaf);
     midiPreview.dispose();
-    stopPresetAudition();
-    presetPreview?.dispose();
+    stopBrowserAudition();
+    browserPreview?.dispose();
   });
 
   /** Handle one live MIDI note event: sound it on the armed track's instrument
@@ -6586,12 +6607,16 @@ export default function App() {
                 onApplyPreset={(trackId, expression) =>
                   handleChangeInstrument(trackId, expression)
                 }
-                onStopPresetAudition={stopPresetAudition}
-                onAddEffect={(trackId, effect) => {
+                onAuditionEffects={auditionEffects}
+                onApplyEffects={(trackId, effects) => {
                   const t = session()?.tracks.find((t) => t.id === trackId);
                   if (!t) return;
-                  handleEffectsChainChange(trackId, [...(t.effects ?? []), effect]);
+                  handleEffectsChainChange(trackId, [
+                    ...(t.effects ?? []),
+                    ...structuredClone(effects),
+                  ]);
                 }}
+                onStopBrowserAudition={stopBrowserAudition}
                 userPresets={userPresets()}
                 onRemoveUserPreset={handleRemoveUserPreset}
                 favorites={favorites()}
@@ -6610,14 +6635,6 @@ export default function App() {
                 onRemoveUserPattern={(name) => setUserPatterns(removeUserPattern(name))}
                 onOpenPatternManager={() => setShowPatternManager(true)}
                 userEffectChains={userEffectChains()}
-                onAppendEffectChain={(trackId, chain) => {
-                  const t = session()?.tracks.find((tt) => tt.id === trackId);
-                  if (!t) return;
-                  handleEffectsChainChange(trackId, [
-                    ...(t.effects ?? []),
-                    ...structuredClone(chain),
-                  ]);
-                }}
                 onRemoveUserEffectChain={handleRemoveUserEffectChain}
                 onClose={() => setShowBrowser(false)}
                 width={browserWidth()}
@@ -6901,7 +6918,7 @@ export default function App() {
                     pixelsPerBeat={pixelsPerBeat()}
                     trackColor={resolveTrackColor(info().trackIdx)}
                     instrument={session()?.tracks[info().trackIdx]?.instrument}
-                    session={session()}
+                    session={session() ?? undefined}
                     trackId={session()?.tracks[info().trackIdx]?.id}
                     onTweakInstrument={(expr) => {
                       const id = session()?.tracks[info().trackIdx]?.id;

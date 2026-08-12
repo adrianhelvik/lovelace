@@ -25,9 +25,9 @@ describe("context menu reachability", () => {
     await waitFor(() => expect(document.activeElement).toBe(actions[0]));
 
     await fireEvent.keyDown(window, { key: "End" });
-    expect(document.activeElement).toBe(actions.at(-1));
+    expect(document.activeElement).toBe(actions[actions.length - 1]);
 
-    await fireEvent.click(actions.at(-1)!);
+    await fireEvent.click(actions[actions.length - 1]!);
     expect(lastAction).toHaveBeenCalledOnce();
     expect(screen.queryByRole("menu")).toBeNull();
   });

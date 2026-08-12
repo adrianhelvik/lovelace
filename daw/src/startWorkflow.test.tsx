@@ -75,12 +75,12 @@ describe("blank project to first instrument", () => {
         onChangeTarget={setTarget}
         onAuditionPreset={audition}
         onApplyPreset={apply}
-        onStopPresetAudition={stopAudition}
-        onAddEffect={() => {}}
+        onAuditionEffects={() => {}}
+        onApplyEffects={() => {}}
+        onStopBrowserAudition={stopAudition}
         userPresets={[]}
         onRemoveUserPreset={() => {}}
         userEffectChains={[]}
-        onAppendEffectChain={() => {}}
         onRemoveUserEffectChain={() => {}}
         favorites={new Set()}
         onToggleFavorite={() => {}}
@@ -131,15 +131,22 @@ describe("blank project to first instrument", () => {
     expect(apply).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps effect and pattern library actions on the selected destination", async () => {
+  it("auditions effects before one commit and keeps patterns on the selected destination", async () => {
     const session = appendInstrumentTrack(blank(), "sine(@pitch)").session;
-    const addEffect = vi.fn();
-    const appendChain = vi.fn();
+    const auditionEffects = vi.fn();
+    const applyEffects = vi.fn();
     const applyPattern = vi.fn();
     const managePatterns = vi.fn();
     const pattern = {
       name: "Hook",
-      notes: [{ pitch: 64, start_beats: 0, duration_beats: 1 }],
+      notes: [
+        {
+          pitch: 64,
+          start_beats: 0,
+          length_beats: 1,
+          velocity: 0.8,
+        },
+      ],
       length_bars: 1,
       saved_at: 1,
     };
@@ -151,8 +158,9 @@ describe("blank project to first instrument", () => {
         onChangeTarget={() => {}}
         onAuditionPreset={() => {}}
         onApplyPreset={() => {}}
-        onStopPresetAudition={() => {}}
-        onAddEffect={addEffect}
+        onAuditionEffects={auditionEffects}
+        onApplyEffects={applyEffects}
+        onStopBrowserAudition={() => {}}
         userPresets={[]}
         onRemoveUserPreset={() => {}}
         userEffectChains={[
@@ -162,7 +170,6 @@ describe("blank project to first instrument", () => {
             chain: [{ kind: "reverb", params: [0.4] }],
           },
         ]}
-        onAppendEffectChain={appendChain}
         onRemoveUserEffectChain={() => {}}
         favorites={new Set()}
         onToggleFavorite={() => {}}
@@ -177,18 +184,38 @@ describe("blank project to first instrument", () => {
     ));
 
     await fireEvent.click(view.getByRole("button", { name: "Effects" }));
-    await fireEvent.click(view.getByRole("button", { name: /wide space/i }));
-    expect(appendChain).toHaveBeenCalledWith(1, [
+    const effectSearch = view.getByPlaceholderText("Filter effects…");
+    await fireEvent.input(effectSearch, { target: { value: "wide" } });
+    await fireEvent.keyDown(effectSearch, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(
+      view.getByRole("button", { name: /wide space/i }),
+    );
+    expect(auditionEffects).toHaveBeenCalledWith(1, [
       { kind: "reverb", params: [0.4] },
     ]);
+    expect(applyEffects).not.toHaveBeenCalled();
+    await fireEvent.click(view.getByRole("button", { name: "Add chain" }));
+    expect(applyEffects).toHaveBeenCalledWith(1, [
+      { kind: "reverb", params: [0.4] },
+    ]);
+    await fireEvent.input(effectSearch, { target: { value: "" } });
 
-    await fireEvent.click(
-      view.getByRole("button", { name: /low-pass filter/i }),
-    );
-    expect(addEffect).toHaveBeenCalledWith(1, {
-      kind: "lpf",
-      params: [2000, 0.4],
-    });
+    const lowPass = view.getByRole("button", { name: /low-pass filter/i });
+    await fireEvent.click(lowPass);
+    expect(auditionEffects).toHaveBeenCalledWith(1, [
+      { kind: "lpf", params: [2000, 0.4] },
+    ]);
+    expect(applyEffects).toHaveBeenCalledTimes(1);
+    await fireEvent.keyDown(lowPass, { key: "Enter" });
+    expect(applyEffects).toHaveBeenLastCalledWith(1, [
+      { kind: "lpf", params: [2000, 0.4] },
+    ]);
+
+    const highPass = view.getByRole("button", { name: /high-pass filter/i });
+    await fireEvent.click(highPass);
+    await fireEvent.keyDown(highPass, { key: "Escape" });
+    expect(applyEffects).toHaveBeenCalledTimes(2);
+    expect(view.queryByRole("button", { name: "Add effect" })).toBeNull();
 
     await fireEvent.click(view.getByRole("button", { name: "Patterns" }));
     expect(view.getByPlaceholderText("Filter patterns…")).not.toBeNull();
@@ -198,5 +225,66 @@ describe("blank project to first instrument", () => {
       view.getByRole("button", { name: /manage patterns/i }),
     );
     expect(managePatterns).toHaveBeenCalledOnce();
+  });
+
+  it("keeps audio-only effect choices guarded when note preview is unavailable", async () => {
+    const audioSession: Session = {
+      ...blank(),
+      tracks: [
+        {
+          id: 1,
+          name: "Vocal take",
+          instrument: "sine(@pitch)",
+          clips: [
+            {
+              id: 1,
+              start_bars: 0,
+              length_bars: 1,
+              notes: [],
+              audio: 'file("vocal.wav")',
+            },
+          ],
+        },
+      ],
+    };
+    const auditionEffects = vi.fn();
+    const applyEffects = vi.fn();
+    const view = render(() => (
+      <BrowserSidebar
+        tracks={audioSession.tracks}
+        targetTrackId={1}
+        onChangeTarget={() => {}}
+        onAuditionPreset={() => {}}
+        onApplyPreset={() => {}}
+        onAuditionEffects={auditionEffects}
+        onApplyEffects={applyEffects}
+        onStopBrowserAudition={() => {}}
+        userPresets={[]}
+        onRemoveUserPreset={() => {}}
+        userEffectChains={[]}
+        onRemoveUserEffectChain={() => {}}
+        favorites={new Set()}
+        onToggleFavorite={() => {}}
+        userPatterns={[]}
+        onApplyPattern={() => {}}
+        onRemoveUserPattern={() => {}}
+        onOpenPatternManager={() => {}}
+        onClose={() => {}}
+        width={280}
+        onResize={() => {}}
+      />
+    ));
+
+    await fireEvent.click(view.getByRole("button", { name: "Effects" }));
+    await fireEvent.click(
+      view.getByRole("button", { name: /low-pass filter/i }),
+    );
+    expect(auditionEffects).not.toHaveBeenCalled();
+    expect(view.getByRole("status").textContent).toContain(
+      "audio preview unavailable",
+    );
+    expect(applyEffects).not.toHaveBeenCalled();
+    await fireEvent.click(view.getByRole("button", { name: "Add effect" }));
+    expect(applyEffects).toHaveBeenCalledOnce();
   });
 });

@@ -3,7 +3,6 @@ import type {
   NoteExpression,
   NoteExpressionCurve,
   NoteExpressionRange,
-  NoteExpressionRate,
   PeriodicNoteExpression,
 } from "./types";
 

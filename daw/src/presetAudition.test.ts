@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { preparePresetAudition } from "./presetAudition";
+import { prepareEffectAudition, preparePresetAudition } from "./presetAudition";
 import type { Session } from "./types";
 
 const session: Session = {
@@ -17,7 +17,14 @@ const session: Session = {
           id: 10,
           start_bars: 0,
           length_bars: 1,
-          notes: [{ pitch: 67, start_beats: 0, duration_beats: 1 }],
+          notes: [
+            {
+              pitch: 67,
+              start_beats: 0,
+              length_beats: 1,
+              velocity: 0.8,
+            },
+          ],
         },
       ],
     },
@@ -38,5 +45,42 @@ describe("preset audition isolation", () => {
   it("uses middle C for an empty track and rejects a missing destination", () => {
     expect(preparePresetAudition(session, 2, "tri(@pitch)")?.pitch).toBe(60);
     expect(preparePresetAudition(session, 99, "tri(@pitch)")).toBeNull();
+  });
+
+  it("previews appended effects without touching the project chain", () => {
+    const effect = { kind: "lpf", params: [1200, 0.5] };
+    const audition = prepareEffectAudition(session, 1, [effect]);
+
+    expect(audition?.pitch).toBe(67);
+    expect(audition?.session.tracks[0]?.effects).toEqual([effect]);
+    expect(audition?.session.tracks[1]).toBe(session.tracks[1]);
+    expect(session.tracks[0]?.effects).toBeUndefined();
+    expect(prepareEffectAudition(session, 99, [effect])).toBeNull();
+  });
+
+  it("auditions through a shared effect-chain reference without mutating it", () => {
+    const shared: Session = {
+      ...session,
+      effect_chains: [
+        {
+          id: 7,
+          source_name: "Shared",
+          effects: [{ kind: "drive", params: [0.2] }],
+        },
+      ],
+      tracks: session.tracks.map((track) => ({
+        ...track,
+        effect_chain_id: 7,
+        effects: [{ kind: "drive", params: [0.2] }],
+      })),
+    };
+    const audition = prepareEffectAudition(shared, 1, [
+      { kind: "reverb", params: [0.6, 0.3, 0.2] },
+    ]);
+
+    expect(audition?.session.effect_chains?.[0]?.effects).toHaveLength(2);
+    expect(audition?.session.tracks[1]?.effects).toHaveLength(2);
+    expect(shared.effect_chains?.[0]?.effects).toHaveLength(1);
+    expect(shared.tracks[1]?.effects).toHaveLength(1);
   });
 });
