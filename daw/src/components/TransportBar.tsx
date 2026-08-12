@@ -5,6 +5,8 @@ import type { Marker, PlayState } from "../types";
 import type { InputDevice } from "../project";
 import { meterFillFraction, meterIsClipping, inputLevelDb } from "../inputMeter";
 import Meter from "./Meter";
+import MasterOutputPopover from "./MasterOutputPopover";
+import TransportOptionsPopover from "./TransportOptionsPopover";
 
 const DEFAULT_MARKER_COLOR = "#b886e8";
 
@@ -169,28 +171,6 @@ export default function TransportBar(props: Props): JSX.Element {
     props.onSeekBeat(Math.max(0, beats));
   }
 
-  // --- tap tempo ---------------------------------------------------------
-  // Most musicians settle a tempo over the last 4–5 taps. Taps older than
-  // RESET_MS are dropped (a fresh count-off restarts the average).
-  const TAP_RESET_MS = 2000;
-  const TAP_MAX_HISTORY = 5;
-  let tapTimes: number[] = [];
-  function tapTempo() {
-    const now = performance.now();
-    if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1]! > TAP_RESET_MS) {
-      tapTimes = [];
-    }
-    tapTimes.push(now);
-    if (tapTimes.length > TAP_MAX_HISTORY) tapTimes.shift();
-    if (tapTimes.length < 2) return;
-    // Average inter-tap interval (ms) → BPM.
-    let sum = 0;
-    for (let i = 1; i < tapTimes.length; i++) sum += tapTimes[i]! - tapTimes[i - 1]!;
-    const avgMs = sum / (tapTimes.length - 1);
-    const bpm = Math.round(60000 / avgMs);
-    if (bpm >= 20 && bpm <= 300) props.onChangeBpm(bpm);
-  }
-
   /** Markers sorted by bar so the popover's numbering matches the
    *  number-key shortcut (1-9, 0=10). */
   const sortedMarkers = createMemo(() => [...props.markers].sort((a, b) => a.bar - b.bar));
@@ -268,25 +248,9 @@ export default function TransportBar(props: Props): JSX.Element {
     return startBar === endBar ? `Loop ${startBar}` : `Loop ${startBar}–${endBar}`;
   };
 
-  /** Loop region length as "Nbars" or "Nbars Mbeats" (truncating ".00"). Empty
-   *  string when no region is set. Shown next to the loop label so the user
-   *  doesn't have to do the math. */
-  const loopLengthLabel = (): string => {
-    const r = props.loopRegion;
-    if (!r) return "";
-    const lenBeats = r[1] - r[0];
-    if (lenBeats <= 0) return "";
-    const bars = Math.floor(lenBeats / props.beatsPerBar);
-    const beats = lenBeats - bars * props.beatsPerBar;
-    if (Math.abs(beats) < 1e-6) return `${bars} bar${bars === 1 ? "" : "s"}`;
-    const beatsStr = Number.isInteger(beats) ? `${beats}` : beats.toFixed(2).replace(/\.?0+$/, "");
-    if (bars === 0) return `${beatsStr} beat${beats === 1 ? "" : "s"}`;
-    return `${bars}b ${beatsStr}♩`;
-  };
-
   return (
-    <section class="flex items-center gap-3 px-5 py-2 bg-(--color-surface) border-b border-(--color-border) shrink-0 overflow-x-auto">
-      <div class="flex items-center gap-1.5">
+    <section data-testid="transport-bar" class="flex min-w-0 items-center gap-2 px-3 py-2 bg-(--color-surface) border-b border-(--color-border) shrink-0 max-[1023px]:flex-wrap max-[1023px]:gap-y-1">
+      <div class="flex shrink-0 items-center gap-1.5">
         <button
           class="transport-button"
           classList={{ "transport-button-active": isPlaying() }}
@@ -462,147 +426,32 @@ export default function TransportBar(props: Props): JSX.Element {
             Mon
           </button>
         </Show>
-        <div class="flex items-center">
-          <button
-            class="transport-button"
-            classList={{
-              "transport-button-active": props.loopEnabled,
-              "opacity-50 cursor-default": props.loopRegion == null,
-              "animate-pulse": props.reRendering === true,
-            }}
-            onClick={props.onToggleLoop}
-            disabled={props.loopRegion == null}
-            title={
-              props.loopRegion == null
-                ? "drag on the ruler to set a loop region"
-                : props.loopEnabled
-                  ? "Looping on — click to disable (L)"
-                  : "Looping off — click to enable (L)"
-            }
-          >
-            {loopLabel()}
-          </button>
-          {/* Quick-set the loop region to common spans without dragging
-              on the ruler. Always available — the buttons replace any
-              existing loop region. "Bar" snaps to the playhead's current
-              bar; "Song" spans the whole session. */}
-          {(() => {
-            const bpb = () => props.beatsPerBar;
-            const setBar = () => {
-              const cur = props.positionBeats;
-              const startBeat = Math.floor(cur / bpb()) * bpb();
-              props.onSetLoop(startBeat, startBeat + bpb());
-            };
-            const setSong = () => {
-              if (props.totalBeats > 0) props.onSetLoop(0, props.totalBeats);
-            };
-            const chip = "px-1.5 py-1 ml-0.5 rounded text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) leading-none font-mono uppercase tracking-wider border border-(--color-border)/40 hover:border-(--color-border)";
-            return (
-              <>
-                <button class={chip} onClick={setBar} title="set loop to the current bar (playhead's bar)" aria-label="set loop to current bar">Bar</button>
-                <button class={chip} onClick={setSong} title="set loop to the whole song" aria-label="set loop to whole song">Song</button>
-              </>
-            );
-          })()}
-          <Show when={props.loopRegion != null}>
-            {(_r) => {
-              const r = () => props.loopRegion!;
-              const len = () => r()[1] - r()[0];
-              const bpb = () => props.beatsPerBar;
-              const nudge = (dir: -1 | 1) => {
-                const d = dir < 0 ? Math.max(-bpb(), -r()[0]) : bpb();
-                props.onSetLoop(r()[0] + d, r()[1] + d);
-              };
-              const btn = "px-1 py-1 ml-0.5 rounded text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) leading-none font-mono";
-              return (
-                <>
-                  <button class={btn} onClick={() => nudge(-1)} title="move the loop region back one bar" aria-label="nudge loop back one bar">⟨</button>
-                  <button class={btn} onClick={() => nudge(1)} title="move the loop region forward one bar" aria-label="nudge loop forward one bar">⟩</button>
-                  <button class={btn} onClick={() => props.onSetLoop(r()[0], r()[0] + Math.max(0.25, len() / 2))} title="halve the loop region's length" aria-label="halve loop length">÷2</button>
-                  <button class={btn} onClick={() => props.onSetLoop(r()[0], r()[1] + len())} title="double the loop region's length" aria-label="double loop length">×2</button>
-                  <button
-                    class={btn}
-                    onClick={() => {
-                      const snapStart = Math.floor(r()[0] / bpb()) * bpb();
-                      const snapEnd = Math.max(snapStart + bpb(), Math.ceil(r()[1] / bpb()) * bpb());
-                      props.onSetLoop(snapStart, snapEnd);
-                    }}
-                    title="snap loop edges to the nearest bar boundary"
-                    aria-label="snap loop region to bar boundaries"
-                  >⌖</button>
-                  <button class={btn} onClick={props.onClearLoop} title="clear the loop region" aria-label="clear loop region">✕</button>
-                  <span
-                    class="px-1 ml-1 text-[10px] text-(--color-text-muted) font-mono tabular leading-none"
-                    title="length of the loop region"
-                  >
-                    {loopLengthLabel()}
-                  </span>
-                </>
-              );
-            }}
-          </Show>
-        </div>
-        <div class="flex items-center gap-1">
-          <button
-            class="transport-button"
-            classList={{ "transport-button-active": props.metronomeEnabled }}
-            onClick={props.onToggleMetronome}
-            title={
-              props.metronomeEnabled
-                ? "Metronome on — click to disable"
-                : "Metronome off — click to enable"
-            }
-          >
-            Metro
-          </button>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.05"
-            value={props.metronomeVolume}
-            onInput={(e) => props.onChangeMetronomeVolume(Number(e.currentTarget.value))}
-            onDblClick={() => props.onChangeMetronomeVolume(0.5)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              props.onChangeMetronomeVolume(0.5);
-            }}
-            class="w-16 accent-(--color-accent)"
-            title={`metronome volume — ${Math.round(props.metronomeVolume * 100)}% (double-click or right-click to reset to 50%)`}
-          />
-        </div>
-        <button
-          class="transport-button"
-          classList={{ "transport-button-active": props.followPlayhead }}
-          onClick={props.onToggleFollowPlayhead}
-          title={
-            props.followPlayhead
-              ? "Auto-scroll the arrangement to follow the playhead during playback (click to disable)"
-              : "Follow disabled — playhead can scroll out of view (click to re-enable)"
-          }
-        >
-          Follow
-        </button>
-        {/* Automation write arm (sprint 577) — red-tinted when armed, pulses
-            while actually capturing (armed AND playing). When armed, dragging a
-            fader / pan slider during playback records the gesture into that
-            param's automation curve. */}
         <button
           class="transport-button"
           classList={{
-            "border-(--color-record) text-(--color-record) bg-(--color-record)/15":
-              props.automationWrite,
-            "animate-pulse": props.automationWrite && props.state === "playing",
+            "transport-button-active": props.loopEnabled,
+            "opacity-50 cursor-default": props.loopRegion == null,
+            "animate-pulse": props.reRendering === true,
           }}
-          onClick={props.onToggleAutomationWrite}
+          onClick={props.onToggleLoop}
+          disabled={props.loopRegion == null}
           title={
-            props.automationWrite
-              ? "Automation write ARMED — drag a fader or pan while playing to record it into automation (click to disarm)"
-              : "Automation write off — click to arm, then drag a control during playback to record automation (touch-write)"
+            props.loopRegion == null
+              ? "set a loop region from Options or drag on the ruler"
+              : props.loopEnabled
+                ? "Looping on — click to disable (L)"
+                : "Looping off — click to enable (L)"
           }
-          aria-pressed={props.automationWrite}
         >
-          Auto
+          {loopLabel()}
+        </button>
+        <button
+          class="transport-button"
+          classList={{ "transport-button-active": props.metronomeEnabled }}
+          onClick={props.onToggleMetronome}
+          title={props.metronomeEnabled ? "Metronome on — click to disable" : "Metronome off — click to enable"}
+        >
+          Metro
         </button>
         <div class="relative" ref={markersPopRef}>
           <button
@@ -610,6 +459,7 @@ export default function TransportBar(props: Props): JSX.Element {
             classList={{ "transport-button-active": markersOpen() }}
             onClick={() => setMarkersOpen((v) => !v)}
             title="jump to a marker (1..9 / 0 = 10)"
+            aria-expanded={markersOpen()}
           >
             Markers ▾
           </button>
@@ -662,9 +512,28 @@ export default function TransportBar(props: Props): JSX.Element {
             </div>
           </Show>
         </div>
+        <TransportOptionsPopover
+          state={props.state}
+          positionBeats={props.positionBeats}
+          totalBeats={props.totalBeats}
+          beatsPerBar={props.beatsPerBar}
+          bpm={props.bpm}
+          loopRegion={props.loopRegion}
+          metronomeVolume={props.metronomeVolume}
+          followPlayhead={props.followPlayhead}
+          automationWrite={props.automationWrite}
+          swing={props.swing}
+          onSetLoop={props.onSetLoop}
+          onClearLoop={props.onClearLoop}
+          onChangeMetronomeVolume={props.onChangeMetronomeVolume}
+          onToggleFollowPlayhead={props.onToggleFollowPlayhead}
+          onToggleAutomationWrite={props.onToggleAutomationWrite}
+          onChangeSwing={props.onChangeSwing}
+          onChangeBpm={props.onChangeBpm}
+        />
       </div>
 
-      <div class="flex items-center gap-2 ml-2">
+      <div class="flex shrink-0 items-center gap-2 ml-1">
         <div class="px-3 py-1.5 rounded bg-(--color-bg) border border-(--color-border) tabular text-sm font-mono leading-none flex items-center">
           <Show
             when={!posEditing()}
@@ -764,35 +633,6 @@ export default function TransportBar(props: Props): JSX.Element {
               <span class="text-[10px]">BPM</span>
             </button>
           </Show>
-          <button
-            class="px-1 py-0.5 rounded text-[10px] font-mono text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
-            onClick={(e) => {
-              const step = e.shiftKey ? 5 : 1;
-              props.onChangeBpm(Math.max(20, Math.min(300, props.bpm - step)));
-            }}
-            title="−1 (shift = −5)"
-            aria-label="decrease BPM"
-          >
-            −
-          </button>
-          <button
-            class="px-1 py-0.5 rounded text-[10px] font-mono text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
-            onClick={(e) => {
-              const step = e.shiftKey ? 5 : 1;
-              props.onChangeBpm(Math.max(20, Math.min(300, props.bpm + step)));
-            }}
-            title="+1 (shift = +5)"
-            aria-label="increase BPM"
-          >
-            +
-          </button>
-          <button
-            class="px-1.5 py-1 rounded text-[10px] font-mono uppercase tracking-wider text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text) active:bg-(--color-accent)/30 active:text-(--color-accent-bright)"
-            onClick={tapTempo}
-            title="tap repeatedly to set the tempo"
-          >
-            Tap
-          </button>
           <div class="relative">
             <button
               class="px-1.5 py-1 rounded text-xs font-mono tabular text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
@@ -825,116 +665,21 @@ export default function TransportBar(props: Props): JSX.Element {
               </div>
             </Show>
           </div>
-          <div
-            class="flex items-center gap-1.5 ml-1 font-mono text-(--color-text-muted) tabular"
-            title={`swing ${Math.round(props.swing * 100)}% — delays off-beat 8ths (double-click to reset)`}
-          >
-            <span class="text-[10px] uppercase tracking-wider">Swing</span>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.01"
-              value={props.swing}
-              onInput={(e) => props.onChangeSwing(Number(e.currentTarget.value))}
-              onDblClick={() => props.onChangeSwing(0)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                props.onChangeSwing(0);
-              }}
-              class="w-16 h-1 accent-(--color-accent)"
-            />
-            <span class="w-7 text-right">{Math.round(props.swing * 100)}%</span>
-          </div>
         </div>
       </div>
 
-      <div class="ml-auto flex items-center gap-3 text-xs">
+      <div class="ml-auto flex shrink-0 items-center gap-2 text-xs max-[1023px]:ml-1">
         <Meter l={props.level.l} r={props.level.r} />
-        {/* Master mute indicator — only rendered while muted, so the
-            transport bar isn't cluttered otherwise. Clickable: lets you
-            un-mute from any view without opening the mixer. */}
-        <Show when={props.masterMuted}>
-          <button
-            class="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase tracking-wider bg-red-700/60 text-red-100 border border-red-500 hover:bg-red-600/70"
-            onClick={() => props.onToggleMasterMute()}
-            title="master output is muted — click to un-mute"
-          >
-            muted
-          </button>
-        </Show>
-        <div
-          class="flex items-center gap-1.5 font-mono text-(--color-text-muted) tabular"
-          classList={{ "opacity-40": props.masterMuted || props.masterVolumeAutomated }}
-          title={
-            props.masterMuted
-              ? "master is muted — volume value preserved for un-mute"
-              : props.masterVolumeAutomated
-                ? "master volume is automated — open the master automation panel to edit the curve"
-                : `master volume ${props.masterVolume.toFixed(2)} (double-click to reset)`
-          }
-        >
-          <span class="text-[10px] uppercase tracking-wider">Master</span>
-          <input
-            type="range"
-            min="0"
-            max="1.5"
-            step="0.01"
-            value={props.masterVolume}
-            onInput={(e) => props.onChangeMasterVolume(Number(e.currentTarget.value))}
-            onDblClick={() => props.onChangeMasterVolume(1.0)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              props.onChangeMasterVolume(1.0);
-            }}
-            class="w-24 h-1 accent-(--color-accent)"
-          />
-          <span
-            class="w-8 text-right"
-            classList={{ "text-(--color-accent-bright)": props.masterVolumeAutomated && !props.masterMuted }}
-          >
-            {props.masterVolumeAutomated && !props.masterMuted ? "auto" : props.masterVolume.toFixed(2)}
-          </span>
-        </div>
-        {/* Master pan — sprint 360. Compact slider + L42 / C / R37 readout
-            mirroring the master strip's pan widget so the user can shift
-            the bus balance from any view. Auto-dims when an automation
-            curve overrides the static value (sprint 365 cohesion). */}
-        <div
-          class="flex items-center gap-1.5 font-mono text-(--color-text-muted) tabular"
-          classList={{ "opacity-40": props.masterMuted || props.masterPanAutomated }}
-          title={
-            props.masterPanAutomated
-              ? "master pan is automated — open the master automation panel to edit the curve"
-              : `master pan ${props.masterPan.toFixed(2)} (double-click or right-click to centre)`
-          }
-        >
-          <span class="text-[10px] uppercase tracking-wider">Pan</span>
-          <input
-            type="range"
-            min="-1"
-            max="1"
-            step="0.01"
-            value={props.masterPan}
-            onInput={(e) => props.onChangeMasterPan(Number(e.currentTarget.value))}
-            onDblClick={() => props.onChangeMasterPan(0)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              props.onChangeMasterPan(0);
-            }}
-            class="w-16 h-1 accent-(--color-accent)"
-          />
-          <span
-            class="w-7 text-right"
-            classList={{ "text-(--color-accent-bright)": props.masterPanAutomated && !props.masterMuted }}
-          >
-            {props.masterPanAutomated && !props.masterMuted
-              ? "auto"
-              : props.masterPan === 0
-                ? "C"
-                : (props.masterPan < 0 ? "L" : "R") + Math.abs(props.masterPan * 100).toFixed(0)}
-          </span>
-        </div>
+        <MasterOutputPopover
+          volume={props.masterVolume}
+          volumeAutomated={props.masterVolumeAutomated}
+          pan={props.masterPan}
+          panAutomated={props.masterPanAutomated}
+          muted={props.masterMuted}
+          onChangeVolume={props.onChangeMasterVolume}
+          onChangePan={props.onChangeMasterPan}
+          onToggleMute={props.onToggleMasterMute}
+        />
         <span class="w-px h-4 bg-(--color-border)" />
         <Show when={isPlaying()}>
           <span class="inline-block w-1.5 h-1.5 rounded-full bg-(--color-play) animate-pulse" />

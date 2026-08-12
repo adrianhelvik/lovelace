@@ -4,6 +4,7 @@ Audit date: 2026-08-12. Evidence combines repository inspection and the running 
 
 ## Progress log
 
+- **2026-08-12 — calm-transport vertical slice (`planning/sprint-597-calm-transport.md`):** the persistent transport now reserves direct space for play/capture, loop/metronome state, navigation, position/tempo, output meter, master summary, and play state. Loop construction, groove/timing adjustment, follow, automation write, and continuous master controls remain available in two named panels with exceptional states reflected in their triggers. Live geometry confirms zero horizontal overflow at both 1280 and 1024 px; interaction tests cover every moved control. Work package C is partly complete; the project header and live-recording expansion remain.
 - **2026-08-12 — first-sound vertical slice (`planning/sprint-596-first-sound.md`):** `New` now creates a quiet blank session; Copper Sunrise is an explicit demo; the blank state puts Add instrument/sample/open in the initial viewport; Add instrument creates and selects one track plus one starter clip, opens the piano roll and browser, and focuses search; browser mutation now requires an explicit valid target. This completes the first coherent slice of A1/A2/A3. Remaining work includes transactional preset audition/cancel, richer intent types, direct creation on arrangement time, and the complete W1 audible/save/reopen benchmark.
 
 ## What is already useful
@@ -14,13 +15,11 @@ The largest issue is coherence. Capability has accumulated faster than the top-l
 
 ## Measured surface observations
 
-- `New` loads “Copper Sunrise”: seven populated tracks and a sixteen-bar arrangement. A blank personal idea begins by interpreting or removing someone else’s song.
-- At 1280×800, the add-track region begins around y=855, below the initial viewport. It is not represented by a persistent primary `+` near the track list or header.
+- `New` now opens a blank project with visible instrument, sample, open, and demo choices. In a populated arrangement, however, the add-track region still falls after the track list rather than remaining near the current context.
 - The global header exposes New, Open, Save, Export, Browser, Mixer, Sections, Buses, and Help simultaneously, plus conditional Recent/Synths/Preserved actions.
-- The transport exposes Play, Pause, Record, Loop, two quick-loop targets, Metronome plus volume, Follow, Automation write, Markers, position, BPM/decrement/increment/tap, signature, Swing, Master level, Master pan, and status in one horizontal strip.
-- At 1280 px, the transport scrolls horizontally: some master controls are positioned beyond x=1350/1520. Global state exists but is not simultaneously visible.
+- The transport now keeps its core performance state visible and groups secondary loop/timing/playback and master adjustments in two named panels. It fits at 1024 and 1280 px without horizontal overflow; live-recording expansion is not yet measured.
 - Expanded 200 px track headers repeat instrument, FX, volume, pan, transpose, mute, solo, collapse, move, duplicate, and delete affordances. Several repeated targets are 12–20 px.
-- The persistent browser can apply to an explicit dropdown target; otherwise it falls back to the first track. Selection and destination are not one guaranteed concept.
+- The persistent browser now requires an explicit dropdown target and the first-instrument path establishes one. Selection and browser destination still need a single authoritative context model across every opening route.
 - The emitted `.lace` is visible in session details, but the main composition flow does not present an obvious source-edit/hot-evaluate surface or source↔GUI navigation.
 - No launcher/scene/take-lane component or model is evident. Sections are mix/structure metadata rather than independently launchable clip scenes.
 - `daw/src/App.tsx` owns thousands of lines of state and workflow handlers. This increases the cost of keeping selection, panel context, persistence, and history coherent across new UX work.
