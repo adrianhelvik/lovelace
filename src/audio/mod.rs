@@ -1984,6 +1984,7 @@ mod tests {
         );
 
         let expected = NoteTemplate {
+            source_pitch: 36,
             waveform: Waveform::Sine,
             adsr: Some((0.01, 0.02, 0.8, 0.1)),
             track_id: Some(17),

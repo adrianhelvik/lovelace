@@ -34,13 +34,13 @@ The editor should preserve selection, loop, zoom, and playback context across th
 
 **Entry:** add Drum intent, choose a kit/sample folder, or mark an existing track as drums.
 
-**Current entry (sprint 607):** **Program drums** is now one action from Blank and one compact More disclosure in a populated project. It creates a selected one-bar clip at the snapped playhead, marks the track for persisted GM-labelled drum rows, opens the step editor immediately, and makes the starter bar the loop when the project was blank. The sound is deliberately described as a kick voice: presenting the cosmetic GM rows as a multi-sound kit would be false. A real kit/rack model is the next material drum gap.
+**Current entry (through sprint 608):** **Program drums** is one action from Blank and one compact More disclosure in a populated project. It creates a selected one-bar clip at the snapped playhead, assigns the shared `drum_kit()` instrument, opens the persisted GM-labelled step editor immediately, and makes the starter bar the loop when the project was blank. Every visible row now carries the same pitch identity through GUI notes, DSL drum declarations, native scheduling, preview, canonical source, and re-import. The built-in voices are audibly distinct, and `X`/`x`/`o` retain accent/normal/ghost dynamics. This is a truthful playable kit, not yet a full rack: kit/sample replacement, choke groups, per-row routing, ratchets, probability, and whole-beat operations remain.
 
 **Target path:** a short looping clip and drum rows appear together; clicking paints steps; dragging paints/erases; row audition identifies the sound; velocity/accent and ratchet are reachable without mode hunting; duplicate/fill creates longer patterns.
 
 **Common accelerators:** fill every N steps, rotate, probability, flam/ratchet, per-row length, choke groups, mute/solo row, swing, and copy variation. These belong close to rows/selection, while kit routing and layered sample design can live deeper.
 
-**Acceptance evidence:** create four-on-the-floor kick, offbeat hats, snare, a ratchet, and one probability variation; hear the loop and save/reopen it with no source mismatch.
+**Acceptance evidence:** the row-identity and dynamic foundation is now covered by diagnostic renders, native preview-template inspection, and DSL → GUI → emitted DSL → GUI round trip. Release-complete W2 still requires a user-level four-on-the-floor workflow with offbeat hats, snare, a ratchet, one probability variation, save/reopen, and a packaged audible trace.
 
 ## UC-C3 — Capture melody/chords by playing or typing
 

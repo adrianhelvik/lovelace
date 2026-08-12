@@ -42,7 +42,7 @@ export default function AddIntentMenu(props: Props): JSX.Element {
   const choices = [
     {
       label: "Drums",
-      detail: "One-bar kick grid",
+      detail: "One-bar kit grid",
       action: props.onAddDrums,
     },
     {

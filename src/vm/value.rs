@@ -22,6 +22,18 @@ pub struct InstrumentId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VoiceId(pub u32);
 
+/// One pitch-addressed voice in a [`Value::DrumKit`]. Keeping the synthesis
+/// recipe copyable lets scheduled playback and live preview choose the exact
+/// row sound without constructing audio graphs on the realtime thread.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrumVoice {
+    pub waveform: crate::audio::Waveform,
+    pub adsr: (f64, f64, f32, f64),
+    pub pitch_env: Option<(f64, f64, f64)>,
+}
+
+pub type DrumKitVoices = [Option<DrumVoice>; 128];
+
 /// Runtime value.
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -67,6 +79,12 @@ pub enum Value {
         adsr: (f64, f64, f32, f64),
         /// Optional pitch envelope (start_hz, end_hz, decay_seconds).
         pitch_env: Option<(f64, f64, f64)>,
+    },
+    /// A pitch-addressed drum instrument. MIDI/GM row identity selects a
+    /// distinct synthesis recipe at note-on, so one track can carry an actual
+    /// kit instead of painting labelled rows through one timbre.
+    DrumKit {
+        voices: Rc<DrumKitVoices>,
     },
     Pattern(Gc<PatternValue>),
     Track(Gc<TrackValue>),
@@ -134,6 +152,7 @@ impl Value {
             Value::Instrument(_) => "Instrument",
             Value::Synth { .. } => "Synth",
             Value::DrumSynth { .. } => "DrumSynth",
+            Value::DrumKit { .. } => "DrumKit",
             Value::Pattern(_) => "Pattern",
             Value::Track(_) => "Track",
             Value::Section(_) => "Section",
@@ -321,6 +340,7 @@ impl fmt::Display for Value {
                 write!(f, "<synth {} [{}]>", closure.function.name, wf_name)
             }
             Value::DrumSynth { waveform, .. } => write!(f, "<drum {:?}>", waveform),
+            Value::DrumKit { .. } => write!(f, "<drum kit>"),
             Value::Pattern(_) => write!(f, "<pattern>"),
             Value::Track(_) => write!(f, "<track>"),
             Value::Section(_) => write!(f, "<section>"),
@@ -353,6 +373,7 @@ impl PartialEq for Value {
             }
             (Value::Frequency(a), Value::Frequency(b)) => a == b,
             (Value::Decibel(a), Value::Decibel(b)) => a == b,
+            (Value::DrumKit { voices: a }, Value::DrumKit { voices: b }) => a == b,
             (
                 Value::Ratio { num: n1, denom: d1 },
                 Value::Ratio { num: n2, denom: d2 },

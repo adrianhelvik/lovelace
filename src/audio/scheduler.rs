@@ -95,6 +95,10 @@ pub struct NoteExpression {
 /// scheduled timeline.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NoteTemplate {
+    /// Pitch of the scheduled seed that produced this template. Generic synth
+    /// previews reuse one template at every pitch; pitch-addressed instruments
+    /// retain one template per row.
+    pub source_pitch: u8,
     /// Waveform used by legacy [`super::VoiceManager`] voices.
     pub waveform: Waveform,
     /// Optional ADSR override (attack, decay, sustain, release in seconds).
@@ -108,6 +112,7 @@ pub struct NoteTemplate {
 impl Default for NoteTemplate {
     fn default() -> Self {
         Self {
+            source_pitch: 60,
             waveform: Waveform::default(),
             adsr: None,
             track_id: None,
@@ -369,6 +374,7 @@ impl Scheduler {
             .iter()
             .filter_map(|Reverse(scheduled)| match &scheduled.event {
                 MusicalEvent::NoteOn {
+                    pitch,
                     waveform,
                     adsr,
                     track_id,
@@ -377,6 +383,7 @@ impl Scheduler {
                 } => Some((
                     scheduled.time_samples,
                     NoteTemplate {
+                        source_pitch: *pitch,
                         waveform: *waveform,
                         adsr: *adsr,
                         track_id: *track_id,
@@ -397,6 +404,7 @@ impl Scheduler {
             .iter()
             .filter_map(|Reverse(scheduled)| match &scheduled.event {
                 MusicalEvent::NoteOn {
+                    pitch,
                     waveform,
                     adsr,
                     track_id: event_track_id,
@@ -405,6 +413,7 @@ impl Scheduler {
                 } if *event_track_id == track_id => Some((
                     scheduled.time_samples,
                     NoteTemplate {
+                        source_pitch: *pitch,
                         waveform: *waveform,
                         adsr: *adsr,
                         track_id: *event_track_id,
@@ -580,12 +589,14 @@ mod tests {
     fn capture_note_templates_is_ordered_and_non_consuming() {
         let mut scheduler = Scheduler::new(44100.0);
         let later = NoteTemplate {
+            source_pitch: 64,
             waveform: Waveform::Square,
             adsr: Some((0.1, 0.2, 0.3, 0.4)),
             track_id: Some(9),
             pitch_env: Some((150.0, 40.0, 0.08)),
-};
+        };
         let earlier = NoteTemplate {
+            source_pitch: 60,
             waveform: Waveform::Sine,
             track_id: Some(4),
             ..NoteTemplate::default()

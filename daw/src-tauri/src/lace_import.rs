@@ -23,8 +23,8 @@
 //! sing against the right notes" — not bit-for-bit roundtrip.
 
 use lovelace::ast::{
-    ChordExpr, EffectBody, Expr, Item, NoteExpr, PatternDecl, PatternElement, Program,
-    SectionDecl, Spanned, SynthBody, SynthDecl, TrackDecl,
+    ChordExpr, DrumsDecl, EffectBody, Expr, Item, NoteExpr, PatternDecl, PatternElement,
+    Program, SectionDecl, Spanned, SynthBody, SynthDecl, TrackDecl,
 };
 use lovelace::lexer::{Accidental, NoteName};
 use lovelace::Parser;
@@ -199,6 +199,7 @@ struct Importer<'a> {
     consts: HashMap<String, f64>,
     synths: HashMap<String, &'a SynthDecl>,
     patterns: HashMap<String, &'a PatternDecl>,
+    drum_patterns: HashMap<String, &'a DrumsDecl>,
     tracks: HashMap<String, &'a TrackDecl>,
     sections: HashMap<String, &'a SectionDecl>,
     /// `sample NAME = <expr>` decls: name → the verbatim source text of `<expr>`
@@ -257,6 +258,7 @@ impl<'a> Importer<'a> {
             consts: HashMap::new(),
             synths: HashMap::new(),
             patterns: HashMap::new(),
+            drum_patterns: HashMap::new(),
             tracks: HashMap::new(),
             sections: HashMap::new(),
             sample_sources: HashMap::new(),
@@ -410,6 +412,9 @@ impl<'a> Importer<'a> {
                 }
                 Item::Pattern(decl) => {
                     self.patterns.insert(decl.name.node.clone(), decl);
+                }
+                Item::Drums(decl) => {
+                    self.drum_patterns.insert(decl.name.node.clone(), decl);
                 }
                 Item::Track(decl) => {
                     self.tracks.insert(decl.name.node.clone(), decl);
@@ -728,25 +733,30 @@ impl<'a> Importer<'a> {
                 // length so sequenced instances land at the right offset.
                 let mut seg_cursor = 0.0_f64;
                 for (pattern_name, pattern_xforms) in segments {
-                    let Some(pattern_decl) = self.patterns.get(pattern_name) else { continue };
-                    // Raw pattern content — the canonical shared `Pattern` notes,
-                    // before any per-reference transform. Tier 1.1: this is what
-                    // gets reused across sections.
-                    let raw_notes =
-                        self.expand_pattern_elements(&pattern_decl.body, &mut Vec::new());
-                    // The pattern's own musical length (note span). A rest-only
-                    // pattern (a `gap_*`) has no notes — its length is the rest
-                    // duration, which we read from the pattern body directly so
-                    // the cursor advances past the silence.
-                    let note_len = raw_notes
-                        .iter()
-                        .map(|n| n.start_beats + n.length_beats)
-                        .fold(0.0_f64, f64::max);
-                    let seg_len = if note_len > 0.0 {
-                        note_len
-                    } else {
-                        self.pattern_total_beats(&pattern_decl.body)
-                    };
+                    // Ordinary and compact drum declarations both become one
+                    // canonical note model. Drum patterns retain their full grid
+                    // width, including trailing rests; ordinary patterns keep
+                    // their historical note-span/shared-pattern contract.
+                    let (raw_notes, seg_len, shared_len) =
+                        if let Some(pattern_decl) = self.patterns.get(pattern_name) {
+                            let notes = self
+                                .expand_pattern_elements(&pattern_decl.body, &mut Vec::new());
+                            let note_len = notes
+                                .iter()
+                                .map(|note| note.start_beats + note.length_beats)
+                                .fold(0.0_f64, f64::max);
+                            let total = if note_len > 0.0 {
+                                note_len
+                            } else {
+                                self.pattern_total_beats(&pattern_decl.body)
+                            };
+                            (notes, total, note_len)
+                        } else if let Some(drum_decl) = self.drum_patterns.get(pattern_name) {
+                            let (notes, total) = self.expand_drum_pattern(drum_decl);
+                            (notes, total, total)
+                        } else {
+                            continue;
+                        };
                     // Per-reference transforms (swing / humanize / …) baked into
                     // the clip's note cache where we can. They do NOT mutate the
                     // shared pattern.
@@ -772,7 +782,7 @@ impl<'a> Importer<'a> {
                             .fold(0.0_f64, f64::max);
                     section_length_beats = section_length_beats.max(seg_end);
                     // Materialise (or reuse) the shared pattern from RAW content.
-                    let pid = self.pattern_id_for(pattern_name, &raw_notes, note_len);
+                    let pid = self.pattern_id_for(pattern_name, &raw_notes, shared_len);
                     // Instance of the shared pattern only when the per-reference
                     // transform didn't change the notes — else it's detached
                     // (the import-time "make unique" gesture).
@@ -783,7 +793,7 @@ impl<'a> Importer<'a> {
                         section_transforms: section_xforms.clone(),
                         pattern_id,
                         start_offset_beats: seg_cursor,
-                        length_beats: note_len,
+                        length_beats: shared_len,
                     });
                     seg_cursor += seg_len;
                 }
@@ -1262,6 +1272,7 @@ impl<'a> Importer<'a> {
 
     fn build_track(&mut self, decl: &TrackDecl) -> Track {
         let instrument = self.instrument_for_track(decl);
+        let drum_view = instrument.trim_start().starts_with("drum_kit(");
         // Phase 0.2: when the track's instrument is a bare reference to a named
         // `synth`, carry that identifier through so the emitter can name the
         // per-track synth after it instead of regenerating `s_<id>`. Inline
@@ -1314,8 +1325,8 @@ impl<'a> Importer<'a> {
             solo_defeat: false,
             fx_bypass: false,
             notes: None,
-            icon: None,
-            drum_view: false,
+            icon: drum_view.then(|| "🥁".to_string()),
+            drum_view,
             swing: None,
             effect_chain_id: None,
             sends: Vec::new(),
@@ -1823,6 +1834,53 @@ impl<'a> Importer<'a> {
             cursor += len;
         }
         out
+    }
+
+    /// Materialise the compact `drums name [N] { row: x.Xo }` notation into
+    /// the same GM-pitched note cache used by the piano roll. This makes Source
+    /// Apply a representation change, not a flatten-to-one-drum compromise.
+    fn expand_drum_pattern(&self, decl: &DrumsDecl) -> (Vec<NoteEvent>, f64) {
+        let grid = decl
+            .grid
+            .as_ref()
+            .and_then(|expr| self.eval_numeric(&expr.node))
+            .filter(|value| *value > 0.0)
+            .unwrap_or(8.0);
+        let step_beats = 4.0 / grid;
+        let mut notes = Vec::new();
+        let mut total_beats = 0.0_f64;
+
+        for line in &decl.lines {
+            let cells: Vec<char> = line
+                .pattern
+                .node
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect();
+            total_beats = total_beats.max(cells.len() as f64 * step_beats);
+            let Some(pitch) = lovelace::drums::gm_pitch_for_name(&line.instrument.node) else {
+                continue;
+            };
+            for (index, cell) in cells.into_iter().enumerate() {
+                let velocity = match cell {
+                    'x' => Some(0.8),
+                    'X' => Some(1.0),
+                    'o' | 'O' => Some(0.45),
+                    _ => None,
+                };
+                if let Some(velocity) = velocity {
+                    notes.push(NoteEvent {
+                        pitch,
+                        start_beats: index as f64 * step_beats,
+                        length_beats: step_beats,
+                        velocity,
+                        attributes: Default::default(),
+                        expression: None,
+                    });
+                }
+            }
+        }
+        (notes, total_beats)
     }
 
     /// Total musical length of a pattern body in beats, INCLUDING trailing /
@@ -3191,6 +3249,51 @@ mod tests {
             "instrument was {:?}",
             kick.instrument,
         );
+    }
+
+    #[test]
+    fn drum_kit_import_opens_the_matching_gui_view_and_round_trips() {
+        let source = r#"
+            synth Kit = drum_kit()
+            drums beat [4] {
+                kick:  X . . .
+                snare: . x . .
+                hat:   . . o .
+            }
+            track Drums { Kit plays beat }
+            section main { Drums }
+            song s { ctx tempo = 120; main }
+            play(s)
+        "#;
+        let session = import_lace_source(source, None).expect("import drum kit source");
+        let track = session.tracks.iter().find(|track| track.name == "Drums").unwrap();
+        assert_eq!(track.instrument, "drum_kit()");
+        assert!(track.drum_view);
+        assert_eq!(track.icon.as_deref(), Some("🥁"));
+        assert_eq!(
+            track.clips[0].notes.iter().map(|note| note.pitch).collect::<Vec<_>>(),
+            [36, 38, 42]
+        );
+        assert_eq!(
+            track.clips[0]
+                .notes
+                .iter()
+                .map(|note| note.velocity)
+                .collect::<Vec<_>>(),
+            [1.0, 0.8, 0.45]
+        );
+        assert_eq!(track.clips[0].length_bars, 1.0);
+
+        let emitted = session.to_lace().expect("re-emit drum kit source");
+        let reopened = import_lace_source(&emitted, None).expect("re-import emitted drum kit");
+        let reopened_track = reopened
+            .tracks
+            .iter()
+            .find(|candidate| !candidate.is_group)
+            .unwrap();
+        assert!(reopened_track.drum_view);
+        assert_eq!(reopened_track.instrument, "drum_kit()");
+        assert_eq!(reopened_track.clips[0].notes.len(), 3);
     }
 
     #[test]

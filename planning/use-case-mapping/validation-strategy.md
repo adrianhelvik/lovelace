@@ -63,7 +63,7 @@ These scenarios are release-level evidence and should become executable incremen
 | ID | Scenario | Artifact/evidence |
 |---|---|---|
 | W1 | Blank GUI → choose instrument → one-bar melody → loop | **Substantial:** 6-action default-sound path, live UI state, exact project round trip, note-stable source re-import, audible native render; packaged interaction/audio trace and elapsed p50/p95 remain |
-| W2 | Blank GUI → drum beat with accent/ratchet/probability | **Partial:** direct one-bar kick-step destination, loop, selection, and persisted drum view; real kit rows plus accent/ratchet/probability render remain |
+| W2 | Blank GUI → drum beat with accent/ratchet/probability | **Substantial foundation:** direct looping kit destination, shared GM row identity, distinct row voices, accent/normal/ghost dynamics, pitch-addressed native preview, and semantic DSL/GUI round trip are proven; user-level beat entry, ratchet/probability, packaged audio, and kit/rack depth remain |
 | W3 | DSL pattern → hot evaluate → GUI edit → source round trip | **Partial:** whole-song guarded evaluation + GUI re-emission; source-range selection, semantic diff ledger, and rendered swap artifact remain |
 | W4 | MIDI preview → count-in record → quantize → undo | event trace + project + onset analysis |
 | W5 | Mic/audio capture → trim/fade → bus/master | **Partial:** direct armed empty destination and emit/parse/silent-render contract; loopback capture, device failures, editing, and routed render remain |

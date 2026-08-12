@@ -306,6 +306,10 @@ pub enum HirPatternElement {
     DrumHit {
         /// Reference to the instrument (sample or synth).
         instrument: DefId,
+        /// GM pitch used by pitch-addressed kit instruments. The DefId remains
+        /// available for future user-supplied row instruments; today the
+        /// canonical drum names map to the same rows as the DAW editor.
+        pitch: u8,
         /// Duration of the hit (for scheduling).
         duration: HirNode<HirExpr>,
         /// Optional velocity (defaults to 1.0).

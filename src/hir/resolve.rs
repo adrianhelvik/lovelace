@@ -227,7 +227,7 @@ impl ResolveCtx {
             // Drums reference
             "drums",
             // Drum synthesis
-            "kick", "snare", "hat",
+            "kick", "snare", "hat", "drum_kit",
             // Timing
             "beat", "bar", "ms", "s", "hz", "db",
             // Playback

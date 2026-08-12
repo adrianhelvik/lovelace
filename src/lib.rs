@@ -1,6 +1,7 @@
 pub mod analysis;
 pub mod audio;
 pub mod codegen;
+pub mod drums;
 pub mod debug;
 pub mod hir;pub mod lexer;
 pub mod module;

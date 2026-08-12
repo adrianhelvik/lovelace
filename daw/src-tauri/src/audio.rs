@@ -62,24 +62,34 @@ impl PreviewNoteSet {
 /// Fully compiled preview graph produced away from the audio callback.
 pub struct PreparedPreview {
     engine: lovelace::AudioEngine,
-    template: lovelace::audio::NoteTemplate,
+    templates: [Option<lovelace::audio::NoteTemplate>; 128],
+    fallback: Option<lovelace::audio::NoteTemplate>,
 }
 
 impl PreparedPreview {
-    /// Capture the one deterministic seed note before clearing its timeline.
-    /// More or fewer templates means preparation did not isolate one track, so
-    /// publishing that graph would make live-note routing ambiguous.
+    /// Capture one generic template or a pitch-addressed kit from deterministic
+    /// seed notes before clearing the timeline. Every template must still own
+    /// one runtime track; multiple tracks would make live routing ambiguous.
     pub fn from_engine(mut engine: lovelace::AudioEngine) -> Result<Self, String> {
-        let templates = engine.capture_note_templates();
-        if templates.len() != 1 {
-            return Err(format!(
-                "preview preparation expected exactly one note template, found {}",
-                templates.len()
-            ));
+        let captured = engine.capture_note_templates();
+        if captured.is_empty() {
+            return Err("preview preparation found no note template".into());
         }
-        let template = templates[0];
+        let track_id = captured[0].track_id;
+        if captured.iter().any(|template| template.track_id != track_id) {
+            return Err("preview preparation found templates from multiple tracks".into());
+        }
+        let fallback = (captured.len() == 1).then_some(captured[0]);
+        let mut templates = [None; 128];
+        for template in captured {
+            templates[template.source_pitch as usize] = Some(template);
+        }
         engine.clear_timeline();
-        Ok(Self { engine, template })
+        Ok(Self {
+            engine,
+            templates,
+            fallback,
+        })
     }
 }
 
@@ -199,7 +209,8 @@ struct PreviewGraph {
     client_id: u64,
     generation: u64,
     engine: lovelace::AudioEngine,
-    template: lovelace::audio::NoteTemplate,
+    templates: [Option<lovelace::audio::NoteTemplate>; 128],
+    fallback: Option<lovelace::audio::NoteTemplate>,
     active: [Option<ActivePreviewNote>; 128],
     block: [f32; PREVIEW_BLOCK_SAMPLES],
     block_cursor: usize,
@@ -211,7 +222,8 @@ impl PreviewGraph {
             client_id,
             generation,
             engine: prepared.engine,
-            template: prepared.template,
+            templates: prepared.templates,
+            fallback: prepared.fallback,
             active: [None; 128],
             block: [0.0; PREVIEW_BLOCK_SAMPLES],
             block_cursor: PREVIEW_BLOCK_SAMPLES,
@@ -239,11 +251,14 @@ impl PreviewGraph {
             }
             if self.active[pitch].is_none() {
                 if let Some(note) = next {
+                    let Some(template) = self.templates[note.pitch as usize].or(self.fallback) else {
+                        continue;
+                    };
                     let velocity = note.velocity;
                     let pan = note.pan;
                     let handle = self
                         .engine
-                        .note_on_now(note.pitch, velocity, pan, self.template);
+                        .note_on_now(note.pitch, velocity, pan, template);
                     self.active[pitch] = Some(ActivePreviewNote {
                         handle,
                         velocity,
@@ -355,7 +370,8 @@ impl PreviewMixer {
                             generation,
                             prepared: PreparedPreview {
                                 engine,
-                                template: prepared.template,
+                                templates: prepared.templates,
+                                fallback: prepared.fallback,
                             },
                         });
                     }
@@ -1310,9 +1326,13 @@ mod tests {
             channels: CHANNELS as usize,
             max_voices: 16,
         });
+        let template = lovelace::audio::NoteTemplate::default();
+        let mut templates = [None; 128];
+        templates[template.source_pitch as usize] = Some(template);
         PreparedPreview {
             engine,
-            template: lovelace::audio::NoteTemplate::default(),
+            templates,
+            fallback: Some(template),
         }
     }
 
@@ -1324,6 +1344,50 @@ mod tests {
         let (tx, rx) = crossbeam_channel::bounded(32);
         let (retire_tx, retire_rx) = crossbeam_channel::bounded(PREVIEW_RETIRED_CAPACITY);
         (tx, PreviewMixer::new(rx, retire_tx), retire_rx)
+    }
+
+    #[test]
+    fn prepared_preview_keeps_pitch_addressed_kit_templates() {
+        let mut engine = lovelace::AudioEngine::new(lovelace::audio::AudioConfig {
+            sample_rate: SAMPLE_RATE as f64,
+            block_size: PREVIEW_BLOCK_FRAMES,
+            channels: CHANNELS as usize,
+            max_voices: 16,
+        });
+        let _ = engine.schedule_note_full(
+            36,
+            0.8,
+            0,
+            256,
+            lovelace::audio::Waveform::Triangle,
+            Some((0.001, 0.05, 0.0, 0.08)),
+            Some(7),
+            Some((180.0, 45.0, 0.05)),
+            None,
+        );
+        let _ = engine.schedule_note_full(
+            38,
+            0.8,
+            0,
+            256,
+            lovelace::audio::Waveform::Saw,
+            Some((0.001, 0.04, 0.0, 0.12)),
+            Some(7),
+            Some((500.0, 180.0, 0.02)),
+            None,
+        );
+
+        let prepared = PreparedPreview::from_engine(engine).expect("prepare kit templates");
+        assert!(prepared.fallback.is_none());
+        assert_eq!(
+            prepared.templates[36].unwrap().waveform,
+            lovelace::audio::Waveform::Triangle
+        );
+        assert_eq!(
+            prepared.templates[38].unwrap().waveform,
+            lovelace::audio::Waveform::Saw
+        );
+        assert!(prepared.templates[42].is_none());
     }
 
     #[test]

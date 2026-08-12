@@ -1292,6 +1292,12 @@ impl Session {
         }
 
         let parent_id = selected.group_id;
+        const KIT_PREVIEW_PITCHES: [u8; 11] = [36, 38, 39, 42, 44, 45, 46, 47, 49, 50, 51];
+        let seed_pitches: &[u8] = if selected.instrument.trim_start().starts_with("drum_kit(") {
+            &KIT_PREVIEW_PITCHES
+        } else {
+            &[69]
+        };
         let mut preview = self.clone();
         preview
             .tracks
@@ -1304,13 +1310,16 @@ impl Session {
                     id: 0,
                     start_bars: 0.0,
                     length_bars: 1.0,
-                    notes: vec![Note {
-                        pitch: 69,
-                        start_beats: 0.0,
-                        length_beats: 4.0,
-                        velocity: 0.8,
-                        ..Note::default()
-                    }],
+                    notes: seed_pitches
+                        .iter()
+                        .map(|pitch| Note {
+                            pitch: *pitch,
+                            start_beats: 0.0,
+                            length_beats: 4.0,
+                            velocity: 0.8,
+                            ..Note::default()
+                        })
+                        .collect(),
                     ..Clip::default()
                 }];
                 for send in &mut track.sends {
@@ -7708,6 +7717,59 @@ mod tests {
         assert!(
             block.iter().any(|sample| sample.abs() > 1e-4),
             "live graph preview was silent"
+        );
+    }
+
+    #[test]
+    fn drum_kit_preview_prepares_every_visible_row_voice() {
+        let mut session = three_note_session();
+        session.tracks.truncate(1);
+        let track_id = session.tracks[0].id;
+        session.tracks[0].instrument = "drum_kit()".into();
+        session.tracks[0].source_synth = None;
+        session.tracks[0].effects.clear();
+        session.tracks[0].drum_view = true;
+
+        let preview = session
+            .for_note_preview(track_id)
+            .expect("isolate kit preview track");
+        let pitches: Vec<u8> = preview.tracks[0].clips[0]
+            .notes
+            .iter()
+            .map(|note| note.pitch)
+            .collect();
+        assert_eq!(pitches, [36, 38, 39, 42, 44, 45, 46, 47, 49, 50, 51]);
+
+        let lace = preview.to_lace().expect("emit kit preview session");
+        let cfg = RenderConfig {
+            sample_rate: 44_100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: Some(29),
+        };
+        let engine = prepare_audio_engine(&lace, &cfg).expect("prepare exact kit preview graph");
+        let templates = engine.capture_note_templates();
+        assert_eq!(templates.len(), pitches.len());
+        for pitch in pitches {
+            assert!(
+                templates
+                    .iter()
+                    .any(|template| template.source_pitch == pitch),
+                "kit row {pitch} must retain its live-preview recipe"
+            );
+        }
+        assert_ne!(
+            templates
+                .iter()
+                .find(|template| template.source_pitch == 36)
+                .unwrap()
+                .waveform,
+            templates
+                .iter()
+                .find(|template| template.source_pitch == 38)
+                .unwrap()
+                .waveform,
+            "kick and snare preview recipes must be audibly distinct"
         );
     }
 

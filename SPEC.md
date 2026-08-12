@@ -955,7 +955,32 @@ drums beat [16] {
   snare:  . . . . x . . . . . . . x . . .
   hat:    x . x . x . x . x . x . x . x .
 }
+
+track drums { drum_kit() plays beat }
 ```
+
+`drum_kit()` is the built-in pitch-addressed kit. Drum rows lower to the same
+General MIDI pitches used by the DAW drum editor, so a beat keeps its audible
+identity when it crosses DSL, GUI, preview, save, and render:
+
+| Row names | Pitch | DAW row |
+|---|---:|---|
+| `kick`, `bass_drum`, `bd` | 36 | C2 / Kick |
+| `snare`, `sd` | 38 | D2 / Snare |
+| `clap` | 39 | D#2 / Clap |
+| `hat`, `hihat`, `closed_hat`, `closed_hihat`, `ch` | 42 | F#2 / Closed hat |
+| `pedal_hat`, `ph` | 44 | G#2 / Pedal hat |
+| `low_tom`, `lt` | 45 | A2 / Low tom |
+| `open_hat`, `open_hihat`, `oh` | 46 | A#2 / Open hat |
+| `mid_tom`, `mt` | 47 | B2 / Mid tom |
+| `crash` | 49 | C#3 / Crash |
+| `high_tom`, `ht` | 50 | D3 / High tom |
+| `ride` | 51 | D#3 / Ride |
+
+Grid dynamics are semantic: `X` emits velocity `1.0`, `x` emits `0.8`, and
+`o` emits `0.45`. The built-in kit currently supplies one synthesized voice
+per listed row. Custom row instruments, sample replacement, choke groups, and
+per-row routing are future rack capabilities rather than implied behavior.
 
 ### 7.6 Pattern Transforms
 

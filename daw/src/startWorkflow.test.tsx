@@ -70,7 +70,7 @@ describe("blank project to first instrument", () => {
     const drum = appendDrumTrack(blank(), 2.5);
     expect(drum.session.tracks[0]).toMatchObject({
       name: "Drums",
-      instrument: "kick(0.55)",
+      instrument: "drum_kit()",
       drum_view: true,
       icon: "🥁",
     });

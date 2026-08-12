@@ -1297,16 +1297,88 @@ fn drum_grid_16_step_audible() {
     assert_audible_no_clip(&samples, "drums beat [16] (1/16 grid)");
 }
 
+/// A drum grid's row names must select distinct voices in one kit track. This
+/// is the shared GUI/DSL contract: C2/Kick, D2/Snare, and F#2/closed hat cannot
+/// all fall through the track's first timbre while the editor claims a kit.
+#[test]
+fn drum_grid_rows_select_distinct_kit_voices() {
+    let source = r#"
+        drums beat [4] {
+            kick:  x . . .
+            snare: . x . .
+            hat:   . . x .
+        }
+        track d { drum_kit() plays beat }
+        section sec { d }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 1.5);
+    let window = |start: f64, end: f64| {
+        let lo = (start * SR) as usize * 2;
+        let hi = (end * SR) as usize * 2;
+        &samples[lo.min(samples.len())..hi.min(samples.len())]
+    };
+    let kick = window(0.01, 0.12);
+    let snare = window(0.51, 0.62);
+    let hat = window(1.01, 1.12);
+
+    for (name, hit) in [("kick", kick), ("snare", snare), ("hat", hat)] {
+        assert!(rms(hit) > 0.001, "{name} row must produce an audible hit");
+    }
+
+    let kick_crossings = zero_crossings_l(kick);
+    let snare_crossings = zero_crossings_l(snare);
+    let hat_crossings = zero_crossings_l(hat);
+    assert!(
+        snare_crossings > kick_crossings + 2,
+        "snare must have a brighter fingerprint than kick: kick={kick_crossings}, snare={snare_crossings}"
+    );
+    assert!(
+        hat_crossings > snare_crossings * 4,
+        "hat must have a brighter fingerprint than snare: snare={snare_crossings}, hat={hat_crossings}"
+    );
+}
+
+/// Grid glyphs carry dynamics instead of being alternate spellings for the
+/// same trigger: X is an accent, x a normal hit, and o a ghost note.
+#[test]
+fn drum_grid_accents_and_ghosts_are_audible_dynamics() {
+    let source = r#"
+        drums beat [4] { kick: X x o . }
+        track d { drum_kit() plays beat }
+        section sec { d }
+        song s { ctx tempo = 120; sec }
+        play(s)
+    "#;
+    let samples = render(source, 1.5);
+    let hit_rms = |start: f64| {
+        let lo = ((start + 0.01) * SR) as usize * 2;
+        let hi = ((start + 0.12) * SR) as usize * 2;
+        rms(&samples[lo.min(samples.len())..hi.min(samples.len())])
+    };
+    let accent = hit_rms(0.0);
+    let normal = hit_rms(0.5);
+    let ghost = hit_rms(1.0);
+    assert!(
+        accent > normal * 1.15,
+        "accent must be louder than normal: accent={accent:.5}, normal={normal:.5}"
+    );
+    assert!(
+        normal > ghost * 1.5,
+        "normal must be louder than ghost: normal={normal:.5}, ghost={ghost:.5}"
+    );
+}
+
 /// Drum grid timing: `[16]` packs 16 steps into one bar while `[4]` has only 4.
 ///
 /// At 120 BPM (0.5 s/beat, 2 s/bar):
-///   [4]  grid → step = 1/4 beat = 0.125 s.  8 steps span 1.0 s.
-///   [16] grid → step = 1/16 beat = 0.03125 s.  8 steps span 0.25 s.
+///   [4]  grid → quarter-note steps = 0.5 s.  8 steps span 4.0 s.
+///   [16] grid → sixteenth-note steps = 0.125 s.  8 steps span 1.0 s.
 ///
 /// Both patterns use 8 "x" hits.  In a 0.30 s measurement window:
-///   [4]  lands hits at 0, 0.125, 0.25 → 3 hits active
-///   [16] lands all 8 hits by 0.22 s, then starts a new cycle at 0.25 s
-///        → 8 + more hits → denser energy
+///   [4]  lands only the first hit
+///   [16] lands hits at 0, 0.125, 0.25 → denser energy
 ///
 /// We assert RMS([16]) ≥ 1.3 × RMS([4]) in the window [0.05, 0.30 s].
 #[test]

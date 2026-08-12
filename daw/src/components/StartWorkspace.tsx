@@ -76,7 +76,7 @@ export default function StartWorkspace(props: Props): JSX.Element {
               Program drums
             </span>
             <span class="mt-1 block text-xs leading-4 text-(--color-text-muted)">
-              Start with a one-bar kick voice and labelled step grid.
+              Start with a one-bar kit and labelled step grid.
             </span>
           </button>
           <button

@@ -61,14 +61,13 @@ export function appendInstrumentTrack(
   };
 }
 
-/** A focused first drum voice. The persisted drum-view flag opens labelled
- * lanes and step entry immediately; the sound remains an honest kick voice
- * until Lovelace grows a real multi-pad drum-rack model. */
+/** A focused first beat workspace. `drum_kit()` and the persisted GM rows share
+ * pitch identity, so each visible lane now selects its own runtime voice. */
 export function appendDrumTrack(
   session: Session,
   startBars = 0,
 ): AddedInstrumentTrack {
-  return appendInstrumentTrack(session, "kick(0.55)", {
+  return appendInstrumentTrack(session, "drum_kit()", {
     startBars,
     name: "Drums",
     drumView: true,

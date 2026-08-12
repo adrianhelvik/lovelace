@@ -2513,11 +2513,12 @@ impl Compiler {
 
             HirPatternElement::DrumHit {
                 instrument,
+                pitch,
                 duration,
                 velocity,
             } => {
-                // Create a drum hit event object with instrument DefId
-                // The runtime will look up the instrument (sample or synth) by DefId
+                // Create a pitch-addressed drum-hit event while retaining the
+                // row instrument DefId for a future custom-row model.
 
                 // Type marker for drum hit
                 let type_key = self.add_string_constant("type");
@@ -2530,6 +2531,15 @@ impl Compiler {
                 self.emit_const(def_id_key, line);
                 let def_id_idx = self.chunk.add_constant(Value::Int(instrument.0 as i64));
                 self.emit_const(def_id_idx, line);
+
+                // Pitch-addressed kits use the same GM row mapping as the DAW.
+                // Keep the DefId metadata above for a future custom-row
+                // instrument model, but make today's event a normal scheduled
+                // note rather than silently defaulting every row to MIDI 60.
+                let pitch_key = self.add_string_constant("pitch");
+                self.emit_const(pitch_key, line);
+                let pitch_idx = self.chunk.add_constant(Value::Int(*pitch as i64));
+                self.emit_const(pitch_idx, line);
 
                 // Velocity
                 let vel_key = self.add_string_constant("velocity");
@@ -2553,7 +2563,7 @@ impl Compiler {
                 self.emit_const(offset_idx, line);
 
                 self.emit_byte(OpCode::MakeObject as u8, line);
-                self.emit_u16(5, line);
+                self.emit_u16(6, line);
 
                 *current_offset += self.estimate_duration_beats(&duration.node);
 

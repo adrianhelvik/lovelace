@@ -7,21 +7,108 @@ use std::rc::Rc;
 
 use super::gc::{Gc, GcHeap};
 use super::stack::{CallFrame, Stack};
-use super::value::{BusValue, ClipStripSpec, DurationRepr, PatternEvent, PatternValue, SampleValue, SectionValue, SignalId, SongValue, TrackValue, Value};
+use super::value::{
+    BusValue, ClipStripSpec, DrumKitVoices, DrumVoice, DurationRepr, PatternEvent,
+    PatternValue, SampleValue, SectionValue, SignalId, SongValue, TrackValue, Value,
+};
 use super::{Chunk, Closure, Function, Globals, NativeFunction, RuntimeError, Upvalue};
 use crate::audio::{
     AudioConfig, AudioEngine, NoteExpression, NoteExpressionCurve, NoteExpressionRange,
     NoteExpressionRate, PeriodicNoteExpression,
 };
 
-/// Resolved drum-generator params: `(waveform, adsr, pitch_env)`. Produced when
-/// a synth closure body evaluates to a [`Value::DrumSynth`] so the track can be
-/// routed through the VoiceManager drum path (see `setup_synth_voices`).
-type DrumSynthParams = (
-    crate::audio::Waveform,
-    (f64, f64, f32, f64),
-    Option<(f64, f64, f64)>,
-);
+#[derive(Clone)]
+enum ResolvedDrums {
+    Voice(DrumVoice),
+    Kit(Rc<DrumKitVoices>),
+}
+
+impl ResolvedDrums {
+    fn voice_for(&self, pitch: u8) -> Option<DrumVoice> {
+        match self {
+            Self::Voice(voice) => Some(*voice),
+            Self::Kit(voices) => voices[pitch as usize],
+        }
+    }
+}
+
+fn kick_voice(drive: f64) -> DrumVoice {
+    let drive = drive.clamp(0.0, 1.0);
+    DrumVoice {
+        waveform: if drive < 0.4 {
+            crate::audio::Waveform::Sine
+        } else if drive < 0.75 {
+            crate::audio::Waveform::Triangle
+        } else {
+            crate::audio::Waveform::Square
+        },
+        adsr: (
+            0.001,
+            0.09 - drive * 0.05,
+            0.0,
+            0.12 - drive * 0.06,
+        ),
+        pitch_env: Some((
+            120.0 + drive * 80.0,
+            35.0 + drive * 15.0,
+            0.065 - drive * 0.02,
+        )),
+    }
+}
+
+fn snare_voice(tone: f64) -> DrumVoice {
+    let tone = tone.clamp(0.0, 1.0);
+    DrumVoice {
+        waveform: crate::audio::Waveform::Saw,
+        adsr: (0.001, 0.02 + tone * 0.03, 0.0, 0.08 + tone * 0.10),
+        pitch_env: Some((
+            260.0 + tone * 340.0,
+            110.0 + tone * 130.0,
+            0.02,
+        )),
+    }
+}
+
+fn hat_voice(decay: f64) -> DrumVoice {
+    let decay = decay.clamp(0.005, 0.30);
+    DrumVoice {
+        waveform: crate::audio::Waveform::Square,
+        adsr: (0.001, decay, 0.0, 0.01),
+        pitch_env: Some((12000.0, 8000.0, 0.01)),
+    }
+}
+
+fn tom_voice(start_hz: f64, end_hz: f64) -> DrumVoice {
+    DrumVoice {
+        waveform: crate::audio::Waveform::Triangle,
+        adsr: (0.001, 0.10, 0.0, 0.12),
+        pitch_env: Some((start_hz, end_hz, 0.08)),
+    }
+}
+
+fn default_drum_kit() -> Rc<DrumKitVoices> {
+    let mut voices = [None; 128];
+    voices[36] = Some(kick_voice(0.72));
+    voices[38] = Some(snare_voice(0.58));
+    voices[39] = Some(snare_voice(0.88));
+    voices[42] = Some(hat_voice(0.035));
+    voices[44] = Some(hat_voice(0.055));
+    voices[45] = Some(tom_voice(170.0, 80.0));
+    voices[46] = Some(hat_voice(0.18));
+    voices[47] = Some(tom_voice(220.0, 105.0));
+    voices[49] = Some(DrumVoice {
+        waveform: crate::audio::Waveform::Square,
+        adsr: (0.001, 0.22, 0.0, 0.30),
+        pitch_env: Some((14000.0, 6000.0, 0.12)),
+    });
+    voices[50] = Some(tom_voice(300.0, 145.0));
+    voices[51] = Some(DrumVoice {
+        waveform: crate::audio::Waveform::Square,
+        adsr: (0.001, 0.12, 0.0, 0.18),
+        pitch_env: Some((10000.0, 7000.0, 0.08)),
+    });
+    Rc::new(voices)
+}
 
 /// Opcodes for the Lovelace VM.
 #[repr(u8)]
@@ -3956,53 +4043,42 @@ impl VM {
             Ok(args[0].clone())
         });
 
-        // Drum synthesis helpers — return synth-like values with voice-manager routing.
-        // These produce Synth values with pitch_env and adsr metadata but no closure,
-        // so they route through the VoiceManager path for simple drum sounds.
-        //
-        // kick(drive?) — sine with pitch sweep, parameterized by drive/intensity.
+        // Drum synthesis helpers return recipes for the VoiceManager path.
+        // The same small constructors also populate drum_kit(), keeping the
+        // standalone and kit versions of a voice audibly identical.
         self.define_native_variadic("kick", 0, 1, |_vm, args| {
-            let drive = args[0].as_float().unwrap_or(0.3).clamp(0.0, 1.0);
-            let pitch_start = 120.0 + drive * 80.0;
-            let pitch_end = 35.0 + drive * 15.0;
-            let pitch_decay = 0.065 - drive * 0.02;
-            let decay = 0.09 - drive * 0.05;
-            let release = 0.12 - drive * 0.06;
-            let waveform = if drive < 0.4 {
-                crate::audio::Waveform::Sine
-            } else if drive < 0.75 {
-                crate::audio::Waveform::Triangle
-            } else {
-                crate::audio::Waveform::Square
-            };
+            let voice = kick_voice(args[0].as_float().unwrap_or(0.3));
             Ok(Value::DrumSynth {
-                waveform,
-                adsr: (0.001, decay, 0.0, release),
-                pitch_env: Some((pitch_start, pitch_end, pitch_decay)),
+                waveform: voice.waveform,
+                adsr: voice.adsr,
+                pitch_env: voice.pitch_env,
             })
         });
 
-        // snare(tone?) — brighter/snappier with higher tone.
         self.define_native_variadic("snare", 0, 1, |_vm, args| {
-            let tone = args[0].as_float().unwrap_or(0.5).clamp(0.0, 1.0);
-            let decay = 0.02 + tone * 0.03;
-            let release = 0.08 + tone * 0.10;
-            let pitch_start = 260.0 + tone * 340.0;
-            let pitch_end = 110.0 + tone * 130.0;
+            let voice = snare_voice(args[0].as_float().unwrap_or(0.5));
             Ok(Value::DrumSynth {
-                waveform: crate::audio::Waveform::Saw, // Noisy harmonic content
-                adsr: (0.001, decay, 0.0, release),
-                pitch_env: Some((pitch_start, pitch_end, 0.02)),
+                waveform: voice.waveform,
+                adsr: voice.adsr,
+                pitch_env: voice.pitch_env,
             })
         });
 
-        // hat(decay?) — noise burst, very short.
         self.define_native_variadic("hat", 0, 1, |_vm, args| {
-            let decay = args[0].as_float().unwrap_or(0.05).clamp(0.005, 0.30);
+            let voice = hat_voice(args[0].as_float().unwrap_or(0.05));
             Ok(Value::DrumSynth {
-                waveform: crate::audio::Waveform::Square, // Harmonically rich for metallic character
-                adsr: (0.001, decay, 0.0, 0.01),
-                pitch_env: Some((12000.0, 8000.0, 0.01)),
+                waveform: voice.waveform,
+                adsr: voice.adsr,
+                pitch_env: voice.pitch_env,
+            })
+        });
+
+        // One track, one editor, multiple truthful row sounds. Named arguments
+        // from older examples are accepted as a forward-compatible style slot;
+        // the current implementation intentionally exposes one stable core kit.
+        self.define_native_variadic("drum_kit", 0, 1, |_vm, _args| {
+            Ok(Value::DrumKit {
+                voices: default_drum_kit(),
             })
         });
 
@@ -4207,27 +4283,30 @@ impl VM {
             _ => (None, None, None),
         };
 
-        // A track is a drum when its instrument is an inline DrumSynth, OR a
-        // named synth whose body resolves to one (`synth s = kick(0.9)`). The
-        // latter is only discoverable by evaluating the closure, which
-        // `setup_synth_voices` does — it hands back the drum params instead of
-        // building a (non-existent) voice-graph chain. Either way the drum must
-        // take the VoiceManager path AND be wired into any bus it feeds, else a
-        // drum-triggered sidechain reads silence.
-        let mut drum_params: Option<DrumSynthParams> = match &track.instrument {
-            Value::DrumSynth { waveform, adsr, pitch_env } => Some((*waveform, *adsr, *pitch_env)),
+        // Drums have no clonable signal graph, so resolve either one voice or a
+        // pitch-addressed kit before scheduling and route both through the same
+        // VoiceManager + track/bus path.
+        let mut resolved_drums = match &track.instrument {
+            Value::DrumSynth { waveform, adsr, pitch_env } => {
+                Some(ResolvedDrums::Voice(DrumVoice {
+                    waveform: *waveform,
+                    adsr: *adsr,
+                    pitch_env: *pitch_env,
+                }))
+            }
+            Value::DrumKit { voices } => Some(ResolvedDrums::Kit(voices.clone())),
             _ => None,
         };
         if let Some(closure) = synth_closure {
-            if let Some(params) = self.setup_synth_voices(closure, track_id)? {
-                // Named-synth drum: adopt its params for scheduling.
-                let (_wf, adsr, pitch_env) = params;
-                synth_adsr = Some(adsr);
-                synth_pitch_env = pitch_env;
-                drum_params = Some(params);
+            if let Some(drums) = self.setup_synth_voices(closure, track_id)? {
+                if let ResolvedDrums::Voice(voice) = &drums {
+                    synth_adsr = Some(voice.adsr);
+                    synth_pitch_env = voice.pitch_env;
+                }
+                resolved_drums = Some(drums);
             }
         }
-        if drum_params.is_some() {
+        if resolved_drums.is_some() {
             // DrumSynth tracks use the VoiceManager rather than a graph-based
             // closure, so they normally can't be wired into bus effects chains
             // (wire_track_to_bus requires track_output_node).  If this drum track
@@ -4274,15 +4353,15 @@ impl VM {
             }
         }
 
-        // A named-synth drum's waveform lives in its resolved DrumSynth params,
-        // not on `track.waveform` — use it so the VoiceManager renders the right
-        // drum timbre (e.g. a square-wave hat).
-        let waveform = drum_params
-            .map(|(wf, _, _)| wf)
+        let waveform = resolved_drums
+            .as_ref()
+            .and_then(|drums| drums.voice_for(36))
+            .map(|voice| voice.waveform)
             .or(track.waveform)
             .unwrap_or(crate::audio::Waveform::Saw);
         let mut max_sample_extent = self.schedule_pattern(
             &pattern, sample_offset, waveform, synth_adsr, track_id, synth_pitch_env,
+            resolved_drums.as_ref(),
         )?;
 
         if let Some(ref dur_val) = track.duration {
@@ -4351,20 +4430,14 @@ impl VM {
 
     /// Set up a track's voices from its synth closure.
     ///
-    /// Returns `Some(drum_params)` when the closure body evaluated to a
-    /// [`Value::DrumSynth`] (i.e. `synth s = kick(0.9)` — a drum generator
-    /// wrapped in a named synth). In that case NO graph voice pool is created:
-    /// the caller must route the track through the VoiceManager drum path
-    /// (injectable node + bus wiring + drum scheduling params), exactly as an
-    /// *inline* `kick(…) plays …` track does. Without this, a named-synth drum
-    /// routed to a bus was silently never wired into it — so a sidechain duck
-    /// triggered from a drum bus read silence (the DAW emits every instrument as
-    /// a named synth, so this hit every drum-triggered pump).
+    /// A named single drum or kit has no graph output to clone. Return its
+    /// recipe so the caller can schedule it through the VoiceManager while
+    /// retaining the track's ordinary insert and bus path.
     fn setup_synth_voices(
         &mut self,
         closure: Gc<Closure>,
         track_id: u32,
-    ) -> Result<Option<DrumSynthParams>, RuntimeError> {
+    ) -> Result<Option<ResolvedDrums>, RuntimeError> {
         // @velocity is passed as a symbolic per-note affine value (`0 + 1*velocity`)
         // rather than a baked constant, so an expression like `500 + @velocity*4000`
         // in a param position reaches the consuming native as a `NoteParam` and can
@@ -4393,7 +4466,14 @@ impl VM {
         // voice pool — hand the drum params back so the caller routes it through
         // the VoiceManager drum path (and, crucially, wires it into any bus).
         if let Ok(Value::DrumSynth { waveform, adsr, pitch_env }) = &result {
-            return Ok(Some((*waveform, *adsr, *pitch_env)));
+            return Ok(Some(ResolvedDrums::Voice(DrumVoice {
+                waveform: *waveform,
+                adsr: *adsr,
+                pitch_env: *pitch_env,
+            })));
+        }
+        if let Ok(Value::DrumKit { voices }) = &result {
+            return Ok(Some(ResolvedDrums::Kit(voices.clone())));
         }
 
         if let Ok(Value::Sample(sample)) = &result {
@@ -4497,6 +4577,7 @@ impl VM {
         synth_adsr: Option<(f64, f64, f32, f64)>,
         track_id: u32,
         pitch_env: Option<(f64, f64, f64)>,
+        resolved_drums: Option<&ResolvedDrums>,
     ) -> Result<u64, RuntimeError> {
         let audio = self.audio.as_mut()
             .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -4525,13 +4606,21 @@ impl VM {
                         max_sample_extent = end_samples;
                     }
 
-                    // VoiceId discarded intentionally — notes are released via
-                    // their scheduled duration; the VM has no early-release API.
-                    let _ = audio.schedule_note_expressive(
-                        midi, *velocity, start_samples, dur_samples,
-                        waveform, synth_adsr, Some(track_id), pitch_env,
-                        pan.map(|p| p as f32), *expression,
-                    );
+                    let voice = resolved_drums.and_then(|drums| drums.voice_for(midi));
+                    if resolved_drums.is_none() || voice.is_some() {
+                        let _ = audio.schedule_note_expressive(
+                            midi,
+                            *velocity,
+                            start_samples,
+                            dur_samples,
+                            voice.map_or(waveform, |voice| voice.waveform),
+                            voice.map_or(synth_adsr, |voice| Some(voice.adsr)),
+                            Some(track_id),
+                            voice.map_or(pitch_env, |voice| voice.pitch_env),
+                            pan.map(|p| p as f32),
+                            *expression,
+                        );
+                    }
                 }
                 PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
                     let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
@@ -4550,13 +4639,21 @@ impl VM {
                             Value::Int(n) => (*n).clamp(0, 127) as u8,
                             _ => 60,
                         };
-                        // VoiceId discarded intentionally — chord notes are released
-                        // via their scheduled duration.
-                        let _ = audio.schedule_note_expressive(
-                            midi, *velocity, start_samples, dur_samples,
-                            waveform, synth_adsr, Some(track_id), pitch_env,
-                            pan.map(|p| p as f32), *expression,
-                        );
+                        let voice = resolved_drums.and_then(|drums| drums.voice_for(midi));
+                        if resolved_drums.is_none() || voice.is_some() {
+                            let _ = audio.schedule_note_expressive(
+                                midi,
+                                *velocity,
+                                start_samples,
+                                dur_samples,
+                                voice.map_or(waveform, |voice| voice.waveform),
+                                voice.map_or(synth_adsr, |voice| Some(voice.adsr)),
+                                Some(track_id),
+                                voice.map_or(pitch_env, |voice| voice.pitch_env),
+                                pan.map(|p| p as f32),
+                                *expression,
+                            );
+                        }
                     }
                 }
                 PatternEvent::Rest { duration, offset } => {
@@ -5525,6 +5622,7 @@ impl VM {
                     let waveform = match &instrument {
                         Value::Synth { waveform, .. } => *waveform,
                         Value::DrumSynth { waveform, .. } => Some(*waveform),
+                        Value::DrumKit { voices } => voices[36].map(|voice| voice.waveform),
                         _ => None,
                     };
                     let track = TrackValue {
@@ -5548,6 +5646,7 @@ impl VM {
                     let waveform = match &instrument {
                         Value::Synth { waveform, .. } => *waveform,
                         Value::DrumSynth { waveform, .. } => Some(*waveform),
+                        Value::DrumKit { voices } => voices[36].map(|voice| voice.waveform),
                         _ => None,
                     };
                     let track = TrackValue {

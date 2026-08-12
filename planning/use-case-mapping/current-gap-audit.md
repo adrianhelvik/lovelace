@@ -4,6 +4,7 @@ Audit date: 2026-08-12. Evidence combines repository inspection and the running 
 
 ## Progress log
 
+- **2026-08-12 — shared drum-kit vertical slice (`planning/sprint-608-shared-drum-kit.md`):** Drum intent now uses one pitch-addressed `drum_kit()` whose GM row identities agree across the step editor, DSL lowering, native scheduler, isolated preview, canonical source, and re-import. The eleven visible rows have distinct synthesized recipes, and `X`/`x`/`o` carry accent/normal/ghost dynamics. Diagnostic renders distinguish kick/snare/hat, while native and round-trip tests cover preview and persistence. Kit/sample replacement, choke groups, per-row routing, probability/ratchet editing, and whole-beat operations remain rack-level work.
 - **2026-08-12 — Add-by-intent vertical slice (`planning/sprint-607-add-by-intent.md`):** Blank now exposes Instrument, Sample, Drums, Audio, and Lovelace as direct musical intents; populated projects keep the two recurrent actions visible and disclose the others in one compact, keyboard-safe menu. Clip-producing intents land at the snapped playhead, WAV drops respect arrangement time, Drums opens a labelled looping kick grid, Audio creates a selected armed silent destination, and Lovelace opens Source on a valid starter. A true multi-voice drum rack and release-grade audio-device capture evidence remain.
 - **2026-08-12 — selected-track property vertical slice (`planning/sprint-606-selection-properties.md`):** the selection bar now progressively discloses level, pan, and transpose for one or many tracks. Mixed values are explicit, multi-edits are labeled absolute, automation ownership is visible, Reset is narrowly scoped, and one Undo restores distinct pre-gesture values. Live 1024×768 state/geometry proves the row and actual two-track mutation path. Clip/note/device properties, curve jumps, relative edits, and menu hierarchy remain.
 - **2026-08-12 — phrase-context Browser vertical slice (`planning/sprint-605-phrase-browser-audition.md`):** instrument and effect candidates now play a bounded polyphonic phrase from real target-track material after the exact native graph is ready; saved patterns preview their own rhythm through the target sound and commit only through Use/Enter-again/double-click. Timing preserves chords, velocity, pan, rests, and same-pitch retriggers; Escape/context changes cancel scheduled events. Audio-region audition, transport-phase alignment, and a packaged audible trace remain.
@@ -37,14 +38,14 @@ The largest issue is coherence. Capability has accumulated faster than the top-l
 ## Ranked opportunities
 
 Formula inputs are `frequency × friction × flow sensitivity × reach × confidence ÷ effort`.
-This table is rebased after sprint 607; completed slices remain in the progress log and no longer occupy a current-opportunity row.
+This table is rebased after sprint 608; completed slices remain in the progress log and no longer occupy a current-opportunity row.
 
 | Rank | Opportunity | F | Friction | Flow | Reach | Conf. | Effort | Score | Why now |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---|
-| 1 | Kit-aware drum rack and unified step workflow | 5 | 4 | 4 | 3 | 0.9 | 5 | 43.2 | Drum intent now reaches an honest kick grid, but the frequent job still needs separately audible rows, kit choice, choke/routing, and whole-beat editing |
-| 2 | Transport-aligned and audio-region Browser audition | 4 | 3 | 4 | 3 | 0.9 | 4 | 32.4 | MIDI candidates now use musical phrases; running-loop phase/tails and sample/audio choices still need faithful in-context preview |
-| 3 | Crash recovery for unsaved sketches and in-flight recording | 3 | 5 | 5 | 3 | 0.7 | 5 | 31.5 | Timed autosave protects projects only after a path exists; losing a pathless idea is a product gate, not ordinary friction |
-| 4 | Clip/note/device properties and track-action hierarchy | 5 | 3 | 3 | 3 | 0.9 | 4 | 30.4 | Track level/pan/transpose now have a coherent selection surface; other property contexts and the long menu remain scattered |
+| 1 | Transport-aligned and audio-region Browser audition | 4 | 3 | 4 | 3 | 0.9 | 4 | 32.4 | MIDI candidates now use musical phrases; running-loop phase/tails and sample/audio choices still need faithful in-context preview |
+| 2 | Crash recovery for unsaved sketches and in-flight recording | 3 | 5 | 5 | 3 | 0.7 | 5 | 31.5 | Timed autosave protects projects only after a path exists; losing a pathless idea is a product gate, not ordinary friction |
+| 3 | Clip/note/device properties and track-action hierarchy | 5 | 3 | 3 | 3 | 0.9 | 4 | 30.4 | Track level/pan/transpose now have a coherent selection surface; other property contexts and the long menu remain scattered |
+| 4 | Drum rack depth and whole-beat operations | 5 | 3 | 4 | 2 | 0.9 | 4 | 27 | Shared row identity and voices are real; sample/kit replacement, choke/routing, probability/ratchet editing, and beat transforms remain |
 | 5 | Launcher/scenes with capture to arrangement | 4 | 5 | 4 | 2 | 0.8 | 5 | 25.6 | High strategic value for loop composition, but needs model/design work |
 | 6 | Source ownership, scoped evaluation, and Show in source/GUI | 4 | 4 | 4 | 2 | 0.8 | 5 | 20.5 | Whole-song guarded editing exists; fluent hybrid crossing still needs identity/range infrastructure |
 | 7 | Adaptive global chrome for live/recording/diagnostic states | 5 | 2 | 2 | 3 | 0.8 | 3 | 16 | The stable desktop base fits; exceptional-state expansion and narrower behavior are not yet proven |
@@ -85,6 +86,8 @@ Executable workflow: blank → Add instrument → type/filter → audition → c
 **Sprint 603 evidence:** the default-sound GUI route is six intentional actions through a repeating four-note loop; the instrument-choice variant adds three keyboard actions. UI context, project save/reopen, source re-import, and native audible output are covered compositionally. A packaged trace crossing the native dialog/audio device plus elapsed p50/p95 timing remains.
 
 **Sprint 607 evidence:** every high-level start intent has a named, direct route from Blank and remains reachable after content exists. Interaction tests cover direct callbacks and the populated menu's pointer/keyboard behavior; constructor tests cover destination identity and arbitrary start time; native emission proves the empty audio destination stays valid and silent. Live 1280×800 runs exercised blank Audio, Drum, and DSL state transitions with no page overflow. The playhead path depends on the native transport and is covered structurally rather than by the browser-only transport shim.
+
+**Sprint 608 evidence:** Drum creation now enters one pitch-addressed kit rather than a cosmetic row view over a kick. Workflow renders prove row timbre and dynamics, the native preview graph retains a template per visible pitch, and a compact DSL drum declaration imports into the same persisted step view and survives canonical source re-import. Rack customization and advanced step operators stay explicitly separate from this completed foundation.
 
 ## Work package B — Put context where the hands are
 

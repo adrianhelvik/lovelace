@@ -1064,6 +1064,7 @@ impl LowerCtx {
             let instrument_id = self.resolve
                 .lookup(&line.instrument.node)
                 .unwrap_or(DefId::fresh());
+            let pitch = crate::drums::gm_pitch_for_name(&line.instrument.node).unwrap_or(60);
 
             let hits: Vec<HirNode<HirPatternElement>> = line
                 .pattern
@@ -1071,15 +1072,24 @@ impl LowerCtx {
                 .chars()
                 .filter(|c| !c.is_whitespace())
                 .map(|c| {
-                    let elem = if c == 'x' {
-                        // Use DrumHit for drum pattern notation
+                    let velocity = match c {
+                        'x' => Some(0.8),
+                        'X' => Some(1.0),
+                        'o' | 'O' => Some(0.45),
+                        _ => None,
+                    };
+                    let elem = if let Some(velocity) = velocity {
                         HirPatternElement::DrumHit {
                             instrument: instrument_id,
+                            pitch,
                             duration: HirNode::untyped(
                                 HirExpr::Ratio { num: 1, denom: step_denom },
                                 line.pattern.span,
                             ),
-                            velocity: None,
+                            velocity: Some(HirNode::untyped(
+                                HirExpr::Float(velocity),
+                                line.pattern.span,
+                            )),
                         }
                     } else {
                         HirPatternElement::Rest {

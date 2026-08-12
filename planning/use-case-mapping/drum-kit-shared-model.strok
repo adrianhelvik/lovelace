@@ -1,0 +1,292 @@
+# One pitch identity prevents the GUI, DSL, preview, and renderer from disagreeing.
+documentsize 1600x900
+use "std/arrows" as arr
+
+palette
+  canvas #111319
+  panel #1b2029
+  panel_hi #242c38
+  line #536174
+  text #f2f0e9
+  muted #aeb7c4
+  accent #e6a84a
+  good #70c59c
+  source #7fb4e8
+
+shape background template=rectangle
+  fill $canvas
+
+shape node template=rectangle
+  fill $panel
+  stroke $line
+  stroke-width 2
+  round-corners 18
+
+shape source-node template=rectangle
+  fill $panel_hi
+  stroke $source
+  stroke-width 3
+  round-corners 18
+
+shape identity-node template=rectangle
+  fill $panel_hi
+  stroke $accent
+  stroke-width 4
+  round-corners 22
+
+shape result-node template=rectangle
+  fill $panel
+  stroke $good
+  stroke-width 3
+  round-corners 18
+
+shape title template=text
+  content "One drum identity crosses every surface"
+  fill $text
+  font-size 40
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape subtitle template=text
+  content "MIDI pitch + velocity is the shared contract; no layer guesses a row's sound."
+  fill $muted
+  font-size 20
+  font-family "Helvetica, Arial, sans-serif"
+
+shape node-title template=text
+  content "LABEL"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape node-note template=text
+  content "note"
+  fill $muted
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape gui-title template=text
+  content "GUI STEP GRID"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape gui-note template=text
+  content "C2 Kick · D2 Snare · F-sharp 2 Hat"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape dsl-title template=text
+  content "DSL DRUM ROWS"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape dsl-note template=text
+  content "kick / snare / hat · X x o"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape identity-title template=text
+  content "PITCH + VELOCITY"
+  fill $text
+  font-size 24
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape identity-note template=text
+  content "one NoteEvent / pattern event"
+  fill $accent
+  font-size 17
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape kit-title template=text
+  content "drum_kit()"
+  fill $text
+  font-size 27
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape kit-note template=text
+  content "128 pitch slots · 11 built-in voices"
+  fill $muted
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape render-title template=text
+  content "SCHEDULE + RENDER"
+  fill $text
+  font-size 20
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape render-note template=text
+  content "voice through the track graph"
+  fill $muted
+  font-size 14
+  font-family "Helvetica, Arial, sans-serif"
+
+shape preview-title template=text
+  content "ROW PREVIEW"
+  fill $text
+  font-size 20
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape preview-note template=text
+  content "native template selected by pitch"
+  fill $muted
+  font-size 14
+  font-family "Helvetica, Arial, sans-serif"
+
+shape roundtrip-title template=text
+  content "SOURCE ROUND TRIP"
+  fill $text
+  font-size 20
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape roundtrip-note template=text
+  content "emit + import keep musical identity"
+  fill $muted
+  font-size 14
+  font-family "Helvetica, Arial, sans-serif"
+
+shape result-title template=text
+  content "WHAT YOU DRAW IS WHAT YOU HEAR"
+  fill $text
+  font-size 23
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape result-note template=text
+  content "one editable kit track · no cosmetic rows · no hidden tracks"
+  fill $good
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape pitch-badge template=rectangle
+  fill $accent
+  round-corners 10
+
+shape pitch-text template=text
+  content "36  38  42  ...  51"
+  fill $canvas
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape gui-route template=path
+  fill none
+  stroke $source
+  stroke-width 3
+  stroke-linecap round
+  stroke-linejoin round
+  addpoint p1 at=370,287
+  addpoint p2 at=420,287 after=p1
+  addpoint p3 at=420,410 after=p2
+  addpoint p4 at=455,410 after=p3
+  open
+
+shape dsl-route template=path
+  fill none
+  stroke $source
+  stroke-width 3
+  stroke-linecap round
+  stroke-linejoin round
+  addpoint p1 at=370,527
+  addpoint p2 at=420,527 after=p1
+  addpoint p3 at=420,410 after=p2
+  addpoint p4 at=455,410 after=p3
+  open
+
+shape render-route template=path
+  fill none
+  stroke $good
+  stroke-width 3
+  stroke-linecap round
+  stroke-linejoin round
+  addpoint p1 at=1195,410
+  addpoint p2 at=1245,410 after=p1
+  addpoint p3 at=1245,252 after=p2
+  addpoint p4 at=1275,252 after=p3
+  open
+
+shape preview-route template=line
+  fill none
+  stroke $good
+  stroke-width 3
+  stroke-linecap round
+
+shape roundtrip-route template=path
+  fill none
+  stroke $good
+  stroke-width 3
+  stroke-linecap round
+  stroke-linejoin round
+  addpoint p1 at=1195,410
+  addpoint p2 at=1245,410 after=p1
+  addpoint p3 at=1245,622 after=p2
+  addpoint p4 at=1275,622 after=p3
+  open
+
+place bg shape=background at=0,0 size=1600x900
+place heading shape=title at=64,58
+place deck shape=subtitle at=66,105
+
+place gui-connector shape=gui-route at=0,0
+place dsl-connector shape=dsl-route at=0,0
+place render-connector shape=render-route at=0,0
+place preview-connector shape=preview-route from=1195,437 to=1275,437
+place roundtrip-connector shape=roundtrip-route at=0,0
+
+place gui shape=source-node at=70,220 size=300x135
+place gui-label shape=gui-title at=gui.center align=center offset=0,-20
+place gui-detail shape=gui-note at=gui.center align=center offset=0,23
+
+place dsl shape=source-node at=70,460 size=300x135
+place dsl-label shape=dsl-title at=dsl.center align=center offset=0,-20
+place dsl-detail shape=dsl-note at=dsl.center align=center offset=0,23
+
+place identity shape=identity-node at=485,320 size=300x180
+place identity-label shape=identity-title at=identity.center align=center offset=0,-38
+place identity-detail shape=identity-note at=identity.center align=center offset=0,0
+place pitches shape=pitch-badge at=identity.center align=center offset=0,48 size=205x36
+place pitches-label shape=pitch-text at=pitches.center align=center offset=0,5
+
+place kit shape=identity-node at=895,320 size=300x180
+place kit-label shape=kit-title at=kit.center align=center offset=0,-24
+place kit-detail shape=kit-note at=kit.center align=center offset=0,22
+
+place render shape=result-node at=1305,190 size=245x125
+place render-label shape=render-title at=render.center align=center offset=0,-18
+place render-detail shape=render-note at=render.center align=center offset=0,20
+
+place preview shape=result-node at=1305,375 size=245x125
+place preview-label shape=preview-title at=preview.center align=center offset=0,-18
+place preview-detail shape=preview-note at=preview.center align=center offset=0,20
+
+place roundtrip shape=result-node at=1305,560 size=245x125
+place roundtrip-label shape=roundtrip-title at=roundtrip.center align=center offset=0,-18
+place roundtrip-detail shape=roundtrip-note at=roundtrip.center align=center offset=0,20
+
+place result shape=result-node at=305,755 size=990x90
+place result-label shape=result-title at=result.center align=center offset=0,-15
+place result-detail shape=result-note at=result.center align=center offset=0,20
+
+place input-arrow shape=arr.arrow-right at=455,395 size=30x30
+  fill $source
+place identity-arrow shape=arr.arrow-right at=815,390 size=50x30
+  fill $accent
+place render-arrow shape=arr.arrow-right at=1275,238 size=30x28
+  fill $good
+place preview-arrow shape=arr.arrow-right at=1275,423 size=30x28
+  fill $good
+place roundtrip-arrow shape=arr.arrow-right at=1275,608 size=30x28
+  fill $good
