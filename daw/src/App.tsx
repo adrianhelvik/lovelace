@@ -86,6 +86,7 @@ import { appendInstrumentTrack, nextId } from "./sessionCreate";
 
 import Header from "./components/Header";
 import TransportBar from "./components/TransportBar";
+import SelectionBar from "./components/SelectionBar";
 import Arrangement from "./components/Arrangement";
 import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
@@ -6411,6 +6412,32 @@ export default function App() {
         automationWrite={autoWrite()}
         onToggleAutomationWrite={toggleAutoWrite}
       />
+      <Show when={session()?.tracks.length ? session() : null}>
+        {(current) => (
+          <SelectionBar
+            tracks={current().tracks}
+            selectedTrackIds={selectedTrackIds()}
+            selectedClipIds={selectedClipIds()}
+            armedTrackId={armedTrackId()}
+            onAddInstrument={handleAddTrack}
+            onAddSample={() => void handleAddSampleTrack()}
+            onBrowseSound={(trackId) => {
+              setBrowserTargetTrackId(trackId);
+              setShowBrowser(true);
+            }}
+            onOpenEffects={(trackId) => setEffectRackTrackId(trackId)}
+            onToggleRecordArm={handleToggleRecordArm}
+            onToggleTrackMute={handleToggleMute}
+            onToggleTrackSolo={handleToggleSolo}
+            onDuplicateTracks={handleDuplicateSelectedTracks}
+            onGroupTracks={handleGroupSelectedTracks}
+            onOpenClip={handleOpenClip}
+            onToggleClipMute={handleToggleClipMute}
+            onToggleClipLoop={handleToggleClipLoop}
+            onDuplicateClips={handleDuplicateSelectedClips}
+          />
+        )}
+      </Show>
 
       <Show when={transport.error()}>
         <div class="px-5 py-2 bg-red-900/40 border-b border-red-800 text-red-200 text-xs shrink-0">
