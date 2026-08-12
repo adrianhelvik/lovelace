@@ -11,8 +11,10 @@
 //! `Recorder` state and moved between the start/stop Tauri commands. Instead
 //! `start` spawns a dedicated capture thread that *builds* the stream, plays
 //! it, and parks on a stop flag; the audio callback appends captured frames
-//! into a shared `Vec<f32>`. `stop` flips the flag, joins the thread, and
-//! writes whatever was captured to disk. The build result (or its error) is
+//! into a small shared buffer. Periodic commands swap that buffer out in O(1)
+//! and publish independently valid WAV segments off the callback. `stop` flips
+//! the flag, joins the thread, and stitches those segments plus the final tail.
+//! The build result (or its error) is
 //! handed back over a one-shot channel so `start` can report a failure
 //! (no device, unsupported format) synchronously.
 //!
@@ -26,7 +28,9 @@
 //! input+output latency and shift the clip earlier by that amount. See
 //! `RecordResult::latency_hint_ms` and the sprint doc's "Latency" section.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -42,16 +46,22 @@ use crate::monitor::MonitorBus;
 struct Active {
     stop: Arc<AtomicBool>,
     samples: Arc<Mutex<Vec<f32>>>,
-    join: JoinHandle<()>,
+    join: Option<JoinHandle<()>>,
     sample_rate: u32,
     channels: u16,
     /// Musical beat where recording started (from the transport clock).
     start_beat: f64,
-    /// Count-in duration in seconds (sprint 569). The input stream opens at the
-    /// *start* of the count-in so capture is running before the boundary; on
-    /// stop we drop exactly this many seconds from the front of the buffer so
-    /// the take begins sample-accurately at `start_beat`. 0.0 = no count-in.
-    count_in_secs: f64,
+    /// Leading interleaved samples still to discard for the count-in. Keeping
+    /// this as a decreasing counter lets each checkpoint drain the live buffer
+    /// without retaining or repeatedly copying the already-trimmed preamble.
+    trim_remaining: usize,
+    /// Stable identity shared by the final take and its short checkpoint
+    /// segments. A segment is a complete WAV, so every published recovery
+    /// point is independently readable after a hard process stop.
+    take_stem: String,
+    checkpoint_sequence: u64,
+    checkpointed_samples: usize,
+    checkpoint_paths: Vec<PathBuf>,
 }
 
 /// Number of leading interleaved samples to drop so a capture that opened at the
@@ -225,6 +235,20 @@ pub struct RecordResult {
     pub latency_hint_ms: f64,
 }
 
+/// A durable in-flight recovery point. `segment_paths` is cumulative: each
+/// short WAV contains only the samples captured since the previous checkpoint.
+/// The frontend stores this list in the same alternating recovery slots as the
+/// Session, so a corrupt newest slot still points to a complete prior prefix.
+#[derive(Clone, Debug, Serialize)]
+pub struct RecordCheckpoint {
+    pub segment_paths: Vec<String>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub duration_secs: f64,
+    pub start_beat: f64,
+    pub latency_hint_ms: f64,
+}
+
 impl Recorder {
     /// Whether a take is currently being captured.
     ///
@@ -251,7 +275,10 @@ impl Recorder {
         level: Arc<InputLevel>,
         monitor: Arc<MonitorBus>,
     ) -> Result<RecordInfo, String> {
-        let mut guard = self.active.lock().map_err(|e| format!("recorder lock: {e}"))?;
+        let mut guard = self
+            .active
+            .lock()
+            .map_err(|e| format!("recorder lock: {e}"))?;
         if guard.is_some() {
             return Err("already recording".to_string());
         }
@@ -323,11 +350,15 @@ impl Recorder {
         *guard = Some(Active {
             stop,
             samples,
-            join,
+            join: Some(join),
             sample_rate,
             channels,
             start_beat,
-            count_in_secs,
+            trim_remaining: count_in_trim_samples(count_in_secs, sample_rate, channels),
+            take_stem: recording_stem(),
+            checkpoint_sequence: 0,
+            checkpointed_samples: 0,
+            checkpoint_paths: Vec::new(),
         });
         Ok(RecordInfo {
             sample_rate,
@@ -335,55 +366,315 @@ impl Recorder {
         })
     }
 
+    /// Drain the samples captured since the previous checkpoint into one small,
+    /// valid WAV segment. Disk I/O happens while holding the recorder's control
+    /// lock, but never the audio callback's sample lock: the callback sees only
+    /// an O(1) `mem::take` and can immediately continue filling a fresh buffer.
+    pub fn checkpoint(&self, dir: &Path) -> Result<Option<RecordCheckpoint>, String> {
+        let mut guard = self
+            .active
+            .lock()
+            .map_err(|e| format!("recorder lock: {e}"))?;
+        let active = guard.as_mut().ok_or_else(|| "not recording".to_string())?;
+        let samples = take_pending_samples(active)?;
+        if samples.is_empty() {
+            return Ok(None);
+        }
+
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("create recording checkpoint dir: {e}"))?;
+        active.checkpoint_sequence = active.checkpoint_sequence.saturating_add(1);
+        let path = dir.join(format!(
+            "{}-segment-{:06}.wav",
+            active.take_stem, active.checkpoint_sequence
+        ));
+        if let Err(error) = write_synced_wav(&path, &samples, active.sample_rate, active.channels) {
+            // The samples have already left the callback buffer. Put them back
+            // ahead of anything captured during the write so Stop can still
+            // preserve the complete take after a transient disk failure.
+            requeue_samples(active, samples);
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("write recording checkpoint: {error}"));
+        }
+        active.checkpointed_samples = active.checkpointed_samples.saturating_add(samples.len());
+        active.checkpoint_paths.push(path);
+
+        Ok(Some(RecordCheckpoint {
+            segment_paths: active
+                .checkpoint_paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            sample_rate: active.sample_rate,
+            channels: active.channels,
+            duration_secs: duration_secs(
+                active.checkpointed_samples,
+                active.sample_rate,
+                active.channels,
+            ),
+            start_beat: active.start_beat,
+            latency_hint_ms: 0.0,
+        }))
+    }
+
     /// Stop the in-progress capture, write the WAV into `dir`, and return where
     /// it landed plus the metadata needed to place a clip. Errors if nothing is
     /// recording.
-    pub fn stop(&self, dir: &std::path::Path) -> Result<RecordResult, String> {
-        let active = {
-            let mut guard = self.active.lock().map_err(|e| format!("recorder lock: {e}"))?;
+    pub fn stop(&self, dir: &Path) -> Result<RecordResult, String> {
+        let mut active = {
+            let mut guard = self
+                .active
+                .lock()
+                .map_err(|e| format!("recorder lock: {e}"))?;
             guard.take().ok_or_else(|| "not recording".to_string())?
         };
         active.stop.store(true, Ordering::Relaxed);
-        let _ = active.join.join();
+        if let Some(join) = active.join.take() {
+            let _ = join.join();
+        }
 
-        let samples = {
-            let buf = active
-                .samples
-                .lock()
-                .map_err(|e| format!("sample buffer lock: {e}"))?;
-            // Drop the count-in preamble (sprint 569) so the written take begins
-            // exactly at the count-in boundary. Clamped to the buffer length in
-            // case capture was stopped before the boundary was even reached.
-            let trim = count_in_trim_samples(active.count_in_secs, active.sample_rate, active.channels)
-                .min(buf.len());
-            buf[trim..].to_vec()
-        };
+        let samples = take_pending_samples(&mut active)?;
 
         std::fs::create_dir_all(dir).map_err(|e| format!("create recordings dir: {e}"))?;
-        let path = dir.join(recording_filename());
-        lovelace::write_wav(&path, &samples, active.sample_rate, active.channels)
-            .map_err(|e| format!("write recording: {e}"))?;
-
-        let frames = if active.channels > 0 {
-            samples.len() / active.channels as usize
-        } else {
-            0
-        };
-        let duration_secs = if active.sample_rate > 0 {
-            frames as f64 / active.sample_rate as f64
-        } else {
-            0.0
-        };
+        let path = dir.join(format!("{}.wav", active.take_stem));
+        let total_samples = active.checkpointed_samples.saturating_add(samples.len());
+        if let Err(error) = stitch_segments(
+            &path,
+            &active.checkpoint_paths,
+            &samples,
+            active.sample_rate,
+            active.channels,
+        ) {
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("write recording: {error}"));
+        }
 
         Ok(RecordResult {
             path: path.to_string_lossy().into_owned(),
             sample_rate: active.sample_rate,
             channels: active.channels,
-            duration_secs,
+            duration_secs: duration_secs(total_samples, active.sample_rate, active.channels),
             start_beat: active.start_beat,
             latency_hint_ms: 0.0,
         })
     }
+
+    /// Stop capture without creating a final take. Used only when the composer
+    /// explicitly aborts during count-in; already-published checkpoint segments
+    /// are returned so the command layer can remove them deliberately.
+    pub fn cancel(&self) -> Result<Vec<PathBuf>, String> {
+        let mut active = {
+            let mut guard = self
+                .active
+                .lock()
+                .map_err(|e| format!("recorder lock: {e}"))?;
+            guard.take().ok_or_else(|| "not recording".to_string())?
+        };
+        active.stop.store(true, Ordering::Relaxed);
+        if let Some(join) = active.join.take() {
+            let _ = join.join();
+        }
+        Ok(active.checkpoint_paths)
+    }
+}
+
+/// Remove the count-in prefix and atomically detach all complete frames from
+/// the callback buffer. The callback lock is never held during disk I/O.
+fn take_pending_samples(active: &mut Active) -> Result<Vec<f32>, String> {
+    let mut buffer = active
+        .samples
+        .lock()
+        .map_err(|e| format!("sample buffer lock: {e}"))?;
+    let mut captured = std::mem::take(&mut *buffer);
+    let trim = active.trim_remaining.min(captured.len());
+    active.trim_remaining -= trim;
+    if trim > 0 {
+        captured = captured.split_off(trim);
+    }
+    let channels = active.channels.max(1) as usize;
+    let complete = captured.len() / channels * channels;
+    let remainder = captured.split_off(complete);
+    *buffer = remainder;
+    Ok(captured)
+}
+
+fn requeue_samples(active: &Active, mut samples: Vec<f32>) {
+    if let Ok(mut buffer) = active.samples.lock() {
+        samples.append(&mut *buffer);
+        *buffer = samples;
+    }
+}
+
+fn duration_secs(samples: usize, sample_rate: u32, channels: u16) -> f64 {
+    if sample_rate == 0 || channels == 0 {
+        return 0.0;
+    }
+    samples as f64 / channels as f64 / sample_rate as f64
+}
+
+fn write_synced_wav(
+    path: &Path,
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+) -> std::io::Result<()> {
+    lovelace::write_wav(path, samples, sample_rate, channels)?;
+    std::fs::File::open(path)?.sync_all()?;
+    sync_parent(path)
+}
+
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Stitch valid checkpoint WAVs plus the uncheckpointed tail into one final
+/// take without retaining the full recording in memory. Each segment is loaded,
+/// validated, converted to the same 16-bit representation, and released before
+/// the next segment is read.
+pub fn stitch_segments(
+    output: &Path,
+    segment_paths: &[PathBuf],
+    tail: &[f32],
+    sample_rate: u32,
+    channels: u16,
+) -> Result<(), String> {
+    let mut total_samples = tail.len();
+    let mut segment_lengths = Vec::with_capacity(segment_paths.len());
+    for path in segment_paths {
+        let sample = lovelace::audio::sample::SampleData::load_wav(path)
+            .map_err(|e| format!("read checkpoint {}: {e}", path.display()))?;
+        if sample.sample_rate != sample_rate || sample.channels as u16 != channels {
+            return Err(format!(
+                "checkpoint format changed at {} ({} Hz, {} ch; expected {} Hz, {} ch)",
+                path.display(),
+                sample.sample_rate,
+                sample.channels,
+                sample_rate,
+                channels
+            ));
+        }
+        total_samples = total_samples
+            .checked_add(sample.buffer.len())
+            .ok_or_else(|| "recording is too large".to_string())?;
+        segment_lengths.push(sample.buffer.len());
+    }
+    let data_bytes = total_samples
+        .checked_mul(2)
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .ok_or_else(|| "recording exceeds the WAV 4 GiB size limit".to_string())?;
+
+    let file =
+        std::fs::File::create(output).map_err(|e| format!("create {}: {e}", output.display()))?;
+    let mut writer = BufWriter::new(file);
+    write_wav_header(&mut writer, data_bytes, sample_rate, channels)
+        .map_err(|e| format!("write WAV header: {e}"))?;
+    for (path, expected_len) in segment_paths.iter().zip(segment_lengths) {
+        let sample = lovelace::audio::sample::SampleData::load_wav(path)
+            .map_err(|e| format!("read checkpoint {}: {e}", path.display()))?;
+        if sample.buffer.len() != expected_len {
+            return Err(format!(
+                "checkpoint changed while stitching: {}",
+                path.display()
+            ));
+        }
+        write_pcm16(&mut writer, &sample.buffer)
+            .map_err(|e| format!("write checkpoint {}: {e}", path.display()))?;
+    }
+    write_pcm16(&mut writer, tail).map_err(|e| format!("write recording tail: {e}"))?;
+    writer
+        .flush()
+        .map_err(|e| format!("flush recording: {e}"))?;
+    let file = writer
+        .into_inner()
+        .map_err(|e| format!("finish recording buffer: {}", e.error()))?;
+    file.sync_all()
+        .map_err(|e| format!("sync recording: {e}"))?;
+    sync_parent(output).map_err(|e| format!("sync recordings directory: {e}"))
+}
+
+/// Turn a crash-recovery segment prefix into a normal durable take. The output
+/// is written outside recovery storage; callers delete the source segments only
+/// after the Session that references this returned path occupies both rotating
+/// recovery slots.
+pub fn recover_segments(
+    segment_paths: &[PathBuf],
+    output_dir: &Path,
+    start_beat: f64,
+) -> Result<RecordResult, String> {
+    let first_path = segment_paths
+        .first()
+        .ok_or_else(|| "recording recovery has no audio segments".to_string())?;
+    let first = lovelace::audio::sample::SampleData::load_wav(first_path)
+        .map_err(|e| format!("read checkpoint {}: {e}", first_path.display()))?;
+    let sample_rate = first.sample_rate;
+    let channels = first.channels as u16;
+    let mut total_samples = 0usize;
+    for path in segment_paths {
+        let sample = lovelace::audio::sample::SampleData::load_wav(path)
+            .map_err(|e| format!("read checkpoint {}: {e}", path.display()))?;
+        if sample.sample_rate != sample_rate || sample.channels as u16 != channels {
+            return Err(format!(
+                "recording checkpoint format changed at {}",
+                path.display()
+            ));
+        }
+        total_samples = total_samples
+            .checked_add(sample.buffer.len())
+            .ok_or_else(|| "recording is too large".to_string())?;
+    }
+    std::fs::create_dir_all(output_dir)
+        .map_err(|e| format!("create recordings dir {}: {e}", output_dir.display()))?;
+    let output = output_dir.join(recording_filename());
+    if let Err(error) = stitch_segments(&output, segment_paths, &[], sample_rate, channels) {
+        let _ = std::fs::remove_file(&output);
+        return Err(error);
+    }
+    Ok(RecordResult {
+        path: output.to_string_lossy().into_owned(),
+        sample_rate,
+        channels,
+        duration_secs: duration_secs(total_samples, sample_rate, channels),
+        start_beat,
+        latency_hint_ms: 0.0,
+    })
+}
+
+fn write_wav_header<W: Write>(
+    writer: &mut W,
+    data_size: u32,
+    sample_rate: u32,
+    channels: u16,
+) -> std::io::Result<()> {
+    writer.write_all(b"RIFF")?;
+    writer.write_all(&(36u32.saturating_add(data_size)).to_le_bytes())?;
+    writer.write_all(b"WAVEfmt ")?;
+    writer.write_all(&16u32.to_le_bytes())?;
+    writer.write_all(&1u16.to_le_bytes())?;
+    writer.write_all(&channels.to_le_bytes())?;
+    writer.write_all(&sample_rate.to_le_bytes())?;
+    writer.write_all(&(sample_rate * channels as u32 * 2).to_le_bytes())?;
+    writer.write_all(&(channels * 2).to_le_bytes())?;
+    writer.write_all(&16u16.to_le_bytes())?;
+    writer.write_all(b"data")?;
+    writer.write_all(&data_size.to_le_bytes())
+}
+
+fn write_pcm16<W: Write>(writer: &mut W, samples: &[f32]) -> std::io::Result<()> {
+    const CHUNK_SAMPLES: usize = 8_192;
+    let mut bytes = Vec::with_capacity(CHUNK_SAMPLES * 2);
+    for chunk in samples.chunks(CHUNK_SAMPLES) {
+        bytes.clear();
+        for &sample in chunk {
+            let value = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        writer.write_all(&bytes)?;
+    }
+    Ok(())
 }
 
 /// Build an input stream in whichever sample format the device defaults to,
@@ -568,13 +859,22 @@ impl InputMeter {
     }
 }
 
-/// A collision-resistant, sortable file name for a fresh recording.
-fn recording_filename() -> String {
-    let secs = SystemTime::now()
+static RECORDING_ID: AtomicU64 = AtomicU64::new(0);
+
+/// A collision-resistant, sortable identity for a fresh recording. Millisecond
+/// wall time keeps Finder listings useful; the process-local counter prevents
+/// two takes started in the same tick from selecting the same file.
+fn recording_stem() -> String {
+    let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_millis())
         .unwrap_or(0);
-    format!("recording-{secs}.wav")
+    let id = RECORDING_ID.fetch_add(1, Ordering::Relaxed);
+    format!("recording-{millis}-{id}")
+}
+
+fn recording_filename() -> String {
+    format!("{}.wav", recording_stem())
 }
 
 #[cfg(test)]
@@ -607,7 +907,8 @@ mod tests {
         let path = dir.join(recording_filename());
         lovelace::write_wav(&path, &samples, sr, ch).unwrap();
 
-        let loaded = lovelace::audio::sample::SampleData::load_wav(&path).expect("load recorded wav");
+        let loaded =
+            lovelace::audio::sample::SampleData::load_wav(&path).expect("load recorded wav");
         assert_eq!(loaded.sample_rate, sr, "sample rate must survive");
         assert_eq!(loaded.channels as u16, ch, "channel count must survive");
         // 16-bit PCM: length in frames matches what we wrote.
@@ -621,6 +922,70 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Checkpoints remain independently readable and stitch in chronological
+    /// order with the final uncheckpointed tail. This is the hardware-free
+    /// evidence for both normal Stop and crash promotion.
+    #[test]
+    fn valid_checkpoint_segments_stitch_into_one_take() {
+        let sr = 48_000;
+        let ch = 2;
+        let dir = std::env::temp_dir().join(format!(
+            "lovelace_rec_segments_{}_{}",
+            std::process::id(),
+            RECORDING_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("first.wav");
+        let second = dir.join("second.wav");
+        let output = dir.join("joined.wav");
+        let first_samples = vec![0.1, -0.1, 0.2, -0.2];
+        let second_samples = vec![0.3, -0.3, 0.4, -0.4];
+        let tail = vec![0.5, -0.5];
+        write_synced_wav(&first, &first_samples, sr, ch).unwrap();
+        write_synced_wav(&second, &second_samples, sr, ch).unwrap();
+
+        stitch_segments(&output, &[first.clone(), second.clone()], &tail, sr, ch).unwrap();
+
+        // Every checkpoint is useful alone; the promoted take is their exact
+        // ordered prefix plus the live tail (within 16-bit PCM quantization).
+        let segment = lovelace::audio::sample::SampleData::load_wav(&first).unwrap();
+        assert_eq!(segment.length_samples, 2);
+        let joined = lovelace::audio::sample::SampleData::load_wav(&output).unwrap();
+        assert_eq!(joined.channels, 2);
+        assert_eq!(joined.sample_rate, sr);
+        assert_eq!(joined.length_samples, 5);
+        let expected = [first_samples, second_samples, tail].concat();
+        for (actual, expected) in joined.buffer.iter().zip(expected) {
+            assert!((actual - expected).abs() < 0.0001);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn draining_a_checkpoint_trims_count_in_and_leaves_no_growing_buffer() {
+        let samples = Arc::new(Mutex::new(vec![9.0, 9.0, 0.1, 0.2, 0.3, 0.4]));
+        let mut active = Active {
+            stop: Arc::new(AtomicBool::new(false)),
+            samples: samples.clone(),
+            join: None,
+            sample_rate: 48_000,
+            channels: 2,
+            start_beat: 4.0,
+            trim_remaining: 2,
+            take_stem: "test".into(),
+            checkpoint_sequence: 0,
+            checkpointed_samples: 0,
+            checkpoint_paths: Vec::new(),
+        };
+
+        assert_eq!(
+            take_pending_samples(&mut active).unwrap(),
+            vec![0.1, 0.2, 0.3, 0.4]
+        );
+        assert!(samples.lock().unwrap().is_empty());
+        assert_eq!(active.trim_remaining, 0);
     }
 
     /// Count-in trim is sample-accurate: N seconds at the device rate becomes
@@ -685,7 +1050,11 @@ mod tests {
         let lvl = InputLevel::default();
         assert_eq!(lvl.load(), 0.0);
         lvl.observe_block(&[0.1, -0.7, 0.3, 0.2]);
-        assert!((lvl.load() - 0.7).abs() < 1e-6, "peak should be 0.7, got {}", lvl.load());
+        assert!(
+            (lvl.load() - 0.7).abs() < 1e-6,
+            "peak should be 0.7, got {}",
+            lvl.load()
+        );
         // A quieter block overwrites (frontend owns the decay, not the backend).
         lvl.observe_block(&[0.05, -0.05]);
         assert!((lvl.load() - 0.05).abs() < 1e-6, "got {}", lvl.load());

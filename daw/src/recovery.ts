@@ -12,6 +12,16 @@ export interface RecoverableSourceDraft {
   baseline: string;
 }
 
+export interface RecoverableRecordingDraft {
+  segment_paths: string[];
+  target_track_id: number;
+  sample_rate: number;
+  channels: number;
+  duration_secs: number;
+  start_beat: number;
+  latency_hint_ms: number;
+}
+
 export interface RecoveryDraft {
   version: number;
   /** Native storage stamps a monotonic sequence; browser fallback relies on
@@ -20,6 +30,9 @@ export interface RecoveryDraft {
   session: Session;
   project_path: string | null;
   source_draft: RecoverableSourceDraft | null;
+  /** Valid WAV segments for an in-flight microphone take. They remain recovery
+   * owned until Stop or startup recovery publishes a normal audio clip. */
+  recording_draft: RecoverableRecordingDraft | null;
   updated_at_ms: number;
 }
 
@@ -46,12 +59,29 @@ function validBrowserDraft(value: unknown): value is RecoveryDraft {
     (typeof sourceDraft === "object" &&
       typeof sourceDraft.text === "string" &&
       typeof sourceDraft.baseline === "string");
+  const recordingDraft = candidate.recording_draft;
+  const validRecordingDraft =
+    recordingDraft == null ||
+    (typeof recordingDraft === "object" &&
+      Array.isArray(recordingDraft.segment_paths) &&
+      recordingDraft.segment_paths.length > 0 &&
+      recordingDraft.segment_paths.every((path) => typeof path === "string") &&
+      Number.isInteger(recordingDraft.target_track_id) &&
+      typeof recordingDraft.sample_rate === "number" &&
+      recordingDraft.sample_rate > 0 &&
+      typeof recordingDraft.channels === "number" &&
+      recordingDraft.channels > 0 &&
+      typeof recordingDraft.duration_secs === "number" &&
+      recordingDraft.duration_secs > 0 &&
+      typeof recordingDraft.start_beat === "number" &&
+      typeof recordingDraft.latency_hint_ms === "number");
   return (
     candidate.version === RECOVERY_VERSION &&
     typeof candidate.updated_at_ms === "number" &&
     (candidate.project_path == null ||
       typeof candidate.project_path === "string") &&
     validSourceDraft &&
+    validRecordingDraft &&
     candidate.session != null &&
     typeof candidate.session === "object" &&
     Array.isArray(candidate.session.tracks)
@@ -80,7 +110,9 @@ export function createRecoveryStore(
         const raw = storage?.getItem(BROWSER_RECOVERY_KEY);
         if (!raw) return null;
         const parsed: unknown = JSON.parse(raw);
-        return validBrowserDraft(parsed) ? parsed : null;
+        return validBrowserDraft(parsed)
+          ? { ...parsed, recording_draft: parsed.recording_draft ?? null }
+          : null;
       } catch {
         return null;
       }
@@ -160,12 +192,14 @@ export function recoveryDraft(
   projectPath: string | null,
   sourceDraft: RecoverableSourceDraft | null,
   now = Date.now(),
+  recordingDraft: RecoverableRecordingDraft | null = null,
 ): RecoveryDraft {
   return {
     version: RECOVERY_VERSION,
     session,
     project_path: projectPath,
     source_draft: sourceDraft,
+    recording_draft: recordingDraft,
     updated_at_ms: now,
   };
 }

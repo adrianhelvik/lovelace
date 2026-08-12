@@ -24,6 +24,8 @@
 
 **Safety:** monitoring defaults avoid feedback, input clipping is visible, disk/device failure surfaces early, and the existing project remains playable if capture fails.
 
+**Current durability (sprint 611):** while capture runs, Lovelace drains a bounded callback buffer into independently valid two-second WAV segments and immediately journals their cumulative prefix with the Session, immutable target track, and musical start. Stop stitches segments plus the live tail into the normal take. After a crash, the focused recovery decision shows the saved duration, promotes it, and places it only on the originally armed lane. Corrupt or missing newest audio falls back to the prior usable prefix; unpublished orphan tails are pruned on startup.
+
 **Next actions:** keep, discard, rename, trim, fade, normalize, warp, comp, or record another take. Only keep/discard is essential immediately; editing depth follows selection.
 
 **Evidence:** loopback audio fixture plus failure injection for permission, missing device, short write, and device loss; saved/reopened playback must traverse the normal track/bus/master path.
@@ -88,7 +90,7 @@ The launcher use case in [Compose and arrange](compose-and-arrange.md#uc-c6--imp
 
 **Target path:** autosave/recovery protects active work; explicit Save communicates dirty/saved state; Save As/version is discoverable without a right-click secret; opening a recovery state is transparent and never overwrites the last explicit save without consent.
 
-**Current state (sprint 610):** dirty Sessions and unapplied Source drafts publish after a 750 ms quiet window into two alternating, synced native slots. Startup selects the newest valid checkpoint, falls back from a corrupt newest slot, and requires an explicit focused Recover/Discard choice. Recover opens dirty and leaves the explicit project untouched; Source text survives panel closure. In-flight microphone audio is not yet journaled and remains the critical recording-specific gap.
+**Current state (sprints 610–611):** dirty Sessions and unapplied Source drafts publish after a 750 ms quiet window into two alternating, synced native slots. In-flight microphone capture adds cumulative valid-WAV segment prefixes every two seconds. Startup selects the newest usable JSON+audio checkpoint, falls back from corrupt metadata or audio, and requires an explicit focused Recover/Discard choice. Recover opens dirty, promotes and attaches interrupted audio to its exact lane, and leaves the explicit project untouched; Source text survives panel closure.
 
 **Evidence:** kill/restart at controlled points during edits, recording, and save; recover either the last committed project or a clearly newer autosave, never a corrupt mixture. Golden project/source round trips remain in CI.
 

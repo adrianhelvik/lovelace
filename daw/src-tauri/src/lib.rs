@@ -14,7 +14,9 @@ use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
 use project::{blank_session, default_session, ProjectFile, PROJECT_EXTENSION};
 use midi_input::MidiListener;
 use monitor::MonitorBus;
-use recording::{InputDeviceInfo, InputMeter, RecordInfo, RecordResult, Recorder};
+use recording::{
+    InputDeviceInfo, InputMeter, RecordCheckpoint, RecordInfo, RecordResult, Recorder,
+};
 use serde::Serialize;
 use session::{Session, Track};
 use std::sync::Arc;
@@ -751,7 +753,8 @@ fn estimate_duration_seconds(session: &Session) -> f64 {
 /// Start capturing from the default microphone. `start_beat` is the transport
 /// position (in beats) at the moment recording begins — it rides through to the
 /// clip placed on `stop_recording`. Returns the input device's native format so
-/// the UI can show it. The captured audio is buffered until `stop_recording`.
+/// the UI can show it. Short valid-WAV segments checkpoint the capture until
+/// `stop_recording` stitches them into its normal durable take.
 ///
 /// `count_in_secs` (sprint 569) is the metronome-only preamble before the take:
 /// the stream opens immediately (during the count-in) and `stop_recording` trims
@@ -778,6 +781,31 @@ fn start_recording(
         meter.shared_level(),
         monitor.inner().clone(),
     )
+}
+
+/// Publish the newest bounded piece of an in-flight microphone take as a valid
+/// WAV segment. Encoding and syncing happen off the real-time callback.
+#[tauri::command]
+fn checkpoint_recording(
+    app: AppHandle,
+    recorder: State<'_, Recorder>,
+) -> Result<Option<RecordCheckpoint>, String> {
+    recorder.checkpoint(&recovery::recording_checkpoints_dir(&app)?)
+}
+
+/// Abort a capture deliberately and return its recovery-owned segments. The
+/// frontend removes them only after it durably publishes that cancellation.
+#[tauri::command]
+fn cancel_recording(
+    recorder: State<'_, Recorder>,
+    meter: State<'_, InputMeter>,
+) -> Result<Vec<String>, String> {
+    let paths = recorder.cancel()?;
+    meter.stop();
+    Ok(paths
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect())
 }
 
 /// Enumerate the host's input devices (name + default flag) for the Rec-button
@@ -852,13 +880,14 @@ fn stop_midi_input(listener: State<'_, MidiListener>) {
 /// path plus the metadata needed to place and size an audio clip.
 #[tauri::command]
 fn stop_recording(
+    app: AppHandle,
     dir: Option<String>,
     recorder: State<'_, Recorder>,
     meter: State<'_, InputMeter>,
 ) -> Result<RecordResult, String> {
     let dir = match dir {
         Some(d) if !d.trim().is_empty() => std::path::PathBuf::from(d),
-        _ => default_recordings_dir(),
+        _ => default_recordings_dir(&app)?,
     };
     let result = recorder.stop(&dir);
     // The capture stream (which was feeding the shared level) is gone; drop the
@@ -870,8 +899,37 @@ fn stop_recording(
 
 /// Where recordings go when the project hasn't been saved yet (so there's no
 /// project folder to co-locate them with): a stable per-user scratch folder.
-fn default_recordings_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join("lovelace-daw-recordings")
+fn default_recordings_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| dir.join("recordings"))
+        .map_err(|error| format!("recordings directory: {error}"))
+}
+
+/// Promote a crash-recovered segment prefix into the normal recordings area.
+/// Source paths are constrained to Lovelace's private recovery directory.
+#[tauri::command]
+fn recover_recording_checkpoints(
+    app: AppHandle,
+    segment_paths: Vec<String>,
+    start_beat: f64,
+    dir: Option<String>,
+) -> Result<RecordResult, String> {
+    let paths = recovery::checked_recording_paths(&app, &segment_paths)?;
+    let output_dir = match dir {
+        Some(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir),
+        _ => default_recordings_dir(&app)?,
+    };
+    recording::recover_segments(&paths, &output_dir, start_beat)
+}
+
+/// Remove recovery-only segments after both Session slots own a normal WAV.
+#[tauri::command]
+fn delete_recording_checkpoints(
+    app: AppHandle,
+    segment_paths: Vec<String>,
+) -> Result<(), String> {
+    recovery::delete_recording_paths(&app, &segment_paths)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -923,7 +981,11 @@ pub fn run() {
             import_lace,
             evaluate_lace_source,
             start_recording,
+            checkpoint_recording,
+            cancel_recording,
             stop_recording,
+            recover_recording_checkpoints,
+            delete_recording_checkpoints,
             list_input_devices,
             start_input_meter,
             stop_input_meter,

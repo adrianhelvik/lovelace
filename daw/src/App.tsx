@@ -38,7 +38,11 @@ import {
   saveProjectAs,
   saveProjectTo,
   startRecording,
+  checkpointRecording,
+  cancelRecording,
   stopRecording,
+  recoverRecordingCheckpoints,
+  deleteRecordingCheckpoints,
   listInputDevices,
   startInputMeter,
   stopInputMeter,
@@ -49,7 +53,8 @@ import {
   stopMidiInput,
   type InputDevice,
 } from "./project";
-import { recordedClip } from "./recordingClip";
+import { attachRecoveredRecording, recordedClip } from "./recordingClip";
+import { createRecordingJournal } from "./recordingJournal";
 import { createTrackPreview } from "./preview";
 import { createPhraseAuditionScheduler } from "./phraseAudition";
 import {
@@ -143,6 +148,7 @@ import {
   createRecoveryStore,
   createRecoveryWriter,
   recoveryDraft,
+  type RecoverableRecordingDraft,
   type RecoverableSourceDraft,
   type RecoveryDraft,
 } from "./recovery";
@@ -213,8 +219,10 @@ export default function App() {
     createSignal(false);
   const [sourceDraftState, setSourceDraftState] =
     createSignal<RecoverableSourceDraft | null>(null);
+  const [recordingRecovery, setRecordingRecovery] =
+    createSignal<RecoverableRecordingDraft | null>(null);
   const hasUnsavedWork = () =>
-    history.isDirty() || sourceDraftState() != null;
+    history.isDirty() || sourceDraftState() != null || recordingRecovery() != null;
   const [showSource, setShowSource] = createSignal(false);
   const {
     source: emitted,
@@ -305,8 +313,36 @@ export default function App() {
   const [recordElapsedMs, setRecordElapsedMs] = createSignal(0);
   let recordStartMs = 0;
   let recordTimer: ReturnType<typeof setInterval> | undefined;
+  const recordingJournal = createRecordingJournal({
+    checkpoint: checkpointRecording,
+    persist: async (draft) => {
+      setRecordingRecovery(draft);
+      const current = session();
+      if (!current || pendingRecovery() != null) return;
+      recoveryWriter.schedule(
+        recoveryDraft(
+          sessionWithLoopRegion(current),
+          projectPath(),
+          sourceDraftState(),
+          Date.now(),
+          draft,
+        ),
+      );
+      await recoveryWriter.flush();
+    },
+    reportError: (error) => {
+      console.error("recording checkpoint failed", error);
+      showToast(
+        "Recording continues, but crash protection for this take could not update. Stop soon to preserve it.",
+        "error",
+        7000,
+      );
+    },
+  });
+
   onCleanup(() => {
     if (recordTimer !== undefined) clearInterval(recordTimer);
+    recordingJournal.dispose();
   });
 
   // --- Count-in (sprint 569) ---------------------------------------------
@@ -725,12 +761,26 @@ export default function App() {
     }
     if (countingIn()) {
       // Hitting Record during the count-in aborts it: tear down the clicks and
-      // discard the (already-open) capture without placing a clip.
+      // discard the (already-open) capture without placing a clip. Recovery
+      // ownership is removed durably before its segment files are deleted.
       teardownCountIn();
+      await recordingJournal.stop();
       try {
-        await stopRecording(projectDir(projectPath()));
-      } catch {
-        /* nothing captured yet — nothing to clean up */
+        const abandonedSegments = await cancelRecording();
+        setRecordingRecovery(null);
+        const current = session();
+        if (current) {
+          await publishCurrentRecovery(current, null, true);
+        }
+        await deleteRecordingCheckpoints(abandonedSegments);
+      } catch (error) {
+        showToast(
+          `Capture stopped, but recovery cleanup could not finish: ${String(error)}`,
+          "warn",
+          6000,
+        );
+      } finally {
+        recordingJournal.finish();
       }
       return;
     }
@@ -762,6 +812,7 @@ export default function App() {
         countSecs,
         activeInputDevice(inputDeviceName(), inputDevices()),
       );
+      recordingJournal.start(target);
     } catch (e) {
       showToast(`Couldn't start recording: ${String(e)}`, "error", 6000);
       return;
@@ -826,6 +877,8 @@ export default function App() {
     const takeEvents = midiTakeEvents;
     midiTakeEvents = [];
     setRecording(false);
+    await recordingJournal.stop();
+    const checkpointDraft = recordingRecovery();
     // Release any voices still held on the controller (or the pedal) when the
     // take stops, and reset the bend.
     clearMidiVoicing();
@@ -837,13 +890,33 @@ export default function App() {
       result = await stopRecording(projectDir(projectPath()));
     } catch (e) {
       if (takeEvents.length === 0) {
-        showToast(`Recording failed: ${String(e)}`, "error", 6000);
+        showToast(
+          checkpointDraft
+            ? `Recording could not finalize, but its ${checkpointDraft.duration_secs.toFixed(1)}s recovery prefix is safe: ${String(e)}`
+            : `Recording failed: ${String(e)}`,
+          "error",
+          7000,
+        );
+        recordingJournal.finish();
         return;
       }
     }
-    if (!s) return;
-    const target = armedTrackId() ?? s.tracks.find((t) => !t.is_group)?.id ?? null;
-    if (target == null) return;
+    if (!s) {
+      recordingJournal.finish();
+      return;
+    }
+    const target = recordingJournal.target();
+    recordingJournal.finish();
+    if (target == null || !s.tracks.some((track) => track.id === target && !track.is_group)) {
+      showToast(
+        result
+          ? `Take was saved at ${result.path}, but its armed track is no longer available`
+          : "The recording target is no longer available",
+        "error",
+        7000,
+      );
+      return;
+    }
     const bpb = s.time_signature[0];
 
     // An armed track captures whatever you played: a MIDI clip from the
@@ -874,17 +947,14 @@ export default function App() {
       return;
     }
 
+    const nextSession: Session = {
+      ...s,
+      tracks: s.tracks.map((t) =>
+        t.id === target ? { ...t, clips: [...t.clips, ...clipsToAdd] } : t,
+      ),
+    };
     history.beginTransaction();
-    setSession((cur) =>
-      cur
-        ? {
-            ...cur,
-            tracks: cur.tracks.map((t) =>
-              t.id === target ? { ...t, clips: [...t.clips, ...clipsToAdd] } : t,
-            ),
-          }
-        : cur,
-    );
+    setSession(nextSession);
     selectClips(selectIds);
     transport.invalidateRender();
     for (const c of clipsToAdd) {
@@ -894,6 +964,24 @@ export default function App() {
     if (midiNotes > 0) parts.push(`${midiNotes} note${midiNotes === 1 ? "" : "s"}`);
     if (result && result.duration_secs > 0) parts.push(`${result.duration_secs.toFixed(1)}s audio`);
     showToast(`Recorded ${parts.join(" + ")}`, "info");
+
+    if (result) {
+      const segments = checkpointDraft?.segment_paths ?? [];
+      setRecordingRecovery(null);
+      try {
+        // Occupy both rotating slots before deleting the segment prefix. A
+        // corrupt newest slot must still fall back to a Session that references
+        // the normal final WAV, never to now-deleted recovery audio.
+        await publishCurrentRecovery(nextSession, null, true);
+        await deleteRecordingCheckpoints(segments);
+      } catch (error) {
+        showToast(
+          `Take is placed, but recovery cleanup could not finish: ${String(error)}`,
+          "error",
+          6500,
+        );
+      }
+    }
   }
 
   /** Cached waveform thumbnails per track id, keyed by the file path so a
@@ -1255,12 +1343,43 @@ export default function App() {
     return same ? s : { ...s, loop_region: next };
   }
 
+  async function publishRecoverySnapshot(
+    current: Session,
+    recordingDraft: RecoverableRecordingDraft | null,
+    occupyBothSlots = false,
+  ) {
+    recoveryWriter.schedule(
+      recoveryDraft(
+        sessionWithLoopRegion(current),
+        projectPath(),
+        sourceDraftState(),
+        Date.now(),
+        recordingDraft,
+      ),
+    );
+    await recoveryWriter.flush();
+    if (occupyBothSlots) await recoveryWriter.flush();
+  }
+
+  async function publishCurrentRecovery(
+    current: Session,
+    recordingDraft: RecoverableRecordingDraft | null,
+    occupyBothSlots = false,
+  ) {
+    if (!history.isDirty() && sourceDraftState() == null && recordingDraft == null) {
+      await recoveryWriter.clear();
+      return;
+    }
+    await publishRecoverySnapshot(current, recordingDraft, occupyBothSlots);
+  }
+
   createEffect(() => {
     if (!recoveryTrackingReady()) return;
     const current = session();
     const sourceDraft = sourceDraftState();
+    const recordingDraft = recordingRecovery();
     if (!current || pendingRecovery() != null) return;
-    if (!history.isDirty() && sourceDraft == null) {
+    if (!history.isDirty() && sourceDraft == null && recordingDraft == null) {
       recoveryWriter.schedule(null);
       return;
     }
@@ -1269,6 +1388,8 @@ export default function App() {
         sessionWithLoopRegion(current),
         projectPath(),
         sourceDraft,
+        Date.now(),
+        recordingDraft,
       ),
     );
   });
@@ -1404,7 +1525,11 @@ export default function App() {
       );
       return null;
     }
-    if (!draft?.project_path || draft.source_draft != null) return draft;
+    if (
+      !draft?.project_path ||
+      draft.source_draft != null ||
+      draft.recording_draft != null
+    ) return draft;
 
     // A crash immediately after Save can leave an identical recovery slot.
     // Do not interrupt startup when the explicit project already contains the
@@ -1427,12 +1552,57 @@ export default function App() {
     if (!draft || recoveryBusy()) return;
     setRecoveryBusy(true);
     try {
+      let recoveredSession = draft.session;
+      let recoveredAudioSeconds: number | null = null;
+      const interruptedRecording = draft.recording_draft;
+      if (interruptedRecording) {
+        const result = await recoverRecordingCheckpoints(
+          interruptedRecording.segment_paths,
+          interruptedRecording.start_beat,
+          projectDir(draft.project_path),
+        );
+        const attached = attachRecoveredRecording(
+          recoveredSession,
+          interruptedRecording.target_track_id,
+          result,
+        );
+        if (!attached) {
+          throw new Error(
+            `recording target track ${interruptedRecording.target_track_id} is missing`,
+          );
+        }
+        recoveredSession = attached.session;
+        recoveredAudioSeconds = result.duration_secs;
+
+        // Transfer ownership before deleting recovery-only audio: both rotating
+        // slots now contain a Session clip referencing the promoted durable WAV.
+        const promoted = recoveryDraft(
+          recoveredSession,
+          draft.project_path,
+          draft.source_draft,
+          Date.now(),
+          null,
+        );
+        recoveryWriter.schedule(promoted);
+        await recoveryWriter.flush();
+        await recoveryWriter.flush();
+        await deleteRecordingCheckpoints(interruptedRecording.segment_paths).catch(
+          (error) => {
+            showToast(
+              `Audio was recovered, but old checkpoint cleanup failed: ${String(error)}`,
+              "warn",
+              6000,
+            );
+          },
+        );
+      }
       await transport.stop();
-      await restoreLoopFromSession(draft.session);
-      history.restoreSession(draft.session);
+      await restoreLoopFromSession(recoveredSession);
+      history.restoreSession(recoveredSession);
       setProjectPath(draft.project_path);
       setEmitted("");
       setSourceDraftState(draft.source_draft);
+      setRecordingRecovery(null);
       clearClipSelection();
       clearTrackSelection();
       setLibraryTrackId(null);
@@ -1443,7 +1613,13 @@ export default function App() {
       setShowMixer(false);
       setShowSource(draft.source_draft != null);
       setPendingRecovery(null);
-      showToast("Recovered unfinished work", "success", 3500);
+      showToast(
+        recoveredAudioSeconds == null
+          ? "Recovered unfinished work"
+          : `Recovered unfinished work and ${recoveredAudioSeconds.toFixed(1)}s of recorded audio`,
+        "success",
+        4500,
+      );
     } catch (error) {
       showToast(`Couldn't recover work: ${String(error)}`, "error", 6000);
     } finally {
@@ -1458,6 +1634,7 @@ export default function App() {
       await recoveryWriter.clear();
       setPendingRecovery(null);
       setSourceDraftState(null);
+      setRecordingRecovery(null);
       await reopenMostRecentProject();
     } catch (error) {
       showToast(
@@ -1613,7 +1790,13 @@ export default function App() {
       // preventDefault — we used to also set `returnValue = ""` for older
       // Firefox / Chrome, but both have since deprecated that path.
       void recoveryWriter.flush();
-      if (history.isDirty() || sourceDraftState() != null) e.preventDefault();
+      if (
+        history.isDirty() ||
+        sourceDraftState() != null ||
+        recordingRecovery() != null ||
+        recording() ||
+        countingIn()
+      ) e.preventDefault();
     };
     window.addEventListener("beforeunload", beforeUnload);
     onCleanup(() => window.removeEventListener("beforeunload", beforeUnload));
@@ -1824,7 +2007,11 @@ export default function App() {
         }
       } else if (mod && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
         e.preventDefault();
-        history.undo();
+        if (recording() || countingIn()) {
+          showToast("Stop or cancel recording before undoing project structure", "warn", 4000);
+        } else {
+          history.undo();
+        }
       } else if (
         mod &&
         ((e.shiftKey && (e.key === "z" || e.key === "Z")) ||
@@ -1832,7 +2019,11 @@ export default function App() {
           e.key === "Y")
       ) {
         e.preventDefault();
-        history.redo();
+        if (recording() || countingIn()) {
+          showToast("Stop or cancel recording before redoing project structure", "warn", 4000);
+        } else {
+          history.redo();
+        }
       } else if (mod && (e.key === "=" || e.key === "+")) {
         e.preventDefault();
         zoomIn();
@@ -2351,19 +2542,29 @@ export default function App() {
   }
 
   function confirmDiscard(action: string): boolean {
+    if (recording() || countingIn()) {
+      showToast("Stop or cancel the active recording first", "warn", 4500);
+      return false;
+    }
     const projectDirty = history.isDirty();
     const sourceDirty = sourceDraftState() != null;
-    if (!projectDirty && !sourceDirty) return true;
-    const work = projectDirty && sourceDirty
-      ? "unsaved project changes and an unapplied source draft"
-      : projectDirty
-        ? "unsaved project changes"
-        : "an unapplied source draft";
-    return confirm(`You have ${work}. ${action} anyway?`);
+    const recoveredAudio = recordingRecovery() != null;
+    const work = [
+      projectDirty ? "unsaved project changes" : null,
+      sourceDirty ? "an unapplied source draft" : null,
+      recoveredAudio ? "a recoverable microphone take" : null,
+    ].filter((item): item is string => item != null);
+    if (work.length === 0) return true;
+    const summary =
+      work.length === 1
+        ? work[0]
+        : `${work.slice(0, -1).join(", ")} and ${work[work.length - 1]}`;
+    return confirm(`You have ${summary}. ${action} anyway?`);
   }
 
   async function discardWorkingRecovery() {
     setSourceDraftState(null);
+    setRecordingRecovery(null);
     try {
       await recoveryWriter.clear();
     } catch (error) {
@@ -2381,18 +2582,19 @@ export default function App() {
   ) {
     history.markSaved(savedSession);
     const sourceDraft = sourceDraftState();
+    const recordingDraft = recordingRecovery();
     try {
-      if (sourceDraft == null) {
+      if (sourceDraft == null && recordingDraft == null) {
         await recoveryWriter.clear();
         return;
       }
       recoveryWriter.schedule(
-        recoveryDraft(savedSession, path, sourceDraft),
+        recoveryDraft(savedSession, path, sourceDraft, Date.now(), recordingDraft),
       );
       await recoveryWriter.flush();
     } catch (error) {
       showToast(
-        `Project saved, but its source draft recovery failed: ${String(error)}`,
+        `Project saved, but unfinished-work recovery failed: ${String(error)}`,
         "error",
         6000,
       );
@@ -2400,6 +2602,9 @@ export default function App() {
   }
 
   async function handleSourceApplyAndPlay(draft: string): Promise<string> {
+    if (recording() || countingIn()) {
+      throw new Error("Stop or cancel recording before applying source changes");
+    }
     const current = session();
     if (!current) throw new Error("No project is loaded");
 
@@ -2502,6 +2707,7 @@ export default function App() {
       setProjectPath(result.path);
       setEmitted("");
       setSourceDraftState(null);
+      setRecordingRecovery(null);
       clearClipSelection();
       clearTrackSelection();
       setLibraryTrackId(null);
@@ -5231,6 +5437,11 @@ export default function App() {
   function handleRemoveTracks(ids: Iterable<number>) {
     const idSet = new Set<number>(ids);
     if (idSet.size === 0) return;
+    const recordingTarget = recordingJournal.target();
+    if (recordingTarget != null && idSet.has(recordingTarget)) {
+      showToast("Stop or cancel recording before removing its armed track", "warn", 5000);
+      return;
+    }
     history.beginTransaction();
     setSession((s) => {
       if (!s) return s;
@@ -8135,6 +8346,8 @@ export default function App() {
                       ? "● unsaved changes + source draft"
                       : sourceDraftState() != null
                         ? "● unapplied source draft"
+                        : recordingRecovery() != null && !history.isDirty()
+                          ? "● recording crash-protected"
                         : "● unsaved changes"}
                   </span>
                 </Show>

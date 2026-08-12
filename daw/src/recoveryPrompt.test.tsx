@@ -13,6 +13,7 @@ const draft: RecoveryDraft = {
     text: "song unfinished {",
     baseline: "song safe { }",
   },
+  recording_draft: null,
   session: {
     bpm: 120,
     time_signature: [4, 4],
@@ -87,5 +88,35 @@ describe("startup recovery prompt", () => {
       view.getByRole("button", { name: "Discard recovery" }),
     );
     expect(discard).toHaveBeenCalledOnce();
+  });
+
+  it("makes an interrupted take explicit before recovery", () => {
+    const view = render(() => (
+      <RecoveryPrompt
+        draft={{
+          ...draft,
+          source_draft: null,
+          recording_draft: {
+            segment_paths: ["/recovery/take-1.wav"],
+            target_track_id: 1,
+            sample_rate: 48_000,
+            channels: 1,
+            duration_secs: 6.25,
+            start_beat: 4,
+            latency_hint_ms: 0,
+          },
+        }}
+        busy={false}
+        onRecover={() => {}}
+        onDiscard={() => {}}
+      />
+    ));
+
+    expect(view.getByRole("dialog").textContent).toContain(
+      "Includes 6.3s from an interrupted microphone take",
+    );
+    expect(
+      view.getByRole("button", { name: "Recover work + take" }),
+    ).toBeTruthy();
   });
 });

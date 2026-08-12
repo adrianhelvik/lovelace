@@ -5,6 +5,7 @@
 //! most the newest debounce window, not the prior recovery point.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
@@ -23,6 +24,20 @@ pub struct SourceDraft {
     pub baseline: String,
 }
 
+/// A microphone take that was still in flight when this Session checkpoint was
+/// published. Every path is a short, independently valid WAV segment; together
+/// they form a contiguous prefix of the take.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordingDraft {
+    pub segment_paths: Vec<String>,
+    pub target_track_id: u32,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub duration_secs: f64,
+    pub start_beat: f64,
+    pub latency_hint_ms: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecoveryDraft {
     pub version: u32,
@@ -31,6 +46,8 @@ pub struct RecoveryDraft {
     pub session: Session,
     pub project_path: Option<String>,
     pub source_draft: Option<SourceDraft>,
+    #[serde(default)]
+    pub recording_draft: Option<RecordingDraft>,
     pub updated_at_ms: u64,
 }
 
@@ -42,6 +59,65 @@ fn recovery_dir(app: &AppHandle) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("create recovery dir {}: {error}", dir.display()))?;
     Ok(dir)
+}
+
+pub(crate) fn recording_checkpoints_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = recovery_dir(app)?.join("recording-checkpoints");
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("create recording checkpoint dir {}: {error}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Resolve checkpoint paths supplied by the frontend without allowing this
+/// narrow cleanup/recovery surface to read arbitrary files. Segments are always
+/// direct children of Lovelace's private checkpoint directory.
+pub(crate) fn checked_recording_paths(
+    app: &AppHandle,
+    paths: &[String],
+) -> Result<Vec<PathBuf>, String> {
+    let root = recording_checkpoints_dir(app)?
+        .canonicalize()
+        .map_err(|error| format!("resolve recording checkpoint directory: {error}"))?;
+    paths
+        .iter()
+        .map(|raw| {
+            let path = PathBuf::from(raw);
+            let canonical = path.canonicalize().map_err(|error| {
+                format!("open recording checkpoint {}: {error}", path.display())
+            })?;
+            if canonical.parent() != Some(root.as_path()) {
+                return Err(format!(
+                    "recording checkpoint is outside Lovelace recovery storage: {}",
+                    path.display()
+                ));
+            }
+            Ok(canonical)
+        })
+        .collect()
+}
+
+pub(crate) fn delete_recording_paths(app: &AppHandle, paths: &[String]) -> Result<(), String> {
+    let root = recording_checkpoints_dir(app)?
+        .canonicalize()
+        .map_err(|error| format!("resolve recording checkpoint directory: {error}"))?;
+    for raw in paths {
+        let path = PathBuf::from(raw);
+        if !path.exists() {
+            continue;
+        }
+        let canonical = path
+            .canonicalize()
+            .map_err(|error| format!("resolve recording checkpoint {}: {error}", path.display()))?;
+        if canonical.parent() != Some(root.as_path()) {
+            return Err(format!(
+                "refusing to delete a file outside recording recovery: {}",
+                path.display()
+            ));
+        }
+        std::fs::remove_file(&canonical)
+            .map_err(|error| format!("delete recording checkpoint {}: {error}", path.display()))?;
+    }
+    Ok(())
 }
 
 fn read_slot(path: &Path) -> Option<RecoveryDraft> {
@@ -59,7 +135,77 @@ fn load_from(dir: &Path) -> Option<RecoveryDraft> {
     [SLOT_A, SLOT_B]
         .into_iter()
         .filter_map(|name| read_slot(&dir.join(name)))
+        .filter(|draft| recording_audio_is_usable(dir, draft))
         .max_by_key(|draft| (draft.sequence, draft.updated_at_ms))
+}
+
+fn recording_audio_is_usable(dir: &Path, draft: &RecoveryDraft) -> bool {
+    let Some(recording) = draft.recording_draft.as_ref() else {
+        return true;
+    };
+    if recording.segment_paths.is_empty() {
+        return false;
+    }
+    let checkpoint_dir = match dir.join("recording-checkpoints").canonicalize() {
+        Ok(path) => path,
+        Err(_) => return false,
+    };
+    recording.segment_paths.iter().all(|raw| {
+        let path = match PathBuf::from(raw).canonicalize() {
+            Ok(path) => path,
+            Err(_) => return false,
+        };
+        if path.parent() != Some(checkpoint_dir.as_path()) {
+            return false;
+        }
+        lovelace::audio::sample::SampleData::load_wav(&path).is_ok_and(|sample| {
+            sample.sample_rate == recording.sample_rate
+                && sample.channels as u16 == recording.channels
+                && sample.length_samples > 0
+        })
+    })
+}
+
+fn recording_paths_in_slots(dir: &Path) -> HashSet<PathBuf> {
+    if dir.join(CLEAR_MARKER).exists() {
+        return HashSet::new();
+    }
+    [SLOT_A, SLOT_B]
+        .into_iter()
+        .filter_map(|name| read_slot(&dir.join(name)))
+        .filter_map(|draft| draft.recording_draft)
+        .flat_map(|recording| recording.segment_paths)
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Startup is the only safe time to prune unreferenced segment files: no input
+/// stream is active, and both valid rotating recovery slots have been read.
+/// This cleans a segment published just before a crash but not yet linked from
+/// recovery metadata, while retaining both the newest and fallback prefixes.
+fn prune_orphan_recording_paths(dir: &Path) -> Result<(), String> {
+    let checkpoint_dir = dir.join("recording-checkpoints");
+    let entries = match std::fs::read_dir(&checkpoint_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("scan recording checkpoints: {error}")),
+    };
+    let keep = recording_paths_in_slots(dir);
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("scan recording checkpoint: {error}"))?;
+        let path = entry.path();
+        if entry
+            .file_type()
+            .map_err(|error| format!("inspect recording checkpoint {}: {error}", path.display()))?
+            .is_file()
+            && !keep.contains(&path)
+        {
+            std::fs::remove_file(&path).map_err(|error| {
+                format!("prune recording checkpoint {}: {error}", path.display())
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn save_to(dir: &Path, mut draft: RecoveryDraft) -> Result<(), String> {
@@ -176,7 +322,10 @@ fn clear_from(dir: &Path) -> Result<(), String> {
 
 #[tauri::command]
 pub fn recovery_get(app: AppHandle) -> Result<Option<RecoveryDraft>, String> {
-    Ok(load_from(&recovery_dir(&app)?))
+    let dir = recovery_dir(&app)?;
+    let draft = load_from(&dir);
+    prune_orphan_recording_paths(&dir)?;
+    Ok(draft)
 }
 
 #[tauri::command]
@@ -186,7 +335,13 @@ pub fn recovery_put(app: AppHandle, draft: RecoveryDraft) -> Result<(), String> 
 
 #[tauri::command]
 pub fn recovery_clear(app: AppHandle) -> Result<(), String> {
-    clear_from(&recovery_dir(&app)?)
+    let dir = recovery_dir(&app)?;
+    let recording_paths: Vec<String> = recording_paths_in_slots(&dir)
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    clear_from(&dir)?;
+    delete_recording_paths(&app, &recording_paths)
 }
 
 #[cfg(test)]
@@ -207,6 +362,7 @@ mod tests {
             session,
             project_path: None,
             source_draft: None,
+            recording_draft: None,
             updated_at_ms,
         }
     }
@@ -275,6 +431,88 @@ mod tests {
         let loaded = load_from(&dir).expect("new recovery after discard");
         assert_eq!(loaded.session.title.as_deref(), Some("new edit"));
         assert!(!dir.join(CLEAR_MARKER).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_prunes_only_segments_unreferenced_by_both_valid_slots() {
+        let dir = temp_dir("recording_prune");
+        let _ = std::fs::remove_dir_all(&dir);
+        let checkpoints = dir.join("recording-checkpoints");
+        std::fs::create_dir_all(&checkpoints).unwrap();
+        let first = checkpoints.join("recording-1-segment-000001.wav");
+        let second = checkpoints.join("recording-1-segment-000002.wav");
+        let orphan = checkpoints.join("recording-1-segment-000003.wav");
+        for path in [&first, &second, &orphan] {
+            std::fs::write(path, b"fixture").unwrap();
+        }
+
+        let mut previous = draft(10, "previous prefix");
+        previous.recording_draft = Some(RecordingDraft {
+            segment_paths: vec![first.to_string_lossy().into_owned()],
+            target_track_id: 1,
+            sample_rate: 48_000,
+            channels: 1,
+            duration_secs: 2.0,
+            start_beat: 0.0,
+            latency_hint_ms: 0.0,
+        });
+        save_to(&dir, previous).unwrap();
+        let mut newest = draft(20, "newest prefix");
+        newest.recording_draft = Some(RecordingDraft {
+            segment_paths: vec![
+                first.to_string_lossy().into_owned(),
+                second.to_string_lossy().into_owned(),
+            ],
+            target_track_id: 1,
+            sample_rate: 48_000,
+            channels: 1,
+            duration_secs: 4.0,
+            start_beat: 0.0,
+            latency_hint_ms: 0.0,
+        });
+        save_to(&dir, newest).unwrap();
+
+        prune_orphan_recording_paths(&dir).unwrap();
+        assert!(first.exists(), "fallback slot prefix must remain readable");
+        assert!(second.exists(), "newest slot prefix must remain readable");
+        assert!(!orphan.exists(), "unpublished crash tail should be pruned");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_newest_audio_prefix_falls_back_to_previous_slot() {
+        let dir = temp_dir("audio_fallback");
+        let _ = std::fs::remove_dir_all(&dir);
+        let checkpoints = dir.join("recording-checkpoints");
+        std::fs::create_dir_all(&checkpoints).unwrap();
+        let first = checkpoints.join("recording-2-segment-000001.wav");
+        let corrupt = checkpoints.join("recording-2-segment-000002.wav");
+        lovelace::write_wav(&first, &[0.1, 0.2, 0.3], 48_000, 1).unwrap();
+        std::fs::write(&corrupt, b"RIFF truncated").unwrap();
+
+        let recording = |paths: Vec<String>| RecordingDraft {
+            segment_paths: paths,
+            target_track_id: 1,
+            sample_rate: 48_000,
+            channels: 1,
+            duration_secs: 0.1,
+            start_beat: 0.0,
+            latency_hint_ms: 0.0,
+        };
+        let mut previous = draft(10, "safe audio prefix");
+        previous.recording_draft = Some(recording(vec![first.to_string_lossy().into_owned()]));
+        save_to(&dir, previous).unwrap();
+        let mut newest = draft(20, "corrupt audio prefix");
+        newest.recording_draft = Some(recording(vec![
+            first.to_string_lossy().into_owned(),
+            corrupt.to_string_lossy().into_owned(),
+        ]));
+        save_to(&dir, newest).unwrap();
+
+        let loaded = load_from(&dir).expect("previous usable recording prefix");
+        assert_eq!(loaded.session.title.as_deref(), Some("safe audio prefix"));
+        assert_eq!(loaded.updated_at_ms, 10);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

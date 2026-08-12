@@ -61,6 +61,23 @@ describe("crash recovery", () => {
     await expect(store.get()).resolves.toBeNull();
   });
 
+  it("round-trips a cumulative interrupted-recording prefix", async () => {
+    const store = createRecoveryStore(false, vi.fn(), memoryStorage());
+    const recording = {
+      segment_paths: ["/private/recovery/segment-1.wav", "/private/recovery/segment-2.wav"],
+      target_track_id: 7,
+      sample_rate: 48_000,
+      channels: 2,
+      duration_secs: 4,
+      start_beat: 8,
+      latency_hint_ms: 0,
+    };
+    const draft = recoveryDraft(session, null, null, 42, recording);
+
+    await store.put(draft);
+    await expect(store.get()).resolves.toEqual(draft);
+  });
+
   it("collapses an edit burst to the newest snapshot", async () => {
     vi.useFakeTimers();
     const writes: RecoveryDraft[] = [];

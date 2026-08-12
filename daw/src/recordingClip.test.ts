@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { RecordResult } from "./project";
-import { baseName, escapeAudioPath, recordedAudioExpr, recordedClip } from "./recordingClip";
+import {
+  attachRecoveredRecording,
+  baseName,
+  escapeAudioPath,
+  recordedAudioExpr,
+  recordedClip,
+} from "./recordingClip";
+import type { Session } from "./types";
 
 function result(over: Partial<RecordResult> = {}): RecordResult {
   return {
@@ -62,5 +69,33 @@ describe("recordedClip placement", () => {
   it("clamps the start at bar 0 even if latency would push it negative", () => {
     const c = recordedClip(1, result({ start_beat: 0, latency_hint_ms: 500 }), 120, 4);
     expect(c.start_bars).toBe(0);
+  });
+});
+
+describe("recovered recording attachment", () => {
+  const session: Session = {
+    bpm: 120,
+    time_signature: [4, 4],
+    tracks: [
+      { id: 3, name: "Vocal", instrument: "", clips: [] },
+      { id: 4, name: "Keys", instrument: "sine(@pitch)", clips: [] },
+    ],
+  };
+
+  it("places the take only on its journaled armed track", () => {
+    const attached = attachRecoveredRecording(
+      session,
+      3,
+      result({ path: "/takes/recovered.wav", start_beat: 4 }),
+    );
+    expect(attached?.clip.id).toBe(1);
+    expect(attached?.session.tracks[0]?.clips[0]?.audio).toBe(
+      `file("/takes/recovered.wav")`,
+    );
+    expect(attached?.session.tracks[1]?.clips).toEqual([]);
+  });
+
+  it("refuses to guess a destination when the target is missing", () => {
+    expect(attachRecoveredRecording(session, 99, result())).toBeNull();
   });
 });

@@ -88,6 +88,13 @@ export default function RecoveryPrompt(props: Props): JSX.Element {
                 Includes an unapplied Lovelace source draft.
               </p>
             )}
+            {props.draft.recording_draft && (
+              <p class="mt-2 text-xs text-(--color-accent-bright)">
+                Includes {props.draft.recording_draft.duration_secs.toFixed(1)}s
+                from an interrupted microphone take. Recovering places it on
+                its armed track.
+              </p>
+            )}
           </div>
 
           <div class="mt-6 flex items-center justify-end gap-3">
@@ -104,7 +111,11 @@ export default function RecoveryPrompt(props: Props): JSX.Element {
               onClick={props.onRecover}
               disabled={props.busy}
             >
-              {props.busy ? "Opening…" : "Recover work"}
+              {props.busy
+                ? "Opening…"
+                : props.draft.recording_draft
+                  ? "Recover work + take"
+                  : "Recover work"}
             </button>
           </div>
         </div>

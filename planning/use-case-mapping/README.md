@@ -47,6 +47,7 @@ Guardrails prevent a short path from becoming a shallow or dangerous path:
 - [`drum-kit-shared-model.strok`](drum-kit-shared-model.strok) — source for the pitch identity shared by the step grid, DSL, preview, and render.
 - [`browser-preview-generation.strok`](browser-preview-generation.strok) — source for the generation-safe note/audio Browser preview contract.
 - [`crash-recovery-flow.strok`](crash-recovery-flow.strok) — source for alternating durable checkpoints and the explicit startup decision.
+- [`recording-checkpoint-journal.strok`](recording-checkpoint-journal.strok) — source for bounded valid-WAV capture segments, fallback, promotion, and safe cleanup.
 
 ## How decisions are made
 
@@ -65,4 +66,4 @@ Bitwig is useful because its official guide treats clips as the smallest loopabl
 
 ## Current status
 
-The map begins from repository and live-app evidence on 2026-08-12. Frequency values are product hypotheses until Lovelace has task telemetry or observed usability sessions. Implemented vertical slices now cover blank-project ownership, direct Instrument/Sample/Drums/Audio/DSL entry, playhead-aware creation, a loop-ready first instrument, a shared pitch-addressed drum-kit foundation, guarded phrase-context instrument/effect/pattern audition, real-region audio effect A/B, durable Session/Source crash recovery, calmer global controls, selection actions plus core track properties, and guarded whole-song source evaluation. In-flight recording recovery, rack-level drum design, transport/sample-library-aligned audition, deeper inspector contexts, source↔GUI ownership, scoped evaluation, and nonlinear composition remain open.
+The map begins from repository and live-app evidence on 2026-08-12. Frequency values are product hypotheses until Lovelace has task telemetry or observed usability sessions. Implemented vertical slices now cover blank-project ownership, direct Instrument/Sample/Drums/Audio/DSL entry, playhead-aware creation, a loop-ready first instrument, a shared pitch-addressed drum-kit foundation, guarded phrase-context instrument/effect/pattern audition, real-region audio effect A/B, durable Session/Source and bounded in-flight recording recovery, calmer global controls, selection actions plus core track properties, and guarded whole-song source evaluation. Packaged real-device kill validation, rack-level drum design, transport/sample-library-aligned audition, deeper inspector contexts, source↔GUI ownership, scoped evaluation, and nonlinear composition remain open.

@@ -3,7 +3,7 @@
 //! in isolation — the same reason `audioTrim.ts` exists.
 
 import type { RecordResult } from "./project";
-import type { Clip } from "./types";
+import type { Clip, Session } from "./types";
 
 /** Escape a filesystem path for embedding inside a `file("…")` Lovelace
  *  expression: backslashes first, then double-quotes. Mirrors the escaping
@@ -55,5 +55,43 @@ export function recordedClip(
     notes: [],
     audio: recordedAudioExpr(result.path),
     name: baseName(result.path),
+  };
+}
+
+/** Attach a recovered microphone prefix to the exact lane it was armed for.
+ * Recovery never guesses another destination: the Session snapshot and target
+ * id were published together, so a missing target indicates inconsistent data
+ * that should remain recoverable instead of being silently misplaced. */
+export function attachRecoveredRecording(
+  session: Session,
+  targetTrackId: number,
+  result: RecordResult,
+): { session: Session; clip: Clip } | null {
+  const target = session.tracks.find(
+    (track) => track.id === targetTrackId && !track.is_group,
+  );
+  if (!target) return null;
+  const id =
+    session.tracks.reduce(
+      (max, track) =>
+        track.clips.reduce((clipMax, clip) => Math.max(clipMax, clip.id), max),
+      0,
+    ) + 1;
+  const clip = recordedClip(
+    id,
+    result,
+    session.bpm,
+    session.time_signature[0],
+  );
+  return {
+    session: {
+      ...session,
+      tracks: session.tracks.map((track) =>
+        track.id === targetTrackId
+          ? { ...track, clips: [...track.clips, clip] }
+          : track,
+      ),
+    },
+    clip,
   };
 }

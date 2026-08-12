@@ -108,6 +108,8 @@ Global setup should inherit safe defaults: an audible master, a usable tempo and
 
 **Observed entry (sprint 607):** **Record audio** creates an empty, selected destination, arms it, closes competing workspaces, and points directly to Input and Record. The destination emits, reparses, and renders valid silence before a take, so setup cannot add accidental sound. This removes track-construction friction; it does not replace the capture/device evidence below.
 
+**Observed durability (sprint 611):** after count-in, independently valid WAV segments publish every two seconds with the immutable armed-track destination. Normal Stop stitches the prefix and tail; crash startup validates and promotes the newest usable prefix through the same explicit recovery decision as the Session. The newest interval remains the bounded-loss window.
+
 **Target path:**
 
 1. Add/choose audio track; the input meter confirms signal before record.

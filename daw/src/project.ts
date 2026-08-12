@@ -297,6 +297,18 @@ export interface RecordResult {
   latency_hint_ms: number;
 }
 
+/** Cumulative durable prefix of a microphone take. Each path is a complete WAV
+ * segment, so the alternating recovery slots can safely retain the previous
+ * prefix while the newest one is published. */
+export interface RecordCheckpoint {
+  segment_paths: string[];
+  sample_rate: number;
+  channels: number;
+  duration_secs: number;
+  start_beat: number;
+  latency_hint_ms: number;
+}
+
 /** Begin capturing from the default microphone. `startBeat` is the transport
  *  position where the take should land. `countInSecs` (sprint 569) is the
  *  metronome-only count-in before the take: the input stream opens immediately
@@ -308,6 +320,17 @@ export async function startRecording(
   device: string | null = null,
 ): Promise<RecordInfo> {
   return await invoke<RecordInfo>("start_recording", { startBeat, countInSecs, device });
+}
+
+/** Drain the newest bounded portion of the active capture to recovery storage.
+ * Returns `null` while the count-in has not produced any keepable frames yet. */
+export async function checkpointRecording(): Promise<RecordCheckpoint | null> {
+  return await invoke<RecordCheckpoint | null>("checkpoint_recording");
+}
+
+/** Deliberately abort an active capture and remove its recovery segments. */
+export async function cancelRecording(): Promise<string[]> {
+  return await invoke<string[]>("cancel_recording");
 }
 
 /** One selectable audio input, for the Rec-button device picker (sprint 572). */
@@ -401,6 +424,29 @@ export async function stopMidiInput(): Promise<void> {
  *  use its per-user recordings folder. */
 export async function stopRecording(dir: string | null): Promise<RecordResult> {
   return await invoke<RecordResult>("stop_recording", { dir });
+}
+
+/** Promote a recovered segment prefix into a normal durable take. */
+export async function recoverRecordingCheckpoints(
+  segmentPaths: string[],
+  startBeat: number,
+  dir: string | null,
+): Promise<RecordResult> {
+  return await invoke<RecordResult>("recover_recording_checkpoints", {
+    segmentPaths,
+    startBeat,
+    dir,
+  });
+}
+
+/** Delete recovery-only segments after both rotating Session slots reference
+ * the promoted/final WAV. The backend constrains every path to its private
+ * checkpoint directory. */
+export async function deleteRecordingCheckpoints(
+  segmentPaths: string[],
+): Promise<void> {
+  if (segmentPaths.length === 0) return;
+  await invoke("delete_recording_checkpoints", { segmentPaths });
 }
 
 /** Directory portion of a saved project path, for co-locating recordings.

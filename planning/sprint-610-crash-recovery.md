@@ -39,7 +39,7 @@ Discard is one secondary action and returns to normal recent/blank startup. Reco
 ## Honest remainder
 
 - The newest 750 ms quiet window can be lost in a hard process kill; the previous published checkpoint remains valid.
-- In-flight microphone audio is still buffered in process memory until Stop writes the WAV. Session/source recovery is complete, but crash-safe recording requires a checkpointed audio journal and orphan-take recovery.
+- Sprint 611 adds a bounded valid-WAV journal for in-flight microphone audio, exact-track recovery, corrupt-audio fallback, and orphan pruning; see [`sprint-611-crash-safe-recording.md`](sprint-611-crash-safe-recording.md). A hard kill can still lose the newest roughly two-second interval.
 - MIDI and automation gestures become recoverable once committed to the Session; samples held only inside an unfinished live gesture are not journaled.
 - A real packaged forced-kill test should verify the native config path and restore dialog across supported operating systems. The repository currently proves native file fault behavior and the complete browser-shell restart interaction compositionally.
 - Recovery has two rotating checkpoints, not a user-facing version browser. Explicit project versioning remains separate product work.

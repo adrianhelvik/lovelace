@@ -1,0 +1,238 @@
+# Crash-safe recording keeps disk work away from the callback and transfers
+# ownership only after a normal WAV is referenced by both recovery slots.
+documentsize 1600x900
+use "std/arrows" as arr
+
+palette
+  canvas #111319
+  panel #1b2029
+  panel_hi #242c38
+  line #526071
+  text #f2f0e9
+  muted #aeb7c4
+  accent #e6a84a
+  good #70c59c
+  bad #e17b73
+  safe #20372f
+
+shape background template=rectangle
+  fill $canvas
+
+shape node template=rectangle
+  fill $panel
+  stroke $line
+  stroke-width 2
+  round-corners 18
+
+shape active-node template=rectangle
+  fill $panel_hi
+  stroke $accent
+  stroke-width 4
+  round-corners 20
+
+shape safe-node template=rectangle
+  fill $safe
+  stroke $good
+  stroke-width 3
+  round-corners 20
+
+shape warning-node template=rectangle
+  fill $panel
+  stroke $bad
+  stroke-width 3
+  round-corners 18
+
+shape title template=text
+  content "A performance becomes recoverable before Stop"
+  fill $text
+  font-size 40
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape subtitle template=text
+  content "Bounded valid-WAV segments protect the take without putting filesystem work on the real-time audio callback."
+  fill $muted
+  font-size 19
+  font-family "Helvetica, Arial, sans-serif"
+
+shape callback-label template=text
+  content "AUDIO CALLBACK"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape callback-note template=text
+  content "append only · no disk I/O"
+  fill $good
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape swap-label template=text
+  content "2 s BUFFER SWAP"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape swap-note template=text
+  content "O(1) detach · callback continues"
+  fill $accent
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape wav-label template=text
+  content "VALID WAV SEGMENT"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape wav-note template=text
+  content "encode · fsync · cumulative prefix"
+  fill $good
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape slots-label template=text
+  content "RECOVERY SLOTS A / B"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape slots-note template=text
+  content "Session · exact track · start beat · paths"
+  fill $good
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape crash-label template=text
+  content "PROCESS STOPS"
+  fill $bad
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape crash-note template=text
+  content "newest interval may be lost"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape stop-label template=text
+  content "NORMAL STOP"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape stop-note template=text
+  content "stitch segments + live tail"
+  fill $accent
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape recover-label template=text
+  content "RECOVER WORK + TAKE"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape recover-note template=text
+  content "validate prefix · promote · exact lane"
+  fill $accent
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape final-label template=text
+  content "NORMAL WAV + DIRTY CLIP"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape final-note template=text
+  content "both slots own it before cleanup"
+  fill $good
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape fallback-label template=text
+  content "CORRUPT NEWEST?"
+  fill $text
+  font-size 18
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape fallback-note template=text
+  content "use previous valid prefix"
+  fill $good
+  font-size 14
+  font-family "Helvetica, Arial, sans-serif"
+
+shape connector template=rectangle
+  fill $line
+
+place bg shape=background at=0,0 size=1600x900
+place heading shape=title at=64,54
+place deck shape=subtitle at=66,99
+
+place callback shape=safe-node at=55,205 size=250x135
+place callback-title shape=callback-label at=callback.center align=center offset=0,-18
+place callback-caption shape=callback-note at=callback.center align=center offset=0,22
+
+place swap shape=active-node at=385,205 size=270x135
+place swap-title shape=swap-label at=swap.center align=center offset=0,-18
+place swap-caption shape=swap-note at=swap.center align=center offset=0,22
+
+place wav shape=safe-node at=735,205 size=285x135
+place wav-title shape=wav-label at=wav.center align=center offset=0,-18
+place wav-caption shape=wav-note at=wav.center align=center offset=0,22
+
+place slots shape=safe-node at=1100,190 size=380x165
+place slots-title shape=slots-label at=slots.center align=center offset=0,-22
+place slots-caption shape=slots-note at=slots.center align=center offset=0,24
+
+place cb-to-swap shape=arr.arrow-right at=320,258 size=48x24
+  fill $accent
+place swap-to-wav shape=arr.arrow-right at=675,258 size=42x24
+  fill $accent
+place wav-to-slots shape=arr.arrow-right at=1040,258 size=42x24
+  fill $good
+
+place crash shape=warning-node at=1150,445 size=280x125
+place crash-title shape=crash-label at=crash.center align=center offset=0,-16
+place crash-caption shape=crash-note at=crash.center align=center offset=0,20
+place slots-down shape=arr.arrow-right at=1267,375 size=55x24 rotation=90deg
+  fill $bad
+
+place stop shape=active-node at=145,650 size=275x130
+place stop-title shape=stop-label at=stop.center align=center offset=0,-16
+place stop-caption shape=stop-note at=stop.center align=center offset=0,20
+place callback-down shape=connector at=178,365 size=4x348
+place callback-to-stop shape=arr.arrow-right at=180,701 size=18x24
+  fill $accent
+
+place recover shape=active-node at=1110,650 size=330x140
+place recover-title shape=recover-label at=recover.center align=center offset=0,-18
+place recover-caption shape=recover-note at=recover.center align=center offset=0,22
+place crash-to-recover shape=arr.arrow-right at=1267,590 size=55x24 rotation=90deg
+  fill $accent
+
+place final shape=safe-node at=625,650 size=350x140
+place final-title shape=final-label at=final.center align=center offset=0,-18
+place final-caption shape=final-note at=final.center align=center offset=0,22
+place recover-to-final shape=arr.arrow-right at=995,708 size=95x24 flip=x
+  fill $good
+place stop-to-final shape=arr.arrow-right at=440,708 size=165x24
+  fill $good
+
+place fallback shape=node at=735,430 size=270x110
+place fallback-title shape=fallback-label at=fallback.center align=center offset=0,-14
+place fallback-caption shape=fallback-note at=fallback.center align=center offset=0,18
+place slots-to-fallback shape=arr.arrow-right at=1015,418 size=150x24 rotation=158deg
+  fill $good
+place fallback-to-recover shape=arr.arrow-right at=995,548 size=230x24 rotation=42deg
+  fill $good

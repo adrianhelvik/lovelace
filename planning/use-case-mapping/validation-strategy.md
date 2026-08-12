@@ -71,7 +71,7 @@ These scenarios are release-level evidence and should become executable incremen
 | W7 | Instrument/effect browse A/B → automate → MIDI macro | **Partial:** phrase-context instrument/effect/pattern isolation, real-region audio effect A/B, explicit commit/cancel, shared-chain semantics, stale-generation rejection, callback cancellation/bounding, and native preview/render composition; sample-library and transport-aligned packaged A/B → automation → MIDI macro remain |
 | W8 | Bus/send/duck stereo fixture | topology + L/R/gain/envelope analysis |
 | W9 | Export mix/stems/MIDI → independent parse/re-import | artifact metadata + normalized equivalence |
-| W10 | Crash during edit/save/record → restart recovery | **Partial:** alternating synced Session/Source checkpoints, corrupt-newest fallback, serialized clear, explicit restore/discard, and a live browser restart are proven; forced packaged kill, checkpointed in-flight audio, and orphan-take audit remain |
+| W10 | Crash during edit/save/record → restart recovery | **Strong compositional evidence:** alternating synced Session/Source checkpoints, valid-WAV recording segments, corrupt JSON/audio fallback, orphan pruning, serialized ownership transfer, explicit restore/discard, and a live browser restart are proven; a packaged forced-kill run with real input hardware remains |
 | W11 | 100-track/10-minute navigation/edit | **Partial:** selection-aware one/many track property workflow and actual gesture-level Undo; large-fixture frame/input latency, stable selection, and memory ceiling remain |
 | W12 | Launcher improvise → capture arrangement | quantized event trace + deterministic replay |
 
