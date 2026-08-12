@@ -82,6 +82,7 @@ interface AuditionedEffects {
   effects: EffectSpec[];
   acceptLabel: string;
   previewing: boolean;
+  previewKind: "notes" | "audio" | null;
 }
 
 interface AuditionedPattern {
@@ -175,6 +176,9 @@ export default function BrowserSidebar(props: Props): JSX.Element {
       ?.name ?? "track";
 
   function auditionMessage(choice: AuditionedChoice): string | undefined {
+    if (choice.kind === "effects" && choice.previewKind === "audio") {
+      return "Previewing first audio clip with ";
+    }
     if (choice.kind === "instrument" || choice.previewing) return undefined;
     return choice.kind === "effects"
       ? "Ready to add (audio preview unavailable) "
@@ -207,7 +211,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
 
   function auditionInstrument(preset: InstrumentPreset) {
     const id = effectiveTargetId();
-    if (id == null) return;
+    if (id == null || !canPreviewNotes(id)) return;
     setAuditionedChoice({
       kind: "instrument",
       trackId: id,
@@ -284,6 +288,27 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     );
   }
 
+  const noteTargetUnavailable = createMemo(() => {
+    const id = effectiveTargetId();
+    return id != null && !canPreviewNotes(id);
+  });
+
+  function effectPreviewKind(
+    trackId: number,
+  ): "notes" | "audio" | null {
+    const track = props.tracks.find((candidate) => candidate.id === trackId);
+    if (track == null || track.is_group === true) return null;
+    if (
+      track.clips.length > 0 &&
+      track.clips.every((clip) => clip.audio != null)
+    ) {
+      return track.clips.some((clip) => !clip.muted && clip.audio != null)
+        ? "audio"
+        : null;
+    }
+    return "notes";
+  }
+
   function auditionEffects(
     key: string,
     name: string,
@@ -292,7 +317,8 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   ) {
     const id = effectiveTargetId();
     if (id == null) return;
-    const previewing = canPreviewNotes(id);
+    const previewKind = effectPreviewKind(id);
+    const previewing = previewKind != null;
     setAuditionedChoice({
       kind: "effects",
       trackId: id,
@@ -301,6 +327,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
       effects: structuredClone(effects),
       acceptLabel,
       previewing,
+      previewKind,
     });
     if (previewing) props.onAuditionEffects(id, effects);
     else props.onStopBrowserAudition();
@@ -308,18 +335,16 @@ export default function BrowserSidebar(props: Props): JSX.Element {
 
   function auditionPattern(key: string, pattern: UserPattern) {
     const id = effectiveTargetId();
-    if (id == null) return;
-    const previewing = canPreviewNotes(id);
+    if (id == null || !canPreviewNotes(id)) return;
     setAuditionedChoice({
       kind: "pattern",
       trackId: id,
       key,
       name: pattern.name,
       pattern: structuredClone(pattern),
-      previewing,
+      previewing: true,
     });
-    if (previewing) props.onAuditionPattern(id, pattern);
-    else props.onStopBrowserAudition();
+    props.onAuditionPattern(id, pattern);
   }
 
   function onCandidateKeyDown(
@@ -561,90 +586,102 @@ export default function BrowserSidebar(props: Props): JSX.Element {
 
       <div class="flex-1 min-h-0 overflow-y-auto">
         <Show when={tab() === "instruments"}>
-          <For each={allCategories()}>
-            {(cat) => {
-              const presets = () => presetsIn(cat);
-              return (
-                <Show when={presets().length > 0}>
-                  <section>
-                    <button
-                      class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs font-semibold text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) border-b border-(--color-border)/50"
-                      onClick={() => toggleCat(cat)}
-                    >
-                      <span class="text-[8px]">{catOpen(cat) ? "▼" : "▶"}</span>
-                      <span class="flex-1">{cat}</span>
-                      <span class="text-[10px] text-(--color-text-muted) tabular">
-                        {presets().length}
-                      </span>
-                    </button>
-                    <Show when={catOpen(cat)}>
-                      <ul class="py-0.5">
-                        <For each={presets()}>
-                          {(p) => (
-                            <li class="relative group/preset">
-                              <button
-                                class="w-full flex flex-col items-start px-4 py-1 pr-8 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
-                                classList={{
-                                  "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
-                                    isAuditioning(p),
-                                }}
-                                data-browser-audition
-                                aria-pressed={isAuditioning(p)}
-                                onClick={() => auditionInstrument(p)}
-                                onDblClick={acceptAudition}
-                                onKeyDown={(event) => onPresetKeyDown(event, p)}
-                                title={`${p.description}\n\nClick to preview. Double-click or press Enter again to use this sound. Drag onto a track header to apply directly.`}
-                                disabled={effectiveTargetId() == null}
-                                draggable={true}
-                                onDragStart={(e) => onInstrumentDragStart(e, p.expression, p.name)}
-                              >
-                                <span class="text-xs leading-tight">{p.name}</span>
-                                <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
-                                  {p.description}
-                                </span>
-                              </button>
-                              {/* ★ favourite toggle — visible always when set, on hover otherwise. */}
-                              <button
-                                class="absolute right-1 top-1 w-4 h-4 rounded text-[12px] leading-none transition-opacity"
-                                classList={{
-                                  "text-(--color-accent-bright) opacity-100": props.favorites.has(p.name),
-                                  "text-(--color-text-muted) hover:text-(--color-text) opacity-0 group-hover/preset:opacity-100":
-                                    !props.favorites.has(p.name),
-                                }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  props.onToggleFavorite(p.name);
-                                }}
-                                title={props.favorites.has(p.name) ? "Unfavourite" : "Favourite"}
-                              >
-                                ★
-                              </button>
-                              <Show when={p.category === USER_CATEGORY}>
+          <Show
+            when={!noteTargetUnavailable()}
+            fallback={
+              <p role="note" class="px-4 py-3 text-xs text-(--color-text-muted)">
+                Choose an instrument or MIDI track to audition sounds. Audio
+                tracks can audition processing in Effects.
+              </p>
+            }
+          >
+            <For each={allCategories()}>
+              {(cat) => {
+                const presets = () => presetsIn(cat);
+                return (
+                  <Show when={presets().length > 0}>
+                    <section>
+                      <button
+                        class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs font-semibold text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) border-b border-(--color-border)/50"
+                        onClick={() => toggleCat(cat)}
+                      >
+                        <span class="text-[8px]">{catOpen(cat) ? "▼" : "▶"}</span>
+                        <span class="flex-1">{cat}</span>
+                        <span class="text-[10px] text-(--color-text-muted) tabular">
+                          {presets().length}
+                        </span>
+                      </button>
+                      <Show when={catOpen(cat)}>
+                        <ul class="py-0.5">
+                          <For each={presets()}>
+                            {(p) => (
+                              <li class="relative group/preset">
                                 <button
-                                  class="absolute right-5 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/preset:opacity-100"
+                                  class="w-full flex flex-col items-start px-4 py-1 pr-8 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
+                                  classList={{
+                                    "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
+                                      isAuditioning(p),
+                                  }}
+                                  data-browser-audition
+                                  aria-pressed={isAuditioning(p)}
+                                  onClick={() => auditionInstrument(p)}
+                                  onDblClick={acceptAudition}
+                                  onKeyDown={(event) => onPresetKeyDown(event, p)}
+                                  title={`${p.description}\n\nClick to preview. Double-click or press Enter again to use this sound. Drag onto a track header to apply directly.`}
+                                  disabled={effectiveTargetId() == null}
+                                  draggable={true}
+                                  onDragStart={(e) => onInstrumentDragStart(e, p.expression, p.name)}
+                                >
+                                  <span class="text-xs leading-tight">{p.name}</span>
+                                  <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
+                                    {p.description}
+                                  </span>
+                                </button>
+                                {/* ★ favourite toggle — visible always when set, on hover otherwise. */}
+                                <button
+                                  class="absolute right-1 top-1 w-4 h-4 rounded text-[12px] leading-none transition-opacity"
+                                  classList={{
+                                    "text-(--color-accent-bright) opacity-100": props.favorites.has(p.name),
+                                    "text-(--color-text-muted) hover:text-(--color-text) opacity-0 group-hover/preset:opacity-100":
+                                      !props.favorites.has(p.name),
+                                  }}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    if (confirm(`Remove preset "${p.name}"?`)) {
-                                      props.onRemoveUserPreset(p.name);
-                                    }
+                                    props.onToggleFavorite(p.name);
                                   }}
-                                  title="remove user preset"
+                                  title={props.favorites.has(p.name) ? "Unfavourite" : "Favourite"}
                                 >
-                                  ✕
+                                  ★
                                 </button>
-                              </Show>
-                            </li>
-                          )}
-                        </For>
-                      </ul>
-                    </Show>
-                  </section>
-                </Show>
-              );
-            }}
-          </For>
-          <Show when={!instrumentHasAnyMatch()}>
-            <p class="px-4 py-3 text-xs text-(--color-text-muted)">No instruments match “{query()}”.</p>
+                                <Show when={p.category === USER_CATEGORY}>
+                                  <button
+                                    class="absolute right-5 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/preset:opacity-100"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (confirm(`Remove preset "${p.name}"?`)) {
+                                        props.onRemoveUserPreset(p.name);
+                                      }
+                                    }}
+                                    title="remove user preset"
+                                  >
+                                    ✕
+                                  </button>
+                                </Show>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      </Show>
+                    </section>
+                  </Show>
+                );
+              }}
+            </For>
+            <Show when={!instrumentHasAnyMatch()}>
+              <p class="px-4 py-3 text-xs text-(--color-text-muted)">
+                No instruments match “{query()}”.
+              </p>
+            </Show>
           </Show>
         </Show>
 
@@ -663,18 +700,27 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         </Show>
 
         <Show when={tab() === "patterns"}>
-          <BrowserPatterns
-            targetTrackId={effectiveTargetId()}
-            query={query()}
-            patterns={props.userPatterns}
-            auditionedKey={auditionedPatternKey()}
-            onAudition={auditionPattern}
-            onAccept={acceptAudition}
-            onCancel={stopAudition}
-            onCandidateKeyDown={onCandidateKeyDown}
-            onRemove={props.onRemoveUserPattern}
-            onManage={props.onOpenPatternManager}
-          />
+          <Show
+            when={!noteTargetUnavailable()}
+            fallback={
+              <p role="note" class="px-4 py-3 text-xs text-(--color-text-muted)">
+                Choose an instrument or MIDI track to audition patterns.
+              </p>
+            }
+          >
+            <BrowserPatterns
+              targetTrackId={effectiveTargetId()}
+              query={query()}
+              patterns={props.userPatterns}
+              auditionedKey={auditionedPatternKey()}
+              onAudition={auditionPattern}
+              onAccept={acceptAudition}
+              onCancel={stopAudition}
+              onCandidateKeyDown={onCandidateKeyDown}
+              onRemove={props.onRemoveUserPattern}
+              onManage={props.onOpenPatternManager}
+            />
+          </Show>
         </Show>
       </div>
     </aside>

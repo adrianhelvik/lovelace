@@ -7,7 +7,7 @@ import type { Clip } from "../types";
 import PianoRoll from "./PianoRoll";
 
 vi.mock("../preview", () => ({
-  createNotePreview: () => ({
+  createTrackPreview: () => ({
     setTrack: vi.fn(),
     setSounding: vi.fn(),
     setBend: vi.fn(),

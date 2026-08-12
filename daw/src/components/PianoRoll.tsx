@@ -27,7 +27,7 @@ import PianoKeys, { isBlackKey, midiToName } from "./PianoKeys";
 import Playhead from "./Playhead";
 import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, openContextMenu } from "../contextMenu";
-import { createNotePreview } from "../preview";
+import { createTrackPreview } from "../preview";
 import {
   beatToCellIdx,
   fallbackNoteLength,
@@ -501,7 +501,7 @@ export default function PianoRoll(props: Props): JSX.Element {
 
   // Note preview (option-drag scrubbing). The frontend sends note events only;
   // Rust owns the same persistent synth/effect graph used by playback.
-  const preview = createNotePreview();
+  const preview = createTrackPreview();
   onCleanup(() => preview.dispose());
   createEffect(() => {
     if (props.session && props.trackId != null) {

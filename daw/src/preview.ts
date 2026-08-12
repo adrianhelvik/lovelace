@@ -6,15 +6,20 @@ import { showToast } from "./toasts";
 /** A voice's sounding parameters. A bare number is shorthand for a centred
  * voice at that velocity; the object form also carries per-note pan. */
 export type VoiceParams = number | { velocity: number; pan?: number };
+export type PreviewContent = "notes" | "audio";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
-export interface NotePreview {
+export interface TrackPreview {
   /** Compile and publish the selected track's exact native synth, inserts,
    * sends, buses, and master path. Calls are generation-safe: a late compile
    * can never replace a newer selection. Resolves `true` only when this exact
    * request owns the ready graph; superseded/failed requests resolve `false`. */
-  setTrack(session: Session, trackId: number): Promise<boolean>;
+  setTrack(
+    session: Session,
+    trackId: number,
+    content?: PreviewContent,
+  ): Promise<boolean>;
   /** Reconcile the complete pitch → voice-parameter set at the next native
    * audio block boundary. */
   setSounding(active: ReadonlyMap<number, VoiceParams>): void;
@@ -40,7 +45,16 @@ function asNativeNotes(active: ReadonlyMap<number, VoiceParams>) {
 /** Mirror the backend preview isolation closely enough to ignore arrangement
  * note edits while still invalidating every sound/routing field. Clip payloads
  * only matter for the MIDI-vs-audio-track eligibility check. */
-function preparationKey(session: Session, trackId: number): string {
+function preparationKey(
+  session: Session,
+  trackId: number,
+  content: PreviewContent,
+): string {
+  if (content === "audio") {
+    // Audio regions autoplay when their graph is published. They must prepare
+    // again even for the same candidate after Cancel or natural completion.
+    return `audio:${trackId}:${JSON.stringify(session)}`;
+  }
   const soundSession = {
     ...session,
     tracks: session.tracks.map((track) => ({
@@ -53,11 +67,11 @@ function preparationKey(session: Session, trackId: number): string {
     markers: [],
     loop_region: null,
   };
-  return `${trackId}:${JSON.stringify(soundSession)}`;
+  return `notes:${trackId}:${JSON.stringify(soundSession)}`;
 }
 
 /**
- * Event-only frontend for the native note-preview engine.
+ * Control-only frontend for the native track-preview engine.
  *
  * There is intentionally no Web Audio fallback here. A fallback oscillator is
  * precisely what made piano-roll audition disagree with playback. If native
@@ -67,7 +81,7 @@ function preparationKey(session: Session, trackId: number): string {
  * `invokeImpl` is injectable so the ordering and stale-generation contract can
  * be tested without a Tauri runtime.
  */
-export function createNotePreview(invokeImpl: Invoke = tauriInvoke): NotePreview {
+export function createTrackPreview(invokeImpl: Invoke = tauriInvoke): TrackPreview {
   const clientId = nextClientId++;
   let generation = 0;
   let readyGeneration = 0;
@@ -80,9 +94,9 @@ export function createNotePreview(invokeImpl: Invoke = tauriInvoke): NotePreview
   let resolveCurrentReady: ((ready: boolean) => void) | undefined;
 
   function report(command: string, error: unknown) {
-    console.error(`native note preview ${command} failed`, error);
+    console.error(`native track preview ${command} failed`, error);
     if (command === "preview_prepare") {
-      showToast(`Note preview unavailable: ${String(error)}`, "error", 5000);
+      showToast(`Preview unavailable: ${String(error)}`, "error", 5000);
     }
   }
 
@@ -107,6 +121,7 @@ export function createNotePreview(invokeImpl: Invoke = tauriInvoke): NotePreview
   function prepare(
     session: Session,
     trackId: number,
+    content: PreviewContent,
     requestedGeneration: number,
     resolveReady: (ready: boolean) => void,
   ) {
@@ -114,6 +129,7 @@ export function createNotePreview(invokeImpl: Invoke = tauriInvoke): NotePreview
     void invokeImpl<void>("preview_prepare", {
       session,
       trackId,
+      content,
       clientId,
       generation: requestedGeneration,
     })
@@ -136,17 +152,24 @@ export function createNotePreview(invokeImpl: Invoke = tauriInvoke): NotePreview
   }
 
   return {
-    setTrack(session, trackId) {
+    setTrack(session, trackId, content = "notes") {
       if (disposed) return Promise.resolve(false);
       // Session JSON is the authoritative preparation input. Avoid recompiling
       // when reactive effects run with identical data, while still rebuilding
       // for any routing/plugin/effect edit that can change audible output.
-      const key = preparationKey(session, trackId);
-      if (key === currentKey) return currentReady;
+      const key = preparationKey(session, trackId, content);
+      if (content === "notes" && key === currentKey) return currentReady;
       currentKey = key;
       resolveCurrentReady?.(false);
       const previousGeneration = generation;
       const requestedGeneration = ++generation;
+      // Invalidate an in-flight native graph immediately. Compilation may stay
+      // debounced, but an autoplaying audio region must never publish during
+      // that debounce after the user has already selected another candidate.
+      send("preview_prepare_requested", {
+        clientId,
+        generation: requestedGeneration,
+      });
       let resolveReady!: (ready: boolean) => void;
       currentReady = new Promise<boolean>((resolve) => {
         resolveReady = resolve;
@@ -158,10 +181,17 @@ export function createNotePreview(invokeImpl: Invoke = tauriInvoke): NotePreview
       readyGeneration = 0;
       if (prepareTimer !== undefined) clearTimeout(prepareTimer);
       if (previousGeneration === 0) {
-        prepare(session, trackId, requestedGeneration, resolveReady);
+        prepare(session, trackId, content, requestedGeneration, resolveReady);
       } else {
         prepareTimer = setTimeout(
-          () => prepare(session, trackId, requestedGeneration, resolveReady),
+          () =>
+            prepare(
+              session,
+              trackId,
+              content,
+              requestedGeneration,
+              resolveReady,
+            ),
           REPREPARE_DEBOUNCE_MS,
         );
       }

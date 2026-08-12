@@ -1333,55 +1333,127 @@ impl Session {
             }
         }
 
-        preview.patterns.clear();
-        preview.sections.clear();
-        preview.tempo_changes.clear();
-        preview.markers.clear();
-        preview.loop_region = None;
-        preview.master_muted = false;
+        preview.finish_preview_isolation(track_id);
+        Ok(preview)
+    }
 
-        let selected_track = preview
+    /// Build a bounded, deterministic Browser preview from the first audible
+    /// region on a pure-audio track. The clip moves to time zero but keeps its
+    /// exact source edits and the track's candidate inserts, fader, parent
+    /// group, buses, sends, and master path. The canonical Session is untouched.
+    pub fn for_audio_preview(&self, track_id: u32) -> Result<(Self, f64), String> {
+        let selected = self
             .tracks
             .iter()
             .find(|track| track.id == track_id)
-            .expect("selected preview track retained");
-        let mut bus_names: std::collections::HashSet<String> = selected_track
-            .sends
+            .ok_or_else(|| format!("preview track {track_id} not found"))?;
+        if selected.is_group {
+            return Err(format!("track {track_id} is a group, not an audio track"));
+        }
+        if selected.clips.is_empty() || selected.clips.iter().any(|clip| clip.audio.is_none()) {
+            return Err(format!(
+                "track {track_id} is not a pure-audio preview destination"
+            ));
+        }
+        let mut clip = selected
+            .clips
             .iter()
-            .map(|send| send.bus.clone())
-            .collect();
+            .filter(|clip| {
+                !clip.muted
+                    && clip
+                        .audio
+                        .as_deref()
+                        .is_some_and(|audio| !audio.trim().is_empty())
+            })
+            .min_by(|left, right| {
+                left.start_bars
+                    .partial_cmp(&right.start_bars)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| left.id.cmp(&right.id))
+            })
+            .cloned()
+            .ok_or_else(|| format!("track {track_id} has no audible audio region"))?;
+        let beats_per_bar = self.time_signature.0.max(1) as f64;
+        let max_beats = (clip.length_bars * beats_per_bar)
+            .max(beats_per_bar)
+            .min(8.0);
+        clip.start_bars = 0.0;
+        clip.muted = false;
+
+        let parent_id = selected.group_id;
+        let mut preview = self.clone();
+        preview
+            .tracks
+            .retain(|track| track.id == track_id || Some(track.id) == parent_id);
+        for track in &mut preview.tracks {
+            track.muted = false;
+            track.solo = false;
+            if track.id == track_id {
+                track.clips = vec![clip.clone()];
+                for send in &mut track.sends {
+                    send.source = None;
+                    send.modified = true;
+                }
+            } else {
+                track.clips.clear();
+            }
+        }
+        preview.finish_preview_isolation(track_id);
+        Ok((preview, max_beats))
+    }
+
+    /// Keep only routing state that can still be truthful after one track is
+    /// isolated. Shared by note and audio preview so those paths cannot drift.
+    fn finish_preview_isolation(&mut self, track_id: u32) {
+        self.patterns.clear();
+        self.sections.clear();
+        self.tempo_changes.clear();
+        self.markers.clear();
+        self.loop_region = None;
+        self.master_muted = false;
+
+        let (mut bus_names, shared_chain_id) = {
+            let selected = self
+                .tracks
+                .iter()
+                .find(|track| track.id == track_id)
+                .expect("selected preview track retained");
+            (
+                selected
+                    .sends
+                    .iter()
+                    .map(|send| send.bus.clone())
+                    .collect::<std::collections::HashSet<_>>(),
+                selected.effect_chain_id,
+            )
+        };
         bus_names.extend(
-            preview
-                .buses
+            self.buses
                 .iter()
                 .filter(|bus| bus.inputs.contains(&track_id))
                 .map(|bus| bus.name.clone()),
         );
-        preview.buses.retain(|bus| bus_names.contains(&bus.name));
-        for bus in &mut preview.buses {
+        self.buses.retain(|bus| bus_names.contains(&bus.name));
+        for bus in &mut self.buses {
             bus.inputs.retain(|id| *id == track_id);
             bus.source = None;
             bus.modified = true;
         }
-        preview
-            .master_mix
+        self.master_mix
             .retain(|entry| bus_names.contains(&entry.bus));
         // Cross-track sidechains have no truthful trigger in an isolated
         // preview. Other tracks are silent, so omit their routing declarations.
-        preview.ducks.clear();
+        self.ducks.clear();
 
-        let shared_chain_id = selected_track.effect_chain_id;
-        preview
-            .effect_chains
+        self.effect_chains
             .retain(|chain| Some(chain.id) == shared_chain_id);
-        preview.preserved.regions.retain(|region| {
+        self.preserved.regions.retain(|region| {
             matches!(
                 region.kind,
                 PreservedKind::GraphSynth | PreservedKind::RandomConst | PreservedKind::Other
             )
         });
-        preview.preserved.song_name = None;
-        Ok(preview)
+        self.preserved.song_name = None;
     }
 
     /// Tier 1.3: the effect chain a track emits. A track that references a
@@ -7771,6 +7843,68 @@ mod tests {
                 .waveform,
             "kick and snare preview recipes must be audibly distinct"
         );
+    }
+
+    #[test]
+    fn audio_preview_moves_one_real_region_to_zero_and_keeps_candidate_fx() {
+        let dir = std::env::temp_dir().join(format!(
+            "lovelace_audio_preview_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_test_wav(&dir.join("take.wav"), 440.0, 0.4);
+
+        let mut session = three_note_session();
+        session.tracks.truncate(1);
+        let track_id = session.tracks[0].id;
+        session.tracks[0].clips = vec![
+            Clip {
+                id: 30,
+                start_bars: 5.0,
+                length_bars: 3.0,
+                audio: Some("file(\"take.wav\")".into()),
+                ..Clip::default()
+            },
+            Clip {
+                id: 31,
+                start_bars: 9.0,
+                length_bars: 1.0,
+                audio: Some("file(\"take.wav\")".into()),
+                ..Clip::default()
+            },
+        ];
+        session.tracks[0].effects = vec![EffectSpec {
+            kind: "drive".into(),
+            params: vec![0.4],
+            ..EffectSpec::default()
+        }];
+
+        let (preview, max_beats) = session
+            .for_audio_preview(track_id)
+            .expect("isolate audio preview");
+        let clips = &preview.tracks[0].clips;
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].id, 30);
+        assert_eq!(clips[0].start_bars, 0.0);
+        assert_eq!(max_beats, 8.0);
+        assert_eq!(preview.tracks[0].effects[0].kind, "drive");
+        assert_eq!(session.tracks[0].clips[0].start_bars, 5.0);
+
+        let lace = preview.to_lace().expect("emit audio preview");
+        assert!(lace.contains("|> drive(0.4)"), "candidate rack missing:\n{lace}");
+        let cfg = RenderConfig {
+            sample_rate: 44_100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: Some(31),
+        };
+        let mut engine = lovelace::prepare_audio_engine_with_base(&lace, &dir, &cfg)
+            .expect("prepare audio-region graph");
+        assert_eq!(engine.prepared_oneshot_count(), 1);
+        let mut output = vec![0.0; 1024];
+        engine.process(&mut output);
+        assert!(output.iter().any(|sample| sample.abs() > 1e-5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

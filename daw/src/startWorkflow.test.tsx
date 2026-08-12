@@ -292,7 +292,7 @@ describe("blank project to first instrument", () => {
     expect(managePatterns).toHaveBeenCalledOnce();
   });
 
-  it("keeps audio-only effect choices guarded when note preview is unavailable", async () => {
+  it("auditions effects through the first real audio region", async () => {
     const audioSession: Session = {
       ...blank(),
       tracks: [
@@ -312,17 +312,19 @@ describe("blank project to first instrument", () => {
         },
       ],
     };
+    const auditionPreset = vi.fn();
     const auditionEffects = vi.fn();
+    const auditionPattern = vi.fn();
     const applyEffects = vi.fn();
     const view = render(() => (
       <BrowserSidebar
         tracks={audioSession.tracks}
         targetTrackId={1}
         onChangeTarget={() => {}}
-        onAuditionPreset={() => {}}
+        onAuditionPreset={auditionPreset}
         onApplyPreset={() => {}}
         onAuditionEffects={auditionEffects}
-        onAuditionPattern={() => {}}
+        onAuditionPattern={auditionPattern}
         onApplyEffects={applyEffects}
         onStopBrowserAudition={() => {}}
         userPresets={[]}
@@ -341,13 +343,27 @@ describe("blank project to first instrument", () => {
       />
     ));
 
+    expect(view.getByRole("note").textContent).toContain(
+      "Choose an instrument or MIDI track",
+    );
+    expect(view.queryByRole("button", { name: /sub sine/i })).toBeNull();
+    expect(auditionPreset).not.toHaveBeenCalled();
+
+    await fireEvent.click(view.getByRole("button", { name: "Patterns" }));
+    expect(view.getByRole("note").textContent).toContain(
+      "Choose an instrument or MIDI track to audition patterns",
+    );
+    expect(auditionPattern).not.toHaveBeenCalled();
+
     await fireEvent.click(view.getByRole("button", { name: "Effects" }));
     await fireEvent.click(
       view.getByRole("button", { name: /low-pass filter/i }),
     );
-    expect(auditionEffects).not.toHaveBeenCalled();
+    expect(auditionEffects).toHaveBeenCalledWith(1, [
+      { kind: "lpf", params: [2000, 0.4] },
+    ]);
     expect(view.getByRole("status").textContent).toContain(
-      "audio preview unavailable",
+      "Previewing first audio clip with Low-pass filter on Vocal take",
     );
     expect(applyEffects).not.toHaveBeenCalled();
     await fireEvent.click(view.getByRole("button", { name: "Add effect" }));

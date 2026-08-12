@@ -50,9 +50,10 @@ import {
   type InputDevice,
 } from "./project";
 import { recordedClip } from "./recordingClip";
-import { createNotePreview } from "./preview";
+import { createTrackPreview } from "./preview";
 import { createPhraseAuditionScheduler } from "./phraseAudition";
 import {
+  type EffectAudition,
   prepareEffectAudition,
   preparePresetAudition,
 } from "./presetAudition";
@@ -385,10 +386,10 @@ export default function App() {
   const [midiActive, setMidiActive] = createSignal(false);
   // The App-owned native preview graph for live MIDI play (separate from the
   // piano roll's scrub client, so both can sound without stealing ownership).
-  const midiPreview = createNotePreview();
+  const midiPreview = createTrackPreview();
   // Browser sounds, effects, and patterns audition through their own native
   // graph so rapid comparison cannot steal held notes or mutate the Session.
-  const browserPreview = isTauri() ? createNotePreview() : null;
+  const browserPreview = isTauri() ? createTrackPreview() : null;
   const browserPhrase = browserPreview
     ? createPhraseAuditionScheduler((voices) =>
         browserPreview.setSounding(voices),
@@ -401,55 +402,58 @@ export default function App() {
     browserPreview?.stopAll();
   }
   async function playBrowserAudition(
-    previewSession: Session,
+    audition: EffectAudition,
     trackId: number,
-    notes: readonly Note[],
-    maxBeats: number,
-    fallbackPitch: number,
   ) {
     if (!browserPreview || !browserPhrase) return;
     const request = ++browserAuditionGeneration;
     browserPhrase.stop();
-    const ready = await browserPreview.setTrack(previewSession, trackId);
+    browserPreview.stopAll();
+    const ready = await browserPreview.setTrack(
+      audition.session,
+      trackId,
+      audition.kind,
+    );
     if (!ready || request !== browserAuditionGeneration) return;
-    browserPhrase.play(notes, previewSession.bpm, maxBeats, fallbackPitch);
+    if (audition.kind === "notes") {
+      browserPhrase.play(
+        audition.notes,
+        audition.session.bpm,
+        audition.maxBeats,
+        audition.fallbackPitch,
+      );
+    }
   }
   function auditionPreset(trackId: number, instrument: string) {
     const current = untrack(session);
     if (!current) return;
     const audition = preparePresetAudition(current, trackId, instrument);
     if (!audition) return;
-    void playBrowserAudition(
-      audition.session,
-      trackId,
-      audition.notes,
-      audition.maxBeats,
-      audition.fallbackPitch,
-    );
+    void playBrowserAudition(audition, trackId);
   }
   function auditionEffects(trackId: number, effects: EffectSpec[]) {
     const current = untrack(session);
     if (!current) return;
     const audition = prepareEffectAudition(current, trackId, effects);
     if (!audition) return;
-    void playBrowserAudition(
-      audition.session,
-      trackId,
-      audition.notes,
-      audition.maxBeats,
-      audition.fallbackPitch,
-    );
+    void playBrowserAudition(audition, trackId);
   }
   function auditionPattern(trackId: number, pattern: UserPattern) {
     const current = untrack(session);
     if (!current) return;
     const beatsPerBar = Math.max(1, current.time_signature[0]);
     void playBrowserAudition(
-      current,
+      {
+        kind: "notes",
+        session: current,
+        notes: pattern.notes,
+        maxBeats: Math.min(
+          8,
+          Math.max(beatsPerBar, pattern.length_bars * beatsPerBar),
+        ),
+        fallbackPitch: pattern.notes[0]?.pitch ?? 60,
+      },
       trackId,
-      pattern.notes,
-      Math.min(8, Math.max(beatsPerBar, pattern.length_bars * beatsPerBar)),
-      pattern.notes[0]?.pitch ?? 60,
     );
   }
   // The open piano roll registers its live-MIDI handler here (sprint 589); the

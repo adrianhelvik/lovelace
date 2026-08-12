@@ -330,9 +330,21 @@ fn transport_set_loop(
 /// Parsing, VM execution, plugin loading, and graph construction all happen on
 /// a blocking worker; the callback only swaps an already-prepared engine.
 #[tauri::command]
+fn preview_prepare_requested(
+    client_id: u64,
+    generation: u64,
+    engine: State<'_, AudioEngine>,
+) -> Result<(), String> {
+    engine
+        .preview_sender()
+        .prepare_requested(client_id, generation)
+}
+
+#[tauri::command]
 async fn preview_prepare(
     session: Session,
     track_id: u32,
+    content: Option<String>,
     client_id: u64,
     generation: u64,
     engine: State<'_, AudioEngine>,
@@ -341,7 +353,21 @@ async fn preview_prepare(
     sender.prepare_requested(client_id.clone(), generation)?;
 
     let prepared = tauri::async_runtime::spawn_blocking(move || {
-        let mut preview_session = session.for_note_preview(track_id)?;
+        let content = content.as_deref().unwrap_or("notes");
+        let (mut preview_session, max_output_samples) = match content {
+            "notes" => (session.for_note_preview(track_id)?, None),
+            "audio" => {
+                let bpm = session.bpm.max(1.0);
+                let (preview, max_beats) = session.for_audio_preview(track_id)?;
+                let max_frames =
+                    (max_beats * 60.0 / bpm * SAMPLE_RATE as f64).ceil() as usize;
+                (
+                    preview,
+                    Some(max_frames.saturating_mul(CHANNELS as usize)),
+                )
+            }
+            other => return Err(format!("unknown preview content {other:?}")),
+        };
         apply_plugin_imports(&mut preview_session);
         let source = preview_session.to_lace().map_err(|e| e.to_string())?;
         let config = lovelace::RenderConfig {
@@ -353,7 +379,10 @@ async fn preview_prepare(
         let core =
             lovelace::prepare_audio_engine_with_base(&source, plugins::plugins_dir(), &config)
                 .map_err(|e| format!("preview compile: {e}"))?;
-        audio::PreparedPreview::from_engine(core)
+        match max_output_samples {
+            Some(max_samples) => audio::PreparedPreview::from_audio_engine(core, max_samples),
+            None => audio::PreparedPreview::from_engine(core),
+        }
     })
     .await
     .map_err(|e| format!("preview preparation join: {e}"))??;
@@ -879,6 +908,7 @@ pub fn run() {
             transport_seek,
             transport_set_loop,
             preview_prepare,
+            preview_prepare_requested,
             preview_set_sounding,
             preview_set_bend,
             preview_stop_all,

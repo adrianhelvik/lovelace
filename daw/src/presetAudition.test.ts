@@ -37,6 +37,7 @@ describe("preset audition isolation", () => {
     const audition = preparePresetAudition(session, 1, "square(@pitch)");
 
     expect(audition?.fallbackPitch).toBe(67);
+    expect(audition?.kind).toBe("notes");
     expect(audition?.notes).toEqual(session.tracks[0]?.clips[0]?.notes);
     expect(audition?.maxBeats).toBe(4);
     expect(audition?.session.tracks[0]?.instrument).toBe("square(@pitch)");
@@ -54,7 +55,11 @@ describe("preset audition isolation", () => {
     const effect = { kind: "lpf", params: [1200, 0.5] };
     const audition = prepareEffectAudition(session, 1, [effect]);
 
-    expect(audition?.fallbackPitch).toBe(67);
+    expect(audition?.kind).toBe("notes");
+    if (!audition || audition.kind !== "notes") {
+      throw new Error("expected note-material effect preview");
+    }
+    expect(audition.fallbackPitch).toBe(67);
     expect(audition?.session.tracks[0]?.effects).toEqual([effect]);
     expect(audition?.session.tracks[1]).toBe(session.tracks[1]);
     expect(session.tracks[0]?.effects).toBeUndefined();
@@ -85,5 +90,34 @@ describe("preset audition isolation", () => {
     expect(audition?.session.tracks[1]?.effects).toHaveLength(2);
     expect(shared.effect_chains?.[0]?.effects).toHaveLength(1);
     expect(shared.tracks[1]?.effects).toHaveLength(1);
+  });
+
+  it("uses a bounded real region for an audio-only effect destination", () => {
+    const audio: Session = {
+      ...session,
+      tracks: [
+        {
+          id: 4,
+          name: "Vocal",
+          instrument: "sine(@pitch)",
+          clips: [
+            {
+              id: 41,
+              start_bars: 6,
+              length_bars: 4,
+              notes: [],
+              audio: 'file("take.wav")',
+            },
+          ],
+        },
+      ],
+    };
+    const effect = { kind: "drive", params: [0.4] };
+    const audition = prepareEffectAudition(audio, 4, [effect]);
+
+    expect(audition?.kind).toBe("audio");
+    expect(audition?.maxBeats).toBe(8);
+    expect(audition?.session.tracks[0]?.effects).toEqual([effect]);
+    expect(audio.tracks[0]?.effects).toBeUndefined();
   });
 });

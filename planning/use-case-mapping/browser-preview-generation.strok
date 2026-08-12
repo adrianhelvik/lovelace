@@ -1,0 +1,245 @@
+# Browser preview safety: intent invalidates stale audio synchronously, while
+# expensive graph construction remains off the interaction path.
+documentsize 1600x860
+use "std/arrows" as arr
+
+palette
+  canvas #111319
+  panel #1b2029
+  panel_hi #242c38
+  line #526071
+  text #f2f0e9
+  muted #aeb7c4
+  accent #e6a84a
+  good #70c59c
+  bad #e17b73
+  audio #75a7e8
+  safe #20372f
+
+shape background template=rectangle
+  fill $canvas
+
+shape node template=rectangle
+  fill $panel
+  stroke $line
+  stroke-width 2
+  round-corners 18
+
+shape intent-node template=rectangle
+  fill $panel_hi
+  stroke $accent
+  stroke-width 4
+  round-corners 20
+
+shape guard-node template=rectangle
+  fill $safe
+  stroke $good
+  stroke-width 4
+  round-corners 20
+
+shape audio-node template=rectangle
+  fill $panel
+  stroke $audio
+  stroke-width 3
+  round-corners 18
+
+shape reject-node template=rectangle
+  fill $panel
+  stroke $bad
+  stroke-width 3
+  stroke-dasharray 9 6
+  round-corners 18
+
+shape title template=text
+  content "The newest musical choice owns the speaker"
+  fill $text
+  font-size 40
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape subtitle template=text
+  content "Selection invalidates stale work immediately; compilation may lag, but an old autoplay region can never publish after a newer choice."
+  fill $muted
+  font-size 19
+  font-family "Helvetica, Arial, sans-serif"
+
+shape step-one template=text
+  content "1  SELECT CANDIDATE"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape step-one-note template=text
+  content "generation becomes N"
+  fill $accent
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape step-two template=text
+  content "2  ANNOUNCE N"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape step-two-note template=text
+  content "native callback stops older audio"
+  fill $good
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape step-three template=text
+  content "3  BUILD OFF-THREAD"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape step-three-note template=text
+  content "debounce · parse · route · prepare"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape step-four template=text
+  content "4  SWAP IF CURRENT"
+  fill $text
+  font-size 21
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape step-four-note template=text
+  content "graph.generation === desired"
+  fill $good
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape notes-label template=text
+  content "NOTES"
+  fill $text
+  font-size 20
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape notes-detail template=text
+  content "bounded phrase after graph-ready"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape audio-label template=text
+  content "AUDIO REGION"
+  fill $text
+  font-size 20
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape audio-detail template=text
+  content "first audible clip autoplays · ≤ 8 beats"
+  fill $audio
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape cancel-label template=text
+  content "CANCEL / ESCAPE"
+  fill $text
+  font-size 20
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape cancel-detail template=text
+  content "silence on the next callback"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape reject-label template=text
+  content "STALE GRAPH RETIRED"
+  fill $bad
+  font-size 20
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape reject-detail template=text
+  content "never reaches the output"
+  fill $muted
+  font-size 15
+  font-family "Helvetica, Arial, sans-serif"
+
+shape safety-title template=text
+  content "PROJECT STATE + UNDO HISTORY"
+  fill $text
+  font-size 22
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+shape safety-note template=text
+  content "unchanged until Use / Add commits the selected candidate once"
+  fill $good
+  font-size 16
+  font-family "Helvetica, Arial, sans-serif"
+
+shape arrow-label template=text
+  content "newer choice"
+  fill $bad
+  font-size 14
+  font-family "Helvetica, Arial, sans-serif"
+  font-weight 700
+
+place bg shape=background at=0,0 size=1600x860
+place heading shape=title at=64,58
+place deck shape=subtitle at=66,101
+
+place select shape=intent-node at=55,190 size=260x140
+place select-title shape=step-one at=select.center align=center offset=0,-20
+place select-note shape=step-one-note at=select.center align=center offset=0,23
+
+place announce shape=guard-node at=385,180 size=285x160
+place announce-title shape=step-two at=announce.center align=center offset=0,-22
+place announce-note shape=step-two-note at=announce.center align=center offset=0,23
+
+place build shape=node at=740,190 size=285x140
+place build-title shape=step-three at=build.center align=center offset=0,-20
+place build-note shape=step-three-note at=build.center align=center offset=0,23
+
+place swap shape=guard-node at=1095,180 size=300x160
+place swap-title shape=step-four at=swap.center align=center offset=0,-22
+place swap-note shape=step-four-note at=swap.center align=center offset=0,23
+
+place select-to-announce shape=arr.arrow-right at=332,237 size=36x28
+  fill $accent
+place announce-to-build shape=arr.arrow-right at=688,237 size=34x28
+  fill $good
+place build-to-swap shape=arr.arrow-right at=1043,237 size=34x28
+  fill $good
+
+place notes shape=node at=790,445 size=285x115
+place notes-title shape=notes-label at=notes.center align=center offset=0,-15
+place notes-note shape=notes-detail at=notes.center align=center offset=0,20
+
+place audio shape=audio-node at=1150,445 size=285x115
+place audio-title shape=audio-label at=audio.center align=center offset=0,-15
+place audio-note shape=audio-detail at=audio.center align=center offset=0,20
+
+place cancel shape=node at=1150,620 size=285x100
+place cancel-title shape=cancel-label at=cancel.center align=center offset=0,-15
+place cancel-note shape=cancel-detail at=cancel.center align=center offset=0,20
+
+place reject shape=reject-node at=385,435 size=285x115
+place reject-title shape=reject-label at=reject.center align=center offset=0,-15
+place reject-note shape=reject-detail at=reject.center align=center offset=0,20
+
+place swap-to-notes shape=arr.arrow-right at=1130,355 size=105x24 rotation=125deg
+  fill $good
+place swap-to-audio shape=arr.arrow-right at=1320,355 size=80x24 rotation=55deg
+  fill $audio
+place audio-to-cancel shape=arr.arrow-right at=1288,575 size=54x24 rotation=90deg
+  fill $audio
+place stale-to-reject shape=arr.arrow-right at=520,355 size=32x58 rotation=90deg
+  fill $bad
+place stale-label shape=arrow-label at=610,408 align=center
+
+place safety shape=guard-node at=155,760 size=1290x70
+place safety-title shape=safety-title at=safety.center align=center offset=-310,-12
+place safety-note shape=safety-note at=safety.center align=center offset=245,14

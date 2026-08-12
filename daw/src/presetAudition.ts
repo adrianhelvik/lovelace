@@ -2,11 +2,20 @@ import type { EffectSpec, Note, Session, Track } from "./types";
 import { applyTrackEffects } from "./sessionEdit";
 
 export interface PresetAudition {
+  kind: "notes";
   session: Session;
   notes: Note[];
   maxBeats: number;
   fallbackPitch: number;
 }
+
+export interface AudioEffectAudition {
+  kind: "audio";
+  session: Session;
+  maxBeats: number;
+}
+
+export type EffectAudition = PresetAudition | AudioEffectAudition;
 
 function trackPhrase(track: Track, beatsPerBar: number) {
   const clip = [...track.clips]
@@ -39,6 +48,7 @@ export function preparePresetAudition(
   const phrase = trackPhrase(track, Math.max(1, session.time_signature[0]));
 
   return {
+    kind: "notes",
     session: {
       ...session,
       tracks: session.tracks.map((candidate) =>
@@ -55,18 +65,37 @@ export function prepareEffectAudition(
   session: Session,
   trackId: number,
   additions: readonly EffectSpec[],
-): PresetAudition | null {
+): EffectAudition | null {
   const track = session.tracks.find((candidate) => candidate.id === trackId);
   if (!track) return null;
-  const phrase = trackPhrase(track, Math.max(1, session.time_signature[0]));
+  const beatsPerBar = Math.max(1, session.time_signature[0]);
+  const phrase = trackPhrase(track, beatsPerBar);
 
   const effects = [
     ...(track.effects ?? []),
     ...structuredClone(additions),
   ];
 
-  return {
-    session: applyTrackEffects(session, trackId, effects),
-    ...phrase,
-  };
+  const previewSession = applyTrackEffects(session, trackId, effects);
+  const audioClips = track.clips
+    .filter((clip) => !clip.muted && clip.audio != null)
+    .sort(
+      (left, right) =>
+        left.start_bars - right.start_bars || left.id - right.id,
+    );
+  const onlyAudio =
+    track.clips.length > 0 &&
+    track.clips.every((clip) => clip.audio != null);
+  if (onlyAudio && audioClips[0]) {
+    return {
+      kind: "audio",
+      session: previewSession,
+      maxBeats: Math.min(
+        8,
+        Math.max(beatsPerBar, audioClips[0].length_bars * beatsPerBar),
+      ),
+    };
+  }
+
+  return { kind: "notes", session: previewSession, ...phrase };
 }

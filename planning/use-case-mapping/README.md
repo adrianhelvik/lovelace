@@ -45,6 +45,7 @@ Guardrails prevent a short path from becoming a shallow or dangerous path:
 - [`surface-parity.strok`](surface-parity.strok) — source for the shared-model diagram.
 - [`source-evaluation-flow.strok`](source-evaluation-flow.strok) — source for the last-valid hot-evaluation contract.
 - [`drum-kit-shared-model.strok`](drum-kit-shared-model.strok) — source for the pitch identity shared by the step grid, DSL, preview, and render.
+- [`browser-preview-generation.strok`](browser-preview-generation.strok) — source for the generation-safe note/audio Browser preview contract.
 
 ## How decisions are made
 
@@ -63,4 +64,4 @@ Bitwig is useful because its official guide treats clips as the smallest loopabl
 
 ## Current status
 
-The map begins from repository and live-app evidence on 2026-08-12. Frequency values are product hypotheses until Lovelace has task telemetry or observed usability sessions. Implemented vertical slices now cover blank-project ownership, direct Instrument/Sample/Drums/Audio/DSL entry, playhead-aware creation, a loop-ready first instrument, a shared pitch-addressed drum-kit foundation, guarded phrase-context instrument/effect/pattern audition, calmer global controls, selection actions plus core track properties, and guarded whole-song source evaluation. Rack-level drum design, transport-aligned/audio-region audition, unsaved recovery, deeper inspector contexts, source↔GUI ownership, scoped evaluation, and nonlinear composition remain open.
+The map begins from repository and live-app evidence on 2026-08-12. Frequency values are product hypotheses until Lovelace has task telemetry or observed usability sessions. Implemented vertical slices now cover blank-project ownership, direct Instrument/Sample/Drums/Audio/DSL entry, playhead-aware creation, a loop-ready first instrument, a shared pitch-addressed drum-kit foundation, guarded phrase-context instrument/effect/pattern audition, real-region audio effect A/B, calmer global controls, selection actions plus core track properties, and guarded whole-song source evaluation. Rack-level drum design, transport/sample-library-aligned audition, unsaved recovery, deeper inspector contexts, source↔GUI ownership, scoped evaluation, and nonlinear composition remain open.

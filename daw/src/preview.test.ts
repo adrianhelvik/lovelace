@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createNotePreview } from "./preview";
+import { createTrackPreview } from "./preview";
 import type { Session } from "./types";
 
 const session = {
@@ -32,22 +32,26 @@ async function flushPromises() {
 describe("native note preview command client", () => {
   it("queues voice state until the exact native graph is ready", async () => {
     const fake = deferredInvoker();
-    const preview = createNotePreview(fake.invoke);
+    const preview = createTrackPreview(fake.invoke);
 
     const ready = preview.setTrack(session, 7);
     preview.setBend(2);
     preview.setSounding(new Map([[60, { velocity: 0.8, pan: -0.25 }]]));
-    expect(fake.calls.map((call) => call.command)).toEqual(["preview_prepare"]);
+    expect(fake.calls.map((call) => call.command)).toEqual([
+      "preview_prepare_requested",
+      "preview_prepare",
+    ]);
 
     fake.prepareResolvers[0]!();
     await flushPromises();
     await expect(ready).resolves.toBe(true);
     expect(fake.calls.map((call) => call.command)).toEqual([
+      "preview_prepare_requested",
       "preview_prepare",
       "preview_set_bend",
       "preview_set_sounding",
     ]);
-    expect(fake.calls[2]!.args!.notes).toEqual([
+    expect(fake.calls[3]!.args!.notes).toEqual([
       { pitch: 60, velocity: 0.8, pan: -0.25 },
     ]);
   });
@@ -55,7 +59,7 @@ describe("native note preview command client", () => {
   it("never lets a late preparation publish stale voice state", async () => {
     vi.useFakeTimers();
     const fake = deferredInvoker();
-    const preview = createNotePreview(fake.invoke);
+    const preview = createTrackPreview(fake.invoke);
     const stale = preview.setTrack(session, 1);
     const current = preview.setTrack({ ...session, bpm: 121 }, 2);
     preview.setSounding(new Map([[64, 1]]));
@@ -64,12 +68,16 @@ describe("native note preview command client", () => {
     await flushPromises();
     await expect(stale).resolves.toBe(false);
     expect(fake.calls.map((call) => call.command)).toEqual([
+      "preview_prepare_requested",
       "preview_prepare",
+      "preview_prepare_requested",
     ]);
 
     vi.advanceTimersByTime(50);
     expect(fake.calls.map((call) => call.command)).toEqual([
+      "preview_prepare_requested",
       "preview_prepare",
+      "preview_prepare_requested",
       "preview_prepare",
     ]);
     fake.prepareResolvers[1]!();
@@ -84,7 +92,7 @@ describe("native note preview command client", () => {
 
   it("forwards live diffs, bend, stop, and disposal with one client generation", async () => {
     const fake = deferredInvoker();
-    const preview = createNotePreview(fake.invoke);
+    const preview = createTrackPreview(fake.invoke);
     preview.setTrack(session, 3);
     fake.prepareResolvers[0]!();
     await flushPromises();
@@ -110,10 +118,36 @@ describe("native note preview command client", () => {
 
   it("does not recompile an identical track snapshot", () => {
     const fake = deferredInvoker();
-    const preview = createNotePreview(fake.invoke);
+    const preview = createTrackPreview(fake.invoke);
     preview.setTrack(session, 9);
     preview.setTrack(session, 9);
-    expect(fake.calls.map((call) => call.command)).toEqual(["preview_prepare"]);
+    expect(fake.calls.map((call) => call.command)).toEqual([
+      "preview_prepare_requested",
+      "preview_prepare",
+    ]);
+    expect(fake.calls[1]?.args?.content).toBe("notes");
+  });
+
+  it("restarts an audio region even when the candidate is unchanged", () => {
+    vi.useFakeTimers();
+    const fake = deferredInvoker();
+    const preview = createTrackPreview(fake.invoke);
+    preview.setTrack(session, 9, "audio");
+    preview.setTrack(session, 9, "audio");
+    vi.advanceTimersByTime(50);
+
+    expect(fake.calls.map((call) => call.command)).toEqual([
+      "preview_prepare_requested",
+      "preview_prepare",
+      "preview_prepare_requested",
+      "preview_prepare",
+    ]);
+    expect(
+      fake.calls
+        .filter((call) => call.command === "preview_prepare")
+        .every((call) => call.args?.content === "audio"),
+    ).toBe(true);
+    vi.useRealTimers();
   });
 
   it("allows the same graph to retry after preparation fails", async () => {
@@ -121,7 +155,7 @@ describe("native note preview command client", () => {
     const commands: string[] = [];
     let attempts = 0;
     const report = vi.spyOn(console, "error").mockImplementation(() => {});
-    const preview = createNotePreview(<T>(command: string): Promise<T> => {
+    const preview = createTrackPreview(<T>(command: string): Promise<T> => {
       commands.push(command);
       if (command !== "preview_prepare") {
         return Promise.resolve(undefined as T);

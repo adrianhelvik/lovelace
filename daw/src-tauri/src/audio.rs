@@ -64,6 +64,8 @@ pub struct PreparedPreview {
     engine: lovelace::AudioEngine,
     templates: [Option<lovelace::audio::NoteTemplate>; 128],
     fallback: Option<lovelace::audio::NoteTemplate>,
+    auto_play: bool,
+    max_output_samples: Option<usize>,
 }
 
 impl PreparedPreview {
@@ -89,6 +91,27 @@ impl PreparedPreview {
             engine,
             templates,
             fallback,
+            auto_play: false,
+            max_output_samples: None,
+        })
+    }
+
+    /// Keep a prepared audio region intact so it starts when the graph is
+    /// atomically published. There is no synthetic trigger: the source clip
+    /// and its exact candidate channel strip are the auditioned material.
+    pub fn from_audio_engine(
+        engine: lovelace::AudioEngine,
+        max_output_samples: usize,
+    ) -> Result<Self, String> {
+        if engine.prepared_oneshot_count() == 0 {
+            return Err("audio preview preparation found no playable region".into());
+        }
+        Ok(Self {
+            engine,
+            templates: [None; 128],
+            fallback: None,
+            auto_play: true,
+            max_output_samples: Some(max_output_samples.max(1)),
         })
     }
 }
@@ -211,6 +234,9 @@ struct PreviewGraph {
     engine: lovelace::AudioEngine,
     templates: [Option<lovelace::audio::NoteTemplate>; 128],
     fallback: Option<lovelace::audio::NoteTemplate>,
+    auto_play: bool,
+    stopped: bool,
+    remaining_output_samples: Option<usize>,
     active: [Option<ActivePreviewNote>; 128],
     block: [f32; PREVIEW_BLOCK_SAMPLES],
     block_cursor: usize,
@@ -224,6 +250,9 @@ impl PreviewGraph {
             engine: prepared.engine,
             templates: prepared.templates,
             fallback: prepared.fallback,
+            auto_play: prepared.auto_play,
+            stopped: false,
+            remaining_output_samples: prepared.max_output_samples,
             active: [None; 128],
             block: [0.0; PREVIEW_BLOCK_SAMPLES],
             block_cursor: PREVIEW_BLOCK_SAMPLES,
@@ -235,6 +264,9 @@ impl PreviewGraph {
     }
 
     fn set_sounding(&mut self, notes: PreviewNoteSet) {
+        if self.auto_play || self.stopped {
+            return;
+        }
         for pitch in 0..self.active.len() {
             let next = notes.0[pitch];
             let changed = match (self.active[pitch], next) {
@@ -272,22 +304,40 @@ impl PreviewGraph {
     fn stop_all(&mut self) {
         self.engine.stop_all_now();
         self.active.fill(None);
+        if self.auto_play {
+            self.engine.clear_timeline();
+            self.block.fill(0.0);
+            self.block_cursor = self.block.len();
+            self.remaining_output_samples = Some(0);
+            self.stopped = true;
+        }
     }
 
     fn mix_into(&mut self, output: &mut [f32]) {
+        if self.stopped {
+            return;
+        }
         let mut written = 0;
         while written < output.len() {
+            let remaining = self.remaining_output_samples.unwrap_or(usize::MAX);
+            if remaining == 0 {
+                self.stop_all();
+                break;
+            }
             if self.block_cursor == self.block.len() {
                 self.engine.process(&mut self.block);
                 self.block_cursor = 0;
             }
             let available = self.block.len() - self.block_cursor;
-            let count = available.min(output.len() - written);
+            let count = available.min(output.len() - written).min(remaining);
             for i in 0..count {
                 output[written + i] += self.block[self.block_cursor + i];
             }
             self.block_cursor += count;
             written += count;
+            if let Some(remaining) = &mut self.remaining_output_samples {
+                *remaining -= count;
+            }
         }
     }
 }
@@ -372,6 +422,8 @@ impl PreviewMixer {
                                 engine,
                                 templates: prepared.templates,
                                 fallback: prepared.fallback,
+                                auto_play: prepared.auto_play,
+                                max_output_samples: prepared.max_output_samples,
                             },
                         });
                     }
@@ -1333,7 +1385,30 @@ mod tests {
             engine,
             templates,
             fallback: Some(template),
+            auto_play: false,
+            max_output_samples: None,
         }
+    }
+
+    fn test_prepared_audio_preview(max_output_samples: usize) -> PreparedPreview {
+        let mut engine = lovelace::AudioEngine::new(lovelace::audio::AudioConfig {
+            sample_rate: SAMPLE_RATE as f64,
+            block_size: PREVIEW_BLOCK_FRAMES,
+            channels: CHANNELS as usize,
+            max_voices: 16,
+        });
+        engine.schedule_oneshot(
+            std::sync::Arc::new(lovelace::audio::SampleData {
+                buffer: vec![0.5; PREVIEW_BLOCK_FRAMES * 4],
+                channels: 1,
+                sample_rate: SAMPLE_RATE,
+                length_samples: PREVIEW_BLOCK_FRAMES * 4,
+            }),
+            0.0,
+        );
+        engine.prepare_scheduled_oneshots(120.0);
+        PreparedPreview::from_audio_engine(engine, max_output_samples)
+            .expect("prepare audio-region preview")
     }
 
     fn test_preview_mixer() -> (
@@ -1419,6 +1494,55 @@ mod tests {
         let mut output = [0.0; PREVIEW_BLOCK_SAMPLES];
         mixer.mix_into(&mut output);
         assert!(output.iter().any(|sample| sample.abs() > 1e-6));
+    }
+
+    #[test]
+    fn preview_mixer_autoplays_bounds_and_cancels_audio_regions() {
+        let (tx, mut mixer, _retire_rx) = test_preview_mixer();
+        tx.send(PreviewCmd::PrepareRequested {
+            client_id: 2,
+            generation: 1,
+        })
+        .unwrap();
+        tx.send(PreviewCmd::Swap {
+            client_id: 2,
+            generation: 1,
+            prepared: test_prepared_audio_preview(PREVIEW_BLOCK_SAMPLES * 3),
+        })
+        .unwrap();
+
+        let mut first = [0.0; PREVIEW_BLOCK_SAMPLES];
+        mixer.mix_into(&mut first);
+        assert!(
+            first.iter().any(|sample| sample.abs() > 1e-6),
+            "publishing an audio-region graph must start the real source"
+        );
+
+        tx.send(PreviewCmd::StopAll {
+            client_id: 2,
+            generation: 1,
+        })
+        .unwrap();
+        let mut after_cancel = [0.0; PREVIEW_BLOCK_SAMPLES];
+        mixer.mix_into(&mut after_cancel);
+        assert!(
+            after_cancel.iter().all(|sample| sample.abs() <= 1e-9),
+            "Cancel must silence an autoplaying region at the next callback"
+        );
+
+        let mut bounded = PreviewGraph::new(
+            3,
+            1,
+            test_prepared_audio_preview(PREVIEW_BLOCK_SAMPLES / 2),
+        );
+        let mut capped = [0.0; PREVIEW_BLOCK_SAMPLES];
+        bounded.mix_into(&mut capped);
+        assert!(capped[..PREVIEW_BLOCK_SAMPLES / 2]
+            .iter()
+            .any(|sample| sample.abs() > 1e-6));
+        assert!(capped[PREVIEW_BLOCK_SAMPLES / 2..]
+            .iter()
+            .all(|sample| sample.abs() <= 1e-9));
     }
 
     #[test]

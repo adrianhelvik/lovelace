@@ -1368,6 +1368,13 @@ impl AudioEngine {
         self.scheduler.capture_note_templates()
     }
 
+    /// Number of audio regions already materialized for sample-accurate
+    /// playback. Native Browser preview uses this to distinguish a truthful
+    /// audio-region graph from an empty or failed note-preview graph.
+    pub fn prepared_oneshot_count(&self) -> usize {
+        self.oneshots.len()
+    }
+
     /// Query the first pending live-note template for a runtime track.
     pub fn note_template_for_track(&self, track_id: Option<u32>) -> Option<NoteTemplate> {
         self.scheduler.note_template_for_track(track_id)
