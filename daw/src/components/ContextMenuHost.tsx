@@ -16,6 +16,10 @@ export default function ContextMenuHost(): JSX.Element {
     // opened the menu doesn't immediately close it.
     const onPointerDown = (e: PointerEvent) => {
       if (menuEl && e.target instanceof Node && menuEl.contains(e.target)) return;
+      // Dismissal consumes the press; it must not also paint/erase a note or
+      // start an underlying canvas gesture.
+      e.preventDefault();
+      e.stopImmediatePropagation();
       closeContextMenu();
     };
     const onKeyDown = (e: KeyboardEvent) => {

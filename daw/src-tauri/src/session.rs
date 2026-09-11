@@ -5266,6 +5266,37 @@ mod tests {
     }
 
     #[test]
+    fn note_tremolo_modulates_amplitude_without_bending_pitch() {
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "sine(@pitch)".into();
+        session.tracks[0].clips = vec![Clip { id: 1, length_bars: 1.0,
+            notes: vec![Note { pitch: 69, length_beats: 4.0, velocity: 0.8,
+                ..Default::default() }], ..Default::default() }];
+        let config = RenderConfig { sample_rate: 16000.0, duration_seconds: 1.0,
+            channels: 2, rng_seed: Some(42) };
+        let dry = lovelace::render_to_samples_capped(&session.to_lace().unwrap(), &config).unwrap();
+        session.tracks[0].clips[0].notes[0].expression = Some(NoteExpression {
+            tremolo: Some(PeriodicNoteExpression { rate: NoteExpressionRate::Hz(5.0),
+                depth: NoteExpressionRange { from: 0.8, to: 0.8,
+                    curve: NoteExpressionCurve::Linear, points: Vec::new() } }),
+            ..Default::default()
+        });
+        let source = session.to_lace().unwrap();
+        let wet = lovelace::render_to_samples_capped(&source, &config).unwrap();
+        let crossings = |samples: &[f32]| samples.iter().step_by(2).copied().collect::<Vec<_>>()
+            .windows(2).enumerate().filter_map(|(index, pair)| {
+                (pair[0] <= 0.0 && pair[1] > 0.0).then_some(index)
+            }).collect::<Vec<_>>();
+        assert_eq!(crossings(&dry), crossings(&wet), "tremolo changed oscillator pitch: {source}");
+        let ratios = dry.iter().zip(&wet).filter_map(|(dry, wet)|
+            (dry.abs() > 0.02).then_some((wet / dry).abs())).collect::<Vec<_>>();
+        assert!(ratios.iter().copied().fold(f32::INFINITY, f32::min) < 0.25,
+            "tremolo did not lower amplitude near its trough");
+        assert!(ratios.iter().copied().fold(0.0, f32::max) > 0.95,
+            "tremolo did not restore amplitude near its peak");
+    }
+
+    #[test]
     fn typed_note_expression_emits_as_grouped_note_local_dsl_pipes() {
         let expression = NoteExpression {
             bend: Some(NoteExpressionRange {

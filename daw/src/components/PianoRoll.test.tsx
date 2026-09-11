@@ -48,6 +48,7 @@ function gestureDrop(gesture: "vibrato" | "tremolo" | "rise" | "fall") {
 
 function renderRoll(initial: Clip, options: {
   phraseMode?: boolean;
+  onSeekBeat?: (beat: number) => void;
   onAudition?: () => void;
   onBeginNoteEdit?: () => void;
   onDropInstrument?: (expression: string) => void;
@@ -76,7 +77,7 @@ function renderRoll(initial: Clip, options: {
       onChange={(next) =>
         setClip((prev) => (typeof next === "function" ? next(prev) : next))
       }
-      onSeekBeat={() => {}}
+      onSeekBeat={options.onSeekBeat ?? (() => {})}
       onClose={() => {}}
       onDropInstrument={options.onDropInstrument}
       onOpenMotion={options.onOpenMotion}
@@ -127,6 +128,21 @@ describe("PianoRoll pointer gestures", () => {
     expect(container.querySelectorAll("[data-note-index].ring-2")).toHaveLength(0);
   });
 
+  it("consumes the first outside left press and allows the next press to create a note", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 4, notes: [
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: .8 },
+    ] });
+    fireEvent.dblClick(container.querySelector('[data-note-index="0"]')!);
+    const grid = container.querySelector("[data-grid]")!;
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 200, clientY: 100 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 200, clientY: 100 }));
+    expect(container.querySelector("[data-note-detail]")).toBeNull();
+    expect(clip().notes).toHaveLength(1);
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 200, clientY: 100 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 200, clientY: 100 }));
+    expect(clip().notes).toHaveLength(2);
+  });
+
   it("opens an expression-only menu and removes vibrato without changing the note or bend", () => {
     const begin = vi.fn();
     const bend = { from: 0, to: 2, curve: "linear" as const };
@@ -145,7 +161,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(clip().notes).toEqual([{ pitch: 72, start_beats: 1, length_beats: 2, velocity: .8, expression: { bend } }]);
   });
 
-  it("sweeps exact motion across thin notes, previews then commits once", () => {
+  it("copies motion only onto the drop target, previews then commits once", () => {
     const begin = vi.fn();
     const vibrato = { rate: { kind: "hz" as const, value: 5.7 }, depth: { from: 3, to: 42, curve: "linear" as const } };
     const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 4, notes: [
@@ -157,19 +173,20 @@ describe("PianoRoll pointer gestures", () => {
       note.getBoundingClientRect = () => ({ left: 10, right: 210, top: 40 + index * 40, bottom: 50 + index * 40, width: 200, height: 10, x: 10, y: 40 + index * 40, toJSON() {} });
     });
     screen.getByRole("button", { name: "Carry vibrato from C5" }).dispatchEvent(pointerEvent("pointerdown", { clientX: 20, clientY: 35 }));
-    window.dispatchEvent(pointerEvent("pointermove", { clientX: 20, clientY: 140 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 20, clientY: 125 }));
     expect(clip().notes[1].expression).toBeUndefined();
-    expect(screen.getByRole("button", { name: "Carry vibrato from G4" })).toBeTruthy();
-    window.dispatchEvent(pointerEvent("pointerup", { clientX: 20, clientY: 140 }));
+    expect(screen.queryByRole("button", { name: "Carry vibrato from G4" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Carry vibrato from C4" })).toBeTruthy();
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 20, clientY: 125 }));
     expect(begin).toHaveBeenCalledOnce();
-    expect(clip().notes[1].expression?.vibrato).toEqual(vibrato);
+    expect(clip().notes[1].expression).toBeUndefined();
     expect(clip().notes[2].expression?.vibrato).toEqual(vibrato);
     expect(clip().notes[1].length_beats).toBe(2);
     expect(clip().notes[1].velocity).toBe(.6);
     screen.getByRole("button", { name: "Carry vibrato from C5" }).dispatchEvent(pointerEvent("pointerdown", { clientX: 20, clientY: 35 }));
-    window.dispatchEvent(pointerEvent("pointermove", { clientX: 20, clientY: 140 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 20, clientY: 125 }));
     fireEvent.keyDown(window, { key: "Escape" });
-    window.dispatchEvent(pointerEvent("pointerup", { clientX: 20, clientY: 140 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 20, clientY: 125 }));
     expect(begin).toHaveBeenCalledOnce();
   });
 
@@ -496,4 +513,25 @@ describe("PianoRoll pointer gestures", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Velocity lane" }));
     expect(container.querySelector("[data-velocity-strip]")).not.toBeNull();
   });
+});
+
+
+it("plays from the clicked ruler beat without inserting a note", () => {
+  const onSeekBeat = vi.fn();
+  const initial = { id: 1, start_bars: 2, length_bars: 4, notes: [] } as Clip;
+  const { clip } = renderRoll(initial, { onSeekBeat });
+  fireEvent(screen.getByLabelText("Playback timeline"), pointerEvent("pointerdown", { clientX: 250, clientY: 10 }));
+  expect(onSeekBeat).toHaveBeenCalledWith(10.5);
+  expect(clip().notes).toHaveLength(0);
+});
+
+
+it("shows tremolo as volume pulses without a pitch-motion line", () => {
+  const { container } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
+    { pitch: 60, start_beats: 0, length_beats: 4, velocity: .8, expression: {
+      tremolo: { rate: { kind: "beats", value: .5 }, depth: { from: .7, to: .7, curve: "linear" } },
+    } },
+  ] });
+  expect(container.querySelectorAll("[data-tremolo-pulse]").length).toBeGreaterThan(8);
+  expect(container.querySelector("[data-pitch-motion]")).toBeNull();
 });

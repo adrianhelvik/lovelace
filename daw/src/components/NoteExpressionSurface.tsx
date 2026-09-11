@@ -35,7 +35,16 @@ const SHAPES: ReadonlyArray<{ label: string; icon: string; positions: number[] }
   { label: "Fall", icon: "fall", positions: [1, 0] },
   { label: "Swell", icon: "wave", positions: [0, 1, 0] },
 ];
+const CURVES: ReadonlyArray<{ value: NoteExpressionCurve; label: string; glyph: string }> = [
+  { value: "linear", label: "Linear", glyph: "╱" },
+  { value: "ease_in", label: "Ease in", glyph: "⌒" },
+  { value: "ease_out", label: "Ease out", glyph: "⌢" },
+  { value: "ease_in_out", label: "Ease in and out", glyph: "∿" },
+];
+const BEAT_RATES = [4, 2, 1, 0.5, 0.25] as const;
+const beatRateLabel = (value: number) => value === 4 ? "1/1" : value === 2 ? "1/2" : value === 1 ? "1/4" : value === 0.5 ? "1/8" : "1/16";
 const iconButton = "grid h-6 w-6 shrink-0 place-items-center rounded text-(--color-text-muted) transition-colors hover:bg-white/7 hover:text-(--color-text) focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent)";
+const optionButton = `${iconButton} font-mono text-[9px]`;
 
 function limits(kind: ExpressionKind): { min: number; max: number; neutral: number; shaped: number } {
   if (kind === "bend") return { min: -24, max: 24, neutral: 0, shaped: 7 };
@@ -148,6 +157,19 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
       return `${index === 0 ? "M" : "L"}${x(position)},${y(expressionValueAt(selectedRange(), position))}`;
     }).join(" ");
   }
+
+  const tremoloVolume = createMemo(() => {
+    if (kind() !== "tremolo") return "";
+    const count = Math.min(800, Math.max(100, Math.ceil(cycles() * 24)));
+    const points = Array.from({ length: count + 1 }, (_, index) => {
+      const t = index / count;
+      const depth = Math.max(0, Math.min(1, expressionValueAt(selectedRange(), t)));
+      const gain = 1 - depth * (0.5 - 0.5 * Math.sin(t * cycles() * Math.PI * 2));
+      return { x: x(t), amplitude: gain * 30 };
+    });
+    return points.map((point, index) => `${index ? "L" : "M"}${point.x},${42 - point.amplitude}`).join(" ")
+      + points.slice().reverse().map((point) => `L${point.x},${42 + point.amplitude}`).join(" ") + "Z";
+  });
 
   function addPoint(event: MouseEvent) {
     if (event.target !== event.currentTarget || kind() === "velocity") return;
@@ -343,11 +365,12 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
         ref={(element) => { svgRef = element; }}
         viewBox="0 0 400 84"
         preserveAspectRatio="none"
-        class="block h-[84px] w-full touch-none select-none"
+        class="block h-[68px] w-full touch-none select-none"
         aria-label={`${KINDS.find((item) => item.kind === kind())!.label} expression canvas`}
         onClick={addPoint}
         onDblClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
       >
+        <Show when={kind() === "tremolo"}><path data-tremolo-volume d={tremoloVolume()} fill={props.color} opacity="0.14" pointer-events="none" /></Show>
         <path d={`M8,${y(limits(kind()).neutral)} H392`} stroke="currentColor" opacity="0.09" stroke-dasharray="2 4" />
         <path d={path()} fill="none" stroke={props.color} stroke-width="2" opacity={kind() !== "velocity" && !activeExpression() ? 0.5 : 0.95} stroke-dasharray={kind() !== "velocity" && !activeExpression() ? "4 4" : undefined} />
         <Show when={kind() === "velocity"} fallback={
@@ -368,35 +391,46 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
         </Show>
       </svg>
 
-      <div class="flex h-[42px] items-center gap-1 border-t border-white/8 px-1.5">
-        <Show when={kind() !== "velocity"}>
-          <For each={SHAPES}>{(shape) => (
-            <button class={iconButton} aria-label={shape.label} title={shape.label} onClick={() => applyShape(shape.positions)}><UiIcon name={shape.icon} size={14} /></button>
-          )}</For>
-        </Show>
+      <div class="h-[58px] border-t border-white/8 px-1.5">
+        <div class="flex h-[29px] items-center gap-1">
+          <Show when={kind() !== "velocity"}>
+            <div class="flex items-center rounded bg-black/10 p-0.5" role="group" aria-label="Curve">
+              <For each={CURVES}>{(curve) => (
+                <button class={optionButton} classList={{ "bg-white/8 text-(--color-text)": selectedRange().curve === curve.value }}
+                  style={selectedRange().curve === curve.value ? { color: props.color } : undefined}
+                  aria-label={`Curve ${curve.label}`} title={curve.label}
+                  onClick={() => { props.onBeginEdit(); applyRange(selectedPoints(), curve.value); }}>{curve.glyph}</button>
+              )}</For>
+            </div>
+            <span class="mx-0.5 h-4 w-px bg-white/8" aria-hidden="true" />
+            <For each={SHAPES}>{(shape) => (
+              <button class={iconButton} aria-label={shape.label} title={shape.label} onClick={() => applyShape(shape.positions)}><UiIcon name={shape.icon} size={14} /></button>
+            )}</For>
+          </Show>
+          <button class={`${iconButton} ml-auto`} aria-label={kind() === "velocity" ? "Reset velocity" : `Clear ${kind()}`} title={kind() === "velocity" ? "Reset velocity" : "Clear"} onClick={clear}><UiIcon name="trash" size={13} /></button>
+        </div>
         <Show when={kind() === "vibrato" || kind() === "tremolo"}>
-          <select class="ml-1 h-6 rounded border border-white/10 bg-(--color-bg) px-1 font-mono text-[9px] text-(--color-text-dim) outline-none" aria-label="Rate mode" value={rate().kind}
-            onChange={(event) => setRate(event.currentTarget.value === "hz" ? { kind: "hz", value: 5 } : { kind: "beats", value: 0.5 })}>
-            <option value="beats">Sync</option><option value="hz">Hz</option>
-          </select>
+          <div class="flex h-[29px] items-center gap-1 border-t border-white/5">
+          <div class="flex rounded bg-black/10 p-0.5" role="group" aria-label="Rate mode">
+            <button class="h-5 rounded px-1.5 font-mono text-[8px] text-(--color-text-muted)" classList={{ "bg-white/8 text-(--color-text)": rate().kind === "beats" }}
+              aria-pressed={rate().kind === "beats"} aria-label="Sync rate" onClick={() => setRate({ kind: "beats", value: 0.5 })}><UiIcon name="loop" size={10} /></button>
+            <button class="h-5 rounded px-1.5 font-mono text-[8px] text-(--color-text-muted)" classList={{ "bg-white/8 text-(--color-text)": rate().kind === "hz" }}
+              aria-pressed={rate().kind === "hz"} aria-label="Free rate" onClick={() => setRate({ kind: "hz", value: 5 })}>Hz</button>
+          </div>
           <Show when={rate().kind === "beats"} fallback={
-            <input class="h-6 w-12 rounded border border-white/10 bg-(--color-bg) px-1 font-mono text-[9px] text-(--color-text-dim) outline-none" aria-label="Rate Hz" type="number" min="0.1" max="20" step="0.1" value={rate().value}
+            <input class="h-6 w-11 appearance-none rounded bg-black/10 px-1 text-center font-mono text-[9px] text-(--color-text-dim) outline-none focus-visible:ring-1 focus-visible:ring-(--color-accent)" aria-label="Rate Hz" type="number" min="0.1" max="20" step="0.1" value={rate().value}
               onChange={(event) => setRate({ kind: "hz", value: Math.max(0.1, Math.min(20, Number(event.currentTarget.value) || 5)) })} />
           }>
-            <select class="h-6 rounded border border-white/10 bg-(--color-bg) px-1 font-mono text-[9px] text-(--color-text-dim) outline-none" aria-label="Rate division" value={rate().value}
-              onChange={(event) => setRate({ kind: "beats", value: Number(event.currentTarget.value) })}>
-              <option value="4">1/1</option><option value="2">1/2</option><option value="1">1/4</option><option value="0.5">1/8</option><option value="0.25">1/16</option>
-            </select>
+            <div class="flex rounded bg-black/10 p-0.5" role="group" aria-label="Rate division">
+              <For each={BEAT_RATES}>{(division) => (
+                <button class="h-5 rounded px-1 font-mono text-[8px] text-(--color-text-muted)" classList={{ "bg-white/8 text-(--color-text)": rate().value === division }}
+                  aria-pressed={rate().value === division} aria-label={`Rate ${beatRateLabel(division)}`} onClick={() => setRate({ kind: "beats", value: division })}>{beatRateLabel(division)}</button>
+              )}</For>
+            </div>
           </Show>
           <span class="font-mono text-[8px] text-(--color-text-muted)" title="cycles across this note">{Number(cycles().toFixed(1))}×</span>
+          </div>
         </Show>
-        <Show when={kind() !== "velocity"}>
-          <select class="h-6 rounded border border-white/10 bg-(--color-bg) px-1 font-mono text-[9px] text-(--color-text-dim) outline-none" aria-label="Curve" value={selectedRange().curve}
-            onChange={(event) => { props.onBeginEdit(); applyRange(selectedPoints(), event.currentTarget.value as NoteExpressionCurve); }}>
-            <option value="linear">Lin</option><option value="ease_in">In</option><option value="ease_out">Out</option><option value="ease_in_out">S</option>
-          </select>
-        </Show>
-        <button class={`${iconButton} ml-auto`} aria-label={kind() === "velocity" ? "Reset velocity" : `Clear ${kind()}`} title={kind() === "velocity" ? "Reset velocity" : "Clear"} onClick={clear}><UiIcon name="trash" size={13} /></button>
       </div>
     </section>
   );

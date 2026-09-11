@@ -19,6 +19,8 @@ interface Props {
   /** Live change (plugin param knob drag) — coalesces in undo history. */
   onTweakInstrument: (expr: string) => void;
   onClose: () => void;
+  /** Return true when the pointer drop was accepted and the library should close. */
+  onDropPresetAt?: (expression: string, clientX: number, clientY: number) => boolean | void;
 }
 
 export default function InstrumentLibrary(props: Props): JSX.Element {
@@ -26,6 +28,71 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   const [activeCategory, setActiveCategory] = createSignal<string | null>(null);
   const [dragging, setDragging] = createSignal(false);
   let dragFrame: number | undefined;
+
+  let cancelPointerDrag: (() => void) | undefined;
+  let clearDragClick: (() => void) | undefined;
+
+  function startPresetPointer(event: PointerEvent, expression: string) {
+    if (!props.onDropPresetAt || event.button !== 0 || !event.isPrimary) return;
+    cancelPointerDrag?.();
+    clearDragClick?.();
+    const owner = (event.currentTarget as HTMLElement).ownerDocument.defaultView;
+    if (!owner) return;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let moved = false;
+    const cleanup = () => {
+      owner.removeEventListener("pointermove", move);
+      owner.removeEventListener("pointerup", up);
+      owner.removeEventListener("pointercancel", cancel);
+      owner.removeEventListener("blur", cancel);
+      owner.removeEventListener("keydown", key);
+      cancelPointerDrag = undefined;
+      setDragging(false);
+    };
+    const suppressClick = () => {
+      const swallow = (click: MouseEvent) => {
+        click.preventDefault();
+        click.stopImmediatePropagation();
+        clearDragClick?.();
+      };
+      const timer = owner.setTimeout(() => clearDragClick?.(), 250);
+      owner.addEventListener("click", swallow, true);
+      clearDragClick = () => {
+        owner.clearTimeout(timer);
+        owner.removeEventListener("click", swallow, true);
+        clearDragClick = undefined;
+      };
+    };
+    const move = (next: PointerEvent) => {
+      if (next.pointerId !== pointerId) return;
+      if (!moved && Math.hypot(next.clientX - startX, next.clientY - startY) >= 6) {
+        moved = true;
+        setDragging(true);
+      }
+      if (moved) next.preventDefault();
+    };
+    const up = (next: PointerEvent) => {
+      if (next.pointerId !== pointerId) return;
+      if (moved) {
+        next.preventDefault();
+        suppressClick();
+        // Keep the overlay non-interactive while the parent hit-tests the canvas.
+        const accepted = props.onDropPresetAt?.(expression, next.clientX, next.clientY);
+        cleanup();
+        if (accepted) props.onClose();
+      } else cleanup();
+    };
+    const cancel = () => { if (moved) suppressClick(); cleanup(); };
+    const key = (next: KeyboardEvent) => { if (next.key === "Escape") cancel(); };
+    cancelPointerDrag = cleanup;
+    owner.addEventListener("pointermove", move, { passive: false });
+    owner.addEventListener("pointerup", up);
+    owner.addEventListener("pointercancel", cancel);
+    owner.addEventListener("blur", cancel);
+    owner.addEventListener("keydown", key);
+  }
 
   function startPresetDrag(event: DragEvent, expression: string, name: string) {
     if (!event.dataTransfer) return;
@@ -47,7 +114,11 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
     if (event.dataTransfer?.dropEffect === "copy") props.onClose();
   }
 
-  onCleanup(() => { if (dragFrame != null) cancelAnimationFrame(dragFrame); });
+  onCleanup(() => {
+    cancelPointerDrag?.();
+    clearDragClick?.();
+    if (dragFrame != null) cancelAnimationFrame(dragFrame);
+  });
 
   // Plugin instruments surface as presets under a "Plugins" category alongside
   // the built-ins. Plugins are listed first so freshly-installed packages are
@@ -243,7 +314,9 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                           props.onClose();
                         }}
                         title={preset.description}
-                        draggable={true}
+                        style={{ "touch-action": props.onDropPresetAt ? "none" : undefined }}
+                        onPointerDown={(event) => startPresetPointer(event, preset.expression)}
+                        draggable={!props.onDropPresetAt}
                         onDragStart={(event) => startPresetDrag(event, preset.expression, preset.name)}
                         onDragEnd={endPresetDrag}
                       >

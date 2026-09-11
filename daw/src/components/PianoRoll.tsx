@@ -167,7 +167,7 @@ interface Props {
   patternInstances?: number;
   /** Detach this clip from its shared pattern ("make unique"). */
   onMakeUnique?: () => void;
-  /** Move the transport to an absolute beat (the ruler converts clip-relative). */
+  /** Start playback at an absolute beat (the ruler converts clip-relative). */
   onSeekBeat: (beat: number) => void;
   onClose: () => void;
   /** Step to the next / previous clip on the same track in time order, or
@@ -1639,7 +1639,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     };
     const pointer = (event: PointerEvent) => {
       dismissedByPointer = false;
-      if (event.button !== 2 || !outsideDetail(event.target)) return;
+      if ((event.button !== 0 && event.button !== 2) || !outsideDetail(event.target)) return;
       dismissedByPointer = true;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1956,6 +1956,8 @@ export default function PianoRoll(props: Props): JSX.Element {
   function onRulerPointerDown(e: PointerEvent) {
     if (e.button !== 0 || !gridRef) return;
     const { x } = eventToGridXY(e);
+    e.preventDefault();
+    e.stopPropagation();
     const relBeats = snap(Math.max(0, x / props.pixelsPerBeat));
     props.onSeekBeat(props.clip.start_bars * props.beatsPerBar + relBeats);
   }
@@ -3390,6 +3392,8 @@ export default function PianoRoll(props: Props): JSX.Element {
           <div
             class="sticky top-0 z-10 bg-(--color-surface) border-b border-(--color-border) cursor-pointer"
             style={{ height: `${RULER_HEIGHT}px`, width: `${gridWidth()}px` }}
+            aria-label="Playback timeline"
+            title="Click to play from here"
             onPointerDown={onRulerPointerDown}
           >
             <For each={Array.from({ length: Math.ceil(totalBeats() / props.beatsPerBar) + 1 }, (_, i) => i)}>
@@ -3533,6 +3537,7 @@ export default function PianoRoll(props: Props): JSX.Element {
               {(note, idx) => (
                 <PianoNote
                   note={brushedNote(note, idx())}
+                  bpm={props.session?.bpm ?? 120}
                   onMotionDrag={(event, kind) => motionBrushController.start(event, idx(), kind)}
                   onMotionContextMenu={(event, kind) => onMotionContextMenu(event, idx(), kind)}
                   motionTarget={motionBrush()?.targets.has(idx())}
@@ -3844,6 +3849,7 @@ interface PianoNoteProps {
   rowHeight: number;
   pitchToY: (pitch: number) => number;
   trackColor: string;
+  bpm: number;
   selected: boolean;
   /** True when the playhead is inside [start, start+length) and the note is
    *  not muted. Renders an extra bright ring so the user can read sounding
@@ -3900,14 +3906,19 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       const y = Math.max(1.5, Math.min(14.5, 8 - bendOffset - vibratoOffset));
       return `${i === 0 ? "M" : "L"} ${t * 100} ${y}`;
     }).join(" ");
-    const tremoloPath = expressions.tremolo
-      ? Array.from({ length: samples + 1 }, (_, i) => {
-          const t = i / samples;
-          const depth = expressionValueAt(expressions.tremolo!.depth, t);
-          return `${i === 0 ? "M" : "L"} ${t * 100} ${14 - depth * 4}`;
-        }).join(" ")
-      : "";
-    return { pitchPath, tremoloPath };
+    const tremoloBars = expressions.tremolo
+      ? Array.from({ length: Math.max(8, Math.min(160, Math.floor(width() / 3))) }, (_, i) => i)
+      : [];
+    return { pitchPath: expressions.bend || expressions.vibrato ? pitchPath : "", tremoloBars: tremoloBars.map((_, i) => {
+      const t = (i + 0.5) / tremoloBars.length;
+      const motion = expressions.tremolo!;
+      const cycles = motion.rate.kind === "beats"
+        ? props.note.length_beats / Math.max(1 / 64, motion.rate.value)
+        : props.note.length_beats * 60 / props.bpm * motion.rate.value;
+      const depth = Math.max(0, Math.min(1, expressionValueAt(motion.depth, t)));
+      const gain = 1 - depth * (0.5 - 0.5 * Math.sin(t * cycles * Math.PI * 2));
+      return { x: t * 100, height: gain * 12, opacity: 0.15 + gain * 0.5 };
+    }) };
   });
 
   return (
@@ -3971,7 +3982,7 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       <Show when={props.onMotionDrag && noteMotion()}>
         <div class="absolute bottom-full left-0 flex pb-0.5 pointer-events-none group-hover/note:pointer-events-auto focus-within:pointer-events-auto opacity-0 transition-opacity duration-150 motion-reduce:transition-none group-hover/note:opacity-100 focus-within:opacity-100" classList={{ "!opacity-100": props.selected, "!pointer-events-auto": props.selected }}>
           <For each={(["vibrato", "tremolo", "bend"] as const).filter((kind) => props.note.expression?.[kind])}>{(kind) =>
-            <button aria-label={`Carry ${kind} from ${props.pitchName}`} title={`Drag to paint ${kind} onto notes`} class="grid h-4 w-5 place-items-center rounded border border-white/20 bg-(--color-surface) text-white/90 cursor-grab active:cursor-grabbing hover:text-(--color-accent-bright)"
+            <button aria-label={`Carry ${kind} from ${props.pitchName}`} title={`Drag and drop ${kind} onto a note or selection`} class="grid h-4 w-5 place-items-center rounded border border-white/20 bg-(--color-surface) text-white/90 cursor-grab active:cursor-grabbing hover:text-(--color-accent-bright)"
               onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); props.onMotionContextMenu?.(event, kind); }}
               onPointerDown={(event) => props.onMotionDrag?.(event, kind)} onClick={(event) => event.stopPropagation()} onDblClick={(event) => event.stopPropagation()}>
               <UiIcon name={kind === "vibrato" ? "wave" : kind === "tremolo" ? "pulse" : "rise"} size={12} />
@@ -3987,9 +3998,11 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
             preserveAspectRatio="none"
             aria-hidden="true"
           >
-            <path d={motion.pitchPath} fill="none" stroke="rgba(255,255,255,0.84)" stroke-width="0.9" vector-effect="non-scaling-stroke" />
-            <Show when={motion.tremoloPath}>
-              <path d={motion.tremoloPath} fill="none" stroke="rgba(255,255,255,0.46)" stroke-width="0.75" stroke-dasharray="2 2" vector-effect="non-scaling-stroke" />
+            <For each={motion.tremoloBars}>{(bar) =>
+              <path data-tremolo-pulse d={`M ${bar.x} ${8 - bar.height / 2} v ${bar.height}`} stroke="white" opacity={bar.opacity} stroke-width="1" vector-effect="non-scaling-stroke" />
+            }</For>
+            <Show when={motion.pitchPath}>
+              <path data-pitch-motion d={motion.pitchPath} fill="none" stroke="rgba(255,255,255,0.84)" stroke-width="0.9" vector-effect="non-scaling-stroke" />
             </Show>
           </svg>
         )}

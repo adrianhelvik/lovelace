@@ -112,6 +112,7 @@ import TransportBar from "./components/TransportBar";
 import SelectionBar from "./components/SelectionBar";
 import Arrangement from "./components/Arrangement";
 import PhraseCanvas from "./components/PhraseCanvas";
+import SongDock from "./components/SongDock";
 import { createPhrasePlayback } from "./phrasePlayback";
 import UiIcon from "./components/UiIcon";
 import { reconcilePhraseEdits } from "./phraseReconcile";
@@ -224,6 +225,7 @@ export default function App() {
   const [sharedLibraryId, setSharedLibraryId] = createSignal<number | "new" | null>(null);
   const [selectedPhraseId, setSelectedPhraseId] = createSignal<number | null>(null);
   let phraseWorkspaceEl: HTMLDivElement | undefined;
+  let dropInstrumentOnCanvas: ((expression: string, x: number, y: number) => boolean) | null = null;
   let phraseEditorEl: HTMLDivElement | undefined;
   let phraseOrigin: { left: number; top: number; width: number; height: number } | undefined;
   let phraseEntryZoom = 96;
@@ -3027,6 +3029,20 @@ export default function App() {
 
   async function handleSeek(beat: number) {
     await transport.seek(beat, bpm());
+  }
+
+  async function playFromPianoRuler(beat: number) {
+    const phraseId = phraseIdForEditor(editorTarget());
+    if (phraseId != null) {
+      if (transport.state() === "playing") await transport.stop();
+      await auditionCanvasPhrase(phraseId, beat);
+      return;
+    }
+    stopBrowserAudition();
+    const current = session();
+    if (!current) return;
+    if (transport.state() !== "playing") await transport.play(current);
+    await handleSeek(beat);
   }
 
   /** Clip click. `additive` (shift-click) toggles the clip in/out of the
@@ -5959,6 +5975,48 @@ export default function App() {
     setSharedLibraryId(null);
   }
 
+  function openSong() {
+    setEditorTarget(null);
+    setShowArrangement(true);
+  }
+
+  function assignExpressionToPhrase(phraseId: number, expression: string) {
+    mutateWorkspace((current) => {
+      const sound = createOrReuseInstrument(current, instrumentInput(expression));
+      return assignPhraseInstrument(sound.session, phraseId, sound.instrumentId).session;
+    });
+  }
+
+  function placeInstrumentInSong(instrument: number | string, trackId?: number, startBars = 0) {
+    let clipId: number | undefined;
+    mutateWorkspace((current) => {
+      const sound = typeof instrument === "string" ? createOrReuseInstrument(current, instrumentInput(instrument))
+        : { session: current, instrumentId: instrument };
+      if (!sound.session.instruments?.some((item) => item.id === sound.instrumentId)) return current;
+      const phrase = createPhrase(sound.session, { instrumentId: sound.instrumentId, canvasPosition: { x: 52, y: 48 + (sound.session.patterns?.length ?? 0) * 32 } });
+      const placement = placePhrase(phrase.session, phrase.phraseId, { trackId, startBars });
+      clipId = placement.clipId;
+      setSelectedPhraseId(phrase.phraseId);
+      return placement.session;
+    });
+    if (clipId != null) { selectClips([clipId]); openSong(); }
+  }
+
+  function dropInstrumentAt(instrument: number | string, x: number, y: number): boolean {
+    const hit = document.elementFromPoint(x, y);
+    if (hit?.closest("[data-song-drop]")) { placeInstrumentInSong(instrument); return true; }
+    const lane = hit?.closest<HTMLElement>("[data-track-lane]");
+    const empty = hit?.closest<HTMLElement>("[data-arrangement-empty]");
+    const target = lane ?? empty;
+    if (target) {
+      const rect = target.getBoundingClientRect();
+      placeInstrumentInSong(instrument, lane ? Number(lane.dataset.trackLane) : undefined,
+        Math.max(0, snapToGrid((x - rect.left) / pixelsPerBeat() / beatsPerBar(), clipSnapBars())));
+      return true;
+    }
+    return typeof instrument === "string" ? dropInstrumentOnCanvas?.(instrument, x, y) ?? false : false;
+  }
+
   function placeCanvasPhrase(phraseId: number, trackId?: number, startBars = 0) {
     let placedId: number | undefined;
     mutateWorkspace((current) => {
@@ -5998,8 +6056,8 @@ export default function App() {
       : [...current.tracks, track] } };
   }
 
-  async function auditionCanvasPhrase(phraseId: number) {
-    if (auditioningPhraseId() === phraseId) { stopBrowserAudition(); return; }
+  async function auditionCanvasPhrase(phraseId: number, startBeat?: number) {
+    if (startBeat == null && auditioningPhraseId() === phraseId) { stopBrowserAudition(); return; }
     stopBrowserAudition();
     const current = session();
     if (!current) return;
@@ -6008,7 +6066,7 @@ export default function App() {
     setSelectedPhraseId(phraseId);
     const preview = phrasePreviewSession(current, clip, -1);
     await phrasePlayback.play({
-      phraseId, session: preview.session, trackId: preview.trackId,
+      phraseId, session: preview.session, trackId: preview.trackId, startBeat,
       lengthBeats: clip.length_bars * current.time_signature[0],
     });
   }
@@ -7697,7 +7755,11 @@ export default function App() {
                   onMakeInstrumentPrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
                   onAddInstrument={() => setSharedLibraryId("new")} onEditInstrument={setSharedLibraryId}
                   onDropInstrumentExpression={dropCanvasInstrument}
+                  onRegisterInstrumentDrop={(handler) => { dropInstrumentOnCanvas = handler; }}
+                  onAssignInstrumentExpression={assignExpressionToPhrase}
+                  onDropInstrumentAt={(id, x, y) => dropInstrumentAt(id, x, y)}
                   onDropPhraseAt={(phraseId, x, y) => {
+                    if (document.elementFromPoint(x, y)?.closest("[data-song-drop]")) { placeCanvasPhrase(phraseId); return; }
                     const lane = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-track-lane]");
                     if (!lane) {
                       const empty = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-arrangement-empty]");
@@ -7711,8 +7773,14 @@ export default function App() {
                     placeCanvasPhrase(phraseId, Number(lane.dataset.trackLane), Math.max(0, snapToGrid((x - rect.left) / pixelsPerBeat() / beatsPerBar(), clipSnapBars())));
                   }} />
               </div>
+              <Show when={!showArrangement() && editorTarget() == null}>
+                <div class="absolute bottom-3 left-[212px] right-3 z-20">
+                  <SongDock session={s()} onOpen={openSong} onPlacePhrase={(id) => placeCanvasPhrase(id)}
+                    onDropInstrument={({ id, expression }) => { const instrument = id ?? expression; if (instrument != null) placeInstrumentInSong(instrument); }} />
+                </div>
+              </Show>
               <Show when={showArrangement()}>
-                <div class="min-h-[180px] h-[32vh] flex shrink-0 flex-col border-t border-white/10">
+                <div class="min-h-[180px] h-[48vh] flex shrink-0 flex-col border-t border-white/10">
                 <Arrangement
                 onPlacePhrase={placeCanvasPhrase}
                 selectedPhraseId={selectedPhraseId()}
@@ -8006,7 +8074,7 @@ export default function App() {
                     onMakeUnique={info().target.kind === "clip" && info().clip.pattern_id != null
                       ? () => handleMakeClipUnique(clipIdForEditor(info().target)!)
                       : undefined}
-                    onSeekBeat={handleSeek}
+                    onSeekBeat={playFromPianoRuler}
                     onRegisterMidi={(fn) => (rollMidiHandler = fn)}
                     onClose={handlePianoRollClose}
                     onStepClip={(dir) => {
@@ -8308,6 +8376,7 @@ export default function App() {
               </Show>
               <Show when={sharedLibraryId() != null}>
                 <InstrumentLibrary
+                  onDropPresetAt={(expression, x, y) => dropInstrumentAt(expression, x, y)}
                   currentExpression={s().instruments?.find((sound) => sound.id === sharedLibraryId())?.expression ?? "sine(@pitch)"}
                   trackName={s().instruments?.find((sound) => sound.id === sharedLibraryId())?.name ?? "Add shared sound"}
                   trackColor="var(--color-accent)"
@@ -8323,6 +8392,7 @@ export default function App() {
               })()}>
                 {(info) => (
                   <InstrumentLibrary
+                    onDropPresetAt={(expression, x, y) => dropInstrumentAt(expression, x, y)}
                     currentExpression={info().track.instrument}
                     trackName={info().track.name}
                     trackColor={resolveTrackColor(info().idx)}

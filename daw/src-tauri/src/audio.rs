@@ -66,6 +66,7 @@ pub struct PreparedPreview {
     fallback: Option<lovelace::audio::NoteTemplate>,
     auto_play: bool,
     max_output_samples: Option<usize>,
+    initial_block: Option<([f32; PREVIEW_BLOCK_SAMPLES], usize)>,
 }
 
 impl PreparedPreview {
@@ -93,6 +94,7 @@ impl PreparedPreview {
             fallback,
             auto_play: false,
             max_output_samples: None,
+            initial_block: None,
         })
     }
 
@@ -112,8 +114,28 @@ impl PreparedPreview {
             fallback: None,
             auto_play: true,
             max_output_samples: Some(max_output_samples.max(1)),
+            initial_block: None,
         })
     }
+    /// Advance on the preparation worker, retaining DSP state and the unconsumed
+    /// part of the final block. The audio callback never renders the seek prefix.
+    pub fn start_at_output_sample(mut self, offset: usize) -> Self {
+        if !self.auto_play { return self; }
+        let offset = offset.min(self.max_output_samples.unwrap_or(0));
+        let mut remaining = offset;
+        let mut block = [0.0; PREVIEW_BLOCK_SAMPLES];
+        while remaining >= block.len() {
+            self.engine.process(&mut block);
+            remaining -= block.len();
+        }
+        if remaining > 0 {
+            self.engine.process(&mut block);
+            self.initial_block = Some((block, remaining));
+        }
+        self.max_output_samples = self.max_output_samples.map(|length| length - offset);
+        self
+    }
+
     /// Keep the phrase timeline intact, whether it schedules notes or samples.
     pub fn from_phrase_engine(
         engine: lovelace::AudioEngine,
@@ -128,6 +150,7 @@ impl PreparedPreview {
             fallback: None,
             auto_play: true,
             max_output_samples: Some(max_output_samples.max(1)),
+            initial_block: None,
         })
     }
 
@@ -271,8 +294,8 @@ impl PreviewGraph {
             stopped: false,
             remaining_output_samples: prepared.max_output_samples,
             active: [None; 128],
-            block: [0.0; PREVIEW_BLOCK_SAMPLES],
-            block_cursor: PREVIEW_BLOCK_SAMPLES,
+            block: prepared.initial_block.map(|(block, _)| block).unwrap_or([0.0; PREVIEW_BLOCK_SAMPLES]),
+            block_cursor: prepared.initial_block.map(|(_, cursor)| cursor).unwrap_or(PREVIEW_BLOCK_SAMPLES),
         }
     }
 
@@ -441,6 +464,7 @@ impl PreviewMixer {
                                 fallback: prepared.fallback,
                                 auto_play: prepared.auto_play,
                                 max_output_samples: prepared.max_output_samples,
+                                initial_block: prepared.initial_block,
                             },
                         });
                     }
@@ -911,6 +935,14 @@ impl AudioEngine {
             .lock()
             .map_err(|e| format!("cmd lock: {e}"))?
             .clone();
+        // Publish an empty streaming prefix before returning. A subsequent
+        // seek must not clamp to (or briefly play) the previous song buffer.
+        tx.send(Cmd::LoadAndPlay {
+            buffer: Arc::new(Vec::new()),
+            sample_rate: SAMPLE_RATE,
+            channels: CHANNELS,
+            filling: true,
+        }).map_err(|e| format!("stream begin: {e}"))?;
         Ok(StreamHandle {
             tx,
             generation: self.render_generation.clone(),
@@ -1045,11 +1077,11 @@ fn audio_control_loop(
                 // was replaced wholesale.
                 *shared.pending.lock().unwrap() = None;
                 shared.filling.store(filling, Ordering::Release);
-                // Keep playing from wherever the cursor was, clamped to the new
-                // buffer — so re-rendering after an edit, or after a
+                // Keep the requested cursor while streaming; clamp only completed
+                // buffers — so re-rendering after an edit, or after a
                 // seek-while-stopped, resumes at the same musical position
                 // rather than jumping back to the top.
-                let cur = shared.cursor.load(Ordering::Acquire).min(new_len);
+                let cur = bounded_transport_cursor(shared.cursor.load(Ordering::Acquire), Some(new_len), filling);
                 shared.cursor.store(cur, Ordering::Release);
                 shared.sample_rate.store(sample_rate, Ordering::Release);
                 shared.channels.store(channels as u32, Ordering::Release);
@@ -1132,18 +1164,11 @@ fn audio_control_loop(
                 emit_state(&app, &shared);
             }
             Cmd::Seek(pos) => {
-                // If a buffer is loaded, clamp into it; if not (seeking before
-                // the first play), remember the raw position — LoadAndPlay will
-                // clamp it once a buffer exists.
-                let clamped = match shared
-                    .buffer
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|b| b.len()))
-                {
-                    Some(len) => pos.min(len),
-                    None => pos,
-                };
+                // A streamed prefix is not the song end. Keep future seeks
+                // parked until the render reaches them; completed buffers clamp.
+                let length = shared.buffer.lock().ok()
+                    .and_then(|buffer| buffer.as_ref().map(|buffer| buffer.len()));
+                let clamped = bounded_transport_cursor(pos, length, shared.filling.load(Ordering::Acquire));
                 shared.cursor.store(clamped, Ordering::Release);
                 emit_state(&app, &shared);
             }
@@ -1169,6 +1194,10 @@ fn update_level(slot: &AtomicU32, block_peak: f32) {
     let prev = f32::from_bits(slot.load(Ordering::Relaxed));
     let next = (prev * LEVEL_DECAY).max(block_peak).min(2.0);
     slot.store(next.to_bits(), Ordering::Relaxed);
+}
+
+fn bounded_transport_cursor(position: usize, length: Option<usize>, filling: bool) -> usize {
+    if filling { position } else { length.map_or(position, |length| position.min(length)) }
 }
 
 fn audio_callback(shared: &Shared, data: &mut [f32]) {
@@ -1207,7 +1236,8 @@ fn audio_callback(shared: &Shared, data: &mut [f32]) {
 
     let loop_start = loop_start_raw.min(total);
     let loop_end = loop_end_raw.min(total);
-    let looping = loop_enabled && loop_end > loop_start;
+    let looping = loop_enabled && loop_end > loop_start
+        && (!shared.filling.load(Ordering::Acquire) || total >= loop_end_raw);
 
     // Fast path: no pending swap. Play the current buffer, honouring the loop.
     let mut pending_guard = shared.pending.try_lock().ok();
@@ -1404,6 +1434,7 @@ mod tests {
             fallback: Some(template),
             auto_play: false,
             max_output_samples: None,
+            initial_block: None,
         }
     }
 
@@ -1436,6 +1467,54 @@ mod tests {
         let (tx, rx) = crossbeam_channel::bounded(32);
         let (retire_tx, retire_rx) = crossbeam_channel::bounded(PREVIEW_RETIRED_CAPACITY);
         (tx, PreviewMixer::new(rx, retire_tx), retire_rx)
+    }
+
+    #[test]
+    fn phrase_preview_offset_matches_uninterrupted_sustained_expression() {
+        let mut session = crate::default_session();
+        session.tracks.truncate(1);
+        session.tracks[0].instrument = "sine(@pitch)".into();
+        session.tracks[0].source_synth = None;
+        session.tracks[0].clips = vec![crate::session::Clip {
+            id: 1, length_bars: 1.0,
+            notes: vec![crate::session::Note { pitch: 60, start_beats: 0.0,
+                length_beats: 4.0, velocity: 0.8,
+                attributes: [("vibrato_depth".into(), 0.4)].into_iter().collect(),
+                ..Default::default() }], ..Default::default()
+        }];
+        let id = session.tracks[0].id;
+        let start_beat = 0.137;
+        let offset = (start_beat * 60.0 / session.bpm * SAMPLE_RATE as f64).round() as usize * CHANNELS as usize;
+        let full = crate::prepare_preview_session(session.clone(), id, Some("phrase"), 0.0).unwrap();
+        let seek = crate::prepare_preview_session(session, id, Some("phrase"), start_beat).unwrap();
+        let mut continuous = PreviewGraph::new(1, 1, full);
+        let mut output = vec![0.0; offset + 2048];
+        continuous.mix_into(&mut output);
+        let mut sought = PreviewGraph::new(1, 2, seek);
+        let mut actual = vec![0.0; 2048];
+        sought.mix_into(&mut actual);
+        assert!(actual.iter().any(|sample| sample.abs() > 0.001));
+        assert_eq!(actual, output[offset..]);
+    }
+
+    #[test]
+    fn audio_preview_offset_preserves_samples_and_original_end() {
+        let total = PREVIEW_BLOCK_SAMPLES * 2;
+        let offset = PREVIEW_BLOCK_SAMPLES + 18;
+        let mut continuous = PreviewGraph::new(1, 1, test_prepared_audio_preview(total));
+        let mut expected = vec![0.0; total + 100];
+        continuous.mix_into(&mut expected);
+        let prepared = test_prepared_audio_preview(total).start_at_output_sample(offset);
+        let mut sought = PreviewGraph::new(1, 2, prepared);
+        let mut actual = vec![0.0; total + 100 - offset];
+        sought.mix_into(&mut actual);
+        assert_eq!(actual, expected[offset..]);
+        assert!(sought.stopped);
+        let prepared = test_prepared_audio_preview(total).start_at_output_sample(usize::MAX);
+        let mut ended = PreviewGraph::new(1, 3, prepared);
+        let mut silent = [0.0; 16];
+        ended.mix_into(&mut silent);
+        assert_eq!(silent, [0.0; 16]);
     }
 
     #[test]
@@ -1777,6 +1856,50 @@ mod tests {
     }
 
     #[test]
+    fn begin_stream_publishes_empty_prefix_before_immediate_seek() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (preview_tx, _preview_rx) = crossbeam_channel::bounded(4);
+        let engine = AudioEngine {
+            cmd: Mutex::new(tx), preview: PreviewSender(preview_tx),
+            render_generation: Arc::new(AtomicU64::new(0)),
+        };
+        let handle = engine.begin_stream().unwrap();
+        engine.seek(8000).unwrap();
+        match rx.try_recv().unwrap() {
+            Cmd::LoadAndPlay { buffer, filling, .. } => {
+                assert!(buffer.is_empty(), "old audio must be replaced before seeking");
+                assert!(filling, "future seek must see an unfinished stream");
+            }
+            _ => panic!("stream initialization must precede seek"),
+        }
+        assert!(matches!(rx.try_recv().unwrap(), Cmd::Seek(8000)));
+        handle.start(vec![0.1; 100]).unwrap();
+        assert!(matches!(rx.try_recv().unwrap(), Cmd::LoadAndPlay { filling: true, .. }));
+        assert_eq!(bounded_transport_cursor(8000, Some(100), true), 8000);
+    }
+
+    #[test]
+    fn streaming_seek_waits_for_requested_position_and_stops_past_completed_end() {
+        let s = playing_shared(vec![1.0, 2.0, 3.0, 4.0]);
+        s.filling.store(true, Ordering::Release);
+        s.cursor.store(bounded_transport_cursor(8, Some(4), true), Ordering::Release);
+        let mut output = [9.0; 2];
+        audio_callback(&s, &mut output);
+        assert_eq!(output, [0.0; 2]);
+        assert_eq!(s.cursor.load(Ordering::Acquire), 8);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
+        *s.buffer.lock().unwrap() = Some(Arc::new((1..=12).map(|value| value as f32).collect()));
+        audio_callback(&s, &mut output);
+        assert_eq!(output, [9.0, 10.0]);
+        s.cursor.store(bounded_transport_cursor(100, Some(12), true), Ordering::Release);
+        s.filling.store(false, Ordering::Release);
+        audio_callback(&s, &mut output);
+        assert_eq!(output, [0.0; 2]);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+        assert_eq!(bounded_transport_cursor(100, Some(12), false), 12);
+    }
+
+    #[test]
     fn filling_underrun_waits_instead_of_stopping() {
         // Streaming: buffer has only 4 samples but the fill is still in progress.
         // Asking for 6 must play the 4, emit silence for the rest, and stay
@@ -1919,7 +2042,7 @@ mod tests {
             let new_len = samples.len();
             *self.shared.buffer.lock().unwrap() = Some(Arc::new(samples));
             self.shared.filling.store(true, Ordering::Release);
-            let cur = self.shared.cursor.load(Ordering::Acquire).min(new_len);
+            let cur = bounded_transport_cursor(self.shared.cursor.load(Ordering::Acquire), Some(new_len), true);
             self.shared.cursor.store(cur, Ordering::Release);
             self.shared.state.store(STATE_PLAYING, Ordering::Release);
             Ok(())

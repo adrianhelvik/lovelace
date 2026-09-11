@@ -9,29 +9,6 @@ export interface NoteMotionBrushPreview {
   y: number;
 }
 
-export function segmentIntersectsRect(
-  from: { x: number; y: number },
-  to: { x: number; y: number },
-  rect: Pick<DOMRect, "left" | "right" | "top" | "bottom">,
-): boolean {
-  let lo = 0;
-  let hi = 1;
-  for (const [start, delta, min, max] of [
-    [from.x, to.x - from.x, rect.left, rect.right],
-    [from.y, to.y - from.y, rect.top, rect.bottom],
-  ]) {
-    if (delta === 0) {
-      if (start < min || start > max) return false;
-    } else {
-      const a = (min - start) / delta;
-      const b = (max - start) / delta;
-      lo = Math.max(lo, Math.min(a, b));
-      hi = Math.min(hi, Math.max(a, b));
-    }
-  }
-  return lo <= hi;
-}
-
 interface NoteMotionBrushOptions {
   getNotes: () => Note[];
   getSelection: () => ReadonlySet<number>;
@@ -56,21 +33,26 @@ export function createNoteMotionBrush(options: NoteMotionBrushOptions) {
     if (!source?.expression?.[kind]) return;
     const doc = (event.currentTarget as HTMLElement).ownerDocument;
     const owner = doc.defaultView!;
-    let previous = { x: event.clientX, y: event.clientY };
+    const origin = { x: event.clientX, y: event.clientY };
     const targets = new Set<number>();
-    options.onPreview({ source, kind, targets: new Set(), ...previous });
+    options.onPreview({ source, kind, targets: new Set(), ...origin });
 
     const move = (next: PointerEvent) => {
       if (next.pointerId !== event.pointerId) return;
-      for (const element of options.getNoteElements()) {
+      targets.clear();
+      // Only the current drop target previews the expression. Traversed notes
+      // never accumulate, and releasing over empty space cancels the copy.
+      for (const element of Array.from(options.getNoteElements()).reverse()) {
+        const rect = element.getBoundingClientRect();
+        if (next.clientX < rect.left || next.clientX >= rect.right || next.clientY < rect.top || next.clientY >= rect.bottom) continue;
         const index = Number(element.dataset.noteIndex);
-        if (index === sourceIndex || !segmentIntersectsRect(previous, next, element.getBoundingClientRect())) continue;
+        if (index === sourceIndex) break;
         const selected = options.getSelection();
         const group = selected.has(index) ? selected : new Set([index]);
         for (const target of group) if (target !== sourceIndex) targets.add(target);
+        break;
       }
-      previous = { x: next.clientX, y: next.clientY };
-      options.onPreview({ source, kind, targets: new Set(targets), ...previous });
+      options.onPreview({ source, kind, targets: new Set(targets), x: next.clientX, y: next.clientY });
     };
     const cleanup = () => {
       owner.removeEventListener("pointermove", move);

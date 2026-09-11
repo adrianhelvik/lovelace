@@ -36,7 +36,7 @@ function setup(overrides: Partial<PhraseCanvasProps> = {}) {
     patterns: [{ id: 7, name: "Night Figure", notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: .8 }], length_beats: 4, instrument_id: 2, canvas_position: { x: 20, y: 30 } }],
   } satisfies Session & Record<string, unknown>;
   const calls = {
-    create: vi.fn(), move: vi.fn(), edit: vi.fn(), audition: vi.fn(), assign: vi.fn(), place: vi.fn(), duplicate: vi.fn(), outside: vi.fn(),
+    create: vi.fn(), move: vi.fn(), edit: vi.fn(), audition: vi.fn(), assign: vi.fn(), place: vi.fn(), duplicate: vi.fn(), outside: vi.fn(), instrumentOutside: vi.fn(), instrumentEdit: vi.fn(),
   };
   const props: PhraseCanvasProps = {
     session,
@@ -49,8 +49,9 @@ function setup(overrides: Partial<PhraseCanvasProps> = {}) {
     onDuplicatePhrase: calls.duplicate,
     onMakeInstrumentPrivate: vi.fn(),
     onAddInstrument: vi.fn(),
-    onEditInstrument: vi.fn(),
+    onEditInstrument: calls.instrumentEdit,
     onDropPhraseAt: calls.outside,
+    onDropInstrumentAt: calls.instrumentOutside,
     ...overrides,
   };
   const result = render(() => <PhraseCanvas {...props} />);
@@ -67,6 +68,76 @@ describe("PhraseCanvas", () => {
     canvas.dispatchEvent(dragEvent("dragover", transfer, 296, 80));
     canvas.dispatchEvent(dragEvent("drop", transfer, 296, 80));
     expect(calls.create).toHaveBeenCalledWith(2, { x: 100, y: 80 });
+  });
+
+  it("creates or assigns from a shelf-row pointer drag and ignores clicks", () => {
+    const { canvas, getByLabelText, calls } = setup();
+    const row = getByLabelText("Project instruments").querySelector<HTMLElement>("[data-instrument-id]")!;
+    const name = row.querySelector<HTMLButtonElement>("button[title='Edit Soft Pulse']")!;
+    name.dispatchEvent(pointer("pointerdown", 80, 40));
+    window.dispatchEvent(pointer("pointerup", 80, 40));
+    fireEvent.click(name);
+    expect(calls.instrumentEdit).toHaveBeenCalledWith(2);
+    expect(calls.create).not.toHaveBeenCalled();
+
+    calls.instrumentEdit.mockClear();
+    name.dispatchEvent(pointer("pointerdown", 80, 40));
+    window.dispatchEvent(pointer("pointermove", 600, 300));
+    window.dispatchEvent(pointer("pointerup", 600, 300));
+    fireEvent.click(name);
+    expect(calls.create).toHaveBeenCalledWith(2, { x: 404, y: 300 });
+    expect(calls.instrumentEdit).not.toHaveBeenCalled();
+
+    const card = getByLabelText("Night Figure, 1 notes") as HTMLElement;
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue({ left: 216, top: 30, right: 420, bottom: 156, width: 204, height: 126, x: 216, y: 30, toJSON: () => ({}) });
+    name.dispatchEvent(pointer("pointerdown", 80, 40));
+    window.dispatchEvent(pointer("pointermove", 250, 70));
+    window.dispatchEvent(pointer("pointerup", 250, 70));
+    expect(calls.assign).toHaveBeenCalledWith(7, 2);
+    expect(canvas).toBeTruthy();
+  });
+
+  it("hands shelf pointer releases outside the canvas to the parent and cancels on blur", () => {
+    const { getByLabelText, calls } = setup();
+    const row = getByLabelText("Project instruments").querySelector<HTMLElement>("[data-instrument-id]")!;
+    row.dispatchEvent(pointer("pointerdown", 80, 40));
+    window.dispatchEvent(pointer("pointermove", 900, 430));
+    window.dispatchEvent(pointer("pointerup", 900, 430));
+    expect(calls.instrumentOutside).toHaveBeenCalledWith(2, 900, 430);
+
+    row.dispatchEvent(pointer("pointerdown", 80, 40));
+    window.dispatchEvent(pointer("pointermove", 500, 200));
+    fireEvent.blur(window);
+    window.dispatchEvent(pointer("pointerup", 500, 200));
+    expect(calls.create).not.toHaveBeenCalled();
+  });
+
+  it("accepts instrument ID zero through native drop", () => {
+    const base = setup();
+    const transfer = new Transfer();
+    transfer.setData(INSTRUMENT_ID_MIME, "0");
+    base.canvas.dispatchEvent(dragEvent("drop", transfer, 296, 80));
+    expect(base.calls.create).toHaveBeenCalledWith(0, { x: 100, y: 80 });
+  });
+
+  it("registers library expression drops for cards and empty canvas space", () => {
+    const drop = { handler: null as ((expression: string, x: number, y: number) => boolean) | null };
+    const assignExpression = vi.fn();
+    const createExpression = vi.fn();
+    const registered = setup({
+      onAssignInstrumentExpression: assignExpression,
+      onDropInstrumentExpression: createExpression,
+      onRegisterInstrumentDrop: (next) => { drop.handler = next; },
+    });
+    const card = registered.getByLabelText("Night Figure, 1 notes") as HTMLElement;
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue({ left: 216, top: 30, right: 420, bottom: 156, width: 204, height: 126, x: 216, y: 30, toJSON: () => ({}) });
+    expect(drop.handler?.("saw(@pitch)", 250, 70)).toBe(true);
+    expect(assignExpression).toHaveBeenCalledWith(7, "saw(@pitch)");
+    expect(drop.handler?.("noise()", 600, 300)).toBe(true);
+    expect(createExpression).toHaveBeenCalledWith("noise()", { x: 404, y: 300 });
+    expect(drop.handler?.("noise()", 900, 300)).toBe(false);
+    registered.unmount();
+    expect(drop.handler).toBe(null);
   });
 
   it("assigns an instrument dropped on a phrase and exposes phrase MIME", () => {
@@ -100,6 +171,21 @@ describe("PhraseCanvas", () => {
     window.dispatchEvent(pointer("pointerup", 300, 430));
     expect(second.calls.move).not.toHaveBeenCalled();
     expect(second.calls.outside).toHaveBeenCalledWith(7, 300, 430);
+  });
+
+  it("hands a phrase to an overlaid song target even when it is inside canvas bounds", () => {
+    const { canvas, getByLabelText, calls } = setup();
+    const song = document.createElement("div");
+    song.dataset.songDrop = "";
+    canvas.appendChild(song);
+    const originalElementFromPoint = document.elementFromPoint;
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => song });
+    getByLabelText("Night Figure, 1 notes").dispatchEvent(pointer("pointerdown", 230, 40));
+    window.dispatchEvent(pointer("pointermove", 500, 300));
+    window.dispatchEvent(pointer("pointerup", 500, 300));
+    expect(calls.outside).toHaveBeenCalledWith(7, 500, 300);
+    expect(calls.move).not.toHaveBeenCalled();
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: originalElementFromPoint });
   });
 
   it("supports direct keyboard audition, editing, and precise movement", () => {

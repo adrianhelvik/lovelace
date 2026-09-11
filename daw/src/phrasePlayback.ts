@@ -7,6 +7,7 @@ export interface PhrasePlaybackRequest {
   session: Session;
   trackId: number;
   lengthBeats: number;
+  startBeat?: number;
 }
 
 /** Owns one native scheduled-preview client. Library previews and live MIDI
@@ -34,14 +35,17 @@ export function createPhrasePlayback(preview: TrackPreview | null) {
     if (disposed) return false;
     stop();
     if (!preview || !Number.isFinite(request.lengthBeats) || request.lengthBeats <= 0 || !Number.isFinite(request.session.bpm) || request.session.bpm <= 0) return false;
+    const startBeat = Math.max(0, request.startBeat ?? 0);
+    if (!Number.isFinite(startBeat) || startBeat >= request.lengthBeats) return false;
     const token = generation;
-    const ready = await preview.setTrack(request.session, request.trackId, "phrase");
+    const ready = await preview.setTrack(request.session, request.trackId, "phrase", startBeat);
     if (!ready || token !== generation || disposed) return false;
     const started = performance.now();
     const beatsPerMs = request.session.bpm / 60000;
+    setPositionBeats(startBeat);
     setPlayingId(request.phraseId);
-    positionTimer = setInterval(() => setPositionBeats(Math.min(request.lengthBeats, (performance.now() - started) * beatsPerMs)), 30);
-    endTimer = setTimeout(stop, request.lengthBeats / beatsPerMs);
+    positionTimer = setInterval(() => setPositionBeats(Math.min(request.lengthBeats, startBeat + (performance.now() - started) * beatsPerMs)), 30);
+    endTimer = setTimeout(stop, (request.lengthBeats - startBeat) / beatsPerMs);
     return true;
   }
 

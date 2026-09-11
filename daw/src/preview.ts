@@ -19,6 +19,7 @@ export interface TrackPreview {
     session: Session,
     trackId: number,
     content?: PreviewContent,
+    startBeat?: number,
   ): Promise<boolean>;
   /** Reconcile the complete pitch → voice-parameter set at the next native
    * audio block boundary. */
@@ -123,6 +124,7 @@ export function createTrackPreview(invokeImpl: Invoke = tauriInvoke): TrackPrevi
     trackId: number,
     content: PreviewContent,
     requestedGeneration: number,
+    startBeat: number,
     resolveReady: (ready: boolean) => void,
   ) {
     prepareTimer = undefined;
@@ -130,6 +132,7 @@ export function createTrackPreview(invokeImpl: Invoke = tauriInvoke): TrackPrevi
       session,
       trackId,
       content,
+      startBeat,
       clientId,
       generation: requestedGeneration,
     })
@@ -152,7 +155,7 @@ export function createTrackPreview(invokeImpl: Invoke = tauriInvoke): TrackPrevi
   }
 
   return {
-    setTrack(session, trackId, content = "notes") {
+    setTrack(session, trackId, content = "notes", startBeat = 0) {
       if (disposed) return Promise.resolve(false);
       // Session JSON is the authoritative preparation input. Avoid recompiling
       // when reactive effects run with identical data, while still rebuilding
@@ -181,7 +184,7 @@ export function createTrackPreview(invokeImpl: Invoke = tauriInvoke): TrackPrevi
       readyGeneration = 0;
       if (prepareTimer !== undefined) clearTimeout(prepareTimer);
       if (previousGeneration === 0) {
-        prepare(session, trackId, content, requestedGeneration, resolveReady);
+        prepare(session, trackId, content, requestedGeneration, startBeat, resolveReady);
       } else {
         prepareTimer = setTimeout(
           () =>
@@ -190,6 +193,7 @@ export function createTrackPreview(invokeImpl: Invoke = tauriInvoke): TrackPrevi
               trackId,
               content,
               requestedGeneration,
+              startBeat,
               resolveReady,
             ),
           REPREPARE_DEBOUNCE_MS,

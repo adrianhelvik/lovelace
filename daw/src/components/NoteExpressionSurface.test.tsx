@@ -117,7 +117,7 @@ describe("NoteExpressionSurface", () => {
   it("shapes periodic depth, edits rate, and clears only the active expression", async () => {
     const { notes } = renderSurface([makeNote()], "vibrato");
     await fireEvent.click(screen.getByRole("button", { name: "Swell" }));
-    await fireEvent.change(screen.getByLabelText("Rate mode"), { target: { value: "hz" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Free rate" }));
     await fireEvent.change(screen.getByLabelText("Rate Hz"), { target: { value: "7.5" } });
 
     expect(notes()[0]!.expression?.vibrato).toEqual({
@@ -130,6 +130,28 @@ describe("NoteExpressionSurface", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Clear vibrato" }));
     expect(notes()[0]!.expression?.vibrato).toBeUndefined();
     expect(notes()[0]!.expression?.bend).toBeDefined();
+  });
+
+  it("uses direct curve and synced-rate controls without native selects", async () => {
+    const { notes } = renderSurface([makeNote()], "vibrato");
+    expect(document.querySelector("select")).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Curve Ease out" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Rate 1/16" }));
+    expect(notes()[0]!.expression?.vibrato?.depth.curve).toBe("ease_out");
+    expect(notes()[0]!.expression?.vibrato?.rate).toEqual({ kind: "beats", value: 0.25 });
+  });
+
+  it("edits tremolo depth without changing pitch and displays volume pulses", async () => {
+    const source = makeNote();
+    const { notes } = renderSurface([source]);
+    await fireEvent.click(screen.getByRole("tab", { name: "Tremolo" }));
+    const before = document.querySelector("[data-tremolo-volume]")!.getAttribute("d");
+    await fireEvent.keyDown(screen.getByRole("slider", { name: "Tremolo point 2" }), { key: "ArrowUp" });
+    expect(notes()[0].expression?.tremolo?.depth.to).toBeCloseTo(.51);
+    expect(notes()[0].expression?.bend).toEqual(source.expression!.bend);
+    expect(notes()[0].pitch).toBe(source.pitch);
+    await fireEvent.click(screen.getByRole("button", { name: "Rate 1/16" }));
+    expect(document.querySelector("[data-tremolo-volume]")!.getAttribute("d")).not.toBe(before);
   });
 
   it("edits velocity with a horizontal captured handle", () => {

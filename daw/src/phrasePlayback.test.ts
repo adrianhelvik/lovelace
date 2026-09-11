@@ -55,6 +55,26 @@ describe("phrase playback lifecycle", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("seeks the native phrase and starts its clock at the requested beat", async () => {
+    vi.useFakeTimers();
+    const { playback, preview, requests, request } = setup();
+    const pending = playback.play({ ...request, startBeat: 2 });
+    expect(preview.setTrack).toHaveBeenCalledWith(request.session, 2, "phrase", 2);
+    requests[0](true); await pending;
+    expect(playback.positionBeats()).toBe(2);
+    vi.advanceTimersByTime(990);
+    expect(playback.positionBeats()).toBeCloseTo(3.98);
+    vi.advanceTimersByTime(10);
+    expect(playback.playingId()).toBeNull();
+  });
+
+  it("does not prepare beyond the phrase or at an invalid beat", async () => {
+    const { playback, preview, request } = setup();
+    expect(await playback.play({ ...request, startBeat: 4 })).toBe(false);
+    expect(await playback.play({ ...request, startBeat: NaN })).toBe(false);
+    expect(preview.setTrack).not.toHaveBeenCalled();
+  });
+
   it("disposal invalidates pending work and is idempotent", async () => {
     const { playback, preview, requests, request } = setup();
     const pending = playback.play(request);

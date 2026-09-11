@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import type { Note } from "../types";
-import { createNoteMotionBrush, segmentIntersectsRect } from "./createNoteMotionBrush";
+import { createNoteMotionBrush } from "./createNoteMotionBrush";
 
 function pointer(type: string, x: number, y: number) {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
@@ -37,7 +37,7 @@ describe("createNoteMotionBrush", () => {
     source.remove();
   });
 
-  it("captures a fast sweep, expands selected targets, and commits immutable notes once", () => {
+  it("drops onto a selected group and commits immutable notes once", () => {
     const notes: Note[] = [
       { pitch: 60, start_beats: 0, length_beats: 1, velocity: .8, expression: { vibrato } },
       { pitch: 62, start_beats: 1, length_beats: .5, velocity: .5, muted: true, attributes: { pan: -.4 }, expression: { bend: { from: 0, to: 1, curve: "ease_in" } } },
@@ -53,9 +53,8 @@ describe("createNoteMotionBrush", () => {
     const brush = createNoteMotionBrush({ getNotes: () => notes, getSelection: () => new Set([1, 2]), getNoteElements: () => elements, onPreview: preview, onBeginEdit: begin, onCommit: commit });
     source.addEventListener("pointerdown", (event) => brush.start(event, 0, "vibrato"));
     source.dispatchEvent(pointer("pointerdown", 20, 20));
-    window.dispatchEvent(pointer("pointerup", 120, 120));
+    window.dispatchEvent(pointer("pointerup", 55, 43));
 
-    expect(segmentIntersectsRect({ x: 20, y: 20 }, { x: 120, y: 120 }, elements[0].getBoundingClientRect())).toBe(true);
     expect(begin).toHaveBeenCalledTimes(1);
     expect(commit).toHaveBeenCalledTimes(1);
     expect(notes).toEqual(original);
@@ -65,4 +64,34 @@ describe("createNoteMotionBrush", () => {
     expect(committed?.[1].expression?.vibrato).not.toBe(vibrato);
     source.remove();
   });
+
+  it.each([true, false])("only copies at release, ignoring crossed notes (empty drop: %s)", (emptyDrop) => {
+    const notes: Note[] = [
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: .8, expression: { vibrato } },
+      { pitch: 62, start_beats: 0, length_beats: 1, velocity: .8 },
+      { pitch: 64, start_beats: 0, length_beats: 1, velocity: .8 },
+    ];
+    const preview = vi.fn();
+    const commit = vi.fn((update: (notes: Note[]) => Note[]) => update(notes));
+    const source = document.body.appendChild(document.createElement("button"));
+    const brush = createNoteMotionBrush({ getNotes: () => notes, getSelection: () => new Set(),
+      getNoteElements: () => [noteElement(1, 40, 40, 70, 46), noteElement(2, 80, 80, 110, 86)],
+      onPreview: preview, onCommit: commit });
+    source.addEventListener("pointerdown", (event) => brush.start(event, 0, "vibrato"));
+    source.dispatchEvent(pointer("pointerdown", 20, 20));
+    window.dispatchEvent(pointer("pointermove", 55, 43));
+    expect(preview.mock.lastCall?.[0].targets).toEqual(new Set([1]));
+    window.dispatchEvent(pointer("pointermove", 95, 83));
+    expect(preview.mock.lastCall?.[0].targets).toEqual(new Set([2]));
+    expect(commit).not.toHaveBeenCalled();
+    window.dispatchEvent(pointer("pointerup", emptyDrop ? 120 : 95, emptyDrop ? 120 : 83));
+    if (emptyDrop) expect(commit).not.toHaveBeenCalled();
+    else {
+      const result = commit.mock.results[0].value as Note[];
+      expect(result[1]).toBe(notes[1]);
+      expect(result[2].expression?.vibrato).toEqual(vibrato);
+    }
+    source.remove();
+  });
+
 });

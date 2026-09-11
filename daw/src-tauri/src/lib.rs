@@ -349,6 +349,7 @@ async fn preview_prepare(
     session: Session,
     track_id: u32,
     content: Option<String>,
+    start_beat: Option<f64>,
     client_id: u64,
     generation: u64,
     engine: State<'_, AudioEngine>,
@@ -357,7 +358,7 @@ async fn preview_prepare(
     sender.prepare_requested(client_id.clone(), generation)?;
 
     let prepared = tauri::async_runtime::spawn_blocking(move || {
-        prepare_preview_session(session, track_id, content.as_deref())
+        prepare_preview_session(session, track_id, content.as_deref(), start_beat.unwrap_or(0.0))
     })
     .await
     .map_err(|e| format!("preview preparation join: {e}"))??;
@@ -370,7 +371,11 @@ fn prepare_preview_session(
     session: Session,
     track_id: u32,
     content: Option<&str>,
+    start_beat: f64,
 ) -> Result<audio::PreparedPreview, String> {
+    if !start_beat.is_finite() { return Err("preview start beat must be finite".into()); }
+    let offset = ((start_beat.max(0.0) * 60.0 / session.bpm.max(1.0) * SAMPLE_RATE as f64).round() as usize)
+        .saturating_mul(CHANNELS as usize);
     let content = content.unwrap_or("notes");
     let (mut preview_session, max_output_samples) = match content {
         "notes" => (session.for_note_preview(track_id)?, None),
@@ -401,14 +406,15 @@ fn prepare_preview_session(
     let core =
         lovelace::prepare_audio_engine_with_base(&source, plugins::plugins_dir(), &config)
             .map_err(|e| format!("preview compile: {e}"))?;
-    match max_output_samples {
+    let prepared = match max_output_samples {
         Some(max_samples) => if content == "phrase" {
             audio::PreparedPreview::from_phrase_engine(core, max_samples)
         } else {
             audio::PreparedPreview::from_audio_engine(core, max_samples)
         },
         None => audio::PreparedPreview::from_engine(core),
-    }
+    }?;
+    Ok(prepared.start_at_output_sample(offset))
 }
 
 #[tauri::command]
@@ -1057,7 +1063,7 @@ mod tests {
         assert!(serde_json::from_value::<Session>(payload.clone()).is_err());
         payload["tracks"][0]["clips"][0]["id"] = serde_json::json!(1);
         let native: Session = serde_json::from_value(payload).unwrap();
-        prepare_preview_session(native, track_id, Some("phrase"))
+        prepare_preview_session(native, track_id, Some("phrase"), 0.0)
             .expect("scheduled MIDI phrase passes the command's preparation and validation");
     }
 
