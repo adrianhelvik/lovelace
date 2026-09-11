@@ -32,6 +32,7 @@ const KINDS: ReadonlyArray<{ kind: ExpressionKind; label: string; icon: string }
   { kind: "velocity", label: "Velocity", icon: "volume" },
 ];
 const SHAPES: ReadonlyArray<{ label: string; icon: string; positions: number[] }> = [
+  { label: "Constant", icon: "constant", positions: [1, 1] },
   { label: "Rise", icon: "rise", positions: [0, 1] },
   { label: "Fall", icon: "fall", positions: [1, 0] },
   { label: "Swell", icon: "wave", positions: [0, 1, 0] },
@@ -318,7 +319,7 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
   function applyShape(values: number[]) {
     const bounds = limits(kind());
     const peak = activeExpression()
-      ? Math.max(bounds.shaped, ...selectedPoints().map((point) => Math.abs(point.value)))
+      ? Math.max(0, ...selectedPoints().map((point) => Math.abs(point.value)))
       : bounds.shaped;
     const positions = values.length === 2 ? [0, 1] : [0, 0.5, 1];
     const points = values.map((value, index) => ({

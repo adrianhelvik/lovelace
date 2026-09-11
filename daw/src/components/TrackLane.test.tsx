@@ -19,10 +19,25 @@ function transferDrop(type: string, value: string) {
   return event;
 }
 
+function instrumentDrop(expression: string, id?: number) {
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", {
+    value: {
+      types: ["application/x-lovelace-instrument", ...(id == null ? [] : ["application/x-lovelace-instrument-id"])],
+      dropEffect: "none",
+      getData: (type: string) => type === "application/x-lovelace-instrument" ? expression
+        : type === "application/x-lovelace-instrument-id" && id != null ? String(id) : "",
+    },
+  });
+  return event;
+}
+
 function renderLane(track: Partial<Track> = {}, options: {
   selectedPhraseId?: number | null;
   selectedPhraseLengthBeats?: number;
   onMakeClipUnique?: (clipId: number) => void;
+  onDropInstrumentAt?: (instrument: { id?: number; expression: string }, trackId: number, startBars: number) => void;
+  onDropInstrumentOnClip?: (instrument: { id?: number; expression: string }, clipId: number) => void;
 } = {}) {
   const calls = {
     instrument: vi.fn(), effect: vi.fn(), chain: vi.fn(), phrase: vi.fn(), pattern: vi.fn(), create: vi.fn(),
@@ -52,6 +67,8 @@ function renderLane(track: Partial<Track> = {}, options: {
       onSelectClip={vi.fn()}
       onOpenClip={vi.fn()}
       onDropInstrument={calls.instrument}
+      onDropInstrumentAt={options.onDropInstrumentAt}
+      onDropInstrumentOnClip={options.onDropInstrumentOnClip}
       onDropEffect={calls.effect}
       onDropEffectChain={calls.chain}
       onPlacePhrase={calls.phrase}
@@ -99,6 +116,43 @@ describe("TrackLane asset drops and empty-space affordance", () => {
     lane.dispatchEvent(event);
     expect(calls.phrase).toHaveBeenCalledWith(21, 7, 1.5);
     expect(calls.create).not.toHaveBeenCalled();
+  });
+
+  it("routes a shared instrument dropped on empty space with its snapped placement", () => {
+    const place = vi.fn();
+    const { container, calls } = renderLane({}, { onDropInstrumentAt: place });
+    const lane = container.querySelector<HTMLElement>("[data-track-lane]")!;
+    vi.spyOn(lane, "getBoundingClientRect").mockReturnValue({ left: 100, top: 0, right: 1124, bottom: 88, width: 1024, height: 88, x: 100, y: 0, toJSON: () => ({}) });
+    const event = instrumentDrop("saw(@pitch)", 4);
+    Object.defineProperty(event, "clientX", { value: 294 });
+    lane.dispatchEvent(event);
+    expect(place).toHaveBeenCalledWith({ id: 4, expression: "saw(@pitch)" }, 7, 1.5);
+    expect(calls.instrument).not.toHaveBeenCalled();
+  });
+
+  it("routes an instrument dropped on a clip to the clip and not the lane", () => {
+    const assign = vi.fn(), place = vi.fn();
+    const { container, calls } = renderLane({ clips: [{ id: 9, start_bars: 0, length_bars: 2, notes: [] }] }, {
+      onDropInstrumentAt: place,
+      onDropInstrumentOnClip: assign,
+    });
+    container.querySelector<HTMLElement>("[data-clip-id='9']")!.dispatchEvent(instrumentDrop("sine(@pitch)", 2));
+    expect(assign).toHaveBeenCalledWith({ id: 2, expression: "sine(@pitch)" }, 9);
+    expect(place).not.toHaveBeenCalled();
+    expect(calls.instrument).not.toHaveBeenCalled();
+  });
+
+  it("rejects instrument drops on locked tracks", () => {
+    const assign = vi.fn(), place = vi.fn();
+    const { container, calls } = renderLane({ locked: true, clips: [{ id: 9, start_bars: 0, length_bars: 2, notes: [] }] }, {
+      onDropInstrumentAt: place,
+      onDropInstrumentOnClip: assign,
+    });
+    container.querySelector<HTMLElement>("[data-clip-id='9']")!.dispatchEvent(instrumentDrop("sine(@pitch)", 2));
+    container.querySelector<HTMLElement>("[data-track-lane]")!.dispatchEvent(instrumentDrop("saw(@pitch)", 4));
+    expect(assign).not.toHaveBeenCalled();
+    expect(place).not.toHaveBeenCalled();
+    expect(calls.instrument).not.toHaveBeenCalled();
   });
 
   it("leaves pattern drops to the clip instead of intercepting them at the lane", () => {

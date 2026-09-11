@@ -237,3 +237,23 @@ describe("global and private sounds", () => {
     expect(unavailable.session).toBe(session);
   });
 });
+
+
+describe("phrase placement target eligibility", () => {
+  it.each(["locked", "is_group"] as const)("rejects %s target without changing or allocating anything", (flag) => {
+    const session = normalizePhraseWorkspace(legacy());
+    session.tracks[1]![flag] = true;
+    const before = structuredClone(session);
+    const result = placePhrase(session, session.patterns![0]!.id, { trackId: 8, startBars: 3 });
+    expect(result).toEqual({ session });
+    expect(result.session).toBe(session);
+    expect(session).toEqual(before);
+    expect(result.clipId).toBeUndefined();
+    expect(result.trackId).toBeUndefined();
+  });
+
+  it("rejects a missing explicit target without creating a replacement lane", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    expect(placePhrase(session, session.patterns![0]!.id, { trackId: 999 })).toEqual({ session });
+  });
+});

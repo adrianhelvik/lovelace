@@ -6,6 +6,7 @@ const paths: Record<string, string> = {
   metronome: "m9 3-5 17h16L15 3ZM12 15l6-9M9 17h6", marker: "M6 21V3h13l-3 4 3 4H6",
   settings: "M4 6h16M4 12h16M4 18h16M8 3v6M16 9v6M10 15v6", volume: "m4 9 5 0 5-4v14l-5-4H4ZM18 8a6 6 0 0 1 0 8",
   folder: "M3 7V5h7l2 3h9v12H3Z", sound: "M3 12h2l2-6 4 12 3-14 3 14 2-6h2", wave: "M2 12c3-13 7-13 10 0s7 13 10 0",
+  constant: "M3 12h18",
   pulse: "M2 17V7h5v10h5V7h5v10h5", rise: "M3 19c10 0 8-14 18-14", fall: "M3 5c10 0 8 14 18 14",
   mixer: "M6 3v18M12 3v18M18 3v18M3 8h6M9 16h6M15 10h6", search: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm5 12 6 6",
   more: "M5 11v2M12 11v2M19 11v2", close: "m6 6 12 12M6 18 18 6", effects: "m13 2-9 12h7l-1 8 10-13h-7Z",

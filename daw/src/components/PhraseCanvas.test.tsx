@@ -36,12 +36,13 @@ function setup(overrides: Partial<PhraseCanvasProps> = {}) {
     patterns: [{ id: 7, name: "Night Figure", notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: .8 }], length_beats: 4, instrument_id: 2, canvas_position: { x: 20, y: 30 } }],
   } satisfies Session & Record<string, unknown>;
   const calls = {
-    create: vi.fn(), move: vi.fn(), edit: vi.fn(), audition: vi.fn(), assign: vi.fn(), place: vi.fn(), duplicate: vi.fn(), outside: vi.fn(), instrumentOutside: vi.fn(), instrumentEdit: vi.fn(), select: vi.fn(),
+    create: vi.fn(), move: vi.fn(), edit: vi.fn(), audition: vi.fn(), assign: vi.fn(), place: vi.fn(), duplicate: vi.fn(), outside: vi.fn(), instrumentOutside: vi.fn(), instrumentEdit: vi.fn(), select: vi.fn(), rename: vi.fn(),
   };
   const props: PhraseCanvasProps = {
     session,
     onCreatePhrase: calls.create,
     onSelectPhrase: calls.select,
+    onRenamePhrase: calls.rename,
     onMovePhrase: calls.move,
     onEditPhrase: calls.edit,
     onAuditionPhrase: calls.audition,
@@ -233,6 +234,35 @@ describe("PhraseCanvas", () => {
     expect(calls.audition).toHaveBeenCalledWith(7);
     expect(calls.edit).toHaveBeenCalledWith(7);
     expect(calls.move).toHaveBeenCalledWith(7, { x: 40, y: 30 });
+  });
+
+  it("renames directly with F2 and commits once on Enter", async () => {
+    const { getByLabelText, calls } = setup();
+    const card = getByLabelText("Night Figure, 1 notes");
+    fireEvent.keyDown(card, { key: "F2" });
+    const input = getByLabelText("Rename Night Figure") as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: "  Glass Orbit  " } });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    expect(calls.rename).toHaveBeenCalledOnce();
+    expect(calls.rename).toHaveBeenCalledWith(7, "Glass Orbit");
+    expect(document.activeElement).toBe(card);
+  });
+
+  it("cancels inline naming on Escape and commits from the quiet action on blur", async () => {
+    const zoomInto = vi.fn();
+    const { getByLabelText, calls } = setup({ onZoomIntoPhrase: zoomInto });
+    await fireEvent.click(getByLabelText("Rename Night Figure"));
+    const cancelled = getByLabelText("Rename Night Figure") as HTMLInputElement;
+    await fireEvent.input(cancelled, { target: { value: "Discarded" } });
+    await fireEvent.keyDown(cancelled, { key: "Escape" });
+    expect(calls.rename).not.toHaveBeenCalled();
+
+    await fireEvent.click(getByLabelText("Rename Night Figure"));
+    const committed = getByLabelText("Rename Night Figure") as HTMLInputElement;
+    await fireEvent.input(committed, { target: { value: "Pulse Garden" } });
+    await fireEvent.blur(committed);
+    expect(calls.rename).toHaveBeenCalledWith(7, "Pulse Garden");
+    expect(zoomInto).not.toHaveBeenCalled();
   });
 
   it("enters a phrase when pinch zoom crosses the semantic threshold over its card", () => {

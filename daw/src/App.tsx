@@ -224,6 +224,10 @@ export default function App() {
   const [showArrangement, setShowArrangement] = createSignal(false);
   const [sharedLibraryId, setSharedLibraryId] = createSignal<number | "new" | null>(null);
   const [selectedPhraseId, setSelectedPhraseId] = createSignal<number | null>(null);
+  createEffect(() => {
+    const id = selectedPhraseId();
+    if (id != null && !session()?.patterns?.some((phrase) => phrase.id === id)) setSelectedPhraseId(null);
+  });
   let phraseWorkspaceEl: HTMLDivElement | undefined;
   let dropInstrumentOnCanvas: ((expression: string, x: number, y: number) => boolean) | null = null;
   let phraseEditorEl: HTMLDivElement | undefined;
@@ -1596,6 +1600,9 @@ export default function App() {
     const path = startupRecents[0]!;
     try {
       const result = await openProjectAt(path);
+      setSelectedPhraseId(null);
+      setEditorTarget(null);
+      stopBrowserAudition();
       history.resetSession(result.session);
       setProjectPath(result.path);
       await restoreLoopFromSession(result.session);
@@ -1691,6 +1698,9 @@ export default function App() {
       }
       await transport.stop();
       await restoreLoopFromSession(recoveredSession);
+      setSelectedPhraseId(null);
+      setEditorTarget(null);
+      stopBrowserAudition();
       history.restoreSession(recoveredSession);
       setProjectPath(draft.project_path);
       setEmitted("");
@@ -1759,6 +1769,9 @@ export default function App() {
     // Recovery owns startup priority. Auto-reopening a recent project behind a
     // recovery prompt would blur which state the user is deciding about.
     const recovery = await loadMeaningfulRecovery();
+    setSelectedPhraseId(null);
+    setEditorTarget(null);
+    stopBrowserAudition();
     history.resetSession(fresh);
     if (recovery) setPendingRecovery(recovery);
     else await reopenMostRecentProject();
@@ -2724,6 +2737,7 @@ export default function App() {
     const next = await evaluateLaceSource(draft, projectDir(projectPath()));
     const canonical = await emitLaceSource(next);
     history.beginTransaction();
+    setSelectedPhraseId(null);
     setSession(next);
     setEmitted(canonical);
     clearClipSelection();
@@ -2742,6 +2756,9 @@ export default function App() {
     if (!confirmDiscard("Start a new project")) return;
     const fresh = await newProject();
     await discardWorkingRecovery();
+    setSelectedPhraseId(null);
+    setEditorTarget(null);
+    stopBrowserAudition();
     history.resetSession(fresh);
     setProjectPath(null);
     setEmitted("");
@@ -2762,6 +2779,9 @@ export default function App() {
     if (!confirmDiscard("Open the Copper Sunrise demo")) return;
     const demo = await demoProject();
     await discardWorkingRecovery();
+    setSelectedPhraseId(null);
+    setEditorTarget(null);
+    stopBrowserAudition();
     history.resetSession(demo);
     setProjectPath(null);
     setEmitted("");
@@ -2786,6 +2806,9 @@ export default function App() {
     if (!result) return;
     if (!confirmDiscard("Open another project")) return;
     await discardWorkingRecovery();
+    setSelectedPhraseId(null);
+    setEditorTarget(null);
+    stopBrowserAudition();
     history.resetSession(result.session);
     setProjectPath(result.path);
     setEmitted("");
@@ -2810,6 +2833,9 @@ export default function App() {
     try {
       const result = await openProjectAt(path);
       await recoveryWriter.clear();
+      setSelectedPhraseId(null);
+      setEditorTarget(null);
+      stopBrowserAudition();
       history.resetSession(result.session);
       setProjectPath(result.path);
       setEmitted("");
@@ -5992,7 +6018,26 @@ export default function App() {
     });
   }
 
+  function assignInstrumentToPlacement(instrument: number | string, clipId: number) {
+    const current = session();
+    const track = current?.tracks.find((track) => track.clips.some((clip) => clip.id === clipId));
+    const clip = track?.clips.find((clip) => clip.id === clipId);
+    if (!track || track.locked || clip?.locked || clip?.pattern_id == null) return;
+    const phraseId = clip.pattern_id;
+    mutateWorkspace((current) => {
+      const sound = typeof instrument === "string" ? createOrReuseInstrument(current, instrumentInput(instrument))
+        : { session: current, instrumentId: instrument };
+      return assignPhraseInstrument(sound.session, phraseId, sound.instrumentId).session;
+    });
+    selectClips([clipId]);
+    setSelectedPhraseId(phraseId);
+  }
+
   function placeInstrumentInSong(instrument: number | string, trackId?: number, startBars = 0) {
+    if (trackId != null) {
+      const track = session()?.tracks.find((track) => track.id === trackId);
+      if (!track || track.locked || track.is_group) return;
+    }
     let clipId: number | undefined;
     mutateWorkspace((current) => {
       const sound = typeof instrument === "string" ? createOrReuseInstrument(current, instrumentInput(instrument))
@@ -6010,6 +6055,8 @@ export default function App() {
   function dropInstrumentAt(instrument: number | string, x: number, y: number): boolean {
     const hit = document.elementFromPoint(x, y);
     if (hit?.closest("[data-song-drop]")) { placeInstrumentInSong(instrument); return true; }
+    const clip = hit?.closest<HTMLElement>("[data-clip-id]");
+    if (clip) { assignInstrumentToPlacement(instrument, Number(clip.dataset.clipId)); return true; }
     const lane = hit?.closest<HTMLElement>("[data-track-lane]");
     const empty = hit?.closest<HTMLElement>("[data-arrangement-empty]");
     const target = lane ?? empty;
@@ -7754,6 +7801,7 @@ export default function App() {
               <div class="min-h-[180px] flex-1 relative overflow-hidden" classList={{ hidden: showArrangement() && editorTarget() != null }}>
                 <PhraseCanvas session={s()} selectedPhraseId={selectedPhraseId()} auditioningPhraseId={auditioningPhraseId()}
                   onCreatePhrase={createCanvasPhrase}
+                  onRenamePhrase={(id, name) => mutateWorkspace((current) => updatePhraseContent(current, id, { name }))}
                   onMovePhrase={(id, position) => mutateWorkspace((current) => movePhrase(current, id, position))}
                   onSelectPhrase={setSelectedPhraseId} onEditPhrase={openPhrase} onZoomIntoPhrase={openPhrase} onAuditionPhrase={auditionCanvasPhrase}
                   onAssignInstrument={(phraseId, instrumentId) => mutateWorkspace((current) => assignPhraseInstrument(current, phraseId, instrumentId).session)}
@@ -7928,6 +7976,8 @@ export default function App() {
                 bpm={bpm()}
                 followPlayhead={followPlayhead()}
                 onDropInstrument={handleChangeInstrument}
+                onDropInstrumentAt={(sound, trackId, startBars) => placeInstrumentInSong(sound.id ?? sound.expression, trackId, startBars)}
+                onDropInstrumentOnClip={(sound, clipId) => assignInstrumentToPlacement(sound.id ?? sound.expression, clipId)}
                 onSaveTrackInstrumentAsPreset={handleSaveTrackInstrumentAsPreset}
                 onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
                 userEffectChains={userEffectChains()}

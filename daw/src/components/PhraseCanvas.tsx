@@ -30,6 +30,7 @@ export interface PhraseCanvasProps {
   selectedPhraseId?: number | null;
   auditioningPhraseId?: number | null;
   onSelectPhrase?: (id: number) => void;
+  onRenamePhrase?: (id: number, name: string) => void;
   onCreatePhrase: (instrumentId: number, position: CanvasPosition) => void;
   onMovePhrase: (id: number, position: CanvasPosition) => void;
   onEditPhrase: (id: number) => void;
@@ -92,6 +93,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   const [dragPosition, setDragPosition] = createSignal<{ id: number; position: CanvasPosition } | null>(null);
   const [instrumentPointerDrag, setInstrumentPointerDrag] = createSignal<{ instrument: CanvasInstrument; x: number; y: number } | null>(null);
   const [dropTarget, setDropTarget] = createSignal<number | null>(null);
+  const [renaming, setRenaming] = createSignal<{ id: number; value: string } | null>(null);
   let suppressInstrumentClick: number | null = null;
   let suppressInstrumentClickTimer: number | undefined;
   const instruments = () => props.session.instruments ?? [];
@@ -432,7 +434,9 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
 
   function moveWithKeyboard(event: KeyboardEvent, phrase: CanvasPhrase, index: number) {
     const directions: Record<string, CanvasPosition> = { ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 }, ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 } };
-    if (directions[event.key]) {
+    if (event.key === "F2" && props.onRenamePhrase) {
+      event.preventDefault(); event.stopPropagation(); startRename(phrase, index);
+    } else if (directions[event.key]) {
       event.preventDefault(); event.stopPropagation();
       const amount = event.shiftKey ? 20 : 4;
       const current = positionOf(phrase, index);
@@ -442,6 +446,20 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     } else if (event.key === " ") {
       event.preventDefault(); event.stopPropagation(); props.onAuditionPhrase(phrase.id);
     }
+  }
+
+  function startRename(phrase: CanvasPhrase, index: number) {
+    if (!props.onRenamePhrase) return;
+    setRenaming({ id: phrase.id, value: phraseTitle(phrase, index) });
+  }
+
+  function finishRename(id: number, commit: boolean) {
+    const active = renaming();
+    if (active?.id !== id) return;
+    setRenaming(null);
+    const name = active.value.trim();
+    if (commit && name) props.onRenamePhrase?.(id, name);
+    phraseElements.get(id)?.focus({ preventScroll: true });
   }
 
   function openPhrase(id: number) {
@@ -499,7 +517,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                   tabindex="0"
                   aria-label={`${phraseTitle(phrase(), index())}, ${phrase().notes.length} notes`}
                   onKeyDown={(event) => moveWithKeyboard(event, phrase(), index())}
-                  onDblClick={(event) => { if (!(event.target as Element).closest("button")) openPhrase(phrase().id); }}
+                  onDblClick={(event) => { if (!(event.target as Element).closest("button,input")) openPhrase(phrase().id); }}
                   onPointerDown={(event) => startMove(event, phrase(), index())}
                   onDragOver={(event) => { if (event.dataTransfer?.types.includes(INSTRUMENT_ID_MIME) || event.dataTransfer?.types.includes(INSTRUMENT_EXPRESSION_MIME)) { event.preventDefault(); event.stopPropagation(); setDropTarget(phrase().id); } }}
                   onDragLeave={() => setDropTarget(null)}
@@ -507,8 +525,27 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                 >
                   <header class="flex h-9 shrink-0 items-center gap-1.5 border-b border-(--color-border) px-2">
                     <span draggable={typeof PointerEvent === "undefined"} onDragStart={(event) => phraseDragStart(event, phrase().id)} class="cursor-grab text-(--color-text-muted) active:cursor-grabbing" title="Drag phrase"><UiIcon name="grip" size={13} /></span>
-                    <span class="min-w-0 flex-1 truncate text-xs font-semibold">{phraseTitle(phrase(), index())}</span>
+                    <Show when={renaming()?.id === phrase().id} fallback={
+                      <span class="min-w-0 flex-1 truncate text-xs font-semibold">{phraseTitle(phrase(), index())}</span>
+                    }>
+                      <input
+                        ref={(element) => queueMicrotask(() => { element.focus(); element.select(); })}
+                        class="h-6 min-w-0 flex-1 rounded border border-(--color-accent-bright) bg-black/20 px-1.5 text-xs font-semibold outline-none"
+                        aria-label={`Rename ${phraseTitle(phrase(), index())}`}
+                        value={renaming()!.value}
+                        onInput={(event) => setRenaming({ id: phrase().id, value: event.currentTarget.value })}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finishRename(phrase().id, true); }
+                          else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finishRename(phrase().id, false); }
+                        }}
+                        onBlur={() => finishRename(phrase().id, true)}
+                        onDblClick={(event) => event.stopPropagation()}
+                      />
+                    </Show>
                     <Show when={links() > 0}><span class="font-mono text-[9px] tabular text-(--color-text-muted)" title={`${links()} linked arrangement placement${links() === 1 ? "" : "s"}`}>↗{links()}</span></Show>
+                    <Show when={props.onRenamePhrase && renaming()?.id !== phrase().id}>
+                      <button class="grid h-5 w-5 place-items-center rounded font-mono text-[8px] text-(--color-text-muted) opacity-0 hover:bg-white/7 hover:text-(--color-text) group-hover:opacity-100 group-focus-within:opacity-100" aria-label={`Rename ${phraseTitle(phrase(), index())}`} title="Rename (F2)" onClick={() => startRename(phrase(), index())}>Aa</button>
+                    </Show>
                   </header>
                   <div class="flex-1 px-2 pt-1 text-(--color-accent-bright)"><MiniNotes notes={phrase().notes} length={phrase().length_beats} /></div>
                   <footer class="flex h-8 shrink-0 items-center border-t border-(--color-border) px-1.5">

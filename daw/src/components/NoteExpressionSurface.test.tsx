@@ -178,6 +178,16 @@ describe("NoteExpressionSurface", () => {
     expect(notes()).toEqual(originals);
   });
 
+  it("makes motion constant without silently increasing its depth", async () => {
+    const source = { ...makeNote(), expression: { vibrato: { rate: { kind: "hz" as const, value: 5 }, depth: { from: 0, to: 8, curve: "linear" as const } } } };
+    const { notes } = renderSurface([source], "vibrato");
+    await fireEvent.click(screen.getByRole("button", { name: "Constant" }));
+    expect(notes()[0].expression?.vibrato?.depth.from).toBe(8);
+    expect(notes()[0].expression?.vibrato?.depth.to).toBe(8);
+    await fireEvent.click(screen.getByRole("button", { name: "Swell" }));
+    expect(notes()[0].expression?.vibrato?.depth.points?.[1].value).toBe(8);
+  });
+
   it("edits velocity with a horizontal captured handle", () => {
     const { notes, svg } = renderSurface([makeNote(), makeNote(64)], "velocity");
     screen.getByRole("slider", { name: "Velocity" }).dispatchEvent(pointer("pointerdown", 315.2, 42));

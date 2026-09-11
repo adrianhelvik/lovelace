@@ -348,6 +348,10 @@ export function placePhrase(
 ): { session: Session; trackId?: number; clipId?: number } {
   const phrase = session.patterns?.find(({ id }) => id === phraseId);
   if (!phrase) return { session };
+  if (options.trackId != null) {
+    const target = session.tracks.find(({ id }) => id === options.trackId);
+    if (!target || target.locked || target.is_group) return { session };
+  }
   const instrument = session.instruments?.find(({ id }) => id === phrase.instrument_id);
   let trackId = options.trackId;
   let tracks = session.tracks;

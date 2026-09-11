@@ -61,6 +61,8 @@ interface Props {
   /** Browser-sidebar dropped a pattern JSON on this clip. App resolves the
    *  resize confirmation. */
   onDropPattern?: (clipId: number, patternJson: string) => void;
+  /** Assign a dropped shared/global sound directly to this placement. */
+  onDropInstrument?: (instrument: { id?: number; expression: string }) => void;
   /** When true, the playhead is currently inside this clip's bar range — the
    *  clip glows with an accent ring so the user can see which clip is
    *  actually sounding right now. Cosmetic. */
@@ -374,13 +376,28 @@ export default function Clip(props: Props): JSX.Element {
         if (e.dataTransfer?.types.includes("application/x-lovelace-pattern")) {
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
+        } else if (!props.locked && e.dataTransfer?.types.includes("application/x-lovelace-instrument")) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "copy";
         }
       }}
       onDrop={(e) => {
         const json = e.dataTransfer?.getData("application/x-lovelace-pattern");
-        if (!json) return;
+        if (json) {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onDropPattern?.(props.clip.id, json);
+          return;
+        }
+        if (props.locked) return;
+        const expression = e.dataTransfer?.getData("application/x-lovelace-instrument");
+        if (!expression || !props.onDropInstrument) return;
+        const rawId = e.dataTransfer?.getData("application/x-lovelace-instrument-id");
+        const id = rawId !== "" && Number.isFinite(Number(rawId)) ? Number(rawId) : undefined;
         e.preventDefault();
-        props.onDropPattern?.(props.clip.id, json);
+        e.stopPropagation();
+        props.onDropInstrument({ id, expression });
       }}
       title={(() => {
         // Hover tooltip — show the clip's content summary alongside the

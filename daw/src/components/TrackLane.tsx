@@ -64,6 +64,10 @@ interface Props {
   onSelectClip: (clipId: number, additive: boolean) => void;
   onOpenClip: (clipId: number) => void;
   onDropInstrument?: (expression: string) => void;
+  /** Create a phrase placement from a sound dropped on empty timeline space. */
+  onDropInstrumentAt?: (instrument: { id?: number; expression: string }, trackId: number, startBars: number) => void;
+  /** Assign a sound dropped directly on an existing clip. */
+  onDropInstrumentOnClip?: (instrument: { id?: number; expression: string }, clipId: number) => void;
   onDropEffect?: (kind: string) => void;
   onDropEffectChain?: (json: string) => void;
   onPlacePhrase?: (phraseId: number, trackId: number, startBars: number) => void;
@@ -118,7 +122,18 @@ export default function TrackLane(props: Props): JSX.Element {
     const effect = data.getData(assetTypes[1]);
     const chain = data.getData(assetTypes[2]);
     const phraseId = Number(data.getData(assetTypes[3]));
-    if (instrument) props.onDropInstrument?.(instrument);
+    if (instrument) {
+      if (props.track.locked) return;
+      const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+      const bars = Math.max(0, (event.clientX - rect.left) / (props.beatsPerBar * props.pixelsPerBeat));
+      const rawId = data.getData("application/x-lovelace-instrument-id");
+      const id = rawId !== "" && Number.isFinite(Number(rawId)) ? Number(rawId) : undefined;
+      if (props.onDropInstrumentAt) {
+        props.onDropInstrumentAt({ id, expression: instrument }, props.track.id, snapToGrid(bars, props.clipSnapBars));
+      } else {
+        props.onDropInstrument?.(instrument);
+      }
+    }
     else if (effect) props.onDropEffect?.(effect);
     else if (chain) props.onDropEffectChain?.(chain);
     else if (phraseId) {
@@ -264,6 +279,7 @@ export default function TrackLane(props: Props): JSX.Element {
                 onResize={props.onResizeClip}
                 onResizeLeft={props.onResizeClipLeft}
                 onDropPattern={props.onDropPattern}
+                onDropInstrument={props.onDropInstrumentOnClip ? (instrument) => props.onDropInstrumentOnClip?.(instrument, clip.id) : undefined}
                 samplePeaks={clip.audio ? props.clipPeaks?.(clip.id) : props.samplePeaks}
                 sampleWindow={clip.audio ? props.clipWindow?.(clip.id) : undefined}
               />

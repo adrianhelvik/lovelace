@@ -147,6 +147,10 @@ interface Props {
   followPlayhead: boolean;
   /** Browser sidebar dropped an instrument expression on a track header. */
   onDropInstrument: (trackId: number, expression: string) => void;
+  /** Sound dropped on empty arrangement space: create and place a phrase. */
+  onDropInstrumentAt?: (instrument: { id?: number; expression: string }, trackId: number, startBars: number) => void;
+  /** Sound dropped on a clip: assign it to that clip's phrase. */
+  onDropInstrumentOnClip?: (instrument: { id?: number; expression: string }, clipId: number) => void;
   /** Browser sidebar dropped an effect kind on a track header (append). */
   onDropEffect: (trackId: number, effectKind: string) => void;
   /** Browser sidebar dropped a whole effect-chain JSON on a track header. */
@@ -611,6 +615,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         onSelectClip={props.onSelectClip}
                         onOpenClip={props.onOpenClip}
                         onDropInstrument={(expression) => props.onDropInstrument(track().id, expression)}
+                        onDropInstrumentAt={props.onDropInstrumentAt}
+                        onDropInstrumentOnClip={props.onDropInstrumentOnClip}
                         onDropEffect={(kind) => props.onDropEffect(track().id, kind)}
                         onDropEffectChain={(json) => props.onDropEffectChain(track().id, json)}
                         onPlacePhrase={props.onPlacePhrase}
