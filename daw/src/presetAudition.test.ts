@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { prepareEffectAudition, preparePresetAudition } from "./presetAudition";
+import { prepareEffectAudition, preparePresetAudition, prepareStandalonePresetAudition } from "./presetAudition";
 import type { Session } from "./types";
 
 const session: Session = {
@@ -33,6 +33,17 @@ const session: Session = {
 };
 
 describe("preset audition isolation", () => {
+  it("auditions without a destination or song state and creates a fresh scratch voice", () => {
+    const first = prepareStandalonePresetAudition("sine(@pitch)");
+    first.session.tracks[0]!.muted = true;
+    const next = prepareStandalonePresetAudition("saw(@pitch)");
+    expect(next.session.tracks).toHaveLength(1);
+    expect(next.session.tracks[0]!.id).toBe(1);
+    expect(next.session.tracks[0]!.muted).toBeUndefined();
+    expect(next.session.tracks[0]!.instrument).toBe("saw(@pitch)");
+    expect(next.notes.length).toBeGreaterThan(0);
+    expect(next.session.tracks[0]!.clips).toEqual([]);
+  });
   it("prepares the candidate against real track material without mutating the project", () => {
     const audition = preparePresetAudition(session, 1, "square(@pitch)");
 

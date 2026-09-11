@@ -68,6 +68,7 @@ import {
   type EffectAudition,
   prepareEffectAudition,
   preparePresetAudition,
+  prepareStandalonePresetAudition,
 } from "./presetAudition";
 import {
   createLaceSourceDocument,
@@ -7875,6 +7876,16 @@ export default function App() {
                   handleSelectTrack(trackId, false, false);
                 }}
                 onAuditionPreset={auditionPreset}
+                onAuditionStandalonePreset={(expression) => {
+                  void playBrowserAudition(prepareStandalonePresetAudition(expression), 1);
+                }}
+                onCreatePhraseFromPreset={(expression) => {
+                  const project = workspace.project();
+                  if (!project) return;
+                  const items = [...project.patterns, ...project.songs];
+                  dropCanvasInstrument(expression, { x: 52,
+                    y: Math.max(20, ...items.map((item) => (item.canvas_position?.y ?? 0) + 180)) });
+                }}
                 onApplyPreset={(trackId, expression) =>
                   handleChangeInstrument(trackId, expression)
                 }

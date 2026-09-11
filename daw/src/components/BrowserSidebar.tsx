@@ -32,6 +32,11 @@ interface Props {
   onAuditionPreset: (trackId: number, expression: string) => void;
   /** Commit an auditioned preset as one undoable edit. */
   onApplyPreset: (trackId: number, expression: string) => void;
+  /** Preview a sound without an existing track. Paired with
+   * `onCreatePhraseFromPreset` to expose the New melody destination. */
+  onAuditionStandalonePreset?: (expression: string) => void;
+  /** Create a new phrase only after the standalone preview is accepted. */
+  onCreatePhraseFromPreset?: (expression: string, name: string) => void;
   /** Audition effects through an isolated candidate chain. */
   onAuditionEffects: (trackId: number, effects: EffectSpec[]) => void;
   /** Commit previewed effects as one undoable chain edit. */
@@ -73,7 +78,7 @@ const SUGGESTED_CATEGORY = "Suggested sounds";
 
 interface AuditionedInstrument {
   kind: "instrument";
-  trackId: number;
+  trackId: number | null;
   name: string;
   expression: string;
 }
@@ -235,9 +240,15 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     return null;
   });
 
-  const targetTrackName = () =>
-    props.tracks.find((track) => track.id === auditionedChoice()?.trackId)
-      ?.name ?? "track";
+  const standaloneAvailable = () =>
+    props.onAuditionStandalonePreset != null &&
+    props.onCreatePhraseFromPreset != null;
+
+  const targetTrackName = () => {
+    const choice = auditionedChoice();
+    if (choice?.kind === "instrument" && choice.trackId == null) return "New melody";
+    return props.tracks.find((track) => track.id === choice?.trackId)?.name ?? "track";
+  };
 
   function auditionMessage(choice: AuditionedChoice): string | undefined {
     if (choice.kind === "effects" && choice.previewKind === "audio") {
@@ -250,7 +261,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   }
 
   function auditionAcceptLabel(choice: AuditionedChoice): string {
-    if (choice.kind === "instrument") return "Use sound";
+    if (choice.kind === "instrument") return choice.trackId == null ? "Create melody" : "Use sound";
     return choice.kind === "effects" ? choice.acceptLabel : "Use pattern";
   }
 
@@ -275,7 +286,18 @@ export default function BrowserSidebar(props: Props): JSX.Element {
 
   function auditionInstrument(preset: InstrumentPreset) {
     const id = effectiveTargetId();
-    if (id == null || !canPreviewNotes(id)) return;
+    if (id == null) {
+      if (!standaloneAvailable()) return;
+      setAuditionedChoice({
+        kind: "instrument",
+        trackId: null,
+        name: preset.name,
+        expression: preset.expression,
+      });
+      props.onAuditionStandalonePreset!(preset.expression);
+      return;
+    }
+    if (!canPreviewNotes(id)) return;
     setAuditionedChoice({
       kind: "instrument",
       trackId: id,
@@ -297,7 +319,11 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     props.onStopBrowserAudition();
     setAuditionedChoice(null);
     if (current.kind === "instrument") {
-      props.onApplyPreset(current.trackId, current.expression);
+      if (current.trackId == null) {
+        props.onCreatePhraseFromPreset?.(current.expression, current.name);
+      } else {
+        props.onApplyPreset(current.trackId, current.expression);
+      }
     } else if (current.kind === "effects") {
       props.onApplyEffects(current.trackId, structuredClone(current.effects));
     } else {
@@ -591,9 +617,9 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             stopAudition();
             props.onChangeTarget(v === "" ? null : Number(v));
           }}
-          disabled={props.tracks.length === 0}
+          disabled={props.tracks.length === 0 && !(tab() === "instruments" && standaloneAvailable())}
         >
-          <option value="">Track…</option>
+          <option value="">{tab() === "instruments" && standaloneAvailable() ? "New melody" : "Track…"}</option>
           <For each={props.tracks}>
             {(t) => <option value={t.id}>{t.name}</option>}
           </For>

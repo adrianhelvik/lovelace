@@ -17,6 +17,18 @@ export interface AudioEffectAudition {
 
 export type EffectAudition = PresetAudition | AudioEffectAudition;
 
+/** A scratch voice, independent of song routing, mute/solo and shared sounds. */
+export function prepareStandalonePresetAudition(instrument: string): PresetAudition {
+  return {
+    kind: "notes",
+    session: { bpm: 120, time_signature: [4, 4], master_volume: 1,
+      tracks: [{ id: 1, name: "Sound preview", instrument, clips: [] }] },
+    notes: [{ pitch: 60, start_beats: 0, length_beats: 1.5, velocity: 0.75 }],
+    maxBeats: 4,
+    fallbackPitch: 60,
+  };
+}
+
 function trackPhrase(track: Track, beatsPerBar: number) {
   const clip = [...track.clips]
     .filter((candidate) => candidate.audio == null)

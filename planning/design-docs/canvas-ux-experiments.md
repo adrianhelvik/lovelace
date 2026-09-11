@@ -50,3 +50,17 @@ Verified in the rendered app at a narrow 779px viewport: named pointer palette i
 Validation: 626 frontend tests across 69 files, TypeScript typecheck, production build, and diff whitespace checks pass. Existing bundle-size warning remains. No Rust changes in this experiment.
 
 Next opportunities need separate evidence: overlapping card layout, larger-project navigation, and reducing the application bundle. Keep the stable musical-document architecture; do not conflate these UX experiments with language/storage parity work.
+
+## Follow-up: sound before destination — 2026-09-12
+
+Removed the assumption that auditioning an instrument needs an existing track.
+The browser's null instrument destination is now New melody: click or use the
+keyboard to preview a scratch voice; explicitly accept to create a global sound
+and phrase and open it. Scratch preview uses its own session with no song
+routing, mute/solo, or shared state. Existing target-track audition is retained;
+effects and patterns still require their existing explicit destinations.
+
+Browser verification: Soft Pad could be selected without a track, Create melody
+opened Phrase 14, and no placement was required. Actual audio is unavailable in
+the browser's non-Tauri environment. 637 frontend tests, typecheck and production
+build pass, including scratch isolation and preview/accept/cancel boundaries.
