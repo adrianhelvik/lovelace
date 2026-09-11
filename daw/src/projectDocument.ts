@@ -57,6 +57,14 @@ function refreshPlacementCaches(session: Session): Session {
 
 export function migrateSessionToProject(legacySession: Session): ProjectDocument {
   const session = normalizePhraseWorkspace(legacySession);
+  const phrasePositions = (session.patterns ?? []).map((phrase, index) => phrase.canvas_position ?? {
+    x: 52 + (index % 4) * 236,
+    y: 48 + Math.floor(index / 4) * 154,
+  });
+  const songCanvasPosition = phrasePositions.length === 0 ? { x: 0, y: 0 } : {
+    x: Math.min(...phrasePositions.map(({ x }) => x)),
+    y: Math.max(...phrasePositions.map(({ y }) => y + 126)) + 28,
+  };
   return {
     schema_version: 2,
     title: session.title,
@@ -66,7 +74,7 @@ export function migrateSessionToProject(legacySession: Session): ProjectDocument
     instruments: session.instruments ?? [],
     imports: session.imports ?? [],
     graph_synths: session.graph_synths ?? [],
-    songs: [songFromSession(session, 1, songName(session), { x: 0, y: 0 })],
+    songs: [songFromSession(session, 1, songName(session), songCanvasPosition)],
     next_song_id: 2,
   };
 }

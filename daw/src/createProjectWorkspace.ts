@@ -7,10 +7,7 @@ import type { ProjectDocument } from "./types";
 export function createProjectWorkspace() {
   const documents = createDocumentHistory<ProjectDocument>(null);
   const [selectedSong, setSelectedSong] = createSignal<number | null>(null);
-  const project = createMemo(() => {
-    const current = documents.session();
-    return current ? normalizeProjectDocument(current) : null;
-  });
+  const project = createMemo(() => documents.session());
   const activeSongId = createMemo(() => {
     const current = project();
     return current?.songs.some((song) => song.id === selectedSong()) ? selectedSong()! : current?.songs[0]?.id ?? null;
@@ -22,7 +19,9 @@ export function createProjectWorkspace() {
   });
   function editProject(edit: (current: ProjectDocument) => ProjectDocument, discrete = true) {
     if (discrete) documents.beginTransaction();
-    documents.setSession((current) => current ? edit(normalizeProjectDocument(current)) : current);
+    documents.setSession((current) => current
+      ? normalizeProjectDocument(edit(normalizeProjectDocument(current)))
+      : current);
   }
   function resetProject(next: ProjectDocument, songId?: number) {
     const normalized = normalizeProjectDocument(next);
@@ -42,13 +41,13 @@ export function createProjectWorkspace() {
       documents.setSession((current) => {
         if (!current || id == null) {
           const value = typeof next === "function" ? next(null) : next;
-          return value ? migrateSessionToProject(value) : null;
+          return value ? normalizeProjectDocument(migrateSessionToProject(value)) : null;
         }
         const normalized = normalizeProjectDocument(current);
         const before = projectSongSession(normalized, id)!;
         const after = typeof next === "function" ? next(before) : next;
         if (after === before) return current;
-        return after ? commitSongSession(normalized, id, after) : null;
+        return after ? normalizeProjectDocument(commitSongSession(normalized, id, after)) : null;
       });
     },
     resetSession(next) {
@@ -64,7 +63,11 @@ export function createProjectWorkspace() {
     markSaved: documents.markSaved,
     selectSong(id: number) {
       if (!project()?.songs.some((song) => song.id === id)) return false;
+      if (id === activeSongId()) return true;
       setSelectedSong(id);
+      // Navigation is not a document edit, but edits on opposite sides of a
+      // song switch must remain distinct undo steps even when made rapidly.
+      documents.beginTransaction();
       return true;
     },
   };

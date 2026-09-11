@@ -1,7 +1,8 @@
+import { migrateSessionToProject, normalizeProjectDocument } from "./projectDocument";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 
-import type { AutoPoint, EffectSpec, Note, Session } from "./types";
+import type { AutoPoint, EffectSpec, Note, ProjectDocument, Session } from "./types";
 import type { WavPeaks } from "./types";
 
 let cachedExtension: string | null = null;
@@ -168,7 +169,7 @@ export async function demoProject(): Promise<Session> {
  *  imported MIDI, and imported `.lace` scripts (all three produce a Session
  *  ready to load). The `.lace` import is lossy on concepts the Session can't
  *  model — see `lace_import.rs` on the Rust side. */
-export type OpenResult = { kind: "session"; session: Session; path: string | null };
+export type OpenResult = { kind: "project"; project: ProjectDocument; path: string | null };
 
 /** Show the open-file dialog and resolve the user's choice. */
 export async function openProject(): Promise<OpenResult | null> {
@@ -189,14 +190,14 @@ export async function openProject(): Promise<OpenResult | null> {
     // material, but the DAW edits a (lossy) snapshot of it. Round-tripping
     // back to the original `.lace` is not supported.
     const session = await invoke<Session>("import_lace", { path: result });
-    return { kind: "session", session, path: null };
+    return { kind: "project", project: migrateSessionToProject(session), path: null };
   }
   if (lower.endsWith(".mid") || lower.endsWith(".midi")) {
     const session = await invoke<Session>("import_midi", { path: result });
-    return { kind: "session", session, path: null };
+    return { kind: "project", project: migrateSessionToProject(session), path: null };
   }
-  const session = await invoke<Session>("open_project", { path: result });
-  return { kind: "session", session, path: result };
+  const project = await invoke<ProjectDocument>("open_project", { path: result });
+  return { kind: "project", project: normalizeProjectDocument(project), path: result };
 }
 
 /** Render a `.lace` file end-to-end and play it through the DAW's audio
@@ -206,7 +207,7 @@ export async function auditionLace(path: string): Promise<void> {
 }
 
 export async function saveProjectAs(
-  session: Session,
+  project: ProjectDocument,
 ): Promise<{ path: string } | null> {
   const ext = await projectExtension();
   const path = await saveDialog({
@@ -214,12 +215,12 @@ export async function saveProjectAs(
     filters: [{ name: "Lovelace DAW project", extensions: [ext] }],
   });
   if (!path) return null;
-  await invoke("save_project", { session, path });
+  await invoke("save_project", { project, path });
   return { path };
 }
 
-export async function saveProjectTo(session: Session, path: string): Promise<void> {
-  await invoke("save_project", { session, path });
+export async function saveProjectTo(project: ProjectDocument, path: string): Promise<void> {
+  await invoke("save_project", { project, path });
 }
 
 /** Bounce the session to a WAV file. When `range` is given (`[startBeat,
@@ -503,7 +504,7 @@ export async function pushRecent(path: string): Promise<string[] | null> {
 /** Open a project at a known path (no file dialog). Used by the recents menu. */
 export async function openProjectAt(
   path: string,
-): Promise<{ session: Session; path: string }> {
-  const session = await invoke<Session>("open_project", { path });
-  return { session, path };
+): Promise<{ project: ProjectDocument; path: string }> {
+  const project = await invoke<ProjectDocument>("open_project", { path });
+  return { project: normalizeProjectDocument(project), path };
 }

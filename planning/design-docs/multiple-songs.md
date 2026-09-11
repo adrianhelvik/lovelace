@@ -34,3 +34,13 @@ Navigation selects an active song separately from history: switching stops playb
 ## Boundaries
 
 This refactor enables multiple independently arranged songs in one project. It does not add concurrent multi-song playback, a second audio engine, cross-song bus routing, or a new synthesis identity system. Existing legacy import remains one-song import; a multi-song project must never be reduced to one song by an ordinary save or source edit.
+
+## Implemented and verified
+
+The canonical boundary is implemented in `projectDocument.ts`, `createProjectWorkspace.ts`, and native `project_document.rs`. History stores normalized project objects, so asynchronous saves mark precisely the captured document. Source application uses `importSongSession`: imported identities are remapped, shared dependencies merged, and incompatible named dependencies rejected before mutation.
+
+`createSongNavigation` serializes stopping, selection, local UI cleanup, and loop restoration. Rapid history steps remain distinct; explicit navigation resolves to the latest requested song. Loop authoring now updates the document first, rather than copying transport state into snapshots. File-picker mutations check their original song scope before committing.
+
+Song cards share the phrase canvas, including movement, inline naming, fit bounds, explicit phrase/instrument drops, and visible creation. Shared-phrase placement counts span every song. Existing v2 positions remain user-authored; legacy migration places songs below phrase cards.
+
+Verification includes native v1/v2 persistence and recovery tests, project/store/navigation/import regressions, canvas interaction tests, and browser creation, naming, phrase and instrument drops, independent tempo/arrangement switching, and multi-song recovery. Render and export continue to take the selected song projection; playback is one song at a time.

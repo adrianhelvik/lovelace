@@ -71,6 +71,23 @@ fn metronome_level() -> f64 { 0.5 }
 impl From<Session> for ProjectDocument {
     fn from(session: Session) -> Self {
         let name = session.preserved.song_name.clone().or_else(|| session.title.clone()).unwrap_or_else(|| "Song 1".into());
+        // Mirror the frontend's normalized phrase grid without manufacturing
+        // shared definitions here: each standalone legacy clip will get a card.
+        let mut positions = session.patterns.iter().enumerate().map(|(index, pattern)| {
+            pattern.canvas_position.clone().unwrap_or(CanvasPosition {
+                x: (index % 4) as f64 * 240.0, y: (index / 4) as f64 * 160.0,
+            })
+        }).collect::<Vec<_>>();
+        for clip in session.tracks.iter().flat_map(|track| &track.clips) {
+            if clip.pattern_id.is_some_and(|id| session.patterns.iter().any(|pattern| pattern.id == id)) { continue; }
+            let index = positions.len();
+            positions.push(CanvasPosition { x: (index % 4) as f64 * 240.0, y: (index / 4) as f64 * 160.0 });
+        }
+        let canvas_position = if positions.is_empty() { CanvasPosition { x: 0.0, y: 0.0 } }
+            else { CanvasPosition {
+                x: positions.iter().map(|position| position.x).fold(f64::INFINITY, f64::min),
+                y: positions.iter().map(|position| position.y + 126.0).fold(f64::NEG_INFINITY, f64::max) + 28.0,
+            } };
         Self {
             schema_version: 2, next_song_id: 2,
             patterns: session.patterns,
@@ -80,7 +97,7 @@ impl From<Session> for ProjectDocument {
             title: session.title,
             author: session.author,
             notes: session.notes,
-            songs: vec![SongDocument { id: 1, name, canvas_position: CanvasPosition { x: 0.0, y: 0.0 },
+            songs: vec![SongDocument { id: 1, name, canvas_position,
                 bpm: session.bpm,
                 time_signature: session.time_signature,
                 tracks: session.tracks,
@@ -181,6 +198,26 @@ impl ProjectDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_song_is_below_explicit_and_future_phrase_cards() {
+        let mut session = crate::project::blank_session();
+        let empty = ProjectDocument::from(session.clone());
+        assert_eq!(empty.songs[0].canvas_position.y, 0.0);
+        session.patterns = vec![Pattern { id: 1, canvas_position: Some(CanvasPosition { x: 30.0, y: 400.0 }), ..Default::default() }];
+        let positioned = ProjectDocument::from(session);
+        assert_eq!(positioned.songs[0].canvas_position.x, 30.0);
+        assert_eq!(positioned.songs[0].canvas_position.y, 554.0);
+        let mut raw = crate::project::default_session();
+        raw.patterns.clear();
+        for clip in raw.tracks.iter_mut().flat_map(|track| &mut track.clips) { clip.pattern_id = None; }
+        let count = raw.tracks.iter().map(|track| track.clips.len()).sum::<usize>();
+        let migrated = ProjectDocument::from(raw);
+        assert_eq!(migrated.songs[0].canvas_position.y, ((count - 1) / 4) as f64 * 160.0 + 154.0);
+        let saved = serde_json::to_value(&positioned).unwrap();
+        let loaded: ProjectDocument = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.songs[0].canvas_position.y, 554.0);
+    }
 
     #[test]
     fn legacy_projection_preserves_every_session_field() {

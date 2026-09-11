@@ -35,12 +35,22 @@ describe("ProjectDocument", () => {
     const project = migrateSessionToProject(legacy);
     expect(project).toMatchObject({ schema_version: 2, title: "Album", author: "Ada", next_song_id: 2 });
     expect(project.songs).toHaveLength(1);
-    expect(project.songs[0]).toMatchObject({ id: 1, name: "Opening", canvas_position: { x: 0, y: 0 }, bpm: 98, time_signature: [3, 4] });
+    expect(project.songs[0]).toMatchObject({ id: 1, name: "Opening", canvas_position: { x: 0, y: 154 }, bpm: 98, time_signature: [3, 4] });
     expect(project.songs[0].effect_chains).toEqual(legacy.effect_chains);
     expect(project.songs[0].preserved).toEqual(legacy.preserved);
     expect(project.imports).toEqual(legacy.imports);
     expect(project.graph_synths).toEqual(legacy.graph_synths);
     expect(project).not.toHaveProperty("tracks");
+  });
+
+  it("places a migrated song below legacy phrases without rewriting explicit project positions", () => {
+    const migrated = migrateSessionToProject({
+      ...legacy,
+      patterns: [{ id: 20, name: "High", notes: [], length_beats: 4, canvas_position: { x: 80, y: 300 } }],
+    });
+    expect(migrated.songs[0].canvas_position).toEqual({ x: 80, y: 454 });
+    const explicit = { ...migrated, songs: [{ ...migrated.songs[0], canvas_position: { x: 0, y: 0 } }] };
+    expect(normalizeProjectDocument(explicit).songs[0].canvas_position).toEqual({ x: 0, y: 0 });
   });
 
   it("projects and commits shared phrase authority while keeping other songs local", () => {

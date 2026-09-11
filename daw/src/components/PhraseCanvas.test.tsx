@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Session } from "../types";
+import type { ProjectDocument, Session } from "../types";
 import PhraseCanvas, { INSTRUMENT_ID_MIME, PHRASE_MIME, type PhraseCanvasProps } from "./PhraseCanvas";
 
 afterEach(cleanup);
@@ -60,6 +60,17 @@ function setup(overrides: Partial<PhraseCanvasProps> = {}) {
   const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
   vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ left: 196, top: 0, right: 796, bottom: 400, width: 600, height: 400, x: 196, y: 0, toJSON: () => ({}) });
   return { ...result, calls, canvas };
+}
+
+function projectWithSongs(): ProjectDocument {
+  return {
+    schema_version: 2,
+    patterns: [], instruments: [], imports: [], graph_synths: [], next_song_id: 3,
+    songs: [
+      { id: 1, name: "First Light", canvas_position: { x: 300, y: 40 }, bpm: 120, time_signature: [4, 4], tracks: [{ id: 11, name: "Lead", instrument: "sine()", clips: [{ id: 31, start_bars: 1, length_bars: 2, notes: [], pattern_id: 7 }] }] },
+      { id: 2, name: "After Dark", canvas_position: { x: 580, y: 190 }, bpm: 96, time_signature: [4, 4], tracks: [{ id: 12, name: "Bass", instrument: "sine()", clips: [{ id: 32, start_bars: 0, length_bars: 1, notes: [], pattern_id: 7 }] }] },
+    ],
+  };
 }
 
 describe("PhraseCanvas", () => {
@@ -401,6 +412,87 @@ describe("PhraseCanvas", () => {
     window.dispatchEvent(pointer("pointerup", 260, 80));
     expect(calls.move).not.toHaveBeenCalled();
     expect(calls.outside).not.toHaveBeenCalled();
+  });
+
+  it("renders project songs in the world and opens the explicit song", () => {
+    const open = vi.fn();
+    const { getByLabelText, container } = setup({ project: projectWithSongs(), activeSongId: 2, onOpenSong: open });
+    const first = getByLabelText("First Light, song") as HTMLElement;
+    const second = getByLabelText("After Dark, song") as HTMLElement;
+    expect(first.dataset.songDrop).toBe("1");
+    expect(first.style.left).toBe("300px");
+    expect(first.querySelectorAll("span.absolute")).toHaveLength(1);
+    expect(second.className).toContain("border-[#7aa7ff]");
+    expect(getByLabelText("Night Figure, 1 notes").textContent).toContain("↗2");
+    fireEvent.click(getByLabelText("Open First Light"));
+    fireEvent.keyDown(second, { key: "Enter" });
+    expect(open.mock.calls).toEqual([[1], [2]]);
+    expect(container.querySelector("[data-song-drop='2']")).toBe(second);
+  });
+
+  it("renames and moves song cards with one commit and Escape cancellation", async () => {
+    const rename = vi.fn(); const moveSong = vi.fn();
+    const { getByLabelText } = setup({ project: projectWithSongs(), onRenameSong: rename, onMoveSong: moveSong });
+    const card = getByLabelText("First Light, song");
+    fireEvent.keyDown(card, { key: "F2" });
+    const input = getByLabelText("Rename song First Light") as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: "  Blue Hour  " } });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    expect(rename).toHaveBeenCalledWith(1, "Blue Hour");
+
+    const grip = getByLabelText("Move First Light");
+    grip.dispatchEvent(pointer("pointerdown", 500, 50));
+    window.dispatchEvent(pointer("pointermove", 540, 80));
+    window.dispatchEvent(pointer("pointerup", 540, 80));
+    expect(moveSong).toHaveBeenCalledOnce();
+    expect(moveSong).toHaveBeenCalledWith(1, { x: 340, y: 70 });
+    moveSong.mockClear();
+    grip.dispatchEvent(pointer("pointerdown", 500, 50));
+    window.dispatchEvent(pointer("pointermove", 550, 90));
+    fireEvent.keyDown(window, { key: "Escape" });
+    window.dispatchEvent(pointer("pointerup", 550, 90));
+    expect(moveSong).not.toHaveBeenCalled();
+  });
+
+  it("routes phrase, shelf instrument, and library expression drops to the hovered song", () => {
+    const place = vi.fn(); const dropInstrument = vi.fn();
+    const registration = { handler: null as ((expression: string, x: number, y: number) => boolean) | null };
+    const { getByLabelText } = setup({
+      project: projectWithSongs(), onPlacePhraseInSong: place, onDropInstrumentInSong: dropInstrument,
+      onRegisterInstrumentDrop: (handler) => { registration.handler = handler; },
+    });
+    const song = getByLabelText("First Light, song") as HTMLElement;
+    const originalElementFromPoint = document.elementFromPoint;
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => song });
+
+    getByLabelText("Night Figure, 1 notes").dispatchEvent(pointer("pointerdown", 230, 40));
+    window.dispatchEvent(pointer("pointermove", 520, 80));
+    window.dispatchEvent(pointer("pointerup", 520, 80));
+    expect(place).toHaveBeenCalledWith(7, 1);
+
+    const row = getByLabelText("Project instruments").querySelector<HTMLElement>("[data-instrument-id]")!;
+    row.dispatchEvent(pointer("pointerdown", 80, 40));
+    window.dispatchEvent(pointer("pointermove", 520, 80));
+    window.dispatchEvent(pointer("pointerup", 520, 80));
+    expect(dropInstrument).toHaveBeenCalledWith({ id: 2 }, 1);
+    expect(registration.handler?.("saw(@pitch)", 520, 80)).toBe(true);
+    expect(dropInstrument).toHaveBeenCalledWith({ expression: "saw(@pitch)" }, 1);
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: originalElementFromPoint });
+  });
+
+  it("creates a song in visible free space and fits distant song bounds", () => {
+    const createSong = vi.fn();
+    const project = projectWithSongs();
+    project.songs[1] = { ...project.songs[1], canvas_position: { x: 1180, y: 640 } };
+    const { getByLabelText, canvas } = setup({ project, onCreateSong: createSong });
+    fireEvent.click(getByLabelText("Create song in view"));
+    expect(createSong).toHaveBeenCalledOnce();
+    const position = createSong.mock.calls[0][0];
+    expect(position.x).toBeGreaterThanOrEqual(0);
+    expect(position.y).toBeGreaterThanOrEqual(0);
+    fireEvent.click(getByLabelText("Fit all phrases"));
+    const world = canvas.querySelector<HTMLElement>(".origin-top-left")!;
+    expect(world.style.transform).toMatch(/scale\(0\.[1-9]/);
   });
 
 });

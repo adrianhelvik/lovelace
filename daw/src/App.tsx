@@ -1,12 +1,16 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, untrack } from "solid-js";
 import { isTauri } from "@tauri-apps/api/core";
 
-import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, Session, TempoChange, Track, WavPeaks } from "./types";
+import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, ProjectDocument, Session, TempoChange, Track, WavPeaks } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createTrackMeters } from "./trackMeters";
-import { createSessionHistory } from "./history";
+import { createSongNavigation } from "./createSongNavigation";
+import { createProjectWorkspace } from "./createProjectWorkspace";
+import { commitSongSession, createSong, renameSong, moveSong, projectSongSession } from "./projectDocument";
+import { importSongSession } from "./songImport";
+import { recoverySession } from "./recovery";
 import { createDebouncer, createSwapScheduler } from "./liveEdit";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, MIN_CLIP_BARS, snapToGrid } from "./snap";
@@ -112,7 +116,7 @@ import TransportBar from "./components/TransportBar";
 import SelectionBar from "./components/SelectionBar";
 import Arrangement from "./components/Arrangement";
 import PhraseCanvas from "./components/PhraseCanvas";
-import SongDock from "./components/SongDock";
+
 import { createPhrasePlayback } from "./phrasePlayback";
 import UiIcon from "./components/UiIcon";
 import { reconcilePhraseEdits } from "./phraseReconcile";
@@ -204,7 +208,8 @@ const DEFAULT_INSTRUMENTS = [
 ];
 
 export default function App() {
-  const history = createSessionHistory(null);
+  const workspace = createProjectWorkspace();
+  const history = workspace.history;
   // Normalize for display without making a freshly opened project dirty.
   const session = createMemo(() => {
     const current = history.session();
@@ -398,11 +403,12 @@ export default function App() {
       if (!current || pendingRecovery() != null) return;
       recoveryWriter.schedule(
         recoveryDraft(
-          sessionWithLoopRegion(current),
+          projectSnapshot(current),
           projectPath(),
           sourceDraftState(),
           Date.now(),
-          draft,
+          { ...draft, target_song_id: workspace.activeSongId()! },
+          workspace.activeSongId()!,
         ),
       );
       await recoveryWriter.flush();
@@ -837,6 +843,7 @@ export default function App() {
    *  was. If a capture is already running, stops it and drops the resulting
    *  WAV onto the armed track as an audio clip. */
   async function handleToggleRecord() {
+    if (songNavigation.isTransitioning()) return;
     const s = session();
     if (!s) return;
     if (recording()) {
@@ -1419,26 +1426,23 @@ export default function App() {
     }
   }
 
-  /** Snapshot the transport's current loop bracket back into a `Session` for
-   *  saving. Returns the session unchanged when the loop is identical to
-   *  what's already on it (so the file's modification time doesn't churn on
-   *  save when nothing about the loop changed). */
-  function sessionWithLoopRegion(s: Session): Session {
-    const region = transport.loopRegion();
-    const next: import("./types").LoopRegion | undefined =
-      region != null
-        ? { start_beats: region[0], end_beats: region[1], enabled: transport.loopEnabled() }
-        : undefined;
-    const cur = s.loop_region;
-    const same =
-      (cur == null && next == null) ||
-      (cur != null &&
-        next != null &&
-        Math.abs(cur.start_beats - next.start_beats) < 1e-9 &&
-        Math.abs(cur.end_beats - next.end_beats) < 1e-9 &&
-        cur.enabled === next.enabled);
-    return same ? s : { ...s, loop_region: next };
+  // Song loop state is authored in the document; the transport only mirrors it.
+  function setSongLoop(start: number, end: number, tempo: number) {
+    setSession((current) => current ? { ...current, loop_region: { start_beats: start, end_beats: end, enabled: true } } : current);
+    return transport.setLoopRegion(start, end, tempo);
   }
+  function toggleSongLoop(tempo: number) {
+    const loop = session()?.loop_region;
+    if (!loop) return Promise.resolve();
+    setSession((current) => current ? { ...current, loop_region: { ...loop, enabled: !loop.enabled } } : current);
+    return transport.toggleLoop(tempo);
+  }
+  function clearSongLoop(tempo: number) {
+    setSession((current) => current ? { ...current, loop_region: undefined } : current);
+    return transport.clearLoop(tempo);
+  }
+  function projectSnapshot(_current: Session): ProjectDocument { return workspace.project()!; }
+  function captureProjectForSave(_current: Session): ProjectDocument { return workspace.project()!; }
 
   async function publishRecoverySnapshot(
     current: Session,
@@ -1447,11 +1451,12 @@ export default function App() {
   ) {
     recoveryWriter.schedule(
       recoveryDraft(
-        sessionWithLoopRegion(current),
+        projectSnapshot(current),
         projectPath(),
         sourceDraftState(),
         Date.now(),
         recordingDraft,
+        workspace.activeSongId()!,
       ),
     );
     await recoveryWriter.flush();
@@ -1482,11 +1487,12 @@ export default function App() {
     }
     recoveryWriter.schedule(
       recoveryDraft(
-        sessionWithLoopRegion(current),
+        projectSnapshot(current),
         projectPath(),
         sourceDraft,
         Date.now(),
         recordingDraft,
+        workspace.activeSongId()!,
       ),
     );
   });
@@ -1603,9 +1609,9 @@ export default function App() {
       setSelectedPhraseId(null);
       setEditorTarget(null);
       stopBrowserAudition();
-      history.resetSession(result.session);
+      workspace.resetProject(result.project);
       setProjectPath(result.path);
-      await restoreLoopFromSession(result.session);
+      await restoreLoopFromSession(session()!);
     } catch {
       // Stale / missing file — leave the blank project and let the user re-pick.
     }
@@ -1636,7 +1642,7 @@ export default function App() {
     // complete snapshot.
     try {
       const saved = await openProjectAt(draft.project_path);
-      if (JSON.stringify(saved.session) === JSON.stringify(draft.session)) {
+      if (JSON.stringify(saved.project) === JSON.stringify(draft.project)) {
         await recoveryWriter.clear();
         return null;
       }
@@ -1652,7 +1658,8 @@ export default function App() {
     if (!draft || recoveryBusy()) return;
     setRecoveryBusy(true);
     try {
-      let recoveredSession = draft.session;
+      let recoveredProject = draft.project;
+      let recoveredSession = recoverySession(draft);
       let recoveredAudioSeconds: number | null = null;
       const interruptedRecording = draft.recording_draft;
       if (interruptedRecording) {
@@ -1661,8 +1668,11 @@ export default function App() {
           interruptedRecording.start_beat,
           projectDir(draft.project_path),
         );
+        const recordingSongId = interruptedRecording.target_song_id ?? draft.active_song_id;
+        const recordingSession = projectSongSession(draft.project, recordingSongId);
+        if (!recordingSession) throw new Error("Recording song is missing");
         const attached = attachRecoveredRecording(
-          recoveredSession,
+          recordingSession,
           interruptedRecording.target_track_id,
           result,
         );
@@ -1671,17 +1681,19 @@ export default function App() {
             `recording target track ${interruptedRecording.target_track_id} is missing`,
           );
         }
-        recoveredSession = attached.session;
+        recoveredProject = commitSongSession(recoveredProject, recordingSongId, attached.session);
+        recoveredSession = projectSongSession(recoveredProject, draft.active_song_id)!;
         recoveredAudioSeconds = result.duration_secs;
 
         // Transfer ownership before deleting recovery-only audio: both rotating
         // slots now contain a Session clip referencing the promoted durable WAV.
         const promoted = recoveryDraft(
-          recoveredSession,
+          recoveredProject,
           draft.project_path,
           draft.source_draft,
           Date.now(),
           null,
+          draft.active_song_id,
         );
         recoveryWriter.schedule(promoted);
         await recoveryWriter.flush();
@@ -1701,7 +1713,7 @@ export default function App() {
       setSelectedPhraseId(null);
       setEditorTarget(null);
       stopBrowserAudition();
-      history.restoreSession(recoveredSession);
+      workspace.restoreProject(recoveredProject, draft.active_song_id);
       setProjectPath(draft.project_path);
       setEmitted("");
       setSourceDraftState(draft.source_draft);
@@ -1870,7 +1882,7 @@ export default function App() {
       const cur = session();
       const path = projectPath();
       if (!cur || !path) return;
-      const s = sessionWithLoopRegion(cur);
+      const s = captureProjectForSave(cur);
       try {
         await saveProjectTo(s, path);
         await markSavedAndReconcileRecovery(s, path);
@@ -1923,7 +1935,7 @@ export default function App() {
             if (!s) return;
             if (transport.state() === "playing") await transport.stop();
             await transport.seek(0, bpm());
-            await transport.play(s);
+            await playCurrentSong(s);
           })();
         } else if (e.altKey) {
           // Alt+Space — stop, seek to the loop region's start (or bar 0 if no
@@ -1935,7 +1947,7 @@ export default function App() {
             const startBeat = r ? r[0] : 0;
             if (transport.state() === "playing") await transport.stop();
             await transport.seek(startBeat, bpm());
-            await transport.play(s);
+            await playCurrentSong(s);
           })();
         } else {
           handlePlayStop();
@@ -2126,7 +2138,7 @@ export default function App() {
         if (recording() || countingIn()) {
           showToast("Stop or cancel recording before undoing project structure", "warn", 4000);
         } else {
-          history.undo();
+          void songNavigation.historyStep(history.undo);
         }
       } else if (
         mod &&
@@ -2138,7 +2150,7 @@ export default function App() {
         if (recording() || countingIn()) {
           showToast("Stop or cancel recording before redoing project structure", "warn", 4000);
         } else {
-          history.redo();
+          void songNavigation.historyStep(history.redo);
         }
       } else if (mod && (e.key === "=" || e.key === "+")) {
         e.preventDefault();
@@ -2209,11 +2221,11 @@ export default function App() {
           if (r) {
             const newStart = Math.max(0, cur);
             const newEnd = newStart >= r[1] ? newStart + bpb : r[1];
-            void transport.setLoopRegion(newStart, newEnd, bpm());
+            void setSongLoop(newStart, newEnd, bpm());
           } else {
-            void transport.setLoopRegion(Math.max(0, cur), Math.max(0, cur) + bpb, bpm());
+            void setSongLoop(Math.max(0, cur), Math.max(0, cur) + bpb, bpm());
           }
-          if (!transport.loopEnabled()) void transport.toggleLoop(bpm());
+          if (!transport.loopEnabled()) void toggleSongLoop(bpm());
         }
       } else if (!mod && e.shiftKey && (e.key === "o" || e.key === "O")) {
         // Shift-O — set the loop region's OUT point to the playhead. With no
@@ -2227,12 +2239,12 @@ export default function App() {
           if (r) {
             const newEnd = Math.max(0, cur);
             const newStart = newEnd <= r[0] ? Math.max(0, newEnd - bpb) : r[0];
-            if (newEnd > newStart) void transport.setLoopRegion(newStart, newEnd, bpm());
+            if (newEnd > newStart) void setSongLoop(newStart, newEnd, bpm());
           } else {
             const end = Math.max(bpb, cur);
-            void transport.setLoopRegion(Math.max(0, end - bpb), end, bpm());
+            void setSongLoop(Math.max(0, end - bpb), end, bpm());
           }
-          if (!transport.loopEnabled()) void transport.toggleLoop(bpm());
+          if (!transport.loopEnabled()) void toggleSongLoop(bpm());
         }
       } else if (!mod && e.shiftKey && (e.key === "l" || e.key === "L")) {
         // Shift-L — set the loop region to span the currently selected clips
@@ -2241,11 +2253,11 @@ export default function App() {
         if (editorTarget() == null) {
           e.preventDefault();
           if (selectedClipIds().size > 0) handleLoopSelection();
-          else transport.toggleLoop(bpm());
+          else toggleSongLoop(bpm());
         }
       } else if (!mod && (e.key === "l" || e.key === "L")) {
         e.preventDefault();
-        transport.toggleLoop(bpm());
+        toggleSongLoop(bpm());
       } else if (!mod && (e.key === "f" || e.key === "F")) {
         // F — zoom horizontally to fit the whole arrangement (last clip + 1 bar).
         if (editorTarget() == null) {
@@ -2354,7 +2366,7 @@ export default function App() {
             const s = session();
             if (!s) return;
             if (transport.state() === "playing") await transport.pause();
-            else await transport.play(s);
+            else await playCurrentSong(s);
           })();
         }
       } else if (!mod && !e.shiftKey && (e.key === "a" || e.key === "A")) {
@@ -2374,7 +2386,7 @@ export default function App() {
           void (async () => {
             if (transport.state() === "playing") await transport.stop();
             await transport.seek(startBeat, bpm());
-            await transport.play(s);
+            await playCurrentSong(s);
           })();
         }
       } else if (!mod && (e.key === "[" || e.key === "]")) {
@@ -2658,6 +2670,8 @@ export default function App() {
   }
 
   function confirmDiscard(action: string): boolean {
+    if (songNavigation.isTransitioning()) return false;
+    if (sourceApplyBusy) { showToast("Source changes are being applied", "warn"); return false; }
     if (recording() || countingIn()) {
       showToast("Stop or cancel the active recording first", "warn", 4500);
       return false;
@@ -2693,19 +2707,19 @@ export default function App() {
   }
 
   async function markSavedAndReconcileRecovery(
-    savedSession: Session,
+    savedProject: ProjectDocument,
     path: string,
   ) {
-    history.markSaved(savedSession);
+    workspace.markSaved(savedProject);
     const sourceDraft = sourceDraftState();
     const recordingDraft = recordingRecovery();
     try {
-      if (sourceDraft == null && recordingDraft == null) {
+      if (!history.isDirty() && sourceDraft == null && recordingDraft == null) {
         await recoveryWriter.clear();
         return;
       }
       recoveryWriter.schedule(
-        recoveryDraft(savedSession, path, sourceDraft, Date.now(), recordingDraft),
+        recoveryDraft(projectSnapshot(session()!), path, sourceDraft, Date.now(), recordingDraft, workspace.activeSongId()!),
       );
       await recoveryWriter.flush();
     } catch (error) {
@@ -2727,18 +2741,21 @@ export default function App() {
     // A synced source pane doubles as the fastest way to hear the current
     // program. Do not manufacture a history entry when nothing changed.
     if (draft === emitted() && !sourceLoading() && !sourceLoadError()) {
-      await transport.play(current);
+      await playCurrentSong(current);
       return draft;
     }
 
     // Evaluation returns only after parse, import, canonical emit, and native
     // graph construction all succeed. Until then the last valid Session and
     // playback remain untouched.
+    sourceApplyBusy = true;
+    const targetSongId = workspace.activeSongId()!;
+    try {
     const next = await evaluateLaceSource(draft, projectDir(projectPath()));
     const canonical = await emitLaceSource(next);
     history.beginTransaction();
     setSelectedPhraseId(null);
-    setSession(next);
+    workspace.editProject((project) => importSongSession(project, targetSongId, next));
     setEmitted(canonical);
     clearClipSelection();
     clearTrackSelection();
@@ -2747,9 +2764,10 @@ export default function App() {
     setMotionTarget(null);
     setMacroPanelTrackId(null);
     setEditorTarget(null);
-    await restoreLoopFromSession(next);
-    await transport.play(next);
+    await restoreLoopFromSession(session()!);
+    await playCurrentSong(session()!);
     return canonical;
+    } finally { sourceApplyBusy = false; }
   }
 
   async function handleNew() {
@@ -2809,7 +2827,7 @@ export default function App() {
     setSelectedPhraseId(null);
     setEditorTarget(null);
     stopBrowserAudition();
-    history.resetSession(result.session);
+    workspace.resetProject(result.project);
     setProjectPath(result.path);
     setEmitted("");
     clearClipSelection();
@@ -2819,7 +2837,7 @@ export default function App() {
     setMotionTarget(null);
     setShowSource(false);
     await transport.stop();
-    await restoreLoopFromSession(result.session);
+    await restoreLoopFromSession(session()!);
     if (result.path) {
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
@@ -2836,7 +2854,7 @@ export default function App() {
       setSelectedPhraseId(null);
       setEditorTarget(null);
       stopBrowserAudition();
-      history.resetSession(result.session);
+      workspace.resetProject(result.project);
       setProjectPath(result.path);
       setEmitted("");
       setSourceDraftState(null);
@@ -2848,7 +2866,7 @@ export default function App() {
       setMotionTarget(null);
       setShowSource(false);
       await transport.stop();
-      await restoreLoopFromSession(result.session);
+      await restoreLoopFromSession(session()!);
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
     } catch (e) {
@@ -2862,7 +2880,7 @@ export default function App() {
     // Fold the transport's current loop bracket into the snapshot we write
     // to disk (sprint 319 — was previously a transport-only signal that
     // got dropped on save).
-    const s = sessionWithLoopRegion(cur);
+    const s = captureProjectForSave(cur);
     const path = projectPath();
     if (path) {
       await saveProjectTo(s, path);
@@ -2883,7 +2901,7 @@ export default function App() {
   async function handleSaveAs() {
     const cur = session();
     if (!cur) return;
-    const s = sessionWithLoopRegion(cur);
+    const s = captureProjectForSave(cur);
     const result = await saveProjectAs(s);
     if (result) {
       setProjectPath(result.path);
@@ -3031,7 +3049,13 @@ export default function App() {
   /** Space / the transport button: a play↔stop toggle. Stopping rewinds to the
    *  start (the backend's stop resets the cursor to 0), so press-space ×3 is
    *  play → stop → play-from-the-top — what you'd expect from any DAW. */
+  async function playCurrentSong(snapshot: Session) {
+    if (songNavigation.isTransitioning() || snapshot !== session()) return;
+    await transport.play(snapshot);
+  }
+
   async function handlePlayStop() {
+    if (songNavigation.isTransitioning()) return;
     const editingPhrase = phraseIdForEditor(editorTarget());
     if (editingPhrase != null) {
       if (transport.state() === "playing") await transport.stop();
@@ -3049,7 +3073,7 @@ export default function App() {
     if (transport.state() === "playing") {
       await transport.stop();
     } else {
-      await transport.play(s);
+      await playCurrentSong(s);
     }
   }
 
@@ -3063,6 +3087,7 @@ export default function App() {
   }
 
   async function playFromPianoRuler(beat: number) {
+    if (songNavigation.isTransitioning()) return;
     const phraseId = phraseIdForEditor(editorTarget());
     if (phraseId != null) {
       if (transport.state() === "playing") await transport.stop();
@@ -3072,7 +3097,7 @@ export default function App() {
     stopBrowserAudition();
     const current = session();
     if (!current) return;
-    if (transport.state() !== "playing") await transport.play(current);
+    if (transport.state() !== "playing") await playCurrentSong(current);
     await handleSeek(beat);
   }
 
@@ -3936,8 +3961,8 @@ export default function App() {
     const startBeat = Math.min(...sel.map((c) => c.start_bars)) * bpb;
     const endBeat = Math.max(...sel.map((c) => c.start_bars + c.length_bars)) * bpb;
     if (endBeat <= startBeat) return;
-    void transport.setLoopRegion(startBeat, endBeat, bpm());
-    if (!transport.loopEnabled()) void transport.toggleLoop(bpm());
+    void setSongLoop(startBeat, endBeat, bpm());
+    if (!transport.loopEnabled()) void toggleSongLoop(bpm());
   }
 
   /** Extend `clipId`'s length to butt up against the next clip on the same
@@ -4402,8 +4427,8 @@ export default function App() {
           const bpb = beatsPerBar();
           const start = clip.start_bars * bpb;
           const end = (clip.start_bars + clip.length_bars) * bpb;
-          void transport.setLoopRegion(start, end, bpm());
-          if (!transport.loopEnabled()) void transport.toggleLoop(bpm());
+          void setSongLoop(start, end, bpm());
+          if (!transport.loopEnabled()) void toggleSongLoop(bpm());
         }
       }, { hint: "⇧L" }),
       menuSeparator,
@@ -4501,7 +4526,7 @@ export default function App() {
       const clip = added.session.tracks
         .find((track) => track.id === added.trackId)!
         .clips.find((candidate) => candidate.id === added.clipId)!;
-      void transport.setLoopRegion(
+      void setSongLoop(
         clip.start_bars * beatsPerBar,
         (clip.start_bars + clip.length_bars) * beatsPerBar,
         current.bpm,
@@ -4540,7 +4565,7 @@ export default function App() {
       const clip = added.session.tracks
         .find((track) => track.id === added.trackId)!
         .clips.find((candidate) => candidate.id === added.clipId)!;
-      void transport.setLoopRegion(
+      void setSongLoop(
         clip.start_bars * beatsPerBar,
         (clip.start_bars + clip.length_bars) * beatsPerBar,
         current.bpm,
@@ -4559,7 +4584,7 @@ export default function App() {
     setShowMixer(false);
     openBrowserSidebar();
     setEditorTarget(clipEditorTarget(started.clipId));
-    void transport.setLoopRegion(
+    void setSongLoop(
       started.loopRegion[0],
       started.loopRegion[1],
       started.session.bpm,
@@ -4571,11 +4596,23 @@ export default function App() {
    *  imported clip's `start_bars` by that amount so a bar-aware drop lands
    *  where the cursor was. Skips bpm / time-signature changes — the dropped
    *  file's tracks join the host project's tempo grid. */
+  function captureSongScope() {
+    const song = workspace.project()?.songs.find((song) => song.id === workspace.activeSongId());
+    return () => {
+      const current = workspace.project()?.songs.find((song) => song.id === workspace.activeSongId());
+      if (song && current === song) return true;
+      showToast("The song changed while the file was opening. Please drop it again.", "warn");
+      return false;
+    };
+  }
+
   async function importMidiIntoSession(path: string, offsetBars: number = 0) {
+    const scopeIsCurrent = captureSongScope();
     const { invoke } = await import("@tauri-apps/api/core");
     let imported: Session;
     try {
       imported = await invoke<Session>("import_midi", { path });
+      if (!scopeIsCurrent()) return;
     } catch (e) {
       setBounceStatus(`midi import failed: ${e}`);
       setTimeout(() => setBounceStatus(null), 5000);
@@ -4620,11 +4657,13 @@ export default function App() {
    *  duration can't be read. Used by both the "Add sample track…" picker and
    *  the OS file-drop handler. */
   async function addSampleTrackFromPath(path: string, startBars = 0) {
+    const scopeIsCurrent = captureSongScope();
     const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     const expr = `file("${escaped}") -> adsr(0.0, 0.0, 1.0, 0.1)`;
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     const base = (slash >= 0 ? path.slice(slash + 1) : path).replace(/\.[^.]+$/, "");
     const durSeconds = await readWavDuration(path);
+    if (!scopeIsCurrent()) return;
     history.beginTransaction();
     let newTrackId: number | null = null;
     let newClipId: number | null = null;
@@ -4666,10 +4705,11 @@ export default function App() {
 
   /** Pick a WAV file via the OS dialog and add it as a sample track. */
   async function handleAddSampleTrack() {
+    const scopeIsCurrent = captureSongScope();
     const current = session();
     const startBars = current ? creationStartBar(current) : 0;
     const path = await pickSampleFile();
-    if (!path) return;
+    if (!path || !scopeIsCurrent()) return;
     await addSampleTrackFromPath(path, startBars);
   }
 
@@ -4904,8 +4944,9 @@ export default function App() {
   }
 
   async function handleLoadSampleAsInstrument(trackId: number) {
+    const scopeIsCurrent = captureSongScope();
     const path = await pickSampleFile();
-    if (!path) return;
+    if (!path || !scopeIsCurrent()) return;
     replaceTrackSample(trackId, path);
   }
 
@@ -6006,9 +6047,59 @@ export default function App() {
     setSharedLibraryId(null);
   }
 
-  function openSong() {
+  let sourceApplyBusy = false;
+  function clearSongScopedUi() {
+    clearClipSelection(); clearTrackSelection(); setEditorTarget(null);
+    setArmedTrackId(null); setLibraryTrackId(null); setEffectRackTrackId(null);
+    setMotionTarget(null); setMacroPanelTrackId(null); setBusRackId(null);
+    setShowMixer(false); setShowSource(false); setEmitted("");
+    setSamplePeaks({}); setClipPeaks({}); setClipDurations({});
+    if (arrangementScrollEl) arrangementScrollEl.scrollLeft = 0;
+  }
+  const songNavigation = createSongNavigation({
+    activeSongId: workspace.activeSongId, session, selectSong: workspace.selectSong,
+    canLeave: () => {
+      if (recording() || countingIn() || sourceDraftState() != null || sourceApplyBusy) {
+        showToast("Finish recording or apply your source changes before changing song history", "warn");
+        return false;
+      }
+      return true;
+    },
+    stopPreview: () => { finalizeAutoGesture(); stopBrowserAudition(); },
+    stopTransport: transport.stop, invalidateRender: transport.invalidateRender,
+    clearScopedUi: clearSongScopedUi, restoreLoop: restoreLoopFromSession,
+  });
+  async function openSong(songId = workspace.activeSongId()!): Promise<boolean> {
+    if (!await songNavigation.openSong(songId)) return false;
     setEditorTarget(null);
     setShowArrangement(true);
+    return true;
+  }
+
+  function createCanvasSong(position: { x: number; y: number }) {
+    workspace.editProject((project) => createSong(project, { canvasPosition: position }).project);
+  }
+
+  function placePhraseInSong(phraseId: number, songId: number) {
+    workspace.editProject((project) => {
+      const target = projectSongSession(project, songId);
+      if (!target) return project;
+      const placed = placePhrase(target, phraseId, { startBars: 0 });
+      return placed.clipId == null ? project : commitSongSession(project, songId, placed.session);
+    });
+  }
+
+  function dropSoundInSong(instrument: { id?: number; expression?: string }, songId: number) {
+    workspace.editProject((project) => {
+      const target = projectSongSession(project, songId);
+      if (!target) return project;
+      const sound = instrument.id != null ? { session: target, instrumentId: instrument.id }
+        : instrument.expression ? createOrReuseInstrument(target, instrumentInput(instrument.expression)) : null;
+      if (!sound || !sound.session.instruments?.some((item) => item.id === sound.instrumentId)) return project;
+      const phrase = createPhrase(sound.session, { instrumentId: sound.instrumentId, canvasPosition: { x: 52, y: Math.max(20, ...(sound.session.patterns ?? []).map((phrase) => (phrase.canvas_position?.y ?? 0) + 150)) } });
+      const placed = placePhrase(phrase.session, phrase.phraseId, { startBars: 0 });
+      return placed.clipId == null ? project : commitSongSession(project, songId, placed.session);
+    });
   }
 
   function assignExpressionToPhrase(phraseId: number, expression: string) {
@@ -6043,7 +6134,7 @@ export default function App() {
       const sound = typeof instrument === "string" ? createOrReuseInstrument(current, instrumentInput(instrument))
         : { session: current, instrumentId: instrument };
       if (!sound.session.instruments?.some((item) => item.id === sound.instrumentId)) return current;
-      const phrase = createPhrase(sound.session, { instrumentId: sound.instrumentId, canvasPosition: { x: 52, y: 48 + (sound.session.patterns?.length ?? 0) * 32 } });
+      const phrase = createPhrase(sound.session, { instrumentId: sound.instrumentId, canvasPosition: { x: 52, y: Math.max(20, ...(sound.session.patterns ?? []).map((phrase) => (phrase.canvas_position?.y ?? 0) + 150)) } });
       const placement = placePhrase(phrase.session, phrase.phraseId, { trackId, startBars });
       clipId = placement.clipId;
       setSelectedPhraseId(phrase.phraseId);
@@ -6054,7 +6145,8 @@ export default function App() {
 
   function dropInstrumentAt(instrument: number | string, x: number, y: number): boolean {
     const hit = document.elementFromPoint(x, y);
-    if (hit?.closest("[data-song-drop]")) { placeInstrumentInSong(instrument); return true; }
+    const song = hit?.closest<HTMLElement>("[data-song-drop]");
+    if (song) { dropSoundInSong(typeof instrument === "number" ? { id: instrument } : { expression: instrument }, Number(song.dataset.songDrop)); return true; }
     const clip = hit?.closest<HTMLElement>("[data-clip-id]");
     if (clip) { assignInstrumentToPlacement(instrument, Number(clip.dataset.clipId)); return true; }
     const lane = hit?.closest<HTMLElement>("[data-track-lane]");
@@ -6110,6 +6202,7 @@ export default function App() {
   }
 
   async function auditionCanvasPhrase(phraseId: number, startBeat?: number) {
+    if (songNavigation.isTransitioning()) return;
     if (startBeat == null && auditioningPhraseId() === phraseId) { stopBrowserAudition(); return; }
     stopBrowserAudition();
     const current = session();
@@ -6407,14 +6500,16 @@ export default function App() {
    *  carrying `audio: file("path")` that plays linearly. Its length is sized to
    *  the WAV's real duration so the waveform fills the clip. */
   async function handleAddAudioClip(trackId: number) {
+    const scopeIsCurrent = captureSongScope();
     const path = await pickSampleFile();
-    if (!path) return;
+    if (!path || !scopeIsCurrent()) return;
     const cur = session();
     if (!cur) return;
     const bpb = cur.time_signature[0];
     const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     const audio = `file("${escaped}")`;
     const secs = (await readWavDuration(path)) ?? 0;
+    if (!scopeIsCurrent()) return;
     const secPerBeat = 60 / bpm();
     const lengthBars = secs > 0 ? Math.max(0.25, secs / (secPerBeat * bpb)) : 1;
     const startBars = Math.max(0, transport.positionBeats(bpm()) / bpb);
@@ -7280,7 +7375,7 @@ export default function App() {
     setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => survivingClipIds.has(id))));
     const eid = clipIdForEditor(editorTarget());
     if (eid != null && !survivingClipIds.has(eid)) setEditorTarget(null);
-    void transport.clearLoop(bpm()); // the region's later edge no longer exists
+    void clearSongLoop(bpm()); // the region's later edge no longer exists
   }
 
   /** Duplicate the loop region's content and slot the copy in right after it,
@@ -7502,8 +7597,8 @@ export default function App() {
       { id: "drums", label: "Program drums", group: "Create", keywords: "beat kit rhythm", disabled: structuralEdit, run: handleAddDrumTrack },
       { id: "audio", label: "Record audio", group: "Create", keywords: "microphone vocal", disabled: structuralEdit, run: handleAddAudioTrack },
       { id: "play", label: transport.state() === "playing" ? "Stop playback" : "Play", group: "Transport", shortcut: "Space", run: () => void handlePlayStop() },
-      { id: "undo", label: "Undo", group: "Edit", shortcut: "⌘Z", disabled: !history.canUndo() || structuralEdit, run: history.undo },
-      { id: "redo", label: "Redo", group: "Edit", shortcut: "⌘⇧Z", disabled: !history.canRedo() || structuralEdit, run: history.redo },
+      { id: "undo", label: "Undo", group: "Edit", shortcut: "⌘Z", disabled: !history.canUndo() || structuralEdit, run: () => { void songNavigation.historyStep(history.undo); } },
+      { id: "redo", label: "Redo", group: "Edit", shortcut: "⌘⇧Z", disabled: !history.canRedo() || structuralEdit, run: () => { void songNavigation.historyStep(history.redo); } },
       { id: "find-clip", label: "Find a clip", group: "Navigate", shortcut: "⌘F", run: () => setShowClipFinder(true) },
       { id: "browser", label: "Sounds", group: "View", shortcut: "B", keywords: "browser presets samples effects", run: toggleBrowserSidebar },
       { id: "mixer", label: "Mixer", group: "View", shortcut: "⇧M", run: () => setShowMixer((open) => !open) },
@@ -7599,14 +7694,14 @@ export default function App() {
             const s = session();
             if (!s) return;
             if (transport.state() === "playing") await transport.pause();
-            else if (transport.state() === "paused") await transport.play(s);
+            else if (transport.state() === "paused") await playCurrentSong(s);
             // stopped → do nothing; the button is disabled in that state.
           })();
         }}
         reRendering={isReRendering() || transport.rendering()}
-        onToggleLoop={() => transport.toggleLoop(bpm())}
-        onClearLoop={() => transport.clearLoop(bpm())}
-        onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}
+        onToggleLoop={() => toggleSongLoop(bpm())}
+        onClearLoop={() => clearSongLoop(bpm())}
+        onSetLoop={(a, b) => setSongLoop(a, b, bpm())}
         onToggleMetronome={() => {
           const s = session();
           if (s) transport.toggleMetronome(s);
@@ -7705,10 +7800,10 @@ export default function App() {
                     await transport.stop();
                     return;
                   }
-                  await transport.setLoopRegion(start(), end(), bpm());
+                  await setSongLoop(start(), end(), bpm());
                   await transport.seek(start(), bpm());
                   const current = session();
-                  if (current) await transport.play(current);
+                  if (current) await playCurrentSong(current);
                 }}
                 isPlaying={transport.state() === "playing"}
               />
@@ -7799,7 +7894,12 @@ export default function App() {
                   onClick={() => setShowArrangement((show) => !show)}><UiIcon name="grid" size={16} /></button>
               </div>
               <div class="min-h-[180px] flex-1 relative overflow-hidden" classList={{ hidden: showArrangement() && editorTarget() != null }}>
-                <PhraseCanvas session={s()} selectedPhraseId={selectedPhraseId()} auditioningPhraseId={auditioningPhraseId()}
+                <PhraseCanvas project={workspace.project()!} activeSongId={workspace.activeSongId()}
+                  onCreateSong={createCanvasSong} onOpenSong={(id) => { void openSong(id); }}
+                  onRenameSong={(id, name) => workspace.editProject((project) => renameSong(project, id, name))}
+                  onMoveSong={(id, position) => workspace.editProject((project) => moveSong(project, id, position))}
+                  onPlacePhraseInSong={placePhraseInSong} onDropInstrumentInSong={dropSoundInSong}
+                  session={s()} selectedPhraseId={selectedPhraseId()} auditioningPhraseId={auditioningPhraseId()}
                   onCreatePhrase={createCanvasPhrase}
                   onRenamePhrase={(id, name) => mutateWorkspace((current) => updatePhraseContent(current, id, { name }))}
                   onMovePhrase={(id, position) => mutateWorkspace((current) => movePhrase(current, id, position))}
@@ -7813,7 +7913,8 @@ export default function App() {
                   onAssignInstrumentExpression={assignExpressionToPhrase}
                   onDropInstrumentAt={(id, x, y) => dropInstrumentAt(id, x, y)}
                   onDropPhraseAt={(phraseId, x, y) => {
-                    if (document.elementFromPoint(x, y)?.closest("[data-song-drop]")) { placeCanvasPhrase(phraseId); return; }
+                    const song = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-song-drop]");
+                    if (song) { placePhraseInSong(phraseId, Number(song.dataset.songDrop)); return; }
                     const lane = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-track-lane]");
                     if (!lane) {
                       const empty = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-arrangement-empty]");
@@ -7827,14 +7928,12 @@ export default function App() {
                     placeCanvasPhrase(phraseId, Number(lane.dataset.trackLane), Math.max(0, snapToGrid((x - rect.left) / pixelsPerBeat() / beatsPerBar(), clipSnapBars())));
                   }} />
               </div>
-              <Show when={!showArrangement() && editorTarget() == null}>
-                <div class="absolute bottom-3 left-[212px] right-3 z-20">
-                  <SongDock session={s()} onOpen={openSong} onPlacePhrase={(id) => placeCanvasPhrase(id)}
-                    onDropInstrument={({ id, expression }) => { const instrument = id ?? expression; if (instrument != null) placeInstrumentInSong(instrument); }} />
-                </div>
-              </Show>
               <Show when={showArrangement()}>
                 <div class="min-h-[180px] h-[48vh] flex shrink-0 flex-col border-t border-white/10">
+                <div class="flex h-8 shrink-0 items-center gap-2 px-3 border-b border-white/5 text-xs text-(--color-text-muted)">
+                  <button aria-label="Back to canvas" title="Back to canvas" onClick={() => setShowArrangement(false)}><UiIcon name="chevronLeft" size={16} /></button>
+                  <span>{workspace.project()?.songs.find((song) => song.id === workspace.activeSongId())?.name}</span>
+                </div>
                 <Arrangement
                 onPlacePhrase={placeCanvasPhrase}
                 onMakeClipUnique={(id) => { selectClips([id]); handleMakeClipUnique(id); handleOpenClip(id); }}
@@ -7886,7 +7985,7 @@ export default function App() {
                 onClipContextMenu={handleClipContextMenu}
                 onLaneContextMenu={handleLaneContextMenu}
                 onSeekBeat={handleSeek}
-                onSetLoop={(a, b) => transport.setLoopRegion(a, b, bpm())}
+                onSetLoop={(a, b) => setSongLoop(a, b, bpm())}
                 onInsertTime={handleInsertTime}
                 onDuplicateTime={handleDuplicateTime}
                 onDeleteTime={handleDeleteTime}

@@ -1,0 +1,87 @@
+import type { Session } from "./types";
+
+type MaybePromise<T> = T | Promise<T>;
+
+export interface SongNavigationDependencies {
+  activeSongId: () => number | null;
+  session: () => Session | null;
+  selectSong: (songId: number) => boolean;
+  canLeave: () => boolean;
+  stopPreview: () => MaybePromise<void>;
+  stopTransport: () => Promise<void>;
+  invalidateRender: () => void;
+  clearScopedUi: () => void;
+  restoreLoop: (session: Session) => Promise<void>;
+}
+
+export interface SongNavigationController {
+  /** Select a song and fully synchronize transport before resolving. */
+  openSong: (songId: number) => Promise<boolean>;
+  /** Run undo/redo, including fallback when it removes the active song. */
+  historyStep: (step: () => void) => Promise<boolean>;
+  /** True from an accepted request until the newest queued request settles. */
+  isTransitioning: () => boolean;
+}
+
+/** Serialize changes of song scope so a stale loop restore can never win. */
+export function createSongNavigation(deps: SongNavigationDependencies): SongNavigationController {
+  let latestOpen = 0;
+  let pending = 0;
+  let transitioning = false;
+  let queue: Promise<void> = Promise.resolve();
+
+  function enqueue(work: () => Promise<boolean>): Promise<boolean> {
+    if (!deps.canLeave()) return Promise.resolve(false);
+    pending++;
+    transitioning = true;
+    const task = queue.then(async () => {
+      if (!deps.canLeave()) return false;
+      return work();
+    });
+    queue = task.then(() => undefined, () => undefined);
+    return task.finally(() => {
+      pending--;
+      transitioning = pending > 0;
+    });
+  }
+
+  async function prepare(valid: () => boolean): Promise<boolean> {
+    await deps.stopPreview();
+    if (!valid()) return false;
+    await deps.stopTransport();
+    if (!valid()) return false;
+    deps.invalidateRender();
+    return true;
+  }
+
+  async function restoreCurrent(valid: () => boolean): Promise<boolean> {
+    const current = deps.session();
+    if (!current || !valid()) return false;
+    await deps.restoreLoop(current);
+    return valid();
+  }
+
+  return {
+    openSong(songId) {
+      if (!transitioning && songId === deps.activeSongId()) return Promise.resolve(true);
+      const request = ++latestOpen;
+      const valid = () => request === latestOpen;
+      return enqueue(async () => {
+        if (!await prepare(valid)) return false;
+        if (!deps.selectSong(songId)) return false;
+        deps.clearScopedUi();
+        return restoreCurrent(valid);
+      });
+    },
+    historyStep(step) {
+      const valid = () => true;
+      return enqueue(async () => {
+        if (!await prepare(valid)) return false;
+        step();
+        deps.clearScopedUi();
+        return restoreCurrent(valid);
+      });
+    },
+    isTransitioning: () => transitioning,
+  };
+}

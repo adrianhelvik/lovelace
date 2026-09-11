@@ -61,6 +61,20 @@ describe("createProjectWorkspace", () => {
     expect(workspace.session()?.bpm).toBe(90);
   });
 
+  it("does not coalesce rapid edits made on opposite sides of a song switch", () => {
+    const workspace = createProjectWorkspace();
+    workspace.resetProject(twoSongs(), 1);
+    workspace.history.setSession((session) => session ? { ...session, bpm: 130 } : session);
+    workspace.selectSong(2);
+    workspace.history.setSession((session) => session ? { ...session, bpm: 95 } : session);
+
+    workspace.history.undo();
+    expect(workspace.project()!.songs[0].bpm).toBe(130);
+    expect(workspace.project()!.songs[1].bpm).toBe(90);
+    workspace.history.undo();
+    expect(workspace.project()!.songs[0].bpm).toBe(120);
+  });
+
   it("commits the active Session without changing inactive song state", () => {
     const workspace = createProjectWorkspace();
     workspace.resetProject(twoSongs(), 1);
@@ -103,6 +117,34 @@ describe("createProjectWorkspace", () => {
     expect(workspace.history.isDirty()).toBe(true);
     workspace.history.undo();
     expect(workspace.project()).toBe(captured);
+    expect(workspace.history.isDirty()).toBe(false);
+  });
+
+  it("stores inactive shared-placement cache normalization before marking saved", () => {
+    const workspace = createProjectWorkspace();
+    const project = twoSongs();
+    const phrase = project.patterns[0];
+    const withInactivePlacement: ProjectDocument = {
+      ...project,
+      songs: project.songs.map((song) => song.id === 2 ? {
+        ...song,
+        tracks: song.tracks.map((track) => ({ ...track, clips: [{
+          id: 1, pattern_id: phrase.id, loop_unit_beats: phrase.length_beats,
+          start_bars: 0, length_bars: 1, notes: phrase.notes,
+        }] })),
+      } : song),
+    };
+    workspace.resetProject(withInactivePlacement, 1);
+    const notes = [{ pitch: 77, start_beats: 0, length_beats: 1, velocity: 1 }];
+    workspace.history.beginTransaction();
+    workspace.history.setSession((session) => session ? {
+      ...session,
+      patterns: session.patterns!.map((item) => item.id === phrase.id ? { ...item, notes } : item),
+    } : session);
+
+    const captured = workspace.project()!;
+    expect(captured.songs[1].tracks[0].clips[0].notes).toBe(notes);
+    workspace.markSaved(captured);
     expect(workspace.history.isDirty()).toBe(false);
   });
 });

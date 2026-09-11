@@ -37,4 +37,17 @@ describe("session recovery history", () => {
     history.redo();
     expect(history.session()).toBe(edited);
   });
+
+  it("starts a new undo branch after undo and discards abandoned redo state", () => {
+    const initial = { value: "a" };
+    const history = createDocumentHistory(initial);
+    history.beginTransaction();
+    history.setSession({ value: "b" });
+    history.undo();
+    history.setSession({ value: "c" });
+    expect(history.canRedo()).toBe(false);
+    expect(history.canUndo()).toBe(true);
+    history.undo();
+    expect(history.session()).toBe(initial);
+  });
 });

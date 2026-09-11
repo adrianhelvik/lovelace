@@ -66,8 +66,10 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
         const np = [...p, cur];
         return np.length > MAX_HISTORY ? np.slice(np.length - MAX_HISTORY) : np;
       });
-      setFuture([]);
     }
+    // Any edit after undo starts a new branch, even when rapid edits are being
+    // coalesced. Keeping redo entries here could later restore abandoned work.
+    setFuture([]);
     forceNextPush = false;
     lastPushAt = now;
     setPresent(() => computed);
@@ -79,6 +81,7 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
     setPresent(() => next);
     setSaved(() => next);
     lastPushAt = performance.now();
+    forceNextPush = true;
   }
 
   function restoreSession(next: T) {
@@ -87,6 +90,7 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
     setPresent(() => next);
     setSaved(null);
     lastPushAt = performance.now();
+    forceNextPush = true;
   }
 
   function undo() {
@@ -97,6 +101,7 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
     setPresent(() => p[p.length - 1]);
     setPast(p.slice(0, -1));
     lastPushAt = performance.now();
+    forceNextPush = true;
   }
 
   function redo() {
@@ -112,6 +117,7 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
     setPresent(() => f[0]);
     setFuture(f.slice(1));
     lastPushAt = performance.now();
+    forceNextPush = true;
   }
 
   return {
