@@ -10,6 +10,7 @@ mod recents;
 mod recording;
 mod recovery;
 mod session;
+mod sound_search;
 
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
 use midi_input::MidiListener;
@@ -974,9 +975,12 @@ pub fn run() {
             app.manage(InputMeter::default());
             app.manage(MidiListener::default());
             app.manage(monitor);
+            app.manage(sound_search::SoundSearchState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            sound_search::sound_search_available,
+            sound_search::search_sounds,
             emit_lace,
             new_project_session,
             demo_project_session,

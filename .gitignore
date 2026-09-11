@@ -1,2 +1,7 @@
 /target
 /.claude/
+/.fed/*
+!/.fed/cloud.yaml
+!/.fed/.gitignore
+/.env
+/.env.*

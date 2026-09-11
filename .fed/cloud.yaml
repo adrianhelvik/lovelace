@@ -1,0 +1,5 @@
+# Binds this checkout to a Service Federation Cloud project.
+# Commit this file — teammates inherit the link.
+org: lovelace
+project: lovelace
+secret_cache: memory

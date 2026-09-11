@@ -1,0 +1,44 @@
+parameters:
+  DAW_PORT:
+    type: port
+    default: 1422
+  OPENAI_API_KEY:
+    type: secret
+    source: manual
+    description: Optional sound-search experiment; only needed by dev-ai.
+
+services:
+  frontend:
+    process: npm --prefix daw run dev -- --host 127.0.0.1 --port {{DAW_PORT}}
+    install: npm --prefix daw ci
+    startup_message: http://127.0.0.1:{{DAW_PORT}}
+    healthcheck:
+      http_get: http://127.0.0.1:{{DAW_PORT}}
+
+entrypoint: frontend
+
+scripts:
+  dev:
+    depends_on: [frontend]
+    cwd: ./daw
+    script: >-
+      npm run tauri -- dev --no-watch --config
+      '{"build":{"beforeDevCommand":"","devUrl":"http://127.0.0.1:{{DAW_PORT}}"}}'
+  # Keep the key in the native process environment, never in VITE_*.
+  dev-ai:
+    depends_on: [frontend]
+    cwd: ./daw
+    environment:
+      OPENAI_API_KEY: '{{OPENAI_API_KEY}}'
+    script: >-
+      npm run tauri -- dev --no-watch --config
+      '{"build":{"beforeDevCommand":"","devUrl":"http://127.0.0.1:{{DAW_PORT}}"}}'
+  eval-ai:
+    environment:
+      OPENAI_API_KEY: '{{OPENAI_API_KEY}}'
+    script: |
+      set -eu
+      fixture=$(mktemp)
+      trap 'rm -f "$fixture"' EXIT
+      node scripts/sound-search-fixture.mjs "$fixture"
+      LOVELACE_SOUND_SEARCH_FIXTURE="$fixture" cargo test -p lovelace-daw --lib sound_search::tests::live_catalog_search -- --ignored --nocapture

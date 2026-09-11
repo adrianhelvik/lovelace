@@ -17,6 +17,8 @@ import BrowserEffects from "./BrowserEffects";
 import BrowserPatterns from "./BrowserPatterns";
 import BrowserAuditionBar from "./BrowserAuditionBar";
 import UiIcon from "./UiIcon";
+import { invoke } from "@tauri-apps/api/core";
+import { matchesLocalSoundSearch } from "../soundSearch";
 
 type Tab = "instruments" | "effects" | "patterns";
 
@@ -67,6 +69,7 @@ interface Props {
 
 const MIN_BROWSER_WIDTH = 200;
 const MAX_BROWSER_WIDTH = 520;
+const SUGGESTED_CATEGORY = "Suggested sounds";
 
 interface AuditionedInstrument {
   kind: "instrument";
@@ -110,6 +113,11 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     new Set([FAV_CATEGORY, USER_CATEGORY, ...PRESET_CATEGORIES.slice(0, 3)]),
   );
   const [query, setQuery] = createSignal("");
+  const [soundSearchAvailable, setSoundSearchAvailable] = createSignal(false);
+  const [soundSearchPending, setSoundSearchPending] = createSignal(false);
+  const [soundSearchError, setSoundSearchError] = createSignal(false);
+  const [suggestedPresetIds, setSuggestedPresetIds] = createSignal<string[]>([]);
+  let soundSearchRequest = 0;
   const [auditionedChoice, setAuditionedChoice] =
     createSignal<AuditionedChoice | null>(null);
   let sidebar: HTMLElement | undefined;
@@ -117,14 +125,68 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   onMount(() => queueMicrotask(() => {
     if (!sidebar?.contains(document.activeElement)) searchInput?.focus();
   }));
+  onMount(() => {
+    let mounted = true;
+    void (async () => {
+      try {
+        const available = await invoke<boolean>("sound_search_available");
+        if (mounted) setSoundSearchAvailable(available === true);
+      } catch {
+        if (mounted) setSoundSearchAvailable(false);
+      }
+    })();
+    onCleanup(() => { mounted = false; soundSearchRequest++; });
+  });
   const q = () => query().trim().toLowerCase();
   const searching = () => q() !== "";
-  const hit = (...fields: string[]) =>
-    !searching() || fields.some((f) => f.toLowerCase().includes(q()));
+  const hit = (...fields: string[]) => {
+    if (!searching()) return true;
+    return matchesLocalSoundSearch(q(), fields);
+  };
+
+  createEffect(() => {
+    query(); tab();
+    soundSearchRequest++;
+    setSoundSearchPending(false);
+    setSoundSearchError(false);
+    setSuggestedPresetIds([]);
+  });
+
+  async function searchSounds() {
+    const semanticQuery = query().trim().slice(0, 300);
+    if (!semanticQuery || tab() !== "instruments" || !soundSearchAvailable()) return;
+    const request = ++soundSearchRequest;
+    setSoundSearchPending(true);
+    setSoundSearchError(false);
+    try {
+      const ranked = await invoke<string[]>("search_sounds", {
+        query: semanticQuery,
+        candidates: INSTRUMENT_PRESETS.map((preset, index) => ({
+          id: `preset:${index}`,
+          name: preset.name,
+          category: preset.category,
+          description: preset.description,
+        })),
+      });
+      if (request !== soundSearchRequest || tab() !== "instruments" || query().trim().slice(0, 300) !== semanticQuery) return;
+      const valid = new Set(INSTRUMENT_PRESETS.map((_, index) => `preset:${index}`));
+      setSuggestedPresetIds([...new Set(Array.isArray(ranked) ? ranked : [])].filter((id) => valid.has(id)));
+    } catch {
+      if (request === soundSearchRequest) setSoundSearchError(true);
+    } finally {
+      if (request === soundSearchRequest) setSoundSearchPending(false);
+    }
+  }
+
+  function cancelSoundSearch() {
+    soundSearchRequest++;
+    setSoundSearchPending(false);
+  }
 
   // Favourites pinned above User, which pins above the built-in categories.
   const allCategories = createMemo(() => {
     const cats: string[] = [];
+    if (suggestedPresetIds().length > 0) cats.push(SUGGESTED_CATEGORY);
     if (props.favorites.size > 0) cats.push(FAV_CATEGORY);
     if (props.userPresets.length > 0) cats.push(USER_CATEGORY);
     return [...cats, ...PRESET_CATEGORIES];
@@ -136,6 +198,10 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   /** Instrument presets in `cat` matching the current filter. The synthetic
    *  Favorites category collects favourited presets from anywhere. */
   const presetsIn = (cat: string) => {
+    if (cat === SUGGESTED_CATEGORY) return suggestedPresetIds().flatMap((id) => {
+      const index = Number(id.slice("preset:".length));
+      return INSTRUMENT_PRESETS[index] ?? [];
+    });
     if (cat === FAV_CATEGORY) {
       return allPresets().filter(
         (preset) =>
@@ -532,7 +598,20 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             {(t) => <option value={t.id}>{t.name}</option>}
           </For>
         </select>
+        <Show when={tab() === "instruments" && soundSearchAvailable()}>
+          <button
+            class="h-7 w-7 shrink-0 grid place-items-center rounded border border-(--color-border) text-(--color-text-muted) hover:border-(--color-accent) hover:text-(--color-text) disabled:opacity-40"
+            disabled={!soundSearchPending() && query().trim() === ""}
+            aria-label={soundSearchPending() ? "Cancel sound search" : "Find sounds by description with Luna"}
+            title={soundSearchPending() ? "Cancel sound search" : "Find sounds by description with Luna"}
+            onClick={() => soundSearchPending() ? cancelSoundSearch() : void searchSounds()}
+          ><UiIcon name={soundSearchPending() ? "close" : "sparkle"} size={14} /></button>
+        </Show>
       </div>
+
+      <Show when={soundSearchError()}>
+        <p class="shrink-0 border-b border-(--color-border) px-3 py-1.5 text-[10px] text-(--color-text-muted)" role="status">Suggestions unavailable. Local search still works.</p>
+      </Show>
 
       <Show when={auditionedChoice()}>
         {(choice) => (
