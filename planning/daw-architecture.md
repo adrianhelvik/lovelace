@@ -6,6 +6,35 @@ Build a DAW UI on top of the Lovelace runtime. Songs persist as `.lace` files; t
 DAW maintains a richer in-memory session model that compiles to `.lace` at save
 time and at play time.
 
+## Phrase workspace contracts (September 2026)
+
+The phrase workspace adds three distinct identities: project instruments, phrases,
+and arrangement placements. A phrase owns its note/audio content, duration, and
+instrument reference. A placement owns where that phrase plays and its local
+transforms. Track lanes organize placements and own their mix/routing path.
+
+- `phraseWorkspace.ts` owns explicit phrase transactions. Content edits must
+  update canonical content and linked placement caches in the same returned
+  session; normalization is migration/validation, not a deferred commit step.
+- `phraseReconcile.ts` remains the compatibility boundary for older clip-editing
+  commands. New phrase operations should use explicit transactions rather than
+  add more inference rules to reconciliation.
+- Native session resolution reads canonical phrase content and shared instruments
+  before preview or rendering. Callers must not have to repair stale placement
+  caches to obtain the correct sound. Rendering decisions are local to each lane:
+  adding a phrase elsewhere must not change an unrelated lane's audio processing.
+- `phrasePlayback.ts` owns scheduled phrase audition, its preview client, request
+  generation, visual clock, completion, and disposal. Library audition and live
+  MIDI own different native clients. A late prepare cannot revive stopped audio.
+- `createNoteMotionBrush.ts` owns expression-transfer gestures. Pointer movement
+  produces a transient preview; release creates one edit transaction. Escape,
+  cancellation, blur, disposal, or a changed note snapshot cannot commit it.
+
+The next identity cleanup is replacing the negative clip-ID encoding used by the
+phrase editor with an explicit phrase/placement editor target. Keep that migration
+separate from command migration so regressions can be traced to one boundary.
+The older sections below describe the original runtime integration plan.
+
 ## Key finding from landscape read
 
 The runtime plan (`lovelace-runtime-implementation-plan.md`) is largely already

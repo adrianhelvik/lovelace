@@ -1,6 +1,6 @@
 import type { Session } from "./types";
 import { notesDiffer } from "./sessionEdit";
-import { updatePhraseNotes, createPhraseVariation, createOrReuseInstrument, assignPhraseInstrument } from "./phraseWorkspace";
+import { updatePhraseNotes, updatePhraseContent, createPhraseVariation, createOrReuseInstrument, assignPhraseInstrument } from "./phraseWorkspace";
 
 // Legacy arrangement commands still write clip caches. Admit those edits
 // into the shared model at this single boundary so playback and UI agree.
@@ -38,11 +38,16 @@ export function reconcilePhraseEdits(previous: Session, updated: Session, select
     for (const clip of changed) {
       const variation = createPhraseVariation(result, pattern.id);
       if (variation.phraseId == null) continue;
-      result = { ...variation.session,
-        patterns: variation.session.patterns?.map((item) => item.id === variation.phraseId
-          ? { ...item, notes: clip.notes, audio: clip.audio, length_beats: clip.length_bars * updated.time_signature[0] } : item),
+      const reassigned = { ...variation.session,
         tracks: variation.session.tracks.map((track) => ({ ...track,
-          clips: track.clips.map((item) => item.id === clip.id ? { ...item, pattern_id: variation.phraseId } : item) })) };
+          clips: track.clips.map((item) => item.id === clip.id
+            ? { ...item, pattern_id: variation.phraseId }
+            : item) })) };
+      result = updatePhraseContent(reassigned, variation.phraseId, {
+        notes: clip.notes,
+        audio: clip.audio,
+        lengthBeats: clip.length_bars * updated.time_signature[0],
+      });
     }
   }
   for (const track of updated.tracks) {
@@ -70,4 +75,3 @@ export function reconcilePhraseEdits(previous: Session, updated: Session, select
   }
   return result;
 }
-

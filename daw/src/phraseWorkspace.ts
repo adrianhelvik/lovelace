@@ -242,17 +242,45 @@ export function createPhrase(
   return { session: { ...session, patterns: [...patterns, phrase] }, phraseId };
 }
 
-export function updatePhraseNotes(session: Session, phraseId: number, notes: Note[]): Session {
-  const patterns = (session.patterns ?? []).map((phrase) =>
-    phrase.id === phraseId ? { ...phrase, notes } : phrase,
-  );
+export interface PhraseContentPatch {
+  notes?: Note[];
+  audio?: string;
+  lengthBeats?: number;
+  name?: string;
+}
+
+/** Update phrase authority and every denormalised placement cache atomically. */
+export function updatePhraseContent(
+  session: Session,
+  phraseId: number,
+  patch: PhraseContentPatch,
+): Session {
+  if (!session.patterns?.some(({ id }) => id === phraseId)) return session;
+  const hasAudio = Object.prototype.hasOwnProperty.call(patch, "audio");
+  const hasName = Object.prototype.hasOwnProperty.call(patch, "name");
+  const patterns = session.patterns.map((phrase) => phrase.id === phraseId ? {
+    ...phrase,
+    ...(patch.notes === undefined ? {} : { notes: patch.notes }),
+    ...(hasAudio ? { audio: patch.audio } : {}),
+    ...(patch.lengthBeats === undefined ? {} : { length_beats: Math.max(0.25, patch.lengthBeats) }),
+    ...(hasName ? { name: patch.name } : {}),
+  } : phrase);
   const tracks = session.tracks.map((track) => ({
     ...track,
     clips: track.clips.map((clip) =>
-      clip.pattern_id === phraseId ? { ...clip, notes } : clip,
+      clip.pattern_id === phraseId ? {
+        ...clip,
+        ...(patch.notes === undefined ? {} : { notes: patch.notes }),
+        ...(hasAudio ? { audio: patch.audio } : {}),
+        ...(patch.lengthBeats === undefined ? {} : { loop_unit_beats: Math.max(0.25, patch.lengthBeats) }),
+      } : clip,
     ),
   }));
   return { ...session, patterns, tracks };
+}
+
+export function updatePhraseNotes(session: Session, phraseId: number, notes: Note[]): Session {
+  return updatePhraseContent(session, phraseId, { notes });
 }
 
 export function assignPhraseInstrument(

@@ -28,6 +28,7 @@ import Playhead from "./Playhead";
 import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import { createTrackPreview } from "../preview";
+import { createNoteMotionBrush, type NoteMotionBrushPreview, type NoteMotionKind } from "./createNoteMotionBrush";
 import {
   beatToCellIdx,
   fallbackNoteLength,
@@ -398,77 +399,21 @@ export default function PianoRoll(props: Props): JSX.Element {
   });
 
   const [assetDragOver, setAssetDragOver] = createSignal(false);
-  type MotionKind = "vibrato" | "tremolo" | "bend";
-  const [motionBrush, setMotionBrush] = createSignal<{ source: Note; kind: MotionKind; targets: Set<number>; x: number; y: number } | null>(null);
-  let cancelMotionBrush: (() => void) | undefined;
-  onCleanup(() => cancelMotionBrush?.());
+  const [motionBrush, setMotionBrush] = createSignal<NoteMotionBrushPreview | null>(null);
+  const motionBrushController = createNoteMotionBrush({
+    getNotes: () => props.clip.notes,
+    getSelection: () => selection(),
+    getNoteElements: () => gridContentRef?.querySelectorAll<HTMLElement>("[data-note-index]") ?? [],
+    onPreview: setMotionBrush,
+    onBeginEdit: props.onBeginNoteEdit,
+    onCommit: (update) => commitNotes(update),
+  });
+  onCleanup(motionBrushController.cancel);
 
   function brushedNote(note: Note, index: number): Note {
     const brush = motionBrush();
     if (!brush?.targets.has(index)) return note;
     return { ...note, expression: { ...note.expression, [brush.kind]: brush.source.expression?.[brush.kind] } };
-  }
-
-  function startMotionBrush(event: PointerEvent, sourceIndex: number, kind: MotionKind) {
-    event.preventDefault(); event.stopPropagation();
-    if (event.button !== 0) return;
-    cancelMotionBrush?.();
-    const original = props.clip.notes;
-    const source = original[sourceIndex];
-    if (!source.expression?.[kind]) return;
-    const doc = (event.currentTarget as HTMLElement).ownerDocument;
-    const owner = doc.defaultView!;
-    let previous = { x: event.clientX, y: event.clientY };
-    const targets = new Set<number>();
-    setMotionBrush({ source, kind, targets: new Set(), ...previous });
-    // Segment/rectangle intersection catches notes even during a fast sweep
-    // whose pointer events land above and below a thin note.
-    const crosses = (rect: DOMRect, x: number, y: number) => {
-      let lo = 0, hi = 1;
-      for (const [start, delta, min, max] of [[previous.x, x - previous.x, rect.left, rect.right], [previous.y, y - previous.y, rect.top, rect.bottom]]) {
-        if (delta === 0) { if (start < min || start > max) return false; }
-        else { const a = (min - start) / delta, b = (max - start) / delta; lo = Math.max(lo, Math.min(a, b)); hi = Math.min(hi, Math.max(a, b)); }
-      }
-      return lo <= hi;
-    };
-    const move = (next: PointerEvent) => {
-      if (next.pointerId !== event.pointerId) return;
-      gridContentRef?.querySelectorAll<HTMLElement>("[data-note-index]").forEach((element) => {
-        const index = Number(element.dataset.noteIndex);
-        if (index === sourceIndex || !crosses(element.getBoundingClientRect(), next.clientX, next.clientY)) return;
-        const group = selection().has(index) ? selection() : new Set([index]);
-        for (const target of group) if (target !== sourceIndex) targets.add(target);
-      });
-      previous = { x: next.clientX, y: next.clientY };
-      setMotionBrush({ source, kind, targets: new Set(targets), ...previous });
-    };
-    const cleanup = () => {
-      owner.removeEventListener("pointermove", move);
-      owner.removeEventListener("pointerup", end);
-      owner.removeEventListener("pointercancel", cancel);
-      owner.removeEventListener("blur", cancel);
-      owner.removeEventListener("keydown", key, true);
-      setMotionBrush(null);
-      cancelMotionBrush = undefined;
-    };
-    const cancel = () => cleanup();
-    const key = (next: KeyboardEvent) => { if (next.key === "Escape") { next.preventDefault(); next.stopImmediatePropagation(); cleanup(); } };
-    const end = (next: PointerEvent) => {
-      if (next.pointerId !== event.pointerId) return;
-      move(next);
-      cleanup();
-      if (!targets.size || props.clip.notes !== original) return;
-      props.onBeginNoteEdit?.();
-      commitNotes((notes) => notes.map((note, index) => targets.has(index)
-        ? { ...note, expression: { ...note.expression, [kind]: structuredClone(source.expression![kind]) } }
-        : note));
-    };
-    cancelMotionBrush = cleanup;
-    owner.addEventListener("pointermove", move);
-    owner.addEventListener("pointerup", end);
-    owner.addEventListener("pointercancel", cancel);
-    owner.addEventListener("blur", cancel);
-    owner.addEventListener("keydown", key, true);
   }
 
   const [gestureHoverIndex, setGestureHoverIndex] = createSignal<number | null>(null);
@@ -1793,7 +1738,7 @@ export default function PianoRoll(props: Props): JSX.Element {
 
   /** Right-click on a note: select it (unless it's already in the selection,
    *  then act on the whole group) and offer mute/unmute + delete. */
-  function onMotionContextMenu(event: MouseEvent, index: number, kind: MotionKind) {
+  function onMotionContextMenu(event: MouseEvent, index: number, kind: NoteMotionKind) {
     event.preventDefault();
     event.stopPropagation();
     const source = props.clip.notes[index];
@@ -3588,7 +3533,7 @@ export default function PianoRoll(props: Props): JSX.Element {
               {(note, idx) => (
                 <PianoNote
                   note={brushedNote(note, idx())}
-                  onMotionDrag={(event, kind) => startMotionBrush(event, idx(), kind)}
+                  onMotionDrag={(event, kind) => motionBrushController.start(event, idx(), kind)}
                   onMotionContextMenu={(event, kind) => onMotionContextMenu(event, idx(), kind)}
                   motionTarget={motionBrush()?.targets.has(idx())}
                   pixelsPerBeat={props.pixelsPerBeat}

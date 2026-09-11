@@ -112,10 +112,11 @@ import TransportBar from "./components/TransportBar";
 import SelectionBar from "./components/SelectionBar";
 import Arrangement from "./components/Arrangement";
 import PhraseCanvas from "./components/PhraseCanvas";
+import { createPhrasePlayback } from "./phrasePlayback";
 import UiIcon from "./components/UiIcon";
 import { reconcilePhraseEdits } from "./phraseReconcile";
 import { normalizePhraseWorkspace, getPhraseInstrument, movePhrase, createOrReuseInstrument,
-  createPhrase, updatePhraseNotes, assignPhraseInstrument, createPrivateInstrumentVariation,
+  createPhrase, updatePhraseContent, assignPhraseInstrument, createPrivateInstrumentVariation,
   createPhraseVariation, placePhrase, updateInstrumentDefinition } from "./phraseWorkspace";
 import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
@@ -527,16 +528,12 @@ export default function App() {
       )
     : null;
   let browserAuditionGeneration = 0;
-  const [auditioningPhraseId, setAuditioningPhraseId] = createSignal<number | null>(null);
-  let phraseStopTimer: ReturnType<typeof setTimeout> | undefined;
-  let phrasePositionTimer: ReturnType<typeof setInterval> | undefined;
-  const [phrasePositionBeats, setPhrasePositionBeats] = createSignal(0);
+  const phrasePlayback = createPhrasePlayback(isTauri() ? createTrackPreview() : null);
+  const auditioningPhraseId = phrasePlayback.playingId;
+  const phrasePositionBeats = phrasePlayback.positionBeats;
 
   function stopBrowserAudition() {
-    if (phraseStopTimer) clearTimeout(phraseStopTimer);
-    if (phrasePositionTimer) clearInterval(phrasePositionTimer);
-    setPhrasePositionBeats(0);
-    setAuditioningPhraseId(null);
+    phrasePlayback.stop();
     browserAuditionGeneration += 1;
     browserPhrase?.stop();
     browserPreview?.stopAll();
@@ -690,6 +687,7 @@ export default function App() {
     midiPreview.dispose();
     stopBrowserAudition();
     browserPreview?.dispose();
+    phrasePlayback.dispose();
   });
 
   /** Handle one live MIDI note event: sound it on the armed track's instrument
@@ -6003,20 +6001,15 @@ export default function App() {
     if (auditioningPhraseId() === phraseId) { stopBrowserAudition(); return; }
     stopBrowserAudition();
     const current = session();
-    if (!current || !browserPreview) return;
+    if (!current) return;
     const clip = syntheticPhraseClip(current, phraseId);
     if (!clip || (clip.notes.length === 0 && !clip.audio)) return;
     setSelectedPhraseId(phraseId);
     const preview = phrasePreviewSession(current, clip, -1);
-    const generation = browserAuditionGeneration;
-    const ready = await browserPreview.setTrack(preview.session, preview.trackId, "phrase");
-    if (!ready || generation !== browserAuditionGeneration) return;
-    setAuditioningPhraseId(phraseId);
-    const started = performance.now();
-    phrasePositionTimer = setInterval(() => setPhrasePositionBeats((performance.now() - started) * current.bpm / 60000), 30);
-    phraseStopTimer = setTimeout(() => {
-      stopBrowserAudition();
-    }, clip.length_bars * current.time_signature[0] * 60000 / current.bpm);
+    await phrasePlayback.play({
+      phraseId, session: preview.session, trackId: preview.trackId,
+      lengthBeats: clip.length_bars * current.time_signature[0],
+    });
   }
 
   function changeEditingSound(expression: string, discrete = false) {
@@ -6050,10 +6043,10 @@ export default function App() {
         const hasTransforms = !!edited.transpose || (edited.gain ?? 1) !== 1
           || !!edited.fade_in_beats || !!edited.fade_out_beats || !!edited.loop;
         const notes = hasTransforms ? effectiveClipNotes(edited, s.time_signature[0]) : edited.notes;
-        const updated = updatePhraseNotes(s, phraseId, notes);
-        return { ...updated, patterns: updated.patterns?.map((phrase) => phrase.id === phraseId
-          ? { ...phrase, name: edited.name, length_beats: edited.length_bars * s.time_signature[0], audio: edited.audio }
-          : phrase) };
+        return updatePhraseContent(s, phraseId, {
+          notes, name: edited.name,
+          lengthBeats: edited.length_bars * s.time_signature[0], audio: edited.audio,
+        });
       }
       // Resolve the updater form against the freshest clip in the session — this
       // is what lets the roll's burst writers (paint-drag, chord step-entry)

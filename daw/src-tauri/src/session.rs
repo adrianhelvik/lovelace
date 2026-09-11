@@ -1363,6 +1363,29 @@ impl Session {
         self.emit(false)
     }
 
+    /// Resolve reusable content once at the native boundary. Placement geometry
+    /// remains local; missing definitions retain the legacy clip and lane sound.
+    fn resolve_placement<'a>(&'a self, clip: &Clip) -> (Clip, Option<&'a InstrumentDefinition>) {
+        let mut placement = clip.clone();
+        let pattern = clip.pattern_id.and_then(|id| self.patterns.iter().find(|p| p.id == id));
+        if let Some(pattern) = pattern {
+            placement.notes = pattern.notes.clone();
+            placement.audio = pattern.audio.clone();
+            placement.loop_unit_beats = Some(pattern.length_beats);
+        }
+        let instrument = pattern.and_then(|p| p.instrument_id)
+            .and_then(|id| self.instruments.iter().find(|i| i.id == id));
+        (placement, instrument)
+    }
+
+    fn apply_placement_instrument(track: &mut Track, instrument: Option<&InstrumentDefinition>) {
+        if let Some(instrument) = instrument {
+            track.instrument = instrument.expression.clone();
+            track.source_synth = None;
+            track.drum_view = instrument.kind == InstrumentKind::Drums;
+        }
+    }
+
     /// Build a minimal, deterministic session that instantiates one selected
     /// MIDI track for native live-note preview.
     ///
@@ -1446,24 +1469,18 @@ impl Session {
             .iter()
             .find(|track| track.id == track_id)
             .ok_or_else(|| format!("preview track {track_id} not found"))?;
-        let mut clip = selected
-            .clips
-            .first()
-            .cloned()
+        let clip = selected.clips.first()
             .ok_or_else(|| format!("track {track_id} has no phrase"))?;
+        let (mut clip, instrument) = self.resolve_placement(clip);
+        let mut canonical = self.clone();
+        let track = canonical.tracks.iter_mut().find(|track| track.id == track_id).unwrap();
+        Self::apply_placement_instrument(track, instrument);
+        track.clips = vec![clip.clone()];
         let mut preview = if clip.audio.is_some() {
-            self.for_audio_preview(track_id)?.0
+            canonical.for_audio_preview(track_id)?.0
         } else {
-            self.for_note_preview(track_id)?
+            canonical.for_note_preview(track_id)?
         };
-        if let Some(pattern) = clip
-            .pattern_id
-            .and_then(|id| self.patterns.iter().find(|item| item.id == id))
-        {
-            clip.notes = pattern.notes.clone();
-            clip.audio = pattern.audio.clone();
-            clip.loop_unit_beats = Some(pattern.length_beats);
-        }
         let max_beats = (clip.length_bars * self.time_signature.0.max(1) as f64).max(0.25);
         clip.start_bars = 0.0;
         clip.pattern_id = None;
@@ -2174,12 +2191,7 @@ impl Session {
         for track in &self.tracks {
             let mut groups: Vec<(Option<u32>, Track)> = Vec::new();
             for clip in &track.clips {
-                let pattern = clip
-                    .pattern_id
-                    .and_then(|id| self.patterns.iter().find(|p| p.id == id));
-                let instrument = pattern
-                    .and_then(|p| p.instrument_id)
-                    .and_then(|id| self.instruments.iter().find(|i| i.id == id));
+                let (placement, instrument) = self.resolve_placement(clip);
                 let key = instrument.map(|i| i.id);
                 let group_index = match groups.iter().position(|(id, _)| *id == key) {
                     Some(index) => index,
@@ -2208,21 +2220,11 @@ impl Session {
                                 }
                             }
                         }
-                        if let Some(instrument) = instrument {
-                            voice.instrument = instrument.expression.clone();
-                            voice.source_synth = None;
-                            voice.drum_view = instrument.kind == InstrumentKind::Drums;
-                        }
+                        Self::apply_placement_instrument(&mut voice, instrument);
                         groups.push((key, voice));
                         groups.len() - 1
                     }
                 };
-                let mut placement = clip.clone();
-                if let Some(pattern) = pattern {
-                    placement.notes = pattern.notes.clone();
-                    placement.audio = pattern.audio.clone();
-                    placement.loop_unit_beats = Some(pattern.length_beats);
-                }
                 groups[group_index].1.clips.push(placement);
             }
             if groups.is_empty() {
@@ -2234,12 +2236,13 @@ impl Session {
                         .iter()
                         .any(|name| *name == format!("t_{}", track.id) || *name == track.name)
                 });
-                if voice_ids.len() > 1
+                let has_linked_placement = track.clips.iter().any(|clip| clip.pattern_id.is_some());
+                if has_linked_placement && (voice_ids.len() > 1
                     || track.clips.iter().any(|clip| clip.audio.is_some())
                     || groups
                         .iter()
                         .any(|(_, voice)| voice.clips.iter().any(|clip| clip.audio.is_some()))
-                    || named_by_duck
+                    ) || named_by_duck
                 {
                     let mut bus_name = format!("phrase_lane_{}", track.id);
                     while self.buses.iter().any(|bus| bus.name == bus_name) {
@@ -8888,6 +8891,55 @@ mod tests {
         engine.process(&mut output);
         assert!(output.iter().any(|sample| sample.abs() > 1e-5));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phrase_preview_resolves_sound_and_stale_audio_before_isolation() {
+        let mut session = phrase_session();
+        session.tracks[0].instrument = "saw(@pitch)".into();
+        session.tracks[0].clips[0].audio = Some("file(\"missing-stale-cache.wav\")".into());
+        session.tracks[0].clips[0].notes.clear();
+        let (preview, _) = session.for_phrase_preview(session.tracks[0].id).unwrap();
+        assert_eq!(preview.tracks[0].instrument, "sine(@pitch)");
+        assert!(preview.tracks[0].clips[0].audio.is_none());
+        assert_eq!(preview.tracks[0].clips[0].notes.len(), session.patterns[0].notes.len());
+        let rendered = session.resolved_phrase_session();
+        assert_eq!(preview.tracks[0].instrument, rendered.tracks[0].instrument);
+        // Reverse the stale cache: canonical audio must choose audio isolation,
+        // even if every placement's cache still looks like MIDI.
+        session.tracks[0].clips[0].audio = None;
+        session.patterns[0].audio = Some("file(\"canonical.wav\")".into());
+        session.patterns[0].notes.clear();
+        let (preview, _) = session.for_phrase_preview(session.tracks[0].id).unwrap();
+        assert_eq!(preview.tracks[0].clips[0].audio.as_deref(), Some("file(\"canonical.wav\")"));
+        assert!(preview.tracks[0].clips[0].notes.is_empty());
+    }
+
+    #[test]
+    fn unrelated_phrase_preserves_unlinked_audio_strip_order() {
+        let wav = std::env::temp_dir().join("lovelace_unlinked_strip_order.wav");
+        let samples = (0..8000).flat_map(|index| {
+            let sample = (index as f32 * 220.0 * std::f32::consts::TAU / 8000.0).sin() * 0.4;
+            [sample, sample]
+        }).collect::<Vec<_>>();
+        lovelace::write_wav(&wav, &samples, 8000, 2).unwrap();
+        let mut session = three_note_session();
+        session.tracks[0].clips.truncate(1);
+        session.tracks[0].clips[0].notes.clear();
+        session.tracks[0].clips[0].audio = Some(format!("file(\"{}\")", wav.display()));
+        session.tracks[0].volume = 0.25;
+        session.tracks[0].effects = vec![EffectSpec { kind: "drive".into(), params: vec![0.5], ..Default::default() }];
+        let config = RenderConfig { sample_rate: 8000.0, duration_seconds: 0.5, channels: 2, rng_seed: Some(42) };
+        let before = lovelace::render_to_samples_capped(&session.to_lace().unwrap(), &config).unwrap();
+        let mut other = phrase_session();
+        other.tracks[0].id = 100;
+        other.tracks[0].muted = true;
+        session.tracks.push(other.tracks.remove(0));
+        session.patterns = other.patterns;
+        session.instruments = other.instruments;
+        let after = lovelace::render_to_samples_capped(&session.to_lace().unwrap(), &config).unwrap();
+        std::fs::remove_file(wav).ok();
+        assert_eq!(before, after, "unrelated linked content must not move audio fader before inserts");
     }
 
     #[test]

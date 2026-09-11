@@ -10,6 +10,7 @@ import {
   placePhrase,
   siblingPlacements,
   updatePhraseNotes,
+  updatePhraseContent,
   updateInstrumentDefinition,
 } from "./phraseWorkspace";
 
@@ -123,6 +124,34 @@ describe("shared phrase authority", () => {
     const updated = updatePhraseNotes(session, phraseId, notes);
     expect(siblingPlacements(updated, phraseId)).toHaveLength(2);
     expect(siblingPlacements(updated, phraseId).every(({ clip }) => clip.notes === notes)).toBe(true);
+  });
+
+  it("updates length and audio authority with all placement caches immediately", () => {
+    let session = normalizePhraseWorkspace(legacy());
+    const phraseId = session.tracks[0].clips[0].pattern_id!;
+    session = placePhrase(session, phraseId, { trackId: 8, startBars: 3 }).session;
+    const audio = 'file("take.wav") |> window(1, 3)';
+    const updated = updatePhraseContent(session, phraseId, {
+      notes: [],
+      audio,
+      lengthBeats: 8,
+      name: "Take",
+    });
+    const phrase = updated.patterns!.find(({ id }) => id === phraseId)!;
+    expect(phrase).toMatchObject({ notes: [], audio, length_beats: 8, name: "Take" });
+    const placements = siblingPlacements(updated, phraseId).map(({ clip }) => clip);
+    expect(placements).toHaveLength(2);
+    expect(placements.every((clip) => clip.notes === phrase.notes
+      && clip.audio === audio && clip.loop_unit_beats === 8)).toBe(true);
+  });
+
+  it("can clear phrase audio and linked audio caches explicitly", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    const phraseId = session.patterns![0].id;
+    const withAudio = updatePhraseContent(session, phraseId, { audio: 'file("take.wav")' });
+    const cleared = updatePhraseContent(withAudio, phraseId, { audio: undefined });
+    expect(cleared.patterns![0].audio).toBeUndefined();
+    expect(siblingPlacements(cleared, phraseId).every(({ clip }) => clip.audio === undefined)).toBe(true);
   });
 
   it("alt-duplicates a placement while retaining the phrase reference", () => {

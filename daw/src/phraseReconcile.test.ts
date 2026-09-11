@@ -55,6 +55,7 @@ describe("legacy edits in phrase workspace", () => {
     expect(variation.id).not.toBe(1);
     expect(variation.notes).toEqual(trimmed.notes);
     expect(variation.length_beats).toBe(2);
+    expect(result.tracks[0]!.clips[0]!.loop_unit_beats).toBe(2);
   });
   it("keeps geometry-only moves and repeats linked", () => {
     const before = fixture();
@@ -78,6 +79,7 @@ describe("legacy edits in phrase workspace", () => {
     const authority = result.patterns!.find((phrase) => phrase.id === trimmed.pattern_id)!;
     expect(authority.audio).toBe(trimmedAudio);
     expect(authority.length_beats).toBe(2);
+    expect(trimmed.loop_unit_beats).toBe(2);
     expect(result.patterns![0]!.audio).toBe(sourceAudio);
     expect(result.tracks[0]!.clips[1]!.pattern_id).toBe(1);
     expect(result.tracks[0]!.clips[1]!.audio).toBe(sourceAudio);
