@@ -9,6 +9,7 @@ import {
 } from "../noteExpression";
 import type { Note, NoteExpressionCurve, NoteExpressionRange, NoteExpressionRate, PeriodicNoteExpression } from "../types";
 import UiIcon from "./UiIcon";
+import ScrubValue from "./ScrubValue";
 
 type ExpressionKind = "bend" | "vibrato" | "tremolo" | "velocity";
 type ExpressionPoint = NonNullable<NoteExpressionRange["points"]>[number];
@@ -105,9 +106,32 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
   const cycles = createMemo(() => rate().kind === "beats"
     ? props.note.length_beats / Math.max(0.125, rate().value)
     : props.note.length_beats * 60 / Math.max(1, props.bpm) * rate().value);
-  const currentValue = createMemo(() => kind() === "velocity"
-    ? props.note.velocity
-    : expressionValueAt(selectedRange(), 0.5));
+  const amount = createMemo(() => kind() === "velocity" ? props.note.velocity
+    : Math.max(0, ...selectedPoints().map((point) => Math.abs(point.value))));
+  const amountScale = () => kind() === "velocity" || kind() === "tremolo" ? 100 : 1;
+  let amountNotes: Note[] = [];
+  let amountStart = 0;
+  function beginAmount() {
+    amountNotes = (props.notes.length ? props.notes : [props.note]).slice();
+    amountStart = amount();
+    props.onBeginEdit();
+  }
+  function changeAmount(display: number) {
+    const value = display / amountScale();
+    const active = kind();
+    let index = 0;
+    props.onTransform((note) => {
+      const original = amountNotes[index++] ?? note;
+      if (active === "velocity") return { ...note, velocity: value };
+      const expression = expressionFor(original, active);
+      const range = expression ? active === "bend" ? expression as NoteExpressionRange : (expression as PeriodicNoteExpression).depth : neutralRange(active);
+      const points = pointsFor(range).map((point) => ({ ...point, value: amountStart > 0
+        ? Math.max(limits(active).min, Math.min(limits(active).max, point.value * value / amountStart)) : value }));
+      const next = withExpressionPoints(range, points);
+      return active === "bend" ? withBend(note, next)
+        : withPeriodicExpression(note, active, { ...(original.expression?.[active] ?? defaultPeriodic(active)), depth: next });
+    });
+  }
 
   function applyRange(points: ExpressionPoint[], curve = selectedRange().curve) {
     const active = kind();
@@ -356,7 +380,10 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
             </Show>
           </button>
         )}</For>
-        <span class="ml-1 font-mono text-[9px] text-(--color-text-dim)" aria-live="polite">{formatValue(kind(), currentValue())}</span>
+        <ScrubValue value={amount() * amountScale()} min={0} max={limits(kind()).max * amountScale()} step={kind() === "bend" ? .1 : 1}
+          label={kind() === "velocity" ? "Velocity amount" : kind() === "bend" ? "Pitch range" : `${kind() === "vibrato" ? "Vibrato" : "Tremolo"} depth`}
+          format={(value) => formatValue(kind(), value / amountScale())} onBegin={beginAmount} onChange={changeAmount}
+          onCancel={() => { let index = 0; props.onTransform((note) => amountNotes[index++] ?? note); }} />
         <Show when={props.notes.length > 1}><span class="ml-auto text-[8px] text-(--color-text-muted)" title="edit selected notes">{props.notes.length} notes</span></Show>
         <button class={`${iconButton} ${props.notes.length > 1 ? "" : "ml-auto"}`} aria-label="Zoom out of note" title="Zoom out" onClick={props.onClose}><UiIcon name="close" size={13} /></button>
       </div>

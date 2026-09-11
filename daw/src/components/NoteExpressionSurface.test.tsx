@@ -154,6 +154,30 @@ describe("NoteExpressionSurface", () => {
     expect(document.querySelector("[data-tremolo-volume]")!.getAttribute("d")).not.toBe(before);
   });
 
+  it("scales expression amount without losing breakpoints when dragged through zero", () => {
+    const source = makeNote();
+    const { notes } = renderSurface([source], "bend");
+    const amount = screen.getByRole("button", { name: "Pitch range" });
+    amount.dispatchEvent(pointer("pointerdown", 0, 100));
+    window.dispatchEvent(pointer("pointermove", 0, 200));
+    expect(notes()[0].expression?.bend?.to).toBe(0);
+    window.dispatchEvent(pointer("pointermove", 0, 60));
+    expect(notes()[0].expression?.bend?.points).toEqual([
+      { position: 0, value: 0 }, { position: .5, value: 8 }, { position: 1, value: 14 },
+    ]);
+    window.dispatchEvent(pointer("pointerup", 0, 60));
+    expect(notes()[0].expression?.tremolo).toEqual(source.expression!.tremolo);
+  });
+
+  it("restores mixed selected velocities when an amount gesture is cancelled", () => {
+    const originals = [{ ...makeNote(), velocity: .8 }, { ...makeNote(64), velocity: .3 }];
+    const { notes } = renderSurface(originals, "velocity");
+    screen.getByRole("button", { name: "Velocity amount" }).dispatchEvent(pointer("pointerdown", 0, 100));
+    window.dispatchEvent(pointer("pointermove", 0, 90));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(notes()).toEqual(originals);
+  });
+
   it("edits velocity with a horizontal captured handle", () => {
     const { notes, svg } = renderSurface([makeNote(), makeNote(64)], "velocity");
     screen.getByRole("slider", { name: "Velocity" }).dispatchEvent(pointer("pointerdown", 315.2, 42));
