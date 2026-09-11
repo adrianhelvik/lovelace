@@ -92,6 +92,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   const [view, setView] = createSignal({ x: 0, y: 0, zoom: 1 });
   const [dragPosition, setDragPosition] = createSignal<{ id: number; position: CanvasPosition } | null>(null);
   const [instrumentPointerDrag, setInstrumentPointerDrag] = createSignal<{ instrument: CanvasInstrument; x: number; y: number } | null>(null);
+  const [instrumentInsertPreview, setInstrumentInsertPreview] = createSignal<CanvasPosition | null>(null);
   const [dropTarget, setDropTarget] = createSignal<number | null>(null);
   const [renaming, setRenaming] = createSignal<{ id: number; value: string } | null>(null);
   let suppressInstrumentClick: number | null = null;
@@ -163,6 +164,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const start = { x: event.clientX, y: event.clientY };
     let latest = start;
     let moved = false;
+    let activeSongTarget: HTMLElement | null = null;
     const move = (next: PointerEvent) => {
       if (next.pointerId !== event.pointerId) return;
       latest = { x: next.clientX, y: next.clientY };
@@ -170,6 +172,26 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       if (moved) {
         next.preventDefault();
         setInstrumentPointerDrag({ instrument, ...latest });
+        const hit = viewport.ownerDocument.elementFromPoint?.(latest.x, latest.y);
+        const songTarget = hit?.closest<HTMLElement>("[data-song-drop]") ?? null;
+        if (activeSongTarget !== songTarget) {
+          activeSongTarget?.removeAttribute("data-drop-active");
+          songTarget?.setAttribute("data-drop-active", "true");
+          activeSongTarget = songTarget;
+        }
+        const rect = viewport.getBoundingClientRect();
+        const inside = latest.x >= rect.left && latest.x <= rect.right
+          && latest.y >= rect.top && latest.y <= rect.bottom;
+        if (!inside || songTarget) {
+          setDropTarget(null);
+          setInstrumentInsertPreview(null);
+        } else {
+          const phrase = phraseAtPoint(latest.x, latest.y, hit);
+          const blocked = !phrase && hit instanceof Element && viewport.contains(hit)
+            && !!hit.closest("button,input,select,textarea");
+          setDropTarget(phrase?.[0] ?? null);
+          setInstrumentInsertPreview(phrase || blocked ? null : clientToCanvas(latest.x, latest.y));
+        }
       }
     };
     const cleanup = () => {
@@ -178,6 +200,10 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       owner.removeEventListener("pointercancel", cancel);
       owner.removeEventListener("blur", cancel);
       setInstrumentPointerDrag(null);
+      setInstrumentInsertPreview(null);
+      setDropTarget(null);
+      activeSongTarget?.removeAttribute("data-drop-active");
+      activeSongTarget = null;
       cancelGesture = undefined;
     };
     const finish = (next: PointerEvent) => {
@@ -201,7 +227,9 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       }
       const phrase = phraseAtPoint(next.clientX, next.clientY, hit);
       if (phrase) props.onAssignInstrument(phrase[0], instrument.id);
-      else props.onCreatePhrase(instrument.id, clientToCanvas(next.clientX, next.clientY));
+      else if (!(hit instanceof Element && viewport.contains(hit) && hit.closest("button,input,select,textarea"))) {
+        props.onCreatePhrase(instrument.id, clientToCanvas(next.clientX, next.clientY));
+      }
     };
     const cancel = () => cleanup();
     owner.addEventListener("pointermove", move);
@@ -512,8 +540,8 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                 <article
                   data-phrase-id={phrase().id}
                   ref={(element) => { phraseElements.set(phrase().id, element); onCleanup(() => phraseElements.delete(phrase().id)); }}
-                  class={`group absolute flex h-[126px] w-[204px] select-none flex-col overflow-hidden rounded-lg border bg-(--color-surface) shadow-lg shadow-black/20 transition-[border-color,box-shadow] focus-visible:outline-2 focus-visible:outline-(--color-accent-bright) ${props.selectedPhraseId === phrase().id ? "border-(--color-accent-bright) shadow-[0_0_0_1px_rgba(224,160,80,.18)]" : dropTarget() === phrase().id ? "border-[#66d9b4]" : "border-(--color-border-strong) hover:border-white/25"}`}
-                  style={{ left: `${positionOf(phrase(), index()).x}px`, top: `${positionOf(phrase(), index()).y}px` }}
+                  class={`group absolute flex h-[126px] w-[204px] select-none flex-col overflow-hidden rounded-lg border bg-(--color-surface) shadow-lg shadow-black/20 transition-[border-color,box-shadow] focus-within:z-30 focus-visible:outline-2 focus-visible:outline-(--color-accent-bright) ${props.selectedPhraseId === phrase().id ? "border-(--color-accent-bright) shadow-[0_0_0_1px_rgba(224,160,80,.18)]" : dropTarget() === phrase().id ? "border-[#66d9b4]" : "border-(--color-border-strong) hover:border-white/25"}`}
+                  style={{ left: `${positionOf(phrase(), index()).x}px`, top: `${positionOf(phrase(), index()).y}px`, "z-index": dragPosition()?.id === phrase().id ? 40 : props.selectedPhraseId === phrase().id ? 20 : undefined }}
                   tabindex="0"
                   aria-label={`${phraseTitle(phrase(), index())}, ${phrase().notes.length} notes`}
                   onKeyDown={(event) => moveWithKeyboard(event, phrase(), index())}
@@ -562,6 +590,9 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
               );
             }}
           </For>
+          <Show when={instrumentInsertPreview()}>{(position) => (
+            <div data-instrument-drop-preview="canvas" class="pointer-events-none absolute h-[126px] w-[204px] rounded-lg border border-dashed border-[#66d9b4]/80 bg-[#66d9b4]/6 shadow-[0_0_24px_rgba(102,217,180,.08)]" style={{ left: `${position().x}px`, top: `${position().y}px` }} aria-hidden="true" />
+          )}</Show>
         </div>
         <Show when={phrases().length === 0}>
           <div class="pointer-events-none absolute inset-0 grid place-items-center">

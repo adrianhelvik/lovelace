@@ -353,6 +353,13 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
     });
   }
 
+  function switchRateMode(mode: "beats" | "hz") {
+    const current = rate();
+    if (mode === current.kind) return;
+    // A unit change should preserve the sound, just as metres to feet preserves length.
+    setRate({ kind: mode, value: Math.max(1, props.bpm) / (60 * current.value) });
+  }
+
   onCleanup(() => stopDrag?.());
 
   return (
@@ -441,9 +448,9 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
           <div class="flex h-[29px] items-center gap-1 border-t border-white/5">
           <div class="flex rounded bg-black/10 p-0.5" role="group" aria-label="Rate mode">
             <button class="h-5 rounded px-1.5 font-mono text-[8px] text-(--color-text-muted)" classList={{ "bg-white/8 text-(--color-text)": rate().kind === "beats" }}
-              aria-pressed={rate().kind === "beats"} aria-label="Sync rate" onClick={() => setRate({ kind: "beats", value: 0.5 })}><UiIcon name="loop" size={10} /></button>
+              aria-pressed={rate().kind === "beats"} aria-label="Sync rate" onClick={() => switchRateMode("beats")}><UiIcon name="loop" size={10} /></button>
             <button class="h-5 rounded px-1.5 font-mono text-[8px] text-(--color-text-muted)" classList={{ "bg-white/8 text-(--color-text)": rate().kind === "hz" }}
-              aria-pressed={rate().kind === "hz"} aria-label="Free rate" onClick={() => setRate({ kind: "hz", value: 5 })}>Hz</button>
+              aria-pressed={rate().kind === "hz"} aria-label="Free rate" onClick={() => switchRateMode("hz")}>Hz</button>
           </div>
           <Show when={rate().kind === "beats"} fallback={
             <input class="h-6 w-11 appearance-none rounded bg-black/10 px-1 text-center font-mono text-[9px] text-(--color-text-dim) outline-none focus-visible:ring-1 focus-visible:ring-(--color-accent)" aria-label="Rate Hz" type="number" min="0.1" max="20" step="0.1" value={rate().value}
@@ -455,6 +462,9 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
                   aria-pressed={rate().value === division} aria-label={`Rate ${beatRateLabel(division)}`} onClick={() => setRate({ kind: "beats", value: division })}>{beatRateLabel(division)}</button>
               )}</For>
             </div>
+          </Show>
+          <Show when={rate().kind === "beats" && !BEAT_RATES.some((value) => Math.abs(value - rate().value) < 1e-6)}>
+            <span class="font-mono text-[8px] text-(--color-text-dim)" title="Cycle length in beats">{Number(rate().value.toFixed(3))}b</span>
           </Show>
           <span class="font-mono text-[8px] text-(--color-text-muted)" title="cycles across this note">{Number(cycles().toFixed(1))}×</span>
           </div>

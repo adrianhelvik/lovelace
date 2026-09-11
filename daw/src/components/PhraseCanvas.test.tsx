@@ -203,6 +203,55 @@ describe("PhraseCanvas", () => {
     expect(calls.select).not.toHaveBeenCalled();
   });
 
+  it("raises selected, focused, and actively moved cards above their neighbors", () => {
+    const { getByLabelText } = setup({ selectedPhraseId: 7 });
+    const card = getByLabelText("Night Figure, 1 notes") as HTMLElement;
+    expect(card.style.zIndex).toBe("20");
+    expect(card.className).toContain("focus-within:z-30");
+    card.dispatchEvent(pointer("pointerdown", 230, 40));
+    window.dispatchEvent(pointer("pointermove", 260, 70));
+    expect(card.style.zIndex).toBe("40");
+    window.dispatchEvent(pointer("pointerup", 260, 70));
+    expect(card.style.zIndex).toBe("20");
+  });
+
+  it("previews exactly the live card assignment or empty-canvas insertion target", () => {
+    const { container, getByLabelText } = setup();
+    const row = getByLabelText("Project instruments").querySelector<HTMLElement>("[data-instrument-id]")!;
+    const name = row.querySelector<HTMLButtonElement>("button[title='Edit Soft Pulse']")!;
+    const card = getByLabelText("Night Figure, 1 notes") as HTMLElement;
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue({ left: 216, top: 30, right: 420, bottom: 156, width: 204, height: 126, x: 216, y: 30, toJSON: () => ({}) });
+
+    name.dispatchEvent(pointer("pointerdown", 80, 40));
+    window.dispatchEvent(pointer("pointermove", 600, 300));
+    expect(container.querySelector("[data-instrument-drop-preview='canvas']")).toBeTruthy();
+    expect(card.className).not.toContain("border-[#66d9b4]");
+
+    window.dispatchEvent(pointer("pointermove", 250, 70));
+    expect(container.querySelector("[data-instrument-drop-preview='canvas']")).toBeNull();
+    expect(card.className).toContain("border-[#66d9b4]");
+
+    window.dispatchEvent(pointer("pointermove", 900, 430));
+    expect(container.querySelector("[data-instrument-drop-preview='canvas']")).toBeNull();
+    expect(card.className).not.toContain("border-[#66d9b4]");
+    window.dispatchEvent(new Event("pointercancel"));
+  });
+
+  it("does not preview or accept an unrelated control as empty canvas", () => {
+    const { container, getByLabelText, calls } = setup();
+    const row = getByLabelText("Project instruments").querySelector<HTMLElement>("[data-instrument-id]")!;
+    const name = row.querySelector<HTMLButtonElement>("button[title='Edit Soft Pulse']")!;
+    const fit = getByLabelText("Fit all phrases");
+    const originalElementFromPoint = document.elementFromPoint;
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => fit });
+    name.dispatchEvent(pointer("pointerdown", 80, 40));
+    window.dispatchEvent(pointer("pointermove", 700, 350));
+    expect(container.querySelector("[data-instrument-drop-preview='canvas']")).toBeNull();
+    window.dispatchEvent(pointer("pointerup", 700, 350));
+    expect(calls.create).not.toHaveBeenCalled();
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: originalElementFromPoint });
+  });
+
   it("creates from the shelf plus in the visible viewport and avoids the occupied center", () => {
     const { canvas, getByLabelText, calls } = setup();
     canvas.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 100, deltaY: 50 }));

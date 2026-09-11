@@ -255,10 +255,11 @@ export function updatePhraseContent(
   phraseId: number,
   patch: PhraseContentPatch,
 ): Session {
-  if (!session.patterns?.some(({ id }) => id === phraseId)) return session;
+  const original = session.patterns?.find(({ id }) => id === phraseId);
+  if (!original) return session;
   const hasAudio = Object.prototype.hasOwnProperty.call(patch, "audio");
   const hasName = Object.prototype.hasOwnProperty.call(patch, "name");
-  const patterns = session.patterns.map((phrase) => phrase.id === phraseId ? {
+  const patterns = session.patterns!.map((phrase) => phrase.id === phraseId ? {
     ...phrase,
     ...(patch.notes === undefined ? {} : { notes: patch.notes }),
     ...(hasAudio ? { audio: patch.audio } : {}),
@@ -270,6 +271,7 @@ export function updatePhraseContent(
     clips: track.clips.map((clip) =>
       clip.pattern_id === phraseId ? {
         ...clip,
+        ...(hasName && (clip.name == null || clip.name === original.name) ? { name: patch.name } : {}),
         ...(patch.notes === undefined ? {} : { notes: patch.notes }),
         ...(hasAudio ? { audio: patch.audio } : {}),
         ...(patch.lengthBeats === undefined ? {} : { loop_unit_beats: Math.max(0.25, patch.lengthBeats) }),

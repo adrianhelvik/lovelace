@@ -257,3 +257,16 @@ describe("phrase placement target eligibility", () => {
     expect(placePhrase(session, session.patterns![0]!.id, { trackId: 999 })).toEqual({ session });
   });
 });
+
+it("renames inherited placement labels while preserving custom occurrence names", () => {
+  const session = normalizePhraseWorkspace(legacy());
+  const phrase = session.patterns![0];
+  const clip = session.tracks[0].clips[0];
+  session.tracks[0].clips = [
+    { ...clip, name: phrase.name },
+    { ...clip, id: 99, name: "Chorus entrance" },
+  ];
+  const next = updatePhraseContent(session, phrase.id, { name: "Bass answer" });
+  expect(next.patterns![0].name).toBe("Bass answer");
+  expect(next.tracks[0].clips.map((clip) => clip.name)).toEqual(["Bass answer", "Chorus entrance"]);
+});

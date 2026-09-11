@@ -42,15 +42,20 @@ export function createNoteMotionBrush(options: NoteMotionBrushOptions) {
       targets.clear();
       // Only the current drop target previews the expression. Traversed notes
       // never accumulate, and releasing over empty space cancels the copy.
-      for (const element of Array.from(options.getNoteElements()).reverse()) {
-        const rect = element.getBoundingClientRect();
-        if (next.clientX < rect.left || next.clientX >= rect.right || next.clientY < rect.top || next.clientY >= rect.bottom) continue;
-        const index = Number(element.dataset.noteIndex);
-        if (index === sourceIndex) break;
+      const elements = Array.from(options.getNoteElements());
+      const hit = typeof doc.elementFromPoint === "function"
+        ? doc.elementFromPoint(next.clientX, next.clientY)?.closest<HTMLElement>("[data-note-index]")
+        : elements.reverse().find((element) => {
+            const rect = element.getBoundingClientRect();
+            return next.clientX >= rect.left && next.clientX < rect.right && next.clientY >= rect.top && next.clientY < rect.bottom;
+          });
+      // Use the visible hit, not a note hidden behind another editor or outside
+      // its scroll viewport. The geometry fallback supports non-layout hosts.
+      const index = hit && elements.includes(hit) ? Number(hit.dataset.noteIndex) : sourceIndex;
+      if (index !== sourceIndex) {
         const selected = options.getSelection();
         const group = selected.has(index) ? selected : new Set([index]);
         for (const target of group) if (target !== sourceIndex) targets.add(target);
-        break;
       }
       options.onPreview({ source, kind, targets: new Set(targets), x: next.clientX, y: next.clientY });
     };

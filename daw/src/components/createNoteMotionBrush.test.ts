@@ -94,4 +94,24 @@ describe("createNoteMotionBrush", () => {
     source.remove();
   });
 
+  it("does not drop onto a note covered by another surface", () => {
+    const notes: Note[] = [
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: .8, expression: { vibrato } },
+      { pitch: 64, start_beats: 0, length_beats: 1, velocity: .8 },
+    ];
+    const commit = vi.fn();
+    const target = noteElement(1, 10, 10, 80, 80);
+    const source = document.body.appendChild(document.createElement("button"));
+    const previous = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => document.createElement("section") });
+    const drag = createNoteMotionBrush({ getNotes: () => notes, getSelection: () => new Set(), getNoteElements: () => [target], onPreview: () => {}, onCommit: commit });
+    source.addEventListener("pointerdown", (event) => drag.start(event, 0, "vibrato"));
+    source.dispatchEvent(pointer("pointerdown", 0, 0));
+    window.dispatchEvent(pointer("pointerup", 40, 40));
+    expect(commit).not.toHaveBeenCalled();
+    if (previous) Object.defineProperty(document, "elementFromPoint", previous);
+    else delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
+    source.remove();
+  });
+
 });

@@ -188,6 +188,16 @@ describe("NoteExpressionSurface", () => {
     expect(notes()[0].expression?.vibrato?.depth.points?.[1].value).toBe(8);
   });
 
+  it("preserves the audible rate when switching between beat and Hz units", async () => {
+    const source = { ...makeNote(), expression: { vibrato: { rate: { kind: "beats" as const, value: .5 }, depth: { from: 8, to: 8, curve: "linear" as const } } } };
+    const { notes } = renderSurface([source], "vibrato");
+    await fireEvent.click(screen.getByRole("button", { name: "Free rate" }));
+    expect(notes()[0].expression?.vibrato?.rate).toEqual({ kind: "hz", value: 4 });
+    await fireEvent.click(screen.getByRole("button", { name: "Sync rate" }));
+    expect(notes()[0].expression?.vibrato?.rate).toEqual({ kind: "beats", value: .5 });
+    expect(notes()[0].expression?.vibrato?.depth).toEqual(source.expression.vibrato.depth);
+  });
+
   it("edits velocity with a horizontal captured handle", () => {
     const { notes, svg } = renderSurface([makeNote(), makeNote(64)], "velocity");
     screen.getByRole("slider", { name: "Velocity" }).dispatchEvent(pointer("pointerdown", 315.2, 42));

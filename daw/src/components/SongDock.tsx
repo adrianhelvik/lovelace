@@ -54,7 +54,7 @@ export default function SongDock(props: SongDockProps): JSX.Element {
       type="button"
       data-song-drop
       aria-label={`Open song ${title()}`}
-      class={`group relative flex h-[76px] w-full items-center gap-3 overflow-hidden rounded-xl border px-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-(--color-accent) ${dragOver() ? "border-(--color-accent) bg-(--color-accent)/10" : "border-white/10 bg-black/20 hover:border-white/20 hover:bg-white/[.035]"}`}
+      class={`data-[drop-active=true]:border-(--color-accent) data-[drop-active=true]:bg-(--color-accent)/10 group relative flex h-[76px] w-full items-center gap-3 overflow-hidden rounded-xl border px-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-(--color-accent) ${dragOver() ? "border-(--color-accent) bg-(--color-accent)/10" : "border-white/10 bg-black/20 hover:border-white/20 hover:bg-white/[.035]"}`}
       onClick={() => props.onOpen()}
       onDragEnter={(event) => { if (accepts(event.dataTransfer)) setDragOver(true); }}
       onDragOver={(event) => { if (accepts(event.dataTransfer)) { event.preventDefault(); event.dataTransfer!.dropEffect = "copy"; setDragOver(true); } }}
