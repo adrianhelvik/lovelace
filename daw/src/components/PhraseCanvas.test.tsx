@@ -495,4 +495,46 @@ describe("PhraseCanvas", () => {
     expect(world.style.transform).toMatch(/scale\(0\.[1-9]/);
   });
 
+  it("places native drops at the miniature track and quarter-bar time", () => {
+    const place = vi.fn();
+    const { getByLabelText } = setup({ project: projectWithSongs(), onPlacePhraseInSong: place });
+    const miniature = getByLabelText("Open First Light") as HTMLElement;
+    vi.spyOn(miniature, "getBoundingClientRect").mockReturnValue({ left: 500, top: 50, right: 724, bottom: 110, width: 224, height: 60, x: 500, y: 50, toJSON: () => ({}) });
+    const transfer = new Transfer(); transfer.setData(PHRASE_MIME, "7");
+    miniature.dispatchEvent(dragEvent("drop", transfer, 577, 60));
+    expect(place).toHaveBeenCalledWith(7, 1, 11, 2.75);
+    miniature.dispatchEvent(dragEvent("drop", transfer, 612, 105));
+    expect(place).toHaveBeenLastCalledWith(7, 1, undefined, 4);
+  });
+
+  it("auditions a song directly without opening it", () => {
+    const audition = vi.fn(); const open = vi.fn();
+    const { getByLabelText } = setup({ project: projectWithSongs(), auditioningSongId: 1, onAuditionSong: audition, onOpenSong: open });
+    fireEvent.click(getByLabelText("Stop First Light"));
+    expect(audition).toHaveBeenCalledWith(1);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("opens and cancels a pointer-local creation palette without simple-click creation", () => {
+    const createSong = vi.fn();
+    const { canvas, getByLabelText, calls, queryByLabelText } = setup({ onCreateSong: createSong });
+    fireEvent.click(canvas, { clientX: 500, clientY: 200 });
+    expect(queryByLabelText("Create phrase with Soft Pulse here")).toBeNull();
+    fireEvent.dblClick(canvas, { clientX: 500, clientY: 200 });
+    fireEvent.click(getByLabelText("Create phrase with Soft Pulse here"));
+    expect(calls.create).toHaveBeenCalledWith(2, { x: 304, y: 200 });
+    fireEvent.dblClick(canvas, { clientX: 540, clientY: 220 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(queryByLabelText("Create song here")).toBeNull();
+    expect(createSong).not.toHaveBeenCalled();
+  });
+
+  it("opens the scoped phrase sound chooser when supplied", () => {
+    const choose = vi.fn();
+    const { getByLabelText, calls } = setup({ onChoosePhraseSound: choose });
+    fireEvent.click(getByLabelText("Edit sound for Night Figure"));
+    expect(choose).toHaveBeenCalledWith(7);
+    expect(calls.instrumentEdit).not.toHaveBeenCalled();
+  });
+
 });

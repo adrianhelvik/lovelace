@@ -60,6 +60,7 @@ import { expressionValueAt, readNoteExpressions } from "../noteExpression";
 import NoteExpressionSurface from "./NoteExpressionSurface";
 import { createPianoRowLayout } from "../pianoRowLayout";
 import NoteMotionControls from "./NoteMotionControls";
+import { defaultNoteEditScope, resolveNoteEditTarget, type NoteEditScope } from "../noteEditTarget";
 import NoteGestureDock from "./NoteGestureDock";
 import { applyNoteGesture, gestureClickTargets, gestureDropTargets, NOTE_GESTURE_MIME, type NoteGesture } from "../noteGesture";
 import UiIcon from "./UiIcon";
@@ -187,6 +188,10 @@ interface Props {
   /** The edited track's instrument expression, so the note preview auditions
    *  with its oscillator / filter / envelope rather than a generic saw. */
   instrument?: string;
+  /** Display identity of the shared sound behind `instrument`. */
+  soundName?: string;
+  /** Number of project phrases currently referencing this sound. */
+  soundUsageCount?: number;
   /** Full session + stable track id used to prepare the exact native playback
    * graph for piano-roll auditioning. */
   session?: Session;
@@ -194,6 +199,8 @@ interface Props {
   /** Continuous instrument edit (coalesced undo) — drives the in-roll "Sound"
    *  sculpting popover. Absent for tracks whose instrument isn't tweakable. */
   onTweakInstrument?: (expr: string) => void;
+  /** Fork the current phrase onto a private sound before sculpting further. */
+  onMakeSoundPrivate?: () => void;
   /** Browser assets can be dropped directly onto the open roll's track. */
   onDropInstrument?: (expression: string) => void;
   onDropEffect?: (kind: string) => void;
@@ -366,6 +373,8 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [showGhosts, setShowGhosts] = createSignal(false);
   const [soundOpen, setSoundOpen] = createSignal(false);
   const [motionOpen, setMotionOpen] = createSignal(false);
+  const [noteEditScope, setNoteEditScope] = createSignal<NoteEditScope>("selected");
+  const [scopeHovered, setScopeHovered] = createSignal(false);
   const [detailNoteIndex, setDetailNoteIndex] = createSignal<number | null>(null);
   const [detailZoom, setDetailZoom] = createSignal(0);
   const [detailKind, setDetailKind] = createSignal<"bend" | "vibrato" | "tremolo" | "velocity">("bend");
@@ -474,6 +483,8 @@ export default function PianoRoll(props: Props): JSX.Element {
   const selectAll = () =>
     setSelection(new Set<number>(props.clip.notes.map((_, i) => i)));
   const soleSelectedIdx = () => (selection().size === 1 ? [...selection()][0]! : null);
+  const noteEditTarget = createMemo(() => resolveNoteEditTarget(noteEditScope(), selection(), props.clip.notes.length));
+
 
   /** Name of the chord currently formed by the selected notes — null when
    *  fewer than 2 selected notes, or when the pitches don't match anything in
@@ -1084,10 +1095,12 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function applyGestureClick(gesture: NoteGesture) {
+    const scope = defaultNoteEditScope(selection());
     const targets = gestureClickTargets(selection(), props.clip.notes.length);
     applyGesture(gesture, targets);
     setSelection(new Set(targets));
-    focusNote([...targets][0] ?? 0, gesture === "rise" || gesture === "fall" ? "bend" : gesture);
+    setNoteEditScope(scope);
+    focusNote([...targets][0] ?? 0, gesture === "rise" || gesture === "fall" ? "bend" : gesture, scope);
   }
 
   function applyGestureDrop(gesture: NoteGesture, droppedIndex: number) {
@@ -1619,7 +1632,8 @@ export default function PianoRoll(props: Props): JSX.Element {
   function openNoteInspectorAt(idx: number, anchor: { x: number; y: number }) {
     const note = props.clip.notes[idx];
     if (!note) return;
-    selectOnly(idx);
+    if (!selection().has(idx)) selectOnly(idx);
+    setNoteEditScope("selected");
     const expressions = readNoteExpressions(note);
     const existing = (["bend", "vibrato", "tremolo"] as const).find(
       (kind) => expressions[kind] !== undefined,
@@ -1685,11 +1699,12 @@ export default function PianoRoll(props: Props): JSX.Element {
     zoomFrame = requestAnimationFrame(tick);
   }
 
-  function focusNote(index: number, kind?: "bend" | "vibrato" | "tremolo" | "velocity") {
+  function focusNote(index: number, kind?: "bend" | "vibrato" | "tremolo" | "velocity", scope: NoteEditScope = "selected") {
     const note = props.clip.notes[index];
     if (!note) return;
     const oldTop = pitchToY(note.pitch);
     if (!selection().has(index)) selectOnly(index);
+    setNoteEditScope(scope);
     if (detailNoteIndex() !== index) { setDetailZoom(0); setDetailNoteIndex(index); zoomTarget = 0; }
     setDetailKind(kind ?? (note.expression?.bend ? "bend" : note.expression?.vibrato ? "vibrato" : note.expression?.tremolo ? "tremolo" : "velocity"));
     setNoteInspector(null); setNoteGestureLane(null); setMotionOpen(false);
@@ -1721,7 +1736,10 @@ export default function PianoRoll(props: Props): JSX.Element {
   function updateInspectedNote(note: Note) {
     const inspected = noteInspector();
     if (!inspected || !props.clip.notes[inspected.idx]) return;
-    commitNotes(props.clip.notes.map((current, idx) => idx === inspected.idx ? note : current));
+    const targets = noteEditTarget().indices;
+    commitNotes(props.clip.notes.map((current, idx) => targets.has(idx)
+      ? { ...current, expression: note.expression }
+      : current));
   }
 
   /** Set the `muted` flag on the given note indices (undefined when clearing,
@@ -1769,8 +1787,8 @@ export default function PianoRoll(props: Props): JSX.Element {
     const allMuted = [...sel].every((i) => props.clip.notes[i]?.muted);
     const clickedPitch = props.clip.notes[idx]?.pitch;
     openContextMenu(e, [
-      !multi && menuItem("Edit note expressions…", () => openNoteInspectorAt(idx, anchor)),
-      !multi && menuSeparator,
+      menuItem(multi ? `Edit expressions for ${n} notes…` : "Edit note expressions…", () => openNoteInspectorAt(idx, anchor)),
+      menuSeparator,
       menuItem(
         allMuted
           ? multi
@@ -2886,14 +2904,18 @@ export default function PianoRoll(props: Props): JSX.Element {
               onPointerDown={(e) => e.stopPropagation()}
               onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") setMotionOpen(false); }}>
               <header class="mb-3 flex items-center justify-between gap-3 text-[11px]">
-                <span class="font-medium">{selection().size || props.clip.notes.length} notes</span>
+                <div class="flex items-center gap-1" data-note-edit-scope onPointerEnter={() => setScopeHovered(true)} onPointerLeave={() => setScopeHovered(false)}>
+                  <button class="chip-button px-2" disabled={selection().size === 0} aria-pressed={noteEditScope() === "selected"} aria-label={`Edit selected ${selection().size} notes`} onClick={() => setNoteEditScope("selected")}><UiIcon name="pattern" size={12} /> {selection().size}</button>
+                  <button class="chip-button px-2" aria-pressed={noteEditScope() === "all"} aria-label={`Edit all ${props.clip.notes.length} notes`} onClick={() => setNoteEditScope("all")}><UiIcon name="notes" size={12} /> {props.clip.notes.length}</button>
+                  <span class="sr-only" aria-live="polite">{noteEditTarget().label}</span>
+                </div>
                 <button aria-label="Close note motion" class="icon-button" onClick={() => setMotionOpen(false)}><UiIcon name="close" size={15} /></button>
               </header>
               <NoteMotionControls
                 bpm={props.session?.bpm}
-                notes={props.clip.notes.filter((_, i) => selection().size === 0 || selection().has(i))}
+                notes={props.clip.notes.filter((_, i) => noteEditTarget().indices.has(i))}
                 onBeginEdit={props.onBeginNoteEdit}
-                onTransform={(edit) => commitNotes(props.clip.notes.map((note, i) => selection().size === 0 || selection().has(i) ? edit(note) : note))}
+                onTransform={(edit) => commitNotes(props.clip.notes.map((note, i) => noteEditTarget().indices.has(i) ? edit(note) : note))}
               />
               <Show when={props.onOpenMotion}>
                 <button class="mt-3 w-full rounded-md border border-(--color-border) px-3 py-2 text-[11px] hover:bg-(--color-panel-hi)"
@@ -2929,8 +2951,18 @@ export default function PianoRoll(props: Props): JSX.Element {
                   class="absolute top-full right-0 mt-1 z-30 bg-(--color-surface) border border-(--color-border-strong) rounded-lg shadow-2xl p-3"
                   onPointerDown={(e) => e.stopPropagation()}
                 >
-                  <div class="text-[10px] text-(--color-text-muted) uppercase tracking-wider mb-2">
-                    {props.instrument ? "sculpt · drag the shapes" : "no sculptable sound"}
+                  <div class="mb-2 flex min-w-48 items-center gap-2">
+                    <div class="min-w-0 flex-1">
+                      <div class="truncate text-[11px] font-medium text-(--color-text)">
+                        {props.soundName ?? (props.instrument ? "Sound" : "No sculptable sound")}
+                      </div>
+                      <Show when={props.soundUsageCount != null}>
+                        <div class="text-[9px] text-(--color-text-muted)">Shared · {props.soundUsageCount} {props.soundUsageCount === 1 ? "phrase" : "phrases"}</div>
+                      </Show>
+                    </div>
+                    <Show when={(props.soundUsageCount ?? 0) > 1 && props.onMakeSoundPrivate}>
+                      <button class="icon-button" aria-label={`Make private variation of ${props.soundName ?? "sound"}`} title="Make a private sound for this phrase" onClick={() => props.onMakeSoundPrivate?.()}><UiIcon name="duplicate" size={13} /></button>
+                    </Show>
                   </div>
                   <SynthShape expression={props.instrument ?? ""} onChange={props.onTweakInstrument} />
                 </div>
@@ -3348,8 +3380,13 @@ export default function PianoRoll(props: Props): JSX.Element {
 
       <Show when={motionBrush()}>{(brush) => <div class="fixed z-[100] pointer-events-none grid h-8 w-8 place-items-center rounded-full border border-(--color-accent-bright) bg-(--color-surface) text-(--color-accent-bright) shadow-lg" style={{ left: `${brush().x + 12}px`, top: `${brush().y - 16}px` }}><UiIcon name={brush().kind === "vibrato" ? "wave" : brush().kind === "tremolo" ? "pulse" : "rise"} size={18} /></div>}</Show>
       <NoteGestureDock
+        targetCount={gestureClickTargets(selection(), props.clip.notes.length).size}
+        targetLabel={selection().size > 0 ? `${selection().size} selected` : `All ${props.clip.notes.length}`}
         onApply={applyGestureClick}
-        onOpenControls={() => focusNote([...selection()][0] ?? 0)}
+        onOpenControls={() => {
+          const scope = defaultNoteEditScope(selection());
+          focusNote([...selection()][0] ?? 0, undefined, scope);
+        }}
         onOpenTrackMotion={props.onOpenMotion}
         onGestureHoverAt={hoverGestureAt}
         onGestureDropAt={dropGestureAt}
@@ -3541,6 +3578,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   onMotionDrag={(event, kind) => motionBrushController.start(event, idx(), kind)}
                   onMotionContextMenu={(event, kind) => onMotionContextMenu(event, idx(), kind)}
                   motionTarget={motionBrush()?.targets.has(idx())}
+                  scopeTarget={scopeHovered() && noteEditTarget().indices.has(idx())}
                   pixelsPerBeat={props.pixelsPerBeat}
                   rowHeight={rowHeight()}
                   pitchToY={pitchToY}
@@ -3568,9 +3606,13 @@ export default function PianoRoll(props: Props): JSX.Element {
                   style={{ left: `${left()}px`, top: `${pitchToY(detailNote()!.pitch) + rowHeight()}px`, width: `${width()}px`, height: `${154 * detailZoom()}px`, opacity: Math.min(1, detailZoom() * 2), "border-color": noteColor(detailNote()!.pitch), "pointer-events": detailZoom() > 0.8 ? "auto" : "none" }}
                   onPointerDown={(event) => event.stopPropagation()}
                   onWheel={(event) => { if (event.ctrlKey || event.metaKey) { event.preventDefault(); event.stopPropagation(); zoomIntoNote(detailNoteIndex()!, -event.deltaY * 0.008); } }}>
-                  <NoteExpressionSurface note={detailNote()!} notes={props.clip.notes.filter((_, index) => selection().has(index))} bpm={props.session?.bpm ?? 120} color={noteColor(detailNote()!.pitch)} initialKind={detailKind()}
+                  <div class="absolute right-9 top-1 z-10 flex items-center gap-0.5" data-note-edit-scope onPointerEnter={() => setScopeHovered(true)} onPointerLeave={() => setScopeHovered(false)}>
+                    <button class="h-5 rounded px-1.5 text-[9px] text-(--color-text-muted)" classList={{ "bg-white/10 text-(--color-text)": noteEditScope() === "selected" }} disabled={selection().size === 0} aria-pressed={noteEditScope() === "selected"} aria-label={`Edit selected ${selection().size} notes`} title={`Selected ${selection().size}`} onClick={() => setNoteEditScope("selected")}><UiIcon name="pattern" size={10} /> {selection().size}</button>
+                    <button class="h-5 rounded px-1.5 text-[9px] text-(--color-text-muted)" classList={{ "bg-white/10 text-(--color-text)": noteEditScope() === "all" }} aria-pressed={noteEditScope() === "all"} aria-label={`Edit all ${props.clip.notes.length} notes`} title={`All ${props.clip.notes.length}`} onClick={() => setNoteEditScope("all")}><UiIcon name="notes" size={10} /> {props.clip.notes.length}</button>
+                  </div>
+                  <NoteExpressionSurface note={detailNote()!} notes={props.clip.notes.filter((_, index) => noteEditTarget().indices.has(index))} bpm={props.session?.bpm ?? 120} color={noteColor(detailNote()!.pitch)} initialKind={detailKind()}
                     onBeginEdit={() => props.onBeginNoteEdit?.()}
-                    onTransform={(edit) => commitNotes(props.clip.notes.map((note, index) => selection().has(index) ? edit(note) : note))}
+                    onTransform={(edit) => commitNotes(props.clip.notes.map((note, index) => noteEditTarget().indices.has(index) ? edit(note) : note))}
                     onClose={() => animateDetailZoom(0)} />
                 </div>;
               }}
@@ -3867,6 +3909,7 @@ interface PianoNoteProps {
   onGestureDrop?: (gesture: NoteGesture, index: number) => void;
   gestureHovered?: boolean;
   motionTarget?: boolean;
+  scopeTarget?: boolean;
   onMotionContextMenu?: (event: MouseEvent, kind: "vibrato" | "tremolo" | "bend") => void;
   onMotionDrag?: (event: PointerEvent, kind: "vibrato" | "tremolo" | "bend") => void;
   onGestureHover?: (hovered: boolean) => void;
@@ -3927,6 +3970,7 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       data-note-index={props.index}
       classList={{
         "ring-2 ring-(--color-accent-bright)": props.selected || !!props.motionTarget,
+        "outline outline-1 outline-(--color-accent-bright)/70": !!props.scopeTarget,
         "z-20": props.selected,
         "hover:z-30": true,
         // Playing notes get an outer glow ring — `ring-offset` would clip

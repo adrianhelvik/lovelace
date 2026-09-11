@@ -13,6 +13,9 @@ const tools: Array<{ gesture: NoteGesture; label: string; icon: string }> = [
 interface NoteGestureDockProps {
   onApply: (gesture: NoteGesture) => void;
   onOpenControls: () => void;
+  /** Scope a click will affect, shown before the gesture is committed. */
+  targetLabel: string;
+  targetCount: number;
   onOpenTrackMotion?: () => void;
   /** Pointer dragging uses the roll's live note hit-testing, which is more
    * reliable than native HTML drag events in desktop webviews. */
@@ -61,10 +64,13 @@ export default function NoteGestureDock(props: NoteGestureDockProps): JSX.Elemen
   }
 
   return <>
+    <Show when={props.targetCount > 0 || props.onOpenTrackMotion}>
     <nav
       aria-label="Note gesture tools"
       class="absolute right-3 top-[48px] z-30 flex items-center gap-0.5 rounded-lg border border-(--color-border-strong) bg-(--color-panel)/95 p-1 shadow-lg backdrop-blur"
     >
+      <Show when={props.targetCount > 0}>
+      <span class="px-1.5 text-[9px] font-medium text-(--color-text-muted) whitespace-nowrap" aria-label={`Note gesture target: ${props.targetLabel}`} title={`Click gestures affect ${props.targetLabel}`}>{props.targetLabel}</span>
       <For each={tools}>
         {(tool) => (
           <button
@@ -84,8 +90,9 @@ export default function NoteGestureDock(props: NoteGestureDockProps): JSX.Elemen
           </button>
         )}
       </For>
+      </Show>
       <Show when={props.onOpenTrackMotion}>
-        <span class="mx-0.5 h-4 w-px bg-(--color-border)" aria-hidden="true" />
+        <Show when={props.targetCount > 0}><span class="mx-0.5 h-4 w-px bg-(--color-border)" aria-hidden="true" /></Show>
         <button
           type="button"
           class="icon-button h-9 w-9 hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
@@ -97,6 +104,7 @@ export default function NoteGestureDock(props: NoteGestureDockProps): JSX.Elemen
           <UiIcon name="loop" size={16} />
         </button>
       </Show>
+      <Show when={props.targetCount > 0}>
       <span class="mx-0.5 h-4 w-px bg-(--color-border)" aria-hidden="true" />
       <button
         type="button"
@@ -108,7 +116,9 @@ export default function NoteGestureDock(props: NoteGestureDockProps): JSX.Elemen
       >
         <UiIcon name="settings" size={16} />
       </button>
+      </Show>
     </nav>
+    </Show>
     <Show when={ghost()} keyed>
       {(drag) => (
         <div

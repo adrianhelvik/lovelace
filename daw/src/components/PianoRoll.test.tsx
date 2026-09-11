@@ -53,6 +53,11 @@ function renderRoll(initial: Clip, options: {
   onBeginNoteEdit?: () => void;
   onDropInstrument?: (expression: string) => void;
   onOpenMotion?: () => void;
+  instrument?: string;
+  soundName?: string;
+  soundUsageCount?: number;
+  onTweakInstrument?: (expression: string) => void;
+  onMakeSoundPrivate?: () => void;
 } = {}) {
   const [clip, setClip] = createSignal(initial);
   const rendered = render(() => (
@@ -81,6 +86,11 @@ function renderRoll(initial: Clip, options: {
       onClose={() => {}}
       onDropInstrument={options.onDropInstrument}
       onOpenMotion={options.onOpenMotion}
+      instrument={options.instrument}
+      soundName={options.soundName}
+      soundUsageCount={options.soundUsageCount}
+      onTweakInstrument={options.onTweakInstrument}
+      onMakeSoundPrivate={options.onMakeSoundPrivate}
     />
   ));
   return { ...rendered, clip };
@@ -338,8 +348,28 @@ describe("PianoRoll pointer gestures", () => {
         { pitch: 64, start_beats: 1, length_beats: 1, velocity: 0.7 },
       ],
     });
+    expect(screen.getByLabelText("Note gesture target: All 2")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Apply tremolo" }));
+    expect(screen.getByRole("button", { name: "Edit all 2 notes" }).getAttribute("aria-pressed")).toBe("true");
     expect(clip().notes.map((note) => note.expression?.tremolo?.depth.to)).toEqual([0.65, 0.65]);
+  });
+
+  it("preserves a selected group when opening its expression inspector", () => {
+    const { container } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: .8 },
+      { pitch: 62, start_beats: 1, length_beats: 1, velocity: .8 },
+      { pitch: 64, start_beats: 2, length_beats: 1, velocity: .8 },
+    ] });
+    for (const pitch of ["C4", "D4"]) {
+      container.querySelector<HTMLElement>(`div[title^="${pitch} · vel"]`)!
+        .dispatchEvent(pointerEvent("pointerdown", { clientX: 200, clientY: 200, shiftKey: true }));
+    }
+    fireEvent.contextMenu(container.querySelector('[data-note-index="1"]')!);
+    const edit = contextMenu()!.items.find((item) => item.type === "item" && item.label === "Edit expressions for 2 notes…");
+    if (edit?.type !== "item") throw new Error("Missing group expression action");
+    edit.onSelect();
+    expect(container.querySelectorAll("[data-note-index].ring-2")).toHaveLength(2);
+    expect(screen.getByRole("dialog", { name: "Edit D4 note expression" })).toBeTruthy();
   });
 
   it("accepts a browser instrument drop anywhere on the focused roll", () => {
@@ -354,11 +384,29 @@ describe("PianoRoll pointer gestures", () => {
     expect(onDropInstrument).toHaveBeenCalledWith('saw(0.4)');
   });
 
+  it("shows shared sound identity before sculpting and offers a private variation", async () => {
+    const makePrivate = vi.fn();
+    renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, {
+      instrument: "saw(@pitch)",
+      soundName: "Warm Saw",
+      soundUsageCount: 3,
+      onTweakInstrument: vi.fn(),
+      onMakeSoundPrivate: makePrivate,
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Sound controls" }));
+    expect(screen.getByText("Warm Saw")).toBeTruthy();
+    expect(screen.getByText("Shared · 3 phrases")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Make private variation of Warm Saw" }));
+    expect(makePrivate).toHaveBeenCalledOnce();
+  });
+
   it("opens timeline motion directly from the gesture dock", async () => {
     const onOpenMotion = vi.fn();
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, { onOpenMotion });
     await fireEvent.click(screen.getByRole("button", { name: "Timeline motion" }));
     expect(onOpenMotion).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Apply vibrato" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open motion controls" })).toBeNull();
   });
 
   it("keeps moving a note through window events and ends on window release", () => {

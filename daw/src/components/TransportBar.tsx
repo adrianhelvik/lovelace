@@ -31,6 +31,10 @@ const TIME_SIGS: Array<[number, number]> = [
 ];
 
 interface Props {
+  playbackTargetKind?: "phrase" | "song";
+  playbackTargetName?: string;
+  phraseTargetAvailable?: boolean;
+  onChoosePlaybackTarget?: (kind: "phrase" | "song") => void;
   state: PlayState;
   positionBeats: number;
   totalBeats: number;
@@ -284,6 +288,13 @@ export default function TransportBar(props: Props): JSX.Element {
 
   return (
     <section data-testid="transport-bar" class="flex h-10 min-w-0 shrink-0 items-center gap-1 overflow-visible border-b border-(--color-border) bg-(--color-surface) px-2">
+      <Show when={props.onChoosePlaybackTarget}>
+        <div role="group" aria-label={`Playback target: ${props.playbackTargetName ?? "Song"}`} class="flex shrink-0 items-center rounded-md border border-white/10 px-0.5">
+          <button class="icon-button !h-7 !w-7" classList={{ "text-(--color-accent) bg-white/5": props.playbackTargetKind === "song" }} aria-label="Target song playback" aria-pressed={props.playbackTargetKind === "song"} title="Play the song with Space" onClick={() => props.onChoosePlaybackTarget?.("song")}><UiIcon name="grid" size={14} /></button>
+          <button class="icon-button !h-7 !w-7" classList={{ "text-(--color-accent) bg-white/5": props.playbackTargetKind === "phrase" }} disabled={!props.phraseTargetAvailable} aria-label="Target phrase playback" aria-pressed={props.playbackTargetKind === "phrase"} title="Play the selected phrase with Space" onClick={() => props.onChoosePlaybackTarget?.("phrase")}><UiIcon name="notes" size={14} /></button>
+          <span class="hidden xl:block max-w-28 truncate pr-2 text-[10px] text-(--color-text-muted)" title={props.playbackTargetName}>{props.playbackTargetName}</span>
+        </div>
+      </Show>
       <div class="flex shrink-0 items-center gap-0.5">
         <button
           class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-dim) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"

@@ -1,0 +1,52 @@
+# Canvas UX experiments — 2026-09-11
+
+Checkpoint: main c9e0c78, clean and pushed before exploration.
+
+Intent: make visible musical objects operative. Reduce navigation and target ambiguity while retaining the depth of the instrument, arrangement, expression, and routing editors. Preserve the established dark, icon-led identity; motion must explain state, not delay an action.
+
+## Affordance audit
+
+| Surface | Keep | Change / remove |
+| --- | --- | --- |
+| Transport | Immediate play/stop, tempo, recording | Visibility must not silently choose phrase vs song; expose the playback target |
+| Song cards | Named arrangement miniatures, free positioning | Miniature must accept lane/time placement and direct audition |
+| Phrase cards | Preview, direct edit, shared links | Retain drag grip; avoid multiplying persistent buttons |
+| Empty canvas | Open space and pan/zoom | Offer contextual creation at the pointer instead of travel to the shelf |
+| Instrument shelf | Global reusable sounds, direct drag | Existing sound assignment must be separate from editing the shared definition |
+| Arrangement | Precise grid, trim, looping, local mixing | Let common placement happen without opening it; retain detailed editor |
+| Piano roll | Note body editing, semantic zoom, inline expression | Selection should make nearby expressive actions available; audit hidden defaults |
+| Sound controls | Deep synthesis and presets | Replace ambiguous lane sound action with explicit phrase/shared-sound scope |
+| Mixer / buses | Dedicated detailed routing view | Keep out of the composition path; no removal of depth for visual tidiness |
+| Source | Power and direct program access | Preserve guarded conversion; do not imply this UX pass solves language parity |
+| Recovery / files | Existing recovery and full-project saves | Keep reliable interruption handling; no destructive experiment on user files |
+| Zoom | Useful movement between overview and detail | Do not use zoom to hide essential controls or shrink targets beyond usability |
+
+## Selected experiments
+
+1. Turn song miniatures into small arrangement editors for phrase/instrument drops, with lane/time ghosts, plus direct song audition. Keep drag creation separate from opening and playback.
+2. Add a compact pointer-anchored creation strip on deliberate empty-canvas interaction. It chooses an existing instrument or new song, preserves outside-click dismissal, and creates at that exact world position.
+3. Make playback targeting explicit and stable across layout toggles; direct object play sets the target, and the transport displays it.
+4. Introduce a scoped sound chooser for a phrase or lane: choose a shared sound, edit its definition, or make a private variation. A multi-sound lane must never respond by hiding the arrangement.
+5. Implement the strongest bounded note-editor experiment after independent audit, recorded below.
+
+## Verification and rejection criteria
+
+Demo: create an idea where the pointer is, reuse it at a chosen time in a second song without opening that song, hear that song from its card, and change a phrase sound without guessing the scope. Every gesture must be cancellable and undoable where it changes music. Check type/build/tests and actual rendered empty/dense states; test owner-window pointer handling, Escape, outside clicks, and explicit target IDs.
+
+Reject hover-triggered playback, magical cross-object edits, giant radial command menus, decorative animation, and mandatory modal tutorials. Keep experiments only if their action and target remain understandable at normal working zoom. User authorized exploratory iteration, regular commits, and agents; no branch changes or PRs.
+
+Piano-roll choice: retain zoomed in-note expressions; make affected-note scope explicit and preserve a multi-selection when inspecting one of its members. Gesture drops retain their precise drop-specific scope. Rejected a replacement bottom dock because it would undo the strongest established interaction without evidence of benefit.
+
+## Outcome
+
+Implemented all five bounded experiments. The first creation palette failed visual review: identical waveform icons required tooltip hunting. Replaced it with compact named choices for every instrument. Retained icons for recognizable actions and names where identity matters.
+
+The note gesture dock exposes All N / N selected before application and removes note-local controls when there are no notes. Shared sound controls show the definition name and usage count, with an explicit private-variation action. Song drops ignore group rows and reject locked lanes.
+
+Integration review also corrected stale audition requests after song navigation, playback target updates before navigation success, and newly created phrase selection being cleared before its ID existed in the document.
+
+Verified in the rendered app at a narrow 779px viewport: named pointer palette including the seventh instrument, creation opening Phrase 13 with phrase playback selected, empty-roll controls, shared sound reassignment, populated roll target count, and a phrase dropped into the first lane at a nonzero song position without opening the song first. Native audio was not auditioned through the browser because its Tauri bridge is unavailable there. The running native development app receives the frontend update.
+
+Validation: 626 frontend tests across 69 files, TypeScript typecheck, production build, and diff whitespace checks pass. Existing bundle-size warning remains. No Rust changes in this experiment.
+
+Next opportunities need separate evidence: overlapping card layout, larger-project navigation, and reducing the application bundle. Keep the stable musical-document architecture; do not conflate these UX experiments with language/storage parity work.
