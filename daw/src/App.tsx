@@ -1944,6 +1944,11 @@ export default function App() {
           setShowMixer(false);
           return;
         }
+        if (selectedPhraseId() != null) {
+          setSelectedPhraseId(null);
+          clearClipSelection();
+          return;
+        }
         if (selectedClipIds().size > 0) {
           clearClipSelection();
           return;
@@ -6018,6 +6023,7 @@ export default function App() {
   }
 
   function placeCanvasPhrase(phraseId: number, trackId?: number, startBars = 0) {
+    const revealPlacement = !showArrangement() || trackId == null;
     let placedId: number | undefined;
     mutateWorkspace((current) => {
       const result = placePhrase(current, phraseId, { trackId, startBars });
@@ -6028,7 +6034,7 @@ export default function App() {
     setShowArrangement(true);
     setEditorTarget(null);
     requestAnimationFrame(() => {
-      if (placedId == null) return;
+      if (placedId == null || !revealPlacement) return;
       arrangementScrollEl?.querySelector<HTMLElement>(`[data-clip-id="${placedId}"]`)
         ?.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
@@ -7749,7 +7755,7 @@ export default function App() {
                 <PhraseCanvas session={s()} selectedPhraseId={selectedPhraseId()} auditioningPhraseId={auditioningPhraseId()}
                   onCreatePhrase={createCanvasPhrase}
                   onMovePhrase={(id, position) => mutateWorkspace((current) => movePhrase(current, id, position))}
-                  onEditPhrase={openPhrase} onZoomIntoPhrase={openPhrase} onAuditionPhrase={auditionCanvasPhrase}
+                  onSelectPhrase={setSelectedPhraseId} onEditPhrase={openPhrase} onZoomIntoPhrase={openPhrase} onAuditionPhrase={auditionCanvasPhrase}
                   onAssignInstrument={(phraseId, instrumentId) => mutateWorkspace((current) => assignPhraseInstrument(current, phraseId, instrumentId).session)}
                   onPlacePhrase={(id) => placeCanvasPhrase(id)} onDuplicatePhrase={duplicateCanvasPhrase}
                   onMakeInstrumentPrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
@@ -7783,6 +7789,7 @@ export default function App() {
                 <div class="min-h-[180px] h-[48vh] flex shrink-0 flex-col border-t border-white/10">
                 <Arrangement
                 onPlacePhrase={placeCanvasPhrase}
+                onMakeClipUnique={(id) => { selectClips([id]); handleMakeClipUnique(id); handleOpenClip(id); }}
                 selectedPhraseId={selectedPhraseId()}
                 focusedClipId={clipIdForEditor(editorTarget())}
                 onBeginMixEdit={() => history.beginTransaction()}

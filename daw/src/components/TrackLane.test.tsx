@@ -19,7 +19,11 @@ function transferDrop(type: string, value: string) {
   return event;
 }
 
-function renderLane(track: Partial<Track> = {}) {
+function renderLane(track: Partial<Track> = {}, options: {
+  selectedPhraseId?: number | null;
+  selectedPhraseLengthBeats?: number;
+  onMakeClipUnique?: (clipId: number) => void;
+} = {}) {
   const calls = {
     instrument: vi.fn(), effect: vi.fn(), chain: vi.fn(), phrase: vi.fn(), pattern: vi.fn(), create: vi.fn(),
   };
@@ -39,6 +43,8 @@ function renderLane(track: Partial<Track> = {}) {
       beatsPerBar={4}
       pixelsPerBeat={32}
       selectedClipIds={new Set()}
+      selectedPhraseId={options.selectedPhraseId}
+      selectedPhraseLengthBeats={options.selectedPhraseLengthBeats}
       clipSnapBars={0.25}
       clipDragDeltaBars={null}
       clipDragDeltaTracks={null}
@@ -49,6 +55,7 @@ function renderLane(track: Partial<Track> = {}) {
       onDropEffect={calls.effect}
       onDropEffectChain={calls.chain}
       onPlacePhrase={calls.phrase}
+      onMakeClipUnique={options.onMakeClipUnique}
       onToggleClipMute={vi.fn()}
       onToggleClipLoop={vi.fn()}
       onClipContextMenu={vi.fn()}
@@ -134,5 +141,30 @@ describe("TrackLane asset drops and empty-space affordance", () => {
     const lockedLane = locked.container.querySelector<HTMLElement>("[data-track-lane]")!;
     lockedLane.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 140 }));
     expect(lockedLane.querySelector('[aria-hidden="true"].border-dashed')).toBeNull();
+  });
+
+  it("stamps the selected phrase with its authored length at the snapped hover position", () => {
+    const { container, calls } = renderLane({}, { selectedPhraseId: 21, selectedPhraseLengthBeats: 8 });
+    const lane = container.querySelector<HTMLElement>("[data-track-lane]")!;
+    vi.spyOn(lane, "getBoundingClientRect").mockReturnValue({ left: 100, top: 0, right: 1124, bottom: 88, width: 1024, height: 88, x: 100, y: 0, toJSON: () => ({}) });
+
+    lane.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 294 }));
+    const ghost = lane.querySelector<HTMLElement>("[data-phrase-placement-ghost='true']")!;
+    expect(ghost.style.left).toBe("192px");
+    expect(ghost.style.width).toBe("256px");
+
+    lane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 294 }));
+    expect(calls.phrase).toHaveBeenCalledWith(21, 7, 1.5);
+    expect(calls.create).not.toHaveBeenCalled();
+  });
+
+  it("creates an empty clip when no phrase is selected", () => {
+    const { container, calls } = renderLane({}, { selectedPhraseId: null });
+    const lane = container.querySelector<HTMLElement>("[data-track-lane]")!;
+    vi.spyOn(lane, "getBoundingClientRect").mockReturnValue({ left: 100, top: 0, right: 1124, bottom: 88, width: 1024, height: 88, x: 100, y: 0, toJSON: () => ({}) });
+
+    lane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 294 }));
+    expect(calls.create).toHaveBeenCalledWith(7, 1.5);
+    expect(calls.phrase).not.toHaveBeenCalled();
   });
 });

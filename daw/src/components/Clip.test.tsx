@@ -72,6 +72,16 @@ describe("arrangement sound objects", () => {
     expect(move).toHaveBeenCalledWith(11, true);
   });
 
+  it("makes a linked placement unique from its direct variation control", () => {
+    const unique = vi.fn(), move = vi.fn();
+    render(() => <Clip {...base} clip={{ ...clip(), pattern_id: 4 }} onMakeUnique={unique} onMoveStart={move} />);
+    const button = screen.getByRole("button", { name: "Make this placement a variation" });
+    fireEvent.pointerDown(button, { button: 0 });
+    fireEvent.click(button);
+    expect(unique).toHaveBeenCalledOnce();
+    expect(move).not.toHaveBeenCalled();
+  });
+
   it("draws repeats at the phrase period including trailing silence", () => {
     const { container } = render(() => <Clip
       {...base}

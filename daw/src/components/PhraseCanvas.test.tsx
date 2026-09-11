@@ -36,11 +36,12 @@ function setup(overrides: Partial<PhraseCanvasProps> = {}) {
     patterns: [{ id: 7, name: "Night Figure", notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: .8 }], length_beats: 4, instrument_id: 2, canvas_position: { x: 20, y: 30 } }],
   } satisfies Session & Record<string, unknown>;
   const calls = {
-    create: vi.fn(), move: vi.fn(), edit: vi.fn(), audition: vi.fn(), assign: vi.fn(), place: vi.fn(), duplicate: vi.fn(), outside: vi.fn(), instrumentOutside: vi.fn(), instrumentEdit: vi.fn(),
+    create: vi.fn(), move: vi.fn(), edit: vi.fn(), audition: vi.fn(), assign: vi.fn(), place: vi.fn(), duplicate: vi.fn(), outside: vi.fn(), instrumentOutside: vi.fn(), instrumentEdit: vi.fn(), select: vi.fn(),
   };
   const props: PhraseCanvasProps = {
     session,
     onCreatePhrase: calls.create,
+    onSelectPhrase: calls.select,
     onMovePhrase: calls.move,
     onEditPhrase: calls.edit,
     onAuditionPhrase: calls.audition,
@@ -148,7 +149,7 @@ describe("PhraseCanvas", () => {
     card.dispatchEvent(dragEvent("drop", sound));
     expect(calls.assign).toHaveBeenCalledWith(7, 2);
 
-    const grip = card.querySelector("[draggable='true']")!;
+    const grip = card.querySelector("[title='Drag phrase']")!;
     const phrase = new Transfer();
     grip.dispatchEvent(dragEvent("dragstart", phrase));
     expect(phrase.getData(PHRASE_MIME)).toBe("7");
@@ -171,6 +172,41 @@ describe("PhraseCanvas", () => {
     window.dispatchEvent(pointer("pointerup", 300, 430));
     expect(second.calls.move).not.toHaveBeenCalled();
     expect(second.calls.outside).toHaveBeenCalledWith(7, 300, 430);
+  });
+
+  it("selects and focuses on tap, while Escape cancels a move without selecting", () => {
+    const { getByLabelText, calls } = setup();
+    const card = getByLabelText("Night Figure, 1 notes") as HTMLElement;
+    card.dispatchEvent(pointer("pointerdown", 230, 40));
+    window.dispatchEvent(pointer("pointerup", 230, 40));
+    expect(calls.select).toHaveBeenCalledWith(7);
+    expect(document.activeElement).toBe(card);
+
+    calls.select.mockClear();
+    card.dispatchEvent(pointer("pointerdown", 230, 40));
+    window.dispatchEvent(pointer("pointermove", 280, 90));
+    fireEvent.keyDown(window, { key: "Escape" });
+    window.dispatchEvent(pointer("pointerup", 280, 90));
+    expect(calls.select).not.toHaveBeenCalled();
+    expect(calls.move).not.toHaveBeenCalled();
+  });
+
+  it("uses the visible phrase grip for pointer movement", () => {
+    const { getByLabelText, calls } = setup();
+    const card = getByLabelText("Night Figure, 1 notes");
+    const grip = card.querySelector<HTMLElement>("[title='Drag phrase']")!;
+    grip.dispatchEvent(pointer("pointerdown", 230, 40));
+    window.dispatchEvent(pointer("pointermove", 270, 80));
+    window.dispatchEvent(pointer("pointerup", 270, 80));
+    expect(calls.move).toHaveBeenCalledWith(7, { x: 60, y: 70 });
+    expect(calls.select).not.toHaveBeenCalled();
+  });
+
+  it("creates from the shelf plus in the visible viewport and avoids the occupied center", () => {
+    const { canvas, getByLabelText, calls } = setup();
+    canvas.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 100, deltaY: 50 }));
+    fireEvent.click(getByLabelText("Create phrase with Soft Pulse"));
+    expect(calls.create).toHaveBeenCalledWith(2, { x: 298, y: 187 });
   });
 
   it("hands a phrase to an overlaid song target even when it is inside canvas bounds", () => {

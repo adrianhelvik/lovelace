@@ -51,6 +51,7 @@ interface Props {
   selectedClipIds: ReadonlySet<number>;
   /** Phrase focused on the musical canvas; linked clips receive a quiet ring. */
   selectedPhraseId?: number | null;
+  onMakeClipUnique?: (clipId: number) => void;
   focusedClipId?: number | null;
   onBeginMixEdit?: () => void;
   selectedTrackIds: ReadonlySet<number>;
@@ -601,6 +602,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         pixelsPerBeat={props.pixelsPerBeat}
                         selectedClipIds={props.selectedClipIds}
                         selectedPhraseId={props.selectedPhraseId}
+                        selectedPhraseLengthBeats={props.session.patterns?.find((phrase) => phrase.id === props.selectedPhraseId)?.length_beats}
+                        onMakeClipUnique={props.onMakeClipUnique}
                         clipSnapBars={props.clipSnapBars}
                         clipDragDeltaBars={props.clipDragDeltaBars}
                         clipDragDeltaTracks={props.clipDragDeltaTracks}

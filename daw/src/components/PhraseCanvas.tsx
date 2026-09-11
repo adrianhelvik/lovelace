@@ -29,6 +29,7 @@ export interface PhraseCanvasProps {
   session: CanvasSession;
   selectedPhraseId?: number | null;
   auditioningPhraseId?: number | null;
+  onSelectPhrase?: (id: number) => void;
   onCreatePhrase: (instrumentId: number, position: CanvasPosition) => void;
   onMovePhrase: (id: number, position: CanvasPosition) => void;
   onEditPhrase: (id: number) => void;
@@ -100,6 +101,22 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   const positionOf = (phrase: CanvasPhrase, index: number) => dragPosition()?.id === phrase.id
     ? dragPosition()!.position
     : phrase.canvas_position ?? defaultPosition(index);
+
+  function visibleCreationPosition(): CanvasPosition {
+    if (!viewport) return defaultPosition(phrases().length);
+    const rect = viewport.getBoundingClientRect();
+    const current = view();
+    const center = clientToCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    let candidate = { x: Math.max(0, center.x - 102), y: Math.max(0, center.y - 63) };
+    const occupied = phrases().map((phrase, index) => positionOf(phrase, index));
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const overlaps = occupied.some((position) => candidate.x < position.x + 216
+        && candidate.x + 216 > position.x && candidate.y < position.y + 138 && candidate.y + 138 > position.y);
+      if (!overlaps) return candidate;
+      candidate = { x: Math.max(0, candidate.x + 32 / current.zoom), y: Math.max(0, candidate.y + 24 / current.zoom) };
+    }
+    return candidate;
+  }
 
   function revealSelectedPhrase() {
     const id = props.selectedPhraseId;
@@ -224,12 +241,13 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   }
 
   function startMove(event: PointerEvent, phrase: CanvasPhrase, index: number) {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button, [draggable='true']")) return;
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button, input, [data-no-card-drag]")) return;
     event.preventDefault();
     event.stopPropagation();
     cancelGesture?.();
     const owner = viewport.ownerDocument.defaultView!;
     const start = { x: event.clientX, y: event.clientY };
+    const card = event.currentTarget as HTMLElement;
     const origin = positionOf(phrase, index);
     let latest = origin;
     let moved = false;
@@ -246,6 +264,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       owner.removeEventListener("pointerup", finish);
       owner.removeEventListener("pointercancel", cancel);
       owner.removeEventListener("blur", cancel);
+      owner.removeEventListener("keydown", key, true);
       setDragPosition(null);
       if (moved) {
         const hit = viewport.ownerDocument.elementFromPoint?.(next.clientX, next.clientY);
@@ -257,6 +276,9 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
         const inside = next.clientX >= rect.left && next.clientX <= rect.right && next.clientY >= rect.top && next.clientY <= rect.bottom;
         if (inside) props.onMovePhrase(phrase.id, latest);
         else props.onDropPhraseAt?.(phrase.id, next.clientX, next.clientY);
+      } else {
+        card.focus({ preventScroll: true });
+        props.onSelectPhrase?.(phrase.id);
       }
     };
     const cancel = () => {
@@ -264,12 +286,20 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       owner.removeEventListener("pointerup", finish);
       owner.removeEventListener("pointercancel", cancel);
       owner.removeEventListener("blur", cancel);
+      owner.removeEventListener("keydown", key, true);
       setDragPosition(null);
+    };
+    const key = (next: KeyboardEvent) => {
+      if (next.key !== "Escape") return;
+      next.preventDefault();
+      next.stopImmediatePropagation();
+      cancel();
     };
     owner.addEventListener("pointermove", move);
     owner.addEventListener("pointerup", finish);
     owner.addEventListener("pointercancel", cancel);
     owner.addEventListener("blur", cancel);
+    owner.addEventListener("keydown", key, true);
     cancelGesture = cancel;
   }
 
@@ -438,7 +468,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
               <div class="group flex items-center gap-2 rounded-md border border-transparent px-2 py-2 hover:border-(--color-border) hover:bg-white/[.025]" data-instrument-id={instrument.id} onPointerDown={(event) => startInstrumentPointerDrag(event, instrument)}>
                 <span draggable={typeof PointerEvent === "undefined"} onDragStart={(event) => instrumentDragStart(event, instrument)} class={`grid h-7 w-7 shrink-0 place-items-center rounded ${instrument.kind === "drums" ? "bg-[#d57e9c]/12 text-[#d57e9c]" : "bg-[#66d9b4]/12 text-[#66d9b4]"}`}><UiIcon name={instrument.kind === "drums" ? "pulse" : "wave"} size={14} /></span>
                 <button class="min-w-0 flex-1 truncate text-left text-xs font-medium text-(--color-text) focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" onClick={(event) => { if (suppressInstrumentClick === instrument.id) { event.preventDefault(); suppressInstrumentClick = null; return; } props.onEditInstrument(instrument.id); }} title={`Edit ${instrument.name}`}>{instrument.name}</button>
-                <button data-no-drag class="icon-button !h-6 !w-6" aria-label={`Create phrase with ${instrument.name}`} title="Create phrase" onClick={() => props.onCreatePhrase(instrument.id, defaultPosition(phrases().length))}><UiIcon name="plus" size={12} /></button>
+                <button data-no-drag class="icon-button !h-6 !w-6" aria-label={`Create phrase with ${instrument.name}`} title="Create phrase" onClick={() => props.onCreatePhrase(instrument.id, visibleCreationPosition())}><UiIcon name="plus" size={12} /></button>
 
               </div>
             )}
@@ -476,7 +506,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                   onDrop={(event) => { const raw = event.dataTransfer?.getData(INSTRUMENT_ID_MIME) ?? ""; const id = Number(raw); const expression = event.dataTransfer?.getData(INSTRUMENT_EXPRESSION_MIME) ?? ""; if (raw !== "" && Number.isFinite(id)) { event.preventDefault(); event.stopPropagation(); props.onAssignInstrument(phrase().id, id); } else if (expression) { event.preventDefault(); event.stopPropagation(); props.onAssignInstrumentExpression?.(phrase().id, expression); } setDropTarget(null); }}
                 >
                   <header class="flex h-9 shrink-0 items-center gap-1.5 border-b border-(--color-border) px-2">
-                    <span draggable={true} onDragStart={(event) => phraseDragStart(event, phrase().id)} class="cursor-grab text-(--color-text-muted) active:cursor-grabbing" title="Drag to arrangement"><UiIcon name="grip" size={13} /></span>
+                    <span draggable={typeof PointerEvent === "undefined"} onDragStart={(event) => phraseDragStart(event, phrase().id)} class="cursor-grab text-(--color-text-muted) active:cursor-grabbing" title="Drag phrase"><UiIcon name="grip" size={13} /></span>
                     <span class="min-w-0 flex-1 truncate text-xs font-semibold">{phraseTitle(phrase(), index())}</span>
                     <Show when={links() > 0}><span class="font-mono text-[9px] tabular text-(--color-text-muted)" title={`${links()} linked arrangement placement${links() === 1 ? "" : "s"}`}>↗{links()}</span></Show>
                   </header>
@@ -484,7 +514,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                   <footer class="flex h-8 shrink-0 items-center border-t border-(--color-border) px-1.5">
                     <button aria-label={`Edit sound for ${phraseTitle(phrase(), index())}`} title="Edit shared sound" disabled={!instrument()} onClick={() => { const sound = instrument(); if (sound) props.onEditInstrument(sound.id); }} class={`max-w-[72px] truncate rounded px-1.5 py-0.5 text-[9px] ${instrument() ? "bg-[#66d9b4]/10 text-[#8ee7cc]" : "border border-dashed border-(--color-border-strong) text-(--color-text-muted)"}`}>{instrument()?.name ?? "drop sound"}</button>
                     <button class="icon-button !h-5 !w-5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" aria-label={`Make sound private for ${phraseTitle(phrase(), index())}`} title="Create private sound" disabled={!instrument()} onClick={() => props.onMakeInstrumentPrivate(phrase().id)}><UiIcon name="duplicate" size={10} /></button>
-                    <div class="ml-auto flex opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                    <div class={`ml-auto flex transition-opacity ${props.selectedPhraseId === phrase().id ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}>
                       <button class="icon-button !h-6 !w-6" aria-label={`Audition ${phraseTitle(phrase(), index())}`} title="Audition (Space)" onClick={() => props.onAuditionPhrase(phrase().id)}><UiIcon name={props.auditioningPhraseId === phrase().id ? "stop" : "play"} size={12} /></button>
                       <button class="icon-button !h-6 !w-6" aria-label={`Edit ${phraseTitle(phrase(), index())}`} title="Edit (Enter)" onClick={() => openPhrase(phrase().id)}><UiIcon name="notes" size={12} /></button>
                       <button class="icon-button !h-6 !w-6" aria-label={`Place ${phraseTitle(phrase(), index())} in arrangement`} title="Place in arrangement" onClick={() => props.onPlacePhrase(phrase().id)}><UiIcon name="chevronRight" size={12} /></button>

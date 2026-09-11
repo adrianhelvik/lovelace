@@ -50,6 +50,8 @@ interface Props {
   pixelsPerBeat: number;
   selectedClipIds: ReadonlySet<number>;
   selectedPhraseId?: number | null;
+  /** Authored phrase length used by the empty-lane placement preview. */
+  selectedPhraseLengthBeats?: number;
   /** Snap granularity in bars (0 = off). */
   clipSnapBars: number;
   /** Live arrangement move-drag offset (bars), or null when idle. */
@@ -65,6 +67,8 @@ interface Props {
   onDropEffect?: (kind: string) => void;
   onDropEffectChain?: (json: string) => void;
   onPlacePhrase?: (phraseId: number, trackId: number, startBars: number) => void;
+  /** Detach one linked placement into its own phrase variation. */
+  onMakeClipUnique?: (clipId: number) => void;
   onToggleClipMute: (clipId: number) => void;
   onToggleClipLoop: (clipId: number) => void;
   onClipContextMenu: (clipId: number, e: MouseEvent) => void;
@@ -134,7 +138,12 @@ export default function TrackLane(props: Props): JSX.Element {
     const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
     const x = e.clientX - rect.left;
     const bars = x / (props.beatsPerBar * props.pixelsPerBeat);
-    props.onCreateClipAt(props.track.id, snapToGrid(bars, props.clipSnapBars));
+    const startBars = Math.max(0, snapToGrid(bars, props.clipSnapBars));
+    if (props.selectedPhraseId != null && props.onPlacePhrase) {
+      props.onPlacePhrase(props.selectedPhraseId, props.track.id, startBars);
+    } else {
+      props.onCreateClipAt(props.track.id, startBars);
+    }
   }
 
   function onLaneContextMenu(e: MouseEvent) {
@@ -163,8 +172,16 @@ export default function TrackLane(props: Props): JSX.Element {
       onPointerLeave={() => setHoverBar(null)}
     >
       <Show when={hoverBar() !== null && !props.track.automation_view}>
-        <div aria-hidden="true" class="absolute top-2 bottom-2 rounded-md border border-dashed border-white/15 bg-white/[0.025] pointer-events-none flex items-center justify-center text-(--color-text-muted)" style={{ left: `${hoverBar()! * props.beatsPerBar * props.pixelsPerBeat}px`, width: `${props.beatsPerBar * props.pixelsPerBeat}px` }}>
-          <UiIcon name="plus" size={16} />
+        <div
+          aria-hidden="true"
+          data-phrase-placement-ghost={props.selectedPhraseId != null ? "true" : undefined}
+          class="absolute top-2 bottom-2 rounded-md border border-dashed border-white/15 bg-white/[0.025] pointer-events-none flex items-center justify-center text-(--color-text-muted)"
+          style={{
+            left: `${hoverBar()! * props.beatsPerBar * props.pixelsPerBeat}px`,
+            width: `${props.selectedPhraseId != null && (props.selectedPhraseLengthBeats ?? 0) > 0 ? props.selectedPhraseLengthBeats! * props.pixelsPerBeat : props.beatsPerBar * props.pixelsPerBeat}px`,
+          }}
+        >
+          <UiIcon name={props.selectedPhraseId != null ? "pattern" : "plus"} size={16} />
         </div>
       </Show>
       {/* Bar grid */}
@@ -239,6 +256,7 @@ export default function TrackLane(props: Props): JSX.Element {
                 onOpen={() => props.onOpenClip(clip.id)}
                 onToggleMute={() => props.onToggleClipMute(clip.id)}
                 onToggleLoop={() => props.onToggleClipLoop(clip.id)}
+                onMakeUnique={props.onMakeClipUnique ? () => props.onMakeClipUnique?.(clip.id) : undefined}
                 onContextMenu={(e) => props.onClipContextMenu(clip.id, e)}
                 onMoveStart={props.onClipMoveStart}
                 onMoveMove={props.onClipMoveMove}

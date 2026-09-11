@@ -40,6 +40,8 @@ interface Props {
   onOpen?: () => void;
   onToggleMute?: () => void;
   onToggleLoop?: () => void;
+  /** Detach this linked placement into an independently editable phrase. */
+  onMakeUnique?: () => void;
   /** Right-click on the clip body — opens a context menu. */
   onContextMenu?: (e: MouseEvent) => void;
   /** A move drag began on this clip. */
@@ -492,6 +494,14 @@ export default function Clip(props: Props): JSX.Element {
             aria-label={props.clip.loop ? "Stop clip looping" : "Loop clip"} aria-pressed={!!props.clip.loop}
             title={props.clip.loop ? "Stop clip looping" : "Loop clip"}
             onClick={(e) => { e.stopPropagation(); props.onToggleLoop?.(); }}><UiIcon name="loop" size={12} /></button>
+        </Show>
+        <Show when={props.clip.pattern_id != null && props.onMakeUnique}>
+          <button
+            class="flex size-5 items-center justify-center rounded text-white/50 hover:bg-white/10 hover:text-white focus-visible:outline-1 focus-visible:outline-white"
+            aria-label="Make this placement a variation"
+            title="Make this placement a variation"
+            onClick={(e) => { e.stopPropagation(); props.onMakeUnique?.(); }}
+          ><UiIcon name="duplicate" size={12} /></button>
         </Show>
         <Show when={props.onToggleMute}>
           <button class="flex size-5 items-center justify-center rounded hover:bg-white/10 focus-visible:outline-1 focus-visible:outline-white"
