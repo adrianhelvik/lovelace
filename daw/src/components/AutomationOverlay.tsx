@@ -1,4 +1,4 @@
-import { For, Show, createSignal, type JSX } from "solid-js";
+import { For, Show, createSignal, onCleanup, type JSX } from "solid-js";
 import type { AutoPoint, CurveKind } from "../types";
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 
@@ -18,8 +18,8 @@ function shapeFrac(easing: CurveKind, t: number, rising: boolean): number {
   const TAU = 5.0;
   if (easing === "exponential") {
     return rising
-      ? 1 - Math.exp(-t * TAU)
-      : 1 - (1 / Math.exp(-(1 - t) * TAU)) * Math.exp(-t * TAU);
+      ? (1 - Math.exp(-t * TAU)) / (1 - Math.exp(-TAU))
+      : (Math.exp(t * TAU) - 1) / (Math.exp(TAU) - 1);
   }
   if (easing === "logarithmic") {
     if (rising) {
@@ -74,6 +74,8 @@ interface Props {
   onChange: (points: AutoPoint[]) => void;
   /** Turn the overlay off for this track. */
   onClose: () => void;
+  hideClose?: boolean;
+  onBeginEdit?: () => void;
 }
 
 const PAD = 7; // px inset so points don't clip at the top / bottom edges
@@ -108,6 +110,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
   /** Set the envelope shape — writes it to every point (Linear stored as absent
    *  so the JSON / emit stays byte-identical to a plain linear curve). */
   const setShape = (kind: CurveKind) => {
+    props.onBeginEdit?.();
     props.onChange(
       props.points.map((p) => ({ beat: p.beat, value: p.value, curve: kind === "linear" ? undefined : kind })),
     );
@@ -133,48 +136,93 @@ export default function AutomationOverlay(props: Props): JSX.Element {
 
   const localXY = (e: PointerEvent | MouseEvent, el: SVGSVGElement) => {
     const r = el.getBoundingClientRect();
-    return { x: e.clientX - r.left, y: e.clientY - r.top };
+    return {
+      x: (e.clientX - r.left) * (r.width ? xOf(props.songBeats) / r.width : 1),
+      y: (e.clientY - r.top) * (r.height ? props.height / r.height : 1),
+    };
   };
 
+  function pointsWithNewPoint(beat: number, value: number): AutoPoint[] {
+    const cur = activeCurve();
+    const curve = cur === "linear" ? undefined : cur;
+    // The engine needs two points to enable automation. Seed the static
+    // baseline on the first click so every visible edit is audible.
+    const base = props.points.length === 0
+      ? [{ beat: 0, value: props.staticValue }, { beat: props.songBeats, value: props.staticValue }]
+      : props.points;
+    return [...base.filter((point) => point.beat !== beat), { beat, value, curve }]
+      .sort((a, b) => a.beat - b.beat);
+  }
+
+  let stopTracking: (() => void) | undefined;
+  onCleanup(() => stopTracking?.());
+
   function onPointerDown(e: PointerEvent) {
-    if (e.button !== 0) return; // right-click → context menu (separate handler)
+    if (e.button !== 0 || drag()) return;
     e.preventDefault();
     e.stopPropagation();
     const svg = e.currentTarget as SVGSVGElement;
+    const ownerWindow = svg.ownerDocument.defaultView;
+    if (!ownerWindow) return;
     const { x, y } = localXY(e, svg);
-    const target = e.target as Element;
-    const ptKey = target.getAttribute?.("data-pt");
-    svg.setPointerCapture(e.pointerId);
+    const ptKey = (e.target as Element).closest?.("[data-pt]")?.getAttribute("data-pt");
+    let key: number;
+    let beat: number;
+    let value: number;
+    props.onBeginEdit?.();
     if (ptKey != null) {
-      const key = Number(ptKey);
-      const p = props.points[key];
-      if (p) setDrag({ key, beat: p.beat, value: p.value });
-      return;
+      key = Number(ptKey);
+      const point = props.points[key];
+      if (!point) return;
+      beat = point.beat;
+      value = point.value;
+    } else {
+      beat = beatFromX(x);
+      value = valueFromY(y);
+      const next = pointsWithNewPoint(beat, value);
+      props.onChange(next);
+      key = next.findIndex((point) => point.beat === beat && point.value === value);
     }
-    // Empty space → add a new point here, then drag it. The new point inherits
-    // the envelope's active shape so the whole curve stays in lockstep.
-    const beat = beatFromX(x);
-    const value = valueFromY(y);
-    const cur = activeCurve();
-    const stamp = cur === "linear" ? undefined : cur;
-    const next = [...props.points, { beat, value, curve: stamp }];
-    props.onChange(next.slice().sort((a, b) => a.beat - b.beat));
-    // The new point's index after sorting:
-    const sortedNext = next.slice().sort((a, b) => a.beat - b.beat);
-    const key = sortedNext.findIndex((q) => q.beat === beat && q.value === value);
-    setDrag({ key: key < 0 ? next.length - 1 : key, beat, value });
-  }
-  function onPointerMove(e: PointerEvent) {
-    const d = drag();
-    if (!d) return;
-    const svg = e.currentTarget as SVGSVGElement;
-    const { x, y } = localXY(e, svg);
-    setDrag({ key: d.key, beat: beatFromX(x), value: valueFromY(y) });
-  }
-  function onPointerUp(e: PointerEvent) {
-    const svg = e.currentTarget as SVGSVGElement;
-    if (svg.hasPointerCapture(e.pointerId)) svg.releasePointerCapture(e.pointerId);
-    commitLive();
+    // Keep the initial grab offset: grabbing the edge of a handle must not
+    // jump its center to the mouse. Track on the actual owning window, since
+    // reactive point handles can be replaced and the pointer can leave the SVG.
+    const offsetX = x - xOf(beat);
+    const offsetY = y - yOf(value);
+    const pointerId = e.pointerId;
+    setDrag({ key, beat, value });
+    const move = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const position = localXY(event, svg);
+      setDrag({ key, beat: beatFromX(position.x - offsetX), value: valueFromY(position.y - offsetY) });
+    };
+    const cleanup = () => {
+      ownerWindow.removeEventListener("pointermove", move, true);
+      ownerWindow.removeEventListener("pointerup", finish, true);
+      ownerWindow.removeEventListener("pointercancel", cancelPointer, true);
+      ownerWindow.removeEventListener("blur", cancel);
+      svg.removeEventListener("lostpointercapture", cancelPointer);
+      stopTracking = undefined;
+      if (svg.hasPointerCapture?.(pointerId)) svg.releasePointerCapture(pointerId);
+    };
+    const cancel = () => { cleanup(); setDrag(null); };
+    const cancelPointer = (event: PointerEvent) => {
+      if (event.pointerId === pointerId) cancel();
+    };
+    const finish = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      move(event);
+      cleanup();
+      commitLive();
+    };
+    stopTracking = cancel;
+    ownerWindow.addEventListener("pointermove", move, true);
+    ownerWindow.addEventListener("pointerup", finish, true);
+    ownerWindow.addEventListener("pointercancel", cancelPointer, true);
+    ownerWindow.addEventListener("blur", cancel);
+    svg.addEventListener("lostpointercapture", cancelPointer);
+    try { svg.setPointerCapture?.(pointerId); } catch { /* Window tracking also works without capture. */ }
   }
 
   function onPointContextMenu(e: MouseEvent, key: number) {
@@ -187,6 +235,26 @@ export default function AutomationOverlay(props: Props): JSX.Element {
       menuItem(`Hide ${range().label.toLowerCase()} automation`, () => props.onClose()),
     ]);
   }
+
+  function onPointKeyDown(e: KeyboardEvent, key: number) {
+    const point = props.points[key];
+    if (!point || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Delete", "Backspace"].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    props.onBeginEdit?.();
+    const svg = (e.currentTarget as SVGCircleElement).ownerSVGElement;
+    if (e.key === "Delete" || e.key === "Backspace") {
+      props.onChange(props.points.filter((_, i) => i !== key));
+      return;
+    }
+    const fine = e.altKey ? 0.1 : 1;
+    const beatStep = 0.25 * fine;
+    const valueStep = (range().hi - range().lo) / 100 * fine;
+    const beat = Math.max(0, Math.min(props.songBeats, point.beat + (e.key === "ArrowLeft" ? -beatStep : e.key === "ArrowRight" ? beatStep : 0)));
+    const value = Math.max(range().lo, Math.min(range().hi, point.value + (e.key === "ArrowDown" ? -valueStep : e.key === "ArrowUp" ? valueStep : 0)));
+    props.onChange(props.points.map((p, i) => i === key ? { ...p, beat, value } : p));
+    queueMicrotask(() => svg?.querySelector<SVGCircleElement>(`[data-pt="${key}"]`)?.focus());
+  }
   function onLaneContextMenu(e: MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
@@ -194,9 +262,8 @@ export default function AutomationOverlay(props: Props): JSX.Element {
     const { x, y } = localXY(e, svg);
     openContextMenu(e, [
       menuItem("Add point here", () => {
-        const cur = activeCurve();
-        const stamp = cur === "linear" ? undefined : cur;
-        props.onChange([...props.points, { beat: beatFromX(x), value: valueFromY(y), curve: stamp }].sort((a, b) => a.beat - b.beat));
+        props.onBeginEdit?.();
+        props.onChange(pointsWithNewPoint(beatFromX(x), valueFromY(y)));
       }),
       menuSeparator,
       ...CURVE_SHAPES.map((s) =>
@@ -217,7 +284,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
    *  the runtime clamps outside the breakpoint range. */
   const polyPoints = () => {
     const p = pts();
-    if (p.length === 0) return `0,${yOf(props.staticValue)} ${xOf(props.songBeats)},${yOf(props.staticValue)}`;
+    if (p.length < 2) return `0,${yOf(props.staticValue)} ${xOf(props.songBeats)},${yOf(props.staticValue)}`;
     const easing = activeCurve();
     const segs: string[] = [`0,${yOf(p[0]!.value)}`, `${xOf(p[0]!.beat)},${yOf(p[0]!.value)}`];
     for (let i = 0; i < p.length - 1; i++) {
@@ -259,9 +326,6 @@ export default function AutomationOverlay(props: Props): JSX.Element {
         width={xOf(props.songBeats)}
         height={props.height}
         onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
         onContextMenu={onLaneContextMenu}
       >
         {/* faint band so the editable area reads as "active" */}
@@ -273,20 +337,24 @@ export default function AutomationOverlay(props: Props): JSX.Element {
           fill="none"
           stroke={props.trackColor}
           stroke-width="1.5"
-          stroke-dasharray={pts().length === 0 ? "4 3" : undefined}
-          opacity={pts().length === 0 ? 0.5 : 0.95}
+          stroke-dasharray={pts().length < 2 ? "4 3" : undefined}
+          opacity={pts().length < 2 ? 0.5 : 0.95}
         />
         <For each={pts()}>
           {(q) => (
             <circle
               data-pt={q.key}
+              tabIndex={0}
+              role="button"
+              aria-label={`${range().label}: ${range().fmt(q.value)} at ${q.beat.toFixed(2)} beats. Arrow keys adjust; Delete removes.`}
               cx={xOf(q.beat)}
               cy={yOf(q.value)}
               r="4.5"
               fill={props.trackColor}
               stroke="#0c0e12"
               stroke-width="1.25"
-              class="cursor-grab"
+              class="cursor-grab focus:stroke-white focus:stroke-2 focus:outline-none"
+              onKeyDown={(e) => onPointKeyDown(e, q.key)}
               onContextMenu={(e) => onPointContextMenu(e, q.key)}
             />
           )}
@@ -319,7 +387,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
             </For>
           </div>
         </Show>
-        <button
+        <Show when={!props.hideClose}><button
           class="text-[9px] leading-none w-3.5 h-3.5 rounded bg-(--color-bg)/70 text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
           onClick={(e) => {
             e.stopPropagation();
@@ -328,7 +396,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
           title="hide automation"
         >
           ✕
-        </button>
+        </button></Show>
       </div>
       <Show when={liveLabel()}>
         <span class="absolute bottom-0.5 left-1 text-[9px] font-mono px-1 rounded bg-(--color-bg)/80 text-(--color-text-dim) pointer-events-none">

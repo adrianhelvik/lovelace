@@ -2016,6 +2016,37 @@ impl VM {
         (amount, mix)
     }
 
+    /// Attach owned timeline envelopes to the numeric argument slots a native
+    /// explicitly supports. Scalar calls retain their original processor type;
+    /// cloned voice/track/master chains retain every automated parameter.
+    fn with_timeline_envelopes(
+        &self,
+        processor: Box<dyn crate::audio::graph::Processor>,
+        args: &[Value],
+        parameters: &[(&str, &[&str])],
+    ) -> Box<dyn crate::audio::graph::Processor> {
+        let mut processor = crate::audio::modulation::TimelineParamProcessor::new(processor);
+        for (index, (name, aliases)) in parameters.iter().enumerate() {
+            let (value, scale) = if let Some(Value::Object(obj)) = args.first() {
+                let entry = aliases.iter().find_map(|key| obj.get(*key).map(|value| (value, *key)));
+                (entry.map(|(value, _)| value),
+                    if entry.is_some_and(|(_, key)| key == "depth_ms") { 0.001 } else { 1.0 })
+            } else {
+                (args.get(index), 1.0)
+            };
+            if let Some(value @ Value::Signal(sid)) = value {
+                if self.extract_envelope_points(value).is_some() {
+                    if let Some(envelope) = self.audio.as_ref()
+                        .and_then(|audio| audio.graph.get_node(crate::audio::NodeId(sid.0)))
+                        .and_then(|node| node.processor.clone_processor()) {
+                        processor = processor.with_envelope(name, envelope, scale);
+                    }
+                }
+            }
+        }
+        processor.into_processor()
+    }
+
     fn parse_saturate_mode(value: &Value) -> crate::stdlib::SaturateMode {
         use crate::stdlib::SaturateMode;
 
@@ -2691,6 +2722,10 @@ impl VM {
                 }
             };
 
+            let processor = vm.with_timeline_envelopes(processor, args, &[
+                ("cutoff", &["cutoff", "freq", "frequency"]),
+                ("resonance", &["resonance", "res", "q"]),
+            ]);
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
             let node_id = audio.graph.add_node(processor);
@@ -2973,6 +3008,11 @@ impl VM {
             let feedback = args[1].as_float().unwrap_or(0.4);
             let mix = args[2].as_float().unwrap_or(0.5);
             let processor = Box::new(Delay::new(time, feedback, mix));
+            let processor = vm.with_timeline_envelopes(processor, args, &[
+                ("time", &["time", "delay"]),
+                ("feedback", &["feedback", "fb"]),
+                ("mix", &["mix", "wet"]),
+            ]);
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -3044,6 +3084,10 @@ impl VM {
             use crate::stdlib::Drive;
             let (amount, mix) = Self::parse_drive_params(args);
             let processor = Box::new(Drive::new(amount).with_mix(mix));
+            let processor = vm.with_timeline_envelopes(processor, args, &[
+                ("amount", &["amount", "drive", "gain"]),
+                ("mix", &["mix", "wet"]),
+            ]);
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -3070,6 +3114,11 @@ impl VM {
             use crate::stdlib::Tremolo;
             let (rate, depth, mix, shape) = Self::parse_tremolo_params(args);
             let processor = Box::new(Tremolo::new(rate, depth, mix).with_shape(shape));
+            let processor = vm.with_timeline_envelopes(processor, args, &[
+                ("rate", &["rate", "speed", "freq"]),
+                ("depth", &["depth", "amount"]),
+                ("mix", &["mix", "wet"]),
+            ]);
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -3081,7 +3130,11 @@ impl VM {
         self.define_native_variadic("vibrato", 1, 3, |vm, args| {
             use crate::stdlib::Vibrato;
             let (rate, depth, mix) = Self::parse_vibrato_params(args);
-            let processor = Box::new(Vibrato::new(rate, depth, mix));
+            let processor = vm.with_timeline_envelopes(Box::new(Vibrato::new(rate, depth, mix)), args, &[
+                ("rate", &["rate", "speed", "freq"]),
+                ("depth", &["depth", "detune", "mod", "depth_ms"]),
+                ("mix", &["mix", "wet"]),
+            ]);
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
@@ -6371,16 +6424,9 @@ impl VM {
                     let point_count = chunk.read_u16(frame.ip) as usize;
                     frame.ip += 2;
 
-                    // PL-000020 fix: line envelope time literals like
-                    // `1bars` / `1/4` arrive as Value::Duration. Use the
-                    // engine's tempo + time_sig to convert Duration → seconds
-                    // when `as_float` doesn't cover the value (Float / Int
-                    // values still pass through unchanged).
-                    let (tempo, time_sig, sample_rate) = if let Some(audio) = &self.audio {
-                        (audio.tempo, audio.time_sig, audio.config.sample_rate)
-                    } else {
-                        (120.0_f64, (4_u8, 4_u8), 44100.0_f64)
-                    };
+                    // Musical duration literals resolve in the declaration's
+                    // tempo and meter; plain numeric times remain seconds.
+                    let (tempo, time_sig, sample_rate) = self.envelope_timing_context();
                     // Pop 2*N values (time, value pairs) in reverse
                     let mut pairs = Vec::with_capacity(point_count);
                     for _ in 0..point_count {
@@ -6412,11 +6458,15 @@ impl VM {
                     let point_count = chunk.read_u16(frame.ip) as usize;
                     frame.ip += 2;
 
+                    let (tempo, time_sig, sample_rate) = self.envelope_timing_context();
                     // Pop 2*N values (time, value pairs) in reverse
                     let mut pairs = Vec::with_capacity(point_count);
                     for _ in 0..point_count {
                         let value = self.stack.pop().as_float().unwrap_or(0.0);
-                        let time = self.stack.pop().as_float().unwrap_or(0.0);
+                        let time_value = self.stack.pop();
+                        let time = time_value.as_float()
+                            .or_else(|| time_value.duration_to_seconds(tempo, time_sig, sample_rate))
+                            .unwrap_or(0.0);
                         pairs.push((time, value));
                     }
                     pairs.reverse();
@@ -6800,6 +6850,24 @@ impl VM {
             }
         }
         points.last().unwrap().1
+    }
+
+    /// Resolve duration literals in the declaration's musical context. `ctx`
+    /// lives on the VM stack; the engine is updated later, when `play` runs.
+    fn envelope_timing_context(&self) -> (f64, (u8, u8), f64) {
+        let audio = self.audio.as_ref();
+        let tempo = self.context_stack.iter().rev()
+            .find_map(|ctx| ctx.get("tempo"))
+            .and_then(Value::as_float)
+            .unwrap_or_else(|| audio.map_or(120.0, |audio| audio.tempo));
+        let time_sig = self.context_stack.iter().rev()
+            .find_map(|ctx| ctx.get("time"))
+            .and_then(|value| match value {
+                Value::Ratio { num, denom } => Some((*num as u8, *denom as u8)),
+                _ => None,
+            })
+            .unwrap_or_else(|| audio.map_or((4, 4), |audio| audio.time_sig));
+        (tempo, time_sig, audio.map_or(44100.0, |audio| audio.config.sample_rate))
     }
 
     /// Extract `(time_seconds, value)` breakpoints from a `Value::Signal`

@@ -1,4 +1,5 @@
-import type { JSX } from "solid-js";
+import { For, createSignal, type JSX } from "solid-js";
+import UiIcon from "./UiIcon";
 
 interface Props {
   onAddInstrument: () => void;
@@ -8,119 +9,33 @@ interface Props {
   onOpenDsl: () => void;
   onOpen: () => void;
   onOpenDemo: () => void;
+  onDropInstrument?: (expression: string) => void;
 }
 
-/** Blank-project state. It asks for musical intent before exposing the full
- * arrangement, keeping the first sound close while preserving familiar Open
- * and an explicit route to the bundled demo. */
 export default function StartWorkspace(props: Props): JSX.Element {
-  return (
-    <section
-      class="flex-1 min-h-0 overflow-y-auto bg-(--color-bg) px-6 py-10"
-      aria-labelledby="start-workspace-title"
-    >
-      <div class="mx-auto max-w-4xl min-h-full flex flex-col justify-center">
-        <div class="max-w-2xl">
-          <p class="text-xs font-semibold tracking-[0.16em] uppercase text-(--color-accent-bright)">
-            Blank project
-          </p>
-          <h2
-            id="start-workspace-title"
-            class="mt-2 text-3xl font-semibold tracking-tight text-(--color-text)"
-          >
-            Make your first sound
-          </h2>
-          <p class="mt-3 text-sm leading-6 text-(--color-text-muted)">
-            Begin with an instrument, bring in audio, or open something you
-            already made. Tempo and routing can wait until the idea needs them.
-          </p>
-        </div>
-
-        <div class="mt-8 grid grid-cols-1 md:grid-cols-3 gap-3">
-          <button
-            class="md:col-span-2 min-h-36 rounded-xl border-2 border-(--color-accent) bg-(--color-panel-hi) px-6 py-5 text-left hover:bg-(--color-surface) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-bright) transition-colors"
-            onClick={props.onAddInstrument}
-          >
-            <span class="block text-lg font-semibold text-(--color-text)">
-              Add an instrument
-            </span>
-            <span class="mt-2 block max-w-lg text-sm leading-5 text-(--color-text-muted)">
-              Creates a one-bar clip, opens sound search, and puts note entry
-              under your hands.
-            </span>
-            <span class="mt-5 inline-block text-xs font-semibold text-(--color-accent-bright)">
-              Start composing →
-            </span>
-          </button>
-
-          <button
-            class="min-h-36 rounded-xl border border-(--color-border-strong) bg-(--color-surface) px-5 py-5 text-left hover:border-(--color-text-muted) hover:bg-(--color-panel-hi) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-bright) transition-colors"
-            onClick={props.onAddSample}
-          >
-            <span class="block text-base font-semibold text-(--color-text)">
-              Add a sample
-            </span>
-            <span class="mt-2 block text-sm leading-5 text-(--color-text-muted)">
-              Choose a WAV and hear it from bar one. You can also drop audio
-              onto this window.
-            </span>
-          </button>
-        </div>
-
-        <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <button
-            class="min-h-24 rounded-lg border border-(--color-border) bg-(--color-surface) px-4 py-3 text-left transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel-hi)"
-            onClick={props.onAddDrums}
-          >
-            <span class="block text-sm font-semibold text-(--color-text)">
-              Program drums
-            </span>
-            <span class="mt-1 block text-xs leading-4 text-(--color-text-muted)">
-              Start with a one-bar kit and labelled step grid.
-            </span>
-          </button>
-          <button
-            class="min-h-24 rounded-lg border border-(--color-border) bg-(--color-surface) px-4 py-3 text-left transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel-hi)"
-            onClick={props.onAddAudio}
-          >
-            <span class="block text-sm font-semibold text-(--color-text)">
-              Record audio
-            </span>
-            <span class="mt-1 block text-xs leading-4 text-(--color-text-muted)">
-              Creates an armed lane; check the input meter, then Record.
-            </span>
-          </button>
-          <button
-            class="min-h-24 rounded-lg border border-(--color-border) bg-(--color-surface) px-4 py-3 text-left transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel-hi)"
-            onClick={props.onOpenDsl}
-          >
-            <span class="block text-sm font-semibold text-(--color-text)">
-              Write Lovelace
-            </span>
-            <span class="mt-1 block text-xs leading-4 text-(--color-text-muted)">
-              Starts a valid track and puts the source editor under your hands.
-            </span>
-          </button>
-        </div>
-
-        <div class="mt-4 flex flex-wrap items-center gap-2 text-xs">
-          <button
-            class="chip-button hover:chip-button-hover min-h-9 px-4"
-            onClick={props.onOpen}
-          >
-            Open project, MIDI, or Lovelace…
-          </button>
-          <button
-            class="chip-button hover:chip-button-hover min-h-9 px-4"
-            onClick={props.onOpenDemo}
-          >
-            Explore Copper Sunrise demo
-          </button>
-          <span class="ml-auto text-(--color-text-muted)">
-            Space plays · ? shows shortcuts
-          </span>
-        </div>
-      </div>
-    </section>
-  );
+  const [hovering, setHovering] = createSignal(false);
+  const actions = [
+    { icon: "sound", name: "Add an instrument", run: props.onAddInstrument },
+    { icon: "wave", name: "Add a sample", run: props.onAddSample },
+    { icon: "grid", name: "Program drums", run: props.onAddDrums },
+    { icon: "mic", name: "Record audio", run: props.onAddAudio },
+    { icon: "code", name: "Write Lovelace", run: props.onOpenDsl },
+  ];
+  return <section class="flex-1 min-h-0 flex flex-col items-center justify-center gap-8 overflow-y-auto bg-(--color-bg) p-6 transition-colors" aria-label="Start workspace"
+    classList={{ "bg-(--color-accent)/10": hovering() }}
+    onDragOver={(e) => { if (props.onDropInstrument && e.dataTransfer?.types.includes("application/x-lovelace-instrument")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setHovering(true); } }}
+    onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setHovering(false); }}
+    onDrop={(e) => { setHovering(false); const expression = e.dataTransfer?.getData("application/x-lovelace-instrument"); if (expression && props.onDropInstrument) { e.preventDefault(); props.onDropInstrument(expression); } }}>
+    <div class="text-(--color-accent)/50" aria-hidden="true"><UiIcon name="sound" size={72}/></div>
+    <div class="flex flex-wrap justify-center gap-3" role="toolbar" aria-label="Create music">
+      <For each={actions}>{action => <button class="group relative flex h-16 w-16 items-center justify-center rounded-2xl border border-(--color-border) text-(--color-text-dim) transition-colors hover:border-(--color-accent)/50 hover:bg-(--color-accent)/10 hover:text-(--color-accent-bright) focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" onClick={action.run} aria-label={action.name} title={action.name}>
+        <UiIcon name={action.icon} size={25}/>
+        <span class="pointer-events-none absolute top-full mt-2 whitespace-nowrap text-[10px] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">{action.name}</span>
+      </button>}</For>
+    </div>
+    <div class="mt-4 flex gap-3">
+      <button class="icon-button" onClick={props.onOpen} title="Open project, MIDI, or Lovelace…" aria-label="Open project, MIDI, or Lovelace…"><UiIcon name="folder"/></button>
+      <button class="icon-button" onClick={props.onOpenDemo} title="Explore Copper Sunrise demo" aria-label="Explore Copper Sunrise demo"><UiIcon name="sparkle"/></button>
+    </div>
+  </section>;
 }

@@ -2015,6 +2015,12 @@ impl Session {
         }
 
         buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
+        // Effects and envelope literals are evaluated while their tracks are
+        // declared, before the song body applies its context. Establish the
+        // same musical clock now so bars/beats resolve at the session's tempo
+        // and meter rather than the engine's 120 BPM, 4/4 defaults.
+        buf.push_str(&format!("ctx tempo = BPM\nctx time = {}/{}\n\n",
+            self.time_signature.0, self.time_signature.1));
 
         // Phase 0.2/0.1: resolve each non-group track to the synth identifier it
         // should reference. A track that was imported from a named `synth`
@@ -2650,6 +2656,8 @@ impl Session {
         }
 
         buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
+        buf.push_str(&format!("ctx tempo = BPM\nctx time = {}/{}\n\n",
+            self.time_signature.0, self.time_signature.1));
 
         // Synths (shared across segments). Mirrors the single-section path:
         // honour `source_synth` when it's a uniquely-claimed / graph-synth name,
@@ -6546,6 +6554,104 @@ mod tests {
         session.tracks[0].effects[0].param_automation.insert(0, vec![AutoPoint { beat: 0.0, value: 8000.0, curve: CurveKind::Linear, }],);
         let lace2 = session.to_lace().expect("emit");
         assert!(lace2.contains("lpf(8000.0, 0.4)") && !lace2.contains("line {"), "single-point curve must not emit a line:\n{lace2}");
+    }
+
+    #[test]
+    fn vibrato_automation_roundtrips_and_plays_at_session_tempo_and_meter() {
+        let mut session = three_note_session();
+        session.bpm = 60.0;
+        session.time_signature = (3, 4);
+        let track = &mut session.tracks[0];
+        track.instrument = "sine(@pitch)".into();
+        track.clips[0].length_bars = 2.0;
+        track.clips[0].notes.truncate(1);
+        track.clips[0].notes[0].pitch = 69;
+        track.clips[0].notes[0].length_beats = 6.0;
+        let mut param_automation = std::collections::HashMap::new();
+        for (index, from, to) in [(0, 2.0, 8.0), (1, 0.0, 0.004), (2, 0.0, 1.0)] {
+            param_automation.insert(index, vec![
+                AutoPoint { beat: 0.0, value: from, curve: CurveKind::Step },
+                AutoPoint { beat: 3.0, value: to, curve: CurveKind::Step },
+            ]);
+        }
+        track.effects = vec![EffectSpec {
+            kind: "vibrato".into(), params: vec![2.0, 0.004, 0.0],
+            param_automation, ..Default::default()
+        }];
+
+        // The .lvld Session payload retains the editable curves and shape.
+        let saved = serde_json::to_string(&session).unwrap();
+        let restored: Session = serde_json::from_str(&saved).unwrap();
+        assert_eq!(serde_json::to_value(&restored.tracks[0].effects).unwrap(),
+            serde_json::to_value(&session.tracks[0].effects).unwrap());
+        let lace = restored.to_lace().unwrap();
+        let dir = std::env::temp_dir().join(format!("lovelace_vibrato_rt_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vibrato.lace");
+        std::fs::write(&path, &lace).unwrap();
+        let imported = crate::lace_import::import_lace_file(&path).unwrap();
+        assert_eq!(imported.bpm, 60.0);
+        assert_eq!(imported.time_signature, (3, 4));
+        assert_eq!(serde_json::to_value(&imported.tracks[0].effects[0].param_automation).unwrap(),
+            serde_json::to_value(&session.tracks[0].effects[0].param_automation).unwrap());
+
+        let config = RenderConfig { sample_rate: 44100.0, duration_seconds: 4.5, channels: 1, rng_seed: None };
+        let mut dry_session = session.clone();
+        dry_session.tracks[0].effects[0].param_automation.clear();
+        let dry = render_to_samples(&dry_session.to_lace().unwrap(), &config).unwrap();
+        for source in [lace, imported.to_lace().unwrap()] {
+            let automated = render_to_samples(&source, &config).unwrap();
+            for (start, end, wet) in [(2.2, 2.8, false), (3.2, 3.8, true)] {
+                let start = (start * config.sample_rate) as usize;
+                let end = (end * config.sample_rate) as usize;
+                let difference = dry[start..end].iter().zip(&automated[start..end])
+                    .map(|(a, b)| (a - b).abs() as f64).sum::<f64>() / (end - start) as f64;
+                assert!(if wet { difference > 0.01 } else { difference < 0.00001 },
+                    "one 3/4 bar at 60 BPM must switch at three seconds; wet={wet}, difference={difference}\n{source}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn motion_device_curves_survive_project_save_and_lace_roundtrip() {
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "sine(@pitch)".into();
+        session.tracks[0].effects = [
+            ("vibrato", vec![2.0, 0.002, 0.3], vec![7.0, 0.005, 0.7]),
+            ("tremolo", vec![2.0, 0.2, 0.3], vec![7.0, 0.6, 0.7]),
+            ("lpf", vec![600.0, 0.2], vec![3000.0, 0.6]),
+            ("drive", vec![0.2, 0.3], vec![0.7, 0.7]),
+            ("delay", vec![0.053, 0.1, 0.3], vec![0.087, 0.4, 0.7]),
+        ].into_iter().map(|(kind, from, to)| {
+            let param_automation = from.iter().zip(&to).enumerate().map(|(index, (&from, &to))| {
+                (index, vec![
+                    AutoPoint { beat: 0.0, value: from, curve: CurveKind::Linear },
+                    AutoPoint { beat: 4.0, value: to, curve: CurveKind::Linear },
+                ])
+            }).collect();
+            EffectSpec { kind: kind.into(), params: from, param_automation, ..Default::default() }
+        }).collect();
+
+        let saved = serde_json::to_string(&session).unwrap();
+        let restored: Session = serde_json::from_str(&saved).unwrap();
+        let lace = restored.to_lace().unwrap();
+        let dir = std::env::temp_dir().join(format!("lovelace_motion_rt_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("motion.lace");
+        std::fs::write(&path, &lace).unwrap();
+        let imported = crate::lace_import::import_lace_file(&path).unwrap();
+        assert_eq!(serde_json::to_value(&imported.tracks[0].effects).unwrap(),
+            serde_json::to_value(&session.tracks[0].effects).unwrap(),
+            "every slot and breakpoint must survive save/load and Lace import");
+
+        let config = RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: None };
+        let original = render_to_samples(&lace, &config).unwrap();
+        let roundtrip = render_to_samples(&imported.to_lace().unwrap(), &config).unwrap();
+        assert!(original.iter().any(|sample| sample.abs() > 0.01));
+        assert!(original.iter().zip(&roundtrip).all(|(a, b)| (a - b).abs() < 0.00001),
+            "restored automation must produce the same audio");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// PL-000039: a track's FX rack must survive the DAW's own save → load. The

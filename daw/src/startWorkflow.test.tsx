@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createSignal } from "solid-js";
-import { fireEvent, render, screen } from "@solidjs/testing-library";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import BrowserSidebar from "./components/BrowserSidebar";
 import StartWorkspace from "./components/StartWorkspace";
@@ -12,6 +12,8 @@ import {
   startInstrumentSketch,
 } from "./sessionCreate";
 import type { Session } from "./types";
+
+afterEach(cleanup);
 
 const blank = (): Session => ({
   bpm: 120,
@@ -152,7 +154,8 @@ describe("blank project to first instrument", () => {
     ));
 
     const preset = screen.getByRole("button", { name: /sub sine/i });
-    expect((preset as HTMLButtonElement).disabled).toBe(true);
+    expect((preset as HTMLButtonElement).disabled).toBe(false);
+    expect(preset.draggable).toBe(true);
     await fireEvent.click(preset);
     expect(audition).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
@@ -179,7 +182,7 @@ describe("blank project to first instrument", () => {
     expect(stopAudition).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("status")).toBeNull();
 
-    const search = screen.getByPlaceholderText(/filter instruments/i);
+    const search = screen.getByRole("searchbox", { name: "Search instruments" });
     await fireEvent.input(search, { target: { value: "sub sine" } });
     await fireEvent.keyDown(search, { key: "ArrowDown" });
     expect(document.activeElement).toBe(preset);
@@ -242,8 +245,8 @@ describe("blank project to first instrument", () => {
       />
     ));
 
-    await fireEvent.click(view.getByRole("button", { name: "Effects" }));
-    const effectSearch = view.getByPlaceholderText("Filter effects…");
+    await fireEvent.click(view.getByRole("tab", { name: "Effects" }));
+    const effectSearch = view.getByRole("searchbox", { name: "Search effects" });
     await fireEvent.input(effectSearch, { target: { value: "wide" } });
     await fireEvent.keyDown(effectSearch, { key: "ArrowDown" });
     expect(document.activeElement).toBe(
@@ -276,8 +279,8 @@ describe("blank project to first instrument", () => {
     expect(applyEffects).toHaveBeenCalledTimes(2);
     expect(view.queryByRole("button", { name: "Add effect" })).toBeNull();
 
-    await fireEvent.click(view.getByRole("button", { name: "Patterns" }));
-    expect(view.getByPlaceholderText("Filter patterns…")).not.toBeNull();
+    await fireEvent.click(view.getByRole("tab", { name: "Patterns" }));
+    expect(view.getByRole("searchbox", { name: "Search patterns" })).not.toBeNull();
     await fireEvent.click(view.getByRole("button", { name: /hook/i }));
     expect(auditionPattern).toHaveBeenCalledWith(1, pattern);
     expect(applyPattern).not.toHaveBeenCalled();
@@ -343,19 +346,16 @@ describe("blank project to first instrument", () => {
       />
     ));
 
-    expect(view.getByRole("note").textContent).toContain(
-      "Choose an instrument or MIDI track",
-    );
-    expect(view.queryByRole("button", { name: /sub sine/i })).toBeNull();
+    const sound = view.getByRole("button", { name: /sub sine/i });
+    expect(sound.draggable).toBe(true);
+    await fireEvent.click(sound);
     expect(auditionPreset).not.toHaveBeenCalled();
 
-    await fireEvent.click(view.getByRole("button", { name: "Patterns" }));
-    expect(view.getByRole("note").textContent).toContain(
-      "Choose an instrument or MIDI track to audition patterns",
-    );
+    await fireEvent.click(view.getByRole("tab", { name: "Patterns" }));
+    expect(view.getByText("No saved patterns")).not.toBeNull();
     expect(auditionPattern).not.toHaveBeenCalled();
 
-    await fireEvent.click(view.getByRole("button", { name: "Effects" }));
+    await fireEvent.click(view.getByRole("tab", { name: "Effects" }));
     await fireEvent.click(
       view.getByRole("button", { name: /low-pass filter/i }),
     );
@@ -368,5 +368,22 @@ describe("blank project to first instrument", () => {
     expect(applyEffects).not.toHaveBeenCalled();
     await fireEvent.click(view.getByRole("button", { name: "Add effect" }));
     expect(applyEffects).toHaveBeenCalledOnce();
+  });
+});
+
+describe("drag a sound into a blank canvas", () => {
+  it("creates the instrument sketch using the dropped sound", async () => {
+    const [session, setSession] = createSignal(blank());
+    render(() => <StartWorkspace
+      onAddInstrument={() => {}} onAddSample={() => {}} onAddDrums={() => {}}
+      onAddAudio={() => {}} onOpenDsl={() => {}} onOpen={() => {}} onOpenDemo={() => {}}
+      onDropInstrument={(expression) => setSession(startInstrumentSketch(session(), expression).session)}
+    />);
+    const canvas = screen.getByRole("region", { name: "Start workspace" });
+    const expression = "saw(@pitch) -> lpf(800)";
+    await fireEvent.drop(canvas, { dataTransfer: { getData: (type: string) => type === "application/x-lovelace-instrument" ? expression : "" } });
+    expect(session().tracks).toHaveLength(1);
+    expect(session().tracks[0]!.instrument).toBe(expression);
+    expect(session().tracks[0]!.clips).toHaveLength(1);
   });
 });

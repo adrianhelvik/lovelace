@@ -783,9 +783,9 @@ impl CurveEnvelope {
             EnvCurve::Exponential => {
                 const TAU: f64 = 5.0;
                 if is_rising {
-                    1.0 - (-t * TAU).exp()
+                    (1.0 - (-t * TAU).exp()) / (1.0 - (-TAU).exp())
                 } else {
-                    1.0 - (-(1.0 - t) * TAU).exp().recip() * (-t * TAU).exp()
+                    ((t * TAU).exp() - 1.0) / (TAU.exp() - 1.0)
                 }
             }
             EnvCurve::Logarithmic => {
@@ -913,6 +913,27 @@ mod tests {
         assert_eq!(env.value_at(1.0), 0.8, "jumps to 0.8 at t=1.0");
         assert_eq!(env.value_at(1.5), 0.8, "second segment holds 0.8");
         assert_eq!(env.value_at(2.0), 0.5, "jumps to 0.5 at t=2.0");
+    }
+
+    #[test]
+    fn shaped_envelopes_are_bounded_monotone_and_continuous_at_endpoints() {
+        for easing in [EnvCurve::Linear, EnvCurve::Exponential, EnvCurve::Logarithmic] {
+            for (from, to) in [(0.0, 1.0), (1.0, 0.0)] {
+                let envelope = CurveEnvelope::new(vec![(0.0, from), (1.0, to)], easing);
+                assert_eq!(envelope.value_at(0.0), from);
+                assert_eq!(envelope.value_at(1.0), to);
+                let mut previous = from;
+                for sample in 1..=1000 {
+                    let value = envelope.value_at(sample as f64 / 1000.0);
+                    assert!((0.0..=1.0).contains(&value), "{easing:?}: overshoot {value}");
+                    assert!((value - previous) * (to - from) >= 0.0,
+                        "{easing:?}: envelope reverses direction");
+                    previous = value;
+                }
+                assert!((envelope.value_at(0.000000001) - from).abs() < 0.000001);
+                assert!((envelope.value_at(0.999999999) - to).abs() < 0.000001);
+            }
+        }
     }
 
     #[test]

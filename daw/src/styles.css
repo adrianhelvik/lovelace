@@ -148,3 +148,17 @@
   0%, 100% { border-color: var(--color-accent-bright); }
   50% { border-color: color-mix(in srgb, var(--color-accent) 40%, transparent); }
 }
+
+/* Quiet chrome; color signals focus and active musical state. */
+.icon-button {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; flex-shrink: 0; border-radius: 7px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--color-text-dim); cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.icon-button:hover { background: rgba(255,255,255,.065); color: var(--color-text); }
+.icon-button:focus-visible { outline: 2px solid var(--color-accent-bright); outline-offset: 2px; }
+.icon-button[aria-pressed="true"], .icon-button[data-active="true"] { color: var(--color-accent-bright); background: rgba(200,134,58,.12); }
+.icon-button:disabled { opacity: .3; cursor: default; }
+@media (prefers-reduced-motion: reduce) { .icon-button { transition: none; } }

@@ -157,8 +157,8 @@ impl Lpf {
 
     fn update_coefficients_for_freq(&mut self, freq: f64) {
         let freq = freq.clamp(20.0, 20000.0);
-        if (freq - self.last_freq).abs() < 0.1 {
-            return; // Skip if frequency hasn't changed much
+        if !self.needs_update && (freq - self.last_freq).abs() < 0.1 {
+            return; // Resonance and sample-rate changes also invalidate coefficients.
         }
         self.last_freq = freq;
 

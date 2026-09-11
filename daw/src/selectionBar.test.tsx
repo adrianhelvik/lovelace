@@ -22,6 +22,7 @@ const callbacks = () => ({
   onOpenDsl: vi.fn(),
   onBrowseSound: vi.fn(),
   onOpenEffects: vi.fn(),
+  onOpenMotion: vi.fn(),
   onToggleRecordArm: vi.fn(),
   onToggleTrackMute: vi.fn(),
   onToggleTrackSolo: vi.fn(),
@@ -56,15 +57,15 @@ describe("selection action bar", () => {
     expect(actions.onAddInstrument).toHaveBeenCalledOnce();
     expect(actions.onAddSample).toHaveBeenCalledOnce();
 
-    await fireEvent.click(screen.getByRole("button", { name: "More ▾" }));
+    await fireEvent.click(screen.getByRole("button", { name: "More" }));
     await fireEvent.click(screen.getByRole("menuitem", { name: /Drums/i }));
     expect(actions.onAddDrums).toHaveBeenCalledOnce();
 
-    await fireEvent.click(screen.getByRole("button", { name: "More ▾" }));
+    await fireEvent.click(screen.getByRole("button", { name: "More" }));
     await fireEvent.click(screen.getByRole("menuitem", { name: /Audio \/ mic/i }));
     expect(actions.onAddAudio).toHaveBeenCalledOnce();
 
-    const more = screen.getByRole("button", { name: "More ▾" });
+    const more = screen.getByRole("button", { name: "More" });
     more.focus();
     await fireEvent.keyDown(more, { key: "ArrowDown" });
     await Promise.resolve();
@@ -97,10 +98,12 @@ describe("selection action bar", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: "Edit notes" }));
     await fireEvent.click(screen.getByRole("button", { name: "Loop" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Motion" }));
     await fireEvent.click(screen.getByRole("button", { name: "Sound" }));
 
     expect(actions.onOpenClip).toHaveBeenCalledWith(10);
     expect(actions.onToggleClipLoop).toHaveBeenCalledWith(10);
+    expect(actions.onOpenMotion).toHaveBeenCalledWith(1);
     expect(actions.onBrowseSound).toHaveBeenCalledWith(1);
   });
 

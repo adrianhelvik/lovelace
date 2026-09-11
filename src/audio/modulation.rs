@@ -8,6 +8,62 @@ use std::f64::consts::PI;
 
 use super::graph::{Processor, ProcessContext, ProcessingRate};
 
+/// Effect automation evaluated against transport time, including after a seek
+/// or a live graph swap. Envelopes are owned so cloning a track/master FX chain
+/// cannot lose their graph connections. Multiple parameters can run together.
+pub struct TimelineParamProcessor {
+    inner: Box<dyn Processor>,
+    envelopes: Vec<(String, Box<dyn Processor>, f64)>,
+}
+
+impl TimelineParamProcessor {
+    pub fn new(inner: Box<dyn Processor>) -> Self {
+        Self { inner, envelopes: Vec::new() }
+    }
+
+    pub fn with_envelope(mut self, name: &str, envelope: Box<dyn Processor>, scale: f64) -> Self {
+        self.envelopes.push((name.to_owned(), envelope, scale));
+        self
+    }
+
+    /// Keep ordinary scalar effects as their original processor type.
+    pub fn into_processor(self) -> Box<dyn Processor> {
+        if self.envelopes.is_empty() { self.inner } else { Box::new(self) }
+    }
+}
+
+impl Processor for TimelineParamProcessor {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        let time = ctx.time_samples as f64 / ctx.sample_rate;
+        for (name, envelope, scale) in &self.envelopes {
+            let value = envelope.as_any().and_then(|any| {
+                if let Some(line) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
+                    Some(line.value_at(time))
+                } else {
+                    any.downcast_ref::<crate::stdlib::env::CurveEnvelope>()
+                        .map(|curve| curve.value_at(time))
+                }
+            });
+            if let Some(value) = value {
+                self.inner.set_param(name, (value * scale) as f32);
+            }
+        }
+        self.inner.process(ctx, inputs, output);
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) { self.inner.set_param(name, value); }
+    fn reset(&mut self) { self.inner.reset(); }
+    fn rate(&self) -> ProcessingRate { self.inner.rate() }
+    fn debug_name(&self) -> &'static str { self.inner.debug_name() }
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let mut cloned = Self::new(self.inner.clone_processor()?);
+        for (name, envelope, scale) in &self.envelopes {
+            cloned = cloned.with_envelope(name, envelope.clone_processor()?, *scale);
+        }
+        Some(Box::new(cloned))
+    }
+}
+
 /// Modulation parameter specification.
 /// Describes how a parameter should be modulated.
 #[derive(Debug, Clone)]

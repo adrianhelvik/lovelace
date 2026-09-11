@@ -159,7 +159,10 @@ export const EFFECT_CATALOG: EffectDef[] = [
     category: "Distortion",
     label: "Overdrive",
     description: "Asymmetric soft-clipping warmth and grit.",
-    params: [{ name: "amount", min: 0, max: 1, step: 0.01, default: 0.3 }],
+    params: [
+      { name: "amount", min: 0, max: 1, step: 0.01, default: 0.3 },
+      { name: "mix", min: 0, max: 1, step: 0.01, default: 1 },
+    ],
   },
   {
     kind: "saturate",

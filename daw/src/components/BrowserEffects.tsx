@@ -2,6 +2,7 @@ import { For, Show, createMemo, type JSX } from "solid-js";
 
 import { EFFECT_CATALOG, type UserEffectChain } from "../effects";
 import type { EffectSpec } from "../types";
+import UiIcon from "./UiIcon";
 
 interface Props {
   targetTrackId: number | null;
@@ -73,7 +74,7 @@ export default function BrowserEffects(props: Props): JSX.Element {
                 return (
                   <li class="relative group/chain">
                     <button
-                      class="w-full flex flex-col items-start px-4 py-1 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
+                      class="w-full flex items-center gap-2 px-3 pr-7 h-8 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
                       classList={{
                         "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
                           props.auditionedKey === key,
@@ -85,8 +86,7 @@ export default function BrowserEffects(props: Props): JSX.Element {
                       onKeyDown={(event) =>
                         props.onCandidateKeyDown(event, key, audition)
                       }
-                      title={`${chain.description}\n\nClick to preview. Double-click or press Enter again to add this chain. Drag onto a track header to apply directly.`}
-                      disabled={props.targetTrackId == null}
+                      title={chain.description}
                       draggable={true}
                       onDragStart={(event) =>
                         startDrag(
@@ -97,10 +97,9 @@ export default function BrowserEffects(props: Props): JSX.Element {
                         )
                       }
                     >
-                      <span class="text-xs leading-tight">{chain.name}</span>
-                      <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
-                        {chain.description}
-                      </span>
+                      <UiIcon name="effects" size={17} class="shrink-0 text-(--color-accent-bright)/65" />
+                      <span class="text-xs leading-tight truncate flex-1">{chain.name}</span>
+                      <UiIcon name="grip" size={12} class="shrink-0 text-(--color-text-muted)/45 opacity-0 group-hover/chain:opacity-100" />
                     </button>
                     <button
                       class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/chain:opacity-100"
@@ -113,7 +112,7 @@ export default function BrowserEffects(props: Props): JSX.Element {
                       }}
                       title="remove user chain"
                     >
-                      ✕
+                      <UiIcon name="close" size={12} />
                     </button>
                   </li>
                 );
@@ -133,9 +132,9 @@ export default function BrowserEffects(props: Props): JSX.Element {
             const audition = () =>
               props.onAudition(key, effect.label, [candidate], "Add effect");
             return (
-              <li>
+              <li class="group/effect">
                 <button
-                  class="w-full flex flex-col items-start px-3 py-1.5 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
+                  class="w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
                   classList={{
                     "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
                       props.auditionedKey === key,
@@ -147,17 +146,15 @@ export default function BrowserEffects(props: Props): JSX.Element {
                   onKeyDown={(event) =>
                     props.onCandidateKeyDown(event, key, audition)
                   }
-                  title={`${effect.description}\n\nClick to preview. Double-click or press Enter again to add this effect. Drag onto a track header to apply directly.`}
-                  disabled={props.targetTrackId == null}
+                  title={effect.description}
                   draggable={true}
                   onDragStart={(event) =>
                     startDrag(event, EFFECT_MIME, effect.kind, effect.label)
                   }
                 >
-                  <span class="text-xs leading-tight">{effect.label}</span>
-                  <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
-                    {effect.description}
-                  </span>
+                  <UiIcon name="effects" size={17} class="shrink-0 text-(--color-accent-bright)/65" />
+                  <span class="text-xs leading-tight truncate flex-1">{effect.label}</span>
+                  <UiIcon name="grip" size={12} class="shrink-0 text-(--color-text-muted)/45 opacity-0 group-hover/effect:opacity-100" />
                 </button>
               </li>
             );
@@ -170,7 +167,7 @@ export default function BrowserEffects(props: Props): JSX.Element {
         }
       >
         <p class="px-4 py-3 text-xs text-(--color-text-muted)">
-          No effects or chains match “{props.query}”.
+          No matches
         </p>
       </Show>
     </>

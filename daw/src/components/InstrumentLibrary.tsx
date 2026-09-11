@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, synthesisType } from "../presets";
 import SynthShape from "./SynthShape";
+import UiIcon from "./UiIcon";
 import {
   instrumentDevice,
   instrumentParamValues,
@@ -23,6 +24,30 @@ interface Props {
 export default function InstrumentLibrary(props: Props): JSX.Element {
   const [search, setSearch] = createSignal("");
   const [activeCategory, setActiveCategory] = createSignal<string | null>(null);
+  const [dragging, setDragging] = createSignal(false);
+  let dragFrame: number | undefined;
+
+  function startPresetDrag(event: DragEvent, expression: string, name: string) {
+    if (!event.dataTransfer) return;
+    event.dataTransfer.setData("application/x-lovelace-instrument", expression);
+    event.dataTransfer.setData("text/plain", name);
+    event.dataTransfer.effectAllowed = "copy";
+    // Keep the native drag source mounted while the sheet yields to canvas
+    // drop targets. Waiting one frame preserves the browser's drag image.
+    dragFrame = requestAnimationFrame(() => {
+      dragFrame = undefined;
+      setDragging(true);
+    });
+  }
+
+  function endPresetDrag(event: DragEvent) {
+    if (dragFrame != null) cancelAnimationFrame(dragFrame);
+    dragFrame = undefined;
+    setDragging(false);
+    if (event.dataTransfer?.dropEffect === "copy") props.onClose();
+  }
+
+  onCleanup(() => { if (dragFrame != null) cancelAnimationFrame(dragFrame); });
 
   // Plugin instruments surface as presets under a "Plugins" category alongside
   // the built-ins. Plugins are listed first so freshly-installed packages are
@@ -67,6 +92,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   return (
     <div
       class="absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      classList={{ "pointer-events-none opacity-0": dragging() }}
       onClick={props.onClose}
       role="dialog"
       aria-modal="true"
@@ -76,41 +102,39 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         class="w-full max-w-[720px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border) shrink-0">
+        <header class="flex items-center gap-3 px-4 py-2 border-b border-(--color-border) shrink-0">
           <span
             class="inline-block w-2 h-2 rounded-full"
             style={{ "background-color": props.trackColor }}
           />
-          <h2 id="instrument-library-title" class="text-sm font-semibold">
-            Instrument Library
-            <span class="text-(--color-text-dim) font-normal">
-              {" "}
-              · {props.trackName}
-            </span>
-          </h2>
+          <h2 id="instrument-library-title" class="sr-only">Instrument Library</h2>
+          <span class="text-sm font-medium">{props.trackName}</span>
           {/* What kind of synth is this track playing right now? Derived from
               the expression's leading call — the affordance the raw `.lace`
               doesn't give non-readers. */}
           <span
-            class="px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wider bg-(--color-accent)/15 text-(--color-accent-bright) border border-(--color-accent)/30"
+            class="text-(--color-accent-bright)"
             title={synthesisType(props.currentExpression).blurb}
           >
-            {synthesisType(props.currentExpression).label}
+            <UiIcon name="wave" size={20} />
           </span>
           <button
-            class="ml-auto chip-button hover:chip-button-hover"
+            class="ml-auto h-7 w-7 flex items-center justify-center rounded text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
             onClick={props.onClose}
             aria-label="close instrument library (Esc)"
+            title="Close · Esc"
           >
-            Close
+            <UiIcon name="close" size={16} />
           </button>
         </header>
 
-        <div class="px-5 py-3 border-b border-(--color-border) flex items-center gap-2">
+        <div class="px-4 py-2 flex items-center gap-2">
+          <UiIcon name="search" size={15} class="text-(--color-text-muted)" />
           <input
-            type="text"
-            placeholder="search presets…"
-            class="flex-1 px-3 py-1.5 text-sm bg-(--color-bg) border border-(--color-border) rounded outline-none focus:border-(--color-accent)"
+            type="search"
+            aria-label="Search presets"
+            placeholder="Search"
+            class="flex-1 h-8 px-2 text-sm bg-(--color-bg) border border-(--color-border) rounded outline-none focus:border-(--color-accent)"
             value={search()}
             onInput={(e) => setSearch(e.currentTarget.value)}
             autofocus
@@ -152,12 +176,6 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                 <div class="mb-3 bg-(--color-bg) border border-(--color-border) rounded p-3">
                   <div class="flex items-center gap-2 mb-2">
                     <span class="text-sm font-semibold">{device().name}</span>
-                    <span class="px-1 py-px rounded text-[9px] uppercase tracking-wider bg-(--color-accent)/20 text-(--color-accent-bright) border border-(--color-accent)/40">
-                      plugin
-                    </span>
-                    <span class="ml-auto text-[10px] text-(--color-text-muted) uppercase tracking-wider">
-                      parameters
-                    </span>
                   </div>
                   <div class="flex flex-col gap-1.5">
                     <For each={controls()}>
@@ -215,7 +233,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                   return (
                     <li>
                       <button
-                        class="w-full text-left p-3 bg-(--color-bg) hover:bg-(--color-panel) border border-(--color-border) hover:border-(--color-border-strong) rounded transition-colors group"
+                        class="w-full h-11 flex items-center gap-2.5 text-left px-3 bg-(--color-bg) hover:bg-(--color-panel) border border-(--color-border) hover:border-(--color-border-strong) rounded transition-colors group cursor-grab active:cursor-grabbing"
                         classList={{
                           "border-(--color-accent)! bg-(--color-panel)!":
                             isActive,
@@ -224,27 +242,14 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                           props.onSelect(preset.expression);
                           props.onClose();
                         }}
+                        title={preset.description}
+                        draggable={true}
+                        onDragStart={(event) => startPresetDrag(event, preset.expression, preset.name)}
+                        onDragEnd={endPresetDrag}
                       >
-                        <div class="flex items-baseline gap-2 mb-1">
-                          <span class="text-sm font-semibold text-(--color-text)">
-                            {preset.name}
-                          </span>
-                          <span class="text-[10px] text-(--color-text-muted) uppercase tracking-wider">
-                            {preset.category}
-                          </span>
-                          <span
-                            class="ml-auto px-1 py-px rounded text-[9px] uppercase tracking-wider bg-(--color-panel) text-(--color-text-dim) border border-(--color-border) group-hover:text-(--color-text-muted)"
-                            title={synthesisType(preset.expression).blurb}
-                          >
-                            {synthesisType(preset.expression).label}
-                          </span>
-                        </div>
-                        <div class="text-xs text-(--color-text-dim) mb-2">
-                          {preset.description}
-                        </div>
-                        <code class="text-[10px] text-(--color-text-muted) font-mono break-all block">
-                          {preset.expression}
-                        </code>
+                        <UiIcon name="wave" size={26} class="shrink-0 text-(--color-accent-bright)/70" />
+                        <span class="text-xs font-medium truncate flex-1 text-(--color-text)">{preset.name}</span>
+                        <UiIcon name="grip" size={14} class="text-(--color-text-muted)/45 group-hover:text-(--color-text-muted)" />
                       </button>
                     </li>
                   );
@@ -254,9 +259,6 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           </Show>
         </div>
 
-        <footer class="px-5 py-2 border-t border-(--color-border) text-[11px] text-(--color-text-muted)">
-          You can also type any Lovelace expression directly in the track header.
-        </footer>
       </div>
     </div>
   );

@@ -104,27 +104,35 @@ export default function NoteGestureLane(props: Props): JSX.Element {
   };
 
   const beginDrag = (event: PointerEvent, edge: "from" | "to") => {
+    const root = rootRef;
+    const ownerWindow = root?.ownerDocument.defaultView;
+    if (!root || !ownerWindow) return;
     event.preventDefault();
     event.stopPropagation();
     stopDrag?.();
     const pointerId = event.pointerId;
+    try { root.setPointerCapture?.(pointerId); } catch { /* lane unmounted */ }
     const move = (next: PointerEvent) => {
       if (next.pointerId === pointerId) writeEdge(edge, next.clientY);
     };
     const end = (next: PointerEvent) => {
       if (next.pointerId === pointerId) stopDrag?.();
     };
-    stopDrag = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", end);
-      window.removeEventListener("pointercancel", end);
-      window.removeEventListener("blur", stopDrag!);
-      stopDrag = undefined;
+    const cleanup = () => {
+      ownerWindow.removeEventListener("pointermove", move);
+      ownerWindow.removeEventListener("pointerup", end);
+      ownerWindow.removeEventListener("pointercancel", end);
+      ownerWindow.removeEventListener("blur", cleanup);
+      try {
+        if (root.hasPointerCapture?.(pointerId)) root.releasePointerCapture?.(pointerId);
+      } catch { /* root removed during reactive update */ }
+      if (stopDrag === cleanup) stopDrag = undefined;
     };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", end);
-    window.addEventListener("pointercancel", end);
-    window.addEventListener("blur", stopDrag);
+    stopDrag = cleanup;
+    ownerWindow.addEventListener("pointermove", move);
+    ownerWindow.addEventListener("pointerup", end);
+    ownerWindow.addEventListener("pointercancel", end);
+    ownerWindow.addEventListener("blur", cleanup);
     writeEdge(edge, event.clientY);
   };
 

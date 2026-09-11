@@ -7,6 +7,7 @@ import { meterFillFraction, meterIsClipping, inputLevelDb } from "../inputMeter"
 import Meter from "./Meter";
 import MasterOutputPopover from "./MasterOutputPopover";
 import TransportOptionsPopover from "./TransportOptionsPopover";
+import UiIcon from "./UiIcon";
 
 const DEFAULT_MARKER_COLOR = "#b886e8";
 
@@ -248,25 +249,59 @@ export default function TransportBar(props: Props): JSX.Element {
     return startBar === endBar ? `Loop ${startBar}` : `Loop ${startBar}–${endBar}`;
   };
 
+  function openRecordMenu(event: MouseEvent) {
+    event.preventDefault();
+    props.onRefreshInputDevices();
+    props.onRefreshMidiInputs();
+    const countIn = (bars: 0 | 1 | 2, label: string) =>
+      menuItem(label, () => props.onChangeCountInBars(bars), {
+        hint: props.countInBars === bars ? "✓" : undefined,
+      });
+    const deviceItems = props.inputDevices.length > 0
+      ? props.inputDevices.map((device) => menuItem(
+          device.is_default ? `${device.name}  (default)` : device.name,
+          () => props.onSelectInputDevice(device.name),
+          { hint: props.activeInputDevice === device.name ? "✓" : undefined },
+        ))
+      : [menuItem("No input devices found", () => {}, { disabled: true })];
+    const midiItems = props.midiInputs.length > 0
+      ? props.midiInputs.map((name) => menuItem(name, () => props.onSelectMidiInput(name), {
+          hint: props.activeMidiInput === name ? "✓" : undefined,
+        }))
+      : [menuItem("No MIDI inputs found", () => {}, { disabled: true })];
+    openContextMenu(event, [
+      countIn(0, "Count-in: None"),
+      countIn(1, "Count-in: 1 bar"),
+      countIn(2, "Count-in: 2 bars"),
+      menuSeparator,
+      menuItem("Input device", () => {}, { disabled: true }),
+      ...deviceItems,
+      menuSeparator,
+      menuItem("MIDI input", () => {}, { disabled: true }),
+      ...midiItems,
+    ]);
+  }
+
   return (
-    <section data-testid="transport-bar" class="flex min-w-0 items-center gap-2 px-3 py-2 bg-(--color-surface) border-b border-(--color-border) shrink-0 max-[1023px]:flex-wrap max-[1023px]:gap-y-1">
-      <div class="flex shrink-0 items-center gap-1.5">
+    <section data-testid="transport-bar" class="flex h-10 min-w-0 shrink-0 items-center gap-1 overflow-visible border-b border-(--color-border) bg-(--color-surface) px-2">
+      <div class="flex shrink-0 items-center gap-0.5">
         <button
-          class="transport-button"
-          classList={{ "transport-button-active": isPlaying() }}
+          class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-dim) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
+          classList={{ "bg-(--color-play)/10 text-(--color-play)": isPlaying() }}
           onClick={props.onPlayStop}
+          aria-label={isPlaying() ? "Stop" : "Play"}
           title={isPlaying() ? "Stop (Space) — rewinds to the start" : "Play (Space)"}
         >
-          {isPlaying() ? "Stop" : "Play"}
+          <UiIcon name={isPlaying() ? "stop" : "play"} size={17} />
         </button>
         <button
-          class="transport-button"
+          class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-dim) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent) disabled:cursor-default disabled:opacity-25"
           classList={{
-            "transport-button-active": props.state === "paused",
-            "opacity-50 cursor-default": props.state === "stopped",
+            "bg-(--color-accent)/12 text-(--color-accent-bright)": props.state === "paused",
           }}
           disabled={props.state === "stopped"}
           onClick={props.onPauseResume}
+          aria-label={props.state === "paused" ? "Resume" : "Pause"}
           title={
             props.state === "playing"
               ? "Pause — hold the playhead in place (P)"
@@ -275,58 +310,19 @@ export default function TransportBar(props: Props): JSX.Element {
                 : "Pause is only available during playback"
           }
         >
-          {props.state === "paused" ? "Resume" : "Pause"}
+          <UiIcon name={props.state === "paused" ? "play" : "pause"} size={16} />
         </button>
         {/* Record — arms/captures the mic onto the armed track. Red while
             capturing, with an elapsed timer; a copper dot when merely armed. */}
         <button
-          class="transport-button flex items-center gap-1.5"
+          class="relative flex h-7 min-w-7 items-center justify-center gap-1 rounded-md px-1.5 text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-record)"
           classList={{
-            "transport-button-recording": props.recording,
-            "transport-button-countin": props.countingIn,
+            "bg-red-500/15 text-red-300 animate-pulse": props.recording,
+            "bg-(--color-accent)/12 text-(--color-accent-bright) animate-pulse": props.countingIn,
+            "text-red-300/70": props.recordArmed && !props.recording && !props.countingIn,
           }}
           onClick={props.onToggleRecord}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            // Re-enumerate so a just-plugged-in interface shows up next open.
-            props.onRefreshInputDevices();
-            props.onRefreshMidiInputs();
-            const opt = (bars: 0 | 1 | 2, label: string) =>
-              menuItem(label, () => props.onChangeCountInBars(bars), {
-                hint: props.countInBars === bars ? "✓" : undefined,
-              });
-            const deviceItems =
-              props.inputDevices.length > 0
-                ? props.inputDevices.map((d) =>
-                    menuItem(
-                      d.is_default ? `${d.name}  (default)` : d.name,
-                      () => props.onSelectInputDevice(d.name),
-                      { hint: props.activeInputDevice === d.name ? "✓" : undefined },
-                    ),
-                  )
-                : [menuItem("No input devices found", () => {}, { disabled: true })];
-            const midiItems =
-              props.midiInputs.length > 0
-                ? props.midiInputs.map((name) =>
-                    menuItem(
-                      name,
-                      () => props.onSelectMidiInput(name),
-                      { hint: props.activeMidiInput === name ? "✓" : undefined },
-                    ),
-                  )
-                : [menuItem("No MIDI inputs found", () => {}, { disabled: true })];
-            openContextMenu(e, [
-              opt(0, "Count-in: None"),
-              opt(1, "Count-in: 1 bar"),
-              opt(2, "Count-in: 2 bars"),
-              menuSeparator,
-              menuItem("Input device", () => {}, { disabled: true }),
-              ...deviceItems,
-              menuSeparator,
-              menuItem("MIDI input", () => {}, { disabled: true }),
-              ...midiItems,
-            ]);
-          }}
+          onContextMenu={openRecordMenu}
           title={
             props.countingIn
               ? "Counting in… — click to cancel"
@@ -338,15 +334,7 @@ export default function TransportBar(props: Props): JSX.Element {
           }
           aria-label={props.recording ? "stop recording" : "start recording"}
         >
-          <span
-            class="inline-block w-2 h-2 rounded-full"
-            classList={{
-              "bg-red-500": props.recording,
-              "animate-pulse": props.recording || props.countingIn,
-              "bg-(--color-accent)": props.countingIn || (!props.recording && props.recordArmed),
-              "bg-(--color-text-muted)": !props.recording && !props.countingIn && !props.recordArmed,
-            }}
-          />
+          <UiIcon name="record" size={16} />
           <Show when={props.countingIn}>
             <span class="font-mono tabular text-(--color-accent-bright)">
               −{props.countInText}
@@ -354,9 +342,6 @@ export default function TransportBar(props: Props): JSX.Element {
           </Show>
           <Show when={props.recording}>
             <span class="font-mono tabular text-red-200">{formatElapsed(props.recordElapsedMs)}</span>
-          </Show>
-          <Show when={!props.recording && !props.countingIn}>
-            <span>Rec</span>
           </Show>
         </button>
         {/* Live MIDI-activity dot — copper, brightening for a beat on each note
@@ -407,11 +392,9 @@ export default function TransportBar(props: Props): JSX.Element {
             mic can feed back into itself; use headphones. Sprint 575. */}
         <Show when={props.recordArmed || props.recording}>
           <button
-            class="text-[9px] font-mono uppercase tracking-wider leading-none px-1 py-0.5 rounded-sm border transition-colors"
+            class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text)"
             classList={{
-              "border-(--color-accent) text-(--color-accent-bright) bg-(--color-accent)/20":
-                props.monitorEnabled,
-              "border-(--color-border) text-(--color-text-dim)": !props.monitorEnabled,
+              "bg-(--color-accent)/12 text-(--color-accent-bright)": props.monitorEnabled,
               "animate-pulse": props.monitorActive,
             }}
             onClick={props.onToggleMonitor}
@@ -423,18 +406,19 @@ export default function TransportBar(props: Props): JSX.Element {
             aria-label="toggle input monitoring"
             aria-pressed={props.monitorEnabled}
           >
-            Mon
+            <UiIcon name="volume" size={15} />
           </button>
         </Show>
         <button
-          class="transport-button"
+          class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent) disabled:cursor-default disabled:opacity-25"
           classList={{
-            "transport-button-active": props.loopEnabled,
-            "opacity-50 cursor-default": props.loopRegion == null,
+            "bg-(--color-accent)/12 text-(--color-accent-bright)": props.loopEnabled,
             "animate-pulse": props.reRendering === true,
           }}
           onClick={props.onToggleLoop}
           disabled={props.loopRegion == null}
+          aria-label={loopLabel()}
+          aria-pressed={props.loopEnabled}
           title={
             props.loopRegion == null
               ? "set a loop region from Options or drag on the ruler"
@@ -443,25 +427,28 @@ export default function TransportBar(props: Props): JSX.Element {
                 : "Looping off — click to enable (L)"
           }
         >
-          {loopLabel()}
+          <UiIcon name="loop" size={16} />
         </button>
         <button
-          class="transport-button"
-          classList={{ "transport-button-active": props.metronomeEnabled }}
+          class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
+          classList={{ "bg-(--color-accent)/12 text-(--color-accent-bright)": props.metronomeEnabled }}
           onClick={props.onToggleMetronome}
+          aria-label="Metronome"
+          aria-pressed={props.metronomeEnabled}
           title={props.metronomeEnabled ? "Metronome on — click to disable" : "Metronome off — click to enable"}
         >
-          Metro
+          <UiIcon name="metronome" size={16} />
         </button>
         <div class="relative" ref={markersPopRef}>
           <button
-            class="transport-button"
-            classList={{ "transport-button-active": markersOpen() }}
+            class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
+            classList={{ "bg-(--color-accent)/12 text-(--color-accent-bright)": markersOpen() }}
             onClick={() => setMarkersOpen((v) => !v)}
             title="jump to a marker (1..9 / 0 = 10)"
+            aria-label="Markers"
             aria-expanded={markersOpen()}
           >
-            Markers ▾
+            <UiIcon name="marker" size={15} />
           </button>
           <Show when={markersOpen()}>
             <div class="absolute top-full left-0 mt-1 z-30 min-w-[200px] max-w-[280px] max-h-[60vh] overflow-y-auto rounded-md border border-(--color-border-strong) bg-(--color-surface) shadow-2xl py-1">
@@ -513,6 +500,7 @@ export default function TransportBar(props: Props): JSX.Element {
           </Show>
         </div>
         <TransportOptionsPopover
+          compact
           state={props.state}
           positionBeats={props.positionBeats}
           totalBeats={props.totalBeats}
@@ -533,13 +521,14 @@ export default function TransportBar(props: Props): JSX.Element {
         />
       </div>
 
-      <div class="flex shrink-0 items-center gap-2 ml-1">
-        <div class="px-3 py-1.5 rounded bg-(--color-bg) border border-(--color-border) tabular text-sm font-mono leading-none flex items-center">
+      <span class="mx-1 h-4 w-px shrink-0 bg-(--color-border)" aria-hidden="true" />
+      <div class="flex min-w-0 shrink items-center gap-1">
+        <div class="flex min-w-0 items-center font-mono text-[11px] leading-none tabular">
           <Show
             when={!posEditing()}
             fallback={
               <input
-                class="w-16 bg-transparent border-b border-(--color-accent) outline-none text-(--color-text) text-sm font-mono tabular"
+                class="w-14 border-b border-(--color-accent) bg-transparent font-mono text-[11px] text-(--color-text) outline-none tabular"
                 value={posDraft()}
                 ref={(el) => queueMicrotask(() => { el.focus(); el.select(); })}
                 onInput={(e) => setPosDraft(e.currentTarget.value)}
@@ -553,7 +542,7 @@ export default function TransportBar(props: Props): JSX.Element {
             }
           >
             <button
-              class="text-(--color-text) hover:text-(--color-accent-bright) cursor-text"
+              class="cursor-text rounded px-1.5 py-1 text-(--color-text) hover:bg-(--color-panel)/55 hover:text-(--color-accent-bright)"
               onClick={startPosEdit}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -564,8 +553,8 @@ export default function TransportBar(props: Props): JSX.Element {
               {formatBBT(props.positionBeats, props.beatsPerBar)}
             </button>
           </Show>
-          <span class="text-(--color-text-muted) mx-1.5">/</span>
-          <span class="text-(--color-text-dim)">
+          <span class="mx-0.5 text-(--color-text-muted) max-[760px]:hidden">/</span>
+          <span class="max-[760px]:hidden text-(--color-text-muted)">
             {formatBBT(props.totalBeats, props.beatsPerBar)}
           </span>
         </div>
@@ -574,7 +563,7 @@ export default function TransportBar(props: Props): JSX.Element {
             currently-playing beat. Cheap visual metronome for verifying
             tempo / time-signature feel at a glance. Hidden when stopped. */}
         <Show when={isPlaying()}>
-          <div class="flex items-center gap-0.5 ml-1" title="current beat in the bar">
+          <div class="ml-1 flex items-center gap-0.5 max-[900px]:hidden" title="current beat in the bar">
             <For each={Array.from({ length: props.beatsPerBar }, (_, i) => i)}>
               {(beatIdx) => {
                 const live = () => {
@@ -595,12 +584,12 @@ export default function TransportBar(props: Props): JSX.Element {
           </div>
         </Show>
 
-        <div class="flex items-center gap-1 ml-1">
+        <div class="ml-1 flex items-center gap-0.5 border-l border-(--color-border) pl-1">
           <Show
             when={!bpmEditing()}
             fallback={
               <input
-                class="w-14 px-1.5 py-0.5 text-xs font-mono tabular bg-(--color-bg) border border-(--color-accent) rounded outline-none text-(--color-text)"
+                class="w-12 rounded border border-(--color-accent) bg-(--color-bg) px-1 py-0.5 font-mono text-[11px] text-(--color-text) outline-none tabular"
                 type="number"
                 min="20"
                 max="300"
@@ -618,7 +607,7 @@ export default function TransportBar(props: Props): JSX.Element {
             }
           >
             <button
-              class="px-1.5 py-1 rounded text-xs font-mono tabular text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              class="rounded px-1.5 py-1 font-mono text-[11px] text-(--color-text-dim) tabular hover:bg-(--color-panel)/70 hover:text-(--color-text)"
               onClick={startBpmEdit}
               onContextMenu={onBpmContextMenu}
               onWheel={(e) => {
@@ -630,12 +619,12 @@ export default function TransportBar(props: Props): JSX.Element {
               title="click to edit · right-click for halve/double/round · scroll to nudge (shift = ±5)"
             >
               {props.bpm.toFixed(props.bpm % 1 === 0 ? 0 : 1)}{" "}
-              <span class="text-[10px]">BPM</span>
+              <span class="text-[8px] text-(--color-text-muted)">BPM</span>
             </button>
           </Show>
           <div class="relative">
             <button
-              class="px-1.5 py-1 rounded text-xs font-mono tabular text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+              class="rounded px-1.5 py-1 font-mono text-[11px] text-(--color-text-dim) tabular hover:bg-(--color-panel)/70 hover:text-(--color-text)"
               onClick={() => setTsOpen((o) => !o)}
               title="time signature"
             >
@@ -668,9 +657,10 @@ export default function TransportBar(props: Props): JSX.Element {
         </div>
       </div>
 
-      <div class="ml-auto flex shrink-0 items-center gap-2 text-xs max-[1023px]:ml-1">
-        <Meter l={props.level.l} r={props.level.r} />
+      <div class="ml-auto flex shrink-0 items-center gap-1 text-xs">
+        <div class="max-[680px]:hidden"><Meter l={props.level.l} r={props.level.r} width={40} /></div>
         <MasterOutputPopover
+          compact
           volume={props.masterVolume}
           volumeAutomated={props.masterVolumeAutomated}
           pan={props.masterPan}
@@ -680,13 +670,6 @@ export default function TransportBar(props: Props): JSX.Element {
           onChangePan={props.onChangeMasterPan}
           onToggleMute={props.onToggleMasterMute}
         />
-        <span class="w-px h-4 bg-(--color-border)" />
-        <Show when={isPlaying()}>
-          <span class="inline-block w-1.5 h-1.5 rounded-full bg-(--color-play) animate-pulse" />
-        </Show>
-        <span class="text-(--color-text-muted) uppercase tracking-wider">
-          {props.state}
-        </span>
       </div>
     </section>
   );

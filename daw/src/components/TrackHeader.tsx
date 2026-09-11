@@ -17,6 +17,7 @@ import {
   setSampleFade,
 } from "../warp";
 import { showToast } from "../toasts";
+import { INSTRUMENT_PRESETS } from "../presets";
 
 /** Quick-pick emoji icons for the track-header icon menu. Curated for music
  *  production so the picker is a one-click affair for the common cases (a
@@ -826,14 +827,12 @@ export default function TrackHeader(props: Props): JSX.Element {
         <Show when={!collapsed() && liveHeight() >= 90}>
         <div class="text-[10px] text-(--color-text-muted) leading-tight flex items-center gap-1">
           <span class="flex-1 min-w-0">
-            <InlineEdit
-              value={props.track.instrument}
-              onCommit={props.onChangeInstrument}
-              placeholder="instrument expr"
-              monospace
-              fullWidth
-              displayLabel={isSampleInstrument() ? `🎵 ${sampleFilename()}` : undefined}
-            />
+            <button class="w-full truncate text-left hover:text-(--color-text)" title="Choose sound"
+              onClick={(event) => { event.stopPropagation(); props.onOpenLibrary(); }}>
+              {isSampleInstrument() ? sampleFilename()
+                : INSTRUMENT_PRESETS.find((preset) => preset.expression === props.track.instrument)?.name
+                  ?? (props.track.instrument.match(/^([a-zA-Z_]+)\(/)?.[1]?.replace(/_/g, " ") ?? "Instrument")}
+            </button>
           </span>
           <button
             class="shrink-0 w-6 h-6 rounded text-xs text-(--color-text-muted) hover:text-(--color-accent) hover:bg-(--color-panel-hi)"

@@ -1,6 +1,7 @@
 import { For, Show, type JSX } from "solid-js";
 
 import type { UserPattern } from "../patterns";
+import UiIcon from "./UiIcon";
 
 interface Props {
   targetTrackId: number | null;
@@ -42,9 +43,8 @@ export default function BrowserPatterns(props: Props): JSX.Element {
     <Show
       when={props.patterns.length > 0}
       fallback={
-        <div class="px-4 py-3 text-xs text-(--color-text-muted)">
-          No saved patterns yet. Right-click a clip → "Save notes as pattern…"
-          to add one.
+        <div class="px-3 py-3 text-xs text-(--color-text-muted)" title="Right-click a clip and choose Save notes as pattern">
+          No saved patterns
         </div>
       }
     >
@@ -52,7 +52,7 @@ export default function BrowserPatterns(props: Props): JSX.Element {
         when={patterns().length > 0}
         fallback={
           <p class="px-4 py-3 text-xs text-(--color-text-muted)">
-            No patterns match “{props.query}”.
+            No matches
           </p>
         }
       >
@@ -64,7 +64,7 @@ export default function BrowserPatterns(props: Props): JSX.Element {
               return (
                 <li class="relative group/pattern">
                   <button
-                    class="w-full flex flex-col items-start px-3 py-1.5 pr-7 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
+                    class="w-full flex items-center gap-2 px-3 h-8 pr-7 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
                     classList={{
                       "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
                         props.auditionedKey === key,
@@ -76,18 +76,13 @@ export default function BrowserPatterns(props: Props): JSX.Element {
                     onKeyDown={(event) =>
                       props.onCandidateKeyDown(event, key, audition)
                     }
-                    title="Click to preview on the target track. Double-click or press Enter again to replace the selected clip's notes. Drag onto a clip to apply directly."
-                    disabled={props.targetTrackId == null}
+                    title={`${pattern.length_bars} bars · ${pattern.notes.length} notes`}
                     draggable={true}
                     onDragStart={(event) => onPatternDragStart(event, pattern)}
                   >
-                    <span class="text-xs leading-tight">{pattern.name}</span>
-                    <span class="text-[10px] text-(--color-text-muted) tabular">
-                      {pattern.length_bars} bar
-                      {pattern.length_bars === 1 ? "" : "s"} ·{" "}
-                      {pattern.notes.length} note
-                      {pattern.notes.length === 1 ? "" : "s"}
-                    </span>
+                    <UiIcon name="pattern" size={17} class="shrink-0 text-(--color-accent-bright)/65" />
+                    <span class="text-xs leading-tight truncate flex-1">{pattern.name}</span>
+                    <UiIcon name="grip" size={12} class="shrink-0 text-(--color-text-muted)/45 opacity-0 group-hover/pattern:opacity-100" />
                   </button>
                   <button
                     class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/pattern:opacity-100"
@@ -100,7 +95,7 @@ export default function BrowserPatterns(props: Props): JSX.Element {
                     }}
                     title="remove user pattern"
                   >
-                    ✕
+                    <UiIcon name="close" size={12} />
                   </button>
                 </li>
               );
@@ -110,10 +105,11 @@ export default function BrowserPatterns(props: Props): JSX.Element {
       </Show>
       <div class="px-3 py-2 border-t border-(--color-border)">
         <button
-          class="w-full chip-button hover:chip-button-hover text-[11px]"
+          class="h-7 w-7 flex items-center justify-center rounded text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
           onClick={props.onManage}
+          title="Manage patterns" aria-label="Manage patterns"
         >
-          Manage patterns…
+          <UiIcon name="settings" size={15} />
         </button>
       </div>
     </Show>

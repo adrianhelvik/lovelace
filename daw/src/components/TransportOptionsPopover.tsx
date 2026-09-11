@@ -1,7 +1,9 @@
 import { Show, createSignal, onCleanup, type JSX } from "solid-js";
 import type { PlayState } from "../types";
+import UiIcon from "./UiIcon";
 
 interface Props {
+  compact?: boolean;
   state: PlayState;
   positionBeats: number;
   totalBeats: number;
@@ -104,7 +106,9 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
   return (
     <div class="relative" ref={popoverRef}>
       <button
-        class="transport-button gap-1.5"
+        class={props.compact
+          ? "relative grid h-7 w-7 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
+          : "transport-button gap-1.5"}
         classList={{
           "transport-button-active": open(),
           "border-(--color-record) text-(--color-record)": props.automationWrite && !open(),
@@ -114,7 +118,7 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
         aria-expanded={open()}
         title="loop, timing, playback, and automation options"
       >
-        <Show when={hasExceptionalState()}>
+        <Show when={hasExceptionalState() && !props.compact}>
           <span
             class="w-1.5 h-1.5 rounded-full"
             classList={{
@@ -124,12 +128,14 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
             }}
           />
         </Show>
-        Options
-        <span aria-hidden="true" class="text-[9px] text-(--color-text-muted)">▾</span>
+        <Show when={props.compact} fallback={<><span>Options</span><span aria-hidden="true" class="text-[9px] text-(--color-text-muted)">▾</span></>}>
+          <UiIcon name="settings" size={16} />
+          <Show when={hasExceptionalState()}><span class="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-(--color-record)" aria-hidden="true" /></Show>
+        </Show>
       </button>
 
       <Show when={open()}>
-        <div class="absolute top-full left-0 mt-1 z-50 w-[340px] rounded-lg border border-(--color-border-strong) bg-(--color-surface) shadow-2xl p-3 text-xs">
+        <div class="absolute left-0 top-full z-50 mt-1 w-[340px] rounded-lg border border-(--color-border-strong) bg-(--color-surface) p-3 text-xs shadow-2xl max-[520px]:fixed max-[520px]:left-2 max-[520px]:right-2 max-[520px]:top-[76px] max-[520px]:mt-1 max-[520px]:w-auto">
           <section aria-labelledby="loop-options-heading">
             <div class="flex items-baseline justify-between gap-3">
               <h2 id="loop-options-heading" class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">

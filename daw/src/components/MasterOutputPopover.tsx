@@ -1,6 +1,8 @@
 import { Show, createSignal, onCleanup, type JSX } from "solid-js";
+import UiIcon from "./UiIcon";
 
 interface Props {
+  compact?: boolean;
   volume: number;
   volumeAutomated: boolean;
   pan: number;
@@ -43,7 +45,9 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
   return (
     <div class="relative" ref={popoverRef}>
       <button
-        class="h-9 px-2.5 rounded-md border bg-(--color-panel) font-mono tabular text-[10px] transition-colors hover:bg-(--color-panel-hi)"
+        class={props.compact
+          ? "grid h-7 w-7 place-items-center rounded-md font-mono text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
+          : "h-9 px-2.5 rounded-md border bg-(--color-panel) font-mono tabular text-[10px] transition-colors hover:bg-(--color-panel-hi)"}
         classList={{
           "border-(--color-border) text-(--color-text-dim)": !props.muted && !open(),
           "border-(--color-accent) text-(--color-accent-bright)": open() && !props.muted,
@@ -54,7 +58,9 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
         aria-expanded={open()}
         title="master volume, pan, and mute"
       >
-        Master {volumeLabel()} · {balanceLabel()} <span aria-hidden="true">▾</span>
+        <Show when={props.compact} fallback={<>Master {volumeLabel()} · {balanceLabel()} <span aria-hidden="true">▾</span></>}>
+          <UiIcon name={props.muted ? "mute" : "volume"} size={16} />
+        </Show>
       </button>
 
       <Show when={open()}>

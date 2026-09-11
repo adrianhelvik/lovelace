@@ -463,6 +463,240 @@ fn test_vibrato_modifies_signal() {
 }
 
 #[test]
+fn vibrato_automation_changes_audio_at_the_phrase_time() {
+    let render = |effect: &str| render_to_samples(&format!(r#"
+        ctx tempo = 120
+        pattern note = {{ A4:1bars }}
+        synth TestSynth = sine(440hz) {{ amp_env = adsr(0.001, 0.01, 1.0, 0.01) }}
+        track test {{ TestSynth plays note fx = {effect} }}
+        song s {{ section m {{ test }} }}
+        play(s)
+    "#), 2.0);
+    let flat = render("vibrato(5, 0, 1)");
+    for envelope in [
+        "line { 0: 0, 0.25bars: 0, 0.5bars: 0.004, 1bars: 0.004 }",
+        "curve(\"step\") { 0: 0, 0.5bars: 0.004, 1bars: 0.004 }",
+    ] {
+        let moving = render(&format!("vibrato(5, {envelope}, 1)"));
+        let difference = |start: f64, end: f64| {
+            let start = (start * SAMPLE_RATE) as usize;
+            let end = (end * SAMPLE_RATE) as usize;
+            flat[start..end].iter().zip(&moving[start..end])
+                .map(|(a, b)| (a - b).abs() as f64).sum::<f64>() / (end - start) as f64
+        };
+        assert!(difference(0.1, 0.4) < 0.00001, "vibrato must start with zero depth: {envelope}, difference {}", difference(0.1, 0.4));
+        assert!(difference(1.3, 1.7) > 0.01, "vibrato must become audible later: {envelope}");
+    }
+}
+
+fn render_vibrato(effect: &str) -> Vec<f32> {
+    render_to_samples(&format!(r#"
+        ctx tempo = 120
+        pattern note = {{ A4:1bars }}
+        synth TestSynth = sine(440hz) {{ amp_env = adsr(0.001, 0.01, 1.0, 0.01) }}
+        track test {{ TestSynth plays note fx = {effect} }}
+        song s {{ section m {{ test }} }}
+        play(s)
+    "#), 2.0)
+}
+
+#[test]
+fn motion_devices_apply_every_supported_numeric_envelope_to_audio() {
+    // Each catalog parameter changes alone so a supported slot cannot silently
+    // fall back to its native's scalar default while another slot masks it.
+    for (kind, values, parameter, target) in [
+        ("vibrato", vec![2.0, 0.004, 1.0], 0, 9.0),
+        ("vibrato", vec![5.0, 0.0, 1.0], 1, 0.004),
+        ("vibrato", vec![5.0, 0.004, 0.0], 2, 1.0),
+        ("tremolo", vec![2.0, 0.8, 1.0], 0, 7.0),
+        ("tremolo", vec![5.0, 0.0, 1.0], 1, 0.8),
+        ("tremolo", vec![5.0, 0.8, 0.0], 2, 1.0),
+        ("lpf", vec![150.0, 0.4], 0, 8000.0),
+        ("lpf", vec![440.0, 0.1], 1, 0.9),
+        ("drive", vec![0.0, 1.0], 0, 1.0),
+        ("drive", vec![1.0, 0.0], 1, 1.0),
+        ("delay", vec![0.053, 0.3, 1.0], 0, 0.087),
+        ("delay", vec![0.053, 0.0, 1.0], 1, 0.6),
+        ("delay", vec![0.053, 0.3, 0.0], 2, 1.0),
+    ] {
+        let arguments: Vec<String> = values.iter().map(f64::to_string).collect();
+        let baseline = render_vibrato(&format!("{kind}({})", arguments.join(", ")));
+        let mut automated_arguments = arguments;
+        automated_arguments[parameter] = format!(
+            "curve(\"step\") {{ 0: {}, 0.5bars: {target} }}", values[parameter]);
+        let automated = render_vibrato(&format!("{kind}({})", automated_arguments.join(", ")));
+        for (start, end, changed) in [(0.2, 0.8, false), (1.3, 1.8, true)] {
+            let start = (start * SAMPLE_RATE) as usize;
+            let end = (end * SAMPLE_RATE) as usize;
+            let difference = baseline[start..end].iter().zip(&automated[start..end])
+                .map(|(a, b)| (a - b).abs() as f64).sum::<f64>() / (end - start) as f64;
+            assert!(if changed { difference > 0.01 } else { difference < 0.00001 },
+                "{kind} parameter {parameter}, changed={changed}, audio difference={difference}");
+        }
+    }
+}
+
+#[test]
+fn motion_devices_keep_all_envelopes_when_cloning_stereo_chains() {
+    for (kind, values) in [
+        ("vibrato", vec![2.0, 0.006, 0.4]),
+        ("tremolo", vec![2.0, 0.6, 0.4]),
+        ("lpf", vec![600.0, 0.2]),
+        ("drive", vec![0.7, 0.4]),
+        ("delay", vec![0.053, 0.23, 0.4]),
+    ] {
+        let render = |arguments: Vec<String>| {
+            let source = format!(r#"
+                synth s = sine(440hz)
+                pattern p = {{ A4:1bars }}
+                track t {{ s plays p }}
+                section main {{ t:1bars |> pan(0.5) }}
+                master {{ mix -> {kind}({}) }}
+                song demo {{ main }}
+                play(demo)
+            "# , arguments.join(", "));
+            lovelace::render_to_samples(&source, &lovelace::RenderConfig {
+                sample_rate: SAMPLE_RATE, duration_seconds: 2.0, channels: 2, rng_seed: None,
+            }).unwrap()
+        };
+        let baseline = render(values.iter().map(f64::to_string).collect());
+        let automated = render(values.iter().map(|value| format!(
+            "line {{ 0: {value}, 1bars: {value} }}")).collect());
+        for channel in 0..2 {
+            let max_error = baseline.iter().skip(channel).step_by(2)
+                .zip(automated.iter().skip(channel).step_by(2))
+                .map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(max_error < 0.00001, "{kind} channel {channel} loses a parameter on clone: {max_error}");
+            assert!(automated.iter().skip(channel).step_by(2).any(|sample| sample.abs() > 0.01));
+        }
+    }
+}
+
+#[test]
+fn vibrato_rate_and_mix_automation_change_the_audible_signal() {
+    for (static_fx, automated_fx) in [
+        ("vibrato(2, 0.004, 1)", "vibrato(curve(\"step\") { 0: 2, 0.5bars: 9 }, 0.004, 1)"),
+        ("vibrato(5, 0.004, 0)", "vibrato(5, 0.004, curve(\"step\") { 0: 0, 0.5bars: 1 })"),
+    ] {
+        let baseline = render_vibrato(static_fx);
+        let automated = render_vibrato(automated_fx);
+        let difference = |start: f64, end: f64| {
+            let start = (start * SAMPLE_RATE) as usize;
+            let end = (end * SAMPLE_RATE) as usize;
+            baseline[start..end].iter().zip(&automated[start..end])
+                .map(|(a, b)| (a - b).abs() as f64).sum::<f64>() / (end - start) as f64
+        };
+        assert!(difference(0.1, 0.8) < 0.00001, "early automation mismatch: {automated_fx}");
+        assert!(difference(1.3, 1.8) > 0.01, "automation must change audio: {automated_fx}");
+    }
+}
+
+#[test]
+fn vibrato_supports_all_envelopes_together_and_named_units() {
+    let baseline = render_vibrato("vibrato(2, 0.006, 0.4)");
+    for effect in [
+        "vibrato(line { 0: 2, 1bars: 2 }, line { 0: 0.006, 1bars: 0.006 }, line { 0: 0.4, 1bars: 0.4 })",
+        "vibrato({speed: line { 0: 2, 1bars: 2 }, depth_ms: line { 0: 6, 1bars: 6 }, wet: line { 0: 0.4, 1bars: 0.4 }})",
+    ] {
+        let automated = render_vibrato(effect);
+        let max_error = baseline.iter().zip(&automated)
+            .map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(max_error < 0.00001, "all automation parameters must match their static values: {effect}; error {max_error}");
+    }
+}
+
+#[test]
+fn vibrato_master_automation_survives_stereo_chain_cloning() {
+    let render = |effect: &str| {
+        let source = format!(r#"
+            ctx tempo = 120
+            synth s = sine(440hz)
+            pattern p = {{ A4:1bars }}
+            track t {{ s plays p }}
+            section main {{ t:1bars |> pan(0.5) }}
+            master {{ mix -> {effect} }}
+            song demo {{ main }}
+            play(demo)
+        "#);
+        lovelace::render_to_samples(&source, &lovelace::RenderConfig {
+            sample_rate: SAMPLE_RATE, duration_seconds: 2.0, channels: 2, rng_seed: None,
+        }).expect("stereo vibrato render")
+    };
+    let static_audio = render("vibrato(2, 0.006, 0.4)");
+    let automated = render("vibrato(line { 0: 2, 1bars: 2 }, line { 0: 0.006, 1bars: 0.006 }, line { 0: 0.4, 1bars: 0.4 })");
+    for channel in 0..2 {
+        let max_error = static_audio.iter().skip(channel).step_by(2)
+            .zip(automated.iter().skip(channel).step_by(2))
+            .map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(max_error < 0.00001, "automation must survive channel {channel} cloning: {max_error}");
+        assert!(automated.iter().skip(channel).step_by(2).any(|sample| sample.abs() > 0.01));
+    }
+}
+
+#[test]
+fn vibrato_automation_follows_transport_jumps_and_fresh_graph_time() {
+    let config = lovelace::RenderConfig {
+        sample_rate: SAMPLE_RATE, duration_seconds: 3.0, channels: 1, rng_seed: None,
+    };
+    let source = "sine(440hz) -> vibrato(5, 0.004, curve(\"step\") { 0: 0, 1s: 1, 2s: 0 })";
+    let mut automated = lovelace::prepare_audio_engine(source, &config).unwrap();
+    let mut dry = lovelace::prepare_audio_engine("sine(440hz)", &config).unwrap();
+    let mut actual = vec![0.0; automated.config.block_size];
+    let mut expected = vec![0.0; dry.config.block_size];
+
+    // Jump forward, backwards, then beyond the final breakpoint without
+    // advancing an envelope from zero. The dry oscillator has identical phase
+    // history, so mix=0 must be bit-identical even with a populated delay line.
+    for (seconds, wet) in [(1.5, true), (0.2, false), (2.5, false)] {
+        automated.time_samples = (seconds * SAMPLE_RATE) as u64;
+        dry.time_samples = automated.time_samples;
+        automated.process(&mut actual);
+        dry.process(&mut expected);
+        if wet {
+            assert!(actual.iter().zip(&expected).any(|(a, b)| (a - b).abs() > 0.01));
+        } else {
+            assert_eq!(actual, expected, "mix must use transport position after jump to {seconds}s");
+        }
+    }
+
+    // A rebuilt graph (the live-edit path) starts its processor state at zero
+    // but must use the host's current transport position for every parameter.
+    let automated_source = "sine(440hz) -> vibrato(curve(\"step\") { 0: 5, 1s: 2 }, curve(\"step\") { 0: 0, 1s: 0.006 }, curve(\"step\") { 0: 0, 1s: 0.4 })";
+    let mut rebuilt = lovelace::prepare_audio_engine(automated_source, &config).unwrap();
+    let mut reference = lovelace::prepare_audio_engine("sine(440hz) -> vibrato(2, 0.006, 0.4)", &config).unwrap();
+    rebuilt.time_samples = (1.5 * SAMPLE_RATE) as u64;
+    reference.time_samples = rebuilt.time_samples;
+    for _ in 0..10 {
+        rebuilt.process(&mut actual);
+        reference.process(&mut expected);
+        assert!(actual.iter().zip(&expected).all(|(a, b)| (a - b).abs() < 0.00001),
+            "fresh graph must pick up all automation at the current transport time");
+    }
+}
+
+#[test]
+fn vibrato_musical_automation_resolves_at_the_declared_tempo() {
+    let render = |effect: &str| render_to_samples(&format!(r#"
+        ctx tempo = 60
+        pattern note = {{ A4:2bars }}
+        synth s = sine(440hz) {{ amp_env = adsr(0.001, 0.01, 1.0, 0.01) }}
+        track t {{ s plays note fx = {effect} }}
+        song demo {{ ctx tempo = 60; section main {{ t }} }}
+        play(demo)
+    "#), 3.0);
+    let dry = render("vibrato(5, 0.004, 0)");
+    let automated = render("vibrato(5, 0.004, curve(\"step\") { 0: 0, 0.5bars: 1 })");
+    for (start, end, wet) in [(1.2, 1.8, false), (2.2, 2.8, true)] {
+        let start = (start * SAMPLE_RATE) as usize;
+        let end = (end * SAMPLE_RATE) as usize;
+        let difference = dry[start..end].iter().zip(&automated[start..end])
+            .map(|(a, b)| (a - b).abs() as f64).sum::<f64>() / (end - start) as f64;
+        assert!(if wet { difference > 0.01 } else { difference < 0.00001 },
+            "half a bar at 60 BPM is two seconds; wet={wet}, difference={difference}");
+    }
+}
+
+#[test]
 fn test_formant_named_vowels_change_timbre() {
     let ah_source = r#"
         pattern note = { A4:2 }

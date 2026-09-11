@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Clip, Note, Session, Track } from "./types";
+import type { Clip, EffectSpec, Note, Session, Track } from "./types";
 import {
   applyTrackEffects,
   mapPreserving,
@@ -138,6 +138,32 @@ describe("applyTrackEffects preserves identity", () => {
     for (const ti of [0, 1, 2, 3, 5, 6, 7]) {
       expect(next.tracks[ti]).toBe(s.tracks[ti]);
     }
+  });
+
+  it("writes an automated effect to the canonical shared chain and every linked cache", () => {
+    const original: EffectSpec[] = [{ kind: "vibrato", params: [5, 0.002, 1] }];
+    const automated: EffectSpec[] = [{
+      kind: "vibrato",
+      params: [5, 0.002, 1],
+      param_automation: { 1: [{ beat: 0, value: 0 }, { beat: 16, value: 0.004 }] },
+    }];
+    const s: Session = {
+      bpm: 120,
+      time_signature: [4, 4],
+      effect_chains: [{ id: 9, effects: original }],
+      tracks: [
+        { ...track(1, []), effect_chain_id: 9, effects: original },
+        { ...track(2, []), effect_chain_id: 9, effects: original },
+        { ...track(3, []), effects: [{ kind: "reverb", params: [0.4] }] },
+      ],
+    };
+
+    const next = applyTrackEffects(s, 1, automated);
+
+    expect(next.effect_chains?.[0]?.effects).toEqual(automated);
+    expect(next.tracks[0]?.effects).toEqual(automated);
+    expect(next.tracks[1]?.effects).toEqual(automated);
+    expect(next.tracks[2]).toBe(s.tracks[2]);
   });
 });
 

@@ -16,6 +16,7 @@ import type { UserPattern } from "../patterns";
 import BrowserEffects from "./BrowserEffects";
 import BrowserPatterns from "./BrowserPatterns";
 import BrowserAuditionBar from "./BrowserAuditionBar";
+import UiIcon from "./UiIcon";
 
 type Tab = "instruments" | "effects" | "patterns";
 
@@ -113,14 +114,11 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     createSignal<AuditionedChoice | null>(null);
   let sidebar: HTMLElement | undefined;
   let searchInput: HTMLInputElement | undefined;
-  onMount(() => queueMicrotask(() => searchInput?.focus()));
+  onMount(() => queueMicrotask(() => {
+    if (!sidebar?.contains(document.activeElement)) searchInput?.focus();
+  }));
   const q = () => query().trim().toLowerCase();
   const searching = () => q() !== "";
-  const searchPlaceholder = () => {
-    if (tab() === "instruments") return "Filter instruments…";
-    if (tab() === "patterns") return "Filter patterns…";
-    return "Filter effects…";
-  };
   const hit = (...fields: string[]) =>
     !searching() || fields.some((f) => f.toLowerCase().includes(q()));
 
@@ -288,11 +286,6 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     );
   }
 
-  const noteTargetUnavailable = createMemo(() => {
-    const id = effectiveTargetId();
-    return id != null && !canPreviewNotes(id);
-  });
-
   function effectPreviewKind(
     trackId: number,
   ): "notes" | "audio" | null {
@@ -428,6 +421,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     <aside
       ref={sidebar}
       class="shrink-0 relative flex flex-col bg-(--color-surface) border-r border-(--color-border) overflow-hidden"
+      aria-label="Sound browser"
       style={{ width: `${props.width}px` }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || auditionedChoice() == null) return;
@@ -437,22 +431,6 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         searchInput?.focus();
       }}
     >
-      <header class="shrink-0 flex items-center px-3 py-2 border-b border-(--color-border)">
-        <h2 class="text-[11px] font-semibold tracking-wider uppercase text-(--color-text-muted)">
-          Browser
-        </h2>
-        <button
-          class="ml-auto w-5 h-5 rounded text-xs text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
-          onClick={() => {
-            stopAudition();
-            props.onClose();
-          }}
-          title="hide browser (Shift-B)"
-          aria-label="hide browser sidebar"
-        >
-          ✕
-        </button>
-      </header>
       {/* drag-to-resize handle sits over the right border. 6px hit-area
           centred on the border so the cursor lands on it without precision. */}
       <div
@@ -466,61 +444,54 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         <div class="absolute inset-y-0 left-[3px] w-px bg-transparent group-hover:bg-(--color-accent)/60 transition-colors" />
       </div>
 
-      <div class="shrink-0 flex border-b border-(--color-border)">
-        <button
-          class="flex-1 py-1.5 text-[11px] uppercase tracking-wider transition-colors"
-          classList={{
-            "text-(--color-text) bg-(--color-panel-hi) border-b-2 border-(--color-accent)":
-              tab() === "instruments",
-            "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)/50":
-              tab() !== "instruments",
-          }}
-          onClick={() => {
+      <div class="shrink-0 flex items-center gap-1 px-2 py-1 border-b border-(--color-border)">
+        <div role="tablist" aria-label="Sound browser categories" class="flex flex-1 gap-1"
+          onKeyDown={(event) => {
+            const tabs: Tab[] = ["instruments", "effects", "patterns"];
+            const index = tabs.indexOf(tab());
+            const next = event.key === "ArrowRight" ? (index + 1) % tabs.length
+              : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
+              : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
+            if (next == null) return;
+            event.preventDefault();
             stopAudition();
-            setTab("instruments");
-          }}
-        >
-          Instruments
-        </button>
-        <button
-          class="flex-1 py-1.5 text-[11px] uppercase tracking-wider transition-colors"
-          classList={{
-            "text-(--color-text) bg-(--color-panel-hi) border-b-2 border-(--color-accent)":
-              tab() === "effects",
-            "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)/50":
-              tab() !== "effects",
-          }}
-          onClick={() => {
-            stopAudition();
-            setTab("effects");
-          }}
-        >
-          Effects
-        </button>
-        <button
-          class="flex-1 py-1.5 text-[11px] uppercase tracking-wider transition-colors"
-          classList={{
-            "text-(--color-text) bg-(--color-panel-hi) border-b-2 border-(--color-accent)":
-              tab() === "patterns",
-            "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)/50":
-              tab() !== "patterns",
-          }}
-          onClick={() => {
-            stopAudition();
-            setTab("patterns");
-          }}
-          title="user-saved MIDI patterns (save a clip's notes from its context menu)"
-        >
-          Patterns
+            setTab(tabs[next]);
+            sidebar?.querySelector<HTMLButtonElement>(`#browser-tab-${tabs[next]}`)?.focus();
+          }}>
+          <For each={[
+            { key: "instruments" as Tab, icon: "sound", label: "Instruments" },
+            { key: "effects" as Tab, icon: "effects", label: "Effects" },
+            { key: "patterns" as Tab, icon: "pattern", label: "Patterns" },
+          ]}>
+            {(item) => <button
+              id={`browser-tab-${item.key}`}
+              role="tab" aria-label={item.label} title={item.label}
+              aria-selected={tab() === item.key} aria-controls="browser-results"
+              tabIndex={tab() === item.key ? 0 : -1}
+              class="h-8 flex-1 flex items-center justify-center rounded transition-colors focus-visible:outline-2 focus-visible:outline-(--color-accent)"
+              classList={{
+                "text-(--color-accent-bright) bg-(--color-accent)/12": tab() === item.key,
+                "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)": tab() !== item.key,
+              }}
+              onClick={() => { stopAudition(); setTab(item.key); }}
+            ><UiIcon name={item.icon} size={17} /></button>}
+          </For>
+        </div>
+        <button class="h-8 w-7 flex items-center justify-center rounded text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+          onClick={() => { stopAudition(); props.onClose(); }}
+          title="Hide browser · Shift-B" aria-label="hide browser sidebar">
+          <UiIcon name="close" size={15} />
         </button>
       </div>
 
       {/* Search */}
-      <div class="shrink-0 px-3 py-2 border-b border-(--color-border)">
-        <div class="relative">
+      <div class="shrink-0 flex items-center gap-1.5 px-2 py-1.5 border-b border-(--color-border)">
+        <div class="relative flex-1 min-w-0">
+          <span class="absolute left-2 top-1/2 -translate-y-1/2 text-(--color-text-muted) pointer-events-none"><UiIcon name="search" size={13} /></span>
           <input
             ref={searchInput}
-            type="text"
+            type="search"
+            aria-label={`Search ${tab()}`}
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(event) => {
@@ -531,28 +502,23 @@ export default function BrowserSidebar(props: Props): JSX.Element {
               first.focus();
               first.click();
             }}
-            placeholder={searchPlaceholder()}
-            class="w-full bg-(--color-bg) border border-(--color-border) rounded px-2 py-1 pr-6 text-xs text-(--color-text) outline-none focus:border-(--color-accent) placeholder:text-(--color-text-muted)"
+            placeholder="Search"
+            class="w-full h-7 bg-(--color-bg) border border-(--color-border) rounded pl-7 pr-6 text-xs text-(--color-text) outline-none focus:border-(--color-accent) placeholder:text-(--color-text-muted)"
           />
           <Show when={query() !== ""}>
             <button
               class="absolute right-1 top-1/2 -translate-y-1/2 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
               onClick={() => setQuery("")}
-              title="clear"
+              title="Clear search" aria-label="Clear search"
             >
-              ✕
+              <UiIcon name="close" size={12} />
             </button>
           </Show>
         </div>
-      </div>
-
-      <div class="shrink-0 px-3 py-2 border-b border-(--color-border) flex items-center gap-2">
-        <span class="text-[10px] uppercase tracking-wider text-(--color-text-muted) shrink-0">
-          Apply to
-        </span>
         <select
           aria-label="Apply to track"
-          class="flex-1 min-w-0 bg-(--color-bg) border border-(--color-border) rounded px-1.5 py-0.5 text-xs text-(--color-text) outline-none focus:border-(--color-accent)"
+          title="Preview destination"
+          class="w-[88px] min-w-0 h-7 bg-(--color-bg) border border-(--color-border) rounded px-1 text-[11px] text-(--color-text) outline-none focus:border-(--color-accent)"
           value={effectiveTargetId() ?? ""}
           onChange={(e) => {
             const v = e.currentTarget.value;
@@ -561,7 +527,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
           }}
           disabled={props.tracks.length === 0}
         >
-          <option value="">Select a track…</option>
+          <option value="">Track…</option>
           <For each={props.tracks}>
             {(t) => <option value={t.id}>{t.name}</option>}
           </For>
@@ -584,17 +550,8 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         )}
       </Show>
 
-      <div class="flex-1 min-h-0 overflow-y-auto">
+      <div id="browser-results" role="tabpanel" aria-labelledby={`browser-tab-${tab()}`} class="flex-1 min-h-0 overflow-y-auto">
         <Show when={tab() === "instruments"}>
-          <Show
-            when={!noteTargetUnavailable()}
-            fallback={
-              <p role="note" class="px-4 py-3 text-xs text-(--color-text-muted)">
-                Choose an instrument or MIDI track to audition sounds. Audio
-                tracks can audition processing in Effects.
-              </p>
-            }
-          >
             <For each={allCategories()}>
               {(cat) => {
                 const presets = () => presetsIn(cat);
@@ -617,7 +574,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                             {(p) => (
                               <li class="relative group/preset">
                                 <button
-                                  class="w-full flex flex-col items-start px-4 py-1 pr-8 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing disabled:opacity-40 disabled:cursor-not-allowed"
+                                  class="w-full flex items-center gap-2 px-3 h-8 pr-11 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
                                   classList={{
                                     "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
                                       isAuditioning(p),
@@ -627,15 +584,13 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                                   onClick={() => auditionInstrument(p)}
                                   onDblClick={acceptAudition}
                                   onKeyDown={(event) => onPresetKeyDown(event, p)}
-                                  title={`${p.description}\n\nClick to preview. Double-click or press Enter again to use this sound. Drag onto a track header to apply directly.`}
-                                  disabled={effectiveTargetId() == null}
+                                  title={p.description}
                                   draggable={true}
                                   onDragStart={(e) => onInstrumentDragStart(e, p.expression, p.name)}
                                 >
-                                  <span class="text-xs leading-tight">{p.name}</span>
-                                  <span class="text-[10px] text-(--color-text-muted) truncate w-full leading-tight">
-                                    {p.description}
-                                  </span>
+                                  <span class="text-(--color-text-muted)/60 group-hover/preset:text-(--color-accent-bright) shrink-0"><UiIcon name="wave" size={20} /></span>
+                                  <span class="text-xs leading-tight truncate flex-1">{p.name}</span>
+                                  <span class="shrink-0 text-(--color-text-muted)/45 opacity-0 group-hover/preset:opacity-100"><UiIcon name="grip" size={12} /></span>
                                 </button>
                                 {/* ★ favourite toggle — visible always when set, on hover otherwise. */}
                                 <button
@@ -682,7 +637,6 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                 No instruments match “{query()}”.
               </p>
             </Show>
-          </Show>
         </Show>
 
         <Show when={tab() === "effects"}>
@@ -700,14 +654,6 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         </Show>
 
         <Show when={tab() === "patterns"}>
-          <Show
-            when={!noteTargetUnavailable()}
-            fallback={
-              <p role="note" class="px-4 py-3 text-xs text-(--color-text-muted)">
-                Choose an instrument or MIDI track to audition patterns.
-              </p>
-            }
-          >
             <BrowserPatterns
               targetTrackId={effectiveTargetId()}
               query={query()}
@@ -720,7 +666,6 @@ export default function BrowserSidebar(props: Props): JSX.Element {
               onRemove={props.onRemoveUserPattern}
               onManage={props.onOpenPatternManager}
             />
-          </Show>
         </Show>
       </div>
     </aside>

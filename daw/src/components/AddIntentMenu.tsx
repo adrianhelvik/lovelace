@@ -6,6 +6,8 @@ import {
   type JSX,
 } from "solid-js";
 
+import UiIcon from "./UiIcon";
+
 interface Props {
   onAddDrums: () => void;
   onAddAudio: () => void;
@@ -70,7 +72,7 @@ export default function AddIntentMenu(props: Props): JSX.Element {
     <div ref={root} class="relative shrink-0">
       <button
         ref={trigger}
-        class="min-h-8 rounded border border-(--color-border) bg-(--color-panel) px-2.5 text-[11px] font-medium text-(--color-text-dim) transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+        class="icon-button" aria-label="More" title="More ways to create"
         onClick={() => (open() ? setOpen(false) : openAndFocus())}
         onKeyDown={(event) => {
           if (event.key !== "ArrowDown") return;
@@ -80,7 +82,7 @@ export default function AddIntentMenu(props: Props): JSX.Element {
         aria-expanded={open()}
         aria-haspopup="menu"
       >
-        More ▾
+        <UiIcon name="more" />
       </button>
       {open() && (
         <div

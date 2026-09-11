@@ -56,6 +56,11 @@ import SynthShape from "./SynthShape";
 import NoteExpressionInspector, { type NoteGestureKind } from "./NoteExpressionInspector";
 import NoteGestureLane from "./NoteGestureLane";
 import { curveAt, readNoteExpressions } from "../noteExpression";
+import NoteMotionControls from "./NoteMotionControls";
+import NoteGestureDock from "./NoteGestureDock";
+import { applyNoteGesture, gestureClickTargets, gestureDropTargets, NOTE_GESTURE_MIME, type NoteGesture } from "../noteGesture";
+import UiIcon from "./UiIcon";
+import type { Command } from "./CommandPalette";
 import {
   type ExpressionLane,
   VELOCITY_LANE,
@@ -183,6 +188,15 @@ interface Props {
   /** Continuous instrument edit (coalesced undo) — drives the in-roll "Sound"
    *  sculpting popover. Absent for tracks whose instrument isn't tweakable. */
   onTweakInstrument?: (expr: string) => void;
+  /** Browser assets can be dropped directly onto the open roll's track. */
+  onDropInstrument?: (expression: string) => void;
+  onDropEffect?: (kind: string) => void;
+  onDropEffectChain?: (json: string) => void;
+  onDropPattern?: (json: string) => void;
+  onOpenMotion?: () => void;
+  onBeginNoteEdit?: () => void;
+  /** Contextual commands contributed while this piano roll is open. */
+  onRegisterCommands?: (commands: Command[] | null) => void;
   /** Scale the shared horizontal zoom by `factor` (the App owns the clamp).
    *  Wired to ⌘/Ctrl-wheel and trackpad pinch inside the grid; the roll keeps
    *  the beat under the cursor fixed while the scale changes. */
@@ -214,7 +228,7 @@ type Drag =
       // change (and a plain click stays silent).
       lastPreviewPitch: number;
     }
-  | { kind: "resize"; noteIndices: number[]; originLength: number; pointerStartX: number }
+  | { kind: "resize"; origins: { index: number; length: number }[]; originLength: number; pointerStartX: number }
   | { kind: "velocity"; noteIndex: number; stripTop: number; alsoSelected: number[] }
   // Shift-drag in the velocity strip: a linear velocity ramp from the press
   // point to the cursor, applied to every note whose bar falls between them.
@@ -342,8 +356,12 @@ export default function PianoRoll(props: Props): JSX.Element {
   // pitch hit-test reads this so the keyboard column stays aligned.
   const [rowHeight, setRowHeight] = createSignal(BASE_ROW_HEIGHT);
   const [pcColors, setPcColors] = createSignal(false);
-  const [showGhosts, setShowGhosts] = createSignal(true);
+  const [showGhosts, setShowGhosts] = createSignal(false);
   const [soundOpen, setSoundOpen] = createSignal(false);
+  const [motionOpen, setMotionOpen] = createSignal(false);
+  const [assetDragOver, setAssetDragOver] = createSignal(false);
+  const [gestureHoverIndex, setGestureHoverIndex] = createSignal<number | null>(null);
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
   // Header-grouping menus (sprint 590): the roll header had accreted a flat row
   // of chips that overflowed at 1900px. Related controls now collapse into a
   // few dropdowns — clip overlay, key/scale, entry modes, view toggles — so the
@@ -359,6 +377,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     setKeyMenuOpen(false);
     setEntryMenuOpen(false);
     setViewMenuOpen(false);
+    setArpOpen(false);
   }
   /** Open one header menu exclusively (clicking the open one closes it). */
   function toggleHeaderMenu(
@@ -982,6 +1001,72 @@ export default function PianoRoll(props: Props): JSX.Element {
     }));
   }
 
+  function applyGesture(gesture: NoteGesture, indices: ReadonlySet<number>) {
+    if (indices.size === 0) return;
+    props.onBeginNoteEdit?.();
+    commitNotes(props.clip.notes.map((note, index) =>
+      indices.has(index) ? applyNoteGesture(note, gesture) : note,
+    ));
+  }
+
+  function applyGestureClick(gesture: NoteGesture) {
+    applyGesture(gesture, gestureClickTargets(selection(), props.clip.notes.length));
+  }
+
+  function applyGestureDrop(gesture: NoteGesture, droppedIndex: number) {
+    applyGesture(gesture, gestureDropTargets(selection(), droppedIndex));
+  }
+
+  function noteIndexAtPoint(clientX: number, clientY: number): number | null {
+    if (!gridContentRef || clientX < 0 || clientY < 0) return null;
+    const element = document.elementFromPoint(clientX, clientY);
+    const note = element?.closest<HTMLElement>("[data-note-index]");
+    if (!note || !gridContentRef.contains(note)) return null;
+    const index = Number(note.dataset.noteIndex);
+    return Number.isInteger(index) && props.clip.notes[index] ? index : null;
+  }
+
+  function hoverGestureAt(clientX: number, clientY: number) {
+    setGestureHoverIndex(noteIndexAtPoint(clientX, clientY));
+  }
+
+  function dropGestureAt(gesture: NoteGesture, clientX: number, clientY: number) {
+    const index = noteIndexAtPoint(clientX, clientY);
+    setGestureHoverIndex(null);
+    if (index !== null) applyGestureDrop(gesture, index);
+  }
+
+  const INSTRUMENT_MIME = "application/x-lovelace-instrument";
+  const EFFECT_MIME = "application/x-lovelace-effect";
+  const EFFECT_CHAIN_MIME = "application/x-lovelace-effect-chain";
+  const PATTERN_MIME = "application/x-lovelace-pattern";
+  function assetDropKind(event: DragEvent) {
+    const types = Array.from(event.dataTransfer?.types ?? []);
+    if (types.includes(INSTRUMENT_MIME)) return "instrument" as const;
+    if (types.includes(EFFECT_CHAIN_MIME)) return "chain" as const;
+    if (types.includes(EFFECT_MIME)) return "effect" as const;
+    if (types.includes(PATTERN_MIME)) return "pattern" as const;
+    return null;
+  }
+  function onRollAssetDragOver(event: DragEvent) {
+    if (event.dataTransfer?.types.includes(NOTE_GESTURE_MIME)) return;
+    if (!assetDropKind(event)) return;
+    event.preventDefault();
+    event.dataTransfer!.dropEffect = "copy";
+    setAssetDragOver(true);
+  }
+  function onRollAssetDrop(event: DragEvent) {
+    setAssetDragOver(false);
+    const kind = assetDropKind(event);
+    if (!kind) return;
+    event.preventDefault();
+    const transfer = event.dataTransfer!;
+    if (kind === "instrument") props.onDropInstrument?.(transfer.getData(INSTRUMENT_MIME));
+    if (kind === "effect") props.onDropEffect?.(transfer.getData(EFFECT_MIME));
+    if (kind === "chain") props.onDropEffectChain?.(transfer.getData(EFFECT_CHAIN_MIME));
+    if (kind === "pattern") props.onDropPattern?.(transfer.getData(PATTERN_MIME));
+  }
+
   /** Merge `patch` into the note at `idx` (one commit / undo step). */
   function patchNote(idx: number, patch: Partial<Note>) {
     commitNotes(props.clip.notes.map((n, i) => (i === idx ? { ...n, ...patch } : n)));
@@ -1220,7 +1305,10 @@ export default function PianoRoll(props: Props): JSX.Element {
       const note = props.clip.notes[idx]!;
       setDrag({
         kind: "resize",
-        noteIndices: [idx],
+        origins: [...selection()].map((index) => ({
+          index,
+          length: props.clip.notes[index]!.length_beats,
+        })),
         originLength: note.length_beats,
         pointerStartX: e.clientX,
       });
@@ -1312,10 +1400,15 @@ export default function PianoRoll(props: Props): JSX.Element {
       const newLength = e.altKey
         ? Math.max(1 / fineDenom(), fineSnap(d.originLength + dx))
         : Math.max(minLength(), snap(d.originLength + dx));
-      const want = new Set(d.noteIndices);
-      const notes = props.clip.notes.map((n, i) =>
-        want.has(i) ? { ...n, length_beats: newLength } : n,
-      );
+      const delta = newLength - d.originLength;
+      const floor = e.altKey ? 1 / fineDenom() : minLength();
+      const origins = new Map(d.origins.map((o) => [o.index, o.length]));
+      const notes = props.clip.notes.map((n, i) => {
+        const length = origins.get(i);
+        return length === undefined
+          ? n
+          : { ...n, length_beats: Math.max(floor, length + delta) };
+      });
       commitNotes(notes);
       // Resizing a note sets the length the *next* note inherits (FL).
       setLastLength(newLength);
@@ -1701,6 +1794,19 @@ export default function PianoRoll(props: Props): JSX.Element {
     );
     commitNotes(notes);
   }
+
+  createEffect(() => {
+    const count = selection().size;
+    props.onRegisterCommands?.([
+      { id: "roll-shape", label: "Shape note motion", group: "Notes", keywords: "pitch vibrato tremolo expression", run: () => setMotionOpen(true) },
+      { id: "roll-duplicate", label: "Duplicate selected notes", group: "Notes", shortcut: "⌘D", disabled: count === 0, run: duplicateSelectedNotes },
+      { id: "roll-delete", label: "Delete selected notes", group: "Notes", shortcut: "⌫", disabled: count === 0, run: deleteSelected },
+      { id: "roll-octave-up", label: "Octave up", group: "Notes", disabled: count === 0, run: () => nudgeSelected(0, 12) },
+      { id: "roll-octave-down", label: "Octave down", group: "Notes", disabled: count === 0, run: () => nudgeSelected(0, -12) },
+      { id: "roll-quantize", label: "Quantize selected notes", group: "Notes", disabled: count === 0, run: quantizeNotes },
+    ]);
+  });
+  onCleanup(() => props.onRegisterCommands?.(null));
 
   const clipTranspose = () => props.clip.transpose ?? 0;
   /** Set the clip's non-destructive pitch offset (clamped to ±4 octaves);
@@ -2133,9 +2239,12 @@ export default function PianoRoll(props: Props): JSX.Element {
       return;
     }
     if (e.key === "Escape") {
-      if (noteInspector()) {
+      if (motionOpen()) {
+        setMotionOpen(false);
+      } else if (noteInspector()) {
         setNoteInspector(null);
-      } else if (arpOpen() || colorOpen() || clipMenuOpen() || keyMenuOpen() || entryMenuOpen() || viewMenuOpen()) {
+      } else if (settingsOpen() || arpOpen() || colorOpen() || clipMenuOpen() || keyMenuOpen() || entryMenuOpen() || viewMenuOpen()) {
+        setSettingsOpen(false);
         setArpOpen(false);
         setColorOpen(false);
         closeHeaderMenus();
@@ -2333,18 +2442,22 @@ export default function PianoRoll(props: Props): JSX.Element {
   return (
     <div
       class="absolute inset-0 z-50 flex flex-col bg-(--color-bg)"
+      classList={{ "ring-2 ring-inset ring-(--color-accent-bright)": assetDragOver() }}
       role="dialog"
       aria-label="Piano roll"
+      onDragOver={onRollAssetDragOver}
+      onDragLeave={(event) => {
+        if (event.currentTarget === event.target) setAssetDragOver(false);
+      }}
+      onDrop={onRollAssetDrop}
+      onDragEnd={() => {
+        setAssetDragOver(false);
+        setGestureHoverIndex(null);
+      }}
     >
-      {/* Tier 1.1: linked-pattern banner — makes edit-once-update-all explicit
-          so note edits propagating to sibling clips is never a surprise. */}
       <Show when={(props.patternInstances ?? 0) > 1}>
         <div class="flex items-center gap-2 px-5 py-1 bg-(--color-accent)/15 border-b border-(--color-accent)/40 text-[11px] text-(--color-text-dim) shrink-0">
-          <span>🔗</span>
-          <span>
-            Shared pattern — edits here update{" "}
-            <span class="text-(--color-text) font-semibold">{props.patternInstances} linked clips</span>.
-          </span>
+          <span>🔗 {props.patternInstances} linked</span>
           <Show when={props.onMakeUnique}>
             <button
               class="ml-auto chip-button hover:chip-button-hover px-2"
@@ -2357,10 +2470,10 @@ export default function PianoRoll(props: Props): JSX.Element {
         </div>
       </Show>
       <header
-        class="flex items-center gap-3 px-5 bg-(--color-surface) border-b border-(--color-border-strong) shrink-0"
+        class="relative z-40 flex items-center gap-1 px-3 bg-(--color-surface) border-b border-(--color-border-strong) shrink-0"
         style={{ height: `${HEADER_HEIGHT}px` }}
       >
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex min-w-0 items-center gap-2">
           <div class="relative shrink-0">
             <button
               class="block w-3.5 h-3.5 rounded-sm border border-black/30 shadow-sm"
@@ -2403,33 +2516,19 @@ export default function PianoRoll(props: Props): JSX.Element {
               }
             />
           </h2>
-          <span class="text-xs text-(--color-text-muted) font-mono whitespace-nowrap">
-            {props.clip.notes.length} note{props.clip.notes.length === 1 ? "" : "s"}
-            <Show when={pitchRange()}>
-              {" "}· <span class="text-(--color-text)" title="lowest..highest pitch in this clip">{pitchRange()}</span>
-            </Show>
-            <Show when={selection().size > 0}>
-              {" "}
-              · <span class="text-(--color-accent-bright)">{selection().size} sel</span>
-            </Show>
-            <Show when={selectedChordName()}>
-              {" "}· <span
-                class="text-(--color-text)"
-                title="chord identified from the selected notes' pitches"
-              >{selectedChordName()}</span>
-            </Show>
-          </span>
+          <span class="sr-only">{props.clip.notes.length} notes · {pitchRange()}</span>
+          <Show when={selectedChordName()}><span class="text-[10px] text-(--color-accent-bright)">{selectedChordName()}</span></Show>
           <div class="relative shrink-0">
             <button
-              class="chip-button hover:chip-button-hover px-2 text-[10px]"
+              class="icon-button"
               classList={{
                 "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)":
                   clipTranspose() !== 0 || clipGain() < 1 || clipFadeIn() > 0 || clipFadeOut() > 0,
               }}
               onClick={() => toggleHeaderMenu(clipMenuOpen, setClipMenuOpen)}
-              title="clip overlay — transpose · gain · fades"
+              title="Clip settings — transpose · gain · fades" aria-label="Clip settings"
             >
-              Clip ▾
+              <UiIcon name="notes" size={16}/>
             </button>
             <Show when={clipMenuOpen()}>
               <div
@@ -2554,9 +2653,28 @@ export default function PianoRoll(props: Props): JSX.Element {
           </div>
         </div>
         <div class="ml-auto flex items-center gap-2 text-xs text-(--color-text-muted)">
-          <span class="hidden 2xl:inline">click adds · drag moves · ⌘-drag selects · ⌥-drag copies · ⌥ mid-drag = fine grid · right-drag erases · ⌥-right-drag auditions · ⌫ deletes · esc closes</span>
+          <Show when={motionOpen()}>
+            <section role="dialog" aria-label="Note motion" class="fixed right-4 top-28 z-80 w-[min(440px,calc(100vw-32px))] max-h-[calc(100vh-128px)] overflow-y-auto rounded-xl border border-(--color-border-strong) bg-(--color-panel) p-3 shadow-2xl"
+              onPointerDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") setMotionOpen(false); }}>
+              <header class="mb-3 flex items-center justify-between gap-3 text-[11px]">
+                <span class="font-medium">{selection().size || props.clip.notes.length} notes</span>
+                <button aria-label="Close note motion" class="icon-button" onClick={() => setMotionOpen(false)}><UiIcon name="close" size={15} /></button>
+              </header>
+              <NoteMotionControls
+                bpm={props.session?.bpm}
+                notes={props.clip.notes.filter((_, i) => selection().size === 0 || selection().has(i))}
+                onBeginEdit={props.onBeginNoteEdit}
+                onTransform={(edit) => commitNotes(props.clip.notes.map((note, i) => selection().size === 0 || selection().has(i) ? edit(note) : note))}
+              />
+              <Show when={props.onOpenMotion}>
+                <button class="mt-3 w-full rounded-md border border-(--color-border) px-3 py-2 text-[11px] hover:bg-(--color-panel-hi)"
+                  onClick={() => { setMotionOpen(false); props.onOpenMotion?.(); }}>Track motion →</button>
+              </Show>
+            </section>
+          </Show>
           <label class="flex items-center gap-1 font-mono">
-            <span class="text-[10px] uppercase tracking-wider">Grid</span>
+            <UiIcon name="grid" size={14} class="text-(--color-text-muted)" />
             <select
               class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
               value={props.gridSubdivisions}
@@ -2570,12 +2688,13 @@ export default function PianoRoll(props: Props): JSX.Element {
           <Show when={props.onTweakInstrument}>
             <div class="relative shrink-0">
               <button
-                class="chip-button hover:chip-button-hover px-2"
+                class="icon-button"
                 classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": soundOpen() }}
                 onClick={() => setSoundOpen((v) => !v)}
-                title="sculpt this track's sound — waveform, filter, envelope — without leaving the melody"
+                aria-label="Sound controls"
+                title="Sound controls"
               >
-                Sound
+                <UiIcon name="sound" size={16} />
               </button>
               <Show when={soundOpen()}>
                 <div
@@ -2586,15 +2705,42 @@ export default function PianoRoll(props: Props): JSX.Element {
                     {props.instrument ? "sculpt · drag the shapes" : "no sculptable sound"}
                   </div>
                   <SynthShape expression={props.instrument ?? ""} onChange={props.onTweakInstrument} />
-                  <div class="font-mono text-[10px] text-(--color-text-dim) max-w-[300px] break-all">{props.instrument}</div>
                 </div>
               </Show>
             </div>
           </Show>
+          <div class="relative shrink-0">
+            <button
+              class="icon-button"
+              classList={{ "bg-(--color-accent) text-[#18130a]": settingsOpen() }}
+              aria-label="Piano roll settings"
+              aria-expanded={settingsOpen()}
+              title="Piano roll settings"
+              onClick={() => {
+                setSettingsOpen((open) => !open);
+                closeHeaderMenus();
+              }}
+            >
+              <UiIcon name="settings" size={16} />
+            </button>
+            <Show when={settingsOpen()}>
+              <section
+                role="dialog"
+                aria-label="Piano roll settings"
+                class="absolute right-0 top-full mt-1 z-40 w-44 rounded-lg border border-(--color-border-strong) bg-(--color-surface) p-1.5 shadow-2xl"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <button class="chip-button hover:chip-button-hover w-full px-2 text-left" onClick={() => { setSettingsOpen(false); toggleHeaderMenu(keyMenuOpen, setKeyMenuOpen); }}>Key & scale</button>
+                <button class="chip-button hover:chip-button-hover w-full px-2 text-left" onClick={() => { setSettingsOpen(false); toggleHeaderMenu(entryMenuOpen, setEntryMenuOpen); }}>Entry</button>
+                <button class="chip-button hover:chip-button-hover w-full px-2 text-left" onClick={() => { setSettingsOpen(false); toggleHeaderMenu(viewMenuOpen, setViewMenuOpen); }}>View</button>
+                <button class="chip-button hover:chip-button-hover w-full px-2 text-left" onClick={() => { setSettingsOpen(false); setArpOpen(true); }}>Note tools</button>
+              </section>
+            </Show>
+          </div>
           {/* Key / scale — grouped (sprint 590). */}
           <div class="relative shrink-0">
             <button
-              class="chip-button hover:chip-button-hover px-2"
+              class="hidden"
               classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": scaleOn() || chordOn() }}
               onClick={() => toggleHeaderMenu(keyMenuOpen, setKeyMenuOpen)}
               title="key — scale root, scale and chord stamp"
@@ -2647,7 +2793,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           {/* Entry modes — grouped (sprint 590). */}
           <div class="relative shrink-0">
             <button
-              class="chip-button hover:chip-button-hover px-2"
+              class="hidden"
               classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": stepMode() || stepEntry() || musicalTyping() }}
               onClick={() => toggleHeaderMenu(entryMenuOpen, setEntryMenuOpen)}
               title="note entry — step mode, step entry, musical typing"
@@ -2701,7 +2847,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           {/* View toggles — grouped (sprint 590). */}
           <div class="relative shrink-0">
             <button
-              class="chip-button hover:chip-button-hover px-2"
+              class="hidden"
               classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": pcColors() || !showGhosts() || !!props.drumView }}
               onClick={() => toggleHeaderMenu(viewMenuOpen, setViewMenuOpen)}
               title="view — frame, drum lanes, pitch-class colours, ghost notes"
@@ -2759,7 +2905,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         </div>
         <div class="relative">
           <button
-            class="chip-button hover:chip-button-hover"
+            class="hidden"
             classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": arpOpen() }}
             onClick={() => setArpOpen((v) => !v)}
             title="note transforms — quantize, humanize, legato, strum, arpeggiate, …"
@@ -2924,7 +3070,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           </Show>
         </div>
         <button
-          class="chip-button hover:chip-button-hover"
+          class="icon-button"
           classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": looping() }}
           onClick={toggleLoop}
           title={
@@ -2932,34 +3078,47 @@ export default function PianoRoll(props: Props): JSX.Element {
               ? "stop tiling the clip's content across its length"
               : "tile the clip's content (rounded to a whole bar) across its length"
           }
+          aria-label={looping() ? "Disable clip loop" : "Enable clip loop"}
         >
-          Loop
+          <UiIcon name="loop" size={16} />
         </button>
         <Show when={props.onStepClip}>
           <button
-            class="chip-button hover:chip-button-hover"
+            class="icon-button"
             disabled={!props.hasPrevClip}
             onClick={() => props.onStepClip?.(-1)}
             title="open the previous clip on this track (Shift-Tab from the arrangement also works)"
+            aria-label="Previous clip"
           >
-            ◀
+            <UiIcon name="chevronLeft" size={16} />
           </button>
           <button
-            class="chip-button hover:chip-button-hover"
+            class="icon-button"
             disabled={!props.hasNextClip}
             onClick={() => props.onStepClip?.(1)}
             title="open the next clip on this track (Tab from the arrangement also works)"
+            aria-label="Next clip"
           >
-            ▶
+            <UiIcon name="chevronRight" size={16} />
           </button>
         </Show>
         <button
-          class="chip-button hover:chip-button-hover"
+          class="icon-button"
           onClick={props.onClose}
+          aria-label="Close piano roll"
+          title="Close piano roll"
         >
-          Close
+          <UiIcon name="close" size={16} />
         </button>
       </header>
+
+      <NoteGestureDock
+        onApply={applyGestureClick}
+        onOpenControls={() => setMotionOpen(true)}
+        onOpenTrackMotion={props.onOpenMotion}
+        onGestureHoverAt={hoverGestureAt}
+        onGestureDropAt={dropGestureAt}
+      />
 
       <div class="flex-1 min-h-0 flex overflow-hidden">
         <div class="flex flex-col">
@@ -3112,7 +3271,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             <For each={minorSnaps()}>
               {(b) => (
                 <div
-                  class="absolute top-0 bottom-0 w-px bg-white/[0.02] pointer-events-none"
+                  class="absolute top-0 bottom-0 w-px bg-white/[0.01] pointer-events-none"
                   style={{ left: `${b * props.pixelsPerBeat}px` }}
                 />
               )}
@@ -3151,6 +3310,10 @@ export default function PianoRoll(props: Props): JSX.Element {
                   onDoubleClick={(e) => onNoteDoubleClick(e, idx())}
                   onContextMenu={(e) => onNoteContextMenu(e, idx())}
                   onWheel={(e) => onNoteWheel(e, idx())}
+                  onGestureDrop={applyGestureDrop}
+                  gestureHovered={gestureHoverIndex() === idx()}
+                  onGestureHover={(hovered) => setGestureHoverIndex(hovered ? idx() : null)}
+                  index={idx()}
                 />
               )}
             </For>
@@ -3224,6 +3387,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                 matching FL's "swap the bottom lane" idiom. */}
             <div
               class="absolute top-1 left-2 z-30 flex items-center gap-1 text-[9px] uppercase tracking-wider text-(--color-text-muted) font-mono"
+              title="Shift-drag a lane to draw a ramp"
               onPointerDown={(e) => e.stopPropagation()}
             >
               <select
@@ -3267,7 +3431,6 @@ export default function PianoRoll(props: Props): JSX.Element {
                   onBlur={() => setNewAttrName(null)}
                 />
               </Show>
-              <span class="normal-case pointer-events-none">· shift-drag = ramp</span>
             </div>
             {/* Pan lane: a centre reference line at mid-strip (0 = centre). */}
             <Show when={expressionLane().kind === "pan"}>
@@ -3440,6 +3603,10 @@ interface PianoNoteProps {
   /** Wheel-event fan-out — PianoRoll uses Alt+wheel for per-note velocity
    *  fine-adjust. Skipped when undefined so plain-wheel scroll still works. */
   onWheel?: (e: WheelEvent) => void;
+  onGestureDrop?: (gesture: NoteGesture, index: number) => void;
+  gestureHovered?: boolean;
+  onGestureHover?: (hovered: boolean) => void;
+  index?: number;
 }
 
 function PianoNote(props: PianoNoteProps): JSX.Element {
@@ -3470,8 +3637,12 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       const cycles = expressions.vibrato?.rate.kind === "beats"
         ? Math.max(1, Math.min(16, props.note.length_beats / Math.max(1 / 64, expressions.vibrato.rate.value)))
         : Math.max(1, Math.min(16, (expressions.vibrato?.rate.value ?? 1) * props.note.length_beats / 2));
-      const pitch = bend + Math.sin(t * cycles * Math.PI * 2) * vibratoDepth / 100;
-      const y = 8 - Math.max(-12, Math.min(12, pitch)) / 12 * 5.5;
+      // This is a compact gesture signature, not a semitone axis: magnify
+      // cents of vibrato so subtle musical movement remains visible on a note.
+      const bendOffset = Math.max(-12, Math.min(12, bend)) / 12 * 4;
+      const vibratoOffset = Math.sin(t * cycles * Math.PI * 2)
+        * Math.sqrt(Math.max(0, Math.min(1, vibratoDepth / 50))) * 3.5;
+      const y = Math.max(1.5, Math.min(14.5, 8 - bendOffset - vibratoOffset));
       return `${i === 0 ? "M" : "L"} ${t * 100} ${y}`;
     }).join(" ");
     const tremoloPath = expressions.tremolo
@@ -3489,6 +3660,7 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
   return (
     <div
       class="absolute rounded-sm overflow-hidden flex shadow-[0_1px_2px_rgba(0,0,0,0.4)]"
+      data-note-index={props.index}
       classList={{
         "ring-2 ring-(--color-accent-bright)": props.selected,
         // Playing notes get an outer glow ring — `ring-offset` would clip
@@ -3506,6 +3678,9 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
         ...(props.note.muted
           ? { outline: "1px dashed rgba(255,255,255,0.6)", "outline-offset": "-2px" }
           : {}),
+        ...(props.gestureHovered
+          ? { outline: "2px solid var(--color-accent-bright)", "outline-offset": "-2px" }
+          : {}),
       }}
       title={
         props.note.muted
@@ -3516,6 +3691,26 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       onDblClick={(e) => props.onDoubleClick(e)}
       onContextMenu={(e) => props.onContextMenu(e)}
       onWheel={(e) => props.onWheel?.(e)}
+      onDragOver={(event) => {
+        if (!event.dataTransfer?.types.includes(NOTE_GESTURE_MIME)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = "copy";
+        props.onGestureHover?.(true);
+      }}
+      onDragLeave={(event) => {
+        const next = event.relatedTarget as Node | null;
+        if (!next || !event.currentTarget.contains(next)) props.onGestureHover?.(false);
+      }}
+      onDrop={(event) => {
+        props.onGestureHover?.(false);
+        const gesture = event.dataTransfer?.getData(NOTE_GESTURE_MIME) as NoteGesture;
+        if (!gesture || !props.onGestureDrop || props.index === undefined) return;
+        if (!(["vibrato", "tremolo", "rise", "fall"] as const).includes(gesture)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        props.onGestureDrop(gesture, props.index);
+      }}
     >
       <div class="flex-1 bg-gradient-to-b from-white/15 to-black/20 pointer-events-none" />
       <Show when={noteMotion()} keyed>

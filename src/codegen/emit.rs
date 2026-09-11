@@ -215,9 +215,14 @@ impl Compiler {
             }
 
             DefKind::Ctx { value, .. } => {
-                // Context variables - compile value and define globally
+                // Keep the global binding available to expressions, and also
+                // establish the musical context for declarations (including
+                // envelope duration literals) that follow it.
                 self.compile_expr(&value.node, line)?;
                 let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::Dup as u8, line);
+                self.emit_byte(OpCode::SetContext as u8, line);
+                self.emit_u16(name_idx, line);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);
                 self.emit_u16(name_idx, line);
                 self.def_slots

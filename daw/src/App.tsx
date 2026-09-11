@@ -115,6 +115,9 @@ import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import InstrumentLibrary from "./components/InstrumentLibrary";
 import EffectRack from "./components/EffectRack";
+import MotionPanel from "./components/MotionPanel";
+import CommandPalette, { type Command } from "./components/CommandPalette";
+import { transformTrackNotes } from "./noteMotion";
 import MacroPanel from "./components/MacroPanel";
 import {
   applyMacro,
@@ -295,6 +298,16 @@ export default function App() {
   const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
+  const [motionTarget, setMotionTarget] = createSignal<{ trackId: number; clipIds: Set<number>; selected: boolean } | null>(null);
+
+  function openMotion(trackId: number, clipId?: number) {
+    const track = session()?.tracks.find((t) => t.id === trackId);
+    if (!track) return;
+    const selected = clipId != null ? track.clips.filter((c) => c.id === clipId)
+      : track.clips.filter((c) => selectedClipIds().has(c.id));
+    setMotionTarget({ trackId, clipIds: new Set((selected.length ? selected : track.clips).map((c) => c.id)), selected: selected.length > 0 });
+    setEffectRackTrackId(null);
+  }
   /** Track whose macro-knob panel is open (sprint 571), or null. */
   const [macroPanelTrackId, setMacroPanelTrackId] = createSignal<number | null>(null);
   /** MIDI CC learn (sprint 579): the macro index currently listening for the
@@ -1121,6 +1134,19 @@ export default function App() {
   /** Which bus's FX chain is open in the shared EffectRack (Tier 3.1), or null. */
   const [busRackId, setBusRackId] = createSignal<number | null>(null);
   const [showClipFinder, setShowClipFinder] = createSignal(false);
+  const [showCommands, setShowCommands] = createSignal(false);
+  // Register before asynchronous startup; commands also work inside editors.
+  onMount(() => {
+    const commandShortcut = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setShowCommands((open) => !open);
+    };
+    window.addEventListener("keydown", commandShortcut, true);
+    onCleanup(() => window.removeEventListener("keydown", commandShortcut, true));
+  });
+  const [noteCommands, setNoteCommands] = createSignal<Command[]>([]);
   const [showPatternManager, setShowPatternManager] = createSignal(false);
   const [followPlayhead, setFollowPlayhead] = createSignal(true);
   // Arrangement-only view filter — when true, muted tracks are hidden from
@@ -1607,6 +1633,7 @@ export default function App() {
       clearTrackSelection();
       setLibraryTrackId(null);
       setEffectRackTrackId(null);
+      setMotionTarget(null);
       setMacroPanelTrackId(null);
       setEditingClipId(null);
       setShowBrowser(false);
@@ -1836,6 +1863,11 @@ export default function App() {
         return;
       }
       if (e.key === "Escape") {
+        if (motionTarget()) {
+          e.stopImmediatePropagation();
+          setMotionTarget(null);
+          return;
+        }
         // Esc is owned by the piano roll when it's open; closes the mixer if
         // it's up; clears a clip selection; then a track selection; otherwise
         // stops the transport. (Clip first since it's the most recent gesture
@@ -1893,10 +1925,9 @@ export default function App() {
           return;
         }
       }
-      if (mod && (e.key === "f" || e.key === "F" || e.key === "k" || e.key === "K")) {
-        // ⌘F / ⌘K opens the clip-finder overlay — fuzzy-jump to any clip in
-        // the session. ⌘K is the common "command palette" alias many users
-        // reach for. Closed by Esc / Enter from inside the overlay.
+      if (mod && (e.key === "f" || e.key === "F")) {
+        // ⌘F opens the clip-finder overlay — fuzzy-jump to any clip in
+        // the session. Closed by Esc / Enter from inside the overlay.
         // Suppressed while the piano roll is open so its own search-style
         // gestures aren't intercepted.
         if (editingClipId() == null) {
@@ -2627,6 +2658,7 @@ export default function App() {
     clearTrackSelection();
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
+    setMotionTarget(null);
     setMacroPanelTrackId(null);
     setEditingClipId(null);
     await restoreLoopFromSession(next);
@@ -2645,6 +2677,7 @@ export default function App() {
     clearTrackSelection();
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
+    setMotionTarget(null);
     setEditingClipId(null);
     setShowBrowser(false);
     setShowMixer(false);
@@ -2664,6 +2697,7 @@ export default function App() {
     clearTrackSelection();
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
+    setMotionTarget(null);
     setEditingClipId(null);
     setShowBrowser(false);
     setShowMixer(false);
@@ -2687,6 +2721,7 @@ export default function App() {
     clearTrackSelection();
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
+    setMotionTarget(null);
     setShowSource(false);
     await transport.stop();
     await restoreLoopFromSession(result.session);
@@ -2712,6 +2747,7 @@ export default function App() {
       clearTrackSelection();
       setLibraryTrackId(null);
       setEffectRackTrackId(null);
+      setMotionTarget(null);
       setShowSource(false);
       await transport.stop();
       await restoreLoopFromSession(result.session);
@@ -4387,10 +4423,10 @@ export default function App() {
     }
   }
 
-  function handleStartInstrument() {
+  function handleStartInstrument(expression?: string) {
     const current = session();
     if (!current) return;
-    const started = startInstrumentSketch(current, DEFAULT_INSTRUMENTS[0]!);
+    const started = startInstrumentSketch(current, expression ?? DEFAULT_INSTRUMENTS[0]!);
     history.beginTransaction();
     setSession(started.session);
     handleSelectTrack(started.trackId, false, false);
@@ -5462,6 +5498,7 @@ export default function App() {
       if (trackSelectAnchor != null && idSet.has(trackSelectAnchor)) trackSelectAnchor = null;
       if (libraryTrackId() != null && idSet.has(libraryTrackId()!)) setLibraryTrackId(null);
       if (effectRackTrackId() != null && idSet.has(effectRackTrackId()!)) setEffectRackTrackId(null);
+      if (motionTarget() && idSet.has(motionTarget()!.trackId)) setMotionTarget(null);
       if (macroPanelTrackId() != null && idSet.has(macroPanelTrackId()!)) setMacroPanelTrackId(null);
       return next;
     });
@@ -5552,32 +5589,33 @@ export default function App() {
     history.beginTransaction();
     const sorted = points.slice().sort((a, b) => a.beat - b.beat);
     const fxMatch = /^fx:(\d+):(\d+)$/.exec(param);
-    setSession((s) =>
-      s
-        ? {
-            ...s,
-            tracks: s.tracks.map((t) => {
-              if (t.id !== trackId) return t;
-              if (fxMatch) {
-                const ei = Number(fxMatch[1]);
-                const pj = Number(fxMatch[2]);
-                const effects = (t.effects ?? []).map((fx, i) => {
-                  if (i !== ei) return fx;
-                  const pa: Record<number, AutoPoint[]> = { ...(fx.param_automation ?? {}) };
-                  if (points.length === 0) delete pa[pj];
-                  else pa[pj] = sorted;
-                  return { ...fx, param_automation: Object.keys(pa).length ? pa : undefined };
-                });
-                return { ...t, effects };
-              }
-              const auto: Record<string, AutoPoint[]> = { ...(t.automation ?? {}) };
-              if (points.length === 0) delete auto[param];
-              else auto[param] = sorted;
-              return { ...t, automation: Object.keys(auto).length ? auto : undefined };
-            }),
-          }
-        : s,
-    );
+    setSession((s) => {
+      if (!s) return s;
+      const target = s.tracks.find((t) => t.id === trackId);
+      if (!target) return s;
+      if (fxMatch) {
+        const ei = Number(fxMatch[1]);
+        const pj = Number(fxMatch[2]);
+        const effects = (target.effects ?? []).map((fx, i) => {
+          if (i !== ei) return fx;
+          const pa: Record<number, AutoPoint[]> = { ...(fx.param_automation ?? {}) };
+          if (points.length === 0) delete pa[pj];
+          else pa[pj] = sorted;
+          return { ...fx, param_automation: Object.keys(pa).length ? pa : undefined };
+        });
+        // Effect chains are shared state: automation must update the canonical
+        // chain and every denormalised track cache, just like a static FX edit.
+        return applyTrackEffects(s, trackId, effects);
+      }
+      const tracks = s.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const auto: Record<string, AutoPoint[]> = { ...(t.automation ?? {}) };
+        if (points.length === 0) delete auto[param];
+        else auto[param] = sorted;
+        return { ...t, automation: Object.keys(auto).length ? auto : undefined };
+      });
+      return { ...s, tracks };
+    });
   }
 
   /** Start automating an effect's parameter: seed a flat 2-point curve at its
@@ -5592,23 +5630,24 @@ export default function App() {
     const seed = fx.params[paramIdx] ?? 0;
     const end = Math.max(beatsPerBar(), sessionLengthBeats(s));
     const already = (fx.param_automation?.[paramIdx]?.length ?? 0) >= 2;
-    setSession((cur) =>
-      cur
-        ? {
-            ...cur,
-            tracks: cur.tracks.map((t) => {
-              if (t.id !== trackId) return t;
-              const effects = (t.effects ?? []).map((e, i) => {
-                if (i !== effectIdx || already) return e;
-                const pa: Record<number, AutoPoint[]> = { ...(e.param_automation ?? {}) };
-                pa[paramIdx] = [{ beat: 0, value: seed }, { beat: end, value: seed }];
-                return { ...e, param_automation: pa };
-              });
-              return { ...t, effects, automation_view: `fx:${effectIdx}:${paramIdx}` };
-            }),
-          }
-        : cur,
-    );
+    setSession((cur) => {
+      if (!cur) return cur;
+      const target = cur.tracks.find((t) => t.id === trackId);
+      if (!target) return cur;
+      const effects = (target.effects ?? []).map((e, i) => {
+        if (i !== effectIdx || already) return e;
+        const pa: Record<number, AutoPoint[]> = { ...(e.param_automation ?? {}) };
+        pa[paramIdx] = [{ beat: 0, value: seed }, { beat: end, value: seed }];
+        return { ...e, param_automation: pa };
+      });
+      const next = applyTrackEffects(cur, trackId, effects);
+      return {
+        ...next,
+        tracks: next.tracks.map((t) =>
+          t.id === trackId ? { ...t, automation_view: `fx:${effectIdx}:${paramIdx}` } : t,
+        ),
+      };
+    });
     setEffectRackTrackId(null);
   }
 
@@ -6433,6 +6472,8 @@ export default function App() {
     const eid = editingClipId();
     if (eid != null && ids.has(eid)) setEditingClipId(null);
     setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => !ids.has(id))));
+    const target = motionTarget();
+    if (target && [...target.clipIds].some((id) => ids.has(id))) setMotionTarget(null);
   }
 
   function handleRemoveSelectedClips() {
@@ -7017,9 +7058,79 @@ export default function App() {
     setSession((s) => (s ? { ...s, [key]: trimmed === "" ? undefined : value } : s));
   }
 
+  function dropEffectOnTrack(trackId: number, kind: string) {
+    const track = session()?.tracks.find((item) => item.id === trackId);
+    const def = effectDef(kind);
+    if (!track || !def) return;
+    handleEffectsChainChange(trackId, [...(track.effects ?? []), { kind: def.kind, params: def.params.map((param) => param.default) }]);
+  }
+
+  function dropChainOnTrack(trackId: number, json: string) {
+    const track = session()?.tracks.find((item) => item.id === trackId);
+    if (!track) return;
+    try {
+      const chain = JSON.parse(json) as EffectSpec[];
+      if (!Array.isArray(chain) || !chain.every((fx) => fx && typeof fx.kind === "string" && Array.isArray(fx.params) && fx.params.every(Number.isFinite))) return;
+      handleEffectsChainChange(trackId, [...(track.effects ?? []), ...chain]);
+    } catch { /* Ignore malformed drag payloads. */ }
+  }
+
+  function dropPatternOnClip(clipId: number, json: string) {
+    try {
+      const pattern = JSON.parse(json) as UserPattern;
+      if (!pattern || !Array.isArray(pattern.notes) || !pattern.notes.every((note) => note && [note.pitch, note.start_beats, note.length_beats, note.velocity].every(Number.isFinite))) return;
+      selectClips([clipId]);
+      handleApplyPatternToSelectedClips(pattern, false);
+    } catch { /* Ignore malformed drag payloads. */ }
+  }
+
+  function workspaceCommands(): Command[] {
+    const s = session();
+    const edited = editingClipInfo();
+    const selected = s?.tracks.filter((track) => selectedTrackIds().has(track.id) && !track.is_group) ?? [];
+    const clipTracks = s?.tracks.filter((track) => track.clips.some((clip) => selectedClipIds().has(clip.id))) ?? [];
+    const track = edited ? s?.tracks[edited.trackIdx]
+      : clipTracks.length === 1 ? clipTracks[0]
+      : selected.length === 1 ? selected[0] : undefined;
+    const clipSelected = selectedClipIds().size > 0;
+    const structuralEdit = recording() || countingIn();
+    const items: Command[] = [
+      ...noteCommands(),
+      { id: "sound", label: "Choose a sound", group: "Selection", keywords: "instrument preset synth", disabled: !track, run: () => { if (track) { setBrowserTargetTrackId(track.id); openBrowserSidebar(); } } },
+      { id: "motion", label: "Shape motion", group: "Selection", keywords: "automate automation vibrato tremolo filter sweep delay drive expression", disabled: !track, run: () => { if (track) openMotion(track.id, edited?.clip.id); } },
+      { id: "effects", label: "Open effects", group: "Selection", keywords: "fx rack reverb compressor", disabled: !track, run: () => { if (track) setEffectRackTrackId(track.id); } },
+      { id: "edit-notes", label: "Edit notes", group: "Selection", disabled: editingClipId() != null || soleSelectedClipId() == null, run: () => { const id = soleSelectedClipId(); if (id != null) handleOpenClip(id); } },
+      { id: "loop-selection", label: "Loop selection", group: "Selection", shortcut: "⇧L", disabled: !clipSelected, run: handleLoopSelection },
+      { id: "duplicate-clips", label: "Duplicate clips", group: "Selection", shortcut: "⌘D", disabled: !clipSelected || editingClipId() != null || structuralEdit, run: handleDuplicateSelectedClips },
+      { id: "quantize-clips", label: "Quantize clips to 1/16", group: "Selection", keywords: "timing snap notes", disabled: !clipSelected || editingClipId() != null, run: () => handleQuantizeSelectedClips(4) },
+      { id: "duplicate-tracks", label: "Duplicate tracks", group: "Selection", disabled: selected.length === 0 || structuralEdit, run: handleDuplicateSelectedTracks },
+      { id: "group", label: "Group tracks", group: "Selection", shortcut: "⌘G", disabled: selected.length === 0 || structuralEdit, run: handleGroupSelectedTracks },
+      { id: "instrument", label: "Add instrument", group: "Create", keywords: "synth keys melody", disabled: structuralEdit, run: handleAddTrack },
+      { id: "sample", label: "Add sample", group: "Create", keywords: "wav audio file", disabled: structuralEdit, run: () => void handleAddSampleTrack() },
+      { id: "drums", label: "Program drums", group: "Create", keywords: "beat kit rhythm", disabled: structuralEdit, run: handleAddDrumTrack },
+      { id: "audio", label: "Record audio", group: "Create", keywords: "microphone vocal", disabled: structuralEdit, run: handleAddAudioTrack },
+      { id: "play", label: transport.state() === "playing" ? "Stop playback" : "Play", group: "Transport", shortcut: "Space", run: () => void handlePlayStop() },
+      { id: "undo", label: "Undo", group: "Edit", shortcut: "⌘Z", disabled: !history.canUndo() || structuralEdit, run: history.undo },
+      { id: "redo", label: "Redo", group: "Edit", shortcut: "⌘⇧Z", disabled: !history.canRedo() || structuralEdit, run: history.redo },
+      { id: "find-clip", label: "Find a clip", group: "Navigate", shortcut: "⌘F", run: () => setShowClipFinder(true) },
+      { id: "browser", label: "Sounds", group: "View", shortcut: "B", keywords: "browser presets samples effects", run: toggleBrowserSidebar },
+      { id: "mixer", label: "Mixer", group: "View", shortcut: "⇧M", run: () => setShowMixer((open) => !open) },
+      { id: "source", label: "Source editor", group: "View", shortcut: "⌘⇧L", keywords: "code lovelace dsl", run: toggleSourceWorkspace },
+      { id: "buses", label: "Routing & buses", group: "View", keywords: "send sidechain mixing", run: () => setShowBuses(true) },
+      { id: "sections", label: "Sections", group: "View", keywords: "song verse chorus", run: () => setShowSections(true) },
+      { id: "save", label: "Save project", group: "Project", shortcut: "⌘S", run: () => void handleSave() },
+      { id: "open", label: "Open project", group: "Project", shortcut: "⌘O", run: () => void handleOpen() },
+      { id: "bounce", label: "Bounce to WAV", group: "Export", shortcut: "⌘B", keywords: "render audio", run: () => void handleBounce() },
+      { id: "stems", label: "Export stems", group: "Export", run: () => void handleExportStems() },
+      { id: "shortcuts", label: "Keyboard shortcuts", group: "Help", shortcut: "?", run: () => setShowShortcuts(true) },
+    ];
+    return items;
+  }
+
   return (
     <main class="h-screen w-screen flex flex-col bg-(--color-bg) text-(--color-text) overflow-hidden">
       <Header
+        onShowCommands={() => setShowCommands(true)}
         projectName={projectName()}
         isDirty={hasUnsavedWork()}
         bounceStatus={bounceStatus()}
@@ -7047,6 +7158,9 @@ export default function App() {
         sourceOpen={showSource()}
         onToggleSource={toggleSourceWorkspace}
       />
+      <Show when={showCommands()}>
+        <CommandPalette commands={workspaceCommands()} onClose={() => setShowCommands(false)} />
+      </Show>
       <TransportBar
         state={transport.state()}
         positionBeats={transport.positionBeats(bpm())}
@@ -7130,7 +7244,7 @@ export default function App() {
         automationWrite={autoWrite()}
         onToggleAutomationWrite={toggleAutoWrite}
       />
-      <Show when={session()?.tracks.length ? session() : null}>
+      <Show when={editingClipId() == null && session()?.tracks.length ? session() : null}>
         {(current) => (
           <SelectionBar
             tracks={current().tracks}
@@ -7147,6 +7261,7 @@ export default function App() {
               openBrowserSidebar();
             }}
             onOpenEffects={(trackId) => setEffectRackTrackId(trackId)}
+            onOpenMotion={openMotion}
             onToggleRecordArm={handleToggleRecordArm}
             onToggleTrackMute={handleToggleMute}
             onToggleTrackSolo={handleToggleSolo}
@@ -7163,6 +7278,44 @@ export default function App() {
             onResetTrackProperties={handleResetSelectedTrackProperties}
           />
         )}
+      </Show>
+
+      <Show when={motionTarget()} keyed>
+        {(target) => {
+          const track = () => session()?.tracks.find((t) => t.id === target.trackId);
+          const clips = () => track()?.clips.filter((c) => target.clipIds.has(c.id)) ?? [];
+          const start = () => clips().length ? Math.min(...clips().map((c) => c.start_bars * beatsPerBar())) : 0;
+          const end = () => Math.max(start() + beatsPerBar(), ...clips().map((c) => (c.start_bars + c.length_bars) * beatsPerBar()));
+          return (
+            <Show when={track()}>
+              <MotionPanel
+                track={track()!}
+                notes={clips().filter((c) => !c.audio).flatMap((c) => c.notes)}
+                scopeLabel={`${target.selected ? "Selected clips" : "All clips on this track"}${clips().some((c) => c.pattern_id != null) ? " · linked patterns update together" : ""}`}
+                phraseStart={start()} phraseEnd={end()}
+                songBeats={Math.max(end(), session() ? sessionLengthBeats(session()!) : beatsPerBar())}
+                beatsPerBar={beatsPerBar()} bpm={bpm()}
+                trackColor={resolveTrackColor(session()?.tracks.findIndex((t) => t.id === target.trackId) ?? 0)}
+                onChangeEffects={(effects) => setTrackEffects(target.trackId, effects)}
+                onTransformNotes={(edit) => setSession((s) => s ? transformTrackNotes(s, target.trackId, target.clipIds, edit) : s)}
+                onBeginEdit={() => history.beginTransaction()}
+                onClose={() => setMotionTarget(null)}
+                onShowAutomation={(ei, pi) => { handleAutomateParam(target.trackId, ei, pi); setMotionTarget(null); }}
+                onPlay={async () => {
+                  if (transport.state() === "playing") {
+                    await transport.stop();
+                    return;
+                  }
+                  await transport.setLoopRegion(start(), end(), bpm());
+                  await transport.seek(start(), bpm());
+                  const current = session();
+                  if (current) await transport.play(current);
+                }}
+                isPlaying={transport.state() === "playing"}
+              />
+            </Show>
+          );
+        }}
       </Show>
 
       <Show when={transport.error()}>
@@ -7245,7 +7398,8 @@ export default function App() {
                 when={s().tracks.length > 0}
                 fallback={
                   <StartWorkspace
-                    onAddInstrument={handleStartInstrument}
+                    onAddInstrument={() => handleStartInstrument()}
+                    onDropInstrument={handleStartInstrument}
                     onAddSample={() => void handleAddSampleTrack()}
                     onAddDrums={handleAddDrumTrack}
                     onAddAudio={handleAddAudioTrack}
@@ -7348,20 +7502,7 @@ export default function App() {
                 onIsolateTrack={handleIsolateTrack}
                 onBounceTrack={handleBounceTrack}
                 onDuplicateTrackAsTemplate={handleDuplicateTrackAsTemplate}
-                onDropPattern={(clipId, patternJson) => {
-                  // Treat the drop as a select-then-apply: the dropped clip
-                  // becomes the (sole) selection, then the pattern overwrites
-                  // its notes. Length is preserved by default — Alt-drop
-                  // (caller-side, future) could be wired to resize.
-                  try {
-                    const p = JSON.parse(patternJson) as UserPattern;
-                    if (!p || !Array.isArray(p.notes)) return;
-                    selectClips([clipId]);
-                    handleApplyPatternToSelectedClips(p, false);
-                  } catch {
-                    // bad JSON — silent
-                  }
-                }}
+                onDropPattern={dropPatternOnClip}
                 onChangeTrackNotes={(trackId, notes) => {
                   history.beginTransaction();
                   setSession((cur) =>
@@ -7468,30 +7609,8 @@ export default function App() {
                     return next;
                   });
                 }}
-                onDropEffect={(trackId, kind) => {
-                  const t = session()?.tracks.find((tt) => tt.id === trackId);
-                  if (!t) return;
-                  const def = effectDef(kind);
-                  if (!def) return;
-                  handleEffectsChainChange(trackId, [
-                    ...(t.effects ?? []),
-                    { kind: def.kind, params: def.params.map((p) => p.default) },
-                  ]);
-                }}
-                onDropEffectChain={(trackId, json) => {
-                  const t = session()?.tracks.find((tt) => tt.id === trackId);
-                  if (!t) return;
-                  try {
-                    const chain = JSON.parse(json) as EffectSpec[];
-                    if (!Array.isArray(chain)) return;
-                    handleEffectsChainChange(trackId, [
-                      ...(t.effects ?? []),
-                      ...chain,
-                    ]);
-                  } catch {
-                    // Bad JSON on the wire — ignore.
-                  }
-                }}
+                onDropEffect={dropEffectOnTrack}
+                onDropEffectChain={dropChainOnTrack}
                 onCreateClipAt={handleCreateClipAt}
                 clipSnapBars={clipSnapBars()}
                 onChangeSnap={setClipSnapBars}
@@ -7507,6 +7626,20 @@ export default function App() {
               <Show when={editingClipInfo()}>
                 {(info) => (
                   <PianoRoll
+                    onRegisterCommands={(commands) => setNoteCommands(commands ?? [])}
+                    onDropInstrument={(expression) => {
+                      const track = session()?.tracks[info().trackIdx];
+                      if (track) handleChangeInstrument(track.id, expression);
+                    }}
+                    onDropEffect={(kind) => {
+                      const track = session()?.tracks[info().trackIdx];
+                      if (track) dropEffectOnTrack(track.id, kind);
+                    }}
+                    onDropEffectChain={(json) => {
+                      const track = session()?.tracks[info().trackIdx];
+                      if (track) dropChainOnTrack(track.id, json);
+                    }}
+                    onDropPattern={(json) => dropPatternOnClip(info().clip.id, json)}
                     clip={info().clip}
                     beatsPerBar={beatsPerBar()}
                     pixelsPerBeat={pixelsPerBeat()}
@@ -7514,6 +7647,11 @@ export default function App() {
                     instrument={session()?.tracks[info().trackIdx]?.instrument}
                     session={session() ?? undefined}
                     trackId={session()?.tracks[info().trackIdx]?.id}
+                    onBeginNoteEdit={() => history.beginTransaction()}
+                    onOpenMotion={() => {
+                      const id = session()?.tracks[info().trackIdx]?.id;
+                      if (id != null) openMotion(id, info().clip.id);
+                    }}
                     onTweakInstrument={(expr) => {
                       const id = session()?.tracks[info().trackIdx]?.id;
                       if (id != null) handleTweakInstrument(id, expr);
@@ -7987,11 +8125,11 @@ export default function App() {
               />
             </Show>
             </div>
-            <SessionDetails
+            <Show when={showSource()}><SessionDetails
               session={s()}
               emitted={emitted()}
               onEmit={setEmitted}
-            />
+            /></Show>
           </>
         )}
       </Show>
@@ -8219,144 +8357,6 @@ export default function App() {
           );
         })()}
       </Show>
-      <Show when={session()}>
-        {(s) => {
-          const trackCount = () => s().tracks.filter((t) => !t.is_group).length;
-          const groupCount = () => s().tracks.filter((t) => t.is_group).length;
-          const clipCount = () => s().tracks.flatMap((t) => t.clips).length;
-          const noteCount = () =>
-            s().tracks.reduce(
-              (m, t) => m + t.clips.reduce((mm, c) => mm + c.notes.length, 0),
-              0,
-            );
-          const songBars = () => Math.max(1, Math.ceil(sessionLengthBeats(s()) / s().time_signature[0]));
-          // Estimate the song's wall-clock length at the current BPM. 4 beats per
-          // bar implicitly assumed — the time-signature denominator is for
-          // notation, not for `seconds = beats * 60 / bpm`.
-          const songSecs = () => (songBars() * s().time_signature[0] * 60) / Math.max(1, s().bpm);
-          const mmss = () => {
-            const t = Math.round(songSecs());
-            const m = Math.floor(t / 60);
-            const sec = t - m * 60;
-            return `${m}:${sec.toString().padStart(2, "0")}`;
-          };
-          return (
-            <footer class="flex items-center gap-4 px-4 py-1 bg-(--color-surface) border-t border-(--color-border) text-[10px] font-mono text-(--color-text-muted) shrink-0 tabular">
-              <span title="non-folder tracks + folders">
-                {trackCount()} track{trackCount() === 1 ? "" : "s"}
-                <Show when={groupCount() > 0}>{` · ${groupCount()} group${groupCount() === 1 ? "" : "s"}`}</Show>
-              </span>
-              <span>{clipCount()} clip{clipCount() === 1 ? "" : "s"}</span>
-              <span title="total notes across every clip">{noteCount()} note{noteCount() === 1 ? "" : "s"}</span>
-              <span title="song length">
-                {songBars()} bars · {mmss()}
-              </span>
-              <span title="tempo">{s().bpm.toFixed(s().bpm % 1 === 0 ? 0 : 1)} BPM</span>
-              <span title="time signature">{s().time_signature[0]}/{s().time_signature[1]}</span>
-              <Show when={s().markers && s().markers!.length > 0}>
-                <span>{s().markers!.length} marker{s().markers!.length === 1 ? "" : "s"}</span>
-              </Show>
-              {/* Current section — the most recent marker at-or-before the
-                  playhead. Drops away with no markers (or when the playhead
-                  sits before the first one). Hooks into the transport state
-                  signal so it updates live during playback. */}
-              <Show when={(s().markers?.length ?? 0) > 0}>
-                {(() => {
-                  const playBar = () =>
-                    transport.positionBeats(bpm()) / s().time_signature[0];
-                  const currentMarker = () => {
-                    const ms = s().markers ?? [];
-                    let best: { bar: number; name: string; color?: string } | null = null;
-                    for (const m of ms) {
-                      if (m.bar <= playBar() + 1e-9 && (best == null || m.bar > best.bar)) best = m;
-                    }
-                    return best;
-                  };
-                  return (
-                    <Show when={currentMarker() != null}>
-                      <span
-                        class="text-(--color-text)"
-                        title={`current section — most recent marker before bar ${Math.floor(playBar()) + 1}`}
-                      >
-                        ◆ {currentMarker()!.name}
-                      </span>
-                    </Show>
-                  );
-                })()}
-              </Show>
-              {/* Selection counts — only when the user has made a selection.
-                  Lets you eyeball "I've grabbed N clips with M notes" without
-                  opening anything. Shown in the accent colour so it pops out
-                  from the (muted) global counts. */}
-              <Show when={selectedClipIds().size > 0}>
-                {(() => {
-                  const ids = selectedClipIds();
-                  const bpb = s().time_signature[0];
-                  const clips = s().tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
-                  const selNotes = clips.reduce((m, c) => m + c.notes.length, 0);
-                  const selBeats = clips.reduce((m, c) => m + c.length_bars * bpb, 0);
-                  const selBars = selBeats / bpb;
-                  // Lone selection: surface the clip's explicit name (or "clip
-                  // N" fallback) so the footer doubles as a "what am I editing"
-                  // breadcrumb. Multi-selection drops the name (no single
-                  // sensible label) and shows just the counts.
-                  const lone = ids.size === 1 ? clips[0] : null;
-                  const loneTrack = lone
-                    ? s().tracks.find((t) => t.clips.some((c) => c.id === lone.id))
-                    : null;
-                  return (
-                    <span class="text-(--color-accent-bright)" title="selection totals">
-                      Sel:{lone ? ` "${(lone.name && lone.name.length > 0 ? lone.name : `clip ${lone.id}`)}"${loneTrack ? ` on ${loneTrack.name}` : ""} · ` : " "}{ids.size} clip{ids.size === 1 ? "" : "s"} · {selNotes} note{selNotes === 1 ? "" : "s"} · {selBars.toFixed(selBars % 1 === 0 ? 0 : 2)} bars
-                    </span>
-                  );
-                })()}
-              </Show>
-              <Show when={selectedClipIds().size === 0 && selectedTrackIds().size > 0}>
-                {(() => {
-                  const tids = selectedTrackIds();
-                  const tracks = s().tracks.filter((t) => tids.has(t.id));
-                  const lone = tracks.length === 1 ? tracks[0] : null;
-                  return (
-                    <span class="text-(--color-accent-bright)" title="selection totals">
-                      Sel:{lone ? ` "${lone.name}" · ` : " "}{tids.size} track{tids.size === 1 ? "" : "s"}
-                    </span>
-                  );
-                })()}
-              </Show>
-              <Show when={transport.state() === "playing"}>
-                {(() => {
-                  const elapsedSecs = () => (transport.positionBeats(bpm()) * 60) / Math.max(1, s().bpm);
-                  const fmt = (secs: number) => {
-                    const t = Math.max(0, Math.floor(secs));
-                    const m = Math.floor(t / 60);
-                    const sec = t - m * 60;
-                    return `${m}:${sec.toString().padStart(2, "0")}`;
-                  };
-                  return (
-                    <span class="text-(--color-accent-bright)" title="elapsed wall-clock time">
-                      ▶ {fmt(elapsedSecs())} / {mmss()}
-                    </span>
-                  );
-                })()}
-              </Show>
-              <span class="ml-auto" title={projectPath() ?? "unsaved"}>
-                <Show when={hasUnsavedWork()} fallback={<>● saved</>}>
-                  <span class="text-(--color-accent-bright)">
-                    {history.isDirty() && sourceDraftState() != null
-                      ? "● unsaved changes + source draft"
-                      : sourceDraftState() != null
-                        ? "● unapplied source draft"
-                        : recordingRecovery() != null && !history.isDirty()
-                          ? "● recording crash-protected"
-                        : "● unsaved changes"}
-                  </span>
-                </Show>
-              </span>
-            </footer>
-          );
-        }}
-      </Show>
-
       <Show when={pendingRecovery()}>
         {(draft) => (
           <RecoveryPrompt
