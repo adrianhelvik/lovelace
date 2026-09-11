@@ -21,6 +21,48 @@ describe("legacy edits in phrase workspace", () => {
     expect(result.patterns![0]!.notes).toEqual(notes);
     expect(result.tracks[0]!.clips[1]!.notes).toEqual(notes);
   });
+  it("preserves divergent simultaneous edits instead of letting the first overwrite the others", () => {
+    const before = fixture();
+    before.tracks[0]!.clips.push({ ...before.tracks[0]!.clips[0]!, id: 3, start_bars: 6 });
+    before.tracks[0]!.clips[0]!.length_bars = 4;
+    const after = { ...before, tracks: [{ ...before.tracks[0]!, clips: before.tracks[0]!.clips.map((clip) =>
+      clip.id === 3 ? clip : { ...clip, start_bars: clip.start_bars + 2, notes: [note(clip.id === 1 ? 72 : 67)] }) }] };
+    const result = reconcilePhraseEdits(before, after);
+    const clips = result.tracks[0]!.clips;
+    expect(clips[0]!.notes).toEqual([note(72)]);
+    expect(clips[1]!.notes).toEqual([note(67)]);
+    expect(clips[2]!.pattern_id).toBe(1);
+    expect(new Set(clips.map((clip) => clip.pattern_id)).size).toBe(3);
+    expect(result.patterns![0]!.notes).toEqual(before.patterns![0]!.notes);
+    expect(result.patterns!.find((phrase) => phrase.id === clips[0]!.pattern_id)!.length_beats).toBe(4);
+    expect(clips[0]!.loop_unit_beats).toBe(4);
+    expect(clips[0]!.length_bars).toBe(4);
+  });
+  it("separates structural edits before propagating note-only edits in the same batch", () => {
+    const before = fixture();
+    before.tracks[0]!.clips[1]!.length_bars = 4;
+    const after = { ...before, tracks: [{ ...before.tracks[0]!, clips: [
+      { ...before.tracks[0]!.clips[0]!, length_bars: .5, notes: [note(67)] },
+      { ...before.tracks[0]!.clips[1]!, notes: [note(72)] },
+    ] }] };
+    const result = reconcilePhraseEdits(before, after);
+    const clips = result.tracks[0]!.clips;
+    expect(clips[0]!.pattern_id).not.toBe(1);
+    expect(clips[0]!.notes).toEqual([note(67)]);
+    expect(clips[0]!.loop_unit_beats).toBe(2);
+    expect(clips[1]!.pattern_id).toBe(1);
+    expect(result.patterns![0]!.notes).toEqual([note(72)]);
+    expect(result.patterns![0]!.length_beats).toBe(4);
+  });
+  it("keeps identical simultaneous content edits shared", () => {
+    const before = fixture();
+    const notes = [note(72)];
+    const after = { ...before, tracks: [{ ...before.tracks[0]!, clips: before.tracks[0]!.clips.map((clip) => ({ ...clip, notes })) }] };
+    const result = reconcilePhraseEdits(before, after);
+    expect(result.patterns).toHaveLength(1);
+    expect(result.patterns![0]!.notes).toEqual(notes);
+    expect(result.tracks[0]!.clips.every((clip) => clip.pattern_id === 1)).toBe(true);
+  });
   it("respects a phrase-aware edit over stale placement caches", () => {
     const before = fixture();
     const after = { ...before, patterns: [{ ...before.patterns![0]!, notes: [note(72)] }] };

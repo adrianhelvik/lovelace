@@ -682,6 +682,35 @@ impl SignalGraph {
         false
     }
 
+    fn can_add_edges_atomically(&self, edges: &[(NodeId, NodeId)]) -> bool {
+        for &(from, to) in edges {
+            if from == to || !self.nodes.contains_key(&from) || !self.nodes.contains_key(&to) {
+                return false;
+            }
+            let exists = self.nodes.get(&to).is_some_and(|node| node.inputs.contains(&from));
+            if !exists && self.path_exists(to, from) {
+                return false;
+            }
+        }
+        for (index, &(from, to)) in edges.iter().enumerate() {
+            let exists = self.nodes.get(&to).is_some_and(|node| node.inputs.contains(&from));
+            if exists {
+                continue;
+            }
+            for &(other_from, other_to) in &edges[index + 1..] {
+                let other_exists = self.nodes.get(&other_to)
+                    .is_some_and(|node| node.inputs.contains(&other_from));
+                if !other_exists
+                    && self.path_exists(to, other_from)
+                    && self.path_exists(other_to, from)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Rebuild topological sort after graph changes.
     fn rebuild_topology(&mut self) {
         // Deterministic topological sort (Kahn's algorithm + min-heap).
@@ -1099,6 +1128,9 @@ impl SignalGraph {
         else {
             return false;
         };
+        if !self.can_add_edges_atomically(&[(left, sum_l), (right, sum_r)]) {
+            return false;
+        }
         let (route_l, route_r, inlet_l, inlet_r) = if (gain - 1.0).abs() < 1e-6 {
             (left, right, sum_l, sum_r)
         } else {
@@ -1605,5 +1637,28 @@ mod tests {
         let master = graph.get_bus("master_lane").unwrap();
         assert!(!graph.get_node(master.summing_node).unwrap().inputs.contains(&old_l));
         assert!(graph.get_node(master.summing_node).unwrap().inputs.contains(&replacement_l));
+    }
+
+    #[test]
+    fn cyclic_bus_route_is_rejected_without_mutating_the_audible_graph() {
+        let mut graph = SignalGraph::new(48_000.0, 64, 2);
+        let _ = graph.create_bus("a");
+        let _ = graph.create_bus("b");
+        assert!(graph.route_bus_to_bus("a", "b", true));
+
+        let nodes_before = graph.node_count();
+        let connections_before = graph.connections();
+        let a_downstreams = graph.get_bus("a").unwrap().downstream_busses.clone();
+        let a_inputs = graph.get_bus("a").unwrap().inputs.clone();
+        let b_inputs = graph.get_bus("b").unwrap().inputs.clone();
+
+        assert!(!graph.route_bus_to_bus_with_gain("b", "a", true, 0.5));
+        assert_eq!(graph.node_count(), nodes_before, "a rejected gain route must not allocate nodes");
+        assert_eq!(graph.connections(), connections_before, "a rejected route must preserve wiring");
+        assert_eq!(graph.get_bus("a").unwrap().downstream_busses, a_downstreams);
+        assert_eq!(graph.get_bus("a").unwrap().inputs, a_inputs);
+        assert_eq!(graph.get_bus("b").unwrap().inputs, b_inputs);
+        assert!(graph.bus_is_exclusive_input("a"));
+        assert!(!graph.bus_is_exclusive_input("b"), "a rejected route must not suppress the source dry mix");
     }
 }

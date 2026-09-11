@@ -30,9 +30,18 @@ transforms. Track lanes organize placements and own their mix/routing path.
   produces a transient preview; release creates one edit transaction. Escape,
   cancellation, blur, disposal, or a changed note snapshot cannot commit it.
 
-The next identity cleanup is replacing the negative clip-ID encoding used by the
-phrase editor with an explicit phrase/placement editor target. Keep that migration
-separate from command migration so regressions can be traced to one boundary.
+Editor navigation uses `EditorTarget` to distinguish phrases from placements.
+Only the piano-roll adapter projects a phrase into a Clip-shaped payload; the
+payload ID never determines navigation or command identity. Explicit phrase
+commands bypass legacy reconciliation, while older placement commands retain
+that compatibility boundary. Divergent legacy content edits fork rather than
+silently overwrite each other, and structural edits detach before propagation.
+
+Imported routing expressions remain authoritative where the structured model
+cannot represent every endpoint. Phrase lowering must preserve those expressions
+and remap only track endpoints that it actually replaces. Bus-route validation
+must succeed for both channels before graph state or dry-output eligibility changes.
+
 The older sections below describe the original runtime integration plan.
 
 ## Key finding from landscape read

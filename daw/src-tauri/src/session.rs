@@ -2093,6 +2093,49 @@ impl Session {
         (decls, placements)
     }
 
+    /// Rewrite only routing operands, preserving imported DSP and bus endpoints.
+    /// AST spans avoid changing declaration names, comments, or effect arguments.
+    fn remap_routing_source(source: &str, endpoints: &std::collections::HashMap<String, Vec<String>>) -> String {
+        use lovelace::ast::{Expr, Item, Spanned};
+        fn collect(expr: &Spanned<Expr>, endpoints: &std::collections::HashMap<String, Vec<String>>,
+            edits: &mut Vec<(usize, usize, String)>) {
+            match &expr.node {
+                Expr::Ident(name) | Expr::String(name) => {
+                    if let Some(values) = endpoints.get(name) {
+                        let value = if values.len() == 1 { values[0].clone() }
+                            else { format!("[{}]", values.join(", ")) };
+                        edits.push((expr.span.start.offset, expr.span.end.offset, value));
+                    }
+                }
+                Expr::Paren(inner) => collect(inner, endpoints, edits),
+                Expr::Array(items) | Expr::Tuple(items) => {
+                    for item in items { collect(item, endpoints, edits); }
+                }
+                _ => {}
+            }
+        }
+        let parsed = lovelace::Parser::parse(source);
+        let Some(program) = parsed.ast else { return source.to_string(); };
+        let mut edits = Vec::new();
+        for item in &program.items {
+            match &item.node {
+                Item::Bus(bus) => collect(&bus.inputs, endpoints, &mut edits),
+                Item::Expr(expr) => {
+                    if let Expr::Call { callee, args } = &expr.node {
+                        if matches!(&callee.node, Expr::Ident(name) if name == "send") {
+                            if let Some(arg) = args.first() { collect(&arg.value, endpoints, &mut edits); }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut output = source.to_string();
+        edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
+        for (start, end, replacement) in edits { output.replace_range(start..end, &replacement); }
+        output
+    }
+
     /// Named lane sums are shared by the dry output, sends, buses and ducks.
     /// Inputs are track-name strings: segmented track declarations may appear
     /// later, but routing is installed before section playback schedules them.
@@ -2116,6 +2159,12 @@ impl Session {
                     .collect()
             }
         };
+        let mut endpoints = std::collections::HashMap::new();
+        for track in &self.tracks {
+            let values = endpoint(track.id);
+            endpoints.insert(format!("t_{}", track.id), values.clone());
+            endpoints.entry(track.name.clone()).or_insert(values);
+        }
         for lane in lanes {
             let inputs = lane
                 .voice_ids
@@ -2130,6 +2179,11 @@ impl Session {
             ));
         }
         for bus in &self.buses {
+            if let Some(source) = bus.source.as_deref().filter(|_| !bus.modified) {
+                push_region_text(buf, &Self::remap_routing_source(source, &endpoints));
+                continue;
+            }
+
             let inputs = bus
                 .inputs
                 .iter()
@@ -2150,6 +2204,18 @@ impl Session {
                 continue;
             }
             for send in &track.sends {
+                if let Some(source) = send.source.as_deref().filter(|_| !send.modified) {
+                    // A send has one source operand; expand polyphonic/segmented
+                    // track endpoints into separate sends without changing gain.
+                    for value in endpoint(track.id) {
+                        let mut send_endpoints = endpoints.clone();
+                        send_endpoints.insert(track.name.clone(), vec![value.clone()]);
+                        send_endpoints.insert(format!("t_{}", track.id), vec![value]);
+                        push_region_text(buf, &Self::remap_routing_source(source, &send_endpoints));
+                    }
+                    continue;
+                }
+
                 let gain = send
                     .gain_db
                     .map(|gain| format!(", {}db", format_float(gain)))
@@ -2157,6 +2223,13 @@ impl Session {
                 for source in endpoint(track.id) {
                     buf.push_str(&format!("send({}, {}{})\n", source, send.bus, gain));
                 }
+            }
+        }
+        // Bus-source sends cannot be represented by Track.sends. Their
+        // preserved regions remain authoritative even when phrase routing runs.
+        for region in &self.preserved.regions {
+            if region.kind == PreservedKind::Send && self.find_send_for_region(&region.source).is_none() {
+                push_region_text(buf, &Self::remap_routing_source(&region.source, &endpoints));
             }
         }
         for duck in &self.ducks {
@@ -8913,6 +8986,59 @@ mod tests {
         let (preview, _) = session.for_phrase_preview(session.tracks[0].id).unwrap();
         assert_eq!(preview.tracks[0].clips[0].audio.as_deref(), Some("file(\"canonical.wav\")"));
         assert!(preview.tracks[0].clips[0].notes.is_empty());
+    }
+
+    #[test]
+    fn phrase_lowering_preserves_imported_nested_bus_and_bus_send_audio() {
+        let source = r#"
+            synth Lead { out = sine(@pitch) }
+            pattern melody = { C4:1/1 }
+            track t_1 { Lead plays melody }
+            bus lane { inputs: [t_1] -> drive(0.5) }
+            bus nested { inputs: [lane] -> lpf(900, 0.5) }
+            bus auxiliary { inputs: [] -> hpf(300, 0.5) }
+            send(lane, auxiliary, -6db)
+            master { mix [nested: 0db, auxiliary: -3db] }
+            section verse { t_1:1bars }
+            song test_song { verse }
+            play(test_song)
+        "#;
+        let mut session = crate::lace_import::import_lace_source(source, None).unwrap();
+        let config = RenderConfig { sample_rate: 8000.0, duration_seconds: 0.5, channels: 2, rng_seed: Some(42) };
+        let before = lovelace::render_to_samples_capped(&session.to_lace().unwrap(), &config).unwrap();
+        assert!(before.iter().any(|value| value.abs() > 0.01));
+        let mut unrelated = phrase_session();
+        unrelated.tracks[0].id = 100;
+        unrelated.tracks[0].muted = true;
+        for pattern in &mut unrelated.patterns { pattern.id += 1000; }
+        for clip in &mut unrelated.tracks[0].clips { clip.pattern_id = clip.pattern_id.map(|id| id + 1000); }
+        session.tracks.push(unrelated.tracks.remove(0));
+        session.patterns.extend(unrelated.patterns);
+        session.instruments = unrelated.instruments;
+        let emitted = session.to_lace().unwrap();
+        let after = lovelace::render_to_samples_capped(&emitted, &config).unwrap();
+        assert!(before.iter().zip(&after).all(|(a, b)| (a - b).abs() < 1e-6),
+            "phrase lowering changed imported nested routing: {emitted}");
+        // Route the original lane itself through a shared instrument sum. Its
+        // original nested buses and bus-source send must still hear that sum.
+        let clip = session.tracks[0].clips[0].clone();
+        session.patterns.push(Pattern { id: 77, notes: clip.notes.clone(), length_beats: 4.0,
+            instrument_id: Some(10), ..Default::default() });
+        session.tracks[0].clips[0].pattern_id = Some(77);
+        let mut silent = clip;
+        silent.id = 999;
+        silent.pattern_id = Some(1002);
+        silent.muted = true;
+        session.tracks[0].clips.push(silent);
+        let emitted = session.to_lace().unwrap();
+        let affected = lovelace::render_to_samples_capped(&emitted, &config).unwrap();
+        assert!(before.iter().zip(&affected).all(|(a, b)| (a - b).abs() < 1e-6),
+            "imported bus did not use the complete phrase lane: {emitted}");
+        session.tempo_changes.push(TempoChange { bar: 1.0, bpm: 90.0, time_signature: None });
+        let segmented = session.to_lace().unwrap();
+        let samples = lovelace::render_to_samples_capped(&segmented, &config).unwrap();
+        assert!(before.iter().zip(&samples).all(|(a, b)| (a - b).abs() < 1e-6),
+            "segmented routing changed imported signal: {segmented}");
     }
 
     #[test]

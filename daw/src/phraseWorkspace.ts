@@ -393,9 +393,7 @@ export function duplicatePlacement(
   return { session: { ...session, tracks }, clipId: id };
 }
 
-export function siblingPlacements(session: Session, clipOrPhraseId: number): PlacementRef[] {
-  const selected = session.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipOrPhraseId);
-  const phraseId = selected?.pattern_id ?? clipOrPhraseId;
+export function placementsForPhrase(session: Session, phraseId: number): PlacementRef[] {
   return session.tracks.flatMap((track) =>
     track.clips.filter((clip) => clip.pattern_id === phraseId).map((clip) => ({ trackId: track.id, clip })),
   );

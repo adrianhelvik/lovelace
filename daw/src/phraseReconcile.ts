@@ -1,4 +1,4 @@
-import type { Session } from "./types";
+import type { Clip, Session } from "./types";
 import { notesDiffer } from "./sessionEdit";
 import { updatePhraseNotes, updatePhraseContent, createPhraseVariation, createOrReuseInstrument, assignPhraseInstrument } from "./phraseWorkspace";
 
@@ -21,23 +21,14 @@ export function reconcilePhraseEdits(previous: Session, updated: Session, select
         : !before && (notesDiffer(pattern.notes, clip.notes) || (pattern.audio ?? null) !== (clip.audio ?? null));
     });
     if (!changed.length) continue;
-    const structural = changed.some((clip) => {
+    const isStructural = (clip: Clip) => {
       const before = oldClips.get(clip.id);
-      // Timeline trims and audio windows belong to the placement being edited.
-      // A plain move/resize with no content change never enters `changed`.
-      return !before || before.start_bars !== clip.start_bars
-        || before.length_bars !== clip.length_bars
+      return !before || before.length_bars !== clip.length_bars
         || (before.audio ?? null) !== (clip.audio ?? null);
-    });
-    if (!structural) {
-      result = updatePhraseNotes(result, pattern.id, changed[0]!.notes);
-      continue;
-    }
-    // Split/crop pieces are independent phrases; untouched siblings keep
-    // referencing the complete source phrase.
-    for (const clip of changed) {
+    };
+    const fork = (clip: Clip, structural: boolean) => {
       const variation = createPhraseVariation(result, pattern.id);
-      if (variation.phraseId == null) continue;
+      if (variation.phraseId == null) return;
       const reassigned = { ...variation.session,
         tracks: variation.session.tracks.map((track) => ({ ...track,
           clips: track.clips.map((item) => item.id === clip.id
@@ -45,9 +36,21 @@ export function reconcilePhraseEdits(previous: Session, updated: Session, select
             : item) })) };
       result = updatePhraseContent(reassigned, variation.phraseId, {
         notes: clip.notes,
-        audio: clip.audio,
-        lengthBeats: clip.length_bars * updated.time_signature[0],
+        audio: structural ? clip.audio : pattern.audio,
+        lengthBeats: structural ? clip.length_bars * updated.time_signature[0] : pattern.length_beats,
       });
+    };
+    // Detach trimmed/split placements before a shared content edit propagates;
+    // mixed batches must not overwrite the independently trimmed result.
+    for (const clip of changed.filter(isStructural)) fork(clip, true);
+    const contentEdits = changed.filter((clip) => !isStructural(clip));
+    if (!contentEdits.length) continue;
+    if (contentEdits.every((clip) => !notesDiffer(clip.notes, contentEdits[0]!.notes))) {
+      result = updatePhraseNotes(result, pattern.id, contentEdits[0]!.notes);
+    } else {
+      // There is no single shared authority for divergent edits. Preserve every
+      // result as an independent variation rather than choosing the first one.
+      for (const clip of contentEdits) fork(clip, false);
     }
   }
   for (const track of updated.tracks) {

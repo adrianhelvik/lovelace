@@ -115,6 +115,8 @@ import PhraseCanvas from "./components/PhraseCanvas";
 import { createPhrasePlayback } from "./phrasePlayback";
 import UiIcon from "./components/UiIcon";
 import { reconcilePhraseEdits } from "./phraseReconcile";
+import { clipEditorTarget, clipIdForEditor, phraseEditorClip, phraseEditorTarget,
+  phraseIdForEditor, type EditorTarget } from "./editorTarget";
 import { normalizePhraseWorkspace, getPhraseInstrument, movePhrase, createOrReuseInstrument,
   createPhrase, updatePhraseContent, assignPhraseInstrument, createPrivateInstrumentVariation,
   createPhraseVariation, placePhrase, updateInstrumentDefinition } from "./phraseWorkspace";
@@ -212,6 +214,12 @@ export default function App() {
     const updated = typeof next === "function" ? next(normalized) : next;
     return normalized && updated ? reconcilePhraseEdits(normalized, updated, selectedPhraseId()) : updated;
   });
+  /** Explicit phrase commands already maintain canonical/cache invariants and
+   * must not pass through the legacy diff-inference compatibility boundary. */
+  const setCanonicalSession: typeof history.setSession = (next) => history.setSession((current) => {
+    const normalized = current ? normalizePhraseWorkspace(current) : null;
+    return typeof next === "function" ? next(normalized) : next;
+  });
   const [showArrangement, setShowArrangement] = createSignal(false);
   const [sharedLibraryId, setSharedLibraryId] = createSignal<number | "new" | null>(null);
   const [selectedPhraseId, setSelectedPhraseId] = createSignal<number | null>(null);
@@ -265,7 +273,7 @@ export default function App() {
   /** Browser-sidebar destination. `null` means no target: the browser disables
    * mutating choices until selection or Add establishes one explicitly. */
   const [browserTargetTrackId, setBrowserTargetTrackId] = createSignal<number | null>(null);
-  const [editingClipId, setEditingClipId] = createSignal<number | null>(null);
+  const [editorTarget, setEditorTarget] = createSignal<EditorTarget | null>(null);
   // Arrangement clip move-drag. `clipDragOrigins` holds each dragged clip's
   // start_bars at drag start; `clipDragDelta` is the live (bars) offset the
   // selected clips render with — both null when no drag is active.
@@ -671,7 +679,7 @@ export default function App() {
    *  arming). Close it and release any held voices when neither is true or the
    *  port changes. */
   createEffect(() => {
-    const wantOpen = armedTrackId() != null || editingClipId() != null;
+    const wantOpen = armedTrackId() != null || editorTarget() != null;
     const port = midiInputPort();
     if (wantOpen) {
       void startMidiInput(port);
@@ -1692,7 +1700,7 @@ export default function App() {
       setEffectRackTrackId(null);
       setMotionTarget(null);
       setMacroPanelTrackId(null);
-      setEditingClipId(null);
+      setEditorTarget(null);
       setShowBrowser(false);
       setShowMixer(false);
       setShowSource(draft.source_draft != null);
@@ -1929,7 +1937,7 @@ export default function App() {
         // it's up; clears a clip selection; then a track selection; otherwise
         // stops the transport. (Clip first since it's the most recent gesture
         // most of the time.)
-        if (editingClipId() != null) return;
+        if (editorTarget() != null) return;
         if (showMixer()) {
           setShowMixer(false);
           return;
@@ -1947,7 +1955,7 @@ export default function App() {
       }
       if ((e.key === "Backspace" || e.key === "Delete") && mod && e.shiftKey) {
         // ⌘⇧⌫ — delete the loop region's bars from the timeline (close the gap).
-        if (editingClipId() == null && loopRegionBars()) {
+        if (editorTarget() == null && loopRegionBars()) {
           e.preventDefault();
           handleDeleteTime();
           return;
@@ -1956,12 +1964,12 @@ export default function App() {
       if ((e.key === "Backspace" || e.key === "Delete") && !mod) {
         // Delete selected clip(s), else selected track(s). The piano roll
         // handles its own delete.
-        if (editingClipId() == null && selectedClipIds().size > 0) {
+        if (editorTarget() == null && selectedClipIds().size > 0) {
           e.preventDefault();
           handleRemoveSelectedClips();
           return;
         }
-        if (editingClipId() == null && selectedTrackIds().size > 0) {
+        if (editorTarget() == null && selectedTrackIds().size > 0) {
           e.preventDefault();
           handleRemoveSelectedTracks();
           return;
@@ -1976,7 +1984,7 @@ export default function App() {
       if (!mod && e.key === "/") {
         // / — fast clip-finder alias for keyboard-first users (mirrors Slack /
         // GitHub command-palette gestures). Suppressed in the piano roll.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           setShowClipFinder(true);
           return;
@@ -1987,7 +1995,7 @@ export default function App() {
         // the session. Closed by Esc / Enter from inside the overlay.
         // Suppressed while the piano roll is open so its own search-style
         // gestures aren't intercepted.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           setShowClipFinder((v) => !v);
         }
@@ -2032,7 +2040,7 @@ export default function App() {
         // Piano roll owns ⌘A while it's open (select all notes). ⌘⇧A inverts
         // the current clip selection — every clip that *wasn't* selected
         // becomes the new selection. Useful for "everything except this".
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           if (e.shiftKey) {
             const all = new Set<number>(allClipIds());
@@ -2046,27 +2054,27 @@ export default function App() {
         }
       } else if (mod && (e.key === "d" || e.key === "D")) {
         e.preventDefault();
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           if (e.shiftKey) handleDuplicateTime(); // ⌘⇧D — duplicate the loop region
           else if (selectedClipIds().size > 0) handleDuplicateSelectedClips();
         }
       } else if (mod && (e.key === "i" || e.key === "I")) {
         // ⌘I — insert the loop region's length as blank time at its start.
         e.preventDefault();
-        if (editingClipId() == null) handleInsertTime();
+        if (editorTarget() == null) handleInsertTime();
       } else if (mod && (e.key === "e" || e.key === "E")) {
         e.preventDefault();
-        if (editingClipId() == null && soleSelectedClipId() != null) {
+        if (editorTarget() == null && soleSelectedClipId() != null) {
           handleSplitClip(soleSelectedClipId()!);
         }
       } else if (mod && (e.key === "j" || e.key === "J")) {
         e.preventDefault();
-        if (editingClipId() == null && selectedClipIds().size > 1) {
+        if (editorTarget() == null && selectedClipIds().size > 1) {
           handleConsolidateSelectedClips();
         }
       } else if (mod && (e.key === "g" || e.key === "G")) {
         // ⌘G — group the selected tracks; ⌘⇧G — ungroup the selected group(s).
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           if (e.shiftKey) {
             const s = session();
@@ -2079,17 +2087,17 @@ export default function App() {
         }
       } else if (mod && (e.key === "c" || e.key === "C")) {
         // Piano roll owns C/X/V while it's open (note clipboard).
-        if (editingClipId() == null && selectedClipIds().size > 0) {
+        if (editorTarget() == null && selectedClipIds().size > 0) {
           e.preventDefault();
           handleCopySelectedClips();
         }
       } else if (mod && (e.key === "x" || e.key === "X")) {
-        if (editingClipId() == null && selectedClipIds().size > 0) {
+        if (editorTarget() == null && selectedClipIds().size > 0) {
           e.preventDefault();
           handleCutSelectedClips();
         }
       } else if (mod && (e.key === "v" || e.key === "V")) {
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           handlePasteClips();
         }
@@ -2127,7 +2135,7 @@ export default function App() {
         (e.key === "ArrowLeft" || e.key === "ArrowRight")
       ) {
         // Alt+←/→ — jump to the previous / next marker (or bar 0).
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           handleJumpToAdjacentMarker(e.key === "ArrowLeft" ? -1 : 1);
         }
@@ -2140,7 +2148,7 @@ export default function App() {
       ) {
         // Arrows nudge the arrangement selection (the piano roll owns them
         // while it's open).
-        if (editingClipId() == null && selectedClipIds().size > 0) {
+        if (editorTarget() == null && selectedClipIds().size > 0) {
           e.preventDefault();
           const step = clipSnapBars() > 0 ? clipSnapBars() : 1;
           if (e.key === "ArrowLeft") handleNudgeClips(-step, 0);
@@ -2151,17 +2159,17 @@ export default function App() {
       } else if (!mod && /^[0-9]$/.test(e.key)) {
         // 1..9 jump to the Nth marker (in bar order); 0 jumps to the 10th.
         // The piano roll owns the screen when it's open; skip there.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           handleJumpToMarker(e.key === "0" ? 10 : Number(e.key));
         }
       } else if (!mod && e.key === "F2") {
         // Rename the sole selected clip — or, if no clip is selected, the
         // sole selected track. (Piano roll owns clip name editing inline.)
-        if (editingClipId() == null && soleSelectedClipId() != null) {
+        if (editorTarget() == null && soleSelectedClipId() != null) {
           e.preventDefault();
           handleRenameClip(soleSelectedClipId()!);
-        } else if (editingClipId() == null && selectedTrackIds().size === 1) {
+        } else if (editorTarget() == null && selectedTrackIds().size === 1) {
           e.preventDefault();
           const id = [...selectedTrackIds()][0]!;
           const t = session()?.tracks.find((t) => t.id === id);
@@ -2173,7 +2181,7 @@ export default function App() {
       } else if (!mod && e.shiftKey && (e.key === "i" || e.key === "I")) {
         // Shift-I — set the loop region's IN point to the playhead. With no
         // region yet, drop a fresh 1-bar region starting at the playhead.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           const cur = transport.positionBeats(bpm());
           const r = transport.loopRegion();
@@ -2191,7 +2199,7 @@ export default function App() {
         // Shift-O — set the loop region's OUT point to the playhead. With no
         // region yet, drop a fresh region ending at the playhead, starting
         // one bar earlier (clamped at 0).
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           const cur = transport.positionBeats(bpm());
           const r = transport.loopRegion();
@@ -2210,7 +2218,7 @@ export default function App() {
         // Shift-L — set the loop region to span the currently selected clips
         // (and enable looping). Falls back to the plain "L toggle" when there's
         // no clip selection, so the gesture is never a no-op.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           if (selectedClipIds().size > 0) handleLoopSelection();
           else transport.toggleLoop(bpm());
@@ -2220,7 +2228,7 @@ export default function App() {
         transport.toggleLoop(bpm());
       } else if (!mod && (e.key === "f" || e.key === "F")) {
         // F — zoom horizontally to fit the whole arrangement (last clip + 1 bar).
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           zoomToFit();
         }
@@ -2228,7 +2236,7 @@ export default function App() {
         // C — recentre the arrangement viewport on the playhead. Useful when
         // follow-playhead is off and the playhead has scrolled off-screen.
         // ⌘C is the copy shortcut and is handled above.
-        if (editingClipId() == null && arrangementScrollEl) {
+        if (editorTarget() == null && arrangementScrollEl) {
           e.preventDefault();
           const playheadPx = transport.positionBeats(bpm()) * pixelsPerBeat();
           const TRACK_HEADER_WIDTH = 200;
@@ -2240,7 +2248,7 @@ export default function App() {
         // none, tracks' clips). Falls back to "fit all" when nothing useful
         // is selected, so the gesture is never a no-op. ⌘Z (undo) is handled
         // separately above.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           zoomToSelection();
         }
@@ -2249,7 +2257,7 @@ export default function App() {
         // context-sensitive (clip/track mute), Shift-M toggles the mixer
         // overlay; Cmd-Shift-M is the "all-the-way silence" master mute
         // chord, reachable from any view.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           setSession((cur) =>
             cur ? { ...cur, master_muted: !cur.master_muted } : cur,
@@ -2259,7 +2267,7 @@ export default function App() {
         // Shift-M — unconditionally toggle the mixer overlay. Plain M is
         // context-sensitive (mutes clips / tracks when there's a selection),
         // so Shift-M is the "always toggle mixer" escape hatch.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           setShowMixer((v) => !v);
         }
@@ -2268,7 +2276,7 @@ export default function App() {
         //   clips selected  → toggle their muted flag (intent fan-out)
         //   tracks selected → toggle their muted flag
         //   neither         → toggle the mixer overlay
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           if (selectedClipIds().size > 0) {
             const s = session();
@@ -2291,7 +2299,7 @@ export default function App() {
       } else if (!mod && (e.key === "," || e.key === ".")) {
         // , / . — nudge the playhead one bar earlier / later. Negative ends
         // clamp to bar 0; the engine handles past-end on its own.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           const cur = transport.positionBeats(bpm());
           const dir = e.key === "," ? -1 : 1;
@@ -2303,14 +2311,14 @@ export default function App() {
         // instrument/effect library without reaching for the header button.
         // Plain B is reserved for "add marker" below, so the shift modifier
         // disambiguates "browser" from "bar marker".
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           toggleBrowserSidebar();
         }
       } else if (!mod && !e.shiftKey && (e.key === "b" || e.key === "B")) {
         // B — add a marker at the playhead's current bar (closest preceding
         // bar boundary). Standard arrangement-navigation gesture.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           const bar = Math.floor(transport.positionBeats(bpm()) / beatsPerBar());
           handleAddMarker(bar);
@@ -2320,7 +2328,7 @@ export default function App() {
         // play↔stop (with a rewind on stop); P holds the playhead in place,
         // matching the "tape" deck convention. ⌘P opens project info and is
         // handled separately above.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           void (async () => {
             const s = session();
@@ -2334,7 +2342,7 @@ export default function App() {
         // With a multi-clip selection, audition the earliest one. With no
         // selection it's a no-op (don't surprise the user by playing). ⌘A is
         // handled above (select-all). The piano roll owns A while open.
-        if (editingClipId() == null && selectedClipIds().size > 0) {
+        if (editorTarget() == null && selectedClipIds().size > 0) {
           e.preventDefault();
           const s = session();
           if (!s) return;
@@ -2355,7 +2363,7 @@ export default function App() {
         // latest end, so the gesture frames the whole selection's span.
         // Mirrors FL Studio's clip-edge navigation; complements ←/→ (nudge)
         // and , / . (bar-step playhead).
-        if (editingClipId() == null && selectedClipIds().size > 0) {
+        if (editorTarget() == null && selectedClipIds().size > 0) {
           e.preventDefault();
           const s = session();
           if (!s) return;
@@ -2372,13 +2380,13 @@ export default function App() {
         // Home / R — rewind to bar 0. The "R" alias is a nod to FL's
         // rewind-the-tape gesture; useful when the Home key isn't on the
         // primary cluster of a small / TKL keyboard.
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           void transport.seek(0, bpm());
         }
       } else if (!mod && e.key === "End") {
         // End — seek to the last clip's right edge (or bar 0 if empty).
-        if (editingClipId() == null) {
+        if (editorTarget() == null) {
           e.preventDefault();
           const s = session();
           const lastBars = s
@@ -2389,7 +2397,7 @@ export default function App() {
       } else if (!mod && (e.key === "s" || e.key === "S")) {
         // S — solo selected tracks (intent fan-out). No clip-level solo, so
         // a clip selection just falls through. ⌘S (save) is handled above.
-        if (editingClipId() == null && selectedTrackIds().size > 0) {
+        if (editorTarget() == null && selectedTrackIds().size > 0) {
           e.preventDefault();
           const s = session();
           if (!s) return;
@@ -2397,7 +2405,7 @@ export default function App() {
           const anySoloed = s.tracks.some((t) => sel.has(t.id) && !!t.solo);
           patchTracks(sel, () => ({ solo: !anySoloed }));
         }
-      } else if (!mod && (e.key === "t" || e.key === "T") && editingClipId() == null) {
+      } else if (!mod && (e.key === "t" || e.key === "T") && editorTarget() == null) {
         // T — tap tempo. Multiple taps set the BPM (same algorithm as the
         // transport bar's TAP button). Lets a keyboardist nail tempo without
         // reaching for the mouse. Taps older than 2s are dropped (a fresh
@@ -2405,18 +2413,18 @@ export default function App() {
         e.preventDefault();
         tapTempo();
         return;
-      } else if (!mod && (e.key === "k" || e.key === "K") && editingClipId() == null) {
+      } else if (!mod && (e.key === "k" || e.key === "K") && editorTarget() == null) {
         // K — toggle metronome (matches Logic Pro's "Click" shortcut).
         e.preventDefault();
         const s = session();
         if (s) void transport.toggleMetronome(s);
-      } else if (!mod && (e.key === "n" || e.key === "N") && editingClipId() == null) {
+      } else if (!mod && (e.key === "n" || e.key === "N") && editorTarget() == null) {
         // N — toggle follow-playhead (auto-scroll the arrangement during
         // playback). 'N' for 'follow' is a stretch; using N to leave M / F /
         // L for things already bound. Documented in the shortcuts overlay.
         e.preventDefault();
         setFollowPlayhead((v) => !v);
-      } else if (!mod && (e.key === "g" || e.key === "G") && editingClipId() == null) {
+      } else if (!mod && (e.key === "g" || e.key === "G") && editorTarget() == null) {
         // G — goto bar: prompt for a 1-based bar (or bar.beat) and seek.
         // Mirrors the click-position-to-edit gesture in the transport bar
         // for keyboard navigators.
@@ -2433,15 +2441,15 @@ export default function App() {
         const bpb = s.time_signature[0];
         const beats = (bar - 1) * bpb + Math.max(0, beat);
         void transport.seek(Math.max(0, beats), bpm());
-      } else if (!mod && e.key === "Enter" && editingClipId() == null && selectedClipIds().size === 1) {
+      } else if (!mod && e.key === "Enter" && editorTarget() == null && selectedClipIds().size === 1) {
         // Enter on a single-selected clip → open it in the piano roll.
         // Mirrors the double-click gesture for keyboard navigators (and
         // pairs with Tab/Shift-Tab clip-cycling so you can step through
         // a track's clips and open each).
         e.preventDefault();
         const id = selectedClipIds().values().next().value as number;
-        setEditingClipId(id);
-      } else if (!mod && e.key === "Enter" && editingClipId() == null && selectedClipIds().size === 0 && selectedTrackIds().size === 1) {
+        setEditorTarget(clipEditorTarget(id));
+      } else if (!mod && e.key === "Enter" && editorTarget() == null && selectedClipIds().size === 0 && selectedTrackIds().size === 1) {
         // Enter with just a track selected → open the earliest clip on it.
         // Lets the keyboard navigator drill in without first picking a clip.
         // No-op when the track has no clips, so the gesture is never a
@@ -2456,8 +2464,8 @@ export default function App() {
           (a, b) => a.start_bars - b.start_bars || a.id - b.id,
         )[0]!;
         selectClips([earliest.id]);
-        setEditingClipId(earliest.id);
-      } else if (!mod && (e.key === "q" || e.key === "Q") && editingClipId() == null && selectedClipIds().size > 0) {
+        setEditorTarget(clipEditorTarget(earliest.id));
+      } else if (!mod && (e.key === "q" || e.key === "Q") && editorTarget() == null && selectedClipIds().size > 0) {
         // Q — quantize selected clip(s) to 1/8 (the most common groove
         // granularity in pop / electronic / hip-hop). Shift-Q = 1/16, Alt-Q
         // = 1/4. We keep this single-key (no modifier) because clips are
@@ -2466,7 +2474,7 @@ export default function App() {
         e.preventDefault();
         const div = e.shiftKey ? 4 : e.altKey ? 1 : 2;
         handleQuantizeSelectedClips(div);
-      } else if (!mod && e.key === "Tab" && editingClipId() == null) {
+      } else if (!mod && e.key === "Tab" && editorTarget() == null) {
         // Tab / Shift-Tab — cycle between clips on the same track in time
         // order. Useful for stepping through a track's takes / sections
         // without reaching for the mouse. Behaviour:
@@ -2717,7 +2725,7 @@ export default function App() {
     setEffectRackTrackId(null);
     setMotionTarget(null);
     setMacroPanelTrackId(null);
-    setEditingClipId(null);
+    setEditorTarget(null);
     await restoreLoopFromSession(next);
     await transport.play(next);
     return canonical;
@@ -2735,7 +2743,7 @@ export default function App() {
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
     setMotionTarget(null);
-    setEditingClipId(null);
+    setEditorTarget(null);
     setShowBrowser(false);
     setShowMixer(false);
     setShowSource(false);
@@ -2755,7 +2763,7 @@ export default function App() {
     setLibraryTrackId(null);
     setEffectRackTrackId(null);
     setMotionTarget(null);
-    setEditingClipId(null);
+    setEditorTarget(null);
     setShowBrowser(false);
     setShowMixer(false);
     setShowSource(false);
@@ -2991,10 +2999,10 @@ export default function App() {
    *  start (the backend's stop resets the cursor to 0), so press-space ×3 is
    *  play → stop → play-from-the-top — what you'd expect from any DAW. */
   async function handlePlayStop() {
-    const editing = editingClipId();
-    if (editing != null && editing < 0) {
+    const editingPhrase = phraseIdForEditor(editorTarget());
+    if (editingPhrase != null) {
       if (transport.state() === "playing") await transport.stop();
-      await auditionCanvasPhrase(-editing - 1);
+      await auditionCanvasPhrase(editingPhrase);
       return;
     }
     if (auditioningPhraseId() != null) { stopBrowserAudition(); return; }
@@ -4440,7 +4448,7 @@ export default function App() {
     setShowMixer(false);
     setShowSource(false);
     setShowBrowser(false);
-    setEditingClipId(added.clipId);
+    setEditorTarget(clipEditorTarget(added.clipId));
     if (wasBlank) {
       const beatsPerBar = Math.max(1, current.time_signature[0]);
       const clip = added.session.tracks
@@ -4462,7 +4470,7 @@ export default function App() {
     setSession(added.session);
     handleSelectTrack(added.trackId, false, false);
     clearClipSelection();
-    setEditingClipId(null);
+    setEditorTarget(null);
     setShowMixer(false);
     setShowSource(false);
     setShowBrowser(false);
@@ -4476,7 +4484,7 @@ export default function App() {
     const wasBlank = current.tracks.length === 0;
     const added = addInstrumentTrack();
     if (!added) return;
-    setEditingClipId(null);
+    setEditorTarget(null);
     setShowBrowser(false);
     setShowMixer(false);
     setShowSource(true);
@@ -4503,7 +4511,7 @@ export default function App() {
     selectClips([started.clipId]);
     setShowMixer(false);
     openBrowserSidebar();
-    setEditingClipId(started.clipId);
+    setEditorTarget(clipEditorTarget(started.clipId));
     void transport.setLoopRegion(
       started.loopRegion[0],
       started.loopRegion[1],
@@ -5562,7 +5570,8 @@ export default function App() {
           .filter((t) => !idSet.has(t.id))
           .map((t) => (t.group_id != null && idSet.has(t.group_id) ? { ...t, group_id: undefined } : t)),
       };
-      if (editingClipId() != null && removedClipIds.has(editingClipId()!)) setEditingClipId(null);
+      const editedClipId = clipIdForEditor(editorTarget());
+      if (editedClipId != null && removedClipIds.has(editedClipId)) setEditorTarget(null);
       setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => !removedClipIds.has(id))));
       setSelectedTrackIds((sel) => new Set<number>([...sel].filter((id) => !idSet.has(id))));
       if (trackSelectAnchor != null && idSet.has(trackSelectAnchor)) trackSelectAnchor = null;
@@ -5876,7 +5885,7 @@ export default function App() {
 
   function mutateWorkspace(update: (current: Session) => Session, discrete = true) {
     if (discrete) history.beginTransaction();
-    setSession((current) => current ? update(current) : current);
+    setCanonicalSession((current) => current ? update(current) : current);
   }
 
   function phraseCardBounds(phraseId: number) {
@@ -5900,9 +5909,9 @@ export default function App() {
     phraseExitProgress = 1;
     setPixelsPerBeat(phraseEntryZoom);
     setSelectedPhraseId(phraseId);
-    setEditingClipId(-phraseId - 1);
+    setEditorTarget(phraseEditorTarget(phraseId));
     requestAnimationFrame(() => {
-      if (!phraseEditorEl || editingClipId() !== -phraseId - 1) return;
+      if (!phraseEditorEl || phraseIdForEditor(editorTarget()) !== phraseId) return;
       if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
         phraseTransition = phraseEditorEl.animate([
           { transform: phraseZoomTransform(), opacity: .2, borderRadius: "16px" },
@@ -5911,14 +5920,6 @@ export default function App() {
       }
       phraseEditorEl.focus({ preventScroll: true });
     });
-  }
-
-  function syntheticPhraseClip(current: Session, phraseId: number): Clip | undefined {
-    const phrase = current.patterns?.find((item) => item.id === phraseId);
-    if (!phrase) return undefined;
-    return { id: -phraseId - 1, pattern_id: phraseId, name: phrase.name,
-      start_bars: 0, length_bars: phrase.length_beats / current.time_signature[0],
-      notes: phrase.notes, audio: phrase.audio };
   }
 
   function createCanvasPhrase(instrumentId: number, position: { x: number; y: number }) {
@@ -5967,7 +5968,7 @@ export default function App() {
       return result.session;
     });
     setShowArrangement(true);
-    setEditingClipId(null);
+    setEditorTarget(null);
     requestAnimationFrame(() => {
       if (placedId == null) return;
       arrangementScrollEl?.querySelector<HTMLElement>(`[data-clip-id="${placedId}"]`)
@@ -6002,7 +6003,7 @@ export default function App() {
     stopBrowserAudition();
     const current = session();
     if (!current) return;
-    const clip = syntheticPhraseClip(current, phraseId);
+    const clip = phraseEditorClip(current, phraseId);
     if (!clip || (clip.notes.length === 0 && !clip.audio)) return;
     setSelectedPhraseId(phraseId);
     const preview = phrasePreviewSession(current, clip, -1);
@@ -6028,16 +6029,17 @@ export default function App() {
   function handleOpenClip(clipId: number) {
     selectClips([clipId]);
     setSelectedPhraseId(session()?.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId)?.pattern_id ?? null);
-    setEditingClipId(clipId);
+    setEditorTarget(clipEditorTarget(clipId));
   }
 
   function handleClipChange(next: Clip | ((prev: Clip) => Clip), clipId?: number) {
-    setSession((s) => {
+    const editingPhraseId = phraseIdForEditor(editorTarget());
+    const updateSession = editingPhraseId == null ? setSession : setCanonicalSession;
+    updateSession((s) => {
       if (!s) return s;
-      const targetId = clipId ?? (typeof next === "function" ? undefined : next.id);
-      if (targetId != null && targetId < 0) {
-        const phraseId = -targetId - 1;
-        const previous = syntheticPhraseClip(s, phraseId);
+      const phraseId = editingPhraseId;
+      if (phraseId != null) {
+        const previous = phraseEditorClip(s, phraseId);
         if (!previous) return s;
         const edited = typeof next === "function" ? next(previous) : next;
         const hasTransforms = !!edited.transpose || (edited.gain ?? 1) !== 1
@@ -6114,7 +6116,6 @@ export default function App() {
    *  `pattern_id` so subsequent edits stay local. The clip keeps its current
    *  notes. Fans out to the whole clip selection. */
   function handleMakeClipUnique(clipId: number) {
-    if (clipId < 0) { duplicateCanvasPhrase(-clipId - 1); return; }
     const ids = selectedClipIds().has(clipId) ? selectedClipIds() : new Set([clipId]);
     mutateWorkspace((current) => {
       let next = current;
@@ -6717,8 +6718,8 @@ export default function App() {
           }
         : s,
     );
-    const eid = editingClipId();
-    if (eid != null && ids.has(eid)) setEditingClipId(null);
+    const eid = clipIdForEditor(editorTarget());
+    if (eid != null && ids.has(eid)) setEditorTarget(null);
     setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => !ids.has(id))));
     const target = motionTarget();
     if (target && [...target.clipIds].some((id) => ids.has(id))) setMotionTarget(null);
@@ -7166,8 +7167,8 @@ export default function App() {
     const { session: next, survivingClipIds } = deleteTime(s, lr.from, lr.to);
     setSession(next);
     setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => survivingClipIds.has(id))));
-    const eid = editingClipId();
-    if (eid != null && !survivingClipIds.has(eid)) setEditingClipId(null);
+    const eid = clipIdForEditor(editorTarget());
+    if (eid != null && !survivingClipIds.has(eid)) setEditorTarget(null);
     void transport.clearLoop(bpm()); // the region's later edge no longer exists
   }
 
@@ -7246,16 +7247,16 @@ export default function App() {
   }
 
   function handlePianoRollClose() {
-    const id = editingClipId();
-    if (id == null || id >= 0 || !phraseEditorEl) { setEditingClipId(null); return; }
+    const phraseId = phraseIdForEditor(editorTarget());
+    if (phraseId == null || !phraseEditorEl) { setEditorTarget(null); return; }
     if (phraseClosing) return;
     phraseClosing = true;
     phraseTransition?.cancel();
-    phraseOrigin = phraseCardBounds(-id - 1) ?? phraseOrigin;
+    phraseOrigin = phraseCardBounds(phraseId) ?? phraseOrigin;
     const finish = () => {
-      if (editingClipId() === id) setEditingClipId(null);
+      if (phraseIdForEditor(editorTarget()) === phraseId) setEditorTarget(null);
       phraseClosing = false;
-      phraseWorkspaceEl?.querySelector<HTMLElement>(`[data-phrase-id="${-id - 1}"]`)?.focus({ preventScroll: true });
+      phraseWorkspaceEl?.querySelector<HTMLElement>(`[data-phrase-id="${phraseId}"]`)?.focus({ preventScroll: true });
     };
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { finish(); return; }
     phraseTransition = phraseEditorEl.animate([
@@ -7266,17 +7267,19 @@ export default function App() {
   }
 
   const editingClipInfo = createMemo(() => {
-    const id = editingClipId();
+    const target = editorTarget();
     const s = session();
-    if (id == null || !s) return null;
-    if (id < 0) {
-      const clip = syntheticPhraseClip(s, -id - 1);
-      return clip ? { clip, trackIdx: -1 } : null;
+    if (target == null || !s) return null;
+    if (target.kind === "phrase") {
+      const clip = phraseEditorClip(s, target.phraseId);
+      return clip ? { clip, trackIdx: -1, target } : null;
     }
-    const info = findClipAndTrackIndex(s, id);
+    const info = findClipAndTrackIndex(s, target.clipId);
     if (!info) return null;
     const phrase = s.patterns?.find((item) => item.id === info.clip.pattern_id);
-    return phrase ? { ...info, clip: { ...info.clip, notes: phrase.notes, audio: phrase.audio } } : info;
+    return phrase
+      ? { ...info, target, clip: { ...info.clip, notes: phrase.notes, audio: phrase.audio } }
+      : { ...info, target };
   });
 
   const editingPreview = createMemo(() => {
@@ -7291,7 +7294,7 @@ export default function App() {
   const ghostNotes = createMemo<Note[]>(() => {
     const info = editingClipInfo();
     const s = session();
-    if (!info || !s || info.clip.id < 0) return [];
+    if (!info || !s || info.target.kind === "phrase") return [];
     const bpb = s.time_signature[0];
     const editStartBeats = info.clip.start_bars * bpb;
     const editLenBeats = info.clip.length_bars * bpb;
@@ -7377,10 +7380,10 @@ export default function App() {
       { id: "motion", label: "Shape motion", group: "Selection", keywords: "automate automation vibrato tremolo filter sweep delay drive expression", disabled: !track, run: () => { if (track) openMotion(track.id, edited?.clip.id); } },
       { id: "effects", label: "Open effects", group: "Selection", keywords: "fx rack reverb compressor", disabled: !track, run: () => { if (track) setEffectRackTrackId(track.id); } },
       { id: "open-demo", label: "Open demo project", group: "Project", run: () => void handleOpenDemo() },
-      { id: "edit-notes", label: "Edit notes", group: "Selection", disabled: editingClipId() != null || soleSelectedClipId() == null, run: () => { const id = soleSelectedClipId(); if (id != null) handleOpenClip(id); } },
+      { id: "edit-notes", label: "Edit notes", group: "Selection", disabled: editorTarget() != null || soleSelectedClipId() == null, run: () => { const id = soleSelectedClipId(); if (id != null) handleOpenClip(id); } },
       { id: "loop-selection", label: "Loop selection", group: "Selection", shortcut: "⇧L", disabled: !clipSelected, run: handleLoopSelection },
-      { id: "duplicate-clips", label: "Duplicate clips", group: "Selection", shortcut: "⌘D", disabled: !clipSelected || editingClipId() != null || structuralEdit, run: handleDuplicateSelectedClips },
-      { id: "quantize-clips", label: "Quantize clips to 1/16", group: "Selection", keywords: "timing snap notes", disabled: !clipSelected || editingClipId() != null, run: () => handleQuantizeSelectedClips(4) },
+      { id: "duplicate-clips", label: "Duplicate clips", group: "Selection", shortcut: "⌘D", disabled: !clipSelected || editorTarget() != null || structuralEdit, run: handleDuplicateSelectedClips },
+      { id: "quantize-clips", label: "Quantize clips to 1/16", group: "Selection", keywords: "timing snap notes", disabled: !clipSelected || editorTarget() != null, run: () => handleQuantizeSelectedClips(4) },
       { id: "duplicate-tracks", label: "Duplicate tracks", group: "Selection", disabled: selected.length === 0 || structuralEdit, run: handleDuplicateSelectedTracks },
       { id: "group", label: "Group tracks", group: "Selection", shortcut: "⌘G", disabled: selected.length === 0 || structuralEdit, run: handleGroupSelectedTracks },
       { id: "instrument", label: "Add instrument", group: "Create", keywords: "synth keys melody", disabled: structuralEdit, run: handleAddTrack },
@@ -7524,7 +7527,7 @@ export default function App() {
         onToggleAutomationWrite={toggleAutoWrite}
       />
       <Show when={
-        editingClipId() == null
+        editorTarget() == null
           && (selectedTrackIds().size > 1 || selectedClipIds().size > 1)
           && session()?.tracks.length
           ? session()
@@ -7684,7 +7687,7 @@ export default function App() {
                   title={showArrangement() ? "Hide arrangement" : "Show arrangement"} aria-label="Toggle arrangement" aria-pressed={showArrangement()}
                   onClick={() => setShowArrangement((show) => !show)}><UiIcon name="grid" size={16} /></button>
               </div>
-              <div class="min-h-[180px] flex-1 relative overflow-hidden" classList={{ hidden: showArrangement() && editingClipId() != null }}>
+              <div class="min-h-[180px] flex-1 relative overflow-hidden" classList={{ hidden: showArrangement() && editorTarget() != null }}>
                 <PhraseCanvas session={s()} selectedPhraseId={selectedPhraseId()} auditioningPhraseId={auditioningPhraseId()}
                   onCreatePhrase={createCanvasPhrase}
                   onMovePhrase={(id, position) => mutateWorkspace((current) => movePhrase(current, id, position))}
@@ -7713,7 +7716,7 @@ export default function App() {
                 <Arrangement
                 onPlacePhrase={placeCanvasPhrase}
                 selectedPhraseId={selectedPhraseId()}
-                focusedClipId={editingClipId()}
+                focusedClipId={clipIdForEditor(editorTarget())}
                 onBeginMixEdit={() => history.beginTransaction()}
                 session={s()}
                 samplePeaks={samplePeaksFor}
@@ -7934,13 +7937,15 @@ export default function App() {
                   <div
                     ref={phraseEditorEl}
                     tabIndex={-1}
-                    aria-label={info().clip.id < 0 ? "Phrase detail" : "Clip editor"}
-                    class={info().clip.id < 0 ? "absolute inset-0 z-30 overflow-hidden bg-(--color-bg) outline-none" : "relative shrink-0 min-h-[220px] max-h-[70dvh]"}
-                    style={info().clip.id < 0 ? { "transform-origin": "top left" } : { height: "clamp(220px, 52dvh, 62%)" }}
+                    aria-label={info().target.kind === "phrase" ? "Phrase detail" : "Clip editor"}
+                    class={info().target.kind === "phrase" ? "absolute inset-0 z-30 overflow-hidden bg-(--color-bg) outline-none" : "relative shrink-0 min-h-[220px] max-h-[70dvh]"}
+                    style={info().target.kind === "phrase" ? { "transform-origin": "top left" } : { height: "clamp(220px, 52dvh, 62%)" }}
                   >
                   <PianoRoll
-                    phraseMode={info().clip.id < 0}
-                    onAudition={info().clip.id < 0 ? () => auditionCanvasPhrase(-info().clip.id - 1) : undefined}
+                    phraseMode={info().target.kind === "phrase"}
+                    onAudition={info().target.kind === "phrase"
+                      ? () => auditionCanvasPhrase(phraseIdForEditor(info().target)!)
+                      : undefined}
                     onRegisterCommands={(commands) => setNoteCommands(commands ?? [])}
                     onDropInstrument={(expression) => changeEditingSound(expression, true)}
                     onDropEffect={info().trackIdx < 0 ? undefined : (kind) => {
@@ -7952,7 +7957,8 @@ export default function App() {
                       if (track) dropChainOnTrack(track.id, json);
                     }}
                     onDropPattern={(json) => {
-                      if (info().clip.id >= 0) { dropPatternOnClip(info().clip.id, json); return; }
+                      const targetClipId = clipIdForEditor(info().target);
+                      if (targetClipId != null) { dropPatternOnClip(targetClipId, json); return; }
                       try {
                         const pattern = JSON.parse(json) as UserPattern;
                         if (Array.isArray(pattern.notes)) handleClipChange({ ...info().clip, notes: pattern.notes }, info().clip.id);
@@ -7977,9 +7983,11 @@ export default function App() {
                     scaleName={scaleName()}
                     chordName={chordName()}
                     playheadBeats={
-                      info().clip.id < 0 ? phrasePositionBeats() : transport.positionBeats(bpm()) - info().clip.start_bars * beatsPerBar()
+                      info().target.kind === "phrase" ? phrasePositionBeats() : transport.positionBeats(bpm()) - info().clip.start_bars * beatsPerBar()
                     }
-                    isPlaying={info().clip.id < 0 ? auditioningPhraseId() === -info().clip.id - 1 : transport.state() === "playing"}
+                    isPlaying={info().target.kind === "phrase"
+                      ? auditioningPhraseId() === phraseIdForEditor(info().target)
+                      : transport.state() === "playing"}
                     onChangeGrid={setGridSubdivisions}
                     onChangeScale={(rootPc, name) => {
                       setScaleRootPc(rootPc);
@@ -7988,14 +7996,16 @@ export default function App() {
                     onChangeChord={setChordName}
                     onChange={(next) => handleClipChange(next, info().clip.id)}
                     onZoomBy={(factor) => {
-                      if (info().clip.id < 0 && factor < 1 && pixelsPerBeat() <= phraseEntryZoom) {
+                      if (info().target.kind === "phrase" && factor < 1 && pixelsPerBeat() <= phraseEntryZoom) {
                         phraseExitProgress *= factor;
                         if (phraseExitProgress < .72) { handlePianoRollClose(); return; }
                       } else phraseExitProgress = 1;
                       setPixelsPerBeat((p) => Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, p * factor)));
                     }}
                     patternInstances={info().clip.pattern_id != null ? patternInstanceCount(info().clip.pattern_id!) : 0}
-                    onMakeUnique={info().clip.pattern_id != null ? () => handleMakeClipUnique(info().clip.id) : undefined}
+                    onMakeUnique={info().target.kind === "clip" && info().clip.pattern_id != null
+                      ? () => handleMakeClipUnique(clipIdForEditor(info().target)!)
+                      : undefined}
                     onSeekBeat={handleSeek}
                     onRegisterMidi={(fn) => (rollMidiHandler = fn)}
                     onClose={handlePianoRollClose}
@@ -8013,7 +8023,7 @@ export default function App() {
                       const j = i + dir;
                       if (j < 0 || j >= sorted.length) return;
                       const target = sorted[j]!;
-                      setEditingClipId(target.id);
+                      setEditorTarget(clipEditorTarget(target.id));
                       selectClips([target.id]);
                     }}
                     hasPrevClip={(() => {

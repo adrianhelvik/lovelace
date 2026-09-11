@@ -8,7 +8,7 @@ import {
   duplicatePlacement,
   normalizePhraseWorkspace,
   placePhrase,
-  siblingPlacements,
+  placementsForPhrase,
   updatePhraseNotes,
   updatePhraseContent,
   updateInstrumentDefinition,
@@ -122,8 +122,8 @@ describe("shared phrase authority", () => {
     session = placePhrase(session, phraseId, { trackId: 8, startBars: 3 }).session;
     const notes = [note(72), note(76)];
     const updated = updatePhraseNotes(session, phraseId, notes);
-    expect(siblingPlacements(updated, phraseId)).toHaveLength(2);
-    expect(siblingPlacements(updated, phraseId).every(({ clip }) => clip.notes === notes)).toBe(true);
+    expect(placementsForPhrase(updated, phraseId)).toHaveLength(2);
+    expect(placementsForPhrase(updated, phraseId).every(({ clip }) => clip.notes === notes)).toBe(true);
   });
 
   it("updates length and audio authority with all placement caches immediately", () => {
@@ -139,7 +139,7 @@ describe("shared phrase authority", () => {
     });
     const phrase = updated.patterns!.find(({ id }) => id === phraseId)!;
     expect(phrase).toMatchObject({ notes: [], audio, length_beats: 8, name: "Take" });
-    const placements = siblingPlacements(updated, phraseId).map(({ clip }) => clip);
+    const placements = placementsForPhrase(updated, phraseId).map(({ clip }) => clip);
     expect(placements).toHaveLength(2);
     expect(placements.every((clip) => clip.notes === phrase.notes
       && clip.audio === audio && clip.loop_unit_beats === 8)).toBe(true);
@@ -151,7 +151,16 @@ describe("shared phrase authority", () => {
     const withAudio = updatePhraseContent(session, phraseId, { audio: 'file("take.wav")' });
     const cleared = updatePhraseContent(withAudio, phraseId, { audio: undefined });
     expect(cleared.patterns![0].audio).toBeUndefined();
-    expect(siblingPlacements(cleared, phraseId).every(({ clip }) => clip.audio === undefined)).toBe(true);
+    expect(placementsForPhrase(cleared, phraseId).every(({ clip }) => clip.audio === undefined)).toBe(true);
+  });
+
+  it("looks up phrase placements without treating a colliding clip ID as a phrase", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    const first = session.tracks[0].clips[0];
+    const secondPhraseId = session.patterns!.find((phrase) => phrase.id !== first.pattern_id)!.id;
+    first.id = secondPhraseId;
+    expect(placementsForPhrase(session, secondPhraseId).every(({ clip }) => clip.pattern_id === secondPhraseId)).toBe(true);
+    expect(placementsForPhrase(session, secondPhraseId).some(({ clip }) => clip === first)).toBe(false);
   });
 
   it("alt-duplicates a placement while retaining the phrase reference", () => {
@@ -161,7 +170,7 @@ describe("shared phrase authority", () => {
     const copy = result.session.tracks[0].clips.find(({ id }) => id === result.clipId)!;
     expect(copy.pattern_id).toBe(source.pattern_id);
     expect(copy.start_bars).toBe(5);
-    expect(siblingPlacements(result.session, source.id)).toHaveLength(2);
+    expect(placementsForPhrase(result.session, source.pattern_id!)).toHaveLength(2);
   });
 
   it("creates a phrase variation without creating a placement", () => {
@@ -169,7 +178,7 @@ describe("shared phrase authority", () => {
     const sourceId = session.tracks[0].clips[0].pattern_id!;
     const result = createPhraseVariation(session, sourceId);
     expect(result.session.patterns).toHaveLength(session.patterns!.length + 1);
-    expect(siblingPlacements(result.session, result.phraseId!)).toEqual([]);
+    expect(placementsForPhrase(result.session, result.phraseId!)).toEqual([]);
   });
 
   it("always gives placements a positive length", () => {
