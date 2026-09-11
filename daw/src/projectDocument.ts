@@ -1,0 +1,206 @@
+import type {
+  Pattern,
+  ProjectDocument,
+  Session,
+  SongDocument,
+} from "./types";
+import { normalizePhraseWorkspace } from "./phraseWorkspace";
+
+export interface CanvasPosition { x: number; y: number }
+
+export interface ProjectValidationIssue {
+  kind: "duplicate_song_id" | "invalid_next_song_id" | "dangling_pattern" | "dangling_instrument" | "dangling_effect_chain";
+  songId?: number;
+  trackId?: number;
+  clipId?: number;
+  patternId?: number;
+  instrumentId?: number;
+  effectChainId?: number;
+}
+
+const songName = (session: Session): string =>
+  session.preserved?.song_name ?? session.title ?? "Song 1";
+
+function songFromSession(session: Session, id: number, name: string, canvasPosition: CanvasPosition): SongDocument {
+  const {
+    patterns: _patterns,
+    instruments: _instruments,
+    imports: _imports,
+    graph_synths: _graphs,
+    title: _title,
+    author: _author,
+    notes: _notes,
+    ...local
+  } = session;
+  return { ...local, id, name, canvas_position: canvasPosition };
+}
+
+function refreshPlacementCaches(session: Session): Session {
+  const byId = new Map((session.patterns ?? []).map((phrase) => [phrase.id, phrase]));
+  let changed = false;
+  const tracks = session.tracks.map((track) => {
+    let trackChanged = false;
+    const clips = track.clips.map((clip) => {
+      const phrase = clip.pattern_id == null ? undefined : byId.get(clip.pattern_id);
+      if (!phrase) return clip;
+      const name = clip.name == null ? phrase.name : clip.name;
+      if (clip.notes === phrase.notes && clip.audio === phrase.audio
+        && clip.loop_unit_beats === phrase.length_beats && clip.name === name) return clip;
+      changed = true;
+      trackChanged = true;
+      return { ...clip, notes: phrase.notes, audio: phrase.audio, loop_unit_beats: phrase.length_beats, name };
+    });
+    return trackChanged ? { ...track, clips } : track;
+  });
+  return changed ? { ...session, tracks } : session;
+}
+
+export function migrateSessionToProject(legacySession: Session): ProjectDocument {
+  const session = normalizePhraseWorkspace(legacySession);
+  return {
+    schema_version: 2,
+    title: session.title,
+    author: session.author,
+    notes: session.notes,
+    patterns: session.patterns ?? [],
+    instruments: session.instruments ?? [],
+    imports: session.imports ?? [],
+    graph_synths: session.graph_synths ?? [],
+    songs: [songFromSession(session, 1, songName(session), { x: 0, y: 0 })],
+    next_song_id: 2,
+  };
+}
+
+export function normalizeProjectDocument(project: ProjectDocument): ProjectDocument {
+  const maxSongId = project.songs.reduce((max, song) => Math.max(max, song.id), 0);
+  const nextSongId = Math.max(project.next_song_id, maxSongId + 1);
+  let changed = nextSongId !== project.next_song_id;
+  const songs = project.songs.map((song, index) => {
+    const name = song.name || `Song ${index + 1}`;
+    const position = song.canvas_position ?? { x: index * 240, y: 0 };
+    if (name === song.name && position === song.canvas_position) return song;
+    changed = true;
+    return { ...song, name, canvas_position: position };
+  });
+  let normalized = changed ? { ...project, songs, next_song_id: nextSongId } : project;
+
+  // Native v1 migration deliberately wraps the old song without manufacturing
+  // phrase assets. Upgrade every song here against one evolving global asset
+  // pool so independently-authored clips never collide on their new phrase id.
+  for (const song of normalized.songs) {
+    const raw = sessionFromSong(normalized, song);
+    const workspace = normalizePhraseWorkspace(raw);
+    const canonical = refreshPlacementCaches(workspace);
+    if (workspace !== raw || canonical !== workspace) {
+      normalized = commitSongSession(normalized, song.id, canonical);
+    }
+  }
+  return normalized;
+}
+
+function sessionFromSong(project: ProjectDocument, song: SongDocument): Session {
+  const { id: _id, name: _name, canvas_position: _position, ...local } = song;
+  return {
+    ...local,
+    title: project.title,
+    author: project.author,
+    notes: project.notes,
+    patterns: project.patterns,
+    instruments: project.instruments,
+    imports: project.imports,
+    graph_synths: project.graph_synths,
+  };
+}
+
+export function projectSongSession(project: ProjectDocument, songId: number): Session | undefined {
+  const song = project.songs.find(({ id }) => id === songId);
+  return song ? refreshPlacementCaches(sessionFromSong(project, song)) : undefined;
+}
+
+export function commitSongSession(project: ProjectDocument, songId: number, session: Session): ProjectDocument {
+  const index = project.songs.findIndex(({ id }) => id === songId);
+  if (index < 0) return project;
+  const prior = project.songs[index];
+  const canonical = refreshPlacementCaches(session);
+  const song = songFromSession(canonical, songId, prior.name, prior.canvas_position);
+  return {
+    ...project,
+    title: canonical.title,
+    author: canonical.author,
+    notes: canonical.notes,
+    patterns: canonical.patterns ?? [],
+    instruments: canonical.instruments ?? [],
+    imports: canonical.imports ?? [],
+    graph_synths: canonical.graph_synths ?? [],
+    songs: project.songs.map((candidate) => candidate.id === songId ? song : candidate),
+  };
+}
+
+export function createSong(
+  project: ProjectDocument,
+  input: { name?: string; canvasPosition?: CanvasPosition } = {},
+): { project: ProjectDocument; songId: number } {
+  const songId = Math.max(project.next_song_id, project.songs.reduce((max, song) => Math.max(max, song.id + 1), 1));
+  const song: SongDocument = {
+    id: songId,
+    name: input.name ?? `Song ${project.songs.length + 1}`,
+    canvas_position: input.canvasPosition ?? { x: project.songs.length * 240, y: 0 },
+    bpm: 120,
+    time_signature: [4, 4],
+    tracks: [],
+  };
+  return { project: { ...project, songs: [...project.songs, song], next_song_id: songId + 1 }, songId };
+}
+
+export function renameSong(project: ProjectDocument, songId: number, name: string): ProjectDocument {
+  const trimmed = name.trim();
+  if (!trimmed) return project;
+  let changed = false;
+  const songs = project.songs.map((song) => {
+    if (song.id !== songId || song.name === trimmed) return song;
+    changed = true;
+    return { ...song, name: trimmed, preserved: song.preserved ? { ...song.preserved, song_name: trimmed } : song.preserved };
+  });
+  return changed ? { ...project, songs } : project;
+}
+
+export function moveSong(project: ProjectDocument, songId: number, canvasPosition: CanvasPosition): ProjectDocument {
+  let changed = false;
+  const songs = project.songs.map((song) => {
+    if (song.id !== songId) return song;
+    changed = true;
+    return { ...song, canvas_position: canvasPosition };
+  });
+  return changed ? { ...project, songs } : project;
+}
+
+export function validateProjectDocument(project: ProjectDocument): ProjectValidationIssue[] {
+  const issues: ProjectValidationIssue[] = [];
+  const songIds = new Set<number>();
+  const patterns = new Map<number, Pattern>(project.patterns.map((pattern) => [pattern.id, pattern]));
+  const instruments = new Set(project.instruments.map(({ id }) => id));
+  for (const song of project.songs) {
+    if (songIds.has(song.id)) issues.push({ kind: "duplicate_song_id", songId: song.id });
+    songIds.add(song.id);
+    const chains = new Set((song.effect_chains ?? []).map(({ id }) => id));
+    for (const track of song.tracks) {
+      if (track.effect_chain_id != null && !chains.has(track.effect_chain_id)) {
+        issues.push({ kind: "dangling_effect_chain", songId: song.id, trackId: track.id, effectChainId: track.effect_chain_id });
+      }
+      for (const clip of track.clips) {
+        if (clip.pattern_id != null && !patterns.has(clip.pattern_id)) {
+          issues.push({ kind: "dangling_pattern", songId: song.id, trackId: track.id, clipId: clip.id, patternId: clip.pattern_id });
+        }
+      }
+    }
+  }
+  for (const pattern of project.patterns) {
+    if (pattern.instrument_id != null && !instruments.has(pattern.instrument_id)) {
+      issues.push({ kind: "dangling_instrument", patternId: pattern.id, instrumentId: pattern.instrument_id });
+    }
+  }
+  if (project.next_song_id <= Math.max(0, ...project.songs.map(({ id }) => id))) {
+    issues.push({ kind: "invalid_next_song_id" });
+  }
+  return issues;
+}

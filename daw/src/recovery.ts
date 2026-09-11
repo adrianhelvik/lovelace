@@ -1,9 +1,11 @@
 import { invoke as tauriInvoke, isTauri } from "@tauri-apps/api/core";
 
-import type { Session } from "./types";
+import type { ProjectDocument, Session } from "./types";
+import { migrateSessionToProject, projectSongSession } from "./projectDocument";
 
-const RECOVERY_VERSION = 1;
-const BROWSER_RECOVERY_KEY = "lovelace-daw:recovery:v1";
+const RECOVERY_VERSION = 2;
+const BROWSER_RECOVERY_KEY = "lovelace-daw:recovery:v2";
+const LEGACY_BROWSER_RECOVERY_KEY = "lovelace-daw:recovery:v1";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -15,6 +17,7 @@ export interface RecoverableSourceDraft {
 export interface RecoverableRecordingDraft {
   segment_paths: string[];
   target_track_id: number;
+  target_song_id?: number;
   sample_rate: number;
   channels: number;
   duration_secs: number;
@@ -23,11 +26,12 @@ export interface RecoverableRecordingDraft {
 }
 
 export interface RecoveryDraft {
-  version: number;
+  version: 2;
   /** Native storage stamps a monotonic sequence; browser fallback relies on
    * insertion order and does not need to provide one. */
   sequence?: number;
-  session: Session;
+  project: ProjectDocument;
+  active_song_id: number;
   project_path: string | null;
   source_draft: RecoverableSourceDraft | null;
   /** Valid WAV segments for an in-flight microphone take. They remain recovery
@@ -50,42 +54,61 @@ function browserStorage(): Storage | null {
   }
 }
 
-function validBrowserDraft(value: unknown): value is RecoveryDraft {
-  if (value == null || typeof value !== "object") return false;
-  const candidate = value as Partial<RecoveryDraft>;
-  const sourceDraft = candidate.source_draft;
-  const validSourceDraft =
-    sourceDraft == null ||
-    (typeof sourceDraft === "object" &&
-      typeof sourceDraft.text === "string" &&
-      typeof sourceDraft.baseline === "string");
-  const recordingDraft = candidate.recording_draft;
-  const validRecordingDraft =
-    recordingDraft == null ||
+function validRecordingDraft(recordingDraft: unknown): recordingDraft is RecoverableRecordingDraft | null {
+  return recordingDraft == null ||
     (typeof recordingDraft === "object" &&
-      Array.isArray(recordingDraft.segment_paths) &&
-      recordingDraft.segment_paths.length > 0 &&
-      recordingDraft.segment_paths.every((path) => typeof path === "string") &&
-      Number.isInteger(recordingDraft.target_track_id) &&
-      typeof recordingDraft.sample_rate === "number" &&
-      recordingDraft.sample_rate > 0 &&
-      typeof recordingDraft.channels === "number" &&
-      recordingDraft.channels > 0 &&
-      typeof recordingDraft.duration_secs === "number" &&
-      recordingDraft.duration_secs > 0 &&
-      typeof recordingDraft.start_beat === "number" &&
-      typeof recordingDraft.latency_hint_ms === "number");
-  return (
-    candidate.version === RECOVERY_VERSION &&
-    typeof candidate.updated_at_ms === "number" &&
-    (candidate.project_path == null ||
-      typeof candidate.project_path === "string") &&
-    validSourceDraft &&
-    validRecordingDraft &&
-    candidate.session != null &&
-    typeof candidate.session === "object" &&
-    Array.isArray(candidate.session.tracks)
-  );
+      Array.isArray((recordingDraft as RecoverableRecordingDraft).segment_paths) &&
+      (recordingDraft as RecoverableRecordingDraft).segment_paths.length > 0 &&
+      (recordingDraft as RecoverableRecordingDraft).segment_paths.every((path) => typeof path === "string") &&
+      Number.isInteger((recordingDraft as RecoverableRecordingDraft).target_track_id) &&
+      ((recordingDraft as RecoverableRecordingDraft).target_song_id == null || Number.isInteger((recordingDraft as RecoverableRecordingDraft).target_song_id)) &&
+      typeof (recordingDraft as RecoverableRecordingDraft).sample_rate === "number" && (recordingDraft as RecoverableRecordingDraft).sample_rate > 0 &&
+      typeof (recordingDraft as RecoverableRecordingDraft).channels === "number" && (recordingDraft as RecoverableRecordingDraft).channels > 0 &&
+      typeof (recordingDraft as RecoverableRecordingDraft).duration_secs === "number" && (recordingDraft as RecoverableRecordingDraft).duration_secs > 0 &&
+      typeof (recordingDraft as RecoverableRecordingDraft).start_beat === "number" &&
+      typeof (recordingDraft as RecoverableRecordingDraft).latency_hint_ms === "number");
+}
+
+function commonDraftFields(candidate: Record<string, unknown>): boolean {
+  const sourceDraft = candidate.source_draft;
+  return typeof candidate.updated_at_ms === "number"
+    && (candidate.project_path == null || typeof candidate.project_path === "string")
+    && (sourceDraft == null || (typeof sourceDraft === "object"
+      && typeof (sourceDraft as RecoverableSourceDraft).text === "string"
+      && typeof (sourceDraft as RecoverableSourceDraft).baseline === "string"))
+    && validRecordingDraft(candidate.recording_draft);
+}
+
+function canonicalDraft(value: unknown): RecoveryDraft | null {
+  if (value == null || typeof value !== "object") return null;
+  const candidate = value as Record<string, unknown>;
+  if (!commonDraftFields(candidate)) return null;
+  if (candidate.version === 2) {
+    const project = candidate.project as ProjectDocument | undefined;
+    if (!project || project.schema_version !== 2 || !Array.isArray(project.songs)
+      || !Array.isArray(project.patterns) || !Array.isArray(project.instruments)
+      || !Array.isArray(project.imports) || !Array.isArray(project.graph_synths)
+      || !Number.isInteger(candidate.active_song_id)
+      || !project.songs.some((song) => song.id === candidate.active_song_id)
+      || ((candidate.recording_draft as RecoverableRecordingDraft | null)?.target_song_id != null
+        && !project.songs.some((song) => song.id === (candidate.recording_draft as RecoverableRecordingDraft).target_song_id))) return null;
+    return { ...(candidate as unknown as RecoveryDraft), recording_draft: (candidate.recording_draft as RecoverableRecordingDraft | null) ?? null };
+  }
+  if (candidate.version === 1) {
+    const session = candidate.session as Session | undefined;
+    if (!session || !Array.isArray(session.tracks)) return null;
+    const project = migrateSessionToProject(session);
+    const recording = (candidate.recording_draft as RecoverableRecordingDraft | null) ?? null;
+    return {
+      version: 2, sequence: typeof candidate.sequence === "number" ? candidate.sequence : undefined,
+      project, active_song_id: project.songs[0]!.id,
+      project_path: candidate.project_path as string | null,
+      source_draft: (candidate.source_draft as RecoverableSourceDraft | null) ?? null,
+      recording_draft: recording ? { ...recording, target_song_id: recording.target_song_id ?? project.songs[0]!.id } : null,
+      updated_at_ms: candidate.updated_at_ms as number,
+    };
+  }
+  return null;
 }
 
 /** Native builds use the alternating, synced recovery files. The browser shell
@@ -107,21 +130,21 @@ export function createRecoveryStore(
   return {
     async get() {
       try {
-        const raw = storage?.getItem(BROWSER_RECOVERY_KEY);
+        const raw = storage?.getItem(BROWSER_RECOVERY_KEY) ?? storage?.getItem(LEGACY_BROWSER_RECOVERY_KEY);
         if (!raw) return null;
         const parsed: unknown = JSON.parse(raw);
-        return validBrowserDraft(parsed)
-          ? { ...parsed, recording_draft: parsed.recording_draft ?? null }
-          : null;
+        return canonicalDraft(parsed);
       } catch {
         return null;
       }
     },
     async put(draft) {
       storage?.setItem(BROWSER_RECOVERY_KEY, JSON.stringify(draft));
+      storage?.removeItem(LEGACY_BROWSER_RECOVERY_KEY);
     },
     async clear() {
       storage?.removeItem(BROWSER_RECOVERY_KEY);
+      storage?.removeItem(LEGACY_BROWSER_RECOVERY_KEY);
     },
   };
 }
@@ -188,18 +211,31 @@ export function createRecoveryWriter(
 }
 
 export function recoveryDraft(
-  session: Session,
+  source: ProjectDocument | Session,
   projectPath: string | null,
   sourceDraft: RecoverableSourceDraft | null,
   now = Date.now(),
   recordingDraft: RecoverableRecordingDraft | null = null,
+  activeSongId?: number,
 ): RecoveryDraft {
+  const project = "schema_version" in source && source.schema_version === 2
+    ? source as ProjectDocument
+    : migrateSessionToProject(source as Session);
+  const activeSong = activeSongId != null && project.songs.some(({ id }) => id === activeSongId)
+    ? activeSongId
+    : project.songs[0]!.id;
   return {
     version: RECOVERY_VERSION,
-    session,
+    project,
+    active_song_id: activeSong,
     project_path: projectPath,
     source_draft: sourceDraft,
     recording_draft: recordingDraft,
     updated_at_ms: now,
   };
+}
+
+export function recoverySession(draft: RecoveryDraft): Session {
+  return projectSongSession(draft.project, draft.active_song_id)
+    ?? projectSongSession(draft.project, draft.project.songs[0]!.id)!;
 }

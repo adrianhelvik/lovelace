@@ -5,6 +5,7 @@ mod midi_input;
 mod monitor;
 mod plugins;
 mod project;
+mod project_document;
 mod recents;
 mod recording;
 mod recovery;
@@ -47,16 +48,16 @@ fn demo_project_session() -> Session {
 }
 
 #[tauri::command]
-fn save_project(session: Session, path: String) -> Result<(), String> {
-    ProjectFile::new(session)
+fn save_project(project: project_document::ProjectDocument, path: String) -> Result<(), String> {
+    ProjectFile::new(project)
         .save(&path)
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn open_project(path: String) -> Result<Session, String> {
+fn open_project(path: String) -> Result<project_document::ProjectDocument, String> {
     ProjectFile::load(&path)
-        .map(|p| p.session)
+        .map(|p| p.project)
         .map_err(|e| e.to_string())
 }
 

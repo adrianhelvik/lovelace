@@ -2,19 +2,12 @@
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 
-import RecoveryPrompt from "./components/RecoveryPrompt";
+import RecoveryPrompt from "./components/RecoveryDialog";
 import type { RecoveryDraft } from "./recovery";
+import { migrateSessionToProject } from "./projectDocument";
+import type { Session } from "./types";
 
-const draft: RecoveryDraft = {
-  version: 1,
-  project_path: null,
-  updated_at_ms: Date.UTC(2026, 7, 12, 10, 30),
-  source_draft: {
-    text: "song unfinished {",
-    baseline: "song safe { }",
-  },
-  recording_draft: null,
-  session: {
+const legacySession: Session = {
     bpm: 120,
     time_signature: [4, 4],
     tracks: [
@@ -39,7 +32,19 @@ const draft: RecoveryDraft = {
         ],
       },
     ],
+};
+const project = migrateSessionToProject(legacySession);
+const draft: RecoveryDraft = {
+  version: 2,
+  project,
+  active_song_id: 1,
+  project_path: null,
+  updated_at_ms: Date.UTC(2026, 7, 12, 10, 30),
+  source_draft: {
+    text: "song unfinished {",
+    baseline: "song safe { }",
   },
+  recording_draft: null,
 };
 
 describe("startup recovery prompt", () => {
@@ -57,7 +62,7 @@ describe("startup recovery prompt", () => {
 
     expect(view.getByRole("dialog").textContent).toContain("Untitled sketch");
     expect(view.getByRole("dialog").textContent).toContain(
-      "1 track·1 clip·1 note",
+      "1 song·1 track·1 clip·1 note",
     );
     expect(view.getByRole("dialog").textContent).toContain(
       "Includes an unapplied Lovelace source draft",
@@ -67,6 +72,13 @@ describe("startup recovery prompt", () => {
     await fireEvent.click(recoverButton);
     expect(recover).toHaveBeenCalledOnce();
     expect(discard).not.toHaveBeenCalled();
+  });
+
+  it("summarizes work across every song in the recovered project", () => {
+    const second = { ...project.songs[0]!, id: 2, name: "Second", canvas_position: { x: 240, y: 0 },
+      tracks: [{ ...project.songs[0]!.tracks[0]!, id: 2, clips: [{ ...project.songs[0]!.tracks[0]!.clips[0]!, id: 2 }] }] };
+    const view = render(() => <RecoveryPrompt draft={{ ...draft, project: { ...project, songs: [...project.songs, second], next_song_id: 3 } }} busy={false} onRecover={() => {}} onDiscard={() => {}} />);
+    expect(view.getByRole("dialog").textContent).toContain("2 songs·2 tracks·2 clips·2 notes");
   });
 
   it("discards only through the explicit secondary action", async () => {

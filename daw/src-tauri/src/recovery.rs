@@ -10,9 +10,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
-use crate::session::Session;
+use crate::project_document::ProjectDocument;
 
-const RECOVERY_VERSION: u32 = 1;
+const RECOVERY_VERSION: u32 = 2;
 const SLOT_A: &str = "recovery-a.json";
 const SLOT_B: &str = "recovery-b.json";
 const TEMP_FILE: &str = "recovery-write.tmp";
@@ -31,6 +31,8 @@ pub struct SourceDraft {
 pub struct RecordingDraft {
     pub segment_paths: Vec<String>,
     pub target_track_id: u32,
+    #[serde(default)]
+    pub target_song_id: Option<u32>,
     pub sample_rate: u32,
     pub channels: u16,
     pub duration_secs: f64,
@@ -43,7 +45,8 @@ pub struct RecoveryDraft {
     pub version: u32,
     #[serde(default)]
     pub sequence: u64,
-    pub session: Session,
+    pub project: ProjectDocument,
+    pub active_song_id: u32,
     pub project_path: Option<String>,
     pub source_draft: Option<SourceDraft>,
     #[serde(default)]
@@ -122,8 +125,37 @@ pub(crate) fn delete_recording_paths(app: &AppHandle, paths: &[String]) -> Resul
 
 fn read_slot(path: &Path) -> Option<RecoveryDraft> {
     let raw = std::fs::read_to_string(path).ok()?;
-    let draft: RecoveryDraft = serde_json::from_str(&raw).ok()?;
-    (draft.version == RECOVERY_VERSION).then_some(draft)
+    let mut value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    match value.get("version")?.as_u64()? {
+        1 => {
+            let session: crate::session::Session = serde_json::from_value(value.get("session")?.clone()).ok()?;
+            let project = ProjectDocument::from(session);
+            value.as_object_mut()?.remove("session");
+            value["version"] = serde_json::json!(RECOVERY_VERSION);
+            value["project"] = serde_json::to_value(project).ok()?;
+            value["active_song_id"] = serde_json::json!(1);
+            if value.get("recording_draft").is_some_and(|recording| recording.is_object()) {
+                value["recording_draft"]["target_song_id"] = serde_json::json!(1);
+            }
+        }
+        2 => {}
+        _ => return None,
+    }
+    let draft: RecoveryDraft = serde_json::from_value(value).ok()?;
+    validate_draft(&draft).ok()?;
+    Some(draft)
+}
+
+fn validate_draft(draft: &RecoveryDraft) -> Result<(), String> {
+    if draft.version != RECOVERY_VERSION { return Err("unsupported recovery version".into()); }
+    draft.project.validate()?;
+    if !draft.project.songs.iter().any(|song| song.id == draft.active_song_id) {
+        return Err("recovery active song is missing".into());
+    }
+    if let Some(id) = draft.recording_draft.as_ref().and_then(|recording| recording.target_song_id) {
+        if !draft.project.songs.iter().any(|song| song.id == id) { return Err("recording target song is missing".into()); }
+    }
+    Ok(())
 }
 
 fn load_from(dir: &Path) -> Option<RecoveryDraft> {
@@ -211,7 +243,7 @@ fn prune_orphan_recording_paths(dir: &Path) -> Result<(), String> {
 fn save_to(dir: &Path, mut draft: RecoveryDraft) -> Result<(), String> {
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("create recovery dir {}: {error}", dir.display()))?;
-    draft.version = RECOVERY_VERSION;
+    validate_draft(&draft)?;
 
     let current_slot = [SLOT_A, SLOT_B]
         .into_iter()
@@ -359,12 +391,39 @@ mod tests {
         RecoveryDraft {
             version: RECOVERY_VERSION,
             sequence: 0,
-            session,
+            project: ProjectDocument::from(session),
+            active_song_id: 1,
             project_path: None,
             source_draft: None,
             recording_draft: None,
             updated_at_ms,
         }
+    }
+
+    #[test]
+    fn legacy_recovery_migrates_and_multisong_recovery_keeps_inactive_music() {
+        let dir = temp_dir("multisong");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = serde_json::json!({ "version": 1, "sequence": 1,
+            "session": blank_session(), "project_path": null, "source_draft": null,
+            "recording_draft": null, "updated_at_ms": 10 });
+        std::fs::write(dir.join(SLOT_A), legacy.to_string()).unwrap();
+        let mut recovered = load_from(&dir).unwrap();
+        assert_eq!(recovered.version, 2);
+        assert_eq!(recovered.active_song_id, 1);
+        let mut second = recovered.project.songs[0].clone();
+        second.id = 2;
+        second.name = "Inactive arrangement".into();
+        second.bpm = 93.0;
+        recovered.project.songs.push(second);
+        recovered.project.next_song_id = 3;
+        recovered.active_song_id = 2;
+        save_to(&dir, recovered.clone()).unwrap();
+        let loaded = load_from(&dir).unwrap();
+        assert_eq!(loaded.active_song_id, 2);
+        assert_eq!(serde_json::to_value(loaded.project).unwrap(), serde_json::to_value(recovered.project).unwrap());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -377,7 +436,7 @@ mod tests {
 
         let loaded = load_from(&dir).expect("latest recovery");
         assert_eq!(loaded.updated_at_ms, 30);
-        assert_eq!(loaded.session.title.as_deref(), Some("three"));
+        assert_eq!(loaded.project.title.as_deref(), Some("three"));
         let slots = [SLOT_A, SLOT_B]
             .into_iter()
             .filter(|name| dir.join(name).exists())
@@ -400,7 +459,7 @@ mod tests {
 
         let loaded = load_from(&dir).expect("fallback recovery");
         assert_eq!(loaded.updated_at_ms, 10);
-        assert_eq!(loaded.session.title.as_deref(), Some("safe"));
+        assert_eq!(loaded.project.title.as_deref(), Some("safe"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -412,7 +471,7 @@ mod tests {
         std::fs::write(dir.join(TEMP_FILE), b"partial").unwrap();
 
         let loaded = load_from(&dir).expect("valid recovery");
-        assert_eq!(loaded.session.title.as_deref(), Some("safe"));
+        assert_eq!(loaded.project.title.as_deref(), Some("safe"));
         clear_from(&dir).unwrap();
         assert!(load_from(&dir).is_none());
         assert!(!dir.join(TEMP_FILE).exists());
@@ -429,7 +488,7 @@ mod tests {
         assert!(load_from(&dir).is_none(), "discarded slot must stay hidden");
         save_to(&dir, draft(20, "new edit")).unwrap();
         let loaded = load_from(&dir).expect("new recovery after discard");
-        assert_eq!(loaded.session.title.as_deref(), Some("new edit"));
+        assert_eq!(loaded.project.title.as_deref(), Some("new edit"));
         assert!(!dir.join(CLEAR_MARKER).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -450,6 +509,7 @@ mod tests {
         let mut previous = draft(10, "previous prefix");
         previous.recording_draft = Some(RecordingDraft {
             segment_paths: vec![first.to_string_lossy().into_owned()],
+            target_song_id: Some(1),
             target_track_id: 1,
             sample_rate: 48_000,
             channels: 1,
@@ -464,6 +524,7 @@ mod tests {
                 first.to_string_lossy().into_owned(),
                 second.to_string_lossy().into_owned(),
             ],
+            target_song_id: Some(1),
             target_track_id: 1,
             sample_rate: 48_000,
             channels: 1,
@@ -493,6 +554,7 @@ mod tests {
 
         let recording = |paths: Vec<String>| RecordingDraft {
             segment_paths: paths,
+            target_song_id: Some(1),
             target_track_id: 1,
             sample_rate: 48_000,
             channels: 1,
@@ -511,7 +573,7 @@ mod tests {
         save_to(&dir, newest).unwrap();
 
         let loaded = load_from(&dir).expect("previous usable recording prefix");
-        assert_eq!(loaded.session.title.as_deref(), Some("safe audio prefix"));
+        assert_eq!(loaded.project.title.as_deref(), Some("safe audio prefix"));
         assert_eq!(loaded.updated_at_ms, 10);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createSessionHistory } from "./history";
+import { createDocumentHistory, createSessionHistory } from "./history";
 import type { Session } from "./types";
 
 const blank: Session = {
@@ -21,5 +21,20 @@ describe("session recovery history", () => {
 
     history.markSaved(recovered);
     expect(history.isDirty()).toBe(false);
+  });
+
+  it("tracks an arbitrary canonical document with the same undo and dirty semantics", () => {
+    const initial = { name: "Project", songs: 1 };
+    const history = createDocumentHistory(initial);
+    history.beginTransaction();
+    const edited = { ...initial, songs: 2 };
+    history.setSession(edited);
+    expect(history.session()).toBe(edited);
+    expect(history.isDirty()).toBe(true);
+    history.undo();
+    expect(history.session()).toBe(initial);
+    expect(history.isDirty()).toBe(false);
+    history.redo();
+    expect(history.session()).toBe(edited);
   });
 });

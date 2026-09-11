@@ -4,13 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::session::{Bus, Clip, Duck, EffectSpec, Note, Session, Track};
 
-pub const PROJECT_VERSION: u32 = 1;
+pub const PROJECT_VERSION: u32 = 2;
+use crate::project_document::ProjectDocument;
 pub const PROJECT_EXTENSION: &str = "lvld";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
     pub version: u32,
-    pub session: Session,
+    pub project: ProjectDocument,
 }
 
 #[derive(Debug)]
@@ -18,11 +19,13 @@ pub enum ProjectError {
     Io(std::io::Error),
     Json(serde_json::Error),
     UnsupportedVersion(u32),
+    InvalidDocument(String),
 }
 
 impl std::fmt::Display for ProjectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ProjectError::InvalidDocument(error) => write!(f, "invalid project: {error}"),
             ProjectError::Io(e) => write!(f, "io: {e}"),
             ProjectError::Json(e) => write!(f, "json: {e}"),
             ProjectError::UnsupportedVersion(v) => {
@@ -47,14 +50,15 @@ impl From<serde_json::Error> for ProjectError {
 }
 
 impl ProjectFile {
-    pub fn new(session: Session) -> Self {
+    pub fn new(project: impl Into<ProjectDocument>) -> Self {
         Self {
             version: PROJECT_VERSION,
-            session,
+            project: project.into(),
         }
     }
 
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), ProjectError> {
+        self.project.validate().map_err(ProjectError::InvalidDocument)?;
         let json = serde_json::to_string_pretty(self)?;
         std::fs::write(path, json)?;
         Ok(())
@@ -62,10 +66,19 @@ impl ProjectFile {
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ProjectError> {
         let raw = std::fs::read_to_string(path)?;
-        let project: ProjectFile = serde_json::from_str(&raw)?;
-        if project.version > PROJECT_VERSION {
-            return Err(ProjectError::UnsupportedVersion(project.version));
-        }
+        let value: serde_json::Value = serde_json::from_str(&raw)?;
+        let version = value.get("version").and_then(|value| value.as_u64())
+            .ok_or_else(|| ProjectError::InvalidDocument("missing project version".into()))?;
+        let project = match version {
+            1 => {
+                let session: Session = serde_json::from_value(value.get("session").cloned()
+                    .ok_or_else(|| ProjectError::InvalidDocument("missing legacy session".into()))?)?;
+                Self::new(session)
+            }
+            2 => serde_json::from_value(value)?,
+            other => return Err(ProjectError::UnsupportedVersion(other.min(u32::MAX as u64) as u32)),
+        };
+        project.project.validate().map_err(ProjectError::InvalidDocument)?;
         Ok(project)
     }
 }
@@ -462,10 +475,10 @@ mod tests {
         let reopened = ProjectFile::load(&path).expect("reopen first loop");
         std::fs::remove_file(&path).ok();
 
-        assert_eq!(reopened.session.tracks.len(), 1);
-        assert_eq!(reopened.session.tracks[0].clips[0].notes, notes);
+        assert_eq!(reopened.project.project_song_session(1).unwrap().tracks.len(), 1);
+        assert_eq!(reopened.project.project_song_session(1).unwrap().tracks[0].clips[0].notes, notes);
         assert_eq!(
-            reopened.session.loop_region,
+            reopened.project.project_song_session(1).unwrap().loop_region,
             Some(LoopRegion {
                 start_beats: 0.0,
                 end_beats: 4.0,
@@ -473,7 +486,7 @@ mod tests {
             })
         );
 
-        let source = reopened.session.to_lace().expect("emit reopened loop");
+        let source = reopened.project.project_song_session(1).unwrap().to_lace().expect("emit reopened loop");
         let reimported = crate::lace_import::import_lace_source(&source, None)
             .expect("re-import emitted loop");
         assert_eq!(reimported.tracks[0].clips[0].notes, notes);
@@ -503,13 +516,13 @@ mod tests {
         std::fs::remove_file(&path).ok();
 
         assert_eq!(loaded.version, PROJECT_VERSION);
-        assert_eq!(loaded.session.bpm, original.session.bpm);
+        assert_eq!(loaded.project.project_song_session(1).unwrap().bpm, original.project.project_song_session(1).unwrap().bpm);
         assert_eq!(
-            loaded.session.tracks.len(),
-            original.session.tracks.len()
+            loaded.project.project_song_session(1).unwrap().tracks.len(),
+            original.project.project_song_session(1).unwrap().tracks.len()
         );
-        let lo = &loaded.session.tracks[0].clips[0].notes;
-        let or = &original.session.tracks[0].clips[0].notes;
+        let lo = &loaded.project.project_song_session(1).unwrap().tracks[0].clips[0].notes;
+        let or = &original.project.project_song_session(1).unwrap().tracks[0].clips[0].notes;
         assert_eq!(lo.len(), or.len());
         for (a, b) in lo.iter().zip(or.iter()) {
             assert_eq!(a.pitch, b.pitch);
@@ -718,7 +731,7 @@ mod tests {
         ProjectFile::new(session).save(&path).unwrap();
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        assert!((loaded.session.master_volume - 0.6).abs() < 1e-9);
+        assert!((loaded.project.project_song_session(1).unwrap().master_volume - 0.6).abs() < 1e-9);
     }
 
     #[test]
@@ -736,7 +749,7 @@ mod tests {
         std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        assert_eq!(loaded.session.master_volume, 1.0);
+        assert_eq!(loaded.project.project_song_session(1).unwrap().master_volume, 1.0);
     }
 
     #[test]
@@ -752,7 +765,7 @@ mod tests {
         ProjectFile::new(session).save(&path).unwrap();
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        let lr = loaded.session.loop_region.expect("region must persist");
+        let lr = loaded.project.project_song_session(1).unwrap().loop_region.expect("region must persist");
         assert!((lr.start_beats - 4.0).abs() < 1e-9);
         assert!((lr.end_beats - 16.0).abs() < 1e-9);
         assert!(lr.enabled);
@@ -769,7 +782,7 @@ mod tests {
         ProjectFile::new(session).save(&path).unwrap();
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        let lr = loaded.session.loop_region.expect("region must persist");
+        let lr = loaded.project.project_song_session(1).unwrap().loop_region.expect("region must persist");
         assert!(!lr.enabled);
 
         // Older project files that predate the field deserialize cleanly
@@ -786,7 +799,7 @@ mod tests {
         std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        assert!(loaded.session.loop_region.is_none());
+        assert!(loaded.project.project_song_session(1).unwrap().loop_region.is_none());
     }
 
     #[test]
@@ -798,7 +811,7 @@ mod tests {
         ProjectFile::new(session).save(&path).unwrap();
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        assert!(loaded.session.tracks[0].drum_view);
+        assert!(loaded.project.project_song_session(1).unwrap().tracks[0].drum_view);
 
         // 2) A project file from before this field existed (no `drum_view`
         //    key on the track) loads with `false` thanks to `#[serde(default)]`.
@@ -819,7 +832,7 @@ mod tests {
         std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        assert!(!loaded.session.tracks[0].drum_view);
+        assert!(!loaded.project.project_song_session(1).unwrap().tracks[0].drum_view);
     }
 
     #[test]
@@ -855,7 +868,7 @@ mod tests {
         ProjectFile::new(session).save(&path).unwrap();
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        let macros = &loaded.session.tracks[0].macros;
+        let macros = &loaded.project.project_song_session(1).unwrap().tracks[0].macros;
         assert_eq!(macros.len(), 1);
         assert_eq!(macros[0].name, "Brightness");
         assert!((macros[0].value - 0.75).abs() < 1e-9);
@@ -905,7 +918,7 @@ mod tests {
         std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
         let loaded = ProjectFile::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        assert!(loaded.session.tracks[0].macros.is_empty());
+        assert!(loaded.project.project_song_session(1).unwrap().tracks[0].macros.is_empty());
     }
 
     #[test]
@@ -928,7 +941,7 @@ mod tests {
     fn json_is_human_readable() {
         let project = ProjectFile::new(default_session());
         let json = serde_json::to_string_pretty(&project).unwrap();
-        assert!(json.contains("\"version\": 1"));
+        assert!(json.contains("\"version\": 2"));
         assert!(json.contains("\"bpm\": 124"));
         assert!(json.contains("\"tracks\""));
         assert!(json.contains("\"pitch\": 60"));

@@ -10,17 +10,17 @@ const MAX_HISTORY = 100;
  */
 const COALESCE_MS = 400;
 
-export interface SessionHistory {
+export interface DocumentHistory<T> {
   /** The current canonical session (Solid signal). */
-  session: () => Session | null;
+  session: () => T | null;
   /** Replace the entire session. Pushes a history entry unless coalesced. */
   setSession: (
-    next: Session | null | ((prev: Session | null) => Session | null),
+    next: T | null | ((prev: T | null) => T | null),
   ) => void;
   /** Replace without touching history (used when loading a project). */
-  resetSession: (next: Session | null) => void;
+  resetSession: (next: T | null) => void;
   /** Replace history with a recovered draft that must remain visibly dirty. */
-  restoreSession: (next: Session) => void;
+  restoreSession: (next: T) => void;
   undo: () => void;
   redo: () => void;
   canUndo: () => boolean;
@@ -34,23 +34,27 @@ export interface SessionHistory {
    */
   isDirty: () => boolean;
   /** Mark `session` as the current saved state (call after a successful save). */
-  markSaved: (session: Session | null) => void;
+  markSaved: (session: T | null) => void;
 }
 
-export function createSessionHistory(initial: Session | null = null): SessionHistory {
-  const [past, setPast] = createSignal<Session[]>([]);
-  const [present, setPresent] = createSignal<Session | null>(initial);
-  const [future, setFuture] = createSignal<Session[]>([]);
-  const [saved, setSaved] = createSignal<Session | null>(initial);
+export type SessionHistory = DocumentHistory<Session>;
+
+export function createDocumentHistory<T>(initial: T | null = null): DocumentHistory<T> {
+  const [past, setPast] = createSignal<T[]>([]);
+  const [present, setPresent] = createSignal<T | null>(initial);
+  const [future, setFuture] = createSignal<T[]>([]);
+  const [saved, setSaved] = createSignal<T | null>(initial);
 
   let lastPushAt = Number.NEGATIVE_INFINITY;
   let forceNextPush = false;
 
   function setSession(
-    next: Session | null | ((prev: Session | null) => Session | null),
+    next: T | null | ((prev: T | null) => T | null),
   ) {
     const cur = present();
-    const computed = typeof next === "function" ? next(cur) : next;
+    const computed = typeof next === "function"
+      ? (next as (prev: T | null) => T | null)(cur)
+      : next;
     if (computed === cur) return;
 
     const now = performance.now();
@@ -66,21 +70,21 @@ export function createSessionHistory(initial: Session | null = null): SessionHis
     }
     forceNextPush = false;
     lastPushAt = now;
-    setPresent(computed);
+    setPresent(() => computed);
   }
 
-  function resetSession(next: Session | null) {
+  function resetSession(next: T | null) {
     setPast([]);
     setFuture([]);
-    setPresent(next);
-    setSaved(next);
+    setPresent(() => next);
+    setSaved(() => next);
     lastPushAt = performance.now();
   }
 
-  function restoreSession(next: Session) {
+  function restoreSession(next: T) {
     setPast([]);
     setFuture([]);
-    setPresent(next);
+    setPresent(() => next);
     setSaved(null);
     lastPushAt = performance.now();
   }
@@ -90,7 +94,7 @@ export function createSessionHistory(initial: Session | null = null): SessionHis
     if (p.length === 0) return;
     const cur = present();
     if (cur !== null) setFuture((f) => [cur, ...f]);
-    setPresent(p[p.length - 1]);
+    setPresent(() => p[p.length - 1]);
     setPast(p.slice(0, -1));
     lastPushAt = performance.now();
   }
@@ -105,7 +109,7 @@ export function createSessionHistory(initial: Session | null = null): SessionHis
         return np.length > MAX_HISTORY ? np.slice(np.length - MAX_HISTORY) : np;
       });
     }
-    setPresent(f[0]);
+    setPresent(() => f[0]);
     setFuture(f.slice(1));
     lastPushAt = performance.now();
   }
@@ -123,6 +127,10 @@ export function createSessionHistory(initial: Session | null = null): SessionHis
       forceNextPush = true;
     },
     isDirty: () => present() !== saved(),
-    markSaved: (session) => setSaved(session),
+    markSaved: (session) => setSaved(() => session),
   };
+}
+
+export function createSessionHistory(initial: Session | null = null): SessionHistory {
+  return createDocumentHistory(initial);
 }

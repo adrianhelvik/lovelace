@@ -4,10 +4,12 @@ import {
   createRecoveryStore,
   createRecoveryWriter,
   recoveryDraft,
+  recoverySession,
   type RecoveryDraft,
   type RecoveryStore,
 } from "./recovery";
 import type { Session } from "./types";
+import { createSong, migrateSessionToProject } from "./projectDocument";
 
 const session: Session = {
   bpm: 120,
@@ -41,8 +43,35 @@ describe("crash recovery", () => {
 
     await store.put(draft);
     await expect(store.get()).resolves.toEqual(draft);
+    expect(JSON.stringify(draft)).not.toContain('"session"');
     await store.clear();
     await expect(store.get()).resolves.toBeNull();
+  });
+
+  it("round-trips two songs and derives only the active song session", async () => {
+    const first = migrateSessionToProject({ ...session, title: "Album", tracks: [{ id: 1, name: "One", instrument: "sine(1)", clips: [] }] });
+    const second = createSong(first, { name: "Second" }).project;
+    second.songs[1]!.tracks = [{ id: 2, name: "Two", instrument: "saw(1)", clips: [] }];
+    const draft = recoveryDraft(second, "/music/set.lovelace", null, 42, null, second.songs[1]!.id);
+    const store = createRecoveryStore(false, vi.fn(), memoryStorage());
+    await store.put(draft);
+    const restored = await store.get();
+    expect(restored?.project.songs.map(({ name }) => name)).toEqual(["Album", "Second"]);
+    expect(restored?.active_song_id).toBe(2);
+    expect(recoverySession(restored!).tracks[0]!.name).toBe("Two");
+  });
+
+  it("migrates a strict legacy browser draft to canonical project recovery", async () => {
+    const storage = memoryStorage();
+    storage.setItem("lovelace-daw:recovery:v1", JSON.stringify({
+      version: 1, session, project_path: null, source_draft: null,
+      recording_draft: null, updated_at_ms: 42,
+    }));
+    const restored = await createRecoveryStore(false, vi.fn(), storage).get();
+    expect(restored?.version).toBe(2);
+    expect(restored?.active_song_id).toBe(1);
+    expect(restored?.project.songs).toHaveLength(1);
+    expect("session" in restored!).toBe(false);
   });
 
   it("ignores a malformed browser recovery instead of blocking startup", async () => {

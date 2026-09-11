@@ -601,6 +601,48 @@ export interface Session {
   graph_synths?: GraphSynth[];
 }
 
+/** One song's local timeline, timing, and mixer state inside a project. */
+export interface SongDocument {
+  id: number;
+  name: string;
+  canvas_position: { x: number; y: number };
+  bpm: number;
+  time_signature: [number, number];
+  tracks: Track[];
+  master_volume?: number;
+  master_pan?: number;
+  swing?: number;
+  markers?: Marker[];
+  metronome_volume?: number;
+  master_effects?: EffectSpec[];
+  loop_region?: LoopRegion;
+  master_automation_view?: string;
+  master_fx_bypass?: boolean;
+  master_muted?: boolean;
+  master_automation?: Record<string, AutoPoint[]>;
+  preserved?: PreservedLace;
+  tempo_changes?: TempoChange[];
+  effect_chains?: EffectChain[];
+  sections?: Section[];
+  buses?: Bus[];
+  master_mix?: MasterMixEntry[];
+  ducks?: Duck[];
+}
+
+/** Canonical multi-song file. Session is only a projection of one selected song. */
+export interface ProjectDocument {
+  schema_version: 2;
+  title?: string;
+  author?: string;
+  notes?: string;
+  patterns: Pattern[];
+  instruments: InstrumentDefinition[];
+  imports: LaceImport[];
+  graph_synths: GraphSynth[];
+  songs: SongDocument[];
+  next_song_id: number;
+}
+
 export interface LoopRegion {
   start_beats: number;
   end_beats: number;
