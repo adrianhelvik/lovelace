@@ -368,16 +368,22 @@ impl PartialEq for Value {
                 (*a as f64) == *b
             }
             (Value::String(a), Value::String(b)) => a == b,
-            (Value::Pitch { midi: m1, cents: c1 }, Value::Pitch { midi: m2, cents: c2 }) => {
-                m1 == m2 && c1 == c2
-            }
+            (
+                Value::Pitch {
+                    midi: m1,
+                    cents: c1,
+                },
+                Value::Pitch {
+                    midi: m2,
+                    cents: c2,
+                },
+            ) => m1 == m2 && c1 == c2,
             (Value::Frequency(a), Value::Frequency(b)) => a == b,
             (Value::Decibel(a), Value::Decibel(b)) => a == b,
             (Value::DrumKit { voices: a }, Value::DrumKit { voices: b }) => a == b,
-            (
-                Value::Ratio { num: n1, denom: d1 },
-                Value::Ratio { num: n2, denom: d2 },
-            ) => n1 * d2 == n2 * d1,
+            (Value::Ratio { num: n1, denom: d1 }, Value::Ratio { num: n2, denom: d2 }) => {
+                n1 * d2 == n2 * d1
+            }
             _ => false,
         }
     }
@@ -552,6 +558,9 @@ pub struct SampleValue {
     /// sample keeps the default (identity) strip and the legacy behaviour.
     /// See DAW sprint 565.
     pub strip: ClipStripSpec,
+    /// Optional destination bus selected by `route_sample(sample, bus)`.
+    /// Kept on the immutable sample value until `at beat(..)` schedules it.
+    pub route_bus: Option<String>,
 }
 
 /// A per-clip channel strip specification carried on a [`SampleValue`].

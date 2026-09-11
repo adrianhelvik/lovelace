@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { createSignal } from "solid-js";
-import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Clip } from "../types";
 import PianoRoll from "./PianoRoll";
+import { contextMenu } from "../contextMenu";
 
 vi.mock("../preview", () => ({
   createTrackPreview: () => ({
@@ -46,12 +47,18 @@ function gestureDrop(gesture: "vibrato" | "tremolo" | "rise" | "fall") {
 }
 
 function renderRoll(initial: Clip, options: {
+  phraseMode?: boolean;
+  onAudition?: () => void;
+  onBeginNoteEdit?: () => void;
   onDropInstrument?: (expression: string) => void;
   onOpenMotion?: () => void;
 } = {}) {
   const [clip, setClip] = createSignal(initial);
   const rendered = render(() => (
     <PianoRoll
+      phraseMode={options.phraseMode}
+      onAudition={options.onAudition}
+      onBeginNoteEdit={options.onBeginNoteEdit}
       clip={clip()}
       beatsPerBar={4}
       pixelsPerBeat={100}
@@ -96,12 +103,91 @@ describe("PianoRoll pointer gestures", () => {
       callback(0);
       return 1;
     });
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
   });
 
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
     Reflect.deleteProperty(document, "elementFromPoint");
+  });
+
+  it("dismisses expanded note with an outside right-click without erasing notes", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 4, notes: [
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: .8 },
+      { pitch: 64, start_beats: 1, length_beats: 1, velocity: .8 },
+    ] });
+    fireEvent.dblClick(container.querySelector('[data-note-index="0"]')!);
+    expect(container.querySelector("[data-note-detail]")).toBeTruthy();
+    const other = container.querySelector('[data-note-index="1"]')!;
+    other.dispatchEvent(pointerEvent("pointerdown", { clientX: 120, clientY: 100, button: 2 }));
+    fireEvent.contextMenu(other);
+    expect(container.querySelector("[data-note-detail]")).toBeNull();
+    expect(clip().notes).toHaveLength(2);
+    expect(container.querySelectorAll("[data-note-index].ring-2")).toHaveLength(0);
+  });
+
+  it("opens an expression-only menu and removes vibrato without changing the note or bend", () => {
+    const begin = vi.fn();
+    const bend = { from: 0, to: 2, curve: "linear" as const };
+    const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 4, notes: [
+      { pitch: 72, start_beats: 1, length_beats: 2, velocity: .8, expression: {
+        bend, vibrato: { rate: { kind: "hz", value: 6 }, depth: { from: 0, to: 30, curve: "linear" } },
+      } },
+    ] }, { onBeginNoteEdit: begin });
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Carry vibrato from C5" }));
+    const items = contextMenu()!.items;
+    expect(items.some((item) => item.type === "item" && item.label === "Delete note")).toBe(false);
+    const remove = items.find((item) => item.type === "item" && item.label === "Remove vibrato");
+    if (remove?.type !== "item") throw new Error("Missing vibrato menu");
+    remove.onSelect();
+    expect(begin).toHaveBeenCalledOnce();
+    expect(clip().notes).toEqual([{ pitch: 72, start_beats: 1, length_beats: 2, velocity: .8, expression: { bend } }]);
+  });
+
+  it("sweeps exact motion across thin notes, previews then commits once", () => {
+    const begin = vi.fn();
+    const vibrato = { rate: { kind: "hz" as const, value: 5.7 }, depth: { from: 3, to: 42, curve: "linear" as const } };
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 4, notes: [
+      { pitch: 72, start_beats: 0, length_beats: 4, velocity: .8, expression: { vibrato } },
+      { pitch: 67, start_beats: 0, length_beats: 2, velocity: .6 },
+      { pitch: 60, start_beats: 0, length_beats: 3, velocity: .5 },
+    ] }, { onBeginNoteEdit: begin });
+    container.querySelectorAll<HTMLElement>("[data-note-index]").forEach((note, index) => {
+      note.getBoundingClientRect = () => ({ left: 10, right: 210, top: 40 + index * 40, bottom: 50 + index * 40, width: 200, height: 10, x: 10, y: 40 + index * 40, toJSON() {} });
+    });
+    screen.getByRole("button", { name: "Carry vibrato from C5" }).dispatchEvent(pointerEvent("pointerdown", { clientX: 20, clientY: 35 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 20, clientY: 140 }));
+    expect(clip().notes[1].expression).toBeUndefined();
+    expect(screen.getByRole("button", { name: "Carry vibrato from G4" })).toBeTruthy();
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 20, clientY: 140 }));
+    expect(begin).toHaveBeenCalledOnce();
+    expect(clip().notes[1].expression?.vibrato).toEqual(vibrato);
+    expect(clip().notes[2].expression?.vibrato).toEqual(vibrato);
+    expect(clip().notes[1].length_beats).toBe(2);
+    expect(clip().notes[1].velocity).toBe(.6);
+    screen.getByRole("button", { name: "Carry vibrato from C5" }).dispatchEvent(pointerEvent("pointerdown", { clientX: 20, clientY: 35 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 20, clientY: 140 }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 20, clientY: 140 }));
+    expect(begin).toHaveBeenCalledOnce();
+  });
+
+  it("offers playback and a canvas return in phrase detail", () => {
+    const audition = vi.fn();
+    renderRoll({ id: -2, notes: [], start_bars: 0, length_bars: 1 }, { phraseMode: true, onAudition: audition });
+    fireEvent.click(screen.getByRole("button", { name: "Play phrase" }));
+    expect(audition).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Back to phrase canvas" })).toBeTruthy();
+  });
+
+  it("lets an independent phrase grow without placement controls", () => {
+    const { clip } = renderRoll({ id: -2, notes: [], start_bars: 0, length_bars: 1 }, { phraseMode: true });
+    const length = screen.getByLabelText("Phrase length in bars");
+    fireEvent.input(length, { target: { value: "4" } });
+    expect(clip().length_bars).toBe(4);
+    expect(screen.queryByLabelText("Clip settings")).toBeNull();
+    expect(screen.queryByLabelText("Enable clip loop")).toBeNull();
   });
 
   it("resizes all selected notes from their original lengths and leaves other notes alone", () => {
@@ -139,7 +225,7 @@ describe("PianoRoll pointer gestures", () => {
     window.dispatchEvent(pointerEvent("pointerup", { clientX: 400, clientY: 200 }));
   });
 
-  it("applies shaped note motion only to selected notes and keeps that selection while editing", async () => {
+  it("opens an inline semantic zoom for the selected group and edits only that group", async () => {
     const { container, clip } = renderRoll({
       id: 1,
       start_bars: 0,
@@ -156,16 +242,12 @@ describe("PianoRoll pointer gestures", () => {
     }
 
     await fireEvent.click(screen.getByRole("button", { name: "Open motion controls" }));
-    const panel = screen.getByRole("dialog", { name: "Note motion" });
-    expect(panel).toBeTruthy();
-    expect(within(panel).getByText("2 notes")).toBeTruthy();
-    await fireEvent.click(within(panel).getByRole("tab", { name: "Vibrato" }));
-    await fireEvent.click(within(panel).getByRole("button", { name: "Enable" }));
-    await fireEvent.input(within(panel).getByLabelText("Motion from"), { target: { value: "52" } });
+    expect(screen.getByRole("region", { name: "Note expression" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("tab", { name: "Pitch" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Rise" }));
 
-    expect(clip().notes.slice(0, 2).map((note) => note.expression?.vibrato?.depth.from)).toEqual([52, 52]);
+    expect(clip().notes.slice(0, 2).map((note) => note.expression?.bend?.to)).toEqual([7, 7]);
     expect(clip().notes[2]).toEqual({ pitch: 64, start_beats: 3, length_beats: 1, velocity: 0.6 });
-    expect(within(panel).getByText("2 notes")).toBeTruthy();
   });
 
   it("applies a dock gesture to the selected group only when dropped on that group", () => {
@@ -310,23 +392,108 @@ describe("PianoRoll pointer gestures", () => {
     window.dispatchEvent(pointerEvent("pointerup", { clientX: 200, clientY: 180 }));
   });
 
-  it("opens note expressions on double-click without deleting the note", async () => {
+  it("double-click expands the note's row, keeps its note body, and collapses cleanly", async () => {
     const { container, clip } = renderRoll({
       id: 1,
       start_bars: 0,
       length_bars: 2,
-      notes: [{ pitch: 60, start_beats: 1, length_beats: 2, velocity: 0.8 }],
+      notes: [
+        { pitch: 60, start_beats: 1, length_beats: 2, velocity: 0.8 },
+        { pitch: 59, start_beats: 2, length_beats: 1, velocity: 0.7 },
+      ],
     });
     const note = container.querySelector<HTMLElement>('div[title^="C4 · vel"]');
+    const lower = container.querySelector<HTMLElement>('div[title^="B3 · vel"]');
     expect(note).not.toBeNull();
+    expect(lower?.style.top).toBe("667px");
 
     await fireEvent.dblClick(note!, { clientX: 220, clientY: 180 });
 
-    expect(clip().notes).toHaveLength(1);
-    expect(screen.getByRole("dialog", { name: "Edit C4 note expression" })).toBeTruthy();
+    expect(clip().notes).toHaveLength(2);
+    expect(screen.getByRole("region", { name: "Note expression" })).toBeTruthy();
+    expect(container.querySelector<HTMLElement>("[data-note-detail]")?.style.height).toBe("154px");
+    // C4's own short note body stays put; only the row below it moves down.
+    expect(note!.style.top).toBe("649px");
+    expect(lower?.style.top).toBe("829px");
 
-    await fireEvent.click(screen.getByRole("button", { name: /bend/i }));
-    expect(clip().notes[0]?.expression?.bend?.from).toBe(0);
+    await fireEvent.click(screen.getByRole("tab", { name: "Pitch" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Rise" }));
     expect(clip().notes[0]?.expression?.bend?.to).toBe(7);
+    await fireEvent.click(screen.getByRole("button", { name: "Zoom out of note" }));
+    expect(container.querySelector("[data-note-detail]")).toBeNull();
+    expect(lower?.style.top).toBe("667px");
+  });
+
+  it("moves a focused note through several rows without the expanded row changing its drag delta", async () => {
+    const { container, clip } = renderRoll({
+      id: 1,
+      start_bars: 0,
+      length_bars: 2,
+      notes: [{ pitch: 60, start_beats: 1, length_beats: 1, velocity: 0.8 }],
+    });
+    const note = container.querySelector<HTMLElement>('div[title^="C4 · vel"]')!;
+
+    await fireEvent.dblClick(note, { clientX: 200, clientY: 198 });
+    expect(container.querySelector("[data-note-detail]")).not.toBeNull();
+
+    // The expanded row moves with the note after each commit. A drag must keep
+    // the row metric captured at press, so every 18px remains one semitone.
+    note.dispatchEvent(pointerEvent("pointerdown", { clientX: 200, clientY: 198 }));
+    for (const [clientY, expectedPitch] of [[216, 59], [234, 58], [252, 57], [270, 56]]) {
+      window.dispatchEvent(pointerEvent("pointermove", { clientX: 200, clientY }));
+      expect(clip().notes[0]?.pitch).toBe(expectedPitch);
+    }
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 200, clientY: 270 }));
+  });
+
+  it("opens note detail from Ctrl-wheel even when horizontal zoom is unavailable", () => {
+    const { container } = renderRoll({
+      id: 1, start_bars: 0, length_bars: 1,
+      notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }],
+    });
+    const note = container.querySelector<HTMLElement>('div[title^="C4 · vel"]')!;
+
+    note.dispatchEvent(new WheelEvent("wheel", {
+      bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100,
+    }));
+
+    expect(screen.getByRole("region", { name: "Note expression" })).toBeTruthy();
+  });
+
+  it("opens note detail from WKWebView gesture pinch events", () => {
+    const { container } = renderRoll({
+      id: 1, start_bars: 0, length_bars: 1,
+      notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }],
+    });
+    const note = container.querySelector<HTMLElement>('div[title^="C4 · vel"]')!;
+    const scrollSurface = container.querySelector<HTMLElement>("[data-grid]")!.parentElement!;
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: () => note,
+    });
+    const gesture = (type: "gesturestart" | "gesturechange", scale: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperties(event, {
+        clientX: { value: 120 },
+        clientY: { value: 180 },
+        scale: { value: scale },
+      });
+      return event;
+    };
+
+    scrollSurface.dispatchEvent(gesture("gesturestart", 1));
+    scrollSurface.dispatchEvent(gesture("gesturechange", 1.2));
+
+    expect(screen.getByRole("region", { name: "Note expression" })).toBeTruthy();
+  });
+
+  it("keeps the legacy velocity lane hidden until its toolbar toggle is used", async () => {
+    const { container } = renderRoll({
+      id: 1, start_bars: 0, length_bars: 1,
+      notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }],
+    });
+    expect(container.querySelector("[data-velocity-strip]")).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Velocity lane" }));
+    expect(container.querySelector("[data-velocity-strip]")).not.toBeNull();
   });
 });

@@ -260,8 +260,8 @@ impl Voice {
 
     fn expression_pitch_offset(&self, sample_offset: u64, sample_rate: f64) -> f32 {
         let progress = self.expression_progress(sample_offset);
-        let bend = self.note_expression.bend.map(|v| v.at(progress)).unwrap_or(0.0);
-        let vibrato = self.note_expression.vibrato.map(|v| {
+        let bend = self.note_expression.bend.as_ref().map(|v| v.at(progress)).unwrap_or(0.0);
+        let vibrato = self.note_expression.vibrato.as_ref().map(|v| {
             let tempo = self.note_expression.tempo_bpm.max(1.0);
             let cycles = (self.age + sample_offset) as f32 * v.rate.hz(tempo)
                 / sample_rate.max(1.0) as f32;
@@ -271,7 +271,7 @@ impl Voice {
     }
 
     fn tremolo_gain(&self, sample_offset: u64, sample_rate: f64) -> f32 {
-        let Some(tremolo) = self.note_expression.tremolo else {
+        let Some(tremolo) = self.note_expression.tremolo.as_ref() else {
             return 1.0;
         };
         let progress = self.expression_progress(sample_offset);

@@ -32,17 +32,83 @@ impl NoteExpressionCurve {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoteExpressionPoint {
+    pub position: f32,
+    pub value: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct NoteExpressionRange {
     pub from: f32,
     pub to: f32,
     pub curve: NoteExpressionCurve,
+    pub points: std::sync::Arc<[NoteExpressionPoint]>,
 }
 
 impl NoteExpressionRange {
     #[inline]
-    pub fn at(self, progress: f32) -> f32 {
+    pub fn at(&self, progress: f32) -> f32 {
+        if self.points.len() >= 2 {
+            let progress = progress.clamp(0.0, 1.0);
+            if progress <= self.points[0].position {
+                return self.points[0].value;
+            }
+            for segment in self.points.windows(2) {
+                let (a, b) = (segment[0], segment[1]);
+                if progress <= b.position {
+                    let t = if b.position > a.position {
+                        (progress - a.position) / (b.position - a.position)
+                    } else {
+                        1.0
+                    };
+                    return a.value + (b.value - a.value) * self.curve.apply(t);
+                }
+            }
+            return self.points.last().unwrap().value;
+        }
         self.from + (self.to - self.from) * self.curve.apply(progress)
+    }
+
+    pub fn with_points(mut self, mut points: Vec<NoteExpressionPoint>) -> Self {
+        points.retain(|point| point.position.is_finite() && point.value.is_finite());
+        for point in &mut points {
+            point.position = point.position.clamp(0.0, 1.0);
+        }
+        points.sort_by(|a, b| a.position.total_cmp(&b.position));
+        let mut unique: Vec<NoteExpressionPoint> = Vec::with_capacity(points.len() + 2);
+        for point in points {
+            if unique
+                .last()
+                .is_some_and(|last| last.position == point.position)
+            {
+                unique.pop();
+            }
+            unique.push(point);
+        }
+        if unique.len() >= 2 {
+            if unique[0].position > 0.0 {
+                unique.insert(
+                    0,
+                    NoteExpressionPoint {
+                        position: 0.0,
+                        value: unique[0].value,
+                    },
+                );
+            }
+            if unique.last().unwrap().position < 1.0 {
+                unique.push(NoteExpressionPoint {
+                    position: 1.0,
+                    value: unique.last().unwrap().value,
+                });
+            }
+            self.from = unique[0].value;
+            self.to = unique.last().unwrap().value;
+            self.points = unique.into();
+        } else {
+            self.points = Default::default();
+        }
+        self
     }
 }
 
@@ -71,7 +137,7 @@ impl NoteExpressionRate {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PeriodicNoteExpression {
     pub rate: NoteExpressionRate,
     pub depth: NoteExpressionRange,
@@ -82,7 +148,7 @@ pub struct PeriodicNoteExpression {
 /// the note's current length and survive piano-roll resizing. `tempo_bpm` is
 /// captured at scheduling time, so beat-synced gestures retain the tempo of
 /// their section after the VM restores the song-level context.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct NoteExpression {
     pub bend: Option<NoteExpressionRange>,
     pub vibrato: Option<PeriodicNoteExpression>,
@@ -490,6 +556,49 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_points_normalize_and_ease_every_segment_without_losing_inner_values() {
+        let range = NoteExpressionRange {
+            curve: NoteExpressionCurve::EaseIn,
+            ..Default::default()
+        }
+        .with_points(vec![
+            NoteExpressionPoint {
+                position: 1.0,
+                value: 0.0,
+            },
+            NoteExpressionPoint {
+                position: 0.5,
+                value: 5.0,
+            },
+            NoteExpressionPoint {
+                position: -1.0,
+                value: 0.0,
+            },
+            NoteExpressionPoint {
+                position: 0.5,
+                value: 12.0,
+            },
+            NoteExpressionPoint {
+                position: f32::NAN,
+                value: 1.0,
+            },
+        ]);
+        assert_eq!(range.points.len(), 3);
+        for (position, value) in [
+            (0.0, 0.0),
+            (0.25, 3.0),
+            (0.5, 12.0),
+            (0.75, 9.0),
+            (1.0, 0.0),
+        ] {
+            assert_eq!(range.at(position), value);
+        }
+        let cloned = range.clone();
+        assert!(std::sync::Arc::ptr_eq(&range.points, &cloned.points));
+        assert!(range.with_points(vec![]).points.is_empty());
+    }
 
     #[test]
     fn test_scheduler_new() {

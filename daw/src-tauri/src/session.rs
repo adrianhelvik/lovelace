@@ -113,6 +113,9 @@ pub struct Session {
     /// `planning/design-docs/tier1.1-named-patterns.md`.
     #[serde(default)]
     pub patterns: Vec<Pattern>,
+    /// Shared sound definitions referenced by phrase instrument ids.
+    #[serde(default)]
+    pub instruments: Vec<InstrumentDefinition>,
     /// Mid-song tempo / time-signature changes (Tier 2.1 of the
     /// lossless-shared-model arc). The static `bpm` / `time_signature` are the
     /// values in force at bar 0; this timeline holds every *subsequent* change,
@@ -407,6 +410,28 @@ pub struct TempoChange {
     pub time_signature: Option<(u8, u8)>,
 }
 
+/// A reusable sound. Placements share its definition, never a playhead.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstrumentDefinition {
+    pub id: u32,
+    pub name: String,
+    pub expression: String,
+    pub kind: InstrumentKind,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum InstrumentKind {
+    Melodic,
+    Drums,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct CanvasPosition {
+    pub x: f64,
+    pub y: f64,
+}
+
 /// A named, reusable pattern: a self-contained musical cell shared by one or
 /// more [`Clip`]s (Tier 1.1). The unit of structural reuse — editing a
 /// `Pattern` updates every clip that references it (edit-once-update-all).
@@ -414,6 +439,14 @@ pub struct TempoChange {
 pub struct Pattern {
     /// Stable id referenced by `Clip.pattern_id`.
     pub id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_position: Option<CanvasPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<String>,
     /// The original `.lace` `pattern <name>` identifier, carried through so a
     /// round trip keeps the pattern's name (Phase-0-style identifier
     /// preservation). `None` for UI-authored patterns — the emitter falls back
@@ -1085,6 +1118,10 @@ pub struct Clip {
     /// keeps older project files loading unchanged.
     #[serde(default)]
     pub pattern_id: Option<u32>,
+    /// Authoritative phrase repeat period in beats, including trailing silence.
+    /// `None` preserves legacy note-derived whole-bar looping.
+    #[serde(default)]
+    pub loop_unit_beats: Option<f64>,
     /// Optional display name (shown on the clip in the arrangement).
     #[serde(default)]
     pub name: Option<String>,
@@ -1147,6 +1184,7 @@ impl Default for Clip {
             length_bars: 1.0,
             notes: Vec::new(),
             pattern_id: None,
+            loop_unit_beats: None,
             name: None,
             muted: false,
             transpose: 0,
@@ -1206,11 +1244,62 @@ pub enum NoteExpressionCurve {
     EaseInOut,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct NoteExpressionPoint {
+    pub position: f64,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct NoteExpressionRange {
     pub from: f64,
     pub to: f64,
     pub curve: NoteExpressionCurve,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<NoteExpressionPoint>,
+}
+
+impl NoteExpressionRange {
+    pub fn with_points(mut self, mut points: Vec<NoteExpressionPoint>) -> Self {
+        points.retain(|p| p.position.is_finite() && p.value.is_finite());
+        for point in &mut points {
+            point.position = point.position.clamp(0.0, 1.0);
+        }
+        points.sort_by(|a, b| a.position.total_cmp(&b.position));
+        let mut unique: Vec<NoteExpressionPoint> = Vec::with_capacity(points.len() + 2);
+        for point in points {
+            if unique
+                .last()
+                .is_some_and(|last| last.position == point.position)
+            {
+                unique.pop();
+            }
+            unique.push(point);
+        }
+        if unique.len() >= 2 {
+            if unique[0].position > 0.0 {
+                unique.insert(
+                    0,
+                    NoteExpressionPoint {
+                        position: 0.0,
+                        value: unique[0].value,
+                    },
+                );
+            }
+            if unique.last().unwrap().position < 1.0 {
+                unique.push(NoteExpressionPoint {
+                    position: 1.0,
+                    value: unique.last().unwrap().value,
+                });
+            }
+            self.from = unique[0].value;
+            self.to = unique.last().unwrap().value;
+            self.points = unique;
+        } else {
+            self.points.clear();
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -1226,13 +1315,13 @@ impl Default for NoteExpressionRate {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PeriodicNoteExpression {
     pub rate: NoteExpressionRate,
     pub depth: NoteExpressionRange,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct NoteExpression {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bend: Option<NoteExpressionRange>,
@@ -1260,6 +1349,14 @@ impl std::fmt::Display for EmitError {
 }
 
 impl std::error::Error for EmitError {}
+
+#[derive(Debug, Clone)]
+struct ResolvedPhraseLane {
+    owner_id: u32,
+    voice_ids: Vec<u32>,
+    effect_suffix: String,
+    bus_name: String,
+}
 
 impl Session {
     pub fn to_lace(&self) -> Result<String, EmitError> {
@@ -1341,6 +1438,45 @@ impl Session {
     /// region on a pure-audio track. The clip moves to time zero but keeps its
     /// exact source edits and the track's candidate inserts, fader, parent
     /// group, buses, sends, and master path. The canonical Session is untouched.
+    /// Audition canonical phrase timing through the scheduled engine, including
+    /// note expression and rests, rather than the live keyboard preview path.
+    pub fn for_phrase_preview(&self, track_id: u32) -> Result<(Self, f64), String> {
+        let selected = self
+            .tracks
+            .iter()
+            .find(|track| track.id == track_id)
+            .ok_or_else(|| format!("preview track {track_id} not found"))?;
+        let mut clip = selected
+            .clips
+            .first()
+            .cloned()
+            .ok_or_else(|| format!("track {track_id} has no phrase"))?;
+        let mut preview = if clip.audio.is_some() {
+            self.for_audio_preview(track_id)?.0
+        } else {
+            self.for_note_preview(track_id)?
+        };
+        if let Some(pattern) = clip
+            .pattern_id
+            .and_then(|id| self.patterns.iter().find(|item| item.id == id))
+        {
+            clip.notes = pattern.notes.clone();
+            clip.audio = pattern.audio.clone();
+            clip.loop_unit_beats = Some(pattern.length_beats);
+        }
+        let max_beats = (clip.length_bars * self.time_signature.0.max(1) as f64).max(0.25);
+        clip.start_bars = 0.0;
+        clip.pattern_id = None;
+        clip.muted = false;
+        preview
+            .tracks
+            .iter_mut()
+            .find(|track| track.id == track_id)
+            .unwrap()
+            .clips = vec![clip];
+        Ok((preview, max_beats))
+    }
+
     pub fn for_audio_preview(&self, track_id: u32) -> Result<(Self, f64), String> {
         let selected = self
             .tracks
@@ -1722,8 +1858,13 @@ impl Session {
         let mut cursor_beats = 0.0_f64;
         for c in &clips {
             let pid = c.pattern_id?; // every clip must reference a pattern
-            if c.muted || c.loop_clip || c.transpose != 0 || (c.gain - 1.0).abs() > 1e-9
-                || c.fade_in_beats.abs() > 1e-9 || c.fade_out_beats.abs() > 1e-9
+            if c.audio.is_some()
+                || c.muted
+                || c.loop_clip
+                || c.transpose != 0
+                || (c.gain - 1.0).abs() > 1e-9
+                || c.fade_in_beats.abs() > 1e-9
+                || c.fade_out_beats.abs() > 1e-9
             {
                 return None; // overlay the flat reuse form can't carry → legacy
             }
@@ -1844,13 +1985,22 @@ impl Session {
         &self,
         beats_per_bar: f64,
         track_active: &dyn Fn(&Track) -> bool,
+        phrase_lanes: &[ResolvedPhraseLane],
     ) -> (Vec<(String, String)>, Vec<(f64, String)>) {
         let mut decls: Vec<(String, String)> = Vec::new();
         let mut ident_of: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         let mut placements: Vec<(f64, String)> = Vec::new();
-        for t in self.tracks.iter().filter(|t| !t.is_group && track_active(t)) {
-            let mut clips: Vec<&Clip> = t.clips.iter().filter(|c| c.audio.is_some()).collect();
+        for t in self
+            .tracks
+            .iter()
+            .filter(|t| !t.is_group && track_active(t))
+        {
+            let mut clips: Vec<&Clip> = t
+                .clips
+                .iter()
+                .filter(|c| c.audio.is_some() && !c.muted)
+                .collect();
             clips.sort_by(|a, b| {
                 a.start_bars
                     .partial_cmp(&b.start_bars)
@@ -1880,20 +2030,265 @@ impl Session {
                         chain = format!("{} |> {}", chain, fx.to_call(beats_per_bar));
                     }
                 }
-                if (t.volume - 1.0).abs() > f64::EPSILON {
-                    chain = format!("{} |> volume({})", chain, format_float(t.volume));
+                let routed_lane = phrase_lanes
+                    .iter()
+                    .find(|lane| lane.voice_ids.contains(&t.id));
+                let (volume, pan) = if routed_lane.is_some() {
+                    let section = self.sections.iter().find(|section| {
+                        c.start_bars >= section.start_bar
+                            && c.start_bars < section.start_bar + section.length_bars
+                    });
+                    let overrides = section.and_then(|section| section.track_overrides.get(&t.id));
+                    let group_volume = t
+                        .group_id
+                        .and_then(|id| self.tracks.iter().find(|track| track.id == id))
+                        .map_or(1.0, |group| group.volume);
+                    let volume = overrides.and_then(|value| value.volume).unwrap_or(t.volume)
+                        * group_volume
+                        * if self.master_muted {
+                            0.0
+                        } else {
+                            self.master_volume
+                        };
+                    let pan = (overrides.and_then(|value| value.pan).unwrap_or(t.pan)
+                        + self.master_pan)
+                        .clamp(-1.0, 1.0);
+                    (volume, pan)
+                } else {
+                    (t.volume, t.pan)
+                };
+                if (volume - 1.0).abs() > f64::EPSILON {
+                    chain = format!("{} |> volume({})", chain, format_float(volume));
                 }
-                if t.pan.abs() > f64::EPSILON {
-                    chain = format!("{} |> pan({})", chain, format_float(t.pan));
+                if pan.abs() > f64::EPSILON {
+                    chain = format!("{} |> pan({})", chain, format_float(pan));
                 }
-                let placed = if chain == ident { chain } else { format!("({})", chain) };
+                let placed = if let Some(lane) = routed_lane {
+                    format!("route_sample(({}), {})", chain, lane.bus_name)
+                } else if chain == ident {
+                    chain
+                } else {
+                    format!("({})", chain)
+                };
                 placements.push((c.start_bars, placed));
             }
         }
         (decls, placements)
     }
 
+    /// Named lane sums are shared by the dry output, sends, buses and ducks.
+    /// Inputs are track-name strings: segmented track declarations may appear
+    /// later, but routing is installed before section playback schedules them.
+    fn emit_phrase_routing(
+        &self,
+        buf: &mut String,
+        beats_per_bar: f64,
+        lanes: &[ResolvedPhraseLane],
+        rendered: &std::collections::HashMap<u32, Vec<String>>,
+    ) {
+        let endpoint = |id: u32| -> Vec<String> {
+            if let Some(lane) = lanes.iter().find(|lane| lane.owner_id == id) {
+                vec![lane.bus_name.clone()]
+            } else {
+                rendered
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|name| format!("\"{}\"", name))
+                    .collect()
+            }
+        };
+        for lane in lanes {
+            let inputs = lane
+                .voice_ids
+                .iter()
+                .flat_map(|id| rendered.get(id).into_iter().flatten())
+                .map(|name| format!("\"{}\"", name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            buf.push_str(&format!(
+                "bus {} {{\n  inputs: [{}]{}\n}}\n\n",
+                lane.bus_name, inputs, lane.effect_suffix
+            ));
+        }
+        for bus in &self.buses {
+            let inputs = bus
+                .inputs
+                .iter()
+                .flat_map(|id| endpoint(*id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            buf.push_str(&format!("bus {} {{\n  inputs: [{}]", bus.name, inputs));
+            for effect in bus.effects.iter().filter(|effect| effect.enabled) {
+                buf.push_str(&format!("\n  -> {}", effect.to_call(beats_per_bar)));
+            }
+            buf.push_str("\n}\n\n");
+        }
+        for track in &self.tracks {
+            if lanes
+                .iter()
+                .any(|lane| lane.owner_id != track.id && lane.voice_ids.contains(&track.id))
+            {
+                continue;
+            }
+            for send in &track.sends {
+                let gain = send
+                    .gain_db
+                    .map(|gain| format!(", {}db", format_float(gain)))
+                    .unwrap_or_default();
+                for source in endpoint(track.id) {
+                    buf.push_str(&format!("send({}, {}{})\n", source, send.bus, gain));
+                }
+            }
+        }
+        for duck in &self.ducks {
+            let resolve = |name: &str| -> String {
+                lanes
+                    .iter()
+                    .find(|lane| {
+                        name == format!("t_{}", lane.owner_id)
+                            || self
+                                .tracks
+                                .iter()
+                                .any(|track| track.id == lane.owner_id && track.name == name)
+                    })
+                    .map(|lane| lane.bus_name.clone())
+                    .unwrap_or_else(|| name.to_string())
+            };
+            let mut routed = duck.clone();
+            routed.trigger = resolve(&duck.trigger);
+            routed.target = resolve(&duck.target);
+            push_region_text(buf, &synthesize_duck(&routed));
+        }
+    }
+
+    /// Materialize phrase content only for rendering. The persisted model keeps
+    /// reusable definitions and placement identity intact. Each distinct sound
+    /// on a lane gets its own render track with the lane's mixer and insert FX.
+    fn resolved_phrase_session_with_plan(&self) -> (Self, Vec<ResolvedPhraseLane>) {
+        let mut resolved = self.clone();
+        let mut lanes = Vec::new();
+        let mut next_id = self.tracks.iter().map(|t| t.id).max().unwrap_or(0);
+        resolved.tracks.clear();
+        for track in &self.tracks {
+            let mut groups: Vec<(Option<u32>, Track)> = Vec::new();
+            for clip in &track.clips {
+                let pattern = clip
+                    .pattern_id
+                    .and_then(|id| self.patterns.iter().find(|p| p.id == id));
+                let instrument = pattern
+                    .and_then(|p| p.instrument_id)
+                    .and_then(|id| self.instruments.iter().find(|i| i.id == id));
+                let key = instrument.map(|i| i.id);
+                let group_index = match groups.iter().position(|(id, _)| *id == key) {
+                    Some(index) => index,
+                    None => {
+                        let mut voice = track.clone();
+                        voice.clips.clear();
+                        if !groups.is_empty() {
+                            // Pick an unused render-only id, including at u32::MAX.
+                            loop {
+                                next_id = next_id.wrapping_add(1);
+                                if !self.tracks.iter().any(|t| t.id == next_id)
+                                    && !resolved.tracks.iter().any(|t| t.id == next_id)
+                                    && !groups.iter().any(|(_, t)| t.id == next_id)
+                                {
+                                    break;
+                                }
+                            }
+                            voice.id = next_id;
+                            for send in &mut voice.sends {
+                                send.source = None;
+                            }
+                            for section in &mut resolved.sections {
+                                if let Some(value) = section.track_overrides.get(&track.id).cloned()
+                                {
+                                    section.track_overrides.insert(voice.id, value);
+                                }
+                            }
+                        }
+                        if let Some(instrument) = instrument {
+                            voice.instrument = instrument.expression.clone();
+                            voice.source_synth = None;
+                            voice.drum_view = instrument.kind == InstrumentKind::Drums;
+                        }
+                        groups.push((key, voice));
+                        groups.len() - 1
+                    }
+                };
+                let mut placement = clip.clone();
+                if let Some(pattern) = pattern {
+                    placement.notes = pattern.notes.clone();
+                    placement.audio = pattern.audio.clone();
+                    placement.loop_unit_beats = Some(pattern.length_beats);
+                }
+                groups[group_index].1.clips.push(placement);
+            }
+            if groups.is_empty() {
+                resolved.tracks.push(track.clone());
+            } else {
+                let voice_ids = groups.iter().map(|(_, voice)| voice.id).collect::<Vec<_>>();
+                let named_by_duck = self.ducks.iter().any(|duck| {
+                    [duck.trigger.as_str(), duck.target.as_str()]
+                        .iter()
+                        .any(|name| *name == format!("t_{}", track.id) || *name == track.name)
+                });
+                if voice_ids.len() > 1
+                    || track.clips.iter().any(|clip| clip.audio.is_some())
+                    || groups
+                        .iter()
+                        .any(|(_, voice)| voice.clips.iter().any(|clip| clip.audio.is_some()))
+                    || named_by_duck
+                {
+                    let mut bus_name = format!("phrase_lane_{}", track.id);
+                    while self.buses.iter().any(|bus| bus.name == bus_name) {
+                        bus_name.push('_');
+                    }
+                    lanes.push(ResolvedPhraseLane {
+                        owner_id: track.id,
+                        voice_ids: voice_ids.clone(),
+                        effect_suffix: self
+                            .track_effect_suffix(track, self.time_signature.0 as f64),
+                        bus_name,
+                    });
+                    for (_, voice) in &mut groups {
+                        voice.effects.clear();
+                        voice.effect_chain_id = None;
+                        voice.fx_bypass = true;
+                    }
+                }
+                resolved
+                    .tracks
+                    .extend(groups.into_iter().map(|(_, track)| track));
+            }
+        }
+        (resolved, lanes)
+    }
+
+    #[cfg(test)]
+    fn resolved_phrase_session(&self) -> Self {
+        self.resolved_phrase_session_with_plan().0
+    }
+
     fn emit(&self, metronome: bool) -> Result<String, EmitError> {
+        if self
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .any(|c| c.pattern_id.is_some())
+        {
+            let (resolved, lanes) = self.resolved_phrase_session_with_plan();
+            return resolved.emit_resolved(metronome, &lanes);
+        }
+        self.emit_resolved(metronome, &[])
+    }
+
+    fn emit_resolved(
+        &self,
+        metronome: bool,
+        phrase_lanes: &[ResolvedPhraseLane],
+    ) -> Result<String, EmitError> {
         if self.tracks.is_empty() {
             return Err(EmitError::NoTracks);
         }
@@ -1909,7 +2304,7 @@ impl Session {
         // as before (the legacy + Tier 1.1 reuse paths are untouched).
         let has_section_overrides = self.sections.iter().any(|s| s.has_overrides());
         if !self.tempo_changes.is_empty() || has_section_overrides {
-            return self.emit_segmented(metronome);
+            return self.emit_segmented(metronome, phrase_lanes);
         }
 
         let beats_per_bar = self.time_signature.0 as f64;
@@ -1986,11 +2381,15 @@ impl Session {
         // beat; the helper's routing (FX rack → volume → pan) and dedup are
         // identical to the pre-refactor inline loop.
         let (audio_sample_decls, audio_placement_specs) =
-            self.build_audio_clip_placements(beats_per_bar, &track_active);
+            self.build_audio_clip_placements(beats_per_bar, &track_active, phrase_lanes);
         let audio_placements: Vec<String> = audio_placement_specs
             .iter()
             .map(|(start_bars, placed)| {
-                format!("{} at beat({})", placed, format_float(start_bars * beats_per_bar))
+                format!(
+                    "{} at beat({})",
+                    placed,
+                    format_float(start_bars * beats_per_bar)
+                )
             })
             .collect();
 
@@ -2383,6 +2782,25 @@ impl Session {
             ));
         }
 
+        if !phrase_lanes.is_empty() {
+            let rendered = self
+                .tracks
+                .iter()
+                .filter(|track| !track.is_group)
+                .map(|track| {
+                    let names = if track.clips.iter().all(|clip| clip.audio.is_some())
+                        && !track.clips.is_empty()
+                    {
+                        Vec::new()
+                    } else {
+                        self.bus_input_idents(track.id, beats_per_bar)
+                    };
+                    (track.id, names)
+                })
+                .collect();
+            self.emit_phrase_routing(&mut buf, beats_per_bar, phrase_lanes, &rendered);
+        }
+
         // Build a placeholder synth+pattern+track for an all-silent section
         // so the parser still has something to render when everything is
         // muted (and no track is soloed) and the metronome is off.
@@ -2441,6 +2859,14 @@ impl Session {
         // emitted from the model in the synth-decl section above (so the tracks
         // can reference them), exactly as Tier 3.1 skips bus/master regions.
         for region in &self.preserved.regions {
+            if !phrase_lanes.is_empty()
+                && matches!(
+                    region.kind,
+                    PreservedKind::Bus | PreservedKind::Send | PreservedKind::Duck
+                )
+            {
+                continue;
+            }
             if region.kind == PreservedKind::GraphSynth {
                 continue;
             }
@@ -2457,8 +2883,10 @@ impl Session {
         // NOTE: when a `master { … }` block was preserved verbatim above (an
         // imported file's master chain), `master_effects` is empty, so we do
         // not emit a second, conflicting `master` block here.
-        self.emit_model_buses_without_region(&mut buf, beats_per_bar);
-        self.emit_model_sends_ducks_without_region(&mut buf);
+        if phrase_lanes.is_empty() {
+            self.emit_model_buses_without_region(&mut buf, beats_per_bar);
+            self.emit_model_sends_ducks_without_region(&mut buf);
+        }
         self.emit_master_tail(&mut buf, beats_per_bar);
 
         buf.push_str(&format!("play({})\n", song_name));
@@ -2519,7 +2947,11 @@ impl Session {
     /// emitted at `(B - s)` bars into the segment. A change only alters
     /// seconds-per-bar, never which beat a bar starts on, so each segment is a
     /// clean partition of every track's events by absolute bar.
-    fn emit_segmented(&self, metronome: bool) -> Result<String, EmitError> {
+    fn emit_segmented(
+        &self,
+        metronome: bool,
+        phrase_lanes: &[ResolvedPhraseLane],
+    ) -> Result<String, EmitError> {
         // Bar→beat factor: the song's initial meter numerator. Held constant so
         // the segment slicing matches the importer's single-meter layout. (A
         // mid-song *meter* change still emits its `ctx time` for the runtime,
@@ -2638,7 +3070,7 @@ impl Session {
         // per-section tempo map so a clip placed after a tempo change lands at
         // the correct wall-clock time.
         let (audio_sample_decls, audio_placement_specs) =
-            self.build_audio_clip_placements(beats_per_bar, &track_active);
+            self.build_audio_clip_placements(beats_per_bar, &track_active, phrase_lanes);
 
         let mut buf = String::new();
 
@@ -2718,6 +3150,37 @@ impl Session {
         // valid (one section decl per emitted segment).
         let mut used_section_names: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        if !phrase_lanes.is_empty() {
+            let mut rendered: std::collections::HashMap<u32, Vec<String>> =
+                std::collections::HashMap::new();
+            for (si, window) in boundaries.windows(2).enumerate() {
+                for track in self
+                    .tracks
+                    .iter()
+                    .filter(|track| !track.is_group && track_active(track))
+                {
+                    let events = track_note_events(track, beats_per_bar)
+                        .into_iter()
+                        .filter(|event| {
+                            event.start >= window[0] * beats_per_bar - 1e-9
+                                && event.start < window[1] * beats_per_bar - 1e-9
+                        })
+                        .collect::<Vec<_>>();
+                    if events.is_empty() {
+                        continue;
+                    }
+                    let count = allocate_voice_lanes(events).len();
+                    rendered
+                        .entry(track.id)
+                        .or_default()
+                        .extend((0..count).map(|index| {
+                            format!("seg{}_t_{}", si, lane_ident_suffix(track.id, index, count))
+                        }));
+                }
+            }
+            self.emit_phrase_routing(&mut buf, beats_per_bar, phrase_lanes, &rendered);
+        }
+
         for (si, win) in boundaries.windows(2).enumerate() {
             let seg_start_bar = win[0];
             let seg_end_bar = win[1];
@@ -2896,6 +3359,14 @@ impl Session {
         // timeline and emitted as per-segment `ctx` above; re-emitting the old
         // verbatim ctx too would double the change. We filter those out.
         for region in &self.preserved.regions {
+            if !phrase_lanes.is_empty()
+                && matches!(
+                    region.kind,
+                    PreservedKind::Bus | PreservedKind::Send | PreservedKind::Duck
+                )
+            {
+                continue;
+            }
             if region.kind == PreservedKind::MidSongCtx {
                 continue;
             }
@@ -2909,8 +3380,10 @@ impl Session {
             self.emit_preserved_region(region, &mut buf, beats_per_bar);
         }
 
-        self.emit_model_buses_without_region(&mut buf, beats_per_bar);
-        self.emit_model_sends_ducks_without_region(&mut buf);
+        if phrase_lanes.is_empty() {
+            self.emit_model_buses_without_region(&mut buf, beats_per_bar);
+            self.emit_model_sends_ducks_without_region(&mut buf);
+        }
         self.emit_master_tail(&mut buf, beats_per_bar);
 
         buf.push_str(&format!("play({})\n", song_name));
@@ -3040,7 +3513,12 @@ pub(crate) fn clip_note_events(clip: &Clip, beats_per_bar: f64) -> Vec<(f64, f64
     if content_end <= EPS {
         return out; // nothing to loop
     }
-    let unit_beats = ((content_end / beats_per_bar).ceil() * beats_per_bar).max(beats_per_bar);
+    let unit_beats = clip
+        .loop_unit_beats
+        .filter(|unit| *unit > EPS)
+        .unwrap_or_else(|| {
+            ((content_end / beats_per_bar).ceil() * beats_per_bar).max(beats_per_bar)
+        });
     let mut k = 0usize;
     while (k as f64) * unit_beats < clip_len_beats - EPS && k < 100_000 {
         push_copy(k as f64 * unit_beats, &mut out);
@@ -3113,7 +3591,7 @@ fn clip_note_events_attr(
                     pitch_of(n.pitch),
                     vel_of(n.velocity, start),
                     n.attributes.clone(),
-                    n.expression,
+                    n.expression.clone(),
                 ));
             }
         }
@@ -3133,7 +3611,12 @@ fn clip_note_events_attr(
     if content_end <= EPS {
         return out;
     }
-    let unit_beats = ((content_end / beats_per_bar).ceil() * beats_per_bar).max(beats_per_bar);
+    let unit_beats = clip
+        .loop_unit_beats
+        .filter(|unit| *unit > EPS)
+        .unwrap_or_else(|| {
+            ((content_end / beats_per_bar).ceil() * beats_per_bar).max(beats_per_bar)
+        });
     let mut k = 0usize;
     while (k as f64) * unit_beats < clip_len_beats - EPS && k < 100_000 {
         push_copy(k as f64 * unit_beats, &mut out);
@@ -3291,34 +3774,57 @@ fn format_expression_float(value: f64) -> String {
     }
 }
 
+fn note_expression_range_source(range: &NoteExpressionRange) -> String {
+    let range = range.clone().with_points(range.points.clone());
+    if range.points.len() >= 2 {
+        format!(
+            "line {{ {} }}",
+            range
+                .points
+                .iter()
+                .map(|point| format!(
+                    "{}: {}",
+                    format_expression_float(point.position),
+                    format_expression_float(point.value)
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    } else {
+        format!(
+            "{}..{}",
+            format_expression_float(range.from),
+            format_expression_float(range.to)
+        )
+    }
+}
+
 fn note_expression_suffix(expression: Option<&NoteExpression>) -> String {
     let Some(expression) = expression else {
         return String::new();
     };
     let mut out = String::new();
-    if let Some(bend) = expression.bend {
+    if let Some(bend) = expression.bend.as_ref() {
         out.push_str(&format!(
-            " |> bend(semitones: {}..{}, curve: \"{}\")",
-            format_expression_float(bend.from),
-            format_expression_float(bend.to),
+            " |> bend(semitones: {}, curve: \"{}\")",
+            note_expression_range_source(bend),
             note_expression_curve(bend.curve),
         ));
     }
     for (name, periodic, depth_name) in [
-        ("vibrato", expression.vibrato, "cents"),
-        ("tremolo", expression.tremolo, "depth"),
+        ("vibrato", expression.vibrato.as_ref(), "cents"),
+        ("tremolo", expression.tremolo.as_ref(), "depth"),
     ] {
         let Some(periodic) = periodic else {
             continue;
         };
         let rate = match periodic.rate {
-            NoteExpressionRate::Beats(beats) => beats_to_dur_quantized(beats),
+            NoteExpressionRate::Beats(beats) => format!("{}beats", format_expression_float(beats)),
             NoteExpressionRate::Hz(hz) => format!("{}hz", format_expression_float(hz)),
         };
         out.push_str(&format!(
-            " |> {name}(rate: {rate}, {depth_name}: {}..{}, curve: \"{}\")",
-            format_expression_float(periodic.depth.from),
-            format_expression_float(periodic.depth.to),
+            " |> {name}(rate: {rate}, {depth_name}: {}, curve: \"{}\")",
+            note_expression_range_source(&periodic.depth),
             note_expression_curve(periodic.depth.curve),
         ));
     }
@@ -3382,11 +3888,16 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
     type AttrMap = std::collections::BTreeMap<String, f64>;
     let mut groups: Vec<(f64, f64, f32, AttrMap, Option<NoteExpression>, Vec<u8>)> = Vec::new();
     for n in &active {
-        let key = (q(n.start_beats), q(n.length_beats), (n.velocity * 1000.0).round() as i64,);
-        if let Some(g) = groups.iter_mut().find(|g|
+        let key = (
+            q(n.start_beats),
+            q(n.length_beats),
+            (n.velocity * 1000.0).round() as i64,
+        );
+        if let Some(g) = groups.iter_mut().find(|g| {
             (q(g.0), q(g.1), (g.2 * 1000.0).round() as i64) == key
                 && g.3 == n.attributes
-                && g.4 == n.expression) {
+                && g.4 == n.expression
+        }) {
             g.5.push(n.pitch);
         } else {
             groups.push((
@@ -3394,7 +3905,7 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
                 n.length_beats,
                 n.velocity,
                 n.attributes.clone(),
-                n.expression,
+                n.expression.clone(),
                 vec![n.pitch],
             ));
         }
@@ -3634,6 +4145,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            instruments: Vec::new(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
@@ -3677,6 +4189,7 @@ mod tests {
                     start_bars: 0.0,
                     length_bars: 1.0,
                     pattern_id: None,
+                    loop_unit_beats: None,
                     name: None,
                     transpose: 0,
                     loop_clip: false,
@@ -4683,6 +5196,7 @@ mod tests {
                 from: 0.0,
                 to: 7.0,
                 curve: NoteExpressionCurve::EaseIn,
+                points: Vec::new(),
             }),
             vibrato: Some(PeriodicNoteExpression {
                 rate: NoteExpressionRate::Beats(0.5),
@@ -4690,6 +5204,7 @@ mod tests {
                     from: 0.0,
                     to: 30.0,
                     curve: NoteExpressionCurve::EaseIn,
+                    points: Vec::new(),
                 },
             }),
             tremolo: Some(PeriodicNoteExpression {
@@ -4698,6 +5213,7 @@ mod tests {
                     from: 0.0,
                     to: 0.65,
                     curve: NoteExpressionCurve::Linear,
+                    points: Vec::new(),
                 },
             }),
         };
@@ -4710,7 +5226,7 @@ mod tests {
         );
         assert_eq!(
             emitted,
-            "(G5:1 |> bend(semitones: 0..7, curve: \"ease_in\") |> vibrato(rate: 8, cents: 0..30, curve: \"ease_in\") |> tremolo(rate: 5hz, depth: 0..0.65, curve: \"linear\"))"
+            "(G5:1 |> bend(semitones: 0..7, curve: \"ease_in\") |> vibrato(rate: 0.5beats, cents: 0..30, curve: \"ease_in\") |> tremolo(rate: 5hz, depth: 0..0.65, curve: \"linear\"))"
         );
     }
 
@@ -4905,6 +5421,296 @@ mod tests {
         assert_eq!(plain, with_drum, "drum_view leaked into emitted .lace");
     }
 
+    fn phrase_session() -> Session {
+        let mut session = three_note_session();
+        let track = &mut session.tracks[0];
+        let mut second = track.clips[0].clone();
+        second.id = 99;
+        second.start_bars = 1.0;
+        second.pattern_id = Some(2);
+        track.clips[0].pattern_id = Some(1);
+        track.clips.push(second);
+        session.patterns = vec![
+            Pattern {
+                id: 1,
+                name: Some("Phrase one".into()),
+                instrument_id: Some(10),
+                canvas_position: Some(CanvasPosition { x: 80.0, y: 120.0 }),
+                notes: track.clips[0].notes.clone(),
+                length_beats: 4.0,
+                ..Default::default()
+            },
+            Pattern {
+                id: 2,
+                instrument_id: Some(11),
+                notes: track.clips[0].notes.clone(),
+                length_beats: 4.0,
+                ..Default::default()
+            },
+        ];
+        session.instruments = vec![
+            InstrumentDefinition {
+                id: 10,
+                name: "Sine".into(),
+                expression: "sine(@pitch)".into(),
+                kind: InstrumentKind::Melodic,
+            },
+            InstrumentDefinition {
+                id: 11,
+                name: "Saw".into(),
+                expression: "saw(@pitch)".into(),
+                kind: InstrumentKind::Melodic,
+            },
+        ];
+        session
+    }
+
+    #[test]
+    fn phrase_shared_instruments_render_and_edits_propagate() {
+        let mut session = phrase_session();
+        let lace = session.to_lace().unwrap();
+        assert!(lace.contains("sine(@pitch)"));
+        assert!(lace.contains("saw(@pitch)"));
+        let config = RenderConfig {
+            sample_rate: 8000.0,
+            duration_seconds: 4.0,
+            channels: 2,
+            rng_seed: Some(42),
+        };
+        let before = render_to_samples(&lace, &config).unwrap();
+        assert!(before.iter().any(|sample| sample.abs() > 0.01));
+        session.instruments[0].expression = "triangle(@pitch)".into();
+        let changed = session.to_lace().unwrap();
+        assert!(!changed.contains("sine(@pitch)"));
+        let after = render_to_samples(&changed, &config).unwrap();
+        assert_ne!(before, after);
+        // All placements of the same definition follow one edit.
+        session.patterns[1].instrument_id = Some(10);
+        let resolved = session.resolved_phrase_session();
+        assert_eq!(resolved.tracks.len(), 1);
+        assert_eq!(resolved.tracks[0].clips.len(), 2);
+        assert_eq!(resolved.tracks[0].instrument, "triangle(@pitch)");
+    }
+
+    #[test]
+    fn phrase_instruments_share_one_lane_insert_after_their_sum() {
+        let mut session = phrase_session();
+        session.tracks[0].clips[1].start_bars = 0.0;
+        session.tracks[0].effects = vec![EffectSpec {
+            kind: "drive".into(),
+            params: vec![0.5],
+            ..Default::default()
+        }];
+        let lace = session.to_lace().unwrap();
+        assert_eq!(
+            lace.matches("-> drive(0.5)").count(),
+            1,
+            "lane insert duplicated:\n{lace}"
+        );
+        assert!(
+            lace.contains(" + "),
+            "phrase voices were not summed:\n{lace}"
+        );
+        let parsed = Parser::parse(&lace);
+        assert!(
+            parsed.errors.is_empty(),
+            "grouped lane did not parse: {:?}\n{lace}",
+            parsed.errors
+        );
+        render_to_samples(
+            &lace,
+            &RenderConfig {
+                sample_rate: 8000.0,
+                duration_seconds: 1.0,
+                channels: 2,
+                rng_seed: Some(42),
+            },
+        )
+        .unwrap();
+
+        session.tempo_changes.push(TempoChange {
+            bar: 1.0,
+            bpm: 90.0,
+            time_signature: None,
+        });
+        let segmented = session.to_lace().unwrap();
+        assert_eq!(
+            segmented.matches("-> drive(0.5)").count(),
+            1,
+            "segmented lane insert duplicated:\n{segmented}"
+        );
+        let parsed = Parser::parse(&segmented);
+        assert!(
+            parsed.errors.is_empty(),
+            "segmented grouped lane did not parse: {:?}\n{segmented}",
+            parsed.errors
+        );
+    }
+
+    #[test]
+    fn phrase_lane_bus_and_send_use_the_complete_post_insert_signal() {
+        let mut session = phrase_session();
+        session.tracks[0].clips[1].start_bars = 0.0;
+        session.tracks[0].effects = vec![EffectSpec { kind: "drive".into(), params: vec![0.5], ..Default::default() }];
+        session.buses = vec![Bus { id: 1, name: "downstream".into(), inputs: vec![session.tracks[0].id],
+            effects: vec![EffectSpec { kind: "lpf".into(), params: vec![1200.0, 0.5], ..Default::default() }], ..Default::default() },
+            Bus { id: 2, name: "auxiliary".into(), ..Default::default() }];
+        session.tracks[0].sends = vec![Send { bus: "auxiliary".into(), gain_db: Some(-12.0), ..Default::default() }];
+        let lace = session.to_lace().unwrap();
+        assert!(lace.contains("inputs: [phrase_lane_1]"), "{lace}");
+        assert!(lace.contains("send(phrase_lane_1, auxiliary, -12.0db)"), "{lace}");
+        assert_eq!(lace.matches("-> drive(0.5)").count(), 1);
+        let config = RenderConfig { sample_rate: 8000.0, duration_seconds: 0.5, channels: 2, rng_seed: Some(42) };
+        let output = lovelace::render_to_samples_capped(&lace, &config).unwrap();
+        assert!(output.iter().any(|sample| sample.abs() > 0.01));
+        session.tracks[0].clips[1].start_bars = 1.0;
+        session.tempo_changes.push(TempoChange { bar: 1.0, bpm: 90.0, time_signature: None });
+        let segmented = session.to_lace().unwrap();
+        let output = lovelace::render_to_samples_capped(&segmented, &RenderConfig { duration_seconds: 3.0, ..config }).unwrap();
+        assert!(output.iter().skip(2 * 8000 * 2).any(|sample| sample.abs() > 0.01),
+            "second section did not activate its routed phrase");
+    }
+
+    #[test]
+    fn phrase_duck_observes_the_second_instrument_when_the_first_is_silent() {
+        let mut session = phrase_session();
+        session.patterns[0].notes.clear();
+        session.tracks[0].clips[1].start_bars = 0.0;
+        let mut target = session.tracks[0].clone();
+        target.id = 100;
+        target.name = "Target".into();
+        target.instrument = "sine(@pitch)".into();
+        target.clips.truncate(1);
+        target.clips[0].id = 100;
+        target.clips[0].pattern_id = None;
+        target.clips[0].notes = vec![Note { pitch: 72, start_beats: 0.0, length_beats: 4.0,
+            velocity: 0.6, ..Default::default() }];
+        session.tracks.push(target);
+        session.buses = vec![Bus { id: 1, name: "target_output".into(), inputs: vec![100], ..Default::default() }];
+        session.master_mix = vec![MasterMixEntry { bus: "target_output".into(), gain_db: 0.0 }];
+        let config = RenderConfig { sample_rate: 8000.0, duration_seconds: 0.5, channels: 2, rng_seed: Some(42) };
+        session.ducks = vec![Duck { trigger: "t_1".into(), target: "t_100".into(), amount_db: -18.0,
+            attack_ms: Some(1.0), release_ms: Some(100.0), ..Default::default() }];
+        session.ducks[0].amount_db = 0.0;
+        let baseline = lovelace::render_to_samples_capped(&session.to_lace().unwrap(), &config).unwrap();
+        session.ducks[0].amount_db = -18.0;
+        let lace = session.to_lace().unwrap();
+        assert!(lace.contains("trigger: phrase_lane_1"), "{lace}");
+        let ducked = lovelace::render_to_samples_capped(&lace, &config).unwrap();
+        let energy = |samples: &[f32]| samples.iter().map(|sample| (*sample as f64).powi(2)).sum::<f64>();
+        assert!(energy(&ducked) < energy(&baseline) * 0.9, "second sound did not drive the sidechain");
+        for channel in 0..2 {
+            let before = baseline.iter().skip(channel).step_by(2).copied().collect::<Vec<_>>();
+            let after = ducked.iter().skip(channel).step_by(2).copied().collect::<Vec<_>>();
+            assert!(energy(&after) < energy(&before) * 0.9, "sidechain did not reach downstream channel {channel}");
+        }
+    }
+
+    #[test]
+    fn phrase_audio_routes_stereo_and_strip_without_duplicate_dry_output() {
+        let wav = std::env::temp_dir().join("lovelace_phrase_lane_stereo.wav");
+        let samples = (0..8000).flat_map(|index| {
+            let sample = (index as f32 * 220.0 * std::f32::consts::TAU / 8000.0).sin() * 0.4;
+            [sample, 0.0]
+        }).collect::<Vec<_>>();
+        lovelace::write_wav(&wav, &samples, 8000, 2).unwrap();
+        let expression = format!("file(\"{}\") |> volume(0.25)", wav.display());
+        let mut session = phrase_session();
+        session.patterns[0].audio = Some(expression.clone());
+        session.patterns[0].notes.clear();
+        session.tracks[0].clips.truncate(1);
+        let mut legacy = session.clone();
+        legacy.patterns.clear();
+        legacy.tracks[0].clips[0].pattern_id = None;
+        legacy.tracks[0].clips[0].audio = Some(expression);
+        legacy.tracks[0].clips[0].notes.clear();
+        let config = RenderConfig { sample_rate: 8000.0, duration_seconds: 0.5, channels: 2, rng_seed: Some(42) };
+        let reference = lovelace::render_to_samples_capped(&legacy.to_lace().unwrap(), &config).unwrap();
+        session.buses = vec![Bus { id: 1, name: "audio_output".into(), inputs: vec![1], ..Default::default() }];
+        let lace = session.to_lace().unwrap();
+        assert!(lace.contains("route_sample("), "{lace}");
+        let actual = lovelace::render_to_samples_capped(&lace, &config).unwrap();
+        let peak = |samples: &[f32]| samples.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        assert!(peak(&actual) > 0.01);
+        assert!((peak(&actual) - peak(&reference)).abs() < 0.001,
+            "routed peak {} differs from legacy {} (strip lost or dry doubled)", peak(&actual), peak(&reference));
+        assert!(actual.iter().skip(1).step_by(2).all(|sample| sample.abs() < 1e-6), "stereo leaked into right channel");
+        let mut overlapping = session.tracks[0].clips[0].clone();
+        overlapping.id = 99;
+        session.tracks[0].clips.push(overlapping);
+        let doubled = lovelace::render_to_samples_capped(&session.to_lace().unwrap(), &config).unwrap();
+        std::fs::remove_file(&wav).ok();
+        assert!((peak(&doubled) - peak(&reference) * 2.0).abs() < 0.002,
+            "overlapping routed samples must sum: expected {}, got {}", peak(&reference) * 2.0, peak(&doubled));
+    }
+
+    #[test]
+    fn phrase_content_is_authoritative_in_transformed_and_segmented_emission() {
+        let mut session = phrase_session();
+        session.patterns[0].notes[0].pitch = 83;
+        session.tracks[0].clips[0].transpose = 2;
+        let resolved = session.resolved_phrase_session();
+        assert_eq!(resolved.tracks[0].clips[0].notes[0].pitch, 83);
+        assert_ne!(session.tracks[0].clips[0].notes[0].pitch, 83);
+        let normal = session.to_lace().unwrap();
+        assert!(normal.contains("C#6"), "{normal}");
+        session.tempo_changes.push(TempoChange {
+            bar: 1.0,
+            bpm: 100.0,
+            time_signature: None,
+        });
+        let segmented = session.to_lace().unwrap();
+        assert!(segmented.contains("C#6"), "{segmented}");
+        render_to_samples(
+            &segmented,
+            &RenderConfig {
+                sample_rate: 8000.0,
+                duration_seconds: 1.0,
+                channels: 2,
+                rng_seed: Some(42),
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn phrase_project_round_trip_and_legacy_defaults() {
+        let session = phrase_session();
+        let json = serde_json::to_value(&session).unwrap();
+        let restored: Session = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(restored.patterns, session.patterns);
+        assert_eq!(restored.instruments, session.instruments);
+        assert_eq!(restored.to_lace().unwrap(), session.to_lace().unwrap());
+        let mut legacy = json;
+        legacy.as_object_mut().unwrap().remove("instruments");
+        for pattern in legacy["patterns"].as_array_mut().unwrap() {
+            for key in ["name", "instrument_id", "canvas_position", "audio"] {
+                pattern.as_object_mut().unwrap().remove(key);
+            }
+        }
+        let restored: Session = serde_json::from_value(legacy).unwrap();
+        assert!(restored.instruments.is_empty());
+        assert!(restored.patterns[0].instrument_id.is_none());
+        assert!(restored
+            .to_lace()
+            .unwrap()
+            .contains(&restored.tracks[0].instrument));
+    }
+
+    #[test]
+    fn phrase_audio_replaces_stale_placement_content() {
+        let mut session = phrase_session();
+        session.patterns[0].audio = Some("file(\"phrase.wav\")".into());
+        session.patterns[0].notes.clear();
+        let resolved = session.resolved_phrase_session();
+        assert_eq!(
+            resolved.tracks[0].clips[0].audio.as_deref(),
+            Some("file(\"phrase.wav\")")
+        );
+        assert!(resolved.tracks[0].clips[0].notes.is_empty());
+        assert!(session.to_lace().unwrap().contains("file(\"phrase.wav\")"));
+    }
+
     #[test]
     fn renders_audible_output() {
         let session = three_note_session();
@@ -4947,6 +5753,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            instruments: Vec::new(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
@@ -4991,6 +5798,7 @@ mod tests {
                         start_bars: 0.0,
                         length_bars: 1.0,
                         pattern_id: None,
+                        loop_unit_beats: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -5047,6 +5855,7 @@ mod tests {
                         start_bars: 0.0,
                         length_bars: 1.0,
                         pattern_id: None,
+                        loop_unit_beats: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -5180,6 +5989,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            instruments: Vec::new(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
@@ -5224,6 +6034,7 @@ mod tests {
                         start_bars: 0.0,
                         length_bars: 1.0,
                         pattern_id: None,
+                        loop_unit_beats: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -5250,6 +6061,7 @@ mod tests {
                         start_bars: 1.0,
                         length_bars: 1.0,
                         pattern_id: None,
+                        loop_unit_beats: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -5324,6 +6136,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            instruments: Vec::new(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
@@ -5368,6 +6181,7 @@ mod tests {
                         start_bars: 0.0,
                         length_bars: 2.0,
                         pattern_id: None,
+                        loop_unit_beats: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -5394,6 +6208,7 @@ mod tests {
                         start_bars: 1.0, // overlaps clip 1 (which ends at bar 2)
                         length_bars: 1.0,
                         pattern_id: None,
+                        loop_unit_beats: None,
                         name: None,
                         transpose: 0,
                         loop_clip: false,
@@ -5450,6 +6265,7 @@ mod tests {
             start_bars: 0.0,
             length_bars: 1.0,
             pattern_id: None,
+            loop_unit_beats: None,
             name: None,
             transpose: 0,
             loop_clip: false,
@@ -6049,6 +6865,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            instruments: Vec::new(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
@@ -6092,6 +6909,7 @@ mod tests {
                     start_bars: 0.0,
                     length_bars: 1.0,
                     pattern_id: None,
+                    loop_unit_beats: None,
                     name: None,
                     transpose: 0,
                     loop_clip: false,
@@ -6140,6 +6958,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            instruments: Vec::new(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
@@ -6183,6 +7002,7 @@ mod tests {
                     start_bars: 0.0,
                     length_bars: 1.0,
                     pattern_id: None,
+                    loop_unit_beats: None,
                     name: None,
                     transpose: 0,
                     loop_clip: false,
@@ -6965,7 +7785,16 @@ mod tests {
                 start_bars: 0.0,
                 length_bars: 1.0,
                 pattern_id: None,
-                notes: vec![Note { pitch: 60, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, }],
+                loop_unit_beats: None,
+                notes: vec![Note {
+                    pitch: 60,
+                    start_beats: 0.0,
+                    length_beats: 1.0,
+                    velocity: 0.8,
+                    muted: false,
+                    attributes: std::collections::BTreeMap::new(),
+                    expression: None,
+                }],
                 name: None,
                 transpose: 0,
                 loop_clip: false,
@@ -6983,7 +7812,16 @@ mod tests {
                 start_bars: 1.0,
                 length_bars: 1.0,
                 pattern_id: None,
-                notes: vec![Note { pitch: 64, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, muted: false, attributes: std::collections::BTreeMap::new(), expression: None, }],
+                loop_unit_beats: None,
+                notes: vec![Note {
+                    pitch: 64,
+                    start_beats: 0.0,
+                    length_beats: 1.0,
+                    velocity: 0.8,
+                    muted: false,
+                    attributes: std::collections::BTreeMap::new(),
+                    expression: None,
+                }],
                 name: None,
                 transpose: 0,
                 loop_clip: false,
@@ -7405,6 +8243,44 @@ mod tests {
     }
 
     #[test]
+    fn phrase_loop_unit_preserves_trailing_silence() {
+        let clip = Clip {
+            id: 1,
+            length_bars: 4.0,
+            loop_clip: true,
+            loop_unit_beats: Some(8.0),
+            notes: vec![Note {
+                pitch: 60,
+                start_beats: 0.0,
+                length_beats: 1.0,
+                velocity: 0.8,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let starts: Vec<f64> = clip_note_events(&clip, 4.0)
+            .iter()
+            .map(|event| event.0)
+            .collect();
+        assert_eq!(starts, vec![0.0, 8.0]);
+        let attr_starts: Vec<f64> = clip_note_events_attr(&clip, 4.0)
+            .iter()
+            .map(|event| event.0)
+            .collect();
+        assert_eq!(attr_starts, vec![0.0, 8.0]);
+
+        let legacy = Clip {
+            loop_unit_beats: None,
+            ..clip
+        };
+        let legacy_starts: Vec<f64> = clip_note_events(&legacy, 4.0)
+            .iter()
+            .map(|event| event.0)
+            .collect();
+        assert_eq!(legacy_starts, vec![0.0, 4.0, 8.0, 12.0]);
+    }
+
+    #[test]
     fn muted_notes_are_skipped_at_emit() {
         // three_note_session's clip is C4 / E4 / G4 (pitches 60 / 64 / 67).
         let mut session = three_note_session();
@@ -7470,6 +8346,7 @@ mod tests {
             master_muted: false,
             imports: Vec::new(),
             preserved: Default::default(),
+            instruments: Vec::new(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
@@ -8011,6 +8888,43 @@ mod tests {
         engine.process(&mut output);
         assert!(output.iter().any(|sample| sample.abs() > 1e-5));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phrase_preview_preserves_rests_expression_and_long_phrase_content() {
+        let mut session = three_note_session();
+        let track_id = session.tracks[0].id;
+        session.tracks[0].clips[0].length_bars = 6.0;
+        session.tracks[0].clips[0].notes = (0..80)
+            .map(|index| Note {
+                pitch: 60,
+                start_beats: 2.0 + index as f64 * 0.25,
+                length_beats: 0.125,
+                velocity: 0.7,
+                attributes: [("vibrato_depth".into(), 0.4)].into_iter().collect(),
+                ..Note::default()
+            })
+            .collect();
+        let (preview, length) = session.for_phrase_preview(track_id).unwrap();
+        let clip = &preview
+            .tracks
+            .iter()
+            .find(|track| track.id == track_id)
+            .unwrap()
+            .clips[0];
+        assert_eq!(length, 24.0);
+        assert_eq!(clip.notes.len(), 80);
+        assert_eq!(clip.notes[0].start_beats, 2.0);
+        assert_eq!(clip.notes[0].attributes.get("vibrato_depth"), Some(&0.4));
+        let source = preview.to_lace().unwrap();
+        assert!(source.contains("vibrato_depth"));
+        let config = lovelace::RenderConfig {
+            sample_rate: 44_100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: Some(7),
+        };
+        lovelace::prepare_audio_engine(&source, &config).unwrap();
     }
 
     #[test]

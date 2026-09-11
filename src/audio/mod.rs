@@ -20,7 +20,7 @@ pub use ducker::Ducker;
 pub use graph::{NodeId, ProcessContext, Processor,SignalGraph, SignalNode, VelGain};
 pub use modulation::{Lfo, LfoShape, ModParam, ModulatedProcessor, ModulationRegistry};
 pub use sample::{SampleData, SampleError, SharedSampleData};
-pub use scheduler::{MusicalEvent, NoteExpression, NoteExpressionCurve, NoteExpressionRange,
+pub use scheduler::{MusicalEvent, NoteExpression, NoteExpressionCurve, NoteExpressionPoint, NoteExpressionRange,
     NoteExpressionRate, NoteTemplate, PeriodicNoteExpression, ScheduledEvent, Scheduler};
 pub use synth_voice::{SynthVoicePool, VoicePoolNode};
 pub use voice::{ Voice, VoiceId,VoiceManager, Waveform};
@@ -166,7 +166,8 @@ pub struct AudioEngine {
     /// the render engine prevented an otherwise callback-safe engine from being
     /// transferred to an audio thread after compilation.
     pub scheduled_oneshots: Vec<(
-        std::sync::Arc<sample::SampleData>, f64, Option<OneshotStrip>,)>,
+        std::sync::Arc<sample::SampleData>, f64, Option<OneshotStrip>,
+        Option<String>,)>,
     /// Next track ID to assign.
     next_track_id: u32,
     /// Track ID -> index mapping for fast event routing.
@@ -217,6 +218,8 @@ pub struct AudioEngine {
     /// imported stereo take keeps its L/R image through to the stereo bus
     /// instead of being summed to mono and re-centred.
     oneshot_buffer_right: Vec<f32>,
+    /// Persistent stereo injection nodes used by scheduled samples routed to buses.
+    bus_sample_inject: HashMap<String, (graph::NodeId, graph::NodeId)>,
 }
 
 /// Identity needed to release a note triggered by [`AudioEngine::note_on_now`].
@@ -236,6 +239,7 @@ struct ScheduledSample {
     started: bool,
     /// Owning-track channel strip. `None` → legacy direct-to-master path.
     strip: Option<ClipStrip>,
+    bus_name: Option<String>,
 }
 
 /// Authoring-time channel-strip spec for a scheduled one-shot, passed to
@@ -324,6 +328,7 @@ impl AudioEngine {
             oneshots: Vec::new(),
             oneshot_buffer: vec![0.0; block_size],
             oneshot_buffer_right: vec![0.0; block_size],
+            bus_sample_inject: HashMap::new(),
         }
     }
 
@@ -370,7 +375,7 @@ impl AudioEngine {
         };
         let scheduled = std::mem::take(&mut self.scheduled_oneshots);
         let mut end = 0u64;
-        for (sample, beat, strip_spec) in scheduled {
+        for (sample, beat, strip_spec, bus_name) in scheduled {
             let start_sample = beat_to_sample(beat);
             let len_samples = sample.length_samples as u64;
             end = end.max(start_sample + len_samples);
@@ -398,6 +403,7 @@ impl AudioEngine {
                 start_sample,
                 started: false,
                 strip,
+                bus_name,
             });
         }
         end
@@ -635,6 +641,100 @@ impl AudioEngine {
                     }
                 }
             }
+        }
+
+        // Routed one-shots must enter their lane bus before graph processing so
+        // they share its aggregate insert chain with MIDI voices.
+        if self.oneshots.iter().any(|one| one.bus_name.is_some()) {
+            let block_start = self.time_samples;
+            let block_end = block_start + block_size as u64;
+            let mut oneshots = std::mem::take(&mut self.oneshots);
+            let mut bus_sample_mix: HashMap<String, (Vec<f32>, Vec<f32>)> = self
+                .bus_sample_inject
+                .keys()
+                .map(|name| {
+                    (
+                        name.clone(),
+                        (vec![0.0; block_size], vec![0.0; block_size]),
+                    )
+                })
+                .collect();
+            for os in &mut oneshots {
+                let Some(bus_name) = os.bus_name.as_ref() else {
+                    continue;
+                };
+                if os.start_sample >= block_end {
+                    continue;
+                }
+                let local = os.start_sample.saturating_sub(block_start) as usize;
+                if local >= block_size {
+                    continue;
+                }
+                if !os.started {
+                    os.sampler.trigger();
+                    os.started = true;
+                }
+                self.oneshot_buffer.resize(block_size, 0.0);
+                self.oneshot_buffer_right.resize(block_size, 0.0);
+                self.oneshot_buffer.fill(0.0);
+                self.oneshot_buffer_right.fill(0.0);
+                let sub_len = block_size - local;
+                os.sampler.render_stereo(
+                    sample_rate,
+                    &mut self.oneshot_buffer[local..local + sub_len],
+                    &mut self.oneshot_buffer_right[local..local + sub_len],
+                );
+                if let Some(strip) = os.strip.as_mut() {
+                    if !strip.insert_l.is_empty() {
+                        Self::apply_master_effects(
+                            &mut strip.insert_l,
+                            &mut self.master_effect_buffer,
+                            &mut self.oneshot_buffer[..block_size],
+                            sample_rate,
+                            self.time_samples,
+                            self.tempo,
+                            self.time_sig,
+                            &mut self.buffers,
+                            None,
+                        );
+                    }
+                    if !strip.insert_r.is_empty() {
+                        Self::apply_master_effects(
+                            &mut strip.insert_r,
+                            &mut self.master_effect_buffer,
+                            &mut self.oneshot_buffer_right[..block_size],
+                            sample_rate,
+                            self.time_samples,
+                            self.tempo,
+                            self.time_sig,
+                            &mut self.buffers,
+                            None,
+                        );
+                    }
+                    let (pan_l, pan_r) = Self::stereo_balance_gains(strip.pan);
+                    for value in &mut self.oneshot_buffer {
+                        *value *= strip.volume * pan_l;
+                    }
+                    for value in &mut self.oneshot_buffer_right {
+                        *value *= strip.volume * pan_r;
+                    }
+                }
+                if let Some((left, right)) = bus_sample_mix.get_mut(bus_name) {
+                    for (mixed, sample) in left.iter_mut().zip(&self.oneshot_buffer) {
+                        *mixed += *sample;
+                    }
+                    for (mixed, sample) in right.iter_mut().zip(&self.oneshot_buffer_right) {
+                        *mixed += *sample;
+                    }
+                }
+            }
+            for (bus_name, (left_buffer, right_buffer)) in bus_sample_mix {
+                if let Some(&(left, right)) = self.bus_sample_inject.get(&bus_name) {
+                    self.graph.inject_audio(left, &left_buffer);
+                    self.graph.inject_audio(right, &right_buffer);
+                }
+            }
+            self.oneshots = oneshots;
         }
 
         // Process signal graph (inline expressions like `saw(440hz) -> lpf(1000)`).
@@ -884,13 +984,16 @@ impl AudioEngine {
                 self.graph
                     .bus_entries()
                     .filter_map(|(name, bus_node)| {
+                        if self.graph.bus_is_exclusive_input(name) {
+                            return None;
+                        }
                         // Only include buses that have at least one input wired
                         // (empty buses produce silence; skip them for efficiency).
                         if bus_node.inputs.is_empty() {
                             return None;
                         }
                         let l_output_id = bus_node.effect_chain.unwrap_or(bus_node.summing_node);
-                        let r_summing_id = bus_node.summing_node_r;
+                        let r_summing_id = bus_node.effect_chain_r.unwrap_or(bus_node.summing_node_r);
                         let level_db = levels.get(name).copied().unwrap_or(0.0);
                         let master_gain = Self::db_to_linear(level_db) as f32;
                         Some((l_output_id, r_summing_id, master_gain, name.to_string()))
@@ -935,19 +1038,26 @@ impl AudioEngine {
                         self.bus_fx_buffer.fill(0.0);
                     }
                     // Apply owned R effects chain if registered by SetBusEffects.
-                    if let Some(r_procs) = self.bus_fx_right.get_mut(&bus_name) {
-                        if !r_procs.is_empty() {
-                            Self::apply_master_effects(
-                                r_procs,
-                                &mut self.master_effect_buffer,
-                                &mut self.bus_fx_buffer,
-                                sample_rate,
-                                self.time_samples,
-                                self.tempo,
-                                self.time_sig,
-                                &mut self.buffers,
-                                None,
-                            );
+                    if self
+                        .graph
+                        .get_bus(&bus_name)
+                        .and_then(|bus| bus.effect_chain_r)
+                        .is_none()
+                    {
+                        if let Some(r_procs) = self.bus_fx_right.get_mut(&bus_name) {
+                            if !r_procs.is_empty() {
+                                Self::apply_master_effects(
+                                    r_procs,
+                                    &mut self.master_effect_buffer,
+                                    &mut self.bus_fx_buffer,
+                                    sample_rate,
+                                    self.time_samples,
+                                    self.tempo,
+                                    self.time_sig,
+                                    &mut self.buffers,
+                                    None,
+                                );
+                            }
                         }
                     }
                     for i in 0..r_len {
@@ -979,6 +1089,9 @@ impl AudioEngine {
             self.oneshot_buffer_right.resize(block_size, 0.0);
             let mut oneshots = std::mem::take(&mut self.oneshots);
             for os in &mut oneshots {
+                if os.bus_name.is_some() {
+                    continue;
+                }
                 // Not yet reached this block, or already played out.
                 if os.start_sample >= block_end {
                     continue;
@@ -1840,7 +1953,65 @@ impl AudioEngine {
 
     /// Schedule a one-shot event (sample trigger, etc.) at a specific beat.
     pub fn schedule_oneshot(&mut self, sample: std::sync::Arc<sample::SampleData>, beat: f64) {
-        self.scheduled_oneshots.push((sample, beat, None));
+        self.scheduled_oneshots.push((sample, beat, None, None));
+    }
+
+    /// Schedule a stereo one-shot into a named bus. The bus owns all lane FX.
+    pub fn schedule_oneshot_to_bus(
+        &mut self,
+        sample: std::sync::Arc<sample::SampleData>,
+        beat: f64,
+        bus_name: String,
+    ) {
+        if !self.bus_sample_inject.contains_key(&bus_name) {
+            let left = self
+                .graph
+                .add_node(Box::new(graph::InjectableNode::new(self.config.block_size)));
+            let right = self
+                .graph
+                .add_node(Box::new(graph::InjectableNode::new(self.config.block_size)));
+            if !self.graph.send_stereo_to_bus(left, right, &bus_name) {
+                return;
+            }
+            self.bus_sample_inject
+                .insert(bus_name.clone(), (left, right));
+        }
+        self.scheduled_oneshots
+            .push((sample, beat, None, Some(bus_name)));
+    }
+
+    /// Schedule a stripped stereo one-shot into a named aggregate lane bus.
+    pub fn schedule_oneshot_with_strip_to_bus(
+        &mut self,
+        sample: std::sync::Arc<sample::SampleData>,
+        beat: f64,
+        volume: f32,
+        pan: f32,
+        inserts: Vec<Box<dyn graph::Processor>>,
+        bus_name: String,
+    ) {
+        if !self.bus_sample_inject.contains_key(&bus_name) {
+            let left = self
+                .graph
+                .add_node(Box::new(graph::InjectableNode::new(self.config.block_size)));
+            let right = self
+                .graph
+                .add_node(Box::new(graph::InjectableNode::new(self.config.block_size)));
+            if !self.graph.send_stereo_to_bus(left, right, &bus_name) {
+                return;
+            }
+            self.bus_sample_inject
+                .insert(bus_name.clone(), (left, right));
+        }
+        self.scheduled_oneshots.push((
+            sample,
+            beat,
+            Some(OneshotStrip {
+                volume,
+                pan,
+                inserts,
+            }),
+            Some(bus_name),));
     }
 
     /// Schedule a one-shot clip routed through its owning track's channel strip:
@@ -1858,7 +2029,8 @@ impl AudioEngine {
     ) {
         self.scheduled_oneshots
             .push((
-            sample, beat, Some(OneshotStrip { volume, pan, inserts, }),));
+            sample, beat, Some(OneshotStrip { volume, pan, inserts, }),
+            None,));
     }
 
     /// Add an effect to the active effect chain.
@@ -2243,6 +2415,7 @@ mod tests {
             length_samples: frames,
         });
         engine.oneshots.push(ScheduledSample {
+            bus_name: None,
             sampler: crate::stdlib::Sampler::new(sample),
             start_sample: 0,
             started: false,
@@ -2284,6 +2457,7 @@ mod tests {
             length_samples: 512,
         });
         engine.oneshots.push(ScheduledSample {
+            bus_name: None,
             sampler: crate::stdlib::Sampler::new(sample),
             start_sample: 0,
             started: false,
@@ -2319,6 +2493,7 @@ mod tests {
             length_samples: frames,
         });
         engine.oneshots.push(ScheduledSample {
+            bus_name: None,
             sampler: crate::stdlib::Sampler::new(sample),
             start_sample: 0,
             started: false,
@@ -2422,6 +2597,7 @@ mod tests {
         // Unfiltered strip (volume 1, no insert).
         let mut dry = AudioEngine::new(cfg.clone());
         dry.oneshots.push(ScheduledSample {
+            bus_name: None,
             sampler: crate::stdlib::Sampler::new(make_alternating(512)),
             start_sample: 0,
             started: false,
@@ -2436,6 +2612,7 @@ mod tests {
         let lpf_r: Box<dyn graph::Processor> = Box::new(crate::stdlib::filter::Lpf::new(400.0, 0.7));
         let mut wet = AudioEngine::new(cfg);
         wet.oneshots.push(ScheduledSample {
+            bus_name: None,
             sampler: crate::stdlib::Sampler::new(make_alternating(512)),
             start_sample: 0,
             started: false,

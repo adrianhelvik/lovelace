@@ -13,7 +13,7 @@ use super::value::{
 };
 use super::{Chunk, Closure, Function, Globals, NativeFunction, RuntimeError, Upvalue};
 use crate::audio::{
-    AudioConfig, AudioEngine, NoteExpression, NoteExpressionCurve, NoteExpressionRange,
+    AudioConfig, AudioEngine, NoteExpression, NoteExpressionCurve, NoteExpressionPoint, NoteExpressionRange,
     NoteExpressionRate, PeriodicNoteExpression,
 };
 
@@ -515,20 +515,18 @@ impl VM {
         self.define_native("trunc", 1, |_, args| {
             Ok(Value::Float(args[0].as_float().unwrap_or(0.0).trunc()))
         });
-        self.define_native_variadic("random", 0, 2, |vm, args| {
-            match (&args[0], &args[1]) {
-                (Value::None, Value::None) => Ok(Value::Float(vm.next_random_f64())),
-                (min, max) if !matches!(min, Value::None) && !matches!(max, Value::None) => {
-                    let min = min
-                        .as_float()
-                        .ok_or_else(|| RuntimeError::new("random() min must be numeric"))?;
-                    let max = max
-                        .as_float()
-                        .ok_or_else(|| RuntimeError::new("random() max must be numeric"))?;
-                    Ok(Value::Float(min + vm.next_random_f64() * (max - min)))
-                }
-                _ => Err(RuntimeError::new("random() expects 0 or 2 arguments")),
+        self.define_native_variadic("random", 0, 2, |vm, args| match (&args[0], &args[1]) {
+            (Value::None, Value::None) => Ok(Value::Float(vm.next_random_f64())),
+            (min, max) if !matches!(min, Value::None) && !matches!(max, Value::None) => {
+                let min = min
+                    .as_float()
+                    .ok_or_else(|| RuntimeError::new("random() min must be numeric"))?;
+                let max = max
+                    .as_float()
+                    .ok_or_else(|| RuntimeError::new("random() max must be numeric"))?;
+                Ok(Value::Float(min + vm.next_random_f64() * (max - min)))
             }
+            _ => Err(RuntimeError::new("random() expects 0 or 2 arguments")),
         });
         self.define_native("randomInt", 2, |vm, args| {
             let min = args[0]
@@ -540,20 +538,20 @@ impl VM {
 
             let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
             let span = (hi - lo + 1) as f64;
-            Ok(Value::Int(lo + (vm.next_random_f64() * span).floor() as i64))
+            Ok(Value::Int(
+                lo + (vm.next_random_f64() * span).floor() as i64,
+            ))
         });
-        self.define_native("randomChoice", 1, |vm, args| {
-            match &args[0] {
-                Value::Array(arr) => {
-                    if arr.is_empty() {
-                        Ok(Value::None)
-                    } else {
-                        let idx = (vm.next_random_f64() * arr.len() as f64).floor() as usize;
-                        Ok(arr[idx.min(arr.len() - 1)].clone())
-                    }
+        self.define_native("randomChoice", 1, |vm, args| match &args[0] {
+            Value::Array(arr) => {
+                if arr.is_empty() {
+                    Ok(Value::None)
+                } else {
+                    let idx = (vm.next_random_f64() * arr.len() as f64).floor() as usize;
+                    Ok(arr[idx.min(arr.len() - 1)].clone())
                 }
-                _ => Err(RuntimeError::new("randomChoice() requires an array")),
             }
+            _ => Err(RuntimeError::new("randomChoice() requires an array")),
         });
         self.define_native("seed", 1, |vm, args| {
             let seed = args[0]
@@ -596,54 +594,50 @@ impl VM {
 
         // pop(arr) — return a new array with the last element removed.
         // Returns the original array if it is empty.
-        self.define_native("pop", 1, |vm, args| {
-            match &args[0] {
-                Value::Array(arr) => {
-                    if arr.is_empty() {
-                        return Ok(args[0].clone());
-                    }
-                    let mut new_arr: Vec<Value> = (**arr).clone();
-                    new_arr.pop();
-                    Ok(Value::Array(vm.heap.alloc(new_arr)))
+        self.define_native("pop", 1, |vm, args| match &args[0] {
+            Value::Array(arr) => {
+                if arr.is_empty() {
+                    return Ok(args[0].clone());
                 }
-                _ => Err(RuntimeError::new("pop() requires an array")),
+                let mut new_arr: Vec<Value> = (**arr).clone();
+                new_arr.pop();
+                Ok(Value::Array(vm.heap.alloc(new_arr)))
             }
+            _ => Err(RuntimeError::new("pop() requires an array")),
         });
 
         // concat(a, b) — return a new array that is `a` followed by all
         // elements of `b`.  Both arguments must be arrays.
-        self.define_native("concat", 2, |vm, args| {
-            match (&args[0], &args[1]) {
-                (Value::Array(a), Value::Array(b)) => {
-                    let mut new_arr: Vec<Value> = (**a).clone();
-                    new_arr.extend_from_slice(b.as_slice());
-                    Ok(Value::Array(vm.heap.alloc(new_arr)))
-                }
-                _ => Err(RuntimeError::new("concat() requires two arrays")),
+        self.define_native("concat", 2, |vm, args| match (&args[0], &args[1]) {
+            (Value::Array(a), Value::Array(b)) => {
+                let mut new_arr: Vec<Value> = (**a).clone();
+                new_arr.extend_from_slice(b.as_slice());
+                Ok(Value::Array(vm.heap.alloc(new_arr)))
             }
+            _ => Err(RuntimeError::new("concat() requires two arrays")),
         });
 
         // slice(arr, start, end) — return a sub-array `arr[start..end]`.
         // Negative indices wrap from the back.  Out-of-range clamps silently.
-        self.define_native("slice", 3, |vm, args| {
-            match &args[0] {
-                Value::Array(arr) => {
-                    let len = arr.len() as i64;
-                    let clamp = |i: i64| -> usize {
-                        let j = if i < 0 { len + i } else { i };
-                        j.max(0).min(len) as usize
-                    };
-                    let start = clamp(args[1].as_int().unwrap_or(0));
-                    let end   = clamp(args[2].as_int().unwrap_or(len));
-                    let new_arr = if start >= end {
-                        vec![]
-                    } else {
-                        arr[start..end].to_vec()
-                    };
-                    Ok(Value::Array(vm.heap.alloc(new_arr)))
-                }
-                _ => Err(RuntimeError::new("slice() requires an array as first argument")),
+        self.define_native("slice", 3, |vm, args| match &args[0] {
+            Value::Array(arr) => {
+                let len = arr.len() as i64;
+                let clamp = |i: i64| -> usize {
+                    let j = if i < 0 { len + i } else { i };
+                    j.max(0).min(len) as usize
+                };
+                let start = clamp(args[1].as_int().unwrap_or(0));
+                let end = clamp(args[2].as_int().unwrap_or(len));
+                let new_arr = if start >= end {
+                    vec![]
+                } else {
+                    arr[start..end].to_vec()
+                };
+                Ok(Value::Array(vm.heap.alloc(new_arr)))
             }
+            _ => Err(RuntimeError::new(
+                "slice() requires an array as first argument",
+            )),
         });
 
         // Higher-order array functions.
@@ -659,7 +653,11 @@ impl VM {
             };
             let closure = match &args[1] {
                 Value::Closure(c) => c.clone(),
-                _ => return Err(RuntimeError::new("map() second argument must be a function")),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "map() second argument must be a function",
+                    ))
+                }
             };
             let mut result = Vec::with_capacity(arr.len());
             for elem in arr {
@@ -673,11 +671,19 @@ impl VM {
         self.define_native("filter", 2, |vm, args| {
             let arr: Vec<Value> = match &args[0] {
                 Value::Array(a) => (**a).clone(),
-                _ => return Err(RuntimeError::new("filter() first argument must be an array")),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "filter() first argument must be an array",
+                    ))
+                }
             };
             let closure = match &args[1] {
                 Value::Closure(c) => c.clone(),
-                _ => return Err(RuntimeError::new("filter() second argument must be a function")),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "filter() second argument must be a function",
+                    ))
+                }
             };
             let mut result = Vec::new();
             for elem in arr {
@@ -693,12 +699,20 @@ impl VM {
         self.define_native("reduce", 3, |vm, args| {
             let arr: Vec<Value> = match &args[0] {
                 Value::Array(a) => (**a).clone(),
-                _ => return Err(RuntimeError::new("reduce() first argument must be an array")),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "reduce() first argument must be an array",
+                    ))
+                }
             };
             let mut acc = args[1].clone();
             let closure = match &args[2] {
                 Value::Closure(c) => c.clone(),
-                _ => return Err(RuntimeError::new("reduce() third argument must be a function")),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "reduce() third argument must be a function",
+                    ))
+                }
             };
             for elem in arr {
                 acc = vm.call_closure_sync(closure.clone(), &[acc, elem])?;
@@ -709,22 +723,24 @@ impl VM {
         // rev(arr) — return a reversed copy of an array.
         // (The existing `reverse` native is a 0-arg pattern transform; `rev`
         //  is its array counterpart to avoid a naming conflict.)
-        self.define_native("rev", 1, |vm, args| {
-            match &args[0] {
-                Value::Array(arr) => {
-                    let mut new_arr: Vec<Value> = (**arr).clone();
-                    new_arr.reverse();
-                    Ok(Value::Array(vm.heap.alloc(new_arr)))
-                }
-                _ => Err(RuntimeError::new("rev() requires an array")),
+        self.define_native("rev", 1, |vm, args| match &args[0] {
+            Value::Array(arr) => {
+                let mut new_arr: Vec<Value> = (**arr).clone();
+                new_arr.reverse();
+                Ok(Value::Array(vm.heap.alloc(new_arr)))
             }
+            _ => Err(RuntimeError::new("rev() requires an array")),
         });
 
         // String operations
         self.define_native("split", 2, |vm, args| {
             let s = match &args[0] {
                 Value::String(s) => s.to_string(),
-                _ => return Err(RuntimeError::new("split() requires a string as first argument")),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "split() requires a string as first argument",
+                    ))
+                }
             };
             let sep = match &args[1] {
                 Value::String(s) => s.to_string(),
@@ -741,7 +757,11 @@ impl VM {
         self.define_native("join", 2, |_vm, args| {
             let arr = match &args[0] {
                 Value::Array(arr) => arr.clone(),
-                _ => return Err(RuntimeError::new("join() requires an array as first argument")),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "join() requires an array as first argument",
+                    ))
+                }
             };
             let sep = match &args[1] {
                 Value::String(s) => s.to_string(),
@@ -761,97 +781,123 @@ impl VM {
                 Value::Sample(_) => {
                     let sample = args[0].as_sample().expect("matched Sample");
                     let start = args[1].as_float().ok_or_else(|| {
-                        RuntimeError::new("trim(sample, start_sec, end_sec) requires a start time in seconds")
+                        RuntimeError::new(
+                            "trim(sample, start_sec, end_sec) requires a start time in seconds",
+                        )
                     })?;
                     let end = args[2].as_float().ok_or_else(|| {
-                        RuntimeError::new("trim(sample, start_sec, end_sec) requires an end time in seconds")
+                        RuntimeError::new(
+                            "trim(sample, start_sec, end_sec) requires an end time in seconds",
+                        )
                     })?;
                     let clip = edit::trim(&sample.data, start, end);
-                    let value = SampleValue { data: Arc::new(clip), name: sample.name.clone(), strip: sample.strip.clone() };
+                    let value = SampleValue {
+                        data: Arc::new(clip),
+                        name: sample.name.clone(),
+                        strip: sample.strip.clone(),
+                        route_bus: sample.route_bus.clone(),
+                    };
                     Ok(Value::Sample(vm.heap.alloc(value)))
                 }
                 _ => Err(RuntimeError::new("trim() requires a string or a Sample")),
             }
         });
 
-        self.define_native("upper", 1, |_, args| {
-            match &args[0] {
-                Value::String(s) => Ok(Value::String(Rc::from(s.to_uppercase().as_str()))),
-                _ => Err(RuntimeError::new("upper() requires a string")),
-            }
+        self.define_native("upper", 1, |_, args| match &args[0] {
+            Value::String(s) => Ok(Value::String(Rc::from(s.to_uppercase().as_str()))),
+            _ => Err(RuntimeError::new("upper() requires a string")),
         });
 
-        self.define_native("lower", 1, |_, args| {
-            match &args[0] {
-                Value::String(s) => Ok(Value::String(Rc::from(s.to_lowercase().as_str()))),
-                _ => Err(RuntimeError::new("lower() requires a string")),
-            }
+        self.define_native("lower", 1, |_, args| match &args[0] {
+            Value::String(s) => Ok(Value::String(Rc::from(s.to_lowercase().as_str()))),
+            _ => Err(RuntimeError::new("lower() requires a string")),
         });
 
         self.define_native("starts_with", 2, |_, args| {
-            let s = match &args[0] { Value::String(s) => s.to_string(), _ => return Err(RuntimeError::new("starts_with() requires a string")) };
-            let prefix = match &args[1] { Value::String(s) => s.to_string(), _ => return Err(RuntimeError::new("starts_with() requires a string prefix")) };
+            let s = match &args[0] {
+                Value::String(s) => s.to_string(),
+                _ => return Err(RuntimeError::new("starts_with() requires a string")),
+            };
+            let prefix = match &args[1] {
+                Value::String(s) => s.to_string(),
+                _ => return Err(RuntimeError::new("starts_with() requires a string prefix")),
+            };
             Ok(Value::Bool(s.starts_with(prefix.as_str())))
         });
 
         self.define_native("ends_with", 2, |_, args| {
-            let s = match &args[0] { Value::String(s) => s.to_string(), _ => return Err(RuntimeError::new("ends_with() requires a string")) };
-            let suffix = match &args[1] { Value::String(s) => s.to_string(), _ => return Err(RuntimeError::new("ends_with() requires a string suffix")) };
+            let s = match &args[0] {
+                Value::String(s) => s.to_string(),
+                _ => return Err(RuntimeError::new("ends_with() requires a string")),
+            };
+            let suffix = match &args[1] {
+                Value::String(s) => s.to_string(),
+                _ => return Err(RuntimeError::new("ends_with() requires a string suffix")),
+            };
             Ok(Value::Bool(s.ends_with(suffix.as_str())))
         });
 
-        self.define_native("contains", 2, |_, args| {
-            match (&args[0], &args[1]) {
-                (Value::String(s), Value::String(needle)) => Ok(Value::Bool(s.contains(needle.as_ref()))),
-                (Value::Array(arr), needle) => Ok(Value::Bool(arr.iter().any(|v| v == needle))),
-                _ => Err(RuntimeError::new("contains() requires a string or array")),
+        self.define_native("contains", 2, |_, args| match (&args[0], &args[1]) {
+            (Value::String(s), Value::String(needle)) => {
+                Ok(Value::Bool(s.contains(needle.as_ref())))
             }
+            (Value::Array(arr), needle) => Ok(Value::Bool(arr.iter().any(|v| v == needle))),
+            _ => Err(RuntimeError::new("contains() requires a string or array")),
         });
 
-        self.define_native("sort", 1, |vm, args| {
-            match &args[0] {
-                Value::Array(arr) => {
-                    let mut new_arr: Vec<Value> = (**arr).clone();
-                    new_arr.sort_by(|a, b| {
-                        match (a, b) {
-                            (Value::Int(x), Value::Int(y)) => x.cmp(y),
-                            (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal),
-                            (Value::Int(x), Value::Float(y)) => (*x as f64).partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal),
-                            (Value::Float(x), Value::Int(y)) => x.partial_cmp(&(*y as f64)).unwrap_or(std::cmp::Ordering::Equal),
-                            (Value::String(x), Value::String(y)) => x.cmp(y),
-                            _ => std::cmp::Ordering::Equal,
-                        }
-                    });
-                    Ok(Value::Array(vm.heap.alloc(new_arr)))
-                }
-                _ => Err(RuntimeError::new("sort() requires an array")),
+        self.define_native("sort", 1, |vm, args| match &args[0] {
+            Value::Array(arr) => {
+                let mut new_arr: Vec<Value> = (**arr).clone();
+                new_arr.sort_by(|a, b| match (a, b) {
+                    (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                    (Value::Float(x), Value::Float(y)) => {
+                        x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
+                    }
+                    (Value::Int(x), Value::Float(y)) => (*x as f64)
+                        .partial_cmp(y)
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                    (Value::Float(x), Value::Int(y)) => x
+                        .partial_cmp(&(*y as f64))
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                    (Value::String(x), Value::String(y)) => x.cmp(y),
+                    _ => std::cmp::Ordering::Equal,
+                });
+                Ok(Value::Array(vm.heap.alloc(new_arr)))
             }
+            _ => Err(RuntimeError::new("sort() requires an array")),
         });
 
-        self.define_native("keys", 1, |vm, args| {
-            match &args[0] {
-                Value::Object(obj) => {
-                    let ks: Vec<Value> = obj.keys().map(|k| Value::String(Rc::from(k.as_str()))).collect();
-                    Ok(Value::Array(vm.heap.alloc(ks)))
-                }
-                _ => Err(RuntimeError::new("keys() requires an object")),
+        self.define_native("keys", 1, |vm, args| match &args[0] {
+            Value::Object(obj) => {
+                let ks: Vec<Value> = obj
+                    .keys()
+                    .map(|k| Value::String(Rc::from(k.as_str())))
+                    .collect();
+                Ok(Value::Array(vm.heap.alloc(ks)))
             }
+            _ => Err(RuntimeError::new("keys() requires an object")),
         });
 
-        self.define_native("values", 1, |vm, args| {
-            match &args[0] {
-                Value::Object(obj) => {
-                    let vs: Vec<Value> = obj.values().cloned().collect();
-                    Ok(Value::Array(vm.heap.alloc(vs)))
-                }
-                _ => Err(RuntimeError::new("values() requires an object")),
+        self.define_native("values", 1, |vm, args| match &args[0] {
+            Value::Object(obj) => {
+                let vs: Vec<Value> = obj.values().cloned().collect();
+                Ok(Value::Array(vm.heap.alloc(vs)))
             }
+            _ => Err(RuntimeError::new("values() requires an object")),
         });
 
         self.define_native("zip", 2, |vm, args| {
-            let a = match &args[0] { Value::Array(a) => a.clone(), _ => return Err(RuntimeError::new("zip() requires arrays")) };
-            let b = match &args[1] { Value::Array(b) => b.clone(), _ => return Err(RuntimeError::new("zip() requires arrays")) };
-            let pairs: Vec<Value> = a.iter().zip(b.iter())
+            let a = match &args[0] {
+                Value::Array(a) => a.clone(),
+                _ => return Err(RuntimeError::new("zip() requires arrays")),
+            };
+            let b = match &args[1] {
+                Value::Array(b) => b.clone(),
+                _ => return Err(RuntimeError::new("zip() requires arrays")),
+            };
+            let pairs: Vec<Value> = a
+                .iter()
+                .zip(b.iter())
                 .map(|(x, y)| {
                     let pair = vec![x.clone(), y.clone()];
                     Value::Array(vm.heap.alloc(pair))
@@ -867,7 +913,11 @@ impl VM {
             };
             let closure = match &args[1] {
                 Value::Closure(c) => c.clone(),
-                _ => return Err(RuntimeError::new("find() second argument must be a function")),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "find() second argument must be a function",
+                    ))
+                }
             };
             for item in arr {
                 let matched = vm.call_closure_sync(closure.clone(), &[item.clone()])?;
@@ -878,22 +928,21 @@ impl VM {
             Ok(Value::None)
         });
 
-        self.define_native("first", 1, |_, args| {
-            match &args[0] {
-                Value::Array(arr) => Ok(arr.first().cloned().unwrap_or(Value::None)),
-                _ => Err(RuntimeError::new("first() requires an array")),
-            }
+        self.define_native("first", 1, |_, args| match &args[0] {
+            Value::Array(arr) => Ok(arr.first().cloned().unwrap_or(Value::None)),
+            _ => Err(RuntimeError::new("first() requires an array")),
         });
 
-        self.define_native("last", 1, |_, args| {
-            match &args[0] {
-                Value::Array(arr) => Ok(arr.last().cloned().unwrap_or(Value::None)),
-                _ => Err(RuntimeError::new("last() requires an array")),
-            }
+        self.define_native("last", 1, |_, args| match &args[0] {
+            Value::Array(arr) => Ok(arr.last().cloned().unwrap_or(Value::None)),
+            _ => Err(RuntimeError::new("last() requires an array")),
         });
 
         self.define_native("flat", 1, |vm, args| {
-            let arr = match &args[0] { Value::Array(a) => a.clone(), _ => return Err(RuntimeError::new("flat() requires an array")) };
+            let arr = match &args[0] {
+                Value::Array(a) => a.clone(),
+                _ => return Err(RuntimeError::new("flat() requires an array")),
+            };
             let mut result = Vec::new();
             for item in arr.iter() {
                 match item {
@@ -933,35 +982,33 @@ impl VM {
                     let raw = format!("{f}");
                     raw
                 }
-                Value::Bool(b)   => if *b { "true".into() } else { "false".into() },
-                Value::None      => "none".into(),
-                _                => format!("{:?}", args[0]),
+                Value::Bool(b) => {
+                    if *b {
+                        "true".into()
+                    } else {
+                        "false".into()
+                    }
+                }
+                Value::None => "none".into(),
+                _ => format!("{:?}", args[0]),
             };
             Ok(Value::String(Rc::from(s.as_str())))
         });
 
         // parse_float(s) — convert a string to float, or none on failure.
-        self.define_native("parse_float", 1, |_, args| {
-            match &args[0] {
-                Value::String(s) => Ok(s.parse::<f64>()
-                    .map(Value::Float)
-                    .unwrap_or(Value::None)),
-                Value::Int(n) => Ok(Value::Float(*n as f64)),
-                Value::Float(f) => Ok(Value::Float(*f)),
-                _ => Ok(Value::None),
-            }
+        self.define_native("parse_float", 1, |_, args| match &args[0] {
+            Value::String(s) => Ok(s.parse::<f64>().map(Value::Float).unwrap_or(Value::None)),
+            Value::Int(n) => Ok(Value::Float(*n as f64)),
+            Value::Float(f) => Ok(Value::Float(*f)),
+            _ => Ok(Value::None),
         });
 
         // parse_int(s) — convert a string to int (truncating floats), or none.
-        self.define_native("parse_int", 1, |_, args| {
-            match &args[0] {
-                Value::String(s) => Ok(s.parse::<i64>()
-                    .map(Value::Int)
-                    .unwrap_or(Value::None)),
-                Value::Int(n) => Ok(Value::Int(*n)),
-                Value::Float(f) => Ok(Value::Int(*f as i64)),
-                _ => Ok(Value::None),
-            }
+        self.define_native("parse_int", 1, |_, args| match &args[0] {
+            Value::String(s) => Ok(s.parse::<i64>().map(Value::Int).unwrap_or(Value::None)),
+            Value::Int(n) => Ok(Value::Int(*n)),
+            Value::Float(f) => Ok(Value::Int(*f as i64)),
+            _ => Ok(Value::None),
         });
 
         // range(n) or range(start, end) — produce [start, start+1, ..., end-1].
@@ -2268,6 +2315,23 @@ impl VM {
                     Err(RuntimeError::new(format!("bus not found: {}", bus_name)))
                 }
             }
+            Value::Bus(source) => {
+                let audio = self
+                    .audio
+                    .as_mut()
+                    .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+                if let Some(processors) = audio.bus_fx_right.remove(&source.name) {
+                    audio.graph.set_bus_effects_right(&source.name, processors);
+                }
+                if audio.graph.route_bus_to_bus(&source.name, bus_name, true) {
+                    Ok(())
+                } else {
+                    Err(RuntimeError::new(format!(
+                        "cannot route bus {} to bus {}",
+                        source.name, bus_name
+                    )))
+                }
+            }
             Value::String(name) => {
                 self.add_track_route(bus_name, &name, 1.0);
                 Ok(())
@@ -2280,7 +2344,9 @@ impl VM {
     }
 
     fn master_gain_for_track(&self, track_name: Option<&str>) -> f32 {
-        let Some(track_name) = track_name else { return 1.0 };
+        let Some(track_name) = track_name else {
+            return 1.0;
+        };
         let Some(audio) = &self.audio else { return 1.0 };
         let levels = audio.graph.master_levels();
         if levels.is_empty() {
@@ -2322,7 +2388,10 @@ impl VM {
     /// Register audio-related native functions (oscillators, filters, etc.)
     fn register_audio_natives(&mut self) {
         use crate::audio::modulation::{Lfo, LfoShape, ModulatedProcessor};
-        use crate::stdlib::{Saw, Sine, Square, Triangle, Glottal, Pluck, Noise, PinkNoise, Lpf, Hpf, Bpf, CombFilter, Svf, FilterMode};
+        use crate::stdlib::{
+            Bpf, CombFilter, FilterMode, Glottal, Hpf, Lpf, Noise, PinkNoise, Pluck, Saw, Sine,
+            Square, Svf, Triangle,
+        };
 
         // Oscillators - create graph nodes, return Signal
         self.define_native("saw", 1, |vm, args| {
@@ -2691,15 +2760,11 @@ impl VM {
         // Value::None is intentional: the binding (e.g. `amp_env = adsr(...)`)
         // is never referenced inside the output-chain expression; it is there
         // purely so the HIR extractor can read the literal parameters.
-        self.define_native("adsr", 4, |_, _args| {
-            Ok(Value::None)
-        });
+        self.define_native("adsr", 4, |_, _args| Ok(Value::None));
 
         // `ar(attack, release)` — two-stage attack/release envelope, same
         // metadata-only semantics as `adsr`.
-        self.define_native("ar", 2, |_, _args| {
-            Ok(Value::None)
-        });
+        self.define_native("ar", 2, |_, _args| Ok(Value::None));
 
         // Filters - these create filter nodes but need to be connected to inputs
         self.define_native_variadic("lpf", 1, 4, |vm, args| {
@@ -2712,10 +2777,11 @@ impl VM {
             // the filter's existing per-note vel_depth plumbing so each note-on
             // recomputes the cutoff — the same path `lpf_vel` uses. See sprint 580.
             let processor: Box<Lpf> = match args[0].as_affine() {
-                Some((base, vel)) if vel != 0.0 => {
-                    Box::new(Lpf::new(base, res).with_vel_depth(vel)
-                        .with_key_tracking(keytrack, root_note))
-                }
+                Some((base, vel)) if vel != 0.0 => Box::new(
+                    Lpf::new(base, res)
+                        .with_vel_depth(vel)
+                        .with_key_tracking(keytrack, root_note),
+                ),
                 _ => {
                     let freq = args[0].as_float().unwrap_or(1000.0);
                     Box::new(Lpf::new(freq, res).with_key_tracking(keytrack, root_note))
@@ -3446,7 +3512,7 @@ impl VM {
         // Multiband split: splits a signal into low, mid, high bands
         // Usage: band_split(input_signal, low_freq, high_freq) -> Array[low, mid, high]
         self.define_native("band_split", 3, |vm, args| {
-            use crate::stdlib::{LrLpf, LrHpf, BandSplitMid};
+            use crate::stdlib::{BandSplitMid, LrHpf, LrLpf};
 
             let input = match &args[0] {
                 Value::Signal(id) => crate::audio::NodeId(id.0),
@@ -3520,12 +3586,10 @@ impl VM {
         //        or seq(steps_array, step_duration_beats, glide, mode)
         // min_arity=1 so callers don't have to supply glide/mode defaults.
         self.define_native_variadic("seq", 1, 4, |vm, args| {
-            use crate::audio::modulation::{StepSequencer, SeqMode};
+            use crate::audio::modulation::{SeqMode, StepSequencer};
 
             let steps: Vec<f64> = match &args[0] {
-                Value::Array(arr) => arr.iter()
-                    .filter_map(|v| v.as_float())
-                    .collect(),
+                Value::Array(arr) => arr.iter().filter_map(|v| v.as_float()).collect(),
                 _ => vec![0.0, 1.0], // Default
             };
 
@@ -3559,7 +3623,6 @@ impl VM {
         // Usage: duck(trigger_signal, target_signal, amount_db)
         // Or: duck(trigger_signal, target_signal, amount_db, attack, release)
         self.define_native("duck", 5, |vm, args| {
-            use crate::audio::Ducker;
             use crate::audio::NodeId;
 
             let trigger = &args[0];
@@ -3573,15 +3636,11 @@ impl VM {
             let attack = args[3].as_float().unwrap_or(0.001);
             let release = args[4].as_float().unwrap_or(0.2);
 
-            let audio = vm.audio.as_mut()
+            let audio = vm
+                .audio
+                .as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
 
-            // Create ducker processor
-            let ducker = Ducker::new(amount_db)
-                .with_attack(attack)
-                .with_release(release);
-
-            let ducker_node = audio.graph.add_node(Box::new(ducker));
             let trigger_node = match trigger {
                 Value::Signal(signal) => Some(NodeId(signal.0)),
                 Value::Bus(bus) => audio
@@ -3613,17 +3672,37 @@ impl VM {
                 ))
             })?;
 
-            // Connect trigger and target to ducker inputs.
-            audio.graph.connect(trigger_node, ducker_node);
-            audio.graph.connect(target_node, ducker_node);
+            let shared_env = target_bus_name.as_ref().map(|_| {
+                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()))
+            });
+            let ducker_node = audio.graph.create_ducker(
+                trigger_node, target_node, amount_db, attack, release, shared_env.clone()
+            );
 
             // If targeting a bus, route that bus output through the ducker.
             if let Some(bus_name) = target_bus_name {
-                if !audio.graph.set_bus_output_node(&bus_name, ducker_node) {
-                    return Err(RuntimeError::new(format!(
-                        "bus not found: {}",
-                        bus_name
-                    )));
+                let env = shared_env.unwrap();
+                if audio.graph.bus_has_downstreams(&bus_name) {
+                    let right_input = audio.graph.get_bus(&bus_name)
+                        .map(|bus| bus.effect_chain_r.unwrap_or(bus.summing_node_r))
+                        .ok_or_else(|| RuntimeError::new(format!("bus not found: {}", bus_name)))?;
+                    let slave = audio.graph.add_node(Box::new(crate::audio::ducker::DuckerSlave {
+                        envelope: env,
+                    }));
+                    audio.graph.connect(right_input, slave);
+                    // Dependency only: keeps the L envelope producer ahead of the R slave.
+                    audio.graph.connect(ducker_node, slave);
+                    if !audio.graph.set_bus_output_nodes(&bus_name, ducker_node, slave) {
+                        return Err(RuntimeError::new(format!("bus not found: {}", bus_name)));
+                    }
+                } else {
+                    if !audio.graph.set_bus_output_node(&bus_name, ducker_node) {
+                        return Err(RuntimeError::new(format!("bus not found: {}", bus_name)));
+                    }
+                    audio.set_bus_fx_right(
+                        &bus_name,
+                        vec![Box::new(crate::audio::ducker::DuckerSlave { envelope: env })],
+                    );
                 }
             }
 
@@ -3633,10 +3712,11 @@ impl VM {
         // Sample loading and playback
         self.define_native("file", 1, |vm, args| {
             use crate::audio::sample::SampleData;
-            use std::sync::Arc;
             use std::path::Path;
+            use std::sync::Arc;
 
-            let path_str = args[0].as_string()
+            let path_str = args[0]
+                .as_string()
                 .ok_or_else(|| RuntimeError::new("file() requires a string path"))?;
 
             let path = Path::new(path_str);
@@ -3647,10 +3727,16 @@ impl VM {
             } else {
                 path.to_path_buf()
             };
-            let sample_data = SampleData::load_wav(&resolved)
-                .map_err(|e| RuntimeError::new(format!("failed to load WAV: {} (path: {})", e, resolved.display())))?;
+            let sample_data = SampleData::load_wav(&resolved).map_err(|e| {
+                RuntimeError::new(format!(
+                    "failed to load WAV: {} (path: {})",
+                    e,
+                    resolved.display()
+                ))
+            })?;
 
-            let name = path.file_stem()
+            let name = path
+                .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| "sample".to_string());
 
@@ -3658,6 +3744,7 @@ impl VM {
                 data: Arc::new(sample_data),
                 name,
                 strip: ClipStripSpec::default(),
+                route_bus: None,
             };
 
             Ok(Value::Sample(vm.heap.alloc(sample_value)))
@@ -3669,16 +3756,19 @@ impl VM {
             use crate::audio::warp;
             use std::sync::Arc;
 
-            let sample = args[0].as_sample()
-                .ok_or_else(|| RuntimeError::new("stretch() requires a Sample as its first argument"))?;
-            let factor = args[1].as_float()
-                .ok_or_else(|| RuntimeError::new("stretch() requires a number factor (e.g. stretch(s, 1.5))"))?;
+            let sample = args[0].as_sample().ok_or_else(|| {
+                RuntimeError::new("stretch() requires a Sample as its first argument")
+            })?;
+            let factor = args[1].as_float().ok_or_else(|| {
+                RuntimeError::new("stretch() requires a number factor (e.g. stretch(s, 1.5))")
+            })?;
 
             let warped = warp::time_stretch(&sample.data, factor);
             let value = SampleValue {
                 data: Arc::new(warped),
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
+                route_bus: sample.route_bus.clone(),
             };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
@@ -3689,16 +3779,19 @@ impl VM {
             use crate::audio::warp;
             use std::sync::Arc;
 
-            let sample = args[0].as_sample()
-                .ok_or_else(|| RuntimeError::new("pitch() requires a Sample as its first argument"))?;
-            let semitones = args[1].as_float()
-                .ok_or_else(|| RuntimeError::new("pitch() requires a number of semitones (e.g. pitch(s, -3))"))?;
+            let sample = args[0].as_sample().ok_or_else(|| {
+                RuntimeError::new("pitch() requires a Sample as its first argument")
+            })?;
+            let semitones = args[1].as_float().ok_or_else(|| {
+                RuntimeError::new("pitch() requires a number of semitones (e.g. pitch(s, -3))")
+            })?;
 
             let shifted = warp::pitch_shift(&sample.data, semitones);
             let value = SampleValue {
                 data: Arc::new(shifted),
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
+                route_bus: sample.route_bus.clone(),
             };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
@@ -3713,15 +3806,27 @@ impl VM {
             use crate::audio::edit;
             use std::sync::Arc;
 
-            let sample = args[0].as_sample()
-                .ok_or_else(|| RuntimeError::new("fade() requires a Sample as its first argument"))?;
-            let fade_in = args[1].as_float()
-                .ok_or_else(|| RuntimeError::new("fade() requires a fade-in time in seconds (e.g. fade(s, 0.02, 0.1))"))?;
-            let fade_out = args[2].as_float()
-                .ok_or_else(|| RuntimeError::new("fade() requires a fade-out time in seconds (e.g. fade(s, 0.02, 0.1))"))?;
+            let sample = args[0].as_sample().ok_or_else(|| {
+                RuntimeError::new("fade() requires a Sample as its first argument")
+            })?;
+            let fade_in = args[1].as_float().ok_or_else(|| {
+                RuntimeError::new(
+                    "fade() requires a fade-in time in seconds (e.g. fade(s, 0.02, 0.1))",
+                )
+            })?;
+            let fade_out = args[2].as_float().ok_or_else(|| {
+                RuntimeError::new(
+                    "fade() requires a fade-out time in seconds (e.g. fade(s, 0.02, 0.1))",
+                )
+            })?;
 
             let faded = edit::fade(&sample.data, fade_in, fade_out);
-            let value = SampleValue { data: Arc::new(faded), name: sample.name.clone(), strip: sample.strip.clone() };
+            let value = SampleValue {
+                data: Arc::new(faded),
+                name: sample.name.clone(),
+                strip: sample.strip.clone(),
+                route_bus: sample.route_bus.clone(),
+            };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
 
@@ -3730,11 +3835,17 @@ impl VM {
             use crate::audio::edit;
             use std::sync::Arc;
 
-            let sample = args[0].as_sample()
+            let sample = args[0]
+                .as_sample()
                 .ok_or_else(|| RuntimeError::new("normalize() requires a Sample argument"))?;
 
             let out = edit::normalize(&sample.data);
-            let value = SampleValue { data: Arc::new(out), name: sample.name.clone(), strip: sample.strip.clone() };
+            let value = SampleValue {
+                data: Arc::new(out),
+                name: sample.name.clone(),
+                strip: sample.strip.clone(),
+                route_bus: sample.route_bus.clone(),
+            };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
 
@@ -3743,29 +3854,63 @@ impl VM {
             use crate::audio::edit;
             use std::sync::Arc;
 
-            let sample = args[0].as_sample()
-                .ok_or_else(|| RuntimeError::new("gain() requires a Sample as its first argument"))?;
-            let db = args[1].as_float()
-                .ok_or_else(|| RuntimeError::new("gain() requires a number of decibels (e.g. gain(s, -3))"))?;
+            let sample = args[0].as_sample().ok_or_else(|| {
+                RuntimeError::new("gain() requires a Sample as its first argument")
+            })?;
+            let db = args[1].as_float().ok_or_else(|| {
+                RuntimeError::new("gain() requires a number of decibels (e.g. gain(s, -3))")
+            })?;
 
             let out = edit::gain(&sample.data, db);
-            let value = SampleValue { data: Arc::new(out), name: sample.name.clone(), strip: sample.strip.clone() };
+            let value = SampleValue {
+                data: Arc::new(out),
+                name: sample.name.clone(),
+                strip: sample.strip.clone(),
+                route_bus: sample.route_bus.clone(),
+            };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
 
         self.define_native("trigger_sample", 1, |vm, args| {
             use crate::stdlib::OneShotSampler;
 
-            let sample = args[0].as_sample()
+            let sample = args[0]
+                .as_sample()
                 .ok_or_else(|| RuntimeError::new("trigger_sample() requires a Sample argument"))?;
 
             let processor = Box::new(OneShotSampler::new(sample.data.clone()));
 
-            let audio = vm.audio.as_mut()
+            let audio = vm
+                .audio
+                .as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
             let node_id = audio.graph.add_node(processor);
 
             Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // Preserve a sample's data and channel strip while selecting the bus
+        // that its later `at beat(..)` placement feeds.
+        self.define_native("route_sample", 2, |vm, args| {
+            let sample = args[0].as_sample().ok_or_else(|| {
+                RuntimeError::new("route_sample() requires a Sample as its first argument")
+            })?;
+            let bus = match &args[1] {
+                Value::Bus(bus) => bus.name.clone(),
+                Value::String(name) => name.to_string(),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "route_sample() requires a Bus or bus name as its second argument",
+                    ))
+                }
+            };
+            let value = SampleValue {
+                data: sample.data.clone(),
+                name: sample.name.clone(),
+                strip: sample.strip.clone(),
+                route_bus: Some(bus),
+            };
+            Ok(Value::Sample(vm.heap.alloc(value)))
         });
 
         // Bus routing
@@ -3834,15 +3979,42 @@ impl VM {
                         vm.add_track_route(&bus.name, name, level);
                         Ok(args[0].clone())
                     } else {
-                        Err(RuntimeError::new("send() requires a named track or signal as first argument"))
+                        Err(RuntimeError::new(
+                            "send() requires a named track or signal as first argument",
+                        ))
                     }
                 }
-                _ => Err(RuntimeError::new("send() requires a named track or signal as first argument")),
+                Value::String(name) => {
+                    vm.add_track_route(&bus.name, name, level);
+                    Ok(args[0].clone())
+                }
+                Value::Bus(source) => {
+                    let audio = vm
+                        .audio
+                        .as_mut()
+                        .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+                    if let Some(processors) = audio.bus_fx_right.remove(&source.name) {
+                        audio.graph.set_bus_effects_right(&source.name, processors);
+                    }
+                    if !audio.graph.route_bus_to_bus_with_gain(
+                        &source.name, &bus.name, false, level,
+                    ) {
+                        return Err(RuntimeError::new(format!(
+                            "cannot send bus {} to bus {}",
+                            source.name, bus.name
+                        )));
+                    }
+                    Ok(args[0].clone())
+                }
+                _ => Err(RuntimeError::new(
+                    "send() requires a named track, signal, or bus as first argument",
+                )),
             }
         });
 
         self.define_native("create_bus", 1, |vm, args| {
-            let name = args[0].as_string()
+            let name = args[0]
+                .as_string()
                 .ok_or_else(|| RuntimeError::new("create_bus() requires a string name"))?
                 .to_string();
 
@@ -3934,11 +4106,19 @@ impl VM {
             use std::sync::Arc;
             if let Some(sample) = args.first().and_then(|v| v.as_sample()) {
                 let out = edit::reverse(&sample.data);
-                let value = SampleValue { data: Arc::new(out), name: sample.name.clone(), strip: sample.strip.clone() };
+                let value = SampleValue {
+                    data: Arc::new(out),
+                    name: sample.name.clone(),
+                    strip: sample.strip.clone(),
+                    route_bus: sample.route_bus.clone(),
+                };
                 return Ok(Value::Sample(vm.heap.alloc(value)));
             }
             let mut obj = HashMap::new();
-            obj.insert("__transform__".to_string(), Value::String(Rc::from("reverse")));
+            obj.insert(
+                "__transform__".to_string(),
+                Value::String(Rc::from("reverse")),
+            );
             let gc = vm.heap.alloc(obj);
             Ok(Value::Object(gc))
         });
@@ -4076,14 +4256,16 @@ impl VM {
             }
 
             // Signal path: mix(signal_a, signal_b)
-            let a = args[0]
-                .as_signal()
-                .ok_or_else(|| RuntimeError::new("mix() requires an object config or two signals"))?;
-            let b = args[1]
-                .as_signal()
-                .ok_or_else(|| RuntimeError::new("mix() requires an object config or two signals"))?;
+            let a = args[0].as_signal().ok_or_else(|| {
+                RuntimeError::new("mix() requires an object config or two signals")
+            })?;
+            let b = args[1].as_signal().ok_or_else(|| {
+                RuntimeError::new("mix() requires an object config or two signals")
+            })?;
 
-            let audio = vm.audio.as_mut()
+            let audio = vm
+                .audio
+                .as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
             let node_id = audio.graph.add_node(Box::new(crate::stdlib::Mixer::new()));
             use crate::audio::NodeId;
@@ -4092,9 +4274,7 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("drums", 1, |_vm, args| {
-            Ok(args[0].clone())
-        });
+        self.define_native("drums", 1, |_vm, args| Ok(args[0].clone()));
 
         // Drum synthesis helpers return recipes for the VoiceManager path.
         // The same small constructors also populate drum_kit(), keeping the
@@ -4246,12 +4426,14 @@ impl VM {
 
         self.audio.as_mut().unwrap().clear_effects();
 
-        let track_data: Vec<_> = section.tracks.iter().filter_map(|track_val| {
-            match track_val {
+        let track_data: Vec<_> = section
+            .tracks
+            .iter()
+            .filter_map(|track_val| match track_val {
                 Value::Track(t) => Some(t.clone()),
                 _ => None,
-            }
-        }).collect();
+            })
+            .collect();
 
         // `section_start_sample` is the absolute sample position at which this
         // section begins.  All tracks in this section use this as their base.
@@ -4271,9 +4453,12 @@ impl VM {
         // … }` takes priority; otherwise we use the actual note span.
         let section_dur_samples = {
             let audio = self.audio.as_ref().unwrap();
-            section.duration
+            section
+                .duration
                 .as_ref()
-                .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig, audio.config.sample_rate))
+                .and_then(|d| {
+                    d.duration_to_seconds(audio.tempo, audio.time_sig, audio.config.sample_rate)
+                })
                 .map(|s| (s * audio.config.sample_rate).round() as u64)
                 .unwrap_or_else(|| {
                     if max_sample_extent > section_start_sample {
@@ -4340,13 +4525,15 @@ impl VM {
         // pitch-addressed kit before scheduling and route both through the same
         // VoiceManager + track/bus path.
         let mut resolved_drums = match &track.instrument {
-            Value::DrumSynth { waveform, adsr, pitch_env } => {
-                Some(ResolvedDrums::Voice(DrumVoice {
-                    waveform: *waveform,
-                    adsr: *adsr,
-                    pitch_env: *pitch_env,
-                }))
-            }
+            Value::DrumSynth {
+                waveform,
+                adsr,
+                pitch_env,
+            } => Some(ResolvedDrums::Voice(DrumVoice {
+                waveform: *waveform,
+                adsr: *adsr,
+                pitch_env: *pitch_env,
+            })),
             Value::DrumKit { voices } => Some(ResolvedDrums::Kit(voices.clone())),
             _ => None,
         };
@@ -4368,15 +4555,19 @@ impl VM {
             // each block before graph.process(), letting the bus effects chain
             // (compressor, transient shaper) see and process the drum audio.
             let track_name = track.name.as_deref().unwrap_or("");
-            let is_bus_routed = self.bus_track_routes.values().any(|routes| {
-                routes.iter().any(|(n, _)| n == track_name)
-            });
+            let is_bus_routed = self
+                .bus_track_routes
+                .values()
+                .any(|routes| routes.iter().any(|(n, _)| n == track_name));
             if is_bus_routed {
                 let audio = self.audio.as_mut().unwrap();
                 let block_size = audio.config.block_size;
-                let node_id = audio.graph.add_node(
-                    Box::new(crate::audio::graph::InjectableNode::new(block_size)),
-                );
+                let node_id =
+                    audio
+                        .graph
+                        .add_node(Box::new(crate::audio::graph::InjectableNode::new(
+                            block_size,
+                        )));
                 audio.set_track_injectable_node(track_id, node_id);
             }
         }
@@ -4463,9 +4654,16 @@ impl VM {
         max_end
     }
 
-    fn duration_value_to_beats(value: &Value, tempo: f64, time_sig: (u8, u8), sample_rate: f64) -> Option<f64> {
+    fn duration_value_to_beats(
+        value: &Value,
+        tempo: f64,
+        time_sig: (u8, u8),
+        sample_rate: f64,
+    ) -> Option<f64> {
         match value {
-            Value::Duration(repr) => Some(repr.to_seconds(tempo, time_sig, sample_rate) * tempo / 60.0),
+            Value::Duration(repr) => {
+                Some(repr.to_seconds(tempo, time_sig, sample_rate) * tempo / 60.0)
+            }
             Value::Time { seconds } => Some(seconds * tempo / 60.0),
             // Musical notation (Tier 2.3): a bare number `:N` is a 1/N note.
             // `:4` = a quarter note = 1 beat, `:1` = whole note = 4 beats,
@@ -4595,11 +4793,24 @@ impl VM {
             _ => NoteExpressionCurve::Linear,
         };
         let range = |prefix: &str| {
-            Some(NoteExpressionRange {
-                from: number(&format!("{prefix}_from"))?,
-                to: number(&format!("{prefix}_to"))?,
-                curve: curve(&format!("{prefix}_curve")),
-            })
+            Some(
+                NoteExpressionRange {
+                    from: number(&format!("{prefix}_from"))?,
+                    to: number(&format!("{prefix}_to"))?,
+                    curve: curve(&format!("{prefix}_curve")),
+                    ..Default::default()
+                }
+                .with_points(
+                    (0..number(&format!("{prefix}_point_count")).unwrap_or(0.0) as usize)
+                        .filter_map(|i| {
+                            Some(NoteExpressionPoint {
+                                position: number(&format!("{prefix}_point_{i}_position"))?,
+                                value: number(&format!("{prefix}_point_{i}_value"))?,
+                            })
+                        })
+                        .collect(),
+                ),
+            )
         };
         let periodic = |prefix: &str| {
             let depth = range(prefix)?;
@@ -4671,7 +4882,7 @@ impl VM {
                             Some(track_id),
                             voice.map_or(pitch_env, |voice| voice.pitch_env),
                             pan.map(|p| p as f32),
-                            *expression,
+                            expression.clone(),
                         );
                     }
                 }
@@ -4704,7 +4915,7 @@ impl VM {
                                 Some(track_id),
                                 voice.map_or(pitch_env, |voice| voice.pitch_env),
                                 pan.map(|p| p as f32),
-                                *expression,
+                                expression.clone(),
                             );
                         }
                     }
@@ -5011,9 +5222,13 @@ impl VM {
                                 (Some((ab, av)), Some((bb, bv))) => {
                                     Value::from_affine(ab + bb, av + bv)
                                 }
-                                _ => return Err(RuntimeError::new(format!(
-                                    "cannot add {} and {}", a.type_name(), b.type_name()
-                                ))),
+                                _ => {
+                                    return Err(RuntimeError::new(format!(
+                                        "cannot add {} and {}",
+                                        a.type_name(),
+                                        b.type_name()
+                                    )))
+                                }
                             }
                         }
                         // Numeric and other types
@@ -5036,11 +5251,13 @@ impl VM {
                             let s2 = d2.to_seconds(120.0, (4, 4), 44100.0);
                             Value::Duration(DurationRepr::Seconds(s1 + s2))
                         }
-                        _ => return Err(RuntimeError::new(format!(
-                            "cannot add {} and {}",
-                            a.type_name(),
-                            b.type_name()
-                        ))),
+                        _ => {
+                            return Err(RuntimeError::new(format!(
+                                "cannot add {} and {}",
+                                a.type_name(),
+                                b.type_name()
+                            )))
+                        }
                     };
                     self.stack.push(result);
                 }
@@ -5856,10 +6073,13 @@ impl VM {
                         Value::Float(f) => Value::Float(f),
                         Value::Int(n) => Value::Float(n as f64),
                         Value::Bool(b) => Value::Float(if b { 1.0 } else { 0.0 }),
-                        Value::String(s) => s.parse::<f64>()
+                        Value::String(s) => s
+                            .parse::<f64>()
                             .map(Value::Float)
                             .unwrap_or(Value::Float(f64::NAN)),
-                        _ => return Err(RuntimeError::new(format!("cannot cast {:?} to float", v))),
+                        _ => {
+                            return Err(RuntimeError::new(format!("cannot cast {:?} to float", v)))
+                        }
                     };
                     self.stack.push(result);
                 }
@@ -5870,9 +6090,9 @@ impl VM {
                         Value::Int(n) => Value::Int(n),
                         Value::Float(f) => Value::Int(f as i64),
                         Value::Bool(b) => Value::Int(if b { 1 } else { 0 }),
-                        Value::String(s) => s.parse::<i64>()
-                            .map(Value::Int)
-                            .unwrap_or(Value::Int(0)),
+                        Value::String(s) => {
+                            s.parse::<i64>().map(Value::Int).unwrap_or(Value::Int(0))
+                        }
                         _ => return Err(RuntimeError::new(format!("cannot cast {:?} to int", v))),
                     };
                     self.stack.push(result);
@@ -6065,14 +6285,40 @@ impl VM {
                     // sample keeps the legacy direct-to-master one-shot path.
                     // See DAW sprint 565.
                     let sample = value.as_sample().map(|sample| sample.data.clone());
+                    let route_bus = match &value {
+                        Value::Sample(sample) => sample.route_bus.clone(),
+                        _ => None,
+                    };
                     let strip = match &value {
                         Value::Sample(s) if !s.strip.is_identity() => Some(s.strip.clone()),
                         _ => None,
                     };
                     if let Some(audio) = &mut self.audio {
-                        match (sample, strip) {
-                            (Some(sample),
-                            Some(spec)) => {
+                        match (sample, route_bus, strip) {
+                            (Some(sample), Some(bus_name), Some(spec)) => {
+                                let inserts: Vec<Box<dyn crate::audio::graph::Processor>> = spec
+                                    .inserts
+                                    .iter()
+                                    .filter_map(|sig| {
+                                        audio
+                                            .graph
+                                            .get_node(crate::audio::NodeId(sig.0))
+                                            .and_then(|node| node.processor.clone_processor())
+                                    })
+                                    .collect();
+                                audio.schedule_oneshot_with_strip_to_bus(
+                                    sample,
+                                    beat,
+                                    spec.volume,
+                                    spec.pan,
+                                    inserts,
+                                    bus_name,
+                                );
+                            }
+                            (Some(sample), Some(bus_name), None) => {
+                                audio.schedule_oneshot_to_bus(sample, beat, bus_name);
+                            }
+                            (Some(sample), None, Some(spec)) => {
                                 // Clone the referenced insert processors out of the
                                 // graph into an owned chain the one-shot can run.
                                 let inserts: Vec<Box<dyn crate::audio::graph::Processor>> = spec
@@ -6093,12 +6339,10 @@ impl VM {
                                     inserts,
                                 );
                             }
-                            (Some(sample),
-                            None) => {
+                            (Some(sample), None, None) => {
                                 audio.schedule_oneshot(sample, beat);
                             }
-                            (None, _) => {
-                            }
+                            (None, _, _) => {}
                         }
                     }
                     // Return the scheduled value
@@ -6315,16 +6559,27 @@ impl VM {
 
                             // If targeting a bus, route that bus output through the ducker.
                             if let Some(bus_name) = target_bus_name {
-                                let _ = audio.graph.set_bus_output_node(&bus_name, ducker_id);
-
-                                // Register a DuckerSlave for the R channel so both L and R
-                                // channels are ducked symmetrically.
                                 if let Some(env) = shared_env {
-                                    let slave: Box<dyn crate::audio::graph::Processor> =
-                                        Box::new(crate::audio::ducker::DuckerSlave {
-                                            envelope: env,
-                                        });
-                                    audio.set_bus_fx_right(&bus_name, vec![slave]);
+                                    if audio.graph.bus_has_downstreams(&bus_name) {
+                                        let right_input = audio.graph.get_bus(&bus_name)
+                                            .map(|bus| bus.effect_chain_r.unwrap_or(bus.summing_node_r));
+                                        if let Some(right_input) = right_input {
+                                            let slave = audio.graph.add_node(Box::new(
+                                                crate::audio::ducker::DuckerSlave { envelope: env }
+                                            ));
+                                            audio.graph.connect(right_input, slave);
+                                            audio.graph.connect(ducker_id, slave);
+                                            let _ = audio.graph.set_bus_output_nodes(&bus_name, ducker_id, slave);
+                                        }
+                                    } else {
+                                        let _ = audio.graph.set_bus_output_node(&bus_name, ducker_id);
+                                        audio.set_bus_fx_right(
+                                            &bus_name,
+                                            vec![Box::new(crate::audio::ducker::DuckerSlave {
+                                                envelope: env,
+                                            })],
+                                        );
+                                    }
                                 }
 
                                 self.stack.push(target);
@@ -6464,8 +6719,11 @@ impl VM {
                     for _ in 0..point_count {
                         let value = self.stack.pop().as_float().unwrap_or(0.0);
                         let time_value = self.stack.pop();
-                        let time = time_value.as_float()
-                            .or_else(|| time_value.duration_to_seconds(tempo, time_sig, sample_rate))
+                        let time = time_value
+                            .as_float()
+                            .or_else(|| {
+                                time_value.duration_to_seconds(tempo, time_sig, sample_rate)
+                            })
                             .unwrap_or(0.0);
                         pairs.push((time, value));
                     }
@@ -6935,9 +7193,18 @@ impl VM {
                 let beats_to_seconds = self.beats_to_seconds_factor();
                 let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 0.0);
 
-                pattern.elements.iter().map(|event| {
-                    match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
+                pattern
+                    .elements
+                    .iter()
+                    .map(|event| match event {
+                        PatternEvent::Note {
+                            pitch,
+                            duration,
+                            velocity,
+                            offset,
+                            pan,
+                            expression,
+                        } => {
                             let semis = if use_curve {
                                 eval_curve(*offset * beats_to_seconds).round() as i16
                             } else {
@@ -6956,7 +7223,7 @@ impl VM {
                                 velocity: *velocity,
                                 offset: *offset,
                                 pan: *pan,
-                            expression: *expression,
+                            expression: expression.clone(),
                             }
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
@@ -6965,27 +7232,28 @@ impl VM {
                             } else {
                                 static_semitones
                             };
-                            let new_pitches: Vec<Value> = pitches.iter().map(|p| {
-                                match p {
+                            let new_pitches: Vec<Value> = pitches
+                                .iter()
+                                .map(|p| match p {
                                     Value::Pitch { midi, cents } => Value::Pitch {
                                         midi: (*midi as i16 + semis).clamp(0, 127) as u8,
                                         cents: *cents,
                                     },
                                     other => other.clone(),
-                                }
-                            }).collect();
+                                })
+                                .collect();
                             PatternEvent::Chord {
                                 pitches: new_pitches,
                                 duration: duration.clone(),
                                 velocity: *velocity,
                                 offset: *offset,
                                 pan: *pan,
-                                expression: *expression,
+                                expression: expression.clone(),
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
-                    }
-                }).collect()
+                    })
+                    .collect()
             }
 
             "pan" => {
@@ -7000,9 +7268,18 @@ impl VM {
                 let pan_points = Self::extract_curve_points(transform_obj, "position_points");
                 let beats_to_seconds = self.beats_to_seconds_factor();
                 let eval_curve = |time_s: f64| Self::eval_curve_points(&pan_points, time_s, 0.0);
-                pattern.elements.iter().map(|event| {
-                    match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan: _, expression } => {
+                pattern
+                    .elements
+                    .iter()
+                    .map(|event| match event {
+                        PatternEvent::Note {
+                            pitch,
+                            duration,
+                            velocity,
+                            offset,
+                            pan: _,
+                            expression,
+                        } => {
                             let p = eval_curve(*offset * beats_to_seconds).clamp(-1.0, 1.0);
                             PatternEvent::Note {
                                 pitch: pitch.clone(),
@@ -7010,7 +7287,7 @@ impl VM {
                                 velocity: *velocity,
                                 offset: *offset,
                                 pan: Some(p),
-                            expression: *expression,
+                            expression: expression.clone(),
                             }
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan: _, expression } => {
@@ -7021,12 +7298,12 @@ impl VM {
                                 velocity: *velocity,
                                 offset: *offset,
                                 pan: Some(p),
-                                expression: *expression,
+                                expression: expression.clone(),
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
-                    }
-                }).collect()
+                    })
+                    .collect()
             }
 
             "volume" => {
@@ -7048,9 +7325,18 @@ impl VM {
                 let beats_to_seconds = self.beats_to_seconds_factor();
                 let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 1.0);
 
-                pattern.elements.iter().map(|event| {
-                    match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
+                pattern
+                    .elements
+                    .iter()
+                    .map(|event| match event {
+                        PatternEvent::Note {
+                            pitch,
+                            duration,
+                            velocity,
+                            offset,
+                            pan,
+                            expression,
+                        } => {
                             let level = if use_curve {
                                 eval_curve(*offset * beats_to_seconds)
                             } else {
@@ -7062,7 +7348,7 @@ impl VM {
                                 velocity: (*velocity * level).clamp(0.0, 1.0),
                                 offset: *offset,
                                 pan: *pan,
-                            expression: *expression,
+                            expression: expression.clone(),
                             }
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
@@ -7077,12 +7363,12 @@ impl VM {
                                 velocity: (*velocity * level).clamp(0.0, 1.0),
                                 offset: *offset,
                                 pan: *pan,
-                                expression: *expression,
+                                expression: expression.clone(),
                             }
                         }
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
-                    }
-                }).collect()
+                    })
+                    .collect()
             }
 
             "humanize" => {
@@ -7109,7 +7395,7 @@ impl VM {
                                 velocity: (*velocity * (1.0 + vel_rand * velocity_jitter)).clamp(0.0, 1.0),
                                 offset: (*offset + time_rand * time_jitter).max(0.0),
                                 pan: *pan,
-                            expression: *expression,
+                            expression: expression.clone(),
                             });
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
@@ -7121,7 +7407,7 @@ impl VM {
                                 velocity: (*velocity * (1.0 + vel_rand * velocity_jitter)).clamp(0.0, 1.0),
                                 offset: (*offset + time_rand * time_jitter).max(0.0),
                                 pan: *pan,
-                            expression: *expression,
+                            expression: expression.clone(),
                             });
                         }
                         PatternEvent::Rest { duration, offset } => {
@@ -7165,36 +7451,46 @@ impl VM {
                     }
                 };
 
-                pattern.elements.iter().map(|event| {
-                    match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
-                            PatternEvent::Note {
-                                pitch: pitch.clone(),
-                                duration: duration.clone(),
-                                velocity: *velocity,
-                                offset: apply_swing(*offset),
-                                pan: *pan,
-                            expression: *expression,
-                            }
-                        }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
-                            PatternEvent::Chord {
-                                pitches: pitches.clone(),
-                                duration: duration.clone(),
-                                velocity: *velocity,
-                                offset: apply_swing(*offset),
-                                pan: *pan,
-                            expression: *expression,
-                            }
-                        }
-                        PatternEvent::Rest { duration, offset } => {
-                            PatternEvent::Rest {
-                                duration: duration.clone(),
-                                offset: apply_swing(*offset),
-                            }
-                        }
-                    }
-                }).collect()
+                pattern
+                    .elements
+                    .iter()
+                    .map(|event| match event {
+                        PatternEvent::Note {
+                            pitch,
+                            duration,
+                            velocity,
+                            offset,
+                            pan,
+                            expression,
+                        } => PatternEvent::Note {
+                            pitch: pitch.clone(),
+                            duration: duration.clone(),
+                            velocity: *velocity,
+                            offset: apply_swing(*offset),
+                            pan: *pan,
+                            expression: expression.clone(),
+                        },
+                        PatternEvent::Chord {
+                            pitches,
+                            duration,
+                            velocity,
+                            offset,
+                            pan,
+                            expression,
+                        } => PatternEvent::Chord {
+                            pitches: pitches.clone(),
+                            duration: duration.clone(),
+                            velocity: *velocity,
+                            offset: apply_swing(*offset),
+                            pan: *pan,
+                            expression: expression.clone(),
+                        },
+                        PatternEvent::Rest { duration, offset } => PatternEvent::Rest {
+                            duration: duration.clone(),
+                            offset: apply_swing(*offset),
+                        },
+                    })
+                    .collect()
             }
 
             "quantize" => {
@@ -7224,36 +7520,46 @@ impl VM {
                     (offset + (snapped - offset) * strength).max(0.0)
                 };
 
-                pattern.elements.iter().map(|event| {
-                    match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
-                            PatternEvent::Note {
-                                pitch: pitch.clone(),
-                                duration: duration.clone(),
-                                velocity: *velocity,
-                                offset: quantize_offset(*offset),
-                                pan: *pan,
-                            expression: *expression,
-                            }
-                        }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
-                            PatternEvent::Chord {
-                                pitches: pitches.clone(),
-                                duration: duration.clone(),
-                                velocity: *velocity,
-                                offset: quantize_offset(*offset),
-                                pan: *pan,
-                            expression: *expression,
-                            }
-                        }
-                        PatternEvent::Rest { duration, offset } => {
-                            PatternEvent::Rest {
-                                duration: duration.clone(),
-                                offset: quantize_offset(*offset),
-                            }
-                        }
-                    }
-                }).collect()
+                pattern
+                    .elements
+                    .iter()
+                    .map(|event| match event {
+                        PatternEvent::Note {
+                            pitch,
+                            duration,
+                            velocity,
+                            offset,
+                            pan,
+                            expression,
+                        } => PatternEvent::Note {
+                            pitch: pitch.clone(),
+                            duration: duration.clone(),
+                            velocity: *velocity,
+                            offset: quantize_offset(*offset),
+                            pan: *pan,
+                            expression: expression.clone(),
+                        },
+                        PatternEvent::Chord {
+                            pitches,
+                            duration,
+                            velocity,
+                            offset,
+                            pan,
+                            expression,
+                        } => PatternEvent::Chord {
+                            pitches: pitches.clone(),
+                            duration: duration.clone(),
+                            velocity: *velocity,
+                            offset: quantize_offset(*offset),
+                            pan: *pan,
+                            expression: expression.clone(),
+                        },
+                        PatternEvent::Rest { duration, offset } => PatternEvent::Rest {
+                            duration: duration.clone(),
+                            offset: quantize_offset(*offset),
+                        },
+                    })
+                    .collect()
             }
 
             "fade_in" | "fade_out" => {
@@ -7265,46 +7571,64 @@ impl VM {
                     .get("duration")
                     .cloned()
                     .unwrap_or(Value::Int(1));
-                let fade_beats =
-                    Self::duration_value_to_beats(&dur_value, live_tempo, live_time_sig, live_sample_rate)
-                        .unwrap_or(1.0)
-                        .max(1e-6);
+                let fade_beats = Self::duration_value_to_beats(
+                    &dur_value,
+                    live_tempo,
+                    live_time_sig,
+                    live_sample_rate,
+                )
+                .unwrap_or(1.0)
+                .max(1e-6);
                 let pattern_end = Self::pattern_length_beats(&pattern);
                 let fade_in = transform_type == "fade_in";
 
-                pattern.elements.iter().map(|event| {
-                    let scale = |offset: f64| -> f64 {
-                        if fade_in {
-                            (offset / fade_beats).clamp(0.0, 1.0)
-                        } else {
-                            let distance_from_end = (pattern_end - offset).max(0.0);
-                            (distance_from_end / fade_beats).clamp(0.0, 1.0)
-                        }
-                    };
-                    match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
+                pattern
+                    .elements
+                    .iter()
+                    .map(|event| {
+                        let scale = |offset: f64| -> f64 {
+                            if fade_in {
+                                (offset / fade_beats).clamp(0.0, 1.0)
+                            } else {
+                                let distance_from_end = (pattern_end - offset).max(0.0);
+                                (distance_from_end / fade_beats).clamp(0.0, 1.0)
+                            }
+                        };
+                        match event {
                             PatternEvent::Note {
+                                pitch,
+                                duration,
+                                velocity,
+                                offset,
+                                pan,
+                                expression,
+                            } => PatternEvent::Note {
                                 pitch: pitch.clone(),
                                 duration: duration.clone(),
                                 velocity: (*velocity * scale(*offset)).clamp(0.0, 1.0),
                                 offset: *offset,
                                 pan: *pan,
-                            expression: *expression,
-                            }
-                        }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
+                                expression: expression.clone(),
+                            },
                             PatternEvent::Chord {
+                                pitches,
+                                duration,
+                                velocity,
+                                offset,
+                                pan,
+                                expression,
+                            } => PatternEvent::Chord {
                                 pitches: pitches.clone(),
                                 duration: duration.clone(),
                                 velocity: (*velocity * scale(*offset)).clamp(0.0, 1.0),
                                 offset: *offset,
                                 pan: *pan,
-                            expression: *expression,
-                            }
+                                expression: expression.clone(),
+                            },
+                            rest @ PatternEvent::Rest { .. } => rest.clone(),
                         }
-                        rest @ PatternEvent::Rest { .. } => rest.clone(),
-                    }
-                }).collect()
+                    })
+                    .collect()
             }
 
             "reverse" => {
@@ -7339,7 +7663,7 @@ impl VM {
                                 velocity: *velocity,
                                 offset: new_offset,
                                 pan: *pan,
-                            expression: *expression,
+                            expression: expression.clone(),
                             },
                         PatternEvent::Chord { pitches, duration, velocity, pan, expression, .. } =>
                             PatternEvent::Chord {
@@ -7348,7 +7672,7 @@ impl VM {
                                 velocity: *velocity,
                                 offset: new_offset,
                                 pan: *pan,
-                            expression: *expression,
+                            expression: expression.clone(),
                             },
                         PatternEvent::Rest { duration, .. } =>
                             PatternEvent::Rest {
@@ -7391,44 +7715,73 @@ impl VM {
                     .get("duration")
                     .cloned()
                     .unwrap_or(Value::Int(1));
-                let silence_beats =
-                    Self::duration_value_to_beats(&dur_value, live_tempo, live_time_sig, live_sample_rate)
-                        .unwrap_or(1.0)
-                        .max(0.0);
+                let silence_beats = Self::duration_value_to_beats(
+                    &dur_value,
+                    live_tempo,
+                    live_time_sig,
+                    live_sample_rate,
+                )
+                .unwrap_or(1.0)
+                .max(0.0);
 
-                pattern.elements.iter().map(|event| {
-                    match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
-                            PatternEvent::Note {
-                                pitch: pitch.clone(),
-                                duration: duration.clone(),
-                                velocity: if *offset < silence_beats { 0.0 } else { *velocity },
-                                offset: *offset,
-                                pan: *pan,
-                            expression: *expression,
-                            }
-                        }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
-                            PatternEvent::Chord {
-                                pitches: pitches.clone(),
-                                duration: duration.clone(),
-                                velocity: if *offset < silence_beats { 0.0 } else { *velocity },
-                                offset: *offset,
-                                pan: *pan,
-                            expression: *expression,
-                            }
-                        }
+                pattern
+                    .elements
+                    .iter()
+                    .map(|event| match event {
+                        PatternEvent::Note {
+                            pitch,
+                            duration,
+                            velocity,
+                            offset,
+                            pan,
+                            expression,
+                        } => PatternEvent::Note {
+                            pitch: pitch.clone(),
+                            duration: duration.clone(),
+                            velocity: if *offset < silence_beats {
+                                0.0
+                            } else {
+                                *velocity
+                            },
+                            offset: *offset,
+                            pan: *pan,
+                            expression: expression.clone(),
+                        },
+                        PatternEvent::Chord {
+                            pitches,
+                            duration,
+                            velocity,
+                            offset,
+                            pan,
+                            expression,
+                        } => PatternEvent::Chord {
+                            pitches: pitches.clone(),
+                            duration: duration.clone(),
+                            velocity: if *offset < silence_beats {
+                                0.0
+                            } else {
+                                *velocity
+                            },
+                            offset: *offset,
+                            pan: *pan,
+                            expression: expression.clone(),
+                        },
                         rest @ PatternEvent::Rest { .. } => rest.clone(),
-                    }
-                }).collect()
+                    })
+                    .collect()
             }
 
             _ => {
-                return Err(RuntimeError::new(format!("unknown pattern transform: {}", transform_type)));
+                return Err(RuntimeError::new(format!(
+                    "unknown pattern transform: {}",
+                    transform_type
+                )));
             }
         };
 
-        let new_pattern = PatternValue { elements: new_elements };
+        let new_pattern = PatternValue {
+            elements: new_elements,
+        };
         let gc = self.heap.alloc(new_pattern);
         Ok(Value::Pattern(gc))
     }
@@ -8955,6 +9308,66 @@ mod tests {
             "unexpected error: {}",
             err
         );
+    }
+
+    #[test]
+    fn send_native_accepts_deferred_track_name() {
+        let mut vm = VM::new().with_audio(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 256,
+            channels: 2,
+            max_voices: 64,
+        });
+        let native = *vm.natives.get("send").expect("send native should exist");
+        let bus = Value::Bus(vm.heap.alloc(BusValue {
+            name: "delay".to_string(),
+            node_id: SignalId(1),
+        }));
+        let source = Value::String(Rc::from("phrase_lane_3"));
+
+        (native.func)(&mut vm, &[source, bus, Value::Float(0.5)]).expect("deferred send");
+        assert_eq!(
+            vm.bus_track_routes.get("delay"),
+            Some(&vec![("phrase_lane_3".to_string(), 0.5)]),
+        );
+    }
+
+    #[test]
+    fn route_sample_preserves_audio_and_strip_metadata() {
+        let mut vm = VM::new().with_audio(AudioConfig {
+            sample_rate: 44100.0,
+            block_size: 256,
+            channels: 2,
+            max_voices: 64,
+        });
+        let native = *vm
+            .natives
+            .get("route_sample")
+            .expect("route_sample native should exist");
+        let data = std::sync::Arc::new(crate::audio::sample::SampleData::empty());
+        let sample = Value::Sample(vm.heap.alloc(SampleValue {
+            data: data.clone(),
+            name: "voice".to_string(),
+            strip: ClipStripSpec {
+                volume: 0.4,
+                pan: -0.25,
+                inserts: vec![SignalId(7)],
+            },
+            route_bus: None,
+        }));
+        let bus = Value::Bus(vm.heap.alloc(BusValue {
+            name: "phrase_lane_2".to_string(),
+            node_id: SignalId(9),
+        }));
+
+        let routed = (native.func)(&mut vm, &[sample, bus]).expect("route sample");
+        let routed = routed.as_sample().expect("Sample result");
+        assert!(std::sync::Arc::ptr_eq(&routed.data, &data));
+        assert_eq!(routed.name, "voice");
+        assert_eq!(routed.strip.volume, 0.4);
+        assert_eq!(routed.strip.pan, -0.25);
+        assert_eq!(routed.strip.inserts, vec![SignalId(7)]);
+        assert_eq!(routed.route_bus.as_deref(), Some("phrase_lane_2"));
     }
 
     #[test]

@@ -312,6 +312,11 @@ pub struct BusNode {
     /// node on replacement without re-running `extract_chain` after the
     /// summing→head edge has already been added (which would confuse the walk).
     pub effect_chain_head: Option<NodeId>,
+    /// Tail/head of the independently cloned right-channel effect chain.
+    pub effect_chain_r: Option<NodeId>,
+    pub effect_chain_head_r: Option<NodeId>,
+    /// Destination bus summing pairs fed by this bus's current post-FX output.
+    downstream_busses: Vec<(NodeId, NodeId)>,
 }
 
 /// A simple gain-multiplier node. Inserted between a track's output node and
@@ -503,6 +508,8 @@ pub struct SignalGraph {
     busses: HashMap<String, BusNode>,
     /// Master mix levels per bus/track.
     master_levels: HashMap<String, f64>,
+    /// Buses consumed as direct inputs of another bus are not also mixed dry.
+    exclusive_bus_inputs: HashSet<String>,
 }
 
 impl SignalGraph {
@@ -521,6 +528,7 @@ impl SignalGraph {
             pending_replacements: Vec::new(),
             busses: HashMap::new(),
             master_levels: HashMap::new(),
+            exclusive_bus_inputs: HashSet::new(),
         }
     }
 
@@ -643,9 +651,8 @@ impl SignalGraph {
         }
 
         // Return output node's buffer
-        self.output_node.and_then(|id| {
-            self.nodes.get(&id).map(|n| n.output.as_slice())
-        })
+        self.output_node.and_then(|id|
+            self.nodes.get(&id).map(|n| n.output.as_slice()))
     }
 
     /// Return true if `target` is reachable from `start` by following node outputs.
@@ -890,6 +897,9 @@ impl SignalGraph {
                 inputs: Vec::new(),
                 effect_chain: None,
                 effect_chain_head: None,
+                effect_chain_r: None,
+                effect_chain_head_r: None,
+                downstream_busses: Vec::new(),
             },
         );
 
@@ -1034,18 +1044,134 @@ impl SignalGraph {
         true
     }
 
+    /// Install a separately owned right-channel chain for a stereo bus.
+    pub fn set_bus_effects_right(
+        &mut self,
+        bus_name: &str,
+        processors: Vec<Box<dyn Processor>>,
+    ) -> bool {
+        let Some(sum_r) = self.busses.get(bus_name).map(|bus| bus.summing_node_r) else {
+            return false;
+        };
+        let mut previous = sum_r;
+        let mut head = None;
+        for processor in processors {
+            let node = self.add_node(processor);
+            head.get_or_insert(node);
+            self.connect(previous, node);
+            previous = node;
+        }
+        if let Some(bus) = self.busses.get_mut(bus_name) {
+            bus.effect_chain_head_r = head;
+            bus.effect_chain_r = head.map(|_| previous);
+        }
+        true
+    }
+
+    /// Route a named bus's post-FX stereo output into another bus.
+    pub fn route_bus_to_bus(&mut self, source: &str, destination: &str, exclusive: bool) -> bool {
+        self.route_bus_to_bus_with_gain(source, destination, exclusive, 1.0)
+    }
+
+    /// Route a bus into another through independent stereo gain nodes.
+    pub fn route_bus_to_bus_with_gain(
+        &mut self,
+        source: &str,
+        destination: &str,
+        exclusive: bool,
+        gain: f32,
+    ) -> bool {
+        if source == destination {
+            return false;
+        }
+        let Some((left, right)) = self.busses.get(source).map(|bus| {
+            (
+                bus.effect_chain.unwrap_or(bus.summing_node),
+                bus.effect_chain_r.unwrap_or(bus.summing_node_r),
+            )
+        }) else {
+            return false;
+        };
+        let Some((sum_l, sum_r)) = self
+            .busses
+            .get(destination)
+            .map(|bus| (bus.summing_node, bus.summing_node_r))
+        else {
+            return false;
+        };
+        let (route_l, route_r, inlet_l, inlet_r) = if (gain - 1.0).abs() < 1e-6 {
+            (left, right, sum_l, sum_r)
+        } else {
+            let gain_l = self.add_node(Box::new(GainNode::new(gain)));
+            let gain_r = self.add_node(Box::new(GainNode::new(gain)));
+            self.connect(left, gain_l);
+            self.connect(right, gain_r);
+            (gain_l, gain_r, gain_l, gain_r)
+        };
+        self.connect(route_l, sum_l);
+        self.connect(route_r, sum_r);
+        if let Some(bus) = self.busses.get_mut(source) {
+            if !bus.downstream_busses.contains(&(inlet_l, inlet_r)) {
+                bus.downstream_busses.push((inlet_l, inlet_r));
+            }
+        }
+        if let Some(bus) = self.busses.get_mut(destination) {
+            if !bus.inputs.contains(&route_l) {
+                bus.inputs.push(route_l);
+            }
+        }
+        if exclusive {
+            self.exclusive_bus_inputs.insert(source.to_string());
+        }
+        true
+    }
+
+    pub fn bus_is_exclusive_input(&self, name: &str) -> bool {
+        self.exclusive_bus_inputs.contains(name)
+    }
+
+    pub fn bus_has_downstreams(&self, name: &str) -> bool {
+        self.busses.get(name).is_some_and(|bus| !bus.downstream_busses.is_empty())
+    }
+
+    /// Retarget both channels of a bus and every downstream bus edge.
+    pub fn set_bus_output_nodes(&mut self, bus_name: &str, left: NodeId, right: NodeId) -> bool {
+        let Some((old_l, old_r, downstream)) = self.busses.get(bus_name).map(|bus| (
+            bus.effect_chain.unwrap_or(bus.summing_node),
+            bus.effect_chain_r.unwrap_or(bus.summing_node_r),
+            bus.downstream_busses.clone(),
+        )) else { return false };
+        for (dest_l, dest_r) in &downstream {
+            self.disconnect(old_l, *dest_l);
+            self.disconnect(old_r, *dest_r);
+            self.connect(left, *dest_l);
+            self.connect(right, *dest_r);
+        }
+        if let Some(bus) = self.busses.get_mut(bus_name) {
+            bus.effect_chain = Some(left);
+            bus.effect_chain_r = Some(right);
+        }
+        true
+    }
+
     /// Override the bus output node without rewiring the existing bus chain.
     ///
     /// This is useful for post-bus processors (e.g., ducking) that already have
     /// an explicit input connection from the previous bus output.
     #[must_use = "false means the named bus does not exist and the output node was not wired"]
     pub fn set_bus_output_node(&mut self, bus_name: &str, output_node: NodeId) -> bool {
+        let Some((old_left, downstream)) = self.busses.get(bus_name).map(|bus| (
+            bus.effect_chain.unwrap_or(bus.summing_node),
+            bus.downstream_busses.clone(),
+        )) else { return false };
+        for (dest_left, _) in downstream {
+            self.disconnect(old_left, dest_left);
+            self.connect(output_node, dest_left);
+        }
         if let Some(bus) = self.busses.get_mut(bus_name) {
             bus.effect_chain = Some(output_node);
-            true
-        } else {
-            false
         }
+        true
     }
 
     /// Get a bus by name.
@@ -1055,9 +1181,8 @@ impl SignalGraph {
 
     /// Get the output node ID for a bus (either effect chain output or summing node).
     pub fn get_bus_output(&self, name: &str) -> Option<NodeId> {
-        self.busses.get(name).map(|bus| {
-            bus.effect_chain.unwrap_or(bus.summing_node)
-        })
+        self.busses.get(name).map(|bus|
+            bus.effect_chain.unwrap_or(bus.summing_node))
     }
 
     /// Iterate over all named bus entries in the graph.
@@ -1426,6 +1551,10 @@ mod tests {
 
         let bus = graph.get_bus("fx").expect("bus should exist");
         assert_eq!(bus.effect_chain, Some(post_fx), "bus output should be retargeted");
+        assert_eq!(
+            bus.effect_chain_r, None,
+            "a left-only retarget must preserve the legacy right-channel path"
+        );
 
         let conns = graph.connections();
         assert!(
@@ -1451,5 +1580,30 @@ mod tests {
             count_after_first, count_after_second,
             "re-creating existing bus should not allocate a new node"
         );
+    }
+
+    #[test]
+    fn bus_can_feed_another_bus_exclusively_or_as_a_send() {
+        let mut graph = SignalGraph::new(48_000.0, 64, 2);
+        let _ = graph.create_bus("lane");
+        let _ = graph.create_bus("master_lane");
+        assert!(graph.route_bus_to_bus("lane", "master_lane", true));
+        assert!(graph.bus_is_exclusive_input("lane"));
+        let destination = graph.get_bus("master_lane").unwrap();
+        assert_eq!(destination.inputs.len(), 1);
+
+        let _ = graph.create_bus("send_source");
+        let _ = graph.create_bus("reverb");
+        assert!(graph.route_bus_to_bus("send_source", "reverb", false));
+        assert!(!graph.bus_is_exclusive_input("send_source"));
+        assert!(!graph.route_bus_to_bus("reverb", "reverb", true));
+
+        let replacement_l = graph.add_node(Box::new(GainNode::new(0.5)));
+        let replacement_r = graph.add_node(Box::new(GainNode::new(0.5)));
+        let old_l = graph.get_bus_output("lane").unwrap();
+        assert!(graph.set_bus_output_nodes("lane", replacement_l, replacement_r));
+        let master = graph.get_bus("master_lane").unwrap();
+        assert!(!graph.get_node(master.summing_node).unwrap().inputs.contains(&old_l));
+        assert!(graph.get_node(master.summing_node).unwrap().inputs.contains(&replacement_l));
     }
 }

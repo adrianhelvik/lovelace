@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::bytecode::OpCode;
 use super::CompileError;
 use crate::audio::{
-    NoteExpression, NoteExpressionCurve, NoteExpressionRange, NoteExpressionRate,
+    NoteExpression, NoteExpressionCurve, NoteExpressionPoint, NoteExpressionRange, NoteExpressionRate,
     PeriodicNoteExpression,
 };
 use crate::hir::{
@@ -309,7 +309,7 @@ impl Compiler {
                         let mut pattern_transforms = Vec::new();
                         for transform in transforms_innermost_first {
                             if let Some(next) =
-                                self.with_note_transform(expression, &transform.node, program)
+                                self.with_note_transform(expression.clone(), &transform.node, program)
                             {
                                 expression = next;
                             } else {
@@ -324,7 +324,7 @@ impl Compiler {
                             &mut current_offset,
                             program,
                             line,
-                            expression,
+                            expression.clone(),
                         )?;
                         self.expanding_patterns.remove(&def.id);
                         self.emit_byte(OpCode::MakePattern as u8, line);
@@ -2068,6 +2068,43 @@ impl Compiler {
         }
     }
 
+    fn note_range(
+        &self,
+        expr: Option<&HirExpr>,
+        defaults: (f32, f32),
+        curve: NoteExpressionCurve,
+        program: &HirProgram,
+    ) -> NoteExpressionRange {
+        if let Some(HirExpr::Var(id)) = expr {
+            if let Some(DefKind::Const(value)) = program.defs.get(id).map(|def| &def.kind) {
+                return self.note_range(Some(&value.node), defaults, curve, program);
+            }
+        }
+        let (from, to) = expr
+            .and_then(|value| self.literal_range(value, program))
+            .unwrap_or(defaults);
+        let range = NoteExpressionRange {
+            from,
+            to,
+            curve,
+            ..Default::default()
+        };
+        match expr {
+            Some(HirExpr::Line { points }) => range.with_points(
+                points
+                    .iter()
+                    .filter_map(|(position, value)| {
+                        Some(NoteExpressionPoint {
+                            position: self.literal_number(&position.node, program)?,
+                            value: self.literal_number(&value.node, program)?,
+                        })
+                    })
+                    .collect(),
+            ),
+            _ => range,
+        }
+    }
+
     fn note_arg<'a>(args: &'a [HirArg], name: &str, positional: usize) -> Option<&'a HirExpr> {
         args.iter()
             .find(|arg| arg.name.as_deref() == Some(name))
@@ -2154,32 +2191,37 @@ impl Compiler {
 
         match name.as_str() {
             "bend" => {
-                let (from, to) = Self::note_arg(args, "semitones", 0)
-                    .and_then(|value| self.literal_range(value, program))
-                    .unwrap_or((0.0, 0.0));
-                expression.bend = Some(NoteExpressionRange { from, to, curve });
+                expression.bend = Some(self.note_range(
+                    Self::note_arg(args, "semitones", 0),
+                    (0.0, 0.0),
+                    curve,
+                    program,
+                ));
             }
-            "vibrato" => {
-                let (from, to) = Self::note_arg(args, "cents", 1)
-                    .and_then(|value| self.literal_range(value, program))
-                    .unwrap_or((0.0, 25.0));
-                expression.vibrato = Some(PeriodicNoteExpression {
+            "vibrato" | "tremolo" => {
+                let vibrato = name == "vibrato";
+                let mut depth = self.note_range(
+                    Self::note_arg(args, if vibrato { "cents" } else { "depth" }, 1),
+                    (0.0, if vibrato { 25.0 } else { 0.5 }),
+                    curve,
+                    program,
+                );
+                if !vibrato {
+                    depth.from = depth.from.clamp(0.0, 1.0);
+                    depth.to = depth.to.clamp(0.0, 1.0);
+                    for point in std::sync::Arc::make_mut(&mut depth.points) {
+                        point.value = point.value.clamp(0.0, 1.0);
+                    }
+                }
+                let periodic = Some(PeriodicNoteExpression {
                     rate: self.note_rate(Self::note_arg(args, "rate", 0), program),
-                    depth: NoteExpressionRange { from, to, curve },
+                    depth,
                 });
-            }
-            "tremolo" => {
-                let (from, to) = Self::note_arg(args, "depth", 1)
-                    .and_then(|value| self.literal_range(value, program))
-                    .unwrap_or((0.0, 0.5));
-                expression.tremolo = Some(PeriodicNoteExpression {
-                    rate: self.note_rate(Self::note_arg(args, "rate", 0), program),
-                    depth: NoteExpressionRange {
-                        from: from.clamp(0.0, 1.0),
-                        to: to.clamp(0.0, 1.0),
-                        curve,
-                    },
-                });
+                if vibrato {
+                    expression.vibrato = periodic;
+                } else {
+                    expression.tremolo = periodic;
+                }
             }
             _ => return None,
         }
@@ -2206,6 +2248,15 @@ impl Compiler {
             emit(self, "bend_from", bend.from as f64);
             emit(self, "bend_to", bend.to as f64);
             emit(self, "bend_curve", curve_code(bend.curve));
+            emit(self, "bend_point_count", bend.points.len() as f64);
+            for (i, point) in bend.points.iter().enumerate() {
+                emit(
+                    self,
+                    &format!("bend_point_{i}_position"),
+                    point.position as f64,
+                );
+                emit(self, &format!("bend_point_{i}_value"), point.value as f64);
+            }
         }
         for (prefix, periodic) in [
             ("vibrato", expression.vibrato),
@@ -2217,6 +2268,23 @@ impl Compiler {
                     emit(self, &format!("{prefix}_rate_beats"), v as f64)
                 }
                 NoteExpressionRate::Hertz(v) => emit(self, &format!("{prefix}_rate_hz"), v as f64),
+            }
+            emit(
+                self,
+                &format!("{prefix}_point_count"),
+                periodic.depth.points.len() as f64,
+            );
+            for (i, point) in periodic.depth.points.iter().enumerate() {
+                emit(
+                    self,
+                    &format!("{prefix}_point_{i}_position"),
+                    point.position as f64,
+                );
+                emit(
+                    self,
+                    &format!("{prefix}_point_{i}_value"),
+                    point.value as f64,
+                );
             }
             emit(self, &format!("{prefix}_from"), periodic.depth.from as f64);
             emit(self, &format!("{prefix}_to"), periodic.depth.to as f64);
@@ -2317,7 +2385,7 @@ impl Compiler {
                     current_offset,
                     line,
                     pan,
-                    expression,
+                    expression.clone(),
                 )?;
                 *current_offset += self.estimate_duration_beats_from_expr(actual_duration);
                 Ok(1)
@@ -2426,7 +2494,7 @@ impl Compiler {
                         current_offset,
                         program,
                         line,
-                        expression,
+                        expression.clone(),
                     )?;
                 }
                 Ok(count)
@@ -2445,7 +2513,7 @@ impl Compiler {
                         current_offset,
                         program,
                         line,
-                        expression,
+                        expression.clone(),
                     )?;
                     if *current_offset > max_end {
                         max_end = *current_offset;
@@ -2481,7 +2549,7 @@ impl Compiler {
                                 current_offset,
                                 program,
                                 line,
-                                expression,
+                                expression.clone(),
                             )?;
                         }
                         Ok(count)
@@ -2501,7 +2569,7 @@ impl Compiler {
 
             HirPatternElement::Transform { pattern, transform } => {
                 let Some(next) =
-                    self.with_note_transform(expression, &transform.node, program)
+                    self.with_note_transform(expression.clone(), &transform.node, program)
                 else {
                     return Err(CompileError::new(
                         "a pattern-wide transform cannot be nested inside a sequence; group the complete pattern pipeline instead",

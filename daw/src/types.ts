@@ -18,6 +18,8 @@ export interface NoteExpressionRange {
   from: number;
   to: number;
   curve: NoteExpressionCurve;
+  /** Note-relative time; two or more points override the legacy endpoints. */
+  points?: Array<{ position: number; value: number }>;
 }
 
 export interface PeriodicNoteExpression {
@@ -66,6 +68,9 @@ export interface Clip {
    *  clearing this. `undefined` → a standalone clip whose `notes` are
    *  authoritative. */
   pattern_id?: number;
+  /** Authoritative repeat period for a linked phrase, including trailing silence.
+   * Absent on legacy standalone clips, which infer a whole-bar unit from notes. */
+  loop_unit_beats?: number;
   /** Optional display name shown on the clip. */
   name?: string;
   /** When true, the clip's notes are skipped on playback (its span is a rest). */
@@ -303,6 +308,22 @@ export interface Pattern {
   /** Musical length in beats (drives the trailing rest in the emitted body and
    *  the default span of a referencing clip). */
   length_beats: number;
+  /** Phrase-first display name. `source_name` remains the imported Lace name. */
+  name?: string;
+  /** Shared sound used by this phrase, overriding the placement track's legacy sound. */
+  instrument_id?: number;
+  /** Position in the phrase canvas; independent of arrangement placements. */
+  canvas_position?: { x: number; y: number };
+  /** Sample expression for an audio phrase. Audio phrases do not accept note instruments. */
+  audio?: string;
+}
+
+/** A session-global sound definition shared by phrases. */
+export interface InstrumentDefinition {
+  id: number;
+  name: string;
+  expression: string;
+  kind: "melodic" | "drums";
 }
 
 /** One mid-song tempo (and optionally time-signature) change (Tier 2.1). From
@@ -557,6 +578,8 @@ export interface Session {
   /** Named, reusable patterns (Tier 1.1). Clips reference them by
    *  `Clip.pattern_id` for edit-once-update-all. */
   patterns?: Pattern[];
+  /** Session-global sounds. Phrases select these by `Pattern.instrument_id`. */
+  instruments?: InstrumentDefinition[];
   /** Mid-song tempo / time-signature changes (Tier 2.1). The static
    *  `bpm`/`time_signature` are the values at bar 0; this holds every
    *  subsequent change. */
@@ -627,6 +650,7 @@ export function effectiveClipNotes(clip: Clip, beatsPerBar: number): Note[] {
     const end = Math.min(start + n.length_beats, spanBeats);
     if (end <= start + EPS) return null;
     return {
+      ...n,
       pitch: Math.max(0, Math.min(127, n.pitch + xpose)),
       start_beats: start,
       length_beats: end - start,
@@ -641,7 +665,9 @@ export function effectiveClipNotes(clip: Clip, beatsPerBar: number): Note[] {
     0,
   );
   if (contentEnd <= EPS) return [];
-  const unit = Math.max(beatsPerBar, Math.ceil(contentEnd / beatsPerBar) * beatsPerBar);
+  const unit = clip.loop_unit_beats != null && clip.loop_unit_beats > EPS
+    ? clip.loop_unit_beats
+    : Math.max(beatsPerBar, Math.ceil(contentEnd / beatsPerBar) * beatsPerBar);
   const out: Note[] = [];
   for (let off = 0; off < spanBeats - EPS; off += unit) {
     for (const n of clip.notes) {

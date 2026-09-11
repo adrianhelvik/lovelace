@@ -3,6 +3,7 @@ import type { Clip as ClipModel, WavPeaks } from "../types";
 import { MIN_CLIP_BARS, snapToGrid } from "../snap";
 import { identifyChord } from "../chords";
 import { sliceWindow } from "../waveform";
+import UiIcon from "./UiIcon";
 
 const RESIZE_HANDLE_PX = 6;
 
@@ -13,6 +14,8 @@ interface Props {
   trackHeight: number;
   trackColor: string;
   selected?: boolean;
+  /** Another arrangement instance of the phrase currently focused on canvas. */
+  phraseSibling?: boolean;
   /** When the parent track is locked, the clip can still be selected and
    *  context-menu'd, but no move / resize is allowed (no drag, no edge-grab). */
   locked?: boolean;
@@ -40,7 +43,7 @@ interface Props {
   /** Right-click on the clip body — opens a context menu. */
   onContextMenu?: (e: MouseEvent) => void;
   /** A move drag began on this clip. */
-  onMoveStart?: (anchorClipId: number) => void;
+  onMoveStart?: (anchorClipId: number, copy?: boolean) => void;
   /** Move-drag progress: `dxBars` is the *unsnapped* delta from drag start.
    *  `freeMove` is true when the user holds Alt to bypass snap-to-grid.
    *  `dyPx` is the vertical pixel delta from drag start (App turns it into a
@@ -86,6 +89,13 @@ export default function Clip(props: Props): JSX.Element {
   // edge holds, so length follows). Only one is ever non-null.
   const [resizeDeltaBars, setResizeDeltaBars] = createSignal<number | null>(null);
   const [leftDeltaBars, setLeftDeltaBars] = createSignal<number | null>(null);
+
+  const color = () => props.clip.color ?? props.trackColor;
+  const contentColor = () => `color-mix(in srgb, ${color()} 78%, white)`;
+  const empty = () => !props.clip.audio && !hasWaveform() && props.clip.notes.length === 0;
+  const controlsClass = () => props.selected
+    ? "opacity-100"
+    : "opacity-0 group-hover/clip:opacity-100 group-focus-within/clip:opacity-100";
 
   const rightEdgeBars = () => props.clip.start_bars + props.clip.length_bars;
   /** Where the clip currently *renders* its start — snapped/clamped while a
@@ -156,8 +166,8 @@ export default function Clip(props: Props): JSX.Element {
       : autoLabel();
 
   // Loop period (beats), or null when the clip isn't looping / wouldn't repeat.
-  // Mirrors the backend's `clip_note_events`: the smallest whole number of bars
-  // containing all notes.
+  // Linked phrases carry their authored period (including trailing silence).
+  // Legacy clips infer the smallest whole number of bars containing all notes.
   const loopUnitBeats = createMemo(() => {
     if (!props.clip.loop || props.clip.notes.length === 0) return null;
     const contentEnd = props.clip.notes.reduce(
@@ -165,10 +175,12 @@ export default function Clip(props: Props): JSX.Element {
       0,
     );
     if (contentEnd <= 1e-9) return null;
-    const unit = Math.max(
-      props.beatsPerBar,
-      Math.ceil(contentEnd / props.beatsPerBar) * props.beatsPerBar,
-    );
+    const unit = props.clip.loop_unit_beats != null && props.clip.loop_unit_beats > 1e-9
+      ? props.clip.loop_unit_beats
+      : Math.max(
+        props.beatsPerBar,
+        Math.ceil(contentEnd / props.beatsPerBar) * props.beatsPerBar,
+      );
     return unit < totalBeats() - 1e-9 ? unit : null;
   });
   const loopBoundaries = createMemo(() => {
@@ -222,7 +234,7 @@ export default function Clip(props: Props): JSX.Element {
     pointerStartX = e.clientX;
     pointerStartY = e.clientY;
     setDragState({ kind: "move" });
-    props.onMoveStart?.(props.clip.id);
+    props.onMoveStart?.(props.clip.id, e.altKey);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
@@ -306,15 +318,27 @@ export default function Clip(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute top-1.5 bottom-1.5 rounded-md overflow-hidden group transition-shadow"
+      class="absolute top-2 bottom-2 rounded-lg overflow-hidden group/clip border transition-shadow focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-bright)"
+      data-clip
+      data-clip-id={props.clip.id}
+      role="group"
+      tabIndex={0}
+      aria-label={`${label()} clip${props.clip.muted ? ", muted" : ""}`}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); props.onOpen?.(); }
+        if (e.key === " ") { e.preventDefault(); e.stopPropagation(); props.onSelect?.(e.shiftKey); }
+      }}
       classList={{
         "cursor-grab active:cursor-grabbing": !props.locked,
         "cursor-default": !!props.locked,
-        "ring-2 ring-(--color-accent-bright) ring-offset-1 ring-offset-(--color-panel)":
+        "ring-1 ring-(--color-accent-bright)":
           !!props.selected,
         "ring-1 ring-(--color-accent-bright)/70":
           !!props.live && !props.selected,
-        "opacity-45": !!props.clip.muted,
+        "ring-1 ring-inset ring-[#66d9b4]/70":
+          !!props.phraseSibling && !props.selected && !props.live,
+        "opacity-65": !!props.clip.muted,
       }}
       style={{
         left: `${baseLeftPx()}px`,
@@ -324,8 +348,9 @@ export default function Clip(props: Props): JSX.Element {
             ? `translate(${moveOffsetPx()}px, ${moveOffsetYPx()}px)`
             : undefined,
         "z-index": moveOffsetYPx() !== 0 ? 20 : undefined,
-        "background-color": props.clip.color ?? props.trackColor,
-        "box-shadow": "inset 0 1px 0 rgba(255,255,255,0.08), 0 1px 2px rgba(0,0,0,0.3)",
+        "background-color": `color-mix(in srgb, ${color()} ${props.selected ? 18 : 9}%, var(--color-panel))`,
+        "border-color": `color-mix(in srgb, ${color()} ${props.selected || props.live ? 66 : 26}%, transparent)`,
+        "box-shadow": props.live ? `inset 0 0 18px color-mix(in srgb, ${color()} 12%, transparent)` : undefined,
       }}
       onPointerDown={onBodyPointerDown}
       onPointerMove={onPointerMove}
@@ -375,7 +400,7 @@ export default function Clip(props: Props): JSX.Element {
         return `${summary}\n${base}`;
       })()}
     >
-      <div class="absolute inset-0 bg-gradient-to-b from-white/10 to-black/20 pointer-events-none" />
+      <div class="absolute inset-y-2 left-0 w-0.5 rounded-r pointer-events-none" style={{ background: color() }} />
       <Show when={fadeInFrac() > 1e-4}>
         <div
           class="absolute inset-y-0 left-0 pointer-events-none"
@@ -396,7 +421,7 @@ export default function Clip(props: Props): JSX.Element {
       </Show>
       <Show when={widthPx() >= 64}>
         <span
-          class="absolute bottom-0.5 left-1.5 text-[9px] font-mono leading-none text-white/40 tabular pointer-events-none select-none"
+          class={`absolute bottom-1 right-2 text-[9px] font-mono leading-none text-white/35 tabular pointer-events-none select-none ${controlsClass()}`}
           title={`${displayLengthBars().toFixed(2).replace(/\.?0+$/, "")} bars`}
         >
           {(() => {
@@ -405,8 +430,11 @@ export default function Clip(props: Props): JSX.Element {
           })()}
         </span>
       </Show>
-      <div class="absolute top-1 left-2 right-11 flex items-center gap-1 text-[11px] font-medium text-white/90 pointer-events-none">
-        <span class="truncate">{label()}</span>
+      <div class="absolute top-1.5 left-2.5 right-2 flex items-center gap-1.5 text-[10px] font-medium text-white/65 pointer-events-none group-hover/clip:pr-17 group-focus-within/clip:pr-17">
+        <Show when={props.clip.audio || hasWaveform()}><UiIcon name="sound" size={11} /></Show>
+        <span class="truncate">{empty() && !props.clip.name ? "" : label()}</span>
+        <Show when={props.clip.loop}><UiIcon name="loop" size={10} /></Show>
+        <Show when={props.clip.muted}><UiIcon name="mute" size={10} /></Show>
         <Show when={(props.clip.transpose ?? 0) !== 0}>
           <span
             class="shrink-0 px-1 rounded bg-black/30 text-[9px] tabular leading-tight"
@@ -429,7 +457,7 @@ export default function Clip(props: Props): JSX.Element {
             class="shrink-0 px-1 rounded bg-black/30 text-[9px] leading-tight"
             title={`Clip comment:\n${props.clip.comment}`}
           >
-            📝
+            •
           </span>
         </Show>
         <Show when={props.clip.locked}>
@@ -437,7 +465,7 @@ export default function Clip(props: Props): JSX.Element {
             class="shrink-0 px-1 rounded bg-black/30 text-[9px] leading-tight"
             title="clip is locked — can't be moved / resized (unlock via right-click)"
           >
-            🔒
+            <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M4 7V5a4 4 0 0 1 8 0v2M3 7h10v7H3Z" /></svg>
           </span>
         </Show>
         <Show when={props.clip.pattern_id != null}>
@@ -445,43 +473,42 @@ export default function Clip(props: Props): JSX.Element {
             class="shrink-0 px-1 rounded bg-black/30 text-[9px] leading-tight"
             title="instance of a shared pattern — editing its notes updates every linked clip (right-click → Make unique to detach)"
           >
-            🔗
+            <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m6 10 4-4M6 6 4 8a3 3 0 0 0 4 4l2-2M10 10l2-2a3 3 0 0 0-4-4L6 6" /></svg>
           </span>
         </Show>
       </div>
-      <button
-        class="absolute top-0.5 right-5 w-4 h-4 rounded text-[10px] leading-none transition-colors"
-        classList={{
-          "bg-(--color-accent) text-[#18130a]": !!props.clip.loop,
-          "bg-black/20 text-white/50 opacity-0 group-hover:opacity-100": !props.clip.loop,
-        }}
+      <div
+        class={`absolute top-0.5 right-2 z-10 flex items-center gap-0.5 rounded-md bg-(--color-panel)/95 p-0.5 ${controlsClass()}`}
         onPointerDown={(e) => e.stopPropagation()}
         onDblClick={(e) => e.stopPropagation()}
-        onClick={(e) => {
-          e.stopPropagation();
-          props.onToggleLoop?.();
-        }}
-        title={props.clip.loop ? "stop looping the clip's content" : "loop the clip's content to fill its length"}
       >
-        ⟳
-      </button>
-      <button
-        class="absolute top-0.5 right-0.5 w-4 h-4 rounded text-[9px] font-bold leading-none transition-colors"
-        classList={{
-          "bg-red-700 text-red-50": !!props.clip.muted,
-          "bg-black/20 text-white/50 opacity-0 group-hover:opacity-100": !props.clip.muted,
-        }}
-        onPointerDown={(e) => e.stopPropagation()}
-        onDblClick={(e) => e.stopPropagation()}
-        onClick={(e) => {
-          e.stopPropagation();
-          props.onToggleMute?.();
-        }}
-        title={props.clip.muted ? "unmute clip" : "mute clip"}
-      >
-        M
-      </button>
-      <div class="absolute inset-x-1 bottom-1 top-5 pointer-events-none">
+        <Show when={props.onOpen && !empty()}>
+          <button class="flex size-5 items-center justify-center rounded text-white/50 hover:bg-white/10 hover:text-white focus-visible:outline-1 focus-visible:outline-white" title={props.clip.audio ? "Edit audio clip" : "Edit notes"} aria-label={props.clip.audio ? "Edit audio clip" : "Edit notes"}
+            onClick={(e) => { e.stopPropagation(); props.onOpen?.(); }}><UiIcon name={props.clip.audio ? "sound" : "notes"} size={12} /></button>
+        </Show>
+        <Show when={props.onToggleLoop}>
+          <button class="flex size-5 items-center justify-center rounded hover:bg-white/10 focus-visible:outline-1 focus-visible:outline-white"
+            style={{ color: props.clip.loop ? contentColor() : "rgba(255,255,255,0.45)" }}
+            aria-label={props.clip.loop ? "Stop clip looping" : "Loop clip"} aria-pressed={!!props.clip.loop}
+            title={props.clip.loop ? "Stop clip looping" : "Loop clip"}
+            onClick={(e) => { e.stopPropagation(); props.onToggleLoop?.(); }}><UiIcon name="loop" size={12} /></button>
+        </Show>
+        <Show when={props.onToggleMute}>
+          <button class="flex size-5 items-center justify-center rounded hover:bg-white/10 focus-visible:outline-1 focus-visible:outline-white"
+            style={{ color: props.clip.muted ? "var(--color-accent-bright)" : "rgba(255,255,255,0.45)" }}
+            aria-label={props.clip.muted ? "Unmute clip" : "Mute clip"} aria-pressed={!!props.clip.muted}
+            title={props.clip.muted ? "Unmute clip" : "Mute clip"}
+            onClick={(e) => { e.stopPropagation(); props.onToggleMute?.(); }}><UiIcon name={props.clip.muted ? "mute" : "volume"} size={12} /></button>
+        </Show>
+      </div>
+      <Show when={empty() && props.onOpen}>
+        <button class="absolute left-1/2 top-1/2 z-10 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-dashed border-white/20 text-white/35 hover:border-white/50 hover:text-white focus-visible:outline-2 focus-visible:outline-white"
+          aria-label="Add notes to clip" title="Add notes"
+          onPointerDown={(e) => e.stopPropagation()}
+          onDblClick={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); props.onOpen?.(); }}><UiIcon name="plus" size={15} /></button>
+      </Show>
+      <div class="absolute inset-x-2.5 bottom-2.5 top-6 pointer-events-none" style={{ color: contentColor() }}>
         <Show
           when={hasWaveform()}
           fallback={
@@ -512,7 +539,8 @@ export default function Clip(props: Props): JSX.Element {
                       y={y}
                       width={note.length_beats}
                       height={0.9}
-                      fill={`rgba(255,255,255,${0.3 + 0.6 * note.velocity})`}
+                      fill="currentColor"
+                      opacity={note.muted ? 0.15 : 0.45 + 0.55 * note.velocity}
                       rx="0.04"
                     />
                   );
@@ -541,7 +569,7 @@ export default function Clip(props: Props): JSX.Element {
                       y={1 - p}
                       width={1}
                       height={Math.max(0.02, p * 2)}
-                      fill="rgba(255,255,255,0.55)"
+                      fill="currentColor" opacity={0.8}
                     />
                   )}
                 </For>
@@ -563,7 +591,7 @@ export default function Clip(props: Props): JSX.Element {
                       y={1 - p}
                       width={1}
                       height={Math.max(0.02, p * 2)}
-                      fill="rgba(255,255,255,0.6)"
+                      fill="currentColor" opacity={0.8}
                     />
                   )}
                 </For>
@@ -574,7 +602,7 @@ export default function Clip(props: Props): JSX.Element {
                       y={3 - p}
                       width={1}
                       height={Math.max(0.02, p * 2)}
-                      fill="rgba(255,255,255,0.42)"
+                      fill="currentColor" opacity={0.55}
                     />
                   )}
                 </For>
@@ -587,7 +615,7 @@ export default function Clip(props: Props): JSX.Element {
           from the start; right edge changes the length. */}
       <Show when={!props.locked}>
         <div
-          class="absolute top-0 bottom-0 left-0 cursor-ew-resize hover:bg-white/20"
+          class="absolute top-0 bottom-0 left-0 cursor-ew-resize hover:bg-white/10"
           style={{ width: `${RESIZE_HANDLE_PX}px` }}
           onPointerDown={onLeftResizePointerDown}
           onPointerMove={onPointerMove}
@@ -596,7 +624,7 @@ export default function Clip(props: Props): JSX.Element {
           title="drag to trim / extend from the left"
         />
         <div
-          class="absolute top-0 bottom-0 right-0 cursor-ew-resize hover:bg-white/20"
+          class="absolute top-0 bottom-0 right-0 cursor-ew-resize hover:bg-white/10"
           style={{ width: `${RESIZE_HANDLE_PX}px` }}
           onPointerDown={onResizePointerDown}
           onPointerMove={onPointerMove}

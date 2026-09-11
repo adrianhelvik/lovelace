@@ -1,0 +1,374 @@
+import type {
+  Clip,
+  InstrumentDefinition,
+  Note,
+  Pattern,
+  Session,
+  Track,
+} from "./types";
+
+export interface CanvasPosition { x: number; y: number }
+
+export type InstrumentCompatibility = "compatible" | "soft" | "unavailable";
+
+export interface PlacementRef {
+  trackId: number;
+  clip: Clip;
+}
+
+const nextId = (ids: readonly number[]): number =>
+  ids.length === 0 ? 1 : Math.max(...ids) + 1;
+
+const beatsPerBar = (session: Session): number =>
+  Math.max(1, session.time_signature[0]);
+
+/** The repeat period legacy playback inferred before phrases carried one. */
+function legacyLoopUnit(clip: Clip, barBeats: number): number {
+  if (clip.loop_unit_beats != null && clip.loop_unit_beats > 1e-9) {
+    return clip.loop_unit_beats;
+  }
+  const contentEnd = clip.notes.reduce(
+    (max, note) => note.muted
+      ? max
+      : Math.max(max, Math.max(0, note.start_beats) + Math.max(0, note.length_beats)),
+    0,
+  );
+  return Math.max(barBeats, Math.ceil(contentEnd / barBeats) * barBeats);
+}
+
+const inferredKind = (track: Track): InstrumentDefinition["kind"] =>
+  track.drum_view || /\b(drum|kit|perc)/i.test(track.instrument) ? "drums" : "melodic";
+
+/** Upgrade a legacy arrangement to the phrase workspace without losing sounds.
+ * Every standalone clip becomes its own phrase, even when two clips happen to
+ * contain identical notes. Existing pattern links remain links. */
+export function normalizePhraseWorkspace(session: Session): Session {
+  const currentPatterns = session.patterns ?? [];
+  const currentInstruments = session.instruments ?? [];
+  const alreadyNormalized = session.instruments != null && session.patterns != null
+    && session.tracks.every((track) => track.clips.every((clip) => {
+      const phrase = currentPatterns.find(({ id }) => id === clip.pattern_id);
+      return phrase != null && (phrase.audio != null
+        || currentInstruments.some(({ id }) => id === phrase.instrument_id))
+        && clip.loop_unit_beats === phrase.length_beats;
+    }))
+    && currentPatterns.every((phrase) =>
+      phrase.name != null && phrase.canvas_position != null
+      && (phrase.audio != null || phrase.instrument_id == null
+        || currentInstruments.some((instrument) => instrument.id === phrase.instrument_id)));
+  if (alreadyNormalized) return session;
+
+  let instruments = [...(session.instruments ?? [])];
+  const instrumentForTrack = new Map<number, number>();
+  const needsLegacySound = (track: Track): boolean => (session.instruments == null && !track.is_group && track.clips.length === 0) || track.clips.some((clip) => {
+    const phrase = currentPatterns.find(({ id }) => id === clip.pattern_id);
+    return phrase == null || (phrase.audio == null
+      && !currentInstruments.some(({ id }) => id === phrase.instrument_id));
+  });
+  for (const track of session.tracks.filter(needsLegacySound)) {
+    let instrument = instruments.find((candidate) => candidate.expression === track.instrument);
+    if (!instrument) {
+      instrument = {
+        id: nextId(instruments.map((candidate) => candidate.id)),
+        name: track.name || `Sound ${instruments.length + 1}`,
+        expression: track.instrument,
+        kind: inferredKind(track),
+      };
+      instruments.push(instrument);
+    }
+    instrumentForTrack.set(track.id, instrument.id);
+  }
+
+  let patterns = [...(session.patterns ?? [])];
+  const existingIds = new Set(patterns.map((pattern) => pattern.id));
+  let phraseId = nextId([...existingIds]);
+  let canvasIndex = patterns.length;
+  const legacyVariant = new Map<string, number>();
+  const tracks = session.tracks.map((track) => ({
+    ...track,
+    clips: track.clips.map((clip) => {
+      if (clip.pattern_id != null && existingIds.has(clip.pattern_id)) {
+        const source = currentPatterns.find(({ id }) => id === clip.pattern_id)
+          ?? patterns.find(({ id }) => id === clip.pattern_id)!;
+        const soundIsAuthoritative = source.audio != null
+          || currentInstruments.some(({ id }) => id === source.instrument_id);
+        if (soundIsAuthoritative) return clip.loop_unit_beats === source.length_beats
+          ? clip
+          : { ...clip, loop_unit_beats: source.length_beats };
+
+        // A legacy Pattern could be placed on tracks with different sounds.
+        // Phrase sound is authoritative, so preserve that result by splitting
+        // one phrase variant per distinct legacy track expression.
+        const instrumentId = instrumentForTrack.get(track.id);
+        const key = `${source.id}:${instrumentId ?? "none"}`;
+        const priorVariant = legacyVariant.get(key);
+        if (priorVariant != null) return priorVariant === source.id
+          ? { ...clip, loop_unit_beats: source.length_beats }
+          : { ...clip, pattern_id: priorVariant, loop_unit_beats: source.length_beats };
+        const sourceClaimed = [...legacyVariant.keys()].some((candidate) => candidate.startsWith(`${source.id}:`));
+        if (!sourceClaimed) {
+          legacyVariant.set(key, source.id);
+          patterns = patterns.map((pattern) => pattern.id === source.id
+            ? { ...pattern, instrument_id: instrumentId }
+            : pattern);
+          return { ...clip, loop_unit_beats: source.length_beats };
+        }
+        while (existingIds.has(phraseId)) phraseId++;
+        const id = phraseId++;
+        existingIds.add(id);
+        legacyVariant.set(key, id);
+        patterns.push({
+          ...source,
+          id,
+          source_name: undefined,
+          name: `${source.name ?? source.source_name ?? `Phrase ${source.id}`} (${track.name})`,
+          instrument_id: instrumentId,
+          canvas_position: { x: (canvasIndex % 4) * 240, y: Math.floor(canvasIndex / 4) * 160 },
+        });
+        canvasIndex++;
+        return { ...clip, pattern_id: id, loop_unit_beats: source.length_beats };
+      }
+      while (existingIds.has(phraseId)) phraseId++;
+      const id = phraseId++;
+      existingIds.add(id);
+      const phraseLength = clip.loop
+        ? legacyLoopUnit(clip, beatsPerBar(session))
+        : Math.max(0.25, clip.length_bars * beatsPerBar(session));
+      patterns.push({
+        id,
+        name: clip.name ?? `Phrase ${id}`,
+        notes: clip.notes,
+        length_beats: phraseLength,
+        instrument_id: instrumentForTrack.get(track.id),
+        canvas_position: { x: (canvasIndex % 4) * 240, y: Math.floor(canvasIndex / 4) * 160 },
+        ...(clip.audio == null ? {} : { audio: clip.audio }),
+      });
+      canvasIndex++;
+      return { ...clip, pattern_id: id, loop_unit_beats: phraseLength };
+    }),
+  }));
+
+  // Fill phrase-only fields on old shared patterns from their first placement.
+  patterns = patterns.map((pattern, index) => {
+    const owner = tracks.find((track) => track.clips.some((clip) => clip.pattern_id === pattern.id));
+    const placement = owner?.clips.find((clip) => clip.pattern_id === pattern.id);
+    return {
+      ...pattern,
+      name: pattern.name ?? pattern.source_name ?? `Phrase ${pattern.id}`,
+      instrument_id: pattern.instrument_id ?? (owner ? instrumentForTrack.get(owner.id) : undefined),
+      canvas_position: pattern.canvas_position ?? { x: (index % 4) * 240, y: Math.floor(index / 4) * 160 },
+      audio: pattern.audio ?? placement?.audio,
+    };
+  });
+  return { ...session, instruments, patterns, tracks };
+}
+
+export function getPhraseInstrument(
+  session: Session,
+  phraseId: number,
+): InstrumentDefinition | undefined {
+  const instrumentId = session.patterns?.find(({ id }) => id === phraseId)?.instrument_id;
+  return session.instruments?.find(({ id }) => id === instrumentId);
+}
+
+export function updateInstrumentDefinition(
+  session: Session,
+  instrumentId: number,
+  changes: Partial<Pick<InstrumentDefinition, "name" | "expression" | "kind">>,
+): Session {
+  let changed = false;
+  const instruments = (session.instruments ?? []).map((instrument) => {
+    if (instrument.id !== instrumentId) return instrument;
+    changed = true;
+    return { ...instrument, ...changes };
+  });
+  return changed ? { ...session, instruments } : session;
+}
+
+export function movePhrase(
+  session: Session,
+  phraseId: number,
+  canvasPosition: CanvasPosition,
+): Session {
+  let changed = false;
+  const patterns = (session.patterns ?? []).map((phrase) => {
+    if (phrase.id !== phraseId) return phrase;
+    changed = true;
+    return { ...phrase, canvas_position: canvasPosition };
+  });
+  return changed ? { ...session, patterns } : session;
+}
+
+export function createOrReuseInstrument(
+  session: Session,
+  input: Omit<InstrumentDefinition, "id">,
+  options: { reuseIdenticalExpression?: boolean } = {},
+): { session: Session; instrumentId: number; reused: boolean } {
+  const instruments = session.instruments ?? [];
+  const found = options.reuseIdenticalExpression === false
+    ? undefined
+    : instruments.find((instrument) => instrument.expression === input.expression);
+  if (found) return { session, instrumentId: found.id, reused: true };
+  const instrument = { ...input, id: nextId(instruments.map(({ id }) => id)) };
+  return {
+    session: { ...session, instruments: [...instruments, instrument] },
+    instrumentId: instrument.id,
+    reused: false,
+  };
+}
+
+export function createPhrase(
+  session: Session,
+  input: {
+    name?: string;
+    instrumentId?: number;
+    canvasPosition: CanvasPosition;
+    notes?: Note[];
+    lengthBeats?: number;
+    audio?: string;
+  },
+): { session: Session; phraseId: number } {
+  const patterns = session.patterns ?? [];
+  const phraseId = nextId(patterns.map(({ id }) => id));
+  const phrase: Pattern = {
+    id: phraseId,
+    name: input.name ?? `Phrase ${phraseId}`,
+    notes: input.notes ?? [],
+    length_beats: Math.max(0.25, input.lengthBeats ?? beatsPerBar(session)),
+    instrument_id: input.instrumentId,
+    canvas_position: input.canvasPosition,
+    audio: input.audio,
+  };
+  return { session: { ...session, patterns: [...patterns, phrase] }, phraseId };
+}
+
+export function updatePhraseNotes(session: Session, phraseId: number, notes: Note[]): Session {
+  const patterns = (session.patterns ?? []).map((phrase) =>
+    phrase.id === phraseId ? { ...phrase, notes } : phrase,
+  );
+  const tracks = session.tracks.map((track) => ({
+    ...track,
+    clips: track.clips.map((clip) =>
+      clip.pattern_id === phraseId ? { ...clip, notes } : clip,
+    ),
+  }));
+  return { ...session, patterns, tracks };
+}
+
+export function assignPhraseInstrument(
+  session: Session,
+  phraseId: number,
+  instrumentId: number,
+): { session: Session; compatibility: InstrumentCompatibility } {
+  const phrase = session.patterns?.find(({ id }) => id === phraseId);
+  const instrument = session.instruments?.find(({ id }) => id === instrumentId);
+  if (!phrase || !instrument || phrase.audio != null) return { session, compatibility: "unavailable" };
+  const compatibility: InstrumentCompatibility = instrument.kind === "drums" ? "soft" : "compatible";
+  return {
+    session: {
+      ...session,
+      patterns: session.patterns!.map((candidate) =>
+        candidate.id === phraseId ? { ...candidate, instrument_id: instrumentId } : candidate,
+      ),
+    },
+    compatibility,
+  };
+}
+
+export function createPrivateInstrumentVariation(
+  session: Session,
+  phraseId: number,
+  changes: Partial<Pick<InstrumentDefinition, "name" | "expression" | "kind">> = {},
+): { session: Session; instrumentId?: number } {
+  const phrase = session.patterns?.find(({ id }) => id === phraseId);
+  const source = session.instruments?.find(({ id }) => id === phrase?.instrument_id);
+  if (!phrase || !source || phrase.audio != null) return { session };
+  const instrumentId = nextId((session.instruments ?? []).map(({ id }) => id));
+  const instrument = { ...source, ...changes, id: instrumentId, name: changes.name ?? `${source.name} variation` };
+  return {
+    session: {
+      ...session,
+      instruments: [...(session.instruments ?? []), instrument],
+      patterns: session.patterns!.map((candidate) =>
+        candidate.id === phraseId ? { ...candidate, instrument_id: instrumentId } : candidate,
+      ),
+    },
+    instrumentId,
+  };
+}
+
+export function createPhraseVariation(
+  session: Session,
+  phraseId: number,
+  changes: { name?: string; canvasPosition?: CanvasPosition } = {},
+): { session: Session; phraseId?: number } {
+  const source = session.patterns?.find(({ id }) => id === phraseId);
+  if (!source) return { session };
+  const id = nextId(session.patterns!.map((phrase) => phrase.id));
+  const position = changes.canvasPosition ?? {
+    x: (source.canvas_position?.x ?? 0) + 40,
+    y: (source.canvas_position?.y ?? 0) + 40,
+  };
+  const phrase = { ...source, id, name: changes.name ?? `${source.name ?? `Phrase ${source.id}`} variation`, canvas_position: position, notes: source.notes.map((note) => ({ ...note })) };
+  return { session: { ...session, patterns: [...session.patterns!, phrase] }, phraseId: id };
+}
+
+export function placePhrase(
+  session: Session,
+  phraseId: number,
+  options: { trackId?: number; startBars?: number; lengthBars?: number } = {},
+): { session: Session; trackId?: number; clipId?: number } {
+  const phrase = session.patterns?.find(({ id }) => id === phraseId);
+  if (!phrase) return { session };
+  const instrument = session.instruments?.find(({ id }) => id === phrase.instrument_id);
+  let trackId = options.trackId;
+  let tracks = session.tracks;
+  if (trackId == null) {
+    trackId = nextId(tracks.map(({ id }) => id));
+    tracks = [...tracks, {
+      id: trackId,
+      name: phrase.name ?? `Track ${trackId}`,
+      instrument: instrument?.expression ?? "sine(@pitch)",
+      drum_view: instrument?.kind === "drums" || undefined,
+      clips: [],
+    }];
+  }
+  if (!tracks.some(({ id }) => id === trackId)) return { session };
+  const clipId = nextId(tracks.flatMap((track) => track.clips.map(({ id }) => id)));
+  const clip: Clip = {
+    id: clipId,
+    pattern_id: phraseId,
+    loop_unit_beats: phrase.length_beats,
+    name: phrase.name,
+    start_bars: Math.max(0, options.startBars ?? 0),
+    length_bars: Math.max(0.25 / beatsPerBar(session), options.lengthBars ?? phrase.length_beats / beatsPerBar(session)),
+    notes: phrase.notes,
+    audio: phrase.audio,
+  };
+  tracks = tracks.map((track) => track.id === trackId ? { ...track, clips: [...track.clips, clip] } : track);
+  return { session: { ...session, tracks }, trackId, clipId };
+}
+
+/** Alt-drag semantics: duplicate only the placement; retain its phrase link. */
+export function duplicatePlacement(
+  session: Session,
+  clipId: number,
+  options: { trackId?: number; startBars?: number } = {},
+): { session: Session; clipId?: number } {
+  const sourceTrack = session.tracks.find((track) => track.clips.some((clip) => clip.id === clipId));
+  const source = sourceTrack?.clips.find((clip) => clip.id === clipId);
+  const targetId = options.trackId ?? sourceTrack?.id;
+  if (!source || targetId == null || !session.tracks.some(({ id }) => id === targetId)) return { session };
+  const id = nextId(session.tracks.flatMap((track) => track.clips.map((clip) => clip.id)));
+  const copy = { ...source, id, start_bars: Math.max(0, options.startBars ?? source.start_bars) };
+  const tracks = session.tracks.map((track) => track.id === targetId ? { ...track, clips: [...track.clips, copy] } : track);
+  return { session: { ...session, tracks }, clipId: id };
+}
+
+export function siblingPlacements(session: Session, clipOrPhraseId: number): PlacementRef[] {
+  const selected = session.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipOrPhraseId);
+  const phraseId = selected?.pattern_id ?? clipOrPhraseId;
+  return session.tracks.flatMap((track) =>
+    track.clips.filter((clip) => clip.pattern_id === phraseId).map((clip) => ({ trackId: track.id, clip })),
+  );
+}

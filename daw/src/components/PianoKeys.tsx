@@ -19,6 +19,7 @@ interface Props {
   minPitch: number;
   maxPitch: number;
   rowHeight: number;
+  heightForPitch?: (pitch: number) => number;
   width: number;
   highlightedPitch?: number | null;
   /** Root pitch class (0..11) of the active scale, or null for chromatic. */
@@ -100,7 +101,7 @@ export default function PianoKeys(props: Props): JSX.Element {
                 "border-b-(--color-border-strong)": isC,
                 "opacity-40": out && !highlighted && !hasDrum && !playing,
               }}
-              style={{ height: `${props.rowHeight}px` }}
+              style={{ height: `${props.heightForPitch?.(p) ?? props.rowHeight}px` }}
             >
               <span classList={{ "font-semibold": isC || root || hasDrum || playing }}>
                 {drumLabel ?? midiToName(p)}

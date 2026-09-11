@@ -6,7 +6,7 @@ import { showToast } from "./toasts";
 /** A voice's sounding parameters. A bare number is shorthand for a centred
  * voice at that velocity; the object form also carries per-note pan. */
 export type VoiceParams = number | { velocity: number; pan?: number };
-export type PreviewContent = "notes" | "audio";
+export type PreviewContent = "notes" | "audio" | "phrase";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -50,10 +50,10 @@ function preparationKey(
   trackId: number,
   content: PreviewContent,
 ): string {
-  if (content === "audio") {
+  if (content !== "notes") {
     // Audio regions autoplay when their graph is published. They must prepare
     // again even for the same candidate after Cancel or natural completion.
-    return `audio:${trackId}:${JSON.stringify(session)}`;
+    return `${content}:${trackId}:${JSON.stringify(session)}`;
   }
   const soundSession = {
     ...session,

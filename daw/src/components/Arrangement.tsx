@@ -1,8 +1,9 @@
-import { For, Show, createEffect, createMemo, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, onMount, onCleanup, type JSX } from "solid-js";
 import type { AutoPoint, EffectSpec, Marker, Section, Session, TempoChange, Track, WavPeaks } from "../types";
 import { sessionLengthBeats } from "../types";
-import { SNAP_OPTIONS } from "../snap";
+import { SNAP_OPTIONS, snapToGrid } from "../snap";
 import Ruler from "./Ruler";
+import UiIcon from "./UiIcon";
 import TrackHeader from "./TrackHeader";
 import GroupHeader from "./GroupHeader";
 import TrackLane from "./TrackLane";
@@ -18,11 +19,11 @@ const TRACK_COLORS = [
   "var(--color-track-6)",
 ];
 
-const TRACK_HEIGHT = 100;
+const TRACK_HEIGHT = 88;
 const COLLAPSED_TRACK_HEIGHT = 28; // mini-view: just name + M/S
 const MIN_TRACK_HEIGHT = 60; // drag-resize floor (above which the controls still fit)
 const MAX_TRACK_HEIGHT = 400;
-const TRACK_HEADER_WIDTH = 200;
+const TRACK_HEADER_WIDTH = 208;
 const RULER_HEIGHT = 32;
 const MIN_BARS = 8;
 
@@ -48,6 +49,10 @@ interface Props {
    *  before the per-track stem analysis runs. */
   trackLevel: (trackId: number) => number;
   selectedClipIds: ReadonlySet<number>;
+  /** Phrase focused on the musical canvas; linked clips receive a quiet ring. */
+  selectedPhraseId?: number | null;
+  focusedClipId?: number | null;
+  onBeginMixEdit?: () => void;
   selectedTrackIds: ReadonlySet<number>;
   loopRegion: [number, number] | null;
   loopEnabled: boolean;
@@ -196,7 +201,9 @@ interface Props {
   clipDragDeltaBars: number | null;
   /** Live vertical move-drag delta in tracks (signed). */
   clipDragDeltaTracks: number | null;
-  onClipMoveStart: (anchorClipId: number) => void;
+  onClipMoveStart: (anchorClipId: number, copy?: boolean) => void;
+  /** Place a linked phrase instance. An undefined track creates a new lane. */
+  onPlacePhrase?: (phraseId: number, trackId: number | undefined, startBars: number) => void;
   onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean, dyPx: number) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
@@ -288,14 +295,75 @@ export default function Arrangement(props: Props): JSX.Element {
     }
   });
 
-  function onWheel(e: WheelEvent) {
-    if (!(e.ctrlKey || e.metaKey)) return; // browser handles plain scroll
-    e.preventDefault();
-    // Wheel up → zoom in (factor > 1); wheel down → zoom out. Pick a soft
-    // step so a single notch isn't jarring.
-    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+  createEffect(() => {
+    const id = props.focusedClipId;
+    if (id == null) return;
+    requestAnimationFrame(() => {
+      if (!scrollEl) return;
+      const clip = scrollEl.querySelector<HTMLElement>(`[data-clip-id="${id}"]`);
+      if (!clip) return;
+      const bounds = scrollEl.getBoundingClientRect();
+      const note = clip.getBoundingClientRect();
+      const delta = note.bottom > bounds.bottom - 12 ? note.bottom - bounds.bottom + 12
+        : note.top < bounds.top + RULER_HEIGHT ? note.top - bounds.top - RULER_HEIGHT : 0;
+      if (delta) scrollEl.scrollTop += delta;
+    });
+  });
+
+  let zoomFrame = 0;
+  let zoomAnchor: { beat: number; x: number } | null = null;
+  onCleanup(() => cancelAnimationFrame(zoomFrame));
+  function zoomAt(factor: number, clientX: number) {
+    if (!scrollEl) return;
+    const x = Math.max(0, clientX - scrollEl.getBoundingClientRect().left - TRACK_HEADER_WIDTH);
+    const beat = zoomAnchor
+      ? zoomAnchor.beat + (x - zoomAnchor.x) / props.pixelsPerBeat
+      : (scrollEl.scrollLeft + x) / props.pixelsPerBeat;
+    zoomAnchor = { beat, x };
     props.onZoomBy(factor);
+    cancelAnimationFrame(zoomFrame);
+    zoomFrame = requestAnimationFrame(() => {
+      if (scrollEl) scrollEl.scrollLeft = Math.max(0, beat * props.pixelsPerBeat - x);
+      zoomAnchor = null;
+    });
   }
+
+  function onWheel(e: WheelEvent) {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    const clip = (e.target as Element).closest<HTMLElement>("[data-clip-id]");
+    if (clip && e.deltaY < 0 && props.pixelsPerBeat >= 128) {
+      props.onOpenClip(Number(clip.dataset.clipId));
+      return;
+    }
+    zoomAt(Math.exp(-Math.max(-100, Math.min(100, e.deltaY)) * 0.008), e.clientX);
+  }
+
+  onMount(() => {
+    const el = scrollEl;
+    if (!el) return;
+    let lastScale = 1;
+    let gestureClip: number | null = null;
+    const start = (event: Event) => {
+      event.preventDefault(); lastScale = 1;
+      const point = event as Event & { clientX?: number; clientY?: number };
+      const hit = el.ownerDocument.elementFromPoint(point.clientX ?? 0, point.clientY ?? 0)?.closest<HTMLElement>("[data-clip-id]");
+      gestureClip = hit && el.contains(hit) ? Number(hit.dataset.clipId) : null;
+    };
+    const change = (event: Event) => {
+      event.preventDefault();
+      const gesture = event as Event & { scale?: number; clientX?: number };
+      if (!gesture.scale || gesture.scale <= 0) return;
+      if (gestureClip !== null && gesture.scale > lastScale && props.pixelsPerBeat >= 128) {
+        props.onOpenClip(gestureClip); gestureClip = null; lastScale = gesture.scale; return;
+      }
+      zoomAt(gesture.scale / lastScale, gesture.clientX ?? el.getBoundingClientRect().left + el.clientWidth / 2);
+      lastScale = gesture.scale;
+    };
+    el.addEventListener("gesturestart", start);
+    el.addEventListener("gesturechange", change);
+    onCleanup(() => { el.removeEventListener("gesturestart", start); el.removeEventListener("gesturechange", change); });
+  });
 
   // Middle-click drag panning — the "hand tool" gesture FL Studio / Bitwig /
   // Reaper all share. The pointer locks to the down-position and drag motion
@@ -342,19 +410,22 @@ export default function Arrangement(props: Props): JSX.Element {
             class="shrink-0 sticky left-0 z-10 bg-(--color-surface) border-r border-(--color-border) flex items-center gap-1.5 px-2.5"
             style={{ width: `${TRACK_HEADER_WIDTH}px`, height: `${RULER_HEIGHT}px` }}
           >
-            <span class="text-[10px] uppercase tracking-wider text-(--color-text-muted) font-mono">
-              Snap
-            </span>
+            <UiIcon name="grid" size={13} class="text-(--color-text-muted)" />
             <select
               class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-xs font-mono text-(--color-text) outline-none focus:border-(--color-accent)"
               value={props.clipSnapBars}
               onChange={(e) => props.onChangeSnap(Number(e.currentTarget.value))}
-              title="snap clips to this grid"
+              title="Snap clips to grid" aria-label="Clip snap"
             >
               <For each={SNAP_OPTIONS}>
                 {(o) => <option value={o.value}>{o.label}</option>}
               </For>
             </select>
+            <button class="grid h-6 w-6 shrink-0 place-items-center rounded text-(--color-text-muted) hover:bg-white/5 hover:text-(--color-text)" aria-label="Fit song" title="Fit song" onClick={() => {
+              if (!scrollEl) return;
+              props.onZoomBy(Math.max(1, scrollEl.clientWidth - TRACK_HEADER_WIDTH - 24) / Math.max(1, sessionLengthBeats(props.session) * props.pixelsPerBeat));
+              scrollEl.scrollLeft = 0;
+            }}><UiIcon name="expand" size={14} /></button>
             {(() => {
               const mutedCount = props.session.tracks.filter((t) => !t.is_group && t.muted).length;
               return (
@@ -372,7 +443,7 @@ export default function Arrangement(props: Props): JSX.Element {
                       : `hide ${mutedCount} muted track${mutedCount === 1 ? "" : "s"} from the arrangement view`
                   }
                 >
-                  <span>{props.hideMutedTracks ? "👁" : "𝙼"}</span>
+                  <UiIcon name="mute" size={13} />
                   <Show when={mutedCount > 0}>
                     <span class="font-mono tabular text-[9px]">{mutedCount}</span>
                   </Show>
@@ -384,7 +455,7 @@ export default function Arrangement(props: Props): JSX.Element {
               onClick={() => props.onSetAllCollapsed(props.session.tracks.some((t) => !t.collapsed))}
               title={props.session.tracks.some((t) => !t.collapsed) ? "collapse all tracks" : "expand all tracks"}
             >
-              {props.session.tracks.some((t) => !t.collapsed) ? "⊟" : "⊞"}
+              <UiIcon name="expand" size={13} />
             </button>
           </div>
           <Ruler
@@ -417,112 +488,129 @@ export default function Arrangement(props: Props): JSX.Element {
           />
         </div>
 
-        <For each={displayOrder().tracks}>
-          {(track) => {
-            const arrIdx = () => props.session.tracks.indexOf(track);
-            const depth = () => (displayOrder().childIds.has(track.id) ? 1 : 0);
+        <For each={displayOrder().tracks.map((track) => track.id)}>
+          {(trackId) => {
+            const initialTrack = props.session.tracks.find((track) => track.id === trackId)!;
+            const track = createMemo(() => props.session.tracks.find((track) => track.id === trackId) ?? initialTrack);
+            const arrIdx = () => props.session.tracks.indexOf(track());
+            const depth = () => (displayOrder().childIds.has(track().id) ? 1 : 0);
             // Track index, 1-based, counting only non-folder tracks (folders
             // get null and render as ▣ instead of a number).
             const trackNumber = (): number | null => {
-              if (track.is_group) return null;
+              if (track().is_group) return null;
               let n = 0;
               for (const t of props.session.tracks) {
                 if (t.is_group) continue;
                 n++;
-                if (t.id === track.id) return n;
+                if (t.id === track().id) return n;
               }
               return null;
             };
             return (
               <div class="flex">
                 <Show
-                  when={track.is_group}
+                  when={track().is_group}
                   fallback={
                     <>
                       <TrackHeader
-                        track={track}
+                        onBeginEdit={props.onBeginMixEdit}
+                        track={track()}
+                        soundLabel={(() => {
+                          const ids = [...new Set(track().clips.flatMap((clip) => {
+                            const phrase = props.session.patterns?.find(({ id }) => id === clip.pattern_id);
+                            return phrase?.instrument_id == null ? [] : [phrase.instrument_id];
+                          }))];
+                          if (ids.length === 0) return undefined;
+                          if (ids.length > 1) return `${ids.length} sounds`;
+                          return props.session.instruments?.find(({ id }) => id === ids[0])?.name;
+                        })()}
                         index={arrIdx()}
                         isLast={arrIdx() === props.session.tracks.length - 1}
                         depth={depth()}
-                        dimmed={trackDimmed(track)}
+                        dimmed={trackDimmed(track())}
                         trackColor={trackColor(arrIdx())}
-                        meterLevel={() => meterLevel(track)}
+                        meterLevel={() => meterLevel(track())}
                         playing={props.isPlaying}
                         width={TRACK_HEADER_WIDTH}
-                        height={trackRowHeight(track)}
-                        selected={props.selectedTrackIds.has(track.id)}
+                        height={trackRowHeight(track())}
+                        selected={props.selectedTrackIds.has(track().id)}
                         selectedCount={props.selectedTrackIds.size}
-                        onSelect={(additive, toggle) => props.onSelectTrack(track.id, additive, toggle)}
+                        onSelect={(additive, toggle) => props.onSelectTrack(track().id, additive, toggle)}
                         onBulkRemove={props.onRemoveSelectedTracks}
                         onBulkDuplicate={props.onDuplicateSelectedTracks}
-                        onRename={(name) => props.onRenameTrack(track.id, name)}
-                        onChangeInstrument={(inst) => props.onChangeInstrument(track.id, inst)}
-                        onToggleMute={() => props.onToggleMute(track.id)}
-                        onToggleSolo={(exclusive) => props.onToggleSolo(track.id, exclusive)}
-                        onOpenLibrary={() => props.onOpenLibrary(track.id)}
-                        onLoadSample={() => props.onLoadSample(track.id)}
-                        onAddAudioClip={() => props.onAddAudioClip(track.id)}
-                        recordArmed={props.armedTrackId === track.id}
-                        onToggleRecordArm={() => props.onToggleRecordArm(track.id)}
-                        onOpenEffectRack={() => props.onOpenEffectRack(track.id)}
-                        onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
-                        onChangePan={(p) => props.onChangePan(track.id, p)}
-                        onChangeTranspose={(st) => props.onChangeTranspose(track.id, st)}
-                        onChangeColor={(c) => props.onChangeTrackColor(track.id, c)}
-                        onToggleCollapse={() => props.onToggleTrackCollapse(track.id)}
-                        onResize={(h) => props.onResizeTrack(track.id, h)}
-                        onToggleLock={() => props.onToggleTrackLock(track.id)}
-                        onMoveUp={() => props.onMoveTrack(track.id, -1)}
-                        onMoveDown={() => props.onMoveTrack(track.id, 1)}
-                        onDuplicate={() => props.onDuplicateTrack(track.id)}
-                        onInsertAbove={() => props.onInsertTrack(track.id, "above")}
-                        onInsertBelow={() => props.onInsertTrack(track.id, "below")}
-                        onIsolate={() => props.onIsolateTrack(track.id)}
-                        onBounceTrack={() => props.onBounceTrack(track.id)}
-                        onRemove={() => props.onRemoveTrack(track.id)}
-                        onGroup={() => props.onGroupTrack(track.id)}
-                        onRemoveFromGroup={() => props.onRemoveFromGroup(track.id)}
-                        onSetAutomationView={(param) => props.onSetAutomationView(track.id, param)}
-                        automationView={track.automation_view}
-                        onChangeDelay={(b) => props.onChangeTrackDelay(track.id, b)}
-                        onChangeSwing={(s) => props.onChangeTrackSwing(track.id, s)}
+                        onRename={(name) => props.onRenameTrack(track().id, name)}
+                        onChangeInstrument={(inst) => props.onChangeInstrument(track().id, inst)}
+                        onToggleMute={() => props.onToggleMute(track().id)}
+                        onToggleSolo={(exclusive) => props.onToggleSolo(track().id, exclusive)}
+                        onOpenLibrary={() => props.onOpenLibrary(track().id)}
+                        onLoadSample={() => props.onLoadSample(track().id)}
+                        onAddAudioClip={() => props.onAddAudioClip(track().id)}
+                        recordArmed={props.armedTrackId === track().id}
+                        onToggleRecordArm={() => props.onToggleRecordArm(track().id)}
+                        onOpenEffectRack={() => props.onOpenEffectRack(track().id)}
+                        onChangeVolume={(v) => props.onChangeVolume(track().id, v)}
+                        onChangePan={(p) => props.onChangePan(track().id, p)}
+                        onChangeTranspose={(st) => props.onChangeTranspose(track().id, st)}
+                        onChangeColor={(c) => props.onChangeTrackColor(track().id, c)}
+                        onToggleCollapse={() => props.onToggleTrackCollapse(track().id)}
+                        onResize={(h) => props.onResizeTrack(track().id, h)}
+                        onToggleLock={() => props.onToggleTrackLock(track().id)}
+                        onMoveUp={() => props.onMoveTrack(track().id, -1)}
+                        onMoveDown={() => props.onMoveTrack(track().id, 1)}
+                        onDuplicate={() => props.onDuplicateTrack(track().id)}
+                        onInsertAbove={() => props.onInsertTrack(track().id, "above")}
+                        onInsertBelow={() => props.onInsertTrack(track().id, "below")}
+                        onIsolate={() => props.onIsolateTrack(track().id)}
+                        onBounceTrack={() => props.onBounceTrack(track().id)}
+                        onRemove={() => props.onRemoveTrack(track().id)}
+                        onGroup={() => props.onGroupTrack(track().id)}
+                        onRemoveFromGroup={() => props.onRemoveFromGroup(track().id)}
+                        onSetAutomationView={(param) => props.onSetAutomationView(track().id, param)}
+                        automationView={track().automation_view}
+                        onChangeDelay={(b) => props.onChangeTrackDelay(track().id, b)}
+                        onChangeSwing={(s) => props.onChangeTrackSwing(track().id, s)}
                         sessionSwing={props.sessionSwing}
                         bpm={props.bpm}
-                        onDropInstrument={(expr) => props.onDropInstrument(track.id, expr)}
-                        onDropEffect={(kind) => props.onDropEffect(track.id, kind)}
-                        onDropEffectChain={(json) => props.onDropEffectChain(track.id, json)}
-                        onSaveAsPreset={() => props.onSaveTrackInstrumentAsPreset(track.id)}
-                        onSaveChainAsPreset={() => props.onSaveTrackChainAsPreset(track.id)}
+                        onDropInstrument={(expr) => props.onDropInstrument(track().id, expr)}
+                        onDropEffect={(kind) => props.onDropEffect(track().id, kind)}
+                        onDropEffectChain={(json) => props.onDropEffectChain(track().id, json)}
+                        onSaveAsPreset={() => props.onSaveTrackInstrumentAsPreset(track().id)}
+                        onSaveChainAsPreset={() => props.onSaveTrackChainAsPreset(track().id)}
                         userEffectChains={props.userEffectChains}
-                        onAppendEffectChain={(chain) => props.onAppendEffectChain(track.id, chain)}
-                        onResetTrack={() => props.onResetTrack(track.id)}
-                        onToggleSoloDefeat={() => props.onToggleSoloDefeat(track.id)}
-                        onToggleFxBypass={() => props.onToggleFxBypass(track.id)}
-                        onToggleDrumView={() => props.onToggleDrumView(track.id)}
-                        onSelectAllClipsOnTrack={() => props.onSelectAllClipsOnTrack(track.id)}
-                        mutedClipCount={track.clips.filter((c) => !!c.muted).length}
-                        onUnmuteAllClipsOnTrack={() => props.onUnmuteAllClipsOnTrack(track.id)}
-                        onClearAllClipsOnTrack={() => props.onClearAllClipsOnTrack(track.id)}
-                        onDuplicateAsTemplate={() => props.onDuplicateTrackAsTemplate(track.id)}
+                        onAppendEffectChain={(chain) => props.onAppendEffectChain(track().id, chain)}
+                        onResetTrack={() => props.onResetTrack(track().id)}
+                        onToggleSoloDefeat={() => props.onToggleSoloDefeat(track().id)}
+                        onToggleFxBypass={() => props.onToggleFxBypass(track().id)}
+                        onToggleDrumView={() => props.onToggleDrumView(track().id)}
+                        onSelectAllClipsOnTrack={() => props.onSelectAllClipsOnTrack(track().id)}
+                        mutedClipCount={track().clips.filter((c) => !!c.muted).length}
+                        onUnmuteAllClipsOnTrack={() => props.onUnmuteAllClipsOnTrack(track().id)}
+                        onClearAllClipsOnTrack={() => props.onClearAllClipsOnTrack(track().id)}
+                        onDuplicateAsTemplate={() => props.onDuplicateTrackAsTemplate(track().id)}
                         trackNumber={trackNumber()}
-                        onChangeNotes={(notes) => props.onChangeTrackNotes(track.id, notes)}
-                        onChangeIcon={(icon) => props.onChangeTrackIcon(track.id, icon)}
+                        onChangeNotes={(notes) => props.onChangeTrackNotes(track().id, notes)}
+                        onChangeIcon={(icon) => props.onChangeTrackIcon(track().id, icon)}
                       />
                       <TrackLane
-                        track={track}
+                        track={track()}
                         trackColor={trackColor(arrIdx())}
-                        height={trackRowHeight(track)}
-                        dimmed={trackDimmed(track)}
+                        height={trackRowHeight(track())}
+                        dimmed={trackDimmed(track())}
                         totalBars={totalBars()}
                         beatsPerBar={beatsPerBar()}
                         pixelsPerBeat={props.pixelsPerBeat}
                         selectedClipIds={props.selectedClipIds}
+                        selectedPhraseId={props.selectedPhraseId}
                         clipSnapBars={props.clipSnapBars}
                         clipDragDeltaBars={props.clipDragDeltaBars}
                         clipDragDeltaTracks={props.clipDragDeltaTracks}
                         rowPitchPx={TRACK_HEIGHT}
                         onSelectClip={props.onSelectClip}
                         onOpenClip={props.onOpenClip}
+                        onDropInstrument={(expression) => props.onDropInstrument(track().id, expression)}
+                        onDropEffect={(kind) => props.onDropEffect(track().id, kind)}
+                        onDropEffectChain={(json) => props.onDropEffectChain(track().id, json)}
+                        onPlacePhrase={props.onPlacePhrase}
                         onToggleClipMute={props.onToggleClipMute}
                         onToggleClipLoop={props.onToggleClipLoop}
                         onClipContextMenu={props.onClipContextMenu}
@@ -533,15 +621,15 @@ export default function Arrangement(props: Props): JSX.Element {
                         onClipMoveEnd={props.onClipMoveEnd}
                         onResizeClip={props.onResizeClip}
                         onResizeClipLeft={props.onResizeClipLeft}
-                        onChangeAutomation={(param, pts) => props.onChangeAutomation(track.id, param, pts)}
-                        onSetAutomationView={(param) => props.onSetAutomationView(track.id, param)}
+                        onChangeAutomation={(param, pts) => props.onChangeAutomation(track().id, param, pts)}
+                        onSetAutomationView={(param) => props.onSetAutomationView(track().id, param)}
                         onDropPattern={props.onDropPattern}
                         playheadBars={
                           props.isPlaying
                             ? props.positionBeats / beatsPerBar()
                             : null
                         }
-                        samplePeaks={props.samplePeaks?.(track.id)}
+                        samplePeaks={props.samplePeaks?.(track().id)}
                         clipPeaks={props.clipPeaks}
                         clipWindow={props.clipWindow}
                       />
@@ -549,33 +637,33 @@ export default function Arrangement(props: Props): JSX.Element {
                   }
                 >
                   <GroupHeader
-                    track={track}
-                    color={track.color ?? trackColor(arrIdx())}
+                    track={track()}
+                    color={track().color ?? trackColor(arrIdx())}
                     width={TRACK_HEADER_WIDTH}
                     height={COLLAPSED_TRACK_HEIGHT}
-                    childCount={childCountOf(track.id)}
-                    dimmed={trackDimmed(track)}
-                    meterLevel={() => meterLevel(track)}
+                    childCount={childCountOf(track().id)}
+                    dimmed={trackDimmed(track())}
+                    meterLevel={() => meterLevel(track())}
                     playing={props.isPlaying}
-                    selected={props.selectedTrackIds.has(track.id)}
-                    onSelect={(additive, toggle) => props.onSelectTrack(track.id, additive, toggle)}
-                    onToggleCollapse={() => props.onToggleTrackCollapse(track.id)}
-                    onRename={(name) => props.onRenameTrack(track.id, name)}
-                    onToggleMute={() => props.onToggleMute(track.id)}
-                    onToggleSolo={() => props.onToggleSolo(track.id)}
-                    onChangeVolume={(v) => props.onChangeVolume(track.id, v)}
-                    onChangeColor={(c) => props.onChangeTrackColor(track.id, c)}
-                    onUngroup={() => props.onUngroup(track.id)}
-                    onAddTrack={() => props.onAddTrackToGroup(track.id)}
-                    onRemove={() => props.onRemoveTrack(track.id)}
+                    selected={props.selectedTrackIds.has(track().id)}
+                    onSelect={(additive, toggle) => props.onSelectTrack(track().id, additive, toggle)}
+                    onToggleCollapse={() => props.onToggleTrackCollapse(track().id)}
+                    onRename={(name) => props.onRenameTrack(track().id, name)}
+                    onToggleMute={() => props.onToggleMute(track().id)}
+                    onToggleSolo={() => props.onToggleSolo(track().id)}
+                    onChangeVolume={(v) => props.onChangeVolume(track().id, v)}
+                    onChangeColor={(c) => props.onChangeTrackColor(track().id, c)}
+                    onUngroup={() => props.onUngroup(track().id)}
+                    onAddTrack={() => props.onAddTrackToGroup(track().id)}
+                    onRemove={() => props.onRemoveTrack(track().id)}
                   />
                   <div
                     class="bg-(--color-panel)/40 border-b border-(--color-border) shrink-0 transition-opacity"
-                    classList={{ "opacity-50": trackDimmed(track) }}
+                    classList={{ "opacity-50": trackDimmed(track()) }}
                     style={{
                       width: `${totalBars() * beatsPerBar() * props.pixelsPerBeat}px`,
                       height: `${COLLAPSED_TRACK_HEIGHT}px`,
-                      "box-shadow": `inset 0 2px 0 ${track.color ?? trackColor(arrIdx())}33`,
+                      "box-shadow": `inset 0 2px 0 ${track().color ?? trackColor(arrIdx())}33`,
                     }}
                   />
                 </Show>
@@ -597,15 +685,27 @@ export default function Arrangement(props: Props): JSX.Element {
                 menuItem("Add sample track…", () => props.onAddSampleTrack(), { hint: "WAV" }),
               ]);
             }}
-            title="left-click to add empty track; right-click for options"
+            title="Add track · right-click for sample track" aria-label="Add track"
           >
-            + Add track
+            <UiIcon name="plus" size={20} />
           </button>
           <div
             class="bg-(--color-bg) shrink-0 relative"
+            data-arrangement-empty="true"
             style={{
               width: `${totalBars() * beatsPerBar() * props.pixelsPerBeat}px`,
               height: `${TRACK_HEIGHT}px`,
+            }}
+            onDragOver={(event) => {
+              if (event.dataTransfer?.types.includes("application/x-lovelace-phrase")) event.preventDefault();
+            }}
+            onDrop={(event) => {
+              const phraseId = Number(event.dataTransfer?.getData("application/x-lovelace-phrase"));
+              if (!phraseId) return;
+              event.preventDefault(); event.stopPropagation();
+              const rect = event.currentTarget.getBoundingClientRect();
+              const startBars = Math.max(0, (event.clientX - rect.left) / (beatsPerBar() * props.pixelsPerBeat));
+              props.onPlacePhrase?.(phraseId, undefined, snapToGrid(startBars, props.clipSnapBars));
             }}
           >
             {/* First-run empty-state hint — only shown when the session has

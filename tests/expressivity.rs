@@ -49,6 +49,114 @@ fn positive_crossing_hz(samples: &[f32], sample_rate: f64, start_sec: f64, end_s
 }
 
 #[test]
+fn note_points_bend_returns_to_pitch_and_restarts_at_each_note() {
+    for tempo in [60, 120] {
+        let source = format!(
+            r#"
+            synth s = sine(@pitch)
+            pattern base = {{ A4:1/2 |> bend(semitones: line {{ 0: 0, 0.2: 0, 0.3: 12, 0.6: 12, 0.7: 0, 1: 0 }}) }}
+            pattern p = base * 2
+            track t {{ s plays p }}
+            section sec {{ t }}
+            song so {{ ctx tempo = {tempo}; sec }}
+            play(so)
+        "#
+        );
+        let duration = 120.0 / tempo as f64;
+        let samples = render(&source, duration * 2.0);
+        for note in 0..2 {
+            let start = note as f64 * duration;
+            for (a, b, hz) in [
+                (0.07, 0.17, 440.0),
+                (0.36, 0.56, 880.0),
+                (0.78, 0.94, 440.0),
+            ] {
+                let actual = positive_crossing_hz(
+                    &samples,
+                    44100.0,
+                    start + a * duration,
+                    start + b * duration,
+                );
+                assert!(
+                    (actual - hz).abs() < 30.0,
+                    "tempo={tempo}, note={note}, progress={a}: expected {hz}Hz, got {actual}Hz"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn note_points_vibrato_and_tremolo_depth_can_peak_and_return_to_zero() {
+    let source = |expression: &str| {
+        format!(
+            r#"
+        synth s = sine(@pitch)
+        pattern p = {{ A4:1 {expression} }}
+        track t {{ s plays p }}
+        section sec {{ t }}
+        song so {{ ctx tempo = 120; sec }}
+        play(so)
+    "#
+        )
+    };
+    let dry = render(&source(""), 2.0);
+    let tremolo = render(
+        &source(
+            "|> tremolo(rate: 10hz, depth: line { 0: 0, 0.2: 0, 0.3: 1, 0.6: 1, 0.7: 0, 1: 0 })",
+        ),
+        2.0,
+    );
+    let vibrato = render(
+        &source(
+            "|> vibrato(rate: 5hz, cents: line { 0: 0, 0.2: 0, 0.3: 300, 0.6: 300, 0.7: 0, 1: 0 })",
+        ),
+        2.0,
+    );
+    for (a, b) in [(0.1, 0.35), (1.5, 1.9)] {
+        assert!(
+            (rms_window(&tremolo, 44100.0, a, b) / rms_window(&dry, 44100.0, a, b) - 1.0).abs()
+                < 0.02
+        );
+        assert!((positive_crossing_hz(&vibrato, 44100.0, a, b) - 440.0).abs() < 10.0);
+    }
+    assert!(rms_window(&tremolo, 44100.0, 0.7, 1.1) < rms_window(&dry, 44100.0, 0.7, 1.1) * 0.7);
+    let low = positive_crossing_hz(&vibrato, 44100.0, 0.735, 0.765);
+    let high = positive_crossing_hz(&vibrato, 44100.0, 0.835, 0.865);
+    assert!(
+        (high - low).abs() > 80.0,
+        "interior vibrato depth must modulate pitch: {low}Hz, {high}Hz"
+    );
+}
+
+#[test]
+fn note_points_combine_and_survive_parallel_pattern_cloning() {
+    let source = |pattern: &str| {
+        format!(
+            r#"
+        const shape = line {{ 0: 0, 0.4: 7, 1: 0 }}
+        synth s = sine(@pitch)
+        pattern p = {pattern}
+        track t {{ s plays p }}
+        section sec {{ t }}
+        song so {{ ctx tempo = 120; sec }}
+        play(so)
+    "#
+        )
+    };
+    let gesture = "|> bend(semitones: shape, curve: \"ease_in\") |> vibrato(rate: 5hz, cents: line { 0: 0, 0.5: 50, 1: 0 }) |> tremolo(rate: 7hz, depth: line { 0: 0.1, 0.5: 0.7, 1: 0 })";
+    let chord = render(&source(&format!("{{ [A4 E5]:1/2 {gesture} }}")), 1.0);
+    let parallel = render(
+        &source(&format!("{{ (A4:1/2 {gesture}) + (E5:1/2 {gesture}) }}")),
+        1.0,
+    );
+    assert_eq!(
+        chord, parallel,
+        "each cloned voice must retain all three point envelopes"
+    );
+}
+
+#[test]
 fn note_local_bend_rises_over_the_note_lifetime() {
     let source = r#"
         synth s = sine(@pitch)

@@ -1,7 +1,8 @@
-import { For, Show, type JSX } from "solid-js";
+import { For, Show, createSignal, type JSX } from "solid-js";
 import type { AutoPoint, Track, WavPeaks } from "../types";
 import { snapToGrid } from "../snap";
 import Clip from "./Clip";
+import UiIcon from "./UiIcon";
 import AutomationOverlay, { paramRange, type AutoRange } from "./AutomationOverlay";
 import { effectDef } from "../effects";
 
@@ -48,6 +49,7 @@ interface Props {
   beatsPerBar: number;
   pixelsPerBeat: number;
   selectedClipIds: ReadonlySet<number>;
+  selectedPhraseId?: number | null;
   /** Snap granularity in bars (0 = off). */
   clipSnapBars: number;
   /** Live arrangement move-drag offset (bars), or null when idle. */
@@ -59,13 +61,17 @@ interface Props {
   rowPitchPx: number;
   onSelectClip: (clipId: number, additive: boolean) => void;
   onOpenClip: (clipId: number) => void;
+  onDropInstrument?: (expression: string) => void;
+  onDropEffect?: (kind: string) => void;
+  onDropEffectChain?: (json: string) => void;
+  onPlacePhrase?: (phraseId: number, trackId: number, startBars: number) => void;
   onToggleClipMute: (clipId: number) => void;
   onToggleClipLoop: (clipId: number) => void;
   onClipContextMenu: (clipId: number, e: MouseEvent) => void;
   /** Right-click on empty lane space — `barsRaw` is the unsnapped click bar. */
   onLaneContextMenu: (trackId: number, barsRaw: number, e: MouseEvent) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
-  onClipMoveStart: (anchorClipId: number) => void;
+  onClipMoveStart: (anchorClipId: number, copy?: boolean) => void;
   onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean, dyPx: number) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
@@ -95,6 +101,28 @@ interface Props {
 }
 
 export default function TrackLane(props: Props): JSX.Element {
+  const [dropActive, setDropActive] = createSignal(false);
+  const [hoverBar, setHoverBar] = createSignal<number | null>(null);
+  const assetTypes = ["application/x-lovelace-instrument", "application/x-lovelace-effect", "application/x-lovelace-effect-chain", "application/x-lovelace-phrase"];
+  const acceptsAsset = (event: DragEvent) => assetTypes.some((type) => event.dataTransfer?.types.includes(type));
+  function dropAsset(event: DragEvent) {
+    setDropActive(false);
+    if (!acceptsAsset(event)) return;
+    event.preventDefault(); event.stopPropagation();
+    const data = event.dataTransfer!;
+    const instrument = data.getData(assetTypes[0]);
+    const effect = data.getData(assetTypes[1]);
+    const chain = data.getData(assetTypes[2]);
+    const phraseId = Number(data.getData(assetTypes[3]));
+    if (instrument) props.onDropInstrument?.(instrument);
+    else if (effect) props.onDropEffect?.(effect);
+    else if (chain) props.onDropEffectChain?.(chain);
+    else if (phraseId) {
+      const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+      const bars = Math.max(0, (event.clientX - rect.left) / (props.beatsPerBar * props.pixelsPerBeat));
+      props.onPlacePhrase?.(phraseId, props.track.id, snapToGrid(bars, props.clipSnapBars));
+    }
+  }
   const totalBeats = () => props.totalBars * props.beatsPerBar;
   const width = () => totalBeats() * props.pixelsPerBeat;
 
@@ -118,12 +146,27 @@ export default function TrackLane(props: Props): JSX.Element {
 
   return (
     <div
-      class="relative border-b border-(--color-border) bg-(--color-panel) shrink-0 transition-opacity"
-      classList={{ "opacity-40": props.dimmed }}
+      class="relative border-b border-white/[0.035] bg-(--color-bg) shrink-0 transition-opacity"
+      data-track-lane={props.track.id}
+      classList={{ "opacity-40": props.dimmed, "ring-1 ring-inset ring-(--color-accent)": dropActive() }}
       style={{ width: `${width()}px`, height: `${props.height}px` }}
       onPointerDown={onLanePointerDown}
       onContextMenu={onLaneContextMenu}
+      onDragOver={(event) => { if (acceptsAsset(event)) { event.preventDefault(); event.stopPropagation(); setDropActive(true); } }}
+      onDragLeave={(event) => { if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) setDropActive(false); }}
+      onDrop={dropAsset}
+      onPointerMove={(event) => {
+        if (props.track.locked || props.track.automation_view || (event.target as Element).closest("[data-clip]")) { setHoverBar(null); return; }
+        const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
+        setHoverBar(Math.max(0, snapToGrid(x / (props.beatsPerBar * props.pixelsPerBeat), props.clipSnapBars)));
+      }}
+      onPointerLeave={() => setHoverBar(null)}
     >
+      <Show when={hoverBar() !== null && !props.track.automation_view}>
+        <div aria-hidden="true" class="absolute top-2 bottom-2 rounded-md border border-dashed border-white/15 bg-white/[0.025] pointer-events-none flex items-center justify-center text-(--color-text-muted)" style={{ left: `${hoverBar()! * props.beatsPerBar * props.pixelsPerBeat}px`, width: `${props.beatsPerBar * props.pixelsPerBeat}px` }}>
+          <UiIcon name="plus" size={16} />
+        </div>
+      </Show>
       {/* Bar grid */}
       <For each={Array.from({ length: props.totalBars }, (_, i) => i + 1)}>
         {(bar) => (
@@ -185,6 +228,7 @@ export default function TrackLane(props: Props): JSX.Element {
                 trackHeight={props.height}
                 trackColor={props.trackColor}
                 selected={props.selectedClipIds.has(clip.id)}
+                phraseSibling={props.selectedPhraseId != null && clip.pattern_id === props.selectedPhraseId}
                 locked={!!props.track.locked || !!clip.locked}
                 snapBars={props.clipSnapBars}
                 dragDeltaBars={props.clipDragDeltaBars}

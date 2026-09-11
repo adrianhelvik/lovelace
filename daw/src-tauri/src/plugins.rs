@@ -171,7 +171,8 @@ pub fn resolve_imports(session: &Session, dir: &Path) -> Vec<LaceImport> {
 
     // Instrument expressions are free-form text; effect kinds are exact device
     // names. Gather both so a device referenced either way is imported.
-    let instruments: Vec<&str> = session.tracks.iter().map(|t| t.instrument.as_str()).collect();
+    let instruments: Vec<&str> = session.tracks.iter().map(|t| t.instrument.as_str()).chain(session.instruments.iter().map(|i| i.expression.as_str()))
+        .collect();
     let effect_kinds: Vec<&str> = session
         .tracks
         .iter()

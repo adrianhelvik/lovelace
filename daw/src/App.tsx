@@ -111,6 +111,12 @@ import Header from "./components/Header";
 import TransportBar from "./components/TransportBar";
 import SelectionBar from "./components/SelectionBar";
 import Arrangement from "./components/Arrangement";
+import PhraseCanvas from "./components/PhraseCanvas";
+import UiIcon from "./components/UiIcon";
+import { reconcilePhraseEdits } from "./phraseReconcile";
+import { normalizePhraseWorkspace, getPhraseInstrument, movePhrase, createOrReuseInstrument,
+  createPhrase, updatePhraseNotes, assignPhraseInstrument, createPrivateInstrumentVariation,
+  createPhraseVariation, placePhrase, updateInstrumentDefinition } from "./phraseWorkspace";
 import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import InstrumentLibrary from "./components/InstrumentLibrary";
@@ -142,7 +148,6 @@ import Mixer from "./components/Mixer";
 import ContextMenuHost from "./components/ContextMenuHost";
 import BrowserSidebar from "./components/BrowserSidebar";
 import ToastHost from "./components/ToastHost";
-import StartWorkspace from "./components/StartWorkspace";
 import SourceWorkspace from "./components/SourceWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
@@ -196,8 +201,27 @@ const DEFAULT_INSTRUMENTS = [
 
 export default function App() {
   const history = createSessionHistory(null);
-  const session = history.session;
-  const setSession = history.setSession;
+  // Normalize for display without making a freshly opened project dirty.
+  const session = createMemo(() => {
+    const current = history.session();
+    return current ? normalizePhraseWorkspace(current) : null;
+  });
+  const setSession: typeof history.setSession = (next) => history.setSession((current) => {
+    const normalized = current ? normalizePhraseWorkspace(current) : null;
+    const updated = typeof next === "function" ? next(normalized) : next;
+    return normalized && updated ? reconcilePhraseEdits(normalized, updated, selectedPhraseId()) : updated;
+  });
+  const [showArrangement, setShowArrangement] = createSignal(false);
+  const [sharedLibraryId, setSharedLibraryId] = createSignal<number | "new" | null>(null);
+  const [selectedPhraseId, setSelectedPhraseId] = createSignal<number | null>(null);
+  let phraseWorkspaceEl: HTMLDivElement | undefined;
+  let phraseEditorEl: HTMLDivElement | undefined;
+  let phraseOrigin: { left: number; top: number; width: number; height: number } | undefined;
+  let phraseEntryZoom = 96;
+  let phraseExitProgress = 1;
+  let phraseTransition: Animation | undefined;
+  let phraseClosing = false;
+  let clipDragCopy = false;
   const [projectPath, setProjectPath] = createSignal<string | null>(null);
   const recoveryStore = createRecoveryStore();
   let recoveryWarningShown = false;
@@ -297,6 +321,31 @@ export default function App() {
   };
   const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
+
+  function openLibraryForLane(trackId: number) {
+    const current = session();
+    const track = current?.tracks.find(({ id }) => id === trackId);
+    if (!current || !track) return;
+    const phraseIds = new Set(track.clips.flatMap((clip) => clip.pattern_id == null ? [] : [clip.pattern_id]));
+    const selected = selectedPhraseId();
+    const selectedSound = selected != null && phraseIds.has(selected)
+      ? current.patterns?.find(({ id }) => id === selected)?.instrument_id
+      : undefined;
+    const sharedSounds = [...new Set([...phraseIds].flatMap((phraseId) => {
+      const instrumentId = current.patterns?.find(({ id }) => id === phraseId)?.instrument_id;
+      return instrumentId == null ? [] : [instrumentId];
+    }))];
+    const sharedSound = selectedSound ?? (sharedSounds.length === 1 ? sharedSounds[0] : undefined);
+    setLibraryTrackId(null);
+    if (sharedSound != null) {
+      setSharedLibraryId(sharedSound);
+    } else if (sharedSounds.length > 1) {
+      setSharedLibraryId(null);
+      setShowArrangement(false);
+    } else {
+      setLibraryTrackId(trackId);
+    }
+  }
   const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   const [motionTarget, setMotionTarget] = createSignal<{ trackId: number; clipIds: Set<number>; selected: boolean } | null>(null);
 
@@ -478,7 +527,16 @@ export default function App() {
       )
     : null;
   let browserAuditionGeneration = 0;
+  const [auditioningPhraseId, setAuditioningPhraseId] = createSignal<number | null>(null);
+  let phraseStopTimer: ReturnType<typeof setTimeout> | undefined;
+  let phrasePositionTimer: ReturnType<typeof setInterval> | undefined;
+  const [phrasePositionBeats, setPhrasePositionBeats] = createSignal(0);
+
   function stopBrowserAudition() {
+    if (phraseStopTimer) clearTimeout(phraseStopTimer);
+    if (phrasePositionTimer) clearInterval(phrasePositionTimer);
+    setPhrasePositionBeats(0);
+    setAuditioningPhraseId(null);
     browserAuditionGeneration += 1;
     browserPhrase?.stop();
     browserPreview?.stopAll();
@@ -488,6 +546,7 @@ export default function App() {
     trackId: number,
   ) {
     if (!browserPreview || !browserPhrase) return;
+    stopBrowserAudition();
     const request = ++browserAuditionGeneration;
     browserPhrase.stop();
     browserPreview.stopAll();
@@ -2569,7 +2628,7 @@ export default function App() {
    *  `props.session.tracks` for the same reason.) */
   function resolveTrackColor(trackIdx: number): string {
     const t = session()?.tracks[trackIdx];
-    return t?.color ?? TRACK_COLORS[trackIdx % TRACK_COLORS.length];
+    return t?.color ?? TRACK_COLORS[Math.max(0, trackIdx) % TRACK_COLORS.length];
   }
 
   function confirmDiscard(action: string): boolean {
@@ -2934,6 +2993,18 @@ export default function App() {
    *  start (the backend's stop resets the cursor to 0), so press-space ×3 is
    *  play → stop → play-from-the-top — what you'd expect from any DAW. */
   async function handlePlayStop() {
+    const editing = editingClipId();
+    if (editing != null && editing < 0) {
+      if (transport.state() === "playing") await transport.stop();
+      await auditionCanvasPhrase(-editing - 1);
+      return;
+    }
+    if (auditioningPhraseId() != null) { stopBrowserAudition(); return; }
+    if (!showArrangement() && selectedPhraseId() != null) {
+      if (transport.state() === "playing") await transport.stop();
+      await auditionCanvasPhrase(selectedPhraseId()!);
+      return;
+    }
     const s = session();
     if (!s) return;
     if (transport.state() === "playing") {
@@ -2944,6 +3015,7 @@ export default function App() {
   }
 
   async function handleStop() {
+    stopBrowserAudition();
     await transport.stop();
   }
 
@@ -5804,14 +5876,185 @@ export default function App() {
     if (browserTargetTrackId() === groupId) setBrowserTargetTrackId(null);
   }
 
+  function mutateWorkspace(update: (current: Session) => Session, discrete = true) {
+    if (discrete) history.beginTransaction();
+    setSession((current) => current ? update(current) : current);
+  }
+
+  function phraseCardBounds(phraseId: number) {
+    return phraseWorkspaceEl?.querySelector<HTMLElement>(`[data-phrase-id="${phraseId}"]`)?.getBoundingClientRect();
+  }
+
+  function phraseZoomTransform() {
+    const target = phraseEditorEl?.getBoundingClientRect();
+    if (!target || !phraseOrigin) return "scale(.92)";
+    return `translate(${phraseOrigin.left - target.left}px, ${phraseOrigin.top - target.top}px) scale(${phraseOrigin.width / target.width}, ${phraseOrigin.height / target.height})`;
+  }
+
+  function openPhrase(phraseId: number, origin?: { left: number; top: number; width: number; height: number }) {
+    phraseTransition?.cancel();
+    phraseClosing = false;
+    phraseOrigin = origin ?? phraseCardBounds(phraseId);
+    const phrase = session()?.patterns?.find((item) => item.id === phraseId);
+    const width = phraseWorkspaceEl?.clientWidth ?? 1000;
+    phraseEntryZoom = Math.max(MIN_PIXELS_PER_BEAT, Math.min(96, (width - 90) / Math.max(4, phrase?.length_beats ?? 16)));
+    setShowArrangement(false);
+    phraseExitProgress = 1;
+    setPixelsPerBeat(phraseEntryZoom);
+    setSelectedPhraseId(phraseId);
+    setEditingClipId(-phraseId - 1);
+    requestAnimationFrame(() => {
+      if (!phraseEditorEl || editingClipId() !== -phraseId - 1) return;
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        phraseTransition = phraseEditorEl.animate([
+          { transform: phraseZoomTransform(), opacity: .2, borderRadius: "16px" },
+          { transform: "none", opacity: 1, borderRadius: "0px" },
+        ], { duration: 340, easing: "cubic-bezier(.2,.8,.2,1)" });
+      }
+      phraseEditorEl.focus({ preventScroll: true });
+    });
+  }
+
+  function syntheticPhraseClip(current: Session, phraseId: number): Clip | undefined {
+    const phrase = current.patterns?.find((item) => item.id === phraseId);
+    if (!phrase) return undefined;
+    return { id: -phraseId - 1, pattern_id: phraseId, name: phrase.name,
+      start_bars: 0, length_bars: phrase.length_beats / current.time_signature[0],
+      notes: phrase.notes, audio: phrase.audio };
+  }
+
+  function createCanvasPhrase(instrumentId: number, position: { x: number; y: number }) {
+    mutateWorkspace((current) => {
+      const result = createPhrase(current, { instrumentId, canvasPosition: position });
+      openPhrase(result.phraseId);
+      return result.session;
+    });
+  }
+
+  function instrumentInput(expression: string) {
+    const preset = INSTRUMENT_PRESETS.find((item) => item.expression === expression);
+    return { expression, name: preset?.name ?? "Custom sound",
+      kind: (expression.trimStart().startsWith("drum_kit(") ? "drums" : "melodic") as "drums" | "melodic" };
+  }
+
+  function chooseSharedInstrument(expression: string, discrete = true) {
+    const id = sharedLibraryId();
+    if (id == null) return;
+    mutateWorkspace((current) => {
+      if (id === "new") {
+        const result = createOrReuseInstrument(current, instrumentInput(expression));
+        setSharedLibraryId(result.instrumentId);
+        return result.session;
+      }
+      return updateInstrumentDefinition(current, id, discrete ? instrumentInput(expression) : { expression });
+    }, discrete);
+  }
+
+  function dropCanvasInstrument(expression: string, position: { x: number; y: number }) {
+    mutateWorkspace((current) => {
+      const sound = createOrReuseInstrument(current, instrumentInput(expression));
+      const phrase = createPhrase(sound.session, { instrumentId: sound.instrumentId, canvasPosition: position });
+      openPhrase(phrase.phraseId);
+      return phrase.session;
+    });
+    setSharedLibraryId(null);
+  }
+
+  function placeCanvasPhrase(phraseId: number, trackId?: number, startBars = 0) {
+    let placedId: number | undefined;
+    mutateWorkspace((current) => {
+      const result = placePhrase(current, phraseId, { trackId, startBars });
+      placedId = result.clipId;
+      if (result.clipId != null) selectClips([result.clipId]);
+      return result.session;
+    });
+    setShowArrangement(true);
+    setEditingClipId(null);
+    requestAnimationFrame(() => {
+      if (placedId == null) return;
+      arrangementScrollEl?.querySelector<HTMLElement>(`[data-clip-id="${placedId}"]`)
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+  }
+
+  function duplicateCanvasPhrase(phraseId: number) {
+    mutateWorkspace((current) => {
+      const result = createPhraseVariation(current, phraseId);
+      if (result.phraseId != null) openPhrase(result.phraseId);
+      return result.session;
+    });
+  }
+
+  function phrasePreviewSession(current: Session, clip: Clip, trackIdx: number): { session: Session; trackId: number } {
+    const sound = clip.pattern_id == null ? undefined : getPhraseInstrument(current, clip.pattern_id);
+    const original = current.tracks[trackIdx];
+    const trackId = original?.id ?? nextId(current.tracks.map((track) => track.id));
+    const track: Track = { ...(original ?? { id: trackId, name: clip.name ?? "Phrase", clips: [] }),
+      instrument: sound?.expression ?? original?.instrument ?? "sine(@pitch)",
+      source_synth: sound ? undefined : original?.source_synth,
+      drum_view: sound ? sound.kind === "drums" : original?.drum_view,
+      clips: [{ ...clip, id: 1, pattern_id: undefined, start_bars: 0 }], muted: false, solo: false };
+    return { trackId, session: { ...current, tracks: original
+      ? current.tracks.map((candidate) => candidate.id === trackId ? track : candidate)
+      : [...current.tracks, track] } };
+  }
+
+  async function auditionCanvasPhrase(phraseId: number) {
+    if (auditioningPhraseId() === phraseId) { stopBrowserAudition(); return; }
+    stopBrowserAudition();
+    const current = session();
+    if (!current || !browserPreview) return;
+    const clip = syntheticPhraseClip(current, phraseId);
+    if (!clip || (clip.notes.length === 0 && !clip.audio)) return;
+    setSelectedPhraseId(phraseId);
+    const preview = phrasePreviewSession(current, clip, -1);
+    const generation = browserAuditionGeneration;
+    const ready = await browserPreview.setTrack(preview.session, preview.trackId, "phrase");
+    if (!ready || generation !== browserAuditionGeneration) return;
+    setAuditioningPhraseId(phraseId);
+    const started = performance.now();
+    phrasePositionTimer = setInterval(() => setPhrasePositionBeats((performance.now() - started) * current.bpm / 60000), 30);
+    phraseStopTimer = setTimeout(() => {
+      stopBrowserAudition();
+    }, clip.length_bars * current.time_signature[0] * 60000 / current.bpm);
+  }
+
+  function changeEditingSound(expression: string, discrete = false) {
+    const info = editingClipInfo();
+    if (!info) return;
+    mutateWorkspace((current) => {
+      const phraseId = info.clip.pattern_id;
+      if (phraseId == null) return current;
+      const sound = getPhraseInstrument(current, phraseId);
+      if (sound) return updateInstrumentDefinition(current, sound.id, { expression });
+      const result = createOrReuseInstrument(current, instrumentInput(expression));
+      return assignPhraseInstrument(result.session, phraseId, result.instrumentId).session;
+    }, discrete);
+  }
+
   function handleOpenClip(clipId: number) {
     selectClips([clipId]);
+    setSelectedPhraseId(session()?.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId)?.pattern_id ?? null);
     setEditingClipId(clipId);
   }
 
   function handleClipChange(next: Clip | ((prev: Clip) => Clip), clipId?: number) {
     setSession((s) => {
       if (!s) return s;
+      const targetId = clipId ?? (typeof next === "function" ? undefined : next.id);
+      if (targetId != null && targetId < 0) {
+        const phraseId = -targetId - 1;
+        const previous = syntheticPhraseClip(s, phraseId);
+        if (!previous) return s;
+        const edited = typeof next === "function" ? next(previous) : next;
+        const hasTransforms = !!edited.transpose || (edited.gain ?? 1) !== 1
+          || !!edited.fade_in_beats || !!edited.fade_out_beats || !!edited.loop;
+        const notes = hasTransforms ? effectiveClipNotes(edited, s.time_signature[0]) : edited.notes;
+        const updated = updatePhraseNotes(s, phraseId, notes);
+        return { ...updated, patterns: updated.patterns?.map((phrase) => phrase.id === phraseId
+          ? { ...phrase, name: edited.name, length_beats: edited.length_bars * s.time_signature[0], audio: edited.audio }
+          : phrase) };
+      }
       // Resolve the updater form against the freshest clip in the session — this
       // is what lets the roll's burst writers (paint-drag, chord step-entry)
       // commit synchronously without a shadow array (sprint 590). A plain Clip
@@ -5878,19 +6121,19 @@ export default function App() {
    *  `pattern_id` so subsequent edits stay local. The clip keeps its current
    *  notes. Fans out to the whole clip selection. */
   function handleMakeClipUnique(clipId: number) {
-    const ids = new Set<number>(selectedClipIds().has(clipId) && selectedClipIds().size > 1 ? [...selectedClipIds()] : [clipId]);
-    history.beginTransaction();
-    setSession((cur) =>
-      cur
-        ? {
-            ...cur,
-            tracks: cur.tracks.map((t) => ({
-              ...t,
-              clips: t.clips.map((c) => (ids.has(c.id) && c.pattern_id != null ? { ...c, pattern_id: undefined } : c)),
-            })),
-          }
-        : cur,
-    );
+    if (clipId < 0) { duplicateCanvasPhrase(-clipId - 1); return; }
+    const ids = selectedClipIds().has(clipId) ? selectedClipIds() : new Set([clipId]);
+    mutateWorkspace((current) => {
+      let next = current;
+      for (const id of ids) {
+        const clip = next.tracks.flatMap((track) => track.clips).find((item) => item.id === id);
+        if (clip?.pattern_id == null) continue;
+        const result = createPhraseVariation(next, clip.pattern_id);
+        next = { ...result.session, tracks: result.session.tracks.map((track) => ({ ...track,
+          clips: track.clips.map((item) => item.id === id ? { ...item, pattern_id: result.phraseId } : item) })) };
+      }
+      return next;
+    });
   }
 
   /** How many clips reference the given pattern id (for "N instances" labels). */
@@ -6102,7 +6345,8 @@ export default function App() {
   // mid-drag. Instead `clipDragDelta` carries a live offset (bars) that the
   // selected clips render with; on pointer-up we commit it in one setSession.
 
-  function handleClipMoveStart(anchorClipId: number) {
+  function handleClipMoveStart(anchorClipId: number, copy = false) {
+    clipDragCopy = copy;
     const s = session();
     if (!s) {
       clipDragOrigins = null;
@@ -6177,6 +6421,8 @@ export default function App() {
   }
 
   function handleClipMoveEnd() {
+    const copy = clipDragCopy;
+    clipDragCopy = false;
     const origins = clipDragOrigins;
     const delta = clipDragDelta();
     const trackDelta = clipDragTrackDelta() ?? 0;
@@ -6187,7 +6433,7 @@ export default function App() {
     if (!origins) return;
     const noTimeMove = delta === null || Math.abs(delta) < 1e-9;
     const noTrackMove = trackDelta === 0;
-    if (noTimeMove && noTrackMove) return;
+    if (noTimeMove && noTrackMove && !copy) return;
     const timeDelta = delta ?? 0;
     history.beginTransaction();
     setSession((cur) => {
@@ -6199,6 +6445,8 @@ export default function App() {
       const tracks = cur.tracks.map((t) => ({ ...t, clips: t.clips.slice() }));
       // Buckets to relocate. Each entry: { destIdx, clip }.
       const moves: Array<{ destIdx: number; clip: Clip }> = [];
+      let copyId = nextId(cur.tracks.flatMap((track) => track.clips.map((clip) => clip.id)));
+      const copiedIds: number[] = [];
       tracks.forEach((t, srcIdx) => {
         const keep: Clip[] = [];
         for (const c of t.clips) {
@@ -6207,7 +6455,8 @@ export default function App() {
             keep.push(c);
             continue;
           }
-          const shifted: Clip = { ...c, start_bars: Math.max(0, o + timeDelta) };
+          const shifted: Clip = { ...c, id: copy ? copyId++ : c.id, start_bars: Math.max(0, o + timeDelta) };
+          if (copy) { keep.push(c); copiedIds.push(shifted.id); }
           if (trackDelta === 0) {
             keep.push(shifted);
             continue;
@@ -6235,6 +6484,7 @@ export default function App() {
       // Drop into the destinations. We let id collisions live since the moved
       // clip keeps its id — it just changed tracks.
       for (const { destIdx, clip } of moves) tracks[destIdx]!.clips.push(clip);
+      if (copy) selectClips(copiedIds);
       return { ...cur, tracks };
     });
   }
@@ -6307,10 +6557,15 @@ export default function App() {
               ...t,
               clips: t.clips.map((c) => {
                 if (fanOut && ids.has(c.id)) {
-                  return { ...c, length_bars: Math.max(0.25, c.length_bars + delta) };
+                  if (c.audio) return c;
+                  const length = Math.max(0.25, c.length_bars + delta);
+                  const repeat = c.pattern_id != null && length * s2.time_signature[0] > (c.loop_unit_beats ?? Infinity) + 1e-9;
+                  return { ...c, length_bars: length, loop: repeat || c.loop };
                 }
                 if (c.id === clipId) {
-                  return { ...c, length_bars: Math.max(0.25, newLengthBars) };
+                  const length = Math.max(0.25, newLengthBars);
+                  const repeat = c.pattern_id != null && length * s2.time_signature[0] > (c.loop_unit_beats ?? Infinity) + 1e-9;
+                  return { ...c, length_bars: length, loop: repeat || c.loop };
                 }
                 return c;
               }),
@@ -6998,14 +7253,43 @@ export default function App() {
   }
 
   function handlePianoRollClose() {
-    setEditingClipId(null);
+    const id = editingClipId();
+    if (id == null || id >= 0 || !phraseEditorEl) { setEditingClipId(null); return; }
+    if (phraseClosing) return;
+    phraseClosing = true;
+    phraseTransition?.cancel();
+    phraseOrigin = phraseCardBounds(-id - 1) ?? phraseOrigin;
+    const finish = () => {
+      if (editingClipId() === id) setEditingClipId(null);
+      phraseClosing = false;
+      phraseWorkspaceEl?.querySelector<HTMLElement>(`[data-phrase-id="${-id - 1}"]`)?.focus({ preventScroll: true });
+    };
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { finish(); return; }
+    phraseTransition = phraseEditorEl.animate([
+      { transform: "none", opacity: 1, borderRadius: "0px" },
+      { transform: phraseZoomTransform(), opacity: 0, borderRadius: "16px" },
+    ], { duration: 260, easing: "cubic-bezier(.4,0,.2,1)", fill: "forwards" });
+    phraseTransition.onfinish = finish;
   }
 
   const editingClipInfo = createMemo(() => {
     const id = editingClipId();
     const s = session();
     if (id == null || !s) return null;
-    return findClipAndTrackIndex(s, id);
+    if (id < 0) {
+      const clip = syntheticPhraseClip(s, -id - 1);
+      return clip ? { clip, trackIdx: -1 } : null;
+    }
+    const info = findClipAndTrackIndex(s, id);
+    if (!info) return null;
+    const phrase = s.patterns?.find((item) => item.id === info.clip.pattern_id);
+    return phrase ? { ...info, clip: { ...info.clip, notes: phrase.notes, audio: phrase.audio } } : info;
+  });
+
+  const editingPreview = createMemo(() => {
+    const current = session();
+    const info = editingClipInfo();
+    return current && info ? phrasePreviewSession(current, info.clip, info.trackIdx) : undefined;
   });
 
   /** Notes from every *other* clip (any track), mapped into the editing clip's
@@ -7014,7 +7298,7 @@ export default function App() {
   const ghostNotes = createMemo<Note[]>(() => {
     const info = editingClipInfo();
     const s = session();
-    if (!info || !s) return [];
+    if (!info || !s || info.clip.id < 0) return [];
     const bpb = s.time_signature[0];
     const editStartBeats = info.clip.start_bars * bpb;
     const editLenBeats = info.clip.length_bars * bpb;
@@ -7099,6 +7383,7 @@ export default function App() {
       { id: "sound", label: "Choose a sound", group: "Selection", keywords: "instrument preset synth", disabled: !track, run: () => { if (track) { setBrowserTargetTrackId(track.id); openBrowserSidebar(); } } },
       { id: "motion", label: "Shape motion", group: "Selection", keywords: "automate automation vibrato tremolo filter sweep delay drive expression", disabled: !track, run: () => { if (track) openMotion(track.id, edited?.clip.id); } },
       { id: "effects", label: "Open effects", group: "Selection", keywords: "fx rack reverb compressor", disabled: !track, run: () => { if (track) setEffectRackTrackId(track.id); } },
+      { id: "open-demo", label: "Open demo project", group: "Project", run: () => void handleOpenDemo() },
       { id: "edit-notes", label: "Edit notes", group: "Selection", disabled: editingClipId() != null || soleSelectedClipId() == null, run: () => { const id = soleSelectedClipId(); if (id != null) handleOpenClip(id); } },
       { id: "loop-selection", label: "Loop selection", group: "Selection", shortcut: "⇧L", disabled: !clipSelected, run: handleLoopSelection },
       { id: "duplicate-clips", label: "Duplicate clips", group: "Selection", shortcut: "⌘D", disabled: !clipSelected || editingClipId() != null || structuralEdit, run: handleDuplicateSelectedClips },
@@ -7162,8 +7447,8 @@ export default function App() {
         <CommandPalette commands={workspaceCommands()} onClose={() => setShowCommands(false)} />
       </Show>
       <TransportBar
-        state={transport.state()}
-        positionBeats={transport.positionBeats(bpm())}
+        state={auditioningPhraseId() != null ? "playing" : transport.state()}
+        positionBeats={auditioningPhraseId() != null ? phrasePositionBeats() : transport.positionBeats(bpm())}
         totalBeats={totalBeats()}
         beatsPerBar={beatsPerBar()}
         bpm={bpm()}
@@ -7202,6 +7487,7 @@ export default function App() {
         onToggleRecord={() => void handleToggleRecord()}
         onPlayStop={handlePlayStop}
         onPauseResume={() => {
+          if (auditioningPhraseId() != null) { stopBrowserAudition(); return; }
           void (async () => {
             const s = session();
             if (!s) return;
@@ -7244,7 +7530,13 @@ export default function App() {
         automationWrite={autoWrite()}
         onToggleAutomationWrite={toggleAutoWrite}
       />
-      <Show when={editingClipId() == null && session()?.tracks.length ? session() : null}>
+      <Show when={
+        editingClipId() == null
+          && (selectedTrackIds().size > 1 || selectedClipIds().size > 1)
+          && session()?.tracks.length
+          ? session()
+          : null
+      }>
         {(current) => (
           <SelectionBar
             tracks={current().tracks}
@@ -7393,23 +7685,43 @@ export default function App() {
                 *content* width and pushing them partly or fully off-screen.
                 Opening one could also focus-scroll the clipped ancestor,
                 leaving the whole UI shifted after close. */}
-            <div class="flex-1 min-w-0 min-h-0 relative flex flex-col">
-              <Show
-                when={s().tracks.length > 0}
-                fallback={
-                  <StartWorkspace
-                    onAddInstrument={() => handleStartInstrument()}
-                    onDropInstrument={handleStartInstrument}
-                    onAddSample={() => void handleAddSampleTrack()}
-                    onAddDrums={handleAddDrumTrack}
-                    onAddAudio={handleAddAudioTrack}
-                    onOpenDsl={handleOpenDslTrack}
-                    onOpen={() => void handleOpen()}
-                    onOpenDemo={() => void handleOpenDemo()}
-                  />
-                }
-              >
+            <div ref={phraseWorkspaceEl} class="flex-1 min-w-0 min-h-0 relative flex flex-col">
+              <div class="absolute right-3 top-3 z-20">
+                <button class="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-(--color-text-muted) hover:text-white"
+                  title={showArrangement() ? "Hide arrangement" : "Show arrangement"} aria-label="Toggle arrangement" aria-pressed={showArrangement()}
+                  onClick={() => setShowArrangement((show) => !show)}><UiIcon name="grid" size={16} /></button>
+              </div>
+              <div class="min-h-[180px] flex-1 relative overflow-hidden" classList={{ hidden: showArrangement() && editingClipId() != null }}>
+                <PhraseCanvas session={s()} selectedPhraseId={selectedPhraseId()} auditioningPhraseId={auditioningPhraseId()}
+                  onCreatePhrase={createCanvasPhrase}
+                  onMovePhrase={(id, position) => mutateWorkspace((current) => movePhrase(current, id, position))}
+                  onEditPhrase={openPhrase} onZoomIntoPhrase={openPhrase} onAuditionPhrase={auditionCanvasPhrase}
+                  onAssignInstrument={(phraseId, instrumentId) => mutateWorkspace((current) => assignPhraseInstrument(current, phraseId, instrumentId).session)}
+                  onPlacePhrase={(id) => placeCanvasPhrase(id)} onDuplicatePhrase={duplicateCanvasPhrase}
+                  onMakeInstrumentPrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
+                  onAddInstrument={() => setSharedLibraryId("new")} onEditInstrument={setSharedLibraryId}
+                  onDropInstrumentExpression={dropCanvasInstrument}
+                  onDropPhraseAt={(phraseId, x, y) => {
+                    const lane = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-track-lane]");
+                    if (!lane) {
+                      const empty = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-arrangement-empty]");
+                      if (empty) {
+                        const rect = empty.getBoundingClientRect();
+                        placeCanvasPhrase(phraseId, undefined, Math.max(0, snapToGrid((x - rect.left) / pixelsPerBeat() / beatsPerBar(), clipSnapBars())));
+                      }
+                      return;
+                    }
+                    const rect = lane.getBoundingClientRect();
+                    placeCanvasPhrase(phraseId, Number(lane.dataset.trackLane), Math.max(0, snapToGrid((x - rect.left) / pixelsPerBeat() / beatsPerBar(), clipSnapBars())));
+                  }} />
+              </div>
+              <Show when={showArrangement()}>
+                <div class="min-h-[180px] h-[32vh] flex shrink-0 flex-col border-t border-white/10">
                 <Arrangement
+                onPlacePhrase={placeCanvasPhrase}
+                selectedPhraseId={selectedPhraseId()}
+                focusedClipId={editingClipId()}
+                onBeginMixEdit={() => history.beginTransaction()}
                 session={s()}
                 samplePeaks={samplePeaksFor}
                 clipPeaks={clipPeaksFor}
@@ -7480,7 +7792,7 @@ export default function App() {
                 onChangeInstrument={handleChangeInstrument}
                 onToggleMute={handleToggleMute}
                 onToggleSolo={handleToggleSolo}
-                onOpenLibrary={(trackId) => setLibraryTrackId(trackId)}
+                onOpenLibrary={openLibraryForLane}
                 onLoadSample={handleLoadSampleAsInstrument}
                 onAddAudioClip={handleAddAudioClip}
                 armedTrackId={armedTrackId()}
@@ -7622,49 +7934,59 @@ export default function App() {
                 onResizeClip={handleResizeClip}
                 onResizeClipLeft={handleResizeClipLeft}
                 />
+                </div>
               </Show>
               <Show when={editingClipInfo()}>
                 {(info) => (
+                  <div
+                    ref={phraseEditorEl}
+                    tabIndex={-1}
+                    aria-label={info().clip.id < 0 ? "Phrase detail" : "Clip editor"}
+                    class={info().clip.id < 0 ? "absolute inset-0 z-30 overflow-hidden bg-(--color-bg) outline-none" : "relative shrink-0 min-h-[220px] max-h-[70dvh]"}
+                    style={info().clip.id < 0 ? { "transform-origin": "top left" } : { height: "clamp(220px, 52dvh, 62%)" }}
+                  >
                   <PianoRoll
+                    phraseMode={info().clip.id < 0}
+                    onAudition={info().clip.id < 0 ? () => auditionCanvasPhrase(-info().clip.id - 1) : undefined}
                     onRegisterCommands={(commands) => setNoteCommands(commands ?? [])}
-                    onDropInstrument={(expression) => {
-                      const track = session()?.tracks[info().trackIdx];
-                      if (track) handleChangeInstrument(track.id, expression);
-                    }}
-                    onDropEffect={(kind) => {
+                    onDropInstrument={(expression) => changeEditingSound(expression, true)}
+                    onDropEffect={info().trackIdx < 0 ? undefined : (kind) => {
                       const track = session()?.tracks[info().trackIdx];
                       if (track) dropEffectOnTrack(track.id, kind);
                     }}
-                    onDropEffectChain={(json) => {
+                    onDropEffectChain={info().trackIdx < 0 ? undefined : (json) => {
                       const track = session()?.tracks[info().trackIdx];
                       if (track) dropChainOnTrack(track.id, json);
                     }}
-                    onDropPattern={(json) => dropPatternOnClip(info().clip.id, json)}
+                    onDropPattern={(json) => {
+                      if (info().clip.id >= 0) { dropPatternOnClip(info().clip.id, json); return; }
+                      try {
+                        const pattern = JSON.parse(json) as UserPattern;
+                        if (Array.isArray(pattern.notes)) handleClipChange({ ...info().clip, notes: pattern.notes }, info().clip.id);
+                      } catch { /* Ignore malformed payloads. */ }
+                    }}
                     clip={info().clip}
                     beatsPerBar={beatsPerBar()}
                     pixelsPerBeat={pixelsPerBeat()}
                     trackColor={resolveTrackColor(info().trackIdx)}
-                    instrument={session()?.tracks[info().trackIdx]?.instrument}
-                    session={session() ?? undefined}
-                    trackId={session()?.tracks[info().trackIdx]?.id}
+                    instrument={editingPreview()?.session.tracks.find((track) => track.id === editingPreview()?.trackId)?.instrument}
+                    session={editingPreview()?.session}
+                    trackId={editingPreview()?.trackId}
                     onBeginNoteEdit={() => history.beginTransaction()}
-                    onOpenMotion={() => {
+                    onOpenMotion={info().trackIdx < 0 ? undefined : () => {
                       const id = session()?.tracks[info().trackIdx]?.id;
                       if (id != null) openMotion(id, info().clip.id);
                     }}
-                    onTweakInstrument={(expr) => {
-                      const id = session()?.tracks[info().trackIdx]?.id;
-                      if (id != null) handleTweakInstrument(id, expr);
-                    }}
+                    onTweakInstrument={(expression) => changeEditingSound(expression)}
                     ghostNotes={ghostNotes()}
                     gridSubdivisions={gridSubdivisions()}
                     scaleRootPc={scaleRootPc()}
                     scaleName={scaleName()}
                     chordName={chordName()}
                     playheadBeats={
-                      transport.positionBeats(bpm()) - info().clip.start_bars * beatsPerBar()
+                      info().clip.id < 0 ? phrasePositionBeats() : transport.positionBeats(bpm()) - info().clip.start_bars * beatsPerBar()
                     }
-                    isPlaying={transport.state() === "playing"}
+                    isPlaying={info().clip.id < 0 ? auditioningPhraseId() === -info().clip.id - 1 : transport.state() === "playing"}
                     onChangeGrid={setGridSubdivisions}
                     onChangeScale={(rootPc, name) => {
                       setScaleRootPc(rootPc);
@@ -7672,14 +7994,13 @@ export default function App() {
                     }}
                     onChangeChord={setChordName}
                     onChange={(next) => handleClipChange(next, info().clip.id)}
-                    onZoomBy={(factor) =>
-                      setPixelsPerBeat((p) =>
-                        Math.max(
-                          MIN_PIXELS_PER_BEAT,
-                          Math.min(MAX_PIXELS_PER_BEAT, p * factor),
-                        ),
-                      )
-                    }
+                    onZoomBy={(factor) => {
+                      if (info().clip.id < 0 && factor < 1 && pixelsPerBeat() <= phraseEntryZoom) {
+                        phraseExitProgress *= factor;
+                        if (phraseExitProgress < .72) { handlePianoRollClose(); return; }
+                      } else phraseExitProgress = 1;
+                      setPixelsPerBeat((p) => Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, p * factor)));
+                    }}
                     patternInstances={info().clip.pattern_id != null ? patternInstanceCount(info().clip.pattern_id!) : 0}
                     onMakeUnique={info().clip.pattern_id != null ? () => handleMakeClipUnique(info().clip.id) : undefined}
                     onSeekBeat={handleSeek}
@@ -7724,30 +8045,17 @@ export default function App() {
                       const i = sorted.findIndex((c) => c.id === info().clip.id);
                       return i >= 0 && i + 1 < sorted.length;
                     })()}
-                    drumView={(() => {
-                      const s2 = session();
-                      if (!s2) return false;
-                      return !!s2.tracks[info().trackIdx]?.drum_view;
-                    })()}
+                    drumView={editingPreview()?.session.tracks.find((track) => track.id === editingPreview()?.trackId)?.drum_view ?? false}
                     onChangeDrumView={(next) => {
-                      const trackId = (() => {
-                        const s2 = session();
-                        return s2?.tracks[info().trackIdx]?.id;
-                      })();
-                      if (trackId == null) return;
-                      history.beginTransaction();
-                      setSession((cur) =>
-                        cur
-                          ? {
-                              ...cur,
-                              tracks: cur.tracks.map((t) =>
-                                t.id === trackId ? { ...t, drum_view: next } : t,
-                              ),
-                            }
-                          : cur,
-                      );
+                      const phraseId = info().clip.pattern_id;
+                      if (phraseId == null) return;
+                      mutateWorkspace((current) => {
+                        const sound = getPhraseInstrument(current, phraseId);
+                        return sound ? updateInstrumentDefinition(current, sound.id, { kind: next ? "drums" : "melodic" }) : current;
+                      });
                     }}
                   />
+                  </div>
                 )}
               </Show>
               <Show when={showMixer()}>
@@ -7986,7 +8294,7 @@ export default function App() {
                   }}
                   onOpenLibrary={(trackId) => {
                     setShowMixer(false);
-                    setLibraryTrackId(trackId);
+                    openLibraryForLane(trackId);
                   }}
                   onChangeColor={handleChangeTrackColor}
                   onUngroup={handleUngroupGroup}
@@ -7994,6 +8302,15 @@ export default function App() {
                   onMoveTrackTo={handleMoveTrackTo}
                   onClose={() => setShowMixer(false)}
                 />
+              </Show>
+              <Show when={sharedLibraryId() != null}>
+                <InstrumentLibrary
+                  currentExpression={s().instruments?.find((sound) => sound.id === sharedLibraryId())?.expression ?? "sine(@pitch)"}
+                  trackName={s().instruments?.find((sound) => sound.id === sharedLibraryId())?.name ?? "Add shared sound"}
+                  trackColor="var(--color-accent)"
+                  onSelect={(expression) => chooseSharedInstrument(expression)}
+                  onTweakInstrument={(expression) => chooseSharedInstrument(expression, false)}
+                  onClose={() => setSharedLibraryId(null)} />
               </Show>
               <Show when={(() => {
                 const id = libraryTrackId();

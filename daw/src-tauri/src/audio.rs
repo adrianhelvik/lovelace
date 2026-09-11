@@ -114,6 +114,23 @@ impl PreparedPreview {
             max_output_samples: Some(max_output_samples.max(1)),
         })
     }
+    /// Keep the phrase timeline intact, whether it schedules notes or samples.
+    pub fn from_phrase_engine(
+        engine: lovelace::AudioEngine,
+        max_output_samples: usize,
+    ) -> Result<Self, String> {
+        if engine.prepared_oneshot_count() == 0 && engine.capture_note_templates().is_empty() {
+            return Err("phrase preview preparation found no playable notes or audio".into());
+        }
+        Ok(Self {
+            engine,
+            templates: [None; 128],
+            fallback: None,
+            auto_play: true,
+            max_output_samples: Some(max_output_samples.max(1)),
+        })
+    }
+
 }
 
 enum PreviewCmd {

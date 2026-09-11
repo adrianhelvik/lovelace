@@ -6,14 +6,14 @@ mod monitor;
 mod plugins;
 mod project;
 mod recents;
-mod recovery;
 mod recording;
+mod recovery;
 mod session;
 
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
-use project::{blank_session, default_session, ProjectFile, PROJECT_EXTENSION};
 use midi_input::MidiListener;
 use monitor::MonitorBus;
+use project::{blank_session, default_session, ProjectFile, PROJECT_EXTENSION};
 use recording::{
     InputDeviceInfo, InputMeter, RecordCheckpoint, RecordInfo, RecordResult, Recorder,
 };
@@ -207,7 +207,8 @@ fn stream_render(
         plugins::plugins_dir(),
         &cfg,
         true,
-        |block| acc.push(block, &handle),
+        |block| { acc.push(block, &handle)
+        }
     );
     match render {
         Ok(()) => {
@@ -356,41 +357,58 @@ async fn preview_prepare(
     sender.prepare_requested(client_id.clone(), generation)?;
 
     let prepared = tauri::async_runtime::spawn_blocking(move || {
-        let content = content.as_deref().unwrap_or("notes");
-        let (mut preview_session, max_output_samples) = match content {
-            "notes" => (session.for_note_preview(track_id)?, None),
-            "audio" => {
-                let bpm = session.bpm.max(1.0);
-                let (preview, max_beats) = session.for_audio_preview(track_id)?;
-                let max_frames =
-                    (max_beats * 60.0 / bpm * SAMPLE_RATE as f64).ceil() as usize;
-                (
-                    preview,
-                    Some(max_frames.saturating_mul(CHANNELS as usize)),
-                )
-            }
-            other => return Err(format!("unknown preview content {other:?}")),
-        };
-        apply_plugin_imports(&mut preview_session);
-        let source = preview_session.to_lace().map_err(|e| e.to_string())?;
-        let config = lovelace::RenderConfig {
-            sample_rate: SAMPLE_RATE as f64,
-            duration_seconds: 1.0,
-            channels: CHANNELS as usize,
-            rng_seed: None,
-        };
-        let core =
-            lovelace::prepare_audio_engine_with_base(&source, plugins::plugins_dir(), &config)
-                .map_err(|e| format!("preview compile: {e}"))?;
-        match max_output_samples {
-            Some(max_samples) => audio::PreparedPreview::from_audio_engine(core, max_samples),
-            None => audio::PreparedPreview::from_engine(core),
-        }
+        prepare_preview_session(session, track_id, content.as_deref())
     })
     .await
     .map_err(|e| format!("preview preparation join: {e}"))??;
 
     sender.swap(client_id, generation, prepared)
+}
+
+// Shared by the command worker and regression tests so validation matches audition.
+fn prepare_preview_session(
+    session: Session,
+    track_id: u32,
+    content: Option<&str>,
+) -> Result<audio::PreparedPreview, String> {
+    let content = content.unwrap_or("notes");
+    let (mut preview_session, max_output_samples) = match content {
+        "notes" => (session.for_note_preview(track_id)?, None),
+        "audio" | "phrase" => {
+            let bpm = session.bpm.max(1.0);
+            let (preview, max_beats) = if content == "phrase" {
+                session.for_phrase_preview(track_id)?
+            } else {
+                session.for_audio_preview(track_id)?
+            };
+            let max_frames =
+                (max_beats * 60.0 / bpm * SAMPLE_RATE as f64).ceil() as usize;
+            (
+                preview,
+                Some(max_frames.saturating_mul(CHANNELS as usize))
+            )
+        }
+        other => return Err(format!("unknown preview content {other:?}")),
+    };
+    apply_plugin_imports(&mut preview_session);
+    let source = preview_session.to_lace().map_err(|e| e.to_string())?;
+    let config = lovelace::RenderConfig {
+        sample_rate: SAMPLE_RATE as f64,
+        duration_seconds: 1.0,
+        channels: CHANNELS as usize,
+        rng_seed: None,
+    };
+    let core =
+        lovelace::prepare_audio_engine_with_base(&source, plugins::plugins_dir(), &config)
+            .map_err(|e| format!("preview compile: {e}"))?;
+    match max_output_samples {
+        Some(max_samples) => if content == "phrase" {
+            audio::PreparedPreview::from_phrase_engine(core, max_samples)
+        } else {
+            audio::PreparedPreview::from_audio_engine(core, max_samples)
+        },
+        None => audio::PreparedPreview::from_engine(core),
+    }
 }
 
 #[tauri::command]
@@ -594,7 +612,8 @@ fn export_stems(session: Session, dir: String) -> Result<Vec<String>, String> {
         let mut base: String = track
             .name
             .chars()
-            .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| { if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_'
+                } })
             .collect();
         base = base.trim().to_string();
         if base.is_empty() {
@@ -1009,6 +1028,38 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phrase_preview_command_prepares_migrated_midi_payload() {
+        let mut session = default_session();
+        session.tracks.truncate(1);
+        let track = &mut session.tracks[0];
+        track.instrument = "sine(@pitch)".into();
+        track.source_synth = None;
+        track.clips = vec![session::Clip {
+            id: 1,
+            start_bars: 0.0,
+            length_bars: 10.5,
+            notes: (0..24).map(|index| session::Note {
+                pitch: 60,
+                start_beats: 2.0 + index as f64,
+                length_beats: 0.5,
+                velocity: 0.8,
+                ..session::Note::default()
+            }).collect(),
+            ..session::Clip::default()
+        }];
+        let track_id = track.id;
+        let mut payload = serde_json::to_value(&session).unwrap();
+        // Canvas editor IDs are negative; phrasePreviewSession replaces this
+        // ephemeral ID with a positive native clip ID before IPC.
+        payload["tracks"][0]["clips"][0]["id"] = serde_json::json!(-2);
+        assert!(serde_json::from_value::<Session>(payload.clone()).is_err());
+        payload["tracks"][0]["clips"][0]["id"] = serde_json::json!(1);
+        let native: Session = serde_json::from_value(payload).unwrap();
+        prepare_preview_session(native, track_id, Some("phrase"))
+            .expect("scheduled MIDI phrase passes the command's preparation and validation");
+    }
 
     #[test]
     fn source_evaluation_keeps_invalid_drafts_out_of_the_session() {

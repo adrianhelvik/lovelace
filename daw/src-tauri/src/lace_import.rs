@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 
 use crate::session::{
     AutoPoint, Bus, Clip, CurveKind, Duck, EffectSpec, MasterMixEntry, Note, NoteExpression,
-    NoteExpressionCurve, NoteExpressionRange, NoteExpressionRate, PeriodicNoteExpression,
+    NoteExpressionCurve, NoteExpressionPoint, NoteExpressionRange, NoteExpressionRate, PeriodicNoteExpression,
     PreservedKind, PreservedLace, PreservedRegion, Send, Session, Track,
 };
 
@@ -54,8 +54,10 @@ use crate::session::{
 /// importer's `const` table and stays on [`Importer::duration_to_beats`].
 pub(crate) fn duration_expr_to_beats(expr: &Expr) -> Option<f64> {
     match expr {
-        Expr::Integer(n) => if *n == 0 { None } else { Some(4.0 / *n as f64) },
-        Expr::Float(f) => if *f == 0.0 { None } else { Some(4.0 / *f) },
+        Expr::Integer(n) => { if *n == 0 { None } else { Some(4.0 / *n as f64) }
+        }
+        Expr::Float(f) => { if *f == 0.0 { None } else { Some(4.0 / *f) }
+        }
         Expr::Ratio { num, denom } => {
             if *denom == 0 { None } else { Some(4.0 * (*num as f64) / (*denom as f64)) }
         }
@@ -569,9 +571,8 @@ impl<'a> Importer<'a> {
             Some(i) => tagged
                 .into_iter()
                 .enumerate()
-                .filter(|(j, (_, e))| {
-                    *j >= i || matches!(e, SongOrderEntry::SectionByName(_))
-                })
+                .filter(|(j, (_, e))|
+                    *j >= i || matches!(e, SongOrderEntry::SectionByName(_)))
                 .map(|(_, (_, e))| e)
                 .collect(),
             None => tagged.into_iter().map(|(_, e)| e).collect(),
@@ -638,7 +639,7 @@ impl<'a> Importer<'a> {
                     continue;
                 }
             };
-            let Some(section) = self.sections.get(section_name).copied() else { continue };
+            let Some(section) = self.sections.get(section_name).copied() else { continue; };
 
             // A per-section `ctx tempo` / `ctx time` (in the section's own body,
             // which is how the Tier 2.1 emitter writes each segment) takes effect
@@ -714,7 +715,7 @@ impl<'a> Importer<'a> {
                     Some(x) => x,
                     None => continue,
                 };
-                let Some(track_decl) = self.tracks.get(track_name) else { continue };
+                let Some(track_decl) = self.tracks.get(track_name) else { continue; };
                 // The track's `plays` expression: a single pattern, or — in our
                 // reuse-emitter's round-trip form — a `>>`-sequence of pattern
                 // references (with `gap_*` rest-patterns positioning instances).
@@ -879,7 +880,7 @@ impl<'a> Importer<'a> {
                             velocity: n.velocity,
                             muted: false,
                             attributes: n.attributes,
-                            expression: n.expression,
+                            expression: n.expression.clone(),
                         })
                         .collect(),
                     ..Default::default()
@@ -1018,6 +1019,7 @@ impl<'a> Importer<'a> {
             imports: Vec::new(),
             preserved: self.preserved,
             master_automation: std::collections::HashMap::new(),
+            instruments: Vec::new(),
             patterns: self.materialised_patterns,
             tempo_changes,
             effect_chains: Vec::new(),
@@ -1174,11 +1176,11 @@ impl<'a> Importer<'a> {
             }
             // `send(track, bus)` — two positional ident args, plus an optional
             // third level arg.
-            let Expr::Call { args, .. } = &e.node else { continue };
+            let Expr::Call { args, .. } = &e.node else { continue; };
             let track_name = args.first().and_then(|a| ident_name(&a.value.node));
             let bus_name = args.get(1).and_then(|a| ident_name(&a.value.node));
-            let (Some(track_name), Some(bus_name)) = (track_name, bus_name) else { continue };
-            let Some(&idx) = idx_by_name.get(track_name) else { continue };
+            let (Some(track_name), Some(bus_name)) = (track_name, bus_name) else { continue; };
+            let Some(&idx) = idx_by_name.get(track_name) else { continue; };
             let source = self
                 .source_slice(item.span.start.offset, item.span.end.offset)
                 .map(str::to_string);
@@ -1209,14 +1211,14 @@ impl<'a> Importer<'a> {
     fn build_ducks(&self, program: &'a Program) -> Vec<Duck> {
         let mut ducks = Vec::new();
         for item in &program.items {
-            let Item::Duck(decl) = &item.node else { continue };
+            let Item::Duck(decl) = &item.node else { continue; };
             // trigger / target are bare idents (bus or track names).
             let (Some(trigger), Some(target)) =
                 (ident_name(&decl.trigger.node), ident_name(&decl.target.node))
             else {
                 continue;
             };
-            let Some(amount_db) = self.eval_numeric(&decl.amount.node) else { continue };
+            let Some(amount_db) = self.eval_numeric(&decl.amount.node) else { continue; };
             let attack_ms = decl.attack.as_ref().and_then(|e| self.eval_numeric(&e.node));
             let release_ms = decl.release.as_ref().and_then(|e| self.eval_numeric(&e.node));
             let source = self
@@ -1250,6 +1252,10 @@ impl<'a> Importer<'a> {
         let id = self.next_pattern_id;
         self.next_pattern_id += 1;
         self.materialised_patterns.push(crate::session::Pattern {
+            name: None,
+            instrument_id: None,
+            canvas_position: None,
+            audio: None,
             id,
             source_name: Some(name.to_string()),
             notes: raw_notes
@@ -1261,7 +1267,7 @@ impl<'a> Importer<'a> {
                     velocity: n.velocity,
                     muted: false,
                     attributes: n.attributes.clone(),
-                    expression: n.expression,
+                    expression: n.expression.clone(),
                 })
                 .collect(),
             length_beats,
@@ -1773,9 +1779,8 @@ impl<'a> Importer<'a> {
                 if *denom == 0 { None } else { Some(*num as f64 / *denom as f64) }
             }
             Expr::Ident(name) => self.consts.get(name).copied(),
-            Expr::Unary { op: lovelace::ast::UnaryOp::Neg, operand } => {
-                self.eval_numeric(&operand.node).map(|v| -v)
-            }
+            Expr::Unary { op: lovelace::ast::UnaryOp::Neg, operand } =>
+                self.eval_numeric(&operand.node).map(|v| -v),
             Expr::Paren(inner) => self.eval_numeric(&inner.node),
             Expr::Binary { op, left, right } => {
                 let l = self.eval_numeric(&left.node)?;
@@ -1966,7 +1971,7 @@ impl<'a> Importer<'a> {
                         length_beats: n.length_beats,
                         velocity: n.velocity,
                         attributes: n.attributes.clone(),
-                        expression: n.expression,
+                        expression: n.expression.clone(),
                     });
                 }
                 max_end
@@ -2046,6 +2051,7 @@ impl<'a> Importer<'a> {
             imports: Vec::new(),
             preserved: Default::default(),
             master_automation: std::collections::HashMap::new(),
+            instruments: Vec::new(),
             patterns: Vec::new(),
             tempo_changes: Vec::new(),
             effect_chains: Vec::new(),
@@ -2166,9 +2172,10 @@ impl<'a> Importer<'a> {
             "tempo" => self
                 .eval_numeric(&c.value.node)
                 .map(|bpm| SongOrderEntry::TempoChange { bpm: Some(bpm), time_sig: None }),
-            "time" => self
+            "time" => { self
                 .eval_time_signature(&c.value.node)
-                .map(|ts| SongOrderEntry::TempoChange { bpm: None, time_sig: Some(ts) }),
+                .map(|ts| SongOrderEntry::TempoChange { bpm: None, time_sig: Some(ts) })
+            }
             _ => None,
         }
     }
@@ -2451,7 +2458,8 @@ fn merge_voice_lanes(
         let synth = &daw_tracks[merged_idx].source_synth;
         if lanes
             .iter()
-            .any(|(_, i)| &daw_tracks[*i].instrument != inst || &daw_tracks[*i].source_synth != synth)
+            .any(|(_, i)| { &daw_tracks[*i].instrument != inst || &daw_tracks[*i].source_synth != synth
+        })
         {
             continue;
         }
@@ -2844,9 +2852,8 @@ fn numeric_literal(expr: &Expr) -> Option<f64> {
         // bug Tier 2.2 surfaced via `05_switchback.lace`'s `stack_track |>
         // pan(-0.08)`. Recurse through the negation (and any parens) and flip the
         // sign, mirroring `eval_numeric`'s Neg handling.
-        Expr::Unary { op: lovelace::ast::UnaryOp::Neg, operand } => {
-            numeric_literal(&operand.node).map(|v| -v)
-        }
+        Expr::Unary { op: lovelace::ast::UnaryOp::Neg, operand } =>
+            numeric_literal(&operand.node).map(|v| -v),
         Expr::Paren(inner) => numeric_literal(&inner.node),
         _ => None,
     }
@@ -2867,6 +2874,35 @@ fn range_literal(expr: &Expr) -> Option<(f64, f64)> {
         } => Some((numeric_literal(&left.node)?, numeric_literal(&right.node)?)),
         Expr::Paren(inner) => range_literal(&inner.node),
         _ => numeric_literal(expr).map(|v| (v, v)),
+    }
+}
+
+fn expression_range(expr: &Expr, curve: NoteExpressionCurve) -> Option<NoteExpressionRange> {
+    match expr {
+        Expr::Paren(inner) => expression_range(&inner.node, curve),
+        Expr::Line { points } => Some(
+            NoteExpressionRange {
+                curve,
+                ..Default::default()
+            }
+            .with_points(
+                points
+                    .iter()
+                    .filter_map(|(position, value)| {
+                        Some(NoteExpressionPoint {
+                            position: numeric_literal(&position.node)?,
+                            value: numeric_literal(&value.node)?,
+                        })
+                    })
+                    .collect(),
+            ),
+        ),
+        _ => range_literal(expr).map(|(from, to)| NoteExpressionRange {
+            from,
+            to,
+            curve,
+            ..Default::default()
+        }),
     }
 }
 
@@ -2936,30 +2972,30 @@ fn apply_note_expression_transform(notes: &mut [NoteEvent], transform: &Expr) {
 
     match name {
         "bend" => {
-            let Some((from, to)) = call_arg(args, "semitones", 0).and_then(range_literal) else {
+            let Some(range) =
+                call_arg(args, "semitones", 0).and_then(|value| expression_range(value, curve))
+            else {
                 return;
             };
             for note in notes {
-                note.expression.get_or_insert_default().bend =
-                    Some(NoteExpressionRange { from, to, curve });
+                note.expression.get_or_insert_default().bend = Some(range.clone());
             }
         }
         "vibrato" | "tremolo" => {
             let depth_name = if name == "vibrato" { "cents" } else { "depth" };
-            let Some((from, to)) = call_arg(args, depth_name, 1).and_then(range_literal) else {
+            let Some(depth) =
+                call_arg(args, depth_name, 1).and_then(|value| expression_range(value, curve))
+            else {
                 return;
             };
             let rate = expression_rate(call_arg(args, "rate", 0));
-            let periodic = PeriodicNoteExpression {
-                rate,
-                depth: NoteExpressionRange { from, to, curve },
-            };
+            let periodic = PeriodicNoteExpression { rate, depth };
             for note in notes {
                 let expression = note.expression.get_or_insert_default();
                 if name == "vibrato" {
-                    expression.vibrato = Some(periodic);
+                    expression.vibrato = Some(periodic.clone());
                 } else {
-                    expression.tremolo = Some(periodic);
+                    expression.tremolo = Some(periodic.clone());
                 }
             }
         }
@@ -3518,6 +3554,72 @@ play(s)
     }
 
     #[test]
+    fn note_points_round_trip_through_document_and_lace_preserving_audio() {
+        let src = r#"
+            synth Lead { out = sine(@pitch) }
+            pattern p = { (A4:1/2
+                |> bend(semitones: line { 0: 0, 0.35: 7, 0.7: -2, 1: 0 }, curve: "ease_in_out")
+                |> vibrato(rate: 1/8, cents: line { 0: 0, 0.5: 50, 1: 0 }, curve: "ease_out")
+                |> tremolo(rate: 5hz, depth: line { 0: 0, 0.5: 0.8, 1: 0 })) >> A4:1/2 }
+            track lead { Lead plays p }
+            section main { lead }
+            song s { ctx tempo = 90; main }
+            play(s)
+        "#;
+        let parsed = lovelace::Parser::parse(src);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let session = Importer::new(src).import(&parsed.ast.unwrap()).unwrap();
+        let expression = session.patterns[0].notes[0].expression.as_ref().unwrap();
+        assert_eq!(expression.bend.as_ref().unwrap().points.len(), 4);
+        assert_eq!(
+            expression.vibrato.as_ref().unwrap().depth.points[1].value,
+            50.0
+        );
+        assert_eq!(
+            expression.tremolo.as_ref().unwrap().depth.points[1].value,
+            0.8
+        );
+        let saved = serde_json::to_string(&session).unwrap();
+        let restored: crate::session::Session = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            restored.patterns[0].notes[0].expression.as_ref(),
+            Some(expression)
+        );
+        let emitted = restored.to_lace().unwrap();
+        assert!(
+            emitted.contains("semitones: line { 0: 0, 0.35: 7, 0.7: -2, 1: 0 }"),
+            "{emitted}"
+        );
+        let parsed = lovelace::Parser::parse(&emitted);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let reimported = Importer::new(&emitted)
+            .import(&parsed.ast.unwrap())
+            .unwrap();
+        assert_eq!(
+            reimported.patterns[0].notes[0].expression.as_ref(),
+            Some(expression)
+        );
+        assert!(reimported.patterns[0].notes[1].expression.is_none());
+        let config = lovelace::RenderConfig {
+            sample_rate: 22050.0,
+            channels: 1,
+            duration_seconds: 2.5,
+            rng_seed: Some(1),
+        };
+        let before = lovelace::render_to_samples(src, &config).unwrap();
+        let after = lovelace::render_to_samples(&emitted, &config).unwrap();
+        let max_difference = before
+            .iter()
+            .zip(&after)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_difference < 1e-5,
+            "exported gestures differ at 90 BPM: {max_difference}; source:\n{emitted}"
+        );
+    }
+
+    #[test]
     fn note_expression_pipes_import_into_typed_model() {
         let src = r#"
 synth Lead { out = sine(@pitch) }
@@ -3539,7 +3641,7 @@ play(s)
         let notes: Vec<_> = session.patterns.iter().flat_map(|p| &p.notes).collect();
         assert_eq!(notes.len(), 2);
         let note = notes[0];
-        let expression = note.expression.expect("typed expression");
+        let expression = note.expression.clone().expect("typed expression");
         assert_eq!(expression.bend.expect("bend").to, 7.0);
         let vibrato = expression.vibrato.expect("vibrato");
         assert_eq!(vibrato.rate, NoteExpressionRate::Beats(0.5));
@@ -3550,7 +3652,7 @@ play(s)
 
         let emitted = session.to_lace().expect("re-emit");
         assert!(emitted.contains("|> bend(semitones: 0..7"), "{emitted}");
-        assert!(emitted.contains("|> vibrato(rate: 8, cents: 0..30"), "{emitted}");
+        assert!(emitted.contains("|> vibrato(rate: 0.5beats, cents: 0..30"), "{emitted}");
         assert!(emitted.contains("|> tremolo(rate: 5hz, depth: 0..0.65"), "{emitted}");
         assert!(emitted.contains("(G5:1 |> bend"), "expression must be explicitly grouped: {emitted}");
 
@@ -3727,7 +3829,8 @@ play(s)
         let sends: Vec<(&str, &str)> = session
             .tracks
             .iter()
-            .flat_map(|t| t.sends.iter().map(move |s| (t.name.as_str(), s.bus.as_str())))
+            .flat_map(|t| { t.sends.iter().map(move |s| (t.name.as_str(), s.bus.as_str()))
+            })
             .collect();
         assert_eq!(sends.len(), 7, "expected 7 sends, got {sends:?}");
 
@@ -4065,9 +4168,8 @@ play(s)
                     .iter()
                     .flat_map(|c| {
                         let base = c.start_bars * session.time_signature.0 as f64;
-                        c.notes.iter().map(move |n| {
-                            (n.pitch, q(base + n.start_beats), q(n.length_beats))
-                        })
+                        c.notes.iter().map(move |n|
+                            (n.pitch, q(base + n.start_beats), q(n.length_beats)))
                     })
                     .collect();
                 notes.sort_unstable();
@@ -4105,9 +4207,21 @@ song daw_session { ctx tempo = 120  ctx time = 4/4  structure { main } }
 play(daw_session)
 ";
         let s = write_and_import(src, "sep_merge");
-        let synth_tracks: Vec<&str> = s.tracks.iter().filter(|t| !t.is_group).map(|t| t.name.as_str()).collect();
-        assert_eq!(synth_tracks.len(), 2, "same-instrument separate tracks merged: {synth_tracks:?}");
-        assert!(synth_tracks.contains(&"t_1") && synth_tracks.contains(&"t_2"), "tracks: {synth_tracks:?}");
+        let synth_tracks: Vec<&str> = s
+            .tracks
+            .iter()
+            .filter(|t| !t.is_group)
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(
+            synth_tracks.len(),
+            2,
+            "same-instrument separate tracks merged: {synth_tracks:?}"
+        );
+        assert!(
+            synth_tracks.contains(&"t_1") && synth_tracks.contains(&"t_2"),
+            "tracks: {synth_tracks:?}"
+        );
     }
 
     #[test]
@@ -4699,7 +4813,11 @@ play(demo)
         let vox = session
             .tracks
             .iter()
-            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")")))
+            .find(|t| {
+                t.clips
+                    .iter()
+                    .any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")"))
+            })
             .expect("vox audio track");
         assert!((vox.volume - 0.5).abs() < 1e-9, "volume = {}", vox.volume);
         assert!((vox.pan - (-0.3)).abs() < 1e-9, "pan = {}", vox.pan);
@@ -4708,7 +4826,8 @@ play(demo)
         let drum = session
             .tracks
             .iter()
-            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"drum.wav\")")))
+            .find(|t| { t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"drum.wav\")"))
+            })
             .expect("drum audio track");
         assert!((drum.volume - 1.0).abs() < 1e-9);
         assert!(drum.pan.abs() < 1e-9);
@@ -4726,7 +4845,8 @@ play(demo)
         let vox2 = session2
             .tracks
             .iter()
-            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")")))
+            .find(|t| { t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")"))
+            })
             .expect("vox audio track (round 2)");
         assert!((vox2.volume - 0.5).abs() < 1e-9, "round-2 volume = {}", vox2.volume);
         assert!((vox2.pan - (-0.3)).abs() < 1e-9, "round-2 pan = {}", vox2.pan);
@@ -4756,7 +4876,11 @@ play(demo)
         let vox = session
             .tracks
             .iter()
-            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")")))
+            .find(|t| {
+                t.clips
+                    .iter()
+                    .any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")"))
+            })
             .expect("vox audio track");
         assert_eq!(
             vox.effects.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
@@ -4773,7 +4897,8 @@ play(demo)
         let drum = session
             .tracks
             .iter()
-            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"drum.wav\")")))
+            .find(|t| { t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"drum.wav\")"))
+            })
             .expect("drum audio track");
         assert!(drum.effects.is_empty(), "bare clip should have no FX");
 
@@ -4797,7 +4922,8 @@ play(demo)
         let vox2 = session2
             .tracks
             .iter()
-            .find(|t| t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")")))
+            .find(|t| { t.clips.iter().any(|c| c.audio.as_deref() == Some("file(\"vox.wav\")"))
+            })
             .expect("vox audio track (round 2)");
         assert_eq!(
             vox2.effects.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
@@ -5035,14 +5161,27 @@ play(s)
                    song s { structure { main } }\n\
                    play(s)\n";
         let parse = lovelace::Parser::parse(src);
-        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        assert!(
+            parse.errors.is_empty(),
+            "fixture parse errors: {:?}",
+            parse.errors
+        );
         let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
         let emitted = session.to_lace().expect("emit");
-        assert!(emitted.contains("line {"), "envelope must re-emit:\n{emitted}");
+        assert!(
+            emitted.contains("line {"),
+            "envelope must re-emit:\n{emitted}"
+        );
 
         let parse2 = lovelace::Parser::parse(&emitted);
-        assert!(parse2.errors.is_empty(), "re-emit must parse: {:?}\n{emitted}", parse2.errors);
-        let session2 = Importer::new(&emitted).import(&parse2.ast.unwrap()).unwrap();
+        assert!(
+            parse2.errors.is_empty(),
+            "re-emit must parse: {:?}\n{emitted}",
+            parse2.errors
+        );
+        let session2 = Importer::new(&emitted)
+            .import(&parse2.ast.unwrap())
+            .unwrap();
         let fx = session2
             .tracks
             .iter()
@@ -5066,7 +5205,11 @@ play(s)
                    song s { structure { main } }\n\
                    play(s)\n";
         let parse = lovelace::Parser::parse(src);
-        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        assert!(
+            parse.errors.is_empty(),
+            "fixture parse errors: {:?}",
+            parse.errors
+        );
         let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
         let fx = session
             .tracks
@@ -5101,7 +5244,11 @@ song s {
 play(s)
 "#;
         let parse = lovelace::Parser::parse(src);
-        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        assert!(
+            parse.errors.is_empty(),
+            "fixture parse errors: {:?}",
+            parse.errors
+        );
         let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
 
         assert!(
@@ -5138,7 +5285,11 @@ song s {
 play(s)
 "#;
         let parse = lovelace::Parser::parse(src);
-        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        assert!(
+            parse.errors.is_empty(),
+            "fixture parse errors: {:?}",
+            parse.errors
+        );
         let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
         assert!(
             session.tracks[0].effects.is_empty(),
@@ -5169,22 +5320,39 @@ song s {
 play(s)
 "#;
         let parse = lovelace::Parser::parse(src);
-        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        assert!(
+            parse.errors.is_empty(),
+            "fixture parse errors: {:?}",
+            parse.errors
+        );
         let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
 
         let t = &session.tracks[0];
         assert_eq!(
-            t.effects.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+            t.effects
+                .iter()
+                .map(|e| e.kind.as_str())
+                .collect::<Vec<_>>(),
             vec!["lpf", "drive"],
             "chain must lift in order",
         );
         assert_eq!(t.effects[0].params, vec![1200.0, 0.4]);
-        assert_eq!(t.instrument, "saw(@pitch)", "instrument keeps only the generator");
+        assert_eq!(
+            t.instrument, "saw(@pitch)",
+            "instrument keeps only the generator"
+        );
         // Emitted exactly once — not doubled by both the instrument and the rack.
         let emitted = session.to_lace().expect("emit");
-        assert_eq!(emitted.matches("lpf(").count(), 1, "effect emitted twice:\n{emitted}");
+        assert_eq!(
+            emitted.matches("lpf(").count(),
+            1,
+            "effect emitted twice:\n{emitted}"
+        );
         assert!(emitted.contains("out = saw(@pitch)\n"), "{emitted}");
-        assert!(emitted.contains("plays p -> lpf(1200.0, 0.4) -> drive(0.5)"), "{emitted}");
+        assert!(
+            emitted.contains("plays p -> lpf(1200.0, 0.4) -> drive(0.5)"),
+            "{emitted}"
+        );
     }
 
     /// PL-000037: a send's gain must be read back, not hardcoded to `None`. The
@@ -5213,7 +5381,11 @@ song s {
 play(s)
 "#;
         let parse = lovelace::Parser::parse(src);
-        assert!(parse.errors.is_empty(), "fixture parse errors: {:?}", parse.errors);
+        assert!(
+            parse.errors.is_empty(),
+            "fixture parse errors: {:?}",
+            parse.errors
+        );
         let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
 
         let send = session

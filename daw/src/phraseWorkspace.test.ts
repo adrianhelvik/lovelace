@@ -1,0 +1,201 @@
+import { describe, expect, it } from "vitest";
+import { effectiveClipNotes, type Note, type Session } from "./types";
+import {
+  assignPhraseInstrument,
+  createOrReuseInstrument,
+  createPhraseVariation,
+  createPrivateInstrumentVariation,
+  duplicatePlacement,
+  normalizePhraseWorkspace,
+  placePhrase,
+  siblingPlacements,
+  updatePhraseNotes,
+  updateInstrumentDefinition,
+} from "./phraseWorkspace";
+
+const note = (pitch: number): Note => ({
+  pitch, start_beats: 0, length_beats: 1, velocity: 0.8,
+});
+
+const legacy = (): Session => ({
+  bpm: 120,
+  time_signature: [4, 4],
+  tracks: [
+    { id: 7, name: "A", instrument: "sine(@pitch)", clips: [
+      { id: 40, start_bars: 0, length_bars: 1, notes: [note(60)] },
+      { id: 41, start_bars: 2, length_bars: 1, notes: [note(60)] },
+    ] },
+    { id: 8, name: "B", instrument: "sine(@pitch)", clips: [
+      { id: 42, start_bars: 0, length_bars: 1, notes: [note(67)] },
+    ] },
+  ],
+});
+
+describe("phrase workspace migration", () => {
+  it("preserves old sounds but never merges independent clips into one phrase", () => {
+    const result = normalizePhraseWorkspace(legacy());
+    expect(result.instruments).toHaveLength(1);
+    expect(result.patterns).toHaveLength(3);
+    expect(new Set(result.tracks.flatMap((track) => track.clips.map((clip) => clip.pattern_id))).size).toBe(3);
+    expect(normalizePhraseWorkspace(result)).toBe(result);
+  });
+
+  it("keeps sounds from empty legacy lanes available on the shared shelf", () => {
+    const input = legacy();
+    input.tracks.push({ id: 12, name: "Unused lead", instrument: "triangle(@pitch)", clips: [] });
+    const result = normalizePhraseWorkspace(input);
+    expect(result.instruments!.some((sound) => sound.expression === "triangle(@pitch)")).toBe(true);
+    expect(normalizePhraseWorkspace(result)).toBe(result);
+  });
+
+  it("keeps existing links and allocates beyond colliding legacy ids", () => {
+    const input = legacy();
+    input.patterns = [{ id: 42, source_name: "riff", notes: [note(70)], length_beats: 4 }];
+    input.tracks[0].clips[0].pattern_id = 42;
+    const result = normalizePhraseWorkspace(input);
+    expect(result.tracks[0].clips[0].pattern_id).toBe(42);
+    expect(result.patterns!.map(({ id }) => id)).toEqual([42, 43, 44]);
+  });
+
+  it("splits a legacy shared pattern whose tracks supplied different sounds", () => {
+    const input = legacy();
+    input.tracks[1].instrument = "saw(@pitch)";
+    input.patterns = [{ id: 9, source_name: "riff", notes: [note(70)], length_beats: 4 }];
+    input.tracks[0].clips = [{ ...input.tracks[0].clips[0], pattern_id: 9 }];
+    input.tracks[1].clips = [{ ...input.tracks[1].clips[0], pattern_id: 9 }];
+    const result = normalizePhraseWorkspace(input);
+    const ids = result.tracks.map((track) => track.clips[0].pattern_id!);
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(result.patterns!.find(({ id }) => id === ids[0])!.instrument_id)
+      .not.toBe(result.patterns!.find(({ id }) => id === ids[1])!.instrument_id);
+    expect(result.patterns!.map(({ notes }) => notes)).toEqual([[note(70)], [note(70)]]);
+  });
+
+  it("does not resurrect a stale track fallback after a global sound edit", () => {
+    const migrated = normalizePhraseWorkspace(legacy());
+    const soundId = migrated.patterns![0].instrument_id!;
+    const edited = updateInstrumentDefinition(migrated, soundId, { expression: "square(@pitch)" });
+    const normalized = normalizePhraseWorkspace(edited);
+    expect(normalized).toBe(edited);
+    expect(normalized.instruments).toHaveLength(1);
+    expect(normalized.instruments![0].expression).toBe("square(@pitch)");
+  });
+
+  it("preserves legacy loop playback when a short cell spans many bars", () => {
+    const input = legacy();
+    input.tracks[0].clips = [{
+      id: 90,
+      start_bars: 0,
+      length_bars: 14,
+      notes: [note(36), { ...note(38), start_beats: 2 }],
+      loop: true,
+    }];
+    input.tracks[1].clips = [];
+    const before = effectiveClipNotes(input.tracks[0].clips[0], 4);
+    const migrated = normalizePhraseWorkspace(input);
+    const placement = migrated.tracks[0].clips[0];
+    expect(migrated.patterns!.find(({ id }) => id === placement.pattern_id)!.length_beats).toBe(4);
+    expect(placement.loop_unit_beats).toBe(4);
+    expect(effectiveClipNotes(placement, 4)).toEqual(before);
+  });
+
+  it("preserves an existing explicit loop unit during standalone migration", () => {
+    const input = legacy();
+    input.tracks[0].clips = [{
+      ...input.tracks[0].clips[0],
+      length_bars: 8,
+      loop: true,
+      loop_unit_beats: 6,
+    }];
+    input.tracks[1].clips = [];
+    const migrated = normalizePhraseWorkspace(input);
+    expect(migrated.patterns![0].length_beats).toBe(6);
+    expect(migrated.tracks[0].clips[0].loop_unit_beats).toBe(6);
+  });
+});
+
+describe("shared phrase authority", () => {
+  it("updates the phrase and every linked placement cache", () => {
+    let session = normalizePhraseWorkspace(legacy());
+    const phraseId = session.tracks[0].clips[0].pattern_id!;
+    session = placePhrase(session, phraseId, { trackId: 8, startBars: 3 }).session;
+    const notes = [note(72), note(76)];
+    const updated = updatePhraseNotes(session, phraseId, notes);
+    expect(siblingPlacements(updated, phraseId)).toHaveLength(2);
+    expect(siblingPlacements(updated, phraseId).every(({ clip }) => clip.notes === notes)).toBe(true);
+  });
+
+  it("alt-duplicates a placement while retaining the phrase reference", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    const source = session.tracks[0].clips[0];
+    const result = duplicatePlacement(session, source.id, { startBars: 5 });
+    const copy = result.session.tracks[0].clips.find(({ id }) => id === result.clipId)!;
+    expect(copy.pattern_id).toBe(source.pattern_id);
+    expect(copy.start_bars).toBe(5);
+    expect(siblingPlacements(result.session, source.id)).toHaveLength(2);
+  });
+
+  it("creates a phrase variation without creating a placement", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    const sourceId = session.tracks[0].clips[0].pattern_id!;
+    const result = createPhraseVariation(session, sourceId);
+    expect(result.session.patterns).toHaveLength(session.patterns!.length + 1);
+    expect(siblingPlacements(result.session, result.phraseId!)).toEqual([]);
+  });
+
+  it("always gives placements a positive length", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    const result = placePhrase(session, session.patterns![0].id, { lengthBars: 0 });
+    const placed = result.session.tracks.find(({ id }) => id === result.trackId)!
+      .clips.find(({ id }) => id === result.clipId)!;
+    expect(placed.length_bars).toBeGreaterThan(0);
+  });
+
+  it("repeats after the phrase's trailing silence rather than its last note", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    const phrase = { ...session.patterns![0], length_beats: 8, notes: [note(60)] };
+    const withPhrase = { ...session, patterns: session.patterns!.map((item) => item.id === phrase.id ? phrase : item) };
+    const result = placePhrase(withPhrase, phrase.id, { lengthBars: 4 });
+    const placed = result.session.tracks.find(({ id }) => id === result.trackId)!
+      .clips.find(({ id }) => id === result.clipId)!;
+    const starts = effectiveClipNotes({ ...placed, loop: true }, 4).map(({ start_beats }) => start_beats);
+    expect(placed.loop_unit_beats).toBe(8);
+    expect(starts).toEqual([0, 8]);
+  });
+
+  it("keeps legacy note-derived repeat units when no phrase unit is cached", () => {
+    const clip = { id: 1, start_bars: 0, length_bars: 3, notes: [note(60)], loop: true };
+    expect(effectiveClipNotes(clip, 4).map(({ start_beats }) => start_beats)).toEqual([0, 4, 8]);
+  });
+});
+
+describe("global and private sounds", () => {
+  it("deduplicates only identical expressions by default", () => {
+    let session = normalizePhraseWorkspace(legacy());
+    const same = createOrReuseInstrument(session, { name: "Other name", expression: "sine(@pitch)", kind: "melodic" });
+    expect(same.reused).toBe(true);
+    const different = createOrReuseInstrument(session, { name: "Sine altered", expression: "sine(@pitch) |> gain(0.5)", kind: "melodic" });
+    expect(different.reused).toBe(false);
+  });
+
+  it("makes a private instrument variation for only one phrase", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    const first = session.patterns![0];
+    const second = session.patterns![1];
+    expect(first.instrument_id).toBe(second.instrument_id);
+    const result = createPrivateInstrumentVariation(session, first.id, { expression: "saw(@pitch)" });
+    expect(result.session.patterns![0].instrument_id).toBe(result.instrumentId);
+    expect(result.session.patterns![1].instrument_id).toBe(second.instrument_id);
+  });
+
+  it("soft-accepts drum notes and refuses misleading audio assignment", () => {
+    let session = normalizePhraseWorkspace(legacy());
+    const drum = createOrReuseInstrument(session, { name: "Kit", expression: "drum_kit()", kind: "drums" });
+    session = drum.session;
+    expect(assignPhraseInstrument(session, session.patterns![0].id, drum.instrumentId).compatibility).toBe("soft");
+    session = { ...session, patterns: session.patterns!.map((phrase, i) => i === 0 ? { ...phrase, audio: 'file("x.wav")' } : phrase) };
+    const unavailable = assignPhraseInstrument(session, session.patterns![0].id, drum.instrumentId);
+    expect(unavailable.compatibility).toBe("unavailable");
+    expect(unavailable.session).toBe(session);
+  });
+});

@@ -252,11 +252,13 @@ impl SynthVoice {
         let bend = self
             .note_expression
             .bend
+            .as_ref()
             .map(|v| v.at(progress))
             .unwrap_or(0.0);
         let vibrato = self
             .note_expression
             .vibrato
+            .as_ref()
             .map(|v| {
                 let tempo = if self.note_expression.tempo_bpm > 0.0 {
                     self.note_expression.tempo_bpm
@@ -273,7 +275,7 @@ impl SynthVoice {
     }
 
     fn tremolo_gain(&self, sample_offset: u64, ctx: &ProcessContext) -> f32 {
-        let Some(tremolo) = self.note_expression.tremolo else {
+        let Some(tremolo) = self.note_expression.tremolo.as_ref() else {
             return 1.0;
         };
         let progress = self.expression_progress(sample_offset);
