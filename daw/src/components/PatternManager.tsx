@@ -1,5 +1,6 @@
 import { For, Show, onCleanup, onMount, type JSX } from "solid-js";
 import type { UserPattern } from "../patterns";
+import { enterText } from "../choiceDialog";
 
 interface Props {
   patterns: UserPattern[];
@@ -94,8 +95,8 @@ export default function PatternManager(props: Props): JSX.Element {
                   </button>
                   <button
                     class="chip-button hover:chip-button-hover text-[10px]"
-                    onClick={() => {
-                      const next = window.prompt("Rename pattern", p.name);
+                    onClick={async () => {
+                      const next = await enterText({ title: "Rename pattern", label: "Pattern name", value: p.name, submitLabel: "Rename", validate: (value) => value.trim() ? null : "Enter a name" });
                       if (next != null && next.trim() !== "" && next.trim() !== p.name) {
                         props.onRename(p.name, next.trim());
                       }

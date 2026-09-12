@@ -49,6 +49,8 @@ interface Props {
   pixelsPerBeat: number;
   selectedClipIds: ReadonlySet<number>;
   selectedPhraseId?: number | null;
+  /** Resolve how many song placements share a phrase's notes. */
+  phraseUseCount?: (phraseId: number) => number;
   /** Authored phrase length used by the empty-lane placement preview. */
   selectedPhraseLengthBeats?: number;
   /** Snap granularity in bars (0 = off). */
@@ -224,6 +226,7 @@ export default function TrackLane(props: Props): JSX.Element {
                 trackColor={props.trackColor}
                 selected={props.selectedClipIds.has(clip.id)}
                 phraseSibling={props.selectedPhraseId != null && clip.pattern_id === props.selectedPhraseId}
+                phraseUseCount={clip.pattern_id == null ? undefined : props.phraseUseCount?.(clip.pattern_id)}
                 locked={!!props.track.locked || !!clip.locked}
                 snapBars={props.clipSnapBars}
                 dragDeltaBars={props.clipDragDeltaBars}

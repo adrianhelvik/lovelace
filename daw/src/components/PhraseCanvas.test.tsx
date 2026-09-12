@@ -1,6 +1,7 @@
 import { closeContextMenu, contextMenu } from "../contextMenu";
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDocument, Session } from "../types";
 import PhraseCanvas, { INSTRUMENT_ID_MIME, PHRASE_MIME, type PhraseCanvasProps } from "./PhraseCanvas";
@@ -28,7 +29,7 @@ function pointer(type: string, x: number, y: number) {
   return event;
 }
 
-function setup(overrides: Partial<PhraseCanvasProps> = {}) {
+function setup(overrides: Partial<PhraseCanvasProps> = {}, active?: () => boolean, viewResetKey?: () => string | number) {
   const session = {
     bpm: 120,
     time_signature: [4, 4],
@@ -56,6 +57,8 @@ function setup(overrides: Partial<PhraseCanvasProps> = {}) {
     onDropPhraseAt: calls.outside,
     onDropInstrumentAt: calls.instrumentOutside,
     ...overrides,
+    get active() { return active?.() ?? overrides.active; },
+    get viewResetKey() { return viewResetKey?.() ?? overrides.viewResetKey; },
   };
   const result = render(() => <PhraseCanvas {...props} />);
   const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
@@ -340,7 +343,7 @@ describe("PhraseCanvas", () => {
         target.dispatchEvent(event);
       }
     }
-    expect(open).toHaveBeenCalledExactlyOnceWith(1);
+    expect(open).toHaveBeenCalledExactlyOnceWith(1, { intent: "zoom", canvasView: { x: 0, y: 0, zoom: 1 } });
     expect(phrase).not.toHaveBeenCalled();
   });
 
@@ -445,8 +448,20 @@ describe("PhraseCanvas", () => {
     expect(getByLabelText("Night Figure, 1 notes").textContent).toContain("↗2");
     fireEvent.click(getByLabelText("Open First Light"));
     fireEvent.keyDown(second, { key: "Enter" });
-    expect(open.mock.calls).toEqual([[1], [2]]);
+    expect(open.mock.calls).toEqual([
+      [1, { intent: "default", canvasView: { x: 0, y: 0, zoom: 1 } }],
+      [2, { intent: "default", canvasView: { x: 0, y: 0, zoom: 1 } }],
+    ]);
     expect(container.querySelector("[data-song-drop='2']")).toBe(second);
+  });
+
+  it("provides a visible song-card origin for focused entry animation", () => {
+    const open = vi.fn();
+    const { container, getByLabelText } = setup({ project: projectWithSongs(), onOpenSong: open });
+    const card = container.querySelector<HTMLElement>("[data-song-drop='1']")!;
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue({ left: 420, top: 36, right: 668, bottom: 148, width: 248, height: 112, x: 420, y: 36, toJSON: () => ({}) });
+    fireEvent.click(getByLabelText("Open First Light"));
+    expect(open).toHaveBeenCalledWith(1, { intent: "default", canvasView: { x: 0, y: 0, zoom: 1 }, origin: { left: 420, top: 36, width: 248, height: 112 } });
   });
 
   it("renames and moves song cards with one commit and Escape cancellation", async () => {
@@ -514,6 +529,44 @@ describe("PhraseCanvas", () => {
     expect(world.style.transform).toMatch(/scale\(0\.[1-9]/);
   });
 
+  it("switches to readable overview identities while controls remain in screen space", () => {
+    const { canvas, container, getByLabelText } = setup({ selectedPhraseId: 7, project: projectWithSongs() });
+    fireEvent.wheel(canvas, { ctrlKey: true, deltaY: 600, clientX: 400, clientY: 200 });
+    expect(container.querySelector("[data-canvas-view='overview']")).toBeTruthy();
+    expect(getByLabelText("Actions for Night Figure").closest("[data-canvas-view]")).toBeNull();
+    expect(getByLabelText("Canvas overview navigator")).toBeTruthy();
+    expect(getByLabelText("Focus Night Figure")).toBeTruthy();
+  });
+
+  it("keeps an overview song control truthful by opening the named song", () => {
+    const open = vi.fn();
+    const { canvas, getByLabelText } = setup({ project: projectWithSongs(), onOpenSong: open });
+    fireEvent.wheel(canvas, { ctrlKey: true, deltaY: 600, clientX: 400, clientY: 200 });
+    fireEvent.click(getByLabelText("Open First Light"));
+    expect(open).toHaveBeenCalledOnce();
+    expect(open.mock.calls[0][0]).toBe(1);
+    expect(open.mock.calls[0][1].intent).toBe("default");
+  });
+
+  it("resets a still-mounted canvas only when its external view key changes", () => {
+    const [key, setKey] = createSignal<string | number>("project-a");
+    const initialView = { x: 7, y: 9, zoom: .9 };
+    const { canvas } = setup({ initialView }, undefined, key);
+    const world = canvas.querySelector<HTMLElement>(".origin-top-left")!;
+    canvas.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 80, deltaY: 45 }));
+    expect(world.style.transform).not.toBe("translate(7px, 9px) scale(0.9)");
+    setKey("project-b");
+    expect(world.style.transform).toBe("translate(7px, 9px) scale(0.9)");
+  });
+
+  it("emphasizes selected phrase relationships to songs and its sound", () => {
+    const { container, getByLabelText } = setup({ selectedPhraseId: 7, project: projectWithSongs() });
+    expect(container.querySelector("[data-relationship-phrase='7']")).toBeTruthy();
+    expect(container.querySelectorAll("[data-relationship-song]")).toHaveLength(2);
+    expect(getByLabelText("Project instruments").querySelector("[data-instrument-id='2'][data-related]")).toBeTruthy();
+    expect(getByLabelText("Actions for Night Figure")).toBeTruthy();
+  });
+
   it("places native drops at the miniature track and quarter-bar time", () => {
     const place = vi.fn();
     const { getByLabelText } = setup({ project: projectWithSongs(), onPlacePhraseInSong: place });
@@ -536,9 +589,14 @@ describe("PhraseCanvas", () => {
 
   it("creates a song at the canvas context-menu position only when chosen", () => {
     const createSong = vi.fn();
-    const { canvas, getByLabelText } = setup({ onCreateSong: createSong });
+    const { canvas, getByLabelText, calls } = setup({ onCreateSong: createSong });
     fireEvent.contextMenu(canvas, { clientX: 500, clientY: 200 });
     expect(createSong).not.toHaveBeenCalled();
+    const melody = contextMenu()!.items.find(item => item.type === "item" && item.label === "New melody…");
+    if (melody?.type !== "item") throw new Error("Missing melody action");
+    melody.onSelect();
+    fireEvent.click(getByLabelText("Create phrase with Soft Pulse here"));
+    expect(calls.create).toHaveBeenCalledExactlyOnceWith(2, { x: 304, y: 200 });
     const item = contextMenu()!.items.find(item => item.type === "item" && item.label === "New song");
     if (item?.type !== "item") throw new Error("Missing New song action");
     item.onSelect();
@@ -560,6 +618,24 @@ describe("PhraseCanvas", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(queryByLabelText("Create song here")).toBeNull();
     expect(createSong).not.toHaveBeenCalled();
+  });
+
+  it("suspends hidden canvas transients so Escape reaches the active song", () => {
+    const [active, setActive] = createSignal(true);
+    const { canvas, getByLabelText, queryByLabelText } = setup({ onCreateSong: vi.fn() }, active);
+    fireEvent.dblClick(canvas, { clientX: 500, clientY: 200 });
+    expect(getByLabelText("Create at pointer")).toBeTruthy();
+    setActive(false);
+    expect(queryByLabelText("Create at pointer")).toBeNull();
+    const downstream = vi.fn();
+    window.addEventListener("keydown", downstream);
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    window.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+    expect(downstream).toHaveBeenCalledOnce();
+    setActive(true);
+    expect(queryByLabelText("Create at pointer")).toBeNull();
+    window.removeEventListener("keydown", downstream);
   });
 
   it("opens the scoped phrase sound chooser when supplied", () => {
@@ -647,7 +723,7 @@ describe("PhraseCanvas", () => {
     vi.advanceTimersByTime(549);
     expect(open).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
-    expect(open).toHaveBeenCalledWith(1);
+    expect(open).toHaveBeenCalledWith(1, { intent: "drag", canvasView: { x: 0, y: 0, zoom: 1 } });
 
     hit = outside;
     window.dispatchEvent(pointer("pointermove", 900, 430));
@@ -691,7 +767,7 @@ describe("PhraseCanvas", () => {
     const song = getByLabelText("First Light, song");
     song.dispatchEvent(dragEvent("dragover", transfer, 520, 80));
     vi.advanceTimersByTime(550);
-    expect(open).toHaveBeenCalledWith(1);
+    expect(open).toHaveBeenCalledWith(1, { intent: "drag", canvasView: { x: 0, y: 0, zoom: 1 } });
     getByLabelText("Night Figure, 1 notes").querySelector("[title='Drag phrase']")!.dispatchEvent(dragEvent("dragend", transfer, 520, 80));
     expect(dragEnd).toHaveBeenCalledOnce();
     vi.advanceTimersByTime(700);

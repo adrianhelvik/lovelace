@@ -18,6 +18,7 @@ import {
 } from "../warp";
 import { showToast } from "../toasts";
 import { INSTRUMENT_PRESETS } from "../presets";
+import { enterText } from "../choiceDialog";
 
 /** Quick-pick emoji icons for the track-header icon menu. Curated for music
  *  production so the picker is a one-click affair for the common cases (a
@@ -37,6 +38,8 @@ interface Props {
   track: Track;
   /** Phrase-derived sound label for lanes whose shared sounds override the legacy track fallback. */
   soundLabel?: string;
+  /** Opens the phrase-sound scope UI when this lane contains shared sounds. */
+  onOpenPhraseSounds?: () => void;
   index: number;
   isLast: boolean;
   trackColor: string;
@@ -489,8 +492,8 @@ export default function TrackHeader(props: Props): JSX.Element {
         clearLabel: "Auto colour",
       }),
       menuItem("🎲 Random colour", () => props.onChangeColor(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
-      menuItem("Custom colour…", () => {
-        const next = window.prompt(`Custom hex colour (e.g. #2a6fdc)`, props.track.color ?? "");
+      menuItem("Custom colour…", async () => {
+        const next = await enterText({ title: "Custom track colour", label: "Hex colour (empty uses automatic colour)", value: props.track.color ?? "", placeholder: "#2a6fdc", submitLabel: "Set colour", validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc" });
         if (next == null) return;
         const trimmed = next.trim();
         if (!trimmed) {
@@ -542,12 +545,9 @@ export default function TrackHeader(props: Props): JSX.Element {
         const label = Math.abs(beats) < 1e-6
           ? "Set track delay…"
           : `Set track delay… (${ms >= 0 ? "+" : ""}${ms.toFixed(0)} ms)`;
-        return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, () => {
+        return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, async () => {
           const cur = (beats / props.bpm) * 60_000;
-          const next = window.prompt(
-            "Track delay (ms; negative = earlier, positive = later, 0 = none)",
-            cur.toFixed(1),
-          );
+          const next = await enterText({ title: "Set track delay", label: "Milliseconds (negative earlier, positive later, empty resets)", value: cur.toFixed(1), submitLabel: "Set delay", validate: (value) => !value.trim() || Number.isFinite(Number(value)) ? null : "Enter a number of milliseconds" });
           if (next == null) return;
           const trimmed = next.trim();
           if (trimmed === "") {
@@ -571,11 +571,8 @@ export default function TrackHeader(props: Props): JSX.Element {
         const label = cur == null
           ? "Set track swing…"
           : `Set track swing… (${Math.round(cur * 100)}%)`;
-        return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, () => {
-          const next = window.prompt(
-            `Track swing 0–100% (empty = inherit global ${Math.round(props.sessionSwing * 100)}%)`,
-            cur == null ? "" : Math.round(cur * 100).toString(),
-          );
+        return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, async () => {
+          const next = await enterText({ title: "Set track swing", label: `Percent 0–100 (empty inherits global ${Math.round(props.sessionSwing * 100)}%)`, value: cur == null ? "" : Math.round(cur * 100).toString(), submitLabel: "Set swing", validate: (value) => !value.trim() || (Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 100) ? null : "Enter a percentage from 0 to 100" });
           if (next == null) return;
           const trimmed = next.trim();
           if (trimmed === "") {
@@ -601,8 +598,8 @@ export default function TrackHeader(props: Props): JSX.Element {
       menuSeparator,
       !multi && menuItem(
         props.track.notes && props.track.notes.length > 0 ? "Notes… (edit)" : "Notes…",
-        () => {
-          const next = window.prompt(`Notes for "${props.track.name}"`, props.track.notes ?? "");
+        async () => {
+          const next = await enterText({ title: `Notes for ${props.track.name}`, label: "Track notes", value: props.track.notes ?? "", multiline: true, submitLabel: "Save notes" });
           if (next == null) return;
           const trimmed = next.trim();
           props.onChangeNotes(trimmed.length === 0 ? undefined : trimmed);
@@ -622,11 +619,8 @@ export default function TrackHeader(props: Props): JSX.Element {
           {
             label: "Aa",
             title: "custom 1–2 character icon (emoji or letters)",
-            onSelect: () => {
-              const next = window.prompt(
-                `Track icon for "${props.track.name}" (emoji or 1–2 chars; empty to clear)`,
-                props.track.icon ?? "",
-              );
+            onSelect: async () => {
+              const next = await enterText({ title: `Track icon for ${props.track.name}`, label: "Emoji or 1–2 characters (empty clears)", value: props.track.icon ?? "", submitLabel: "Set icon", validate: (value) => [...value.trim()].length <= 2 ? null : "Use one emoji or up to two characters" });
               if (next == null) return;
               props.onChangeIcon(next.trim() || undefined);
             },
@@ -647,11 +641,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           try {
             await navigator.clipboard.writeText(props.track.instrument);
           } catch {
-            // Fallback for non-secure contexts: hand the user a prompt.
-            window.prompt(
-              `Copy this Lovelace expression`,
-              props.track.instrument,
-            );
+            await enterText({ title: "Instrument expression", label: "Copy this Lovelace expression", value: props.track.instrument, multiline: true, readOnly: true, submitLabel: "Close" });
           }
         },
         { hint: "→ system clipboard" },
@@ -745,12 +735,9 @@ export default function TrackHeader(props: Props): JSX.Element {
           <Show when={props.track.icon && props.track.icon.length > 0}>
             <button
               class="grid h-5 w-5 shrink-0 place-items-center rounded text-[12px] leading-none hover:bg-white/7"
-              onClick={(e) => {
+              onClick={async (e) => {
                 e.stopPropagation();
-                const next = window.prompt(
-                  "Track icon (an emoji or 1–2 characters; empty to clear)",
-                  props.track.icon ?? "",
-                );
+                const next = await enterText({ title: `Track icon for ${props.track.name}`, label: "Emoji or 1–2 characters (empty clears)", value: props.track.icon ?? "", submitLabel: "Set icon", validate: (value) => [...value.trim()].length <= 2 ? null : "Use one emoji or up to two characters" });
                 if (next == null) return;
                 props.onChangeIcon(next.trim() || undefined);
               }}
@@ -837,10 +824,12 @@ export default function TrackHeader(props: Props): JSX.Element {
         </div>
         <div class="flex h-6 min-w-0 items-center gap-0.5">
           <button class="flex h-6 min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 text-[9px] text-(--color-text-muted) transition-colors hover:bg-white/7 hover:text-(--color-text)"
-            aria-label={`Open sound for ${props.track.name}: ${instrumentName()}`} title={`Sound · ${instrumentName()}`}
-            onClick={(event) => { event.stopPropagation(); props.onOpenLibrary(); }}>
+            aria-label={props.soundLabel ? `Open phrase sounds for ${props.track.name}: ${instrumentName()}` : `Choose fallback sound for ${props.track.name}: ${instrumentName()}`}
+            title={props.soundLabel ? `Phrase sounds · ${instrumentName()}` : `Fallback sound · ${instrumentName()}`}
+            onClick={(event) => { event.stopPropagation(); props.soundLabel && props.onOpenPhraseSounds ? props.onOpenPhraseSounds() : props.onOpenLibrary(); }}>
             <UiIcon name="sound" size={12} />
             <span class="truncate">{instrumentName()}</span>
+            <Show when={props.soundLabel}><span class="shrink-0 text-(--color-accent)" title="Shared by phrases"><UiIcon name="link" size={10} /></span></Show>
           </button>
           <button
             class={`${quietButton} relative`}

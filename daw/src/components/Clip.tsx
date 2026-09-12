@@ -16,6 +16,8 @@ interface Props {
   selected?: boolean;
   /** Another arrangement instance of the phrase currently focused on canvas. */
   phraseSibling?: boolean;
+  /** Number of placements backed by this phrase across the song. */
+  phraseUseCount?: number;
   /** When the parent track is locked, the clip can still be selected and
    *  context-menu'd, but no move / resize is allowed (no drag, no edge-grab). */
   locked?: boolean;
@@ -489,10 +491,10 @@ export default function Clip(props: Props): JSX.Element {
         </Show>
         <Show when={props.clip.pattern_id != null}>
           <span
-            class="shrink-0 px-1 rounded bg-black/30 text-[9px] leading-tight"
-            title="instance of a shared pattern — editing its notes updates every linked clip (right-click → Make unique to detach)"
+            class="shrink-0 rounded bg-black/30 px-1 text-[9px] leading-tight"
+            title={`Shared notes${props.phraseUseCount && props.phraseUseCount > 1 ? ` across ${props.phraseUseCount} placements` : ""}. Editing notes updates linked placements; Make variation detaches this one.`}
           >
-            <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m6 10 4-4M6 6 4 8a3 3 0 0 0 4 4l2-2M10 10l2-2a3 3 0 0 0-4-4L6 6" /></svg>
+            Shared notes{props.phraseUseCount && props.phraseUseCount > 1 ? ` · ${props.phraseUseCount}` : ""}
           </span>
         </Show>
       </div>
@@ -516,7 +518,7 @@ export default function Clip(props: Props): JSX.Element {
           <button
             class="flex size-5 items-center justify-center rounded text-white/50 hover:bg-white/10 hover:text-white focus-visible:outline-1 focus-visible:outline-white"
             aria-label="Make this placement a variation"
-            title="Make this placement a variation"
+            title="Make this placement a variation with independent notes"
             onClick={(e) => { e.stopPropagation(); props.onMakeUnique?.(); }}
           ><UiIcon name="duplicate" size={12} /></button>
         </Show>

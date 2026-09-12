@@ -21,3 +21,8 @@ export function workspaceEscapeAction(state: WorkspaceEscapeState): WorkspaceEsc
 export function presentationForSongOpen(intent: "default" | "zoom" | "drag" = "default"): ArrangementPresentation {
   return intent === "drag" ? "split" : "focused";
 }
+
+/** Text fields own typing shortcuts, but an unconsumed Escape still climbs the workspace dismissal ladder. */
+export function workspaceHandlesKey(key: string, textEntryTarget: boolean): boolean {
+  return !textEntryTarget || key === "Escape";
+}

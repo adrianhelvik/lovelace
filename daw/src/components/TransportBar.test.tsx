@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "solid-js";
 import TransportBar from "./TransportBar";
+import ContextMenuHost from "./ContextMenuHost";
+import ChoiceDialogHost from "./ChoiceDialogHost";
 
 afterEach(cleanup);
 
@@ -34,6 +36,16 @@ function renderTransport(overrides: Partial<ComponentProps<typeof TransportBar>>
 }
 
 describe("TransportBar", () => {
+  it("opens the precise BPM dialog after its context menu closes", async () => {
+    renderTransport();
+    render(() => <><ContextMenuHost /><ChoiceDialogHost /></>);
+    await fireEvent.contextMenu(screen.getByText("120"));
+    const item = await screen.findByRole("menuitem", { name: "Type a precise BPM…" });
+    await fireEvent.pointerDown(item, { button: 0 });
+    await fireEvent.click(item);
+    expect(await screen.findByRole("dialog", { name: "Set tempo" })).toBeTruthy();
+    expect(screen.getByRole("spinbutton", { name: "BPM" })).toBeTruthy();
+  });
   it("uses a single quiet icon row while preserving transport actions", async () => {
     const callbacks = renderTransport();
     const bar = screen.getByTestId("transport-bar");
@@ -70,6 +82,7 @@ it("exposes the playback target without starting playback when it changes", asyn
   const choose = vi.fn();
   const callbacks = renderTransport({ playbackTargetKind: "phrase", playbackTargetName: "Bass idea", phraseTargetAvailable: true, onChoosePlaybackTarget: choose });
   expect(screen.getByRole("group", { name: "Playback target: Bass idea" })).toBeTruthy();
+  expect(screen.getByRole("group", { name: "Playback target: Bass idea" }).textContent).toContain("Idea · Bass idea");
   expect(screen.getByRole("button", { name: "Target phrase playback" }).getAttribute("aria-pressed")).toBe("true");
   await fireEvent.click(screen.getByRole("button", { name: "Target song playback" }));
   expect(choose).toHaveBeenCalledWith("song");

@@ -3,12 +3,15 @@ import type { Note, Pattern, ProjectDocument, Session, SongDocument } from "../t
 import UiIcon from "./UiIcon";
 import { menuItem, openContextMenu } from "../contextMenu";
 import { miniatureVisibleBars, songDropAtPoint, type MiniatureDropTarget } from "./miniatureDrop";
+import { canvasRelationships, isCanvasOverview } from "./canvasRelationships";
 
 export const PHRASE_MIME = "application/x-lovelace-phrase";
 export const INSTRUMENT_ID_MIME = "application/x-lovelace-instrument-id";
 const INSTRUMENT_EXPRESSION_MIME = "application/x-lovelace-instrument";
 
 export interface CanvasPosition { x: number; y: number }
+export interface CanvasView extends CanvasPosition { zoom: number }
+export interface CanvasOpenSongOptions { intent: "default" | "zoom" | "drag"; canvasView: CanvasView; origin?: { left: number; top: number; width: number; height: number } }
 export interface CanvasInstrument {
   id: number;
   name: string;
@@ -29,6 +32,8 @@ type CanvasSession = Session & {
 
 export interface PhraseCanvasProps {
   session: CanvasSession;
+  /** False while a focused song hides the canvas. Split browsing should keep this true. */
+  active?: boolean;
   project?: ProjectDocument;
   activeSongId?: number | null;
   selectedPhraseId?: number | null;
@@ -53,6 +58,7 @@ export interface PhraseCanvasProps {
   onPhraseDragMove?: (phraseId: number, clientX: number, clientY: number) => void;
   onPhraseDragEnd?: () => void;
   onRegisterInstrumentDrop?: (handler: ((expression: string, clientX: number, clientY: number) => boolean) | null) => void;
+  onRegisterCanvasPointResolver?: (resolver: ((clientX: number, clientY: number) => CanvasPosition | null) | null) => void;
   /** Pointer-drag handoff for split layouts where native HTML drag is unavailable. */
   onDropPhraseAt?: (phraseId: number, clientX: number, clientY: number) => void;
   /** Pointer-drag handoff for song/arrangement targets outside the canvas. */
@@ -60,7 +66,11 @@ export interface PhraseCanvasProps {
   onCreateSong?: (position: CanvasPosition) => void;
   onRenameSong?: (id: number, name: string) => void;
   onMoveSong?: (id: number, position: CanvasPosition) => void;
-  onOpenSong?: (id: number) => void;
+  onOpenSong?: (id: number, options?: CanvasOpenSongOptions) => void;
+  initialView?: CanvasView;
+  /** Change when replacing the project to reset this mounted canvas to initialView. */
+  viewResetKey?: string | number;
+  onViewChange?: (view: CanvasView) => void;
   onPlacePhraseInSong?: (phraseId: number, songId: number, trackId?: number, startBars?: number) => void;
   onDropInstrumentInSong?: (instrument: { id?: number; expression?: string }, songId: number, trackId?: number, startBars?: number) => void;
   onAuditionSong?: (songId: number) => void;
@@ -76,7 +86,7 @@ function phraseTitle(phrase: CanvasPhrase, index: number): string {
   return phrase.name || phrase.source_name || `Phrase ${index + 1}`;
 }
 
-function MiniNotes(props: { notes: Note[]; length: number }): JSX.Element {
+function MiniNotes(props: { notes: Note[]; length: number; audio?: boolean }): JSX.Element {
   const notes = () => props.notes.filter((note) => !note.muted);
   const range = createMemo(() => {
     const pitches = notes().map((note) => note.pitch);
@@ -95,7 +105,9 @@ function MiniNotes(props: { notes: Note[]; length: number }): JSX.Element {
         }}
       </For>
       <Show when={notes().length === 0}>
-        <path d="M17 29c15-15 25 14 40-1s25 14 40-1 25 14 40-1 23 9 34-2" fill="none" stroke="currentColor" opacity=".28" />
+        <Show when={props.audio} fallback={<><rect x="62" y="17" width="64" height="22" rx="6" fill="none" stroke="currentColor" stroke-dasharray="3 3" opacity=".22" /><path d="M94 22v12M88 28h12" stroke="currentColor" opacity=".45" /></>}>
+          <path d="M17 29c15-15 25 14 40-1s25 14 40-1 25 14 40-1 23 9 34-2" fill="none" stroke="currentColor" opacity=".38" />
+        </Show>
       </Show>
     </svg>
   );
@@ -107,7 +119,15 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   const songElements = new Map<number, HTMLElement>();
   let semanticZoomEntered = false;
   let semanticZoomCooldown: number | undefined;
-  const [view, setView] = createSignal({ x: 0, y: 0, zoom: 1 });
+  let cancelGesture: (() => void) | undefined;
+  const [view, setView] = createSignal<CanvasView>(props.initialView ?? { x: 0, y: 0, zoom: 1 });
+  let viewResetInitialized = false;
+  createEffect(() => {
+    void props.viewResetKey;
+    if (!viewResetInitialized) { viewResetInitialized = true; return; }
+    setView(props.initialView ?? { x: 0, y: 0, zoom: 1 });
+    setNavigationBack(null);
+  });
   const [dragPosition, setDragPosition] = createSignal<{ id: number; position: CanvasPosition } | null>(null);
   const [instrumentPointerDrag, setInstrumentPointerDrag] = createSignal<{ instrument: CanvasInstrument; x: number; y: number } | null>(null);
   const [instrumentInsertPreview, setInstrumentInsertPreview] = createSignal<CanvasPosition | null>(null);
@@ -139,7 +159,27 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   let suppressInstrumentClickTimer: number | undefined;
   const instruments = () => props.session.instruments ?? [];
   const phrases = () => (props.session.patterns ?? []) as CanvasPhrase[];
+  const phraseById = createMemo(() => new Map(phrases().map((phrase) => [phrase.id, phrase])));
   const songs = () => props.project?.songs ?? [];
+  const active = () => props.active !== false;
+  const overview = createMemo(() => isCanvasOverview(view().zoom));
+  const relationships = createMemo(() => canvasRelationships(props.project, phrases(), props.selectedPhraseId, props.activeSongId));
+  const selectedPhrase = createMemo(() => phrases().find(({ id }) => id === props.selectedPhraseId));
+  const openSong = (id: number, intent: CanvasOpenSongOptions["intent"] = "default") => {
+    const rect = intent === "drag" ? undefined : songElements.get(id)?.getBoundingClientRect();
+    const origin = rect && rect.width > 0 && rect.height > 0
+      ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+      : undefined;
+    props.onOpenSong?.(id, { intent, canvasView: view(), ...(origin ? { origin } : {}) });
+  };
+  createEffect(() => props.onViewChange?.(view()));
+  createEffect(() => {
+    if (active()) return;
+    setCreationPalette(null);
+    setSearchOpen(false); setSearchOrigin(null); setSearchQuery(""); setSearchIndex(0);
+    clearPhraseDwell();
+    cancelGesture?.();
+  });
   const songPosition = (song: SongDocument) => songDragPosition()?.id === song.id ? songDragPosition()!.position : song.canvas_position;
   const songVisibleBars = miniatureVisibleBars;
   function songDropAt(song: SongDocument, clientX: number, clientY: number): MiniatureDropTarget | undefined {
@@ -210,7 +250,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     phraseDwellTimer = viewport.ownerDocument.defaultView!.setTimeout(() => {
       if (phraseDwellTarget !== songId) return;
       phraseDwellOpened.add(songId); phraseDwellTarget = null; setPhraseDwellSongId(null);
-      props.onOpenSong?.(songId);
+      openSong(songId, "drag");
     }, 550);
   }
   createEffect(() => {
@@ -261,6 +301,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const position = phrase.canvas_position ?? defaultPosition(phrases().indexOf(phrase));
     untrack(() => {
       const rect = viewport.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
       const current = view();
       const x = position.x * current.zoom + current.x;
       const y = position.y * current.zoom + current.y;
@@ -288,18 +329,13 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     }
   });
   onMount(() => {
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(revealSelectedPhrase);
-    observer.observe(viewport);
-    onCleanup(() => observer.disconnect());
-  });
-
-  onMount(() => {
     const owner = viewport.ownerDocument;
     const dismiss = (event: PointerEvent) => {
+      if (!active()) return;
       if (creationPalette() && !(event.target as Element | null)?.closest("[data-creation-palette]")) setCreationPalette(null);
     };
     const escape = (event: KeyboardEvent) => {
+      if (!active()) return;
       if (event.key === "Escape" && creationPalette()) { event.preventDefault(); setCreationPalette(null); viewport.focus({ preventScroll: true }); }
     };
     owner.addEventListener("pointerdown", dismiss, true);
@@ -312,6 +348,17 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const current = view();
     return { x: (clientX - rect.left - current.x) / current.zoom, y: (clientY - rect.top - current.y) / current.zoom };
   }
+
+  onMount(() => {
+    if (!props.onRegisterCanvasPointResolver) return;
+    props.onRegisterCanvasPointResolver((clientX, clientY) => {
+      if (!active()) return null;
+      const rect = viewport.getBoundingClientRect();
+      if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return null;
+      return clientToCanvas(clientX, clientY);
+    });
+    onCleanup(() => props.onRegisterCanvasPointResolver?.(null));
+  });
 
   function instrumentDragStart(event: DragEvent, instrument: CanvasInstrument) {
     event.dataTransfer?.setData(INSTRUMENT_ID_MIME, String(instrument.id));
@@ -430,7 +477,6 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     nativeDragDocument = null; props.onPhraseDragEnd?.();
   }
 
-  let cancelGesture: (() => void) | undefined;
   onCleanup(() => cancelGesture?.());
   onCleanup(() => viewport?.ownerDocument.defaultView?.clearTimeout(semanticZoomCooldown));
   onCleanup(() => viewport?.ownerDocument.defaultView?.clearTimeout(suppressInstrumentClickTimer));
@@ -461,7 +507,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     if (!element.hasAttribute("data-song-drop")) return enterPhrase(id, element);
     if (!props.onOpenSong || semanticZoomEntered) return false;
     semanticZoomEntered = true;
-    props.onOpenSong(id);
+    openSong(id, "zoom");
     const owner = viewport.ownerDocument.defaultView!;
     owner.clearTimeout(semanticZoomCooldown);
     semanticZoomCooldown = owner.setTimeout(() => { semanticZoomEntered = false; }, 500);
@@ -636,6 +682,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   }
 
   function zoomCanvas(event: WheelEvent) {
+    if (!active()) return;
     event.preventDefault();
     if (!event.ctrlKey && !event.metaKey) {
       setView((current) => ({ ...current, x: current.x - event.deltaX, y: current.y - event.deltaY }));
@@ -796,20 +843,26 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
 
   return (
     <section class="flex h-full min-h-0 bg-(--color-bg)" aria-label="Phrase canvas">
-      <style>{"@keyframes phrase-song-dwell{from{transform:scaleX(0)}to{transform:scaleX(1)}}"}</style>
-      <aside class="relative z-20 flex w-[196px] shrink-0 flex-col border-r border-(--color-border) bg-(--color-surface)" aria-label="Project instruments">
+      <style>{`@keyframes phrase-song-dwell{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+        .canvas-instrument-shelf{width:clamp(56px,18vw,196px)}
+        .canvas-world[data-canvas-view=overview] .canvas-detail-controls{visibility:hidden;pointer-events:none}
+        .canvas-world[data-canvas-view=overview] .canvas-detail-preview{opacity:.18;pointer-events:none}
+        .canvas-world[data-canvas-view=overview] .canvas-song-preview{opacity:.18}
+        @media(max-width:760px){.canvas-instrument-shelf .shelf-label{display:none}.canvas-instrument-shelf .instrument-row{gap:5px;padding-inline:5px}.canvas-instrument-shelf .instrument-row>span{width:22px;height:22px}.canvas-instrument-shelf .instrument-create{position:absolute;right:1px;bottom:1px;opacity:0}.canvas-instrument-shelf .instrument-row:hover .instrument-create,.canvas-instrument-shelf .instrument-row:focus-within .instrument-create{opacity:1}}
+      `}</style>
+      <aside class="canvas-instrument-shelf relative z-20 flex shrink-0 flex-col border-r border-(--color-border) bg-(--color-surface)" aria-label="Project instruments">
         <div class="flex h-11 items-center border-b border-(--color-border) px-3">
           <UiIcon name="sound" size={15} />
-          <span class="ml-2 text-[11px] font-semibold uppercase tracking-[.12em] text-(--color-text-dim)">Instruments</span>
+          <span class="shelf-label ml-2 text-[11px] font-semibold uppercase tracking-[.12em] text-(--color-text-dim)">Instruments</span>
           <button class="icon-button ml-auto !h-7 !w-7" aria-label="Add instrument" title="Add instrument" onClick={props.onAddInstrument}><UiIcon name="plus" size={15} /></button>
         </div>
         <div class="flex-1 space-y-1 overflow-y-auto p-2">
           <For each={instruments()} fallback={<button class="w-full rounded-md border border-dashed border-(--color-border-strong) py-7 text-(--color-text-muted) hover:text-(--color-text-dim)" onClick={props.onAddInstrument} aria-label="Add your first instrument"><UiIcon name="plus" class="mx-auto" /></button>}>
             {(instrument) => (
-              <div class="group flex items-center gap-2 rounded-md border border-transparent px-2 py-2 hover:border-(--color-border) hover:bg-white/[.025]" data-instrument-id={instrument.id} onPointerDown={(event) => startInstrumentPointerDrag(event, instrument)}>
+              <div class={`instrument-row group relative flex items-center gap-2 rounded-md border px-2 py-2 transition-colors ${relationships().instrumentIds.has(instrument.id) ? "border-[#66d9b4]/60 bg-[#66d9b4]/8" : "border-transparent hover:border-(--color-border) hover:bg-white/[.025]"}`} data-instrument-id={instrument.id} data-related={relationships().instrumentIds.has(instrument.id) || undefined} onPointerDown={(event) => startInstrumentPointerDrag(event, instrument)}>
                 <span draggable={typeof PointerEvent === "undefined"} onDragStart={(event) => instrumentDragStart(event, instrument)} class={`grid h-7 w-7 shrink-0 place-items-center rounded ${instrument.kind === "drums" ? "bg-[#d57e9c]/12 text-[#d57e9c]" : "bg-[#66d9b4]/12 text-[#66d9b4]"}`}><UiIcon name={instrument.kind === "drums" ? "pulse" : "wave"} size={14} /></span>
-                <button class="min-w-0 flex-1 truncate text-left text-xs font-medium text-(--color-text) focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" onClick={(event) => { if (suppressInstrumentClick === instrument.id) { event.preventDefault(); suppressInstrumentClick = null; return; } props.onEditInstrument(instrument.id); }} title={`Edit ${instrument.name}`}>{instrument.name}</button>
-                <button data-no-drag class="icon-button !h-6 !w-6" aria-label={`Create phrase with ${instrument.name}`} title="Create phrase" onClick={() => props.onCreatePhrase(instrument.id, visibleCreationPosition())}><UiIcon name="plus" size={12} /></button>
+                <button class="instrument-name min-w-0 flex-1 truncate text-left text-xs font-medium text-(--color-text) focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" onClick={(event) => { if (suppressInstrumentClick === instrument.id) { event.preventDefault(); suppressInstrumentClick = null; return; } props.onEditInstrument(instrument.id); }} title={`Edit ${instrument.name}`}>{instrument.name}</button>
+                <button data-no-drag class="instrument-create icon-button !h-6 !w-6" aria-label={`Create phrase with ${instrument.name}`} title="Create melody with this sound" onClick={() => props.onCreatePhrase(instrument.id, visibleCreationPosition())}><UiIcon name="plus" size={12} /></button>
 
               </div>
             )}
@@ -833,23 +886,36 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
         if ((event.target as Element).closest("[data-phrase-id],[data-song-drop],button,input,[data-creation-palette]")) return;
         const position = clientToCanvas(event.clientX, event.clientY);
         setCreationPalette(null);
-        openContextMenu(event, [props.onCreateSong && menuItem("New song", () => props.onCreateSong?.(position))]);
+        openContextMenu(event, [
+          instruments().length > 0 && menuItem("New melody…", () => setCreationPalette({ clientX: event.clientX, clientY: event.clientY, position })),
+          props.onCreateSong && menuItem("New song", () => props.onCreateSong?.(position)),
+        ]);
       }} onDblClick={(event) => {
         if ((event.target as Element).closest("[data-phrase-id],[data-song-drop],button,input,[data-creation-palette]")) return;
         event.preventDefault();
         setCreationPalette({ clientX: event.clientX, clientY: event.clientY, position: clientToCanvas(event.clientX, event.clientY) });
       }} onDragOver={(event) => { if (event.dataTransfer?.types.includes(INSTRUMENT_ID_MIME) || event.dataTransfer?.types.includes(INSTRUMENT_EXPRESSION_MIME)) event.preventDefault(); }} onDrop={onCanvasDrop} aria-label="Open phrase workspace">
-        <div class="absolute origin-top-left" style={{ transform: `translate(${view().x}px, ${view().y}px) scale(${view().zoom})` }}>
+        <div class="canvas-world absolute origin-top-left" data-canvas-view={overview() ? "overview" : "detail"} style={{ transform: `translate(${view().x}px, ${view().y}px) scale(${view().zoom})` }}>
+          <For each={[...relationships().phraseIds]}>{(id) => {
+            const phrase = () => phraseById().get(id);
+            const index = () => phrases().findIndex((item) => item.id === id);
+            return <Show when={phrase()}>{(item) => <div data-relationship-phrase={id} class="pointer-events-none absolute h-[126px] w-[204px] rounded-lg ring-2 ring-(--color-accent-bright)/55 shadow-[0_0_18px_rgba(224,160,80,.14)]" style={{ left: `${positionOf(item(), index()).x}px`, top: `${positionOf(item(), index()).y}px`, "z-index": 19 }} />}</Show>;
+          }}</For>
+          <For each={[...relationships().songIds]}>{(id) => {
+            const song = () => songs().find((item) => item.id === id);
+            return <Show when={song()}>{(item) => <div data-relationship-song={id} class="pointer-events-none absolute h-[112px] w-[248px] rounded-xl ring-2 ring-[#7aa7ff]/55 shadow-[0_0_18px_rgba(122,167,255,.14)]" style={{ left: `${songPosition(item()).x}px`, top: `${songPosition(item()).y}px`, "z-index": 17 }} />}</Show>;
+          }}</For>
           <For each={phrases().map((phrase) => phrase.id)}>
             {(phraseId, index) => {
-              const phrase = createMemo(() => phrases().find((item) => item.id === phraseId)!);
+              const phrase = createMemo(() => phraseById().get(phraseId)!);
               const instrument = () => instrumentById(phrase().instrument_id);
               const links = () => linkedCount(phrase().id);
               return (
                 <article
                   data-phrase-id={phrase().id}
                   ref={(element) => { phraseElements.set(phrase().id, element); onCleanup(() => phraseElements.delete(phrase().id)); }}
-                  class={`group absolute flex h-[126px] w-[204px] select-none flex-col overflow-hidden rounded-lg border bg-(--color-surface) shadow-lg shadow-black/20 transition-[border-color,box-shadow] focus-within:z-30 focus-visible:outline-2 focus-visible:outline-(--color-accent-bright) ${props.selectedPhraseId === phrase().id ? "border-(--color-accent-bright) shadow-[0_0_0_1px_rgba(224,160,80,.18)]" : dropTarget() === phrase().id ? "border-[#66d9b4]" : "border-(--color-border-strong) hover:border-white/25"}`}
+                  data-auditioning={props.auditioningPhraseId === phrase().id || undefined}
+                  class={`group absolute flex h-[126px] w-[204px] select-none flex-col overflow-visible rounded-lg border bg-(--color-surface) shadow-lg shadow-black/20 transition-[border-color,box-shadow,opacity] focus-within:z-30 focus-visible:outline-2 focus-visible:outline-(--color-accent-bright) ${props.auditioningPhraseId === phrase().id ? "border-[#66d9b4] shadow-[0_0_18px_rgba(102,217,180,.22)]" : props.selectedPhraseId === phrase().id ? "border-(--color-accent-bright) shadow-[0_0_0_1px_rgba(224,160,80,.18)]" : dropTarget() === phrase().id ? "border-[#66d9b4]" : "border-(--color-border-strong) hover:border-white/25"}`}
                   style={{ left: `${positionOf(phrase(), index()).x}px`, top: `${positionOf(phrase(), index()).y}px`, "z-index": dragPosition()?.id === phrase().id ? 40 : props.selectedPhraseId === phrase().id ? 20 : undefined, "pointer-events": phrasePointerGhost()?.id === phrase().id ? "none" : undefined }}
                   tabindex="0"
                   aria-label={`${phraseTitle(phrase(), index())}, ${phrase().notes.length} notes`}
@@ -860,7 +926,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                   onDragLeave={() => setDropTarget(null)}
                   onDrop={(event) => { const raw = event.dataTransfer?.getData(INSTRUMENT_ID_MIME) ?? ""; const id = Number(raw); const expression = event.dataTransfer?.getData(INSTRUMENT_EXPRESSION_MIME) ?? ""; if (raw !== "" && Number.isFinite(id)) { event.preventDefault(); event.stopPropagation(); props.onAssignInstrument(phrase().id, id); } else if (expression) { event.preventDefault(); event.stopPropagation(); props.onAssignInstrumentExpression?.(phrase().id, expression); } setDropTarget(null); }}
                 >
-                  <header class="flex h-9 shrink-0 items-center gap-1.5 border-b border-(--color-border) px-2">
+                  <header class="canvas-detail-controls flex h-9 shrink-0 items-center gap-1.5 rounded-t-lg border-b border-(--color-border) px-2">
                     <span draggable={typeof PointerEvent === "undefined"} onDragStart={(event) => phraseDragStart(event, phrase().id)} onDragEnd={phraseNativeDragEnd} class="cursor-grab text-(--color-text-muted) active:cursor-grabbing" title="Drag phrase"><UiIcon name="grip" size={13} /></span>
                     <Show when={renaming()?.id === phrase().id} fallback={
                       <span class="min-w-0 flex-1 truncate text-xs font-semibold">{phraseTitle(phrase(), index())}</span>
@@ -884,8 +950,8 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                       <button class="grid h-5 w-5 place-items-center rounded font-mono text-[8px] text-(--color-text-muted) opacity-0 hover:bg-white/7 hover:text-(--color-text) group-hover:opacity-100 group-focus-within:opacity-100" aria-label={`Rename ${phraseTitle(phrase(), index())}`} title="Rename (F2)" onClick={() => startRename(phrase(), index())}>Aa</button>
                     </Show>
                   </header>
-                  <div class="flex-1 px-2 pt-1 text-(--color-accent-bright)"><MiniNotes notes={phrase().notes} length={phrase().length_beats} /></div>
-                  <footer class="flex h-8 shrink-0 items-center border-t border-(--color-border) px-1.5">
+                  <div class="canvas-detail-preview flex-1 overflow-hidden px-2 pt-1 text-(--color-accent-bright)"><MiniNotes notes={phrase().notes} length={phrase().length_beats} audio={!!phrase().audio} /></div>
+                  <footer class="canvas-detail-controls flex h-8 shrink-0 items-center overflow-hidden rounded-b-lg border-t border-(--color-border) px-1.5">
                     <button aria-label={`Edit sound for ${phraseTitle(phrase(), index())}`} title={props.onChoosePhraseSound ? "Choose phrase sound" : "Edit shared sound"} disabled={!instrument() && !props.onChoosePhraseSound} onClick={() => { if (props.onChoosePhraseSound) props.onChoosePhraseSound(phrase().id); else { const sound = instrument(); if (sound) props.onEditInstrument(sound.id); } }} class={`max-w-[72px] truncate rounded px-1.5 py-0.5 text-[9px] ${instrument() ? "bg-[#66d9b4]/10 text-[#8ee7cc]" : "border border-dashed border-(--color-border-strong) text-(--color-text-muted)"}`}>{instrument()?.name ?? "choose sound"}</button>
                     <button class="icon-button !h-5 !w-5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" aria-label={`Make sound private for ${phraseTitle(phrase(), index())}`} title="Create private sound" disabled={!instrument()} onClick={() => props.onMakeInstrumentPrivate(phrase().id)}><UiIcon name="duplicate" size={10} /></button>
                     <div class={`ml-auto flex transition-opacity ${props.selectedPhraseId === phrase().id ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}>
@@ -903,15 +969,15 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
             <article
               data-song-drop={song.id}
               ref={(element) => { songElements.set(song.id, element); onCleanup(() => songElements.delete(song.id)); }}
-              class={`group absolute flex h-[112px] w-[248px] flex-col overflow-hidden rounded-xl border bg-[#101318]/95 shadow-xl shadow-black/25 transition-colors focus-within:z-30 ${phraseDwellSongId() === song.id ? "border-(--color-accent-bright)" : props.activeSongId === song.id ? "border-[#7aa7ff] shadow-[0_0_0_1px_rgba(122,167,255,.16)]" : "border-white/12 hover:border-white/24"}`}
+              class={`group absolute flex h-[112px] w-[248px] flex-col overflow-visible rounded-xl border bg-[#101318]/95 shadow-xl shadow-black/25 transition-[border-color,opacity] focus-within:z-30 ${phraseDwellSongId() === song.id ? "border-(--color-accent-bright)" : props.activeSongId === song.id ? "border-[#7aa7ff] shadow-[0_0_0_1px_rgba(122,167,255,.16)]" : "border-white/12 hover:border-white/24"}`}
               style={{ left: `${songPosition(song).x}px`, top: `${songPosition(song).y}px`, "z-index": songDragPosition()?.id === song.id ? 40 : props.activeSongId === song.id ? 18 : 2 }}
               tabindex="0"
               aria-label={`${song.name}, song`}
               onKeyDown={(event) => {
-                if (event.key === "Enter") { event.preventDefault(); props.onOpenSong?.(song.id); }
+                if (event.key === "Enter") { event.preventDefault(); openSong(song.id); }
                 else if (event.key === "F2" && props.onRenameSong) { event.preventDefault(); setRenamingSong({ id: song.id, value: song.name }); }
               }}
-              onDblClick={() => props.onOpenSong?.(song.id)}
+              onDblClick={() => openSong(song.id)}
               onDragOver={(event) => { if (event.dataTransfer?.types.includes(PHRASE_MIME) || event.dataTransfer?.types.includes(INSTRUMENT_ID_MIME) || event.dataTransfer?.types.includes(INSTRUMENT_EXPRESSION_MIME)) { event.preventDefault(); event.stopPropagation(); const target = songDropAt(song, event.clientX, event.clientY); if (target) setSongDropPreview({ songId: song.id, target }); } }}
               onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setSongDropPreview(null); if (phraseDwellSongId() === song.id) clearPhraseDwell(); } }}
               onDrop={(event) => {
@@ -928,10 +994,10 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
               }}
             >
               <Show when={phraseDwellSongId() === song.id}><span class="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 origin-left bg-(--color-accent-bright)" style={{ animation: "phrase-song-dwell 550ms linear forwards" }} /></Show>
-              <header class="flex h-9 items-center gap-2 border-b border-white/8 px-2">
+              <header class="canvas-detail-controls flex h-9 items-center gap-2 overflow-hidden rounded-t-xl border-b border-white/8 px-2">
                 <button class="grid h-6 w-5 cursor-grab place-items-center text-(--color-text-muted) active:cursor-grabbing" aria-label={`Move ${song.name}`} onPointerDown={(event) => startSongMove(event, song)}><UiIcon name="grip" size={13} /></button>
                 <Show when={renamingSong()?.id === song.id} fallback={
-                  <button class="min-w-0 flex-1 truncate text-left text-xs font-semibold" onClick={() => props.onOpenSong?.(song.id)}>{song.name}</button>
+                  <button class="min-w-0 flex-1 truncate text-left text-xs font-semibold" onClick={() => openSong(song.id)}>{song.name}</button>
                 }>
                   <input ref={(element) => queueMicrotask(() => { element.focus(); element.select(); })} class="h-6 min-w-0 flex-1 rounded border border-[#7aa7ff] bg-black/20 px-1.5 text-xs outline-none" aria-label={`Rename song ${song.name}`} value={renamingSong()!.value}
                     onInput={(event) => setRenamingSong({ id: song.id, value: event.currentTarget.value })}
@@ -946,7 +1012,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                   <span class="font-mono text-[8px] text-(--color-text-muted)" title={`${song.tracks.length} track${song.tracks.length === 1 ? "" : "s"}`}>{song.tracks.length}T</span>
                 </Show>
               </header>
-              <button data-song-miniature={song.id} class="relative grid flex-1 overflow-hidden px-3 py-2 text-left" style={{ "grid-template-rows": `repeat(${Math.min(4, song.tracks.filter((track) => !track.is_group).length) + 1}, minmax(0, 1fr))`, gap: "3px" }} aria-label={`Open ${song.name}`} onClick={() => props.onOpenSong?.(song.id)}>
+              <button data-song-miniature={song.id} class="canvas-song-preview relative grid flex-1 overflow-hidden rounded-b-xl px-3 py-2 text-left" style={{ "grid-template-rows": `repeat(${Math.min(4, song.tracks.filter((track) => !track.is_group).length) + 1}, minmax(0, 1fr))`, gap: "3px" }} aria-label={`Open ${song.name}`} onClick={() => openSong(song.id)}>
                 <For each={song.tracks.filter((track) => !track.is_group).slice(0, 4)}>{(track, trackIndex) => (
                   <div class={`relative min-h-[4px] rounded-sm ${track.locked ? "bg-white/[.025] opacity-45" : "bg-white/[.035]"}`}>
                     <For each={track.clips.slice(0, 8)}>{(clip) => <span class="absolute inset-y-[1px] rounded-sm bg-[#7aa7ff]/45" style={{ left: `${Math.min(96, clip.start_bars / songVisibleBars(song) * 100)}%`, width: `${Math.max(3, Math.min(35, clip.length_bars / songVisibleBars(song) * 100))}%`, opacity: `${.85 - trackIndex() * .1}` }} />}</For>
@@ -996,11 +1062,31 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
             </div>
           </div>
         </Show>
+        <Show when={overview() && !searchOpen()}>
+          <nav class="absolute left-3 top-3 z-[65] flex max-h-[min(280px,calc(100%_-_96px))] w-[min(190px,calc(100%_-_24px))] flex-col overflow-hidden rounded-lg border border-(--color-border-strong) bg-(--color-surface)/95 shadow-xl shadow-black/30" aria-label="Canvas overview navigator">
+            <div class="flex h-8 shrink-0 items-center gap-2 border-b border-(--color-border) px-2 text-[10px] font-semibold"><UiIcon name="expand" size={12} /><span class="flex-1">Overview · {navigationItems().length} ideas</span><button class="icon-button !h-6 !w-6" aria-label="Search all ideas" onClick={openSearch}><UiIcon name="search" size={11} /></button></div>
+            <div class="min-h-0 overflow-y-auto p-1">
+              <For each={navigationItems()}>{(item) => <button class={`flex h-7 w-full items-center gap-1.5 rounded px-1.5 text-left text-[10px] hover:bg-white/6 ${item.kind === "phrase" && item.id === props.selectedPhraseId || item.kind === "song" && item.id === props.activeSongId ? "bg-white/8 text-(--color-text)" : "text-(--color-text-dim)"}`} aria-label={`Focus ${item.label}`} onClick={() => { setNavigationBack(view()); centerNavigationItem(item, true); }}><UiIcon name={item.kind === "phrase" ? "pattern" : "grid"} size={11} class={item.kind === "phrase" ? "text-(--color-accent-bright)" : "text-[#7aa7ff]"} /><span class="min-w-0 flex-1 truncate">{item.label}</span><span class="max-w-14 truncate text-[8px] text-(--color-text-muted)">{item.detail}</span></button>}</For>
+            </div>
+          </nav>
+        </Show>
         <Show when={creationPalette()}>{(palette) => {
           const rect = () => viewport.getBoundingClientRect();
           return <div data-creation-palette class="absolute z-[80] grid max-h-[200px] w-[min(320px,calc(100%-16px))] grid-cols-2 gap-1 overflow-y-auto rounded-lg border border-(--color-border-strong) bg-(--color-surface) p-1.5 shadow-xl shadow-black/35" style={{ left: `${Math.max(8, Math.min(rect().width - 320, palette().clientX - rect().left))}px`, top: `${Math.max(8, Math.min(rect().height - 80, palette().clientY - rect().top))}px` }} role="toolbar" aria-label="Create at pointer">
             <For each={instruments()}>{(instrument) => <button class="flex h-9 min-w-0 items-center gap-2 rounded px-2 text-left text-[10px] text-(--color-text-dim) hover:bg-white/6 hover:text-(--color-text) focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" aria-label={`Create phrase with ${instrument.name} here`} title={instrument.name} onClick={() => { const position = palette().position; setCreationPalette(null); props.onCreatePhrase(instrument.id, position); }}><span class={instrument.kind === "drums" ? "text-[#d57e9c]" : "text-[#66d9b4]"}><UiIcon name={instrument.kind === "drums" ? "pulse" : "wave"} size={14} /></span><span class="truncate">{instrument.name}</span></button>}</For>
             <Show when={props.onCreateSong}><button class="flex h-9 min-w-0 items-center gap-2 rounded px-2 text-left text-[10px] text-[#7aa7ff] hover:bg-white/6 focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" aria-label="Create song here" title="New song" onClick={() => { const position = palette().position; setCreationPalette(null); props.onCreateSong?.(position); }}><UiIcon name="plus" size={14} /><span>New song</span></button></Show>
+          </div>;
+        }}</Show>
+        <Show when={selectedPhrase()}>{(phrase) => {
+          const index = () => phrases().findIndex(({ id }) => id === phrase().id);
+          const instrument = () => instrumentById(phrase().instrument_id);
+          return <div data-selected-toolbar class="absolute bottom-12 left-3 z-[70] flex min-h-9 max-w-[calc(100%_-_24px)] flex-wrap items-center gap-1 rounded-lg border border-(--color-border-strong) bg-(--color-surface)/95 px-1.5 py-1 shadow-lg shadow-black/25" aria-label={`Actions for ${phraseTitle(phrase(), index())}`}>
+            <span class="max-w-32 truncate px-1.5 text-[10px] font-semibold">{phraseTitle(phrase(), index())}</span>
+            <span class="hidden h-5 items-center rounded bg-(--color-accent-bright)/10 px-1.5 text-[9px] text-(--color-accent-bright) sm:flex" title="Melody notes are shared by every placement">Shared notes</span>
+            <button disabled={!props.onChoosePhraseSound} class="hidden h-5 max-w-28 truncate rounded bg-[#66d9b4]/10 px-1.5 text-[9px] text-[#8ee7cc] disabled:opacity-55 sm:block" aria-label={`Choose sound for ${phraseTitle(phrase(), index())}`} title="Sound is chosen separately from the shared notes" onClick={() => props.onChoosePhraseSound?.(phrase().id)}>{instrument()?.name ?? "Choose sound"}</button>
+            <button class={`flex h-7 items-center gap-1 rounded px-1.5 text-[9px] ${props.auditioningPhraseId === phrase().id ? "bg-[#66d9b4]/15 text-[#8ee7cc]" : "text-(--color-text-muted) hover:bg-white/6"}`} aria-label={`Play selected ${phraseTitle(phrase(), index())}`} onClick={() => props.onAuditionPhrase(phrase().id)}><UiIcon name={props.auditioningPhraseId === phrase().id ? "stop" : "play"} size={12} /><Show when={props.auditioningPhraseId === phrase().id}><span>Playing</span></Show></button>
+            <button class="icon-button !h-7 !w-7" aria-label={`Edit selected ${phraseTitle(phrase(), index())}`} onClick={() => openPhrase(phrase().id)}><UiIcon name="notes" size={12} /></button>
+            <button class="icon-button !h-7 !w-7" aria-label={`Show connections for ${phraseTitle(phrase(), index())}`} onClick={() => props.onShowPhraseUsage?.(phrase().id)}><UiIcon name="marker" size={12} /></button>
           </div>;
         }}</Show>
         <div class="absolute bottom-3 right-3 flex items-center gap-1 rounded bg-black/25 p-1 text-(--color-text-muted)">

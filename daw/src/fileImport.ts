@@ -33,6 +33,14 @@ function valid(project: ProjectDocument): ProjectDocument {
 function remapAssets(project: ProjectDocument, imported: Session, position?: CanvasPosition) {
   const authoredPhrases = new Set((imported.patterns ?? []).map(({ id }) => id));
   const authoredSounds = new Set((imported.instruments ?? []).map(({ id }) => id));
+  const authoredTracks = new Set<number>();
+  for (const track of imported.tracks) {
+    if (authoredTracks.has(track.id)) throw new Error(`Duplicate imported track ID ${track.id}.`);
+    authoredTracks.add(track.id);
+  }
+  for (const track of imported.tracks) {
+    if (track.group_id != null && !authoredTracks.has(track.group_id)) throw new Error(`Imported track ${track.id} references missing group ${track.group_id}.`);
+  }
   for (const track of imported.tracks) for (const clip of track.clips) {
     if (clip.pattern_id != null && !authoredPhrases.has(clip.pattern_id)) throw new Error(`Imported clip ${clip.id} references missing phrase ${clip.pattern_id}.`);
   }

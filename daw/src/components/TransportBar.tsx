@@ -8,6 +8,7 @@ import Meter from "./Meter";
 import MasterOutputPopover from "./MasterOutputPopover";
 import TransportOptionsPopover from "./TransportOptionsPopover";
 import UiIcon from "./UiIcon";
+import { enterNumber } from "../choiceDialog";
 
 const DEFAULT_MARKER_COLOR = "#b886e8";
 
@@ -233,11 +234,9 @@ export default function TransportBar(props: Props): JSX.Element {
         hint: isInt ? "(already integer)" : `→ ${Math.round(props.bpm)}`,
       }),
       menuSeparator,
-      menuItem("Type a precise BPM…", () => {
-        const raw = window.prompt("BPM (20 – 300, one decimal)", String(props.bpm));
-        if (raw == null) return;
-        const n = Number(raw.trim());
-        if (Number.isFinite(n)) setBpmClamped(n);
+      menuItem("Type a precise BPM…", async () => {
+        const bpm = await enterNumber({ title: "Set tempo", label: "BPM", value: props.bpm, min: 20, max: 300, step: .1, submitLabel: "Set BPM" });
+        if (bpm != null) setBpmClamped(bpm);
       }),
     ]);
   }
@@ -292,7 +291,9 @@ export default function TransportBar(props: Props): JSX.Element {
         <div role="group" aria-label={`Playback target: ${props.playbackTargetName ?? "Song"}`} class="flex shrink-0 items-center rounded-md border border-white/10 px-0.5">
           <button class="icon-button !h-7 !w-7" classList={{ "text-(--color-accent) bg-white/5": props.playbackTargetKind === "song" }} aria-label="Target song playback" aria-pressed={props.playbackTargetKind === "song"} title="Play the song with Space" onClick={() => props.onChoosePlaybackTarget?.("song")}><UiIcon name="grid" size={14} /></button>
           <button class="icon-button !h-7 !w-7" classList={{ "text-(--color-accent) bg-white/5": props.playbackTargetKind === "phrase" }} disabled={!props.phraseTargetAvailable} aria-label="Target phrase playback" aria-pressed={props.playbackTargetKind === "phrase"} title="Play the selected phrase with Space" onClick={() => props.onChoosePlaybackTarget?.("phrase")}><UiIcon name="notes" size={14} /></button>
-          <span class="hidden xl:block max-w-28 truncate pr-2 text-[10px] text-(--color-text-muted)" title={props.playbackTargetName}>{props.playbackTargetName}</span>
+          <span class="max-w-24 sm:max-w-36 truncate pr-2 text-[10px] text-(--color-text-muted)" title={props.playbackTargetName}>
+            <span class="text-(--color-text-dim)">{props.playbackTargetKind === "phrase" ? "Idea" : "Song"} · </span>{props.playbackTargetName}
+          </span>
         </div>
       </Show>
       <div class="flex shrink-0 items-center gap-0.5">

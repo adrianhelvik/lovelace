@@ -153,3 +153,56 @@ the actual interface, then record a refinement or acceptance decision. If props
 or handlers multiply without clear ownership, extract the decision/controller
 before adding another behavior. No new dependencies or storage migration unless
 required by a demonstrated model boundary. Commit verified stages on main.
+
+Replanning notes during implementation:
+- Native WAV/MIDI drops still route to the selected Session even on the canvas.
+  Treat hit-tested canvas/song/lane destinations explicitly and capture them
+  before awaiting file parsing. Importing canvas ideas must add shared assets
+  without introducing placements into an unrelated active song. Prefer a pure
+  project import helper with ID remapping and tests over more inline App logic.
+- Sound drops on placements currently assign to the shared phrase. The scope
+  work must offer a placement-only variation path and preserve other songs.
+- The same phrase can be reached from canvas and song. Preserve its origin for
+  returning, and distinguish browse-during-drag from ordinary song entry.
+
+Implementation outcomes:
+- Orientation: ordinary song entry now focuses the song; Browse ideas explicitly
+  opens an adjustable split. Canvas overview uses a readable screen-space idea
+  navigator, with named instruments retained in the compact shelf. Hidden canvas
+  interaction is disabled, view changes are retained, and foreign projects have
+  an explicit view-reset contract. Playback targeting no longer follows selection.
+- Scope: selected ideas reveal indexed song/sound relationships, and selected
+  actions retain screen-sized targets. Placement badges report project-wide shared
+  note usage. Sound assignment offers this placement versus all linked placements;
+  lanes expose the sounds of their phrases and distinguish fallback sound.
+- Creation: contextual creation exposes melody and song destinations. MIDI/WAV
+  drops resolve canvas, song, or lane before asynchronous parsing; pure import
+  helpers remap IDs and preserve other songs. Invalid/locked targets reject drops.
+- Choices: routine native prompts are replaced with validated in-app entry.
+  Export/resize/shared-edit alternatives have named choices and genuine Cancel.
+  Modal keyboard handling protects the underlying workspace.
+
+Refinement decisions:
+- Rejected unreadable miniature labels and anonymous instrument glyphs at low
+  zoom; retained musical previews and added the named overview navigator.
+- Replaced per-card reactive relationship styling with indexed data and a small
+  overlay layer after the large-canvas performance check regressed. No timeout
+  increase was used to hide the regression.
+- Extracted split gesture lifetime, import destination resolution, and placement
+  sound assignment into tested helpers rather than extending inline App handlers.
+- Live inspection caught overview Open buttons that only selected their card;
+  the actual Open action now works at overview scale too.
+
+Verification includes the full frontend suite, TypeScript, production build,
+component interaction regressions, and live narrow-window canvas/song/editor
+inspection. Native audio playback, physical trackpad gestures, and OS file drag
+cannot be exercised in the browser-only runtime; routing and gesture handlers
+are covered by automated tests. No Rust/audio-engine changes or storage migration
+were needed for this pass.
+
+Final acceptance: 704 tests across 80 files pass. Fresh browser verification
+confirmed overview Open, focused/split song navigation, editor then song Escape,
+and precise-tempo entry cancellation leaving 120 BPM unchanged. A stale browser
+instance still ran the old native prompt after attempted reloads; a fresh instance
+confirmed the current implementation and the transport/context-menu/dialog
+integration regression passes. Musical content was not changed during inspection.

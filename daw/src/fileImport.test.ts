@@ -58,6 +58,15 @@ describe("explicit file import destinations", () => {
     expect(before).toEqual(project());
   });
 
+  it("rejects ambiguous track IDs and dangling groups without mutating the project", () => {
+    const before = project();
+    const duplicate = imported(); duplicate.tracks[1]!.id = duplicate.tracks[0]!.id;
+    expect(() => importParsedSession(before, duplicate, { kind: "song", songId: 2 })).toThrow("Duplicate imported track ID");
+    const dangling = imported(); dangling.tracks[1]!.group_id = 999;
+    expect(() => importParsedSession(before, dangling, { kind: "song", songId: 2 })).toThrow("references missing group");
+    expect(before).toEqual(project());
+  });
+
   it("creates a canvas WAV phrase using destination tempo and no placement", () => {
     const before = project();
     const result = importWav(before, 'takes/a "quote".wav', 3, { kind: "canvas", position: { x: 44, y: 55 }, bpm: 100 });

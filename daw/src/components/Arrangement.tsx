@@ -24,7 +24,7 @@ const TRACK_HEIGHT = 88;
 const COLLAPSED_TRACK_HEIGHT = 28; // mini-view: just name + M/S
 const MIN_TRACK_HEIGHT = 60; // drag-resize floor (above which the controls still fit)
 const MAX_TRACK_HEIGHT = 400;
-const TRACK_HEADER_WIDTH = 208;
+export const TRACK_HEADER_WIDTH = 208;
 const RULER_HEIGHT = 32;
 const MIN_BARS = 8;
 
@@ -44,6 +44,8 @@ interface Props {
   pixelsPerBeat: number;
   /** Mouse-wheel + Cmd/Ctrl zooms the timeline (App owns the min/max clamp). */
   onZoomBy: (factor: number) => void;
+  /** Continue a zoom-out gesture past the timeline minimum into the canvas. */
+  onZoomOut?: (factor: number) => void;
   positionBeats: number;
   isPlaying: boolean;
   /** Current playback peak (linear, 0..1+) for a track id — 0 when stopped or
@@ -53,6 +55,8 @@ interface Props {
   /** Phrase focused on the musical canvas; linked clips receive a quiet ring. */
   selectedPhraseId?: number | null;
   onMakeClipUnique?: (clipId: number) => void;
+  phraseUseCount?: (phraseId: number) => number;
+  onOpenPhraseSounds?: (trackId: number) => void;
   focusedClipId?: number | null;
   onBeginMixEdit?: () => void;
   selectedTrackIds: ReadonlySet<number>;
@@ -345,7 +349,9 @@ export default function Arrangement(props: Props): JSX.Element {
       props.onOpenClip(Number(clip.dataset.clipId));
       return;
     }
-    zoomAt(Math.exp(-Math.max(-100, Math.min(100, e.deltaY)) * 0.008), e.clientX);
+    const factor = Math.exp(-Math.max(-100, Math.min(100, e.deltaY)) * 0.008);
+    if (factor < 1 && props.pixelsPerBeat <= 16 && props.onZoomOut) { props.onZoomOut(factor); return; }
+    zoomAt(factor, e.clientX);
   }
 
   onMount(() => {
@@ -366,7 +372,9 @@ export default function Arrangement(props: Props): JSX.Element {
       if (gestureClip !== null && gesture.scale > lastScale && props.pixelsPerBeat >= 128) {
         props.onOpenClip(gestureClip); gestureClip = null; lastScale = gesture.scale; return;
       }
-      zoomAt(gesture.scale / lastScale, gesture.clientX ?? el.getBoundingClientRect().left + el.clientWidth / 2);
+      const factor = gesture.scale / lastScale;
+      if (factor < 1 && props.pixelsPerBeat <= 16 && props.onZoomOut) props.onZoomOut(factor);
+      else zoomAt(factor, gesture.clientX ?? el.getBoundingClientRect().left + el.clientWidth / 2);
       lastScale = gesture.scale;
     };
     el.addEventListener("gesturestart", start);
@@ -566,6 +574,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onToggleMute={() => props.onToggleMute(track().id)}
                         onToggleSolo={(exclusive) => props.onToggleSolo(track().id, exclusive)}
                         onOpenLibrary={() => props.onOpenLibrary(track().id)}
+                        onOpenPhraseSounds={() => props.onOpenPhraseSounds?.(track().id)}
                         onLoadSample={() => props.onLoadSample(track().id)}
                         onAddAudioClip={() => props.onAddAudioClip(track().id)}
                         recordArmed={props.armedTrackId === track().id}
@@ -626,6 +635,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         selectedPhraseId={props.selectedPhraseId}
                         selectedPhraseLengthBeats={props.session.patterns?.find((phrase) => phrase.id === props.selectedPhraseId)?.length_beats}
                         onMakeClipUnique={props.onMakeClipUnique}
+                        phraseUseCount={props.phraseUseCount}
                         clipSnapBars={props.clipSnapBars}
                         clipDragDeltaBars={props.clipDragDeltaBars}
                         clipDragDeltaTracks={props.clipDragDeltaTracks}

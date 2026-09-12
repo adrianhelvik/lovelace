@@ -8,8 +8,11 @@ afterEach(cleanup);
 
 const project: ProjectDocument = {
   schema_version: 2,
-  patterns: [{ id: 41, name: "Glass Steps", notes: [], length_beats: 4 }],
-  instruments: [], imports: [], graph_synths: [], next_song_id: 12,
+  patterns: [
+    { id: 41, name: "Glass Steps", notes: [], length_beats: 4, instrument_id: 5 },
+    { id: 42, name: "Glass Echo", notes: [], length_beats: 4, instrument_id: 5 },
+  ],
+  instruments: [{ id: 5, name: "Glass", expression: "sine(@pitch)", kind: "melodic" }], imports: [], graph_synths: [], next_song_id: 12,
   songs: [
     {
       id: 3, name: "Dawn", canvas_position: { x: 0, y: 0 }, bpm: 120,
@@ -33,11 +36,12 @@ function renderPanel(value = project) {
   const close = vi.fn();
   const open = vi.fn();
   const variation = vi.fn();
+  const privateSound = vi.fn();
   const view = render(() => <PhraseUsagePanel
     project={value} phraseId={41} onClose={close}
-    onOpenPlacement={open} onCreateVariation={variation}
+    onOpenPlacement={open} onCreateVariation={variation} onMakeSoundPrivate={privateSound}
   />);
-  return { ...view, close, open, variation };
+  return { ...view, close, open, variation, privateSound };
 }
 
 describe("PhraseUsagePanel", () => {
@@ -62,6 +66,10 @@ describe("PhraseUsagePanel", () => {
     await fireEvent.click(variation);
     expect(view.variation).toHaveBeenCalledWith(41);
     expect(view.open).not.toHaveBeenCalled();
+    const sound = screen.getByRole("button", { name: "Make sound private to this melody" });
+    expect(sound.title).toBe("Copy the sound for this melody; all its placements still share it");
+    await fireEvent.click(sound);
+    expect(view.privateSound).toHaveBeenCalledWith(41);
   });
 
   it("consumes outside pointer and matching click while only dismissing", () => {
@@ -83,6 +91,11 @@ describe("PhraseUsagePanel", () => {
     expect(view.open).not.toHaveBeenCalled();
     expect(view.variation).not.toHaveBeenCalled();
     outside.remove();
+  });
+
+  it("does not offer a redundant sound copy when this melody already owns it", () => {
+    renderPanel({ ...project, patterns: [project.patterns[0]!] });
+    expect(screen.queryByRole("button", { name: "Make sound private to this melody" })).toBeNull();
   });
 
   it("consumes Escape without triggering a hidden action", () => {

@@ -13,6 +13,7 @@ const paths: Record<string, string> = {
   pattern: "M3 5h7v4H3ZM14 5h7v4h-7ZM3 15h7v4H3ZM14 15h7v4h-7Z", grip: "M8 5v1M8 11v1M8 17v1M16 5v1M16 11v1M16 17v1",
   chevronLeft: "m14 5-7 7 7 7", chevronRight: "m10 5 7 7-7 7", grid: "M3 3h18v18H3ZM3 9h18M3 15h18M9 3v18M15 3v18",
   duplicate: "M8 8h12v12H8ZM4 16H3V3h13v1", trash: "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7",
+  link: "M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1",
   plus: "M12 4v16M4 12h16", notes: "M9 17V5l11-2v12M9 8l11-2M9 17a3 2 0 1 1-6 0 3 2 0 0 1 6 0Zm11-2a3 2 0 1 1-6 0 3 2 0 0 1 6 0Z",
   undo: "m8 3-5 5 5 5M3 8h11a7 7 0 0 1 0 14", redo: "m16 3 5 5-5 5M21 8H10a7 7 0 0 0 0 14",
   expand: "M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5", code: "m8 5-6 7 6 7m8-14 6 7-6 7M14 3l-4 18",

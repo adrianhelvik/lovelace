@@ -2461,12 +2461,15 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onKeyDown(e: KeyboardEvent) {
+    if (e.defaultPrevented) return;
     // Don't hijack typing in the clip-name field (or any other input).
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
       return;
     }
     if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
       if (detailNoteIndex() != null) {
         animateDetailZoom(0);
       } else if (motionOpen()) {

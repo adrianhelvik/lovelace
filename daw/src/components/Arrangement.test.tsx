@@ -29,7 +29,7 @@ function pointerEvent(type: "pointerdown" | "pointermove" | "pointerup", clientX
 }
 
 function renderArrangement(initialPixels = 64, initialSession?: Session, reveal?: number) {
-  const calls = { zoom: vi.fn(), openClip: vi.fn(), volume: vi.fn(), pan: vi.fn(), placePhrase: vi.fn() };
+  const calls = { zoom: vi.fn(), zoomOut: vi.fn(), openClip: vi.fn(), volume: vi.fn(), pan: vi.fn(), placePhrase: vi.fn() };
   let scroll: HTMLDivElement | undefined;
   const session: Session = {
     bpm: 120,
@@ -164,6 +164,7 @@ function renderArrangement(initialPixels = 64, initialSession?: Session, reveal?
         calls.zoom(factor);
         setPixels((value) => value * factor);
       }}
+      onZoomOut={calls.zoomOut}
       onOpenClip={calls.openClip}
       registerScrollEl={(element) => { if (element) scroll = element; }}
     />
@@ -248,6 +249,13 @@ describe("Arrangement semantic timeline zoom", () => {
     );
 
     expect(calls.openClip).toHaveBeenCalledWith(9);
+    expect(calls.zoom).not.toHaveBeenCalled();
+  });
+
+  it("hands a further zoom-out to workspace navigation at the timeline minimum", () => {
+    const { calls, scroll } = renderArrangement(16);
+    scroll().dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: 100, clientX: 300 }));
+    expect(calls.zoomOut).toHaveBeenCalledWith(Math.exp(-0.8));
     expect(calls.zoom).not.toHaveBeenCalled();
   });
 

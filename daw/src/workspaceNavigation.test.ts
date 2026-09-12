@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { presentationForSongOpen, workspaceEscapeAction, type WorkspaceEscapeState } from "./workspaceNavigation";
+import { presentationForSongOpen, workspaceEscapeAction, workspaceHandlesKey, type WorkspaceEscapeState } from "./workspaceNavigation";
 
 const base: WorkspaceEscapeState = { motionOpen: false, editorOpen: false, mixerOpen: false, songOpen: false, phraseSelected: false, clipsSelected: false, tracksSelected: false };
 
@@ -13,5 +13,10 @@ describe("workspace navigation", () => {
     expect(workspaceEscapeAction({ ...base, songOpen: true, mixerOpen: true, phraseSelected: true })).toBe("close-mixer");
     expect(workspaceEscapeAction({ ...base, songOpen: true, phraseSelected: true })).toBe("leave-song");
     expect(workspaceEscapeAction({ ...base, editorOpen: true, songOpen: true })).toBe("defer-to-editor");
+  });
+  it("lets an unconsumed Escape leave a focused text target without stealing typing shortcuts", () => {
+    expect(workspaceHandlesKey("Escape", true)).toBe(true);
+    expect(workspaceHandlesKey("Backspace", true)).toBe(false);
+    expect(workspaceHandlesKey("Space", false)).toBe(true);
   });
 });
