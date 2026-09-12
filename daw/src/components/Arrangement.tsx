@@ -705,7 +705,7 @@ export default function Arrangement(props: Props): JSX.Element {
             data-arrangement-empty="true"
             style={{
               width: `${totalBars() * beatsPerBar() * props.pixelsPerBeat}px`,
-              height: `${TRACK_HEIGHT}px`,
+              "min-height": `${TRACK_HEIGHT}px`,
             }}
             onDragOver={(event) => {
               if (event.dataTransfer?.types.includes("application/x-lovelace-phrase")) event.preventDefault();

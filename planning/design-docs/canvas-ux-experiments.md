@@ -87,3 +87,22 @@ tests pass, including 100-idea navigation without edits/playback, nested variati
 independence, repeated nonoverlapping placement, cross-song callbacks, and
 collapsed-folder navigation without saved-state changes. Typecheck/build pass.
 Browser cannot audition native audio; no audio-engine behavior changed here.
+
+## Spring-loaded melody placement
+
+Holding a dragged phrase over a song for 550 ms opens that song while retaining
+its pointer gesture. A thin progress indicator communicates the hold; crossing
+a song briefly does not open it. The source becomes hit-transparent during the
+drag, and a compact title follows the cursor. Leaving, cancelling, or releasing
+clears pending activation. Native drag fallback tracks movement across the
+owning document, including after leaving the canvas.
+
+The arrangement previews the snapped bar, lane, and phrase duration before the
+drop. Locked lanes show a blocked preview. All unused arrangement space accepts
+new-track placement, rather than only one invisible row below existing tracks.
+No phrase is placed by hover itself.
+
+Verification: 651 frontend tests, typecheck, and production build pass. Added
+stationary dwell, leave-before-threshold, cancellation, native fallback, and
+continued drag/drop tests. Visually inspected the expanded song layout in the
+browser. Physical held dragging in the native app was not verified this pass.

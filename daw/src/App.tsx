@@ -354,6 +354,9 @@ export default function App() {
   const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
   const [soundAssignmentPhraseIds, setSoundAssignmentPhraseIds] = createSignal<number[]>([]);
   const [usagePhraseId, setUsagePhraseId] = createSignal<number | null>(null);
+  const [phrasePlacementPreview, setPhrasePlacementPreview] = createSignal<{
+    left: number; top: number; width: number; height: number; label: string; blocked: boolean;
+  } | null>(null);
   const [revealedPlacementTrackId, setRevealedPlacementTrackId] = createSignal<number | null>(null);
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
 
@@ -6217,6 +6220,26 @@ export default function App() {
     });
   }
 
+  function previewPhrasePlacement(phraseId: number, x: number, y: number) {
+    const hit = document.elementFromPoint(x, y);
+    const lane = hit?.closest<HTMLElement>("[data-track-lane]");
+    const empty = hit?.closest<HTMLElement>("[data-arrangement-empty]");
+    const target = lane ?? empty;
+    const phrase = workspace.project()?.patterns.find((item) => item.id === phraseId);
+    if (!target || !phrase) { setPhrasePlacementPreview(null); return; }
+    const track = lane ? session()?.tracks.find((item) => item.id === Number(lane.dataset.trackLane)) : undefined;
+    const rect = target.getBoundingClientRect();
+    const scale = pixelsPerBeat() * beatsPerBar();
+    const bar = Math.max(0, snapToGrid((x - rect.left) / scale, clipSnapBars()));
+    const left = rect.left + bar * scale;
+    const owner = target.ownerDocument.defaultView!;
+    setPhrasePlacementPreview({ left, top: rect.top + 5,
+      width: Math.max(12, Math.min(phrase.length_beats * pixelsPerBeat(), owner.innerWidth - left - 4)),
+      height: Math.max(20, Math.min(empty ? 80 : rect.height - 10, rect.height - 10)), blocked: !!track?.locked,
+      label: track?.locked ? `${track.name} · Locked` : `${track?.name ?? "New track"} · Bar ${Number((bar + 1).toFixed(2))}`,
+    });
+  }
+
   function duplicateCanvasPhrase(phraseId: number) {
     let createdId: number | undefined;
     mutateWorkspace((current) => {
@@ -7986,6 +8009,8 @@ export default function App() {
                   onAddInstrument={() => setSharedLibraryId("new")} onEditInstrument={setSharedLibraryId}
                   onDropInstrumentExpression={dropCanvasInstrument}
                   onRegisterInstrumentDrop={(handler) => { dropInstrumentOnCanvas = handler; }}
+                  onPhraseDragMove={previewPhrasePlacement}
+                  onPhraseDragEnd={() => setPhrasePlacementPreview(null)}
                   onAssignInstrumentExpression={assignExpressionToPhrase}
                   onDropInstrumentAt={(id, x, y) => dropInstrumentAt(id, x, y)}
                   onDropPhraseAt={(phraseId, x, y) => {
@@ -8618,6 +8643,14 @@ export default function App() {
                   onClose={() => setShowMixer(false)}
                 />
               </Show>
+              <Show when={phrasePlacementPreview()}>{(preview) => (
+                <div aria-label={preview().label} class="pointer-events-none fixed z-[130] overflow-hidden rounded-md border-2 px-2 py-1 text-xs shadow-lg"
+                  style={{ left: `${preview().left}px`, top: `${preview().top}px`, width: `${preview().width}px`, height: `${preview().height}px`,
+                    "border-color": preview().blocked ? "#e97979" : "#66d9b4",
+                    background: preview().blocked ? "rgba(160,40,40,.2)" : "rgba(60,180,140,.2)", color: preview().blocked ? "#ffaaaa" : "#a0f0d5" }}>
+                  <span class="whitespace-nowrap">{preview().label}</span>
+                </div>
+              )}</Show>
               <Show when={usagePhraseId() != null && workspace.project()}>
                 <PhraseUsagePanel project={workspace.project()!} phraseId={usagePhraseId()!}
                   onClose={() => setUsagePhraseId(null)}

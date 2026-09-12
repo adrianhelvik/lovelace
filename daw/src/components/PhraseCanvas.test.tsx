@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDocument, Session } from "../types";
 import PhraseCanvas, { INSTRUMENT_ID_MIME, PHRASE_MIME, type PhraseCanvasProps } from "./PhraseCanvas";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 class Transfer {
   data = new Map<string, string>();
@@ -593,6 +593,76 @@ describe("PhraseCanvas", () => {
     fireEvent.click(getByLabelText("Show uses of Night Figure"));
     expect(usage).toHaveBeenCalledWith(7);
     expect(calls.select).not.toHaveBeenCalled();
+  });
+
+  it("spring-opens a hovered song and keeps the pointer drag alive for the eventual drop", () => {
+    vi.useFakeTimers();
+    const open = vi.fn(); const dragMove = vi.fn(); const dragEnd = vi.fn();
+    const { canvas, getByLabelText, calls, container } = setup({ project: projectWithSongs(), onOpenSong: open, onPhraseDragMove: dragMove, onPhraseDragEnd: dragEnd });
+    const card = getByLabelText("Night Figure, 1 notes") as HTMLElement;
+    const song = getByLabelText("First Light, song") as HTMLElement;
+    const outside = document.createElement("div");
+    const originalElementFromPoint = document.elementFromPoint;
+    let hit: Element = song;
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => hit });
+
+    card.dispatchEvent(pointer("pointerdown", 230, 40));
+    window.dispatchEvent(pointer("pointermove", 520, 80));
+    expect(card.style.pointerEvents).toBe("none");
+    expect(container.querySelector("[data-phrase-drag-ghost]")?.textContent).toContain("Night Figure");
+    expect(song.querySelector("[style*='phrase-song-dwell']")).toBeTruthy();
+    vi.advanceTimersByTime(549);
+    expect(open).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(open).toHaveBeenCalledWith(1);
+
+    hit = outside;
+    window.dispatchEvent(pointer("pointermove", 900, 430));
+    window.dispatchEvent(pointer("pointerup", 900, 430));
+    expect(calls.outside).toHaveBeenCalledWith(7, 900, 430);
+    expect(dragMove).toHaveBeenLastCalledWith(7, 900, 430);
+    expect(dragEnd).toHaveBeenCalledOnce();
+    expect(canvas.querySelector("[data-phrase-drag-ghost]")).toBeNull();
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: originalElementFromPoint });
+  });
+
+  it("cancels song dwell and drag callbacks on pointer cancel", () => {
+    vi.useFakeTimers();
+    const open = vi.fn(); const dragEnd = vi.fn();
+    const { getByLabelText } = setup({ project: projectWithSongs(), onOpenSong: open, onPhraseDragEnd: dragEnd });
+    const song = getByLabelText("First Light, song");
+    const originalElementFromPoint = document.elementFromPoint;
+    const outside = document.createElement("div");
+    let hit: Element = song;
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => hit });
+    getByLabelText("Night Figure, 1 notes").dispatchEvent(pointer("pointerdown", 230, 40));
+    window.dispatchEvent(pointer("pointermove", 520, 80));
+    vi.advanceTimersByTime(300);
+    hit = outside;
+    window.dispatchEvent(pointer("pointermove", 800, 300));
+    vi.advanceTimersByTime(400);
+    expect(open).not.toHaveBeenCalled();
+    window.dispatchEvent(pointer("pointercancel", 800, 300));
+    vi.advanceTimersByTime(700);
+    expect(open).not.toHaveBeenCalled();
+    expect(dragEnd).toHaveBeenCalledOnce();
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: originalElementFromPoint });
+  });
+
+  it("spring-opens and cancels the native phrase drag fallback", () => {
+    vi.useFakeTimers();
+    const open = vi.fn(); const dragEnd = vi.fn();
+    const { getByLabelText } = setup({ project: projectWithSongs(), onOpenSong: open, onPhraseDragEnd: dragEnd });
+    const transfer = new Transfer();
+    getByLabelText("Night Figure, 1 notes").querySelector("[title='Drag phrase']")!.dispatchEvent(dragEvent("dragstart", transfer, 230, 40));
+    const song = getByLabelText("First Light, song");
+    song.dispatchEvent(dragEvent("dragover", transfer, 520, 80));
+    vi.advanceTimersByTime(550);
+    expect(open).toHaveBeenCalledWith(1);
+    getByLabelText("Night Figure, 1 notes").querySelector("[title='Drag phrase']")!.dispatchEvent(dragEvent("dragend", transfer, 520, 80));
+    expect(dragEnd).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(700);
+    expect(open).toHaveBeenCalledOnce();
   });
 
 });

@@ -49,6 +49,8 @@ export interface PhraseCanvasProps {
   onAssignInstrumentExpression?: (phraseId: number, expression: string) => void;
   onChoosePhraseSound?: (phraseId: number) => void;
   onShowPhraseUsage?: (phraseId: number) => void;
+  onPhraseDragMove?: (phraseId: number, clientX: number, clientY: number) => void;
+  onPhraseDragEnd?: () => void;
   onRegisterInstrumentDrop?: (handler: ((expression: string, clientX: number, clientY: number) => boolean) | null) => void;
   /** Pointer-drag handoff for split layouts where native HTML drag is unavailable. */
   onDropPhraseAt?: (phraseId: number, clientX: number, clientY: number) => void;
@@ -119,6 +121,19 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   const [searchIndex, setSearchIndex] = createSignal(0);
   const [searchOrigin, setSearchOrigin] = createSignal<{ x: number; y: number; zoom: number } | null>(null);
   const [navigationBack, setNavigationBack] = createSignal<{ x: number; y: number; zoom: number } | null>(null);
+  const [phrasePointerGhost, setPhrasePointerGhost] = createSignal<{ id: number; title: string; x: number; y: number } | null>(null);
+  const [phraseDwellSongId, setPhraseDwellSongId] = createSignal<number | null>(null);
+  let phraseDwellTimer: number | undefined;
+  let phraseDwellTarget: number | null = null;
+  let phraseDwellOpened = new Set<number>();
+  let activeNativePhraseDrag: number | null = null;
+  let nativeDragDocument: Document | null = null;
+  const nativeDocumentDragOver = (event: DragEvent) => {
+    if (activeNativePhraseDrag == null) return;
+    props.onPhraseDragMove?.(activeNativePhraseDrag, event.clientX, event.clientY);
+    updatePhraseDwell(event.clientX, event.clientY, event.target);
+  };
+  const nativeDocumentDragEnd = () => phraseNativeDragEnd();
   let suppressInstrumentClick: number | null = null;
   let suppressInstrumentClickTimer: number | undefined;
   const instruments = () => props.session.instruments ?? [];
@@ -178,6 +193,24 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       : navigationItems().find((candidate) => candidate.kind === "song" && candidate.id === props.activeSongId);
     if (!item) return;
     setNavigationBack(view()); centerNavigationItem(item, true);
+  }
+  function clearPhraseDwell() {
+    viewport?.ownerDocument.defaultView?.clearTimeout(phraseDwellTimer);
+    phraseDwellTimer = undefined; phraseDwellTarget = null; setPhraseDwellSongId(null);
+  }
+
+  function updatePhraseDwell(clientX: number, clientY: number, eventTarget?: EventTarget | null) {
+    const hit = eventTarget instanceof Element ? eventTarget : viewport.ownerDocument.elementFromPoint?.(clientX, clientY);
+    const raw = hit?.closest<HTMLElement>("[data-song-drop]")?.dataset.songDrop;
+    const songId = raw != null && raw !== "" ? Number(raw) : NaN;
+    if (!Number.isFinite(songId) || phraseDwellOpened.has(songId)) { clearPhraseDwell(); return; }
+    if (phraseDwellTarget === songId) return;
+    clearPhraseDwell(); phraseDwellTarget = songId; setPhraseDwellSongId(songId);
+    phraseDwellTimer = viewport.ownerDocument.defaultView!.setTimeout(() => {
+      if (phraseDwellTarget !== songId) return;
+      phraseDwellOpened.add(songId); phraseDwellTarget = null; setPhraseDwellSongId(null);
+      props.onOpenSong?.(songId);
+    }, 550);
   }
   createEffect(() => {
     const count = navigationItems().length;
@@ -380,12 +413,27 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   function phraseDragStart(event: DragEvent, phraseId: number) {
     event.dataTransfer?.setData(PHRASE_MIME, String(phraseId));
     if (event.dataTransfer) event.dataTransfer.effectAllowed = "copyMove";
+    clearPhraseDwell(); phraseDwellOpened = new Set(); activeNativePhraseDrag = phraseId;
+    nativeDragDocument?.removeEventListener("dragover", nativeDocumentDragOver, true);
+    nativeDragDocument?.removeEventListener("dragend", nativeDocumentDragEnd, true);
+    nativeDragDocument = viewport.ownerDocument;
+    nativeDragDocument.addEventListener("dragover", nativeDocumentDragOver, true);
+    nativeDragDocument.addEventListener("dragend", nativeDocumentDragEnd, true);
+  }
+
+  function phraseNativeDragEnd() {
+    if (activeNativePhraseDrag == null) return;
+    activeNativePhraseDrag = null; clearPhraseDwell(); phraseDwellOpened.clear();
+    nativeDragDocument?.removeEventListener("dragover", nativeDocumentDragOver, true);
+    nativeDragDocument?.removeEventListener("dragend", nativeDocumentDragEnd, true);
+    nativeDragDocument = null; props.onPhraseDragEnd?.();
   }
 
   let cancelGesture: (() => void) | undefined;
   onCleanup(() => cancelGesture?.());
   onCleanup(() => viewport?.ownerDocument.defaultView?.clearTimeout(semanticZoomCooldown));
   onCleanup(() => viewport?.ownerDocument.defaultView?.clearTimeout(suppressInstrumentClickTimer));
+  onCleanup(() => { clearPhraseDwell(); if (activeNativePhraseDrag != null) phraseNativeDragEnd(); });
 
   function phraseAtPoint(clientX: number, clientY: number, eventTarget?: EventTarget | null): [number, HTMLElement] | undefined {
     const hit = (eventTarget instanceof Element ? eventTarget.closest<HTMLElement>("[data-phrase-id]") : null)
@@ -419,6 +467,12 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const origin = positionOf(phrase, index);
     let latest = origin;
     let moved = false;
+    let ended = false;
+    phraseDwellOpened = new Set(); clearPhraseDwell();
+    const endDrag = () => {
+      clearPhraseDwell(); setPhrasePointerGhost(null);
+      if (moved && !ended) { ended = true; props.onPhraseDragEnd?.(); }
+    };
     const move = (next: PointerEvent) => {
       if (next.pointerId !== event.pointerId) return;
       const zoom = view().zoom;
@@ -426,10 +480,13 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       moved ||= Math.abs(next.clientX - start.x) + Math.abs(next.clientY - start.y) > 3;
       setDragPosition({ id: phrase.id, position: latest });
       if (moved) {
+        setPhrasePointerGhost({ id: phrase.id, title: phraseTitle(phrase, index), x: next.clientX, y: next.clientY });
+        props.onPhraseDragMove?.(phrase.id, next.clientX, next.clientY);
         const hit = viewport.ownerDocument.elementFromPoint?.(next.clientX, next.clientY);
         const songTarget = hit?.closest<HTMLElement>("[data-song-drop]");
         const song = songs().find(({ id }) => String(id) === songTarget?.dataset.songDrop);
         setSongDropPreview(song ? { songId: song.id, target: songDropAt(song, next.clientX, next.clientY) ?? { trackId: undefined, startBars: 0, row: song.tracks.slice(0, 4).length } } : null);
+        updatePhraseDwell(next.clientX, next.clientY, hit);
       }
     };
     const finish = (next: PointerEvent) => {
@@ -441,6 +498,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       owner.removeEventListener("keydown", key, true);
       setDragPosition(null);
       setSongDropPreview(null);
+      endDrag();
       if (moved) {
         const hit = viewport.ownerDocument.elementFromPoint?.(next.clientX, next.clientY);
         const songTarget = hit?.closest<HTMLElement>("[data-song-drop]");
@@ -472,6 +530,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       owner.removeEventListener("keydown", key, true);
       setDragPosition(null);
       setSongDropPreview(null);
+      endDrag();
     };
     const key = (next: KeyboardEvent) => {
       if (next.key !== "Escape") return;
@@ -714,6 +773,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
 
   return (
     <section class="flex h-full min-h-0 bg-(--color-bg)" aria-label="Phrase canvas">
+      <style>{"@keyframes phrase-song-dwell{from{transform:scaleX(0)}to{transform:scaleX(1)}}"}</style>
       <aside class="relative z-20 flex w-[196px] shrink-0 flex-col border-r border-(--color-border) bg-(--color-surface)" aria-label="Project instruments">
         <div class="flex h-11 items-center border-b border-(--color-border) px-3">
           <UiIcon name="sound" size={15} />
@@ -740,6 +800,11 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
           <span>{drag().instrument.name}</span>
         </div>
       )}</Show>
+      <Show when={phrasePointerGhost()}>{(drag) => (
+        <div class="pointer-events-none fixed z-[119] flex max-w-[180px] items-center gap-2 rounded-md border border-(--color-accent-bright) bg-(--color-surface) px-2 py-1.5 text-xs font-medium shadow-xl shadow-black/35" style={{ left: `${drag().x + 14}px`, top: `${drag().y + 14}px` }} data-phrase-drag-ghost>
+          <UiIcon name="pattern" size={13} /><span class="truncate">{drag().title}</span>
+        </div>
+      )}</Show>
 
       <div ref={viewport} class="relative min-w-0 flex-1 touch-none overflow-hidden bg-[radial-gradient(circle_at_center,rgba(255,255,255,.042)_1px,transparent_1px)] bg-[size:24px_24px]" tabindex="0" onPointerDown={panCanvas} onDblClick={(event) => {
         if ((event.target as Element).closest("[data-phrase-id],[data-song-drop],button,input,[data-creation-palette]")) return;
@@ -757,7 +822,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                   data-phrase-id={phrase().id}
                   ref={(element) => { phraseElements.set(phrase().id, element); onCleanup(() => phraseElements.delete(phrase().id)); }}
                   class={`group absolute flex h-[126px] w-[204px] select-none flex-col overflow-hidden rounded-lg border bg-(--color-surface) shadow-lg shadow-black/20 transition-[border-color,box-shadow] focus-within:z-30 focus-visible:outline-2 focus-visible:outline-(--color-accent-bright) ${props.selectedPhraseId === phrase().id ? "border-(--color-accent-bright) shadow-[0_0_0_1px_rgba(224,160,80,.18)]" : dropTarget() === phrase().id ? "border-[#66d9b4]" : "border-(--color-border-strong) hover:border-white/25"}`}
-                  style={{ left: `${positionOf(phrase(), index()).x}px`, top: `${positionOf(phrase(), index()).y}px`, "z-index": dragPosition()?.id === phrase().id ? 40 : props.selectedPhraseId === phrase().id ? 20 : undefined }}
+                  style={{ left: `${positionOf(phrase(), index()).x}px`, top: `${positionOf(phrase(), index()).y}px`, "z-index": dragPosition()?.id === phrase().id ? 40 : props.selectedPhraseId === phrase().id ? 20 : undefined, "pointer-events": phrasePointerGhost()?.id === phrase().id ? "none" : undefined }}
                   tabindex="0"
                   aria-label={`${phraseTitle(phrase(), index())}, ${phrase().notes.length} notes`}
                   onKeyDown={(event) => moveWithKeyboard(event, phrase(), index())}
@@ -768,7 +833,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                   onDrop={(event) => { const raw = event.dataTransfer?.getData(INSTRUMENT_ID_MIME) ?? ""; const id = Number(raw); const expression = event.dataTransfer?.getData(INSTRUMENT_EXPRESSION_MIME) ?? ""; if (raw !== "" && Number.isFinite(id)) { event.preventDefault(); event.stopPropagation(); props.onAssignInstrument(phrase().id, id); } else if (expression) { event.preventDefault(); event.stopPropagation(); props.onAssignInstrumentExpression?.(phrase().id, expression); } setDropTarget(null); }}
                 >
                   <header class="flex h-9 shrink-0 items-center gap-1.5 border-b border-(--color-border) px-2">
-                    <span draggable={typeof PointerEvent === "undefined"} onDragStart={(event) => phraseDragStart(event, phrase().id)} class="cursor-grab text-(--color-text-muted) active:cursor-grabbing" title="Drag phrase"><UiIcon name="grip" size={13} /></span>
+                    <span draggable={typeof PointerEvent === "undefined"} onDragStart={(event) => phraseDragStart(event, phrase().id)} onDragEnd={phraseNativeDragEnd} class="cursor-grab text-(--color-text-muted) active:cursor-grabbing" title="Drag phrase"><UiIcon name="grip" size={13} /></span>
                     <Show when={renaming()?.id === phrase().id} fallback={
                       <span class="min-w-0 flex-1 truncate text-xs font-semibold">{phraseTitle(phrase(), index())}</span>
                     }>
@@ -810,7 +875,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
             <article
               data-song-drop={song.id}
               ref={(element) => { songElements.set(song.id, element); onCleanup(() => songElements.delete(song.id)); }}
-              class={`group absolute flex h-[112px] w-[248px] flex-col overflow-hidden rounded-xl border bg-[#101318]/95 shadow-xl shadow-black/25 transition-colors focus-within:z-30 ${props.activeSongId === song.id ? "border-[#7aa7ff] shadow-[0_0_0_1px_rgba(122,167,255,.16)]" : "border-white/12 hover:border-white/24"}`}
+              class={`group absolute flex h-[112px] w-[248px] flex-col overflow-hidden rounded-xl border bg-[#101318]/95 shadow-xl shadow-black/25 transition-colors focus-within:z-30 ${phraseDwellSongId() === song.id ? "border-(--color-accent-bright)" : props.activeSongId === song.id ? "border-[#7aa7ff] shadow-[0_0_0_1px_rgba(122,167,255,.16)]" : "border-white/12 hover:border-white/24"}`}
               style={{ left: `${songPosition(song).x}px`, top: `${songPosition(song).y}px`, "z-index": songDragPosition()?.id === song.id ? 40 : props.activeSongId === song.id ? 18 : 2 }}
               tabindex="0"
               aria-label={`${song.name}, song`}
@@ -820,7 +885,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
               }}
               onDblClick={() => props.onOpenSong?.(song.id)}
               onDragOver={(event) => { if (event.dataTransfer?.types.includes(PHRASE_MIME) || event.dataTransfer?.types.includes(INSTRUMENT_ID_MIME) || event.dataTransfer?.types.includes(INSTRUMENT_EXPRESSION_MIME)) { event.preventDefault(); event.stopPropagation(); const target = songDropAt(song, event.clientX, event.clientY); if (target) setSongDropPreview({ songId: song.id, target }); } }}
-              onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setSongDropPreview(null); }}
+              onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setSongDropPreview(null); if (phraseDwellSongId() === song.id) clearPhraseDwell(); } }}
               onDrop={(event) => {
                 const phraseId = Number(event.dataTransfer?.getData(PHRASE_MIME));
                 const rawInstrument = event.dataTransfer?.getData(INSTRUMENT_ID_MIME) ?? "";
@@ -830,9 +895,11 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                 else if (rawInstrument !== "" && Number.isFinite(Number(rawInstrument))) dropInstrumentInSong({ id: Number(rawInstrument) }, song.id, target);
                 else if (expression) dropInstrumentInSong({ expression }, song.id, target);
                 setSongDropPreview(null);
+                if (activeNativePhraseDrag != null) phraseNativeDragEnd();
                 event.preventDefault(); event.stopPropagation();
               }}
             >
+              <Show when={phraseDwellSongId() === song.id}><span class="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 origin-left bg-(--color-accent-bright)" style={{ animation: "phrase-song-dwell 550ms linear forwards" }} /></Show>
               <header class="flex h-9 items-center gap-2 border-b border-white/8 px-2">
                 <button class="grid h-6 w-5 cursor-grab place-items-center text-(--color-text-muted) active:cursor-grabbing" aria-label={`Move ${song.name}`} onPointerDown={(event) => startSongMove(event, song)}><UiIcon name="grip" size={13} /></button>
                 <Show when={renamingSong()?.id === song.id} fallback={
