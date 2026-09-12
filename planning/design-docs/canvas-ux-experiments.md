@@ -64,3 +64,26 @@ Browser verification: Soft Pad could be selected without a track, Create melody
 opened Phrase 14, and no placement was required. Actual audio is unavailable in
 the browser's non-Tauri environment. 637 frontend tests, typecheck and production
 build pass, including scratch isolation and preview/accept/cancel boundaries.
+
+## Whole-session continuity — 2026-09-12
+
+Added a canvas finder for phrase/song names and assigned instrument names.
+Arrow keys preview a readable framing; Enter focuses the card without opening
+or playing it; Escape restores the view. A one-step back control and selected
+idea focus preserve orientation. Search does not hide or rearrange the canvas.
+
+Placement counts now open a project-wide usage list with song, lane and bar.
+Selecting a use opens that exact arrangement placement. Temporarily revealing
+a collapsed/filtered lane is navigation state, not a musical document edit.
+The usage panel explicitly separates shared notes from shared sound, and offers
+an independent melody copy. Variations deep-copy expression content, retain the
+shared instrument, and find available space around existing phrase/song cards.
+
+Verified in a fresh rendered app: searched Phrase 3, inspected its two uses,
+jumped to Copper Sunrise/Sub/bar 5, returned, and created/opened its independent
+variation. First browser session had a stale Vite module graph from parallel
+file creation; fresh loading verified the actual integrated build. 648 frontend
+tests pass, including 100-idea navigation without edits/playback, nested variation
+independence, repeated nonoverlapping placement, cross-song callbacks, and
+collapsed-folder navigation without saved-state changes. Typecheck/build pass.
+Browser cannot audition native audio; no audio-engine behavior changed here.

@@ -28,7 +28,7 @@ function pointerEvent(type: "pointerdown" | "pointermove" | "pointerup", clientX
   return event;
 }
 
-function renderArrangement(initialPixels = 64, initialSession?: Session) {
+function renderArrangement(initialPixels = 64, initialSession?: Session, reveal?: number) {
   const calls = { zoom: vi.fn(), openClip: vi.fn(), volume: vi.fn(), pan: vi.fn(), placePhrase: vi.fn() };
   let scroll: HTMLDivElement | undefined;
   const session: Session = {
@@ -156,6 +156,7 @@ function renderArrangement(initialPixels = 64, initialSession?: Session) {
   const [pixels, setPixels] = createSignal(initialPixels);
   const rendered = render(() => (
     <Arrangement
+      revealedTrackId={reveal}
       {...base}
       session={sessionState()}
       pixelsPerBeat={pixels()}
@@ -171,6 +172,18 @@ function renderArrangement(initialPixels = 64, initialSession?: Session) {
 }
 
 describe("Arrangement semantic timeline zoom", () => {
+  it("reveals a destination inside a collapsed folder without changing its state", () => {
+    const source: Session = { bpm: 120, time_signature: [4, 4], tracks: [
+      { id: 1, name: "Folder", is_group: true, collapsed: true, instrument: "", clips: [] },
+      { id: 2, name: "Hidden melody", group_id: 1, instrument: "sine(@pitch)", clips: [
+        { id: 8, name: "Destination", start_bars: 2, length_bars: 1, notes: [] },
+      ] },
+    ] };
+    const view = renderArrangement(64, source, 2);
+    expect(view.getByRole("group", { name: "Destination clip" })).toBeTruthy();
+    expect(view.session()).toBe(source);
+    expect(source.tracks[0].collapsed).toBe(true);
+  });
   it("labels a lane from its referenced shared phrase sounds", () => {
     const shared: Session = {
       bpm: 120,

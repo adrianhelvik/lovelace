@@ -1,5 +1,6 @@
 import { songDropAtPoint } from "./components/miniatureDrop";
 import SoundAssignmentPanel from "./components/SoundAssignmentPanel";
+import PhraseUsagePanel from "./components/PhraseUsagePanel";
 import { resolvePlaybackTarget, type PlaybackTarget } from "./playbackTarget";
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, untrack } from "solid-js";
 import { isTauri } from "@tauri-apps/api/core";
@@ -352,6 +353,8 @@ export default function App() {
   };
   const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
   const [soundAssignmentPhraseIds, setSoundAssignmentPhraseIds] = createSignal<number[]>([]);
+  const [usagePhraseId, setUsagePhraseId] = createSignal<number | null>(null);
+  const [revealedPlacementTrackId, setRevealedPlacementTrackId] = createSignal<number | null>(null);
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
 
   function openLibraryForLane(trackId: number) {
@@ -6059,6 +6062,8 @@ export default function App() {
 
   let sourceApplyBusy = false;
   function clearSongScopedUi() {
+    setRevealedPlacementTrackId(null);
+    setUsagePhraseId(null);
     clearClipSelection(); clearTrackSelection(); setEditorTarget(null);
     setSoundAssignmentPhraseIds([]);
     setArmedTrackId(null); setLibraryTrackId(null); setEffectRackTrackId(null);
@@ -6086,6 +6091,20 @@ export default function App() {
     setEditorTarget(null);
     setShowArrangement(true);
     return true;
+  }
+
+  async function revealPhrasePlacement(songId: number, trackId: number, clipId: number) {
+    if (!await openSong(songId)) return;
+    const track = session()?.tracks.find((item) => item.id === trackId);
+    if (!track?.clips.some((clip) => clip.id === clipId)) return;
+    handleSelectTrack(trackId, false, false);
+    selectClips([clipId]);
+    setRevealedPlacementTrackId(trackId);
+    requestAnimationFrame(() => {
+      const element = arrangementScrollEl?.querySelector<HTMLElement>(`[data-clip-id="${clipId}"]`);
+      element?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+      element?.focus({ preventScroll: true });
+    });
   }
 
   function createCanvasSong(position: { x: number; y: number }) {
@@ -6201,7 +6220,11 @@ export default function App() {
   function duplicateCanvasPhrase(phraseId: number) {
     let createdId: number | undefined;
     mutateWorkspace((current) => {
-      const result = createPhraseVariation(current, phraseId);
+      const result = createPhraseVariation(current, phraseId, {
+        occupiedCards: (workspace.project()?.songs ?? []).map((song) => ({
+          ...song.canvas_position, width: 248, height: 112,
+        })),
+      });
       createdId = result.phraseId;
       return result.session;
     });
@@ -7955,6 +7978,10 @@ export default function App() {
                   onSelectPhrase={(id) => { setSelectedPhraseId(id); setPlaybackTarget({ kind: "phrase", id }); }} onEditPhrase={openPhrase} onZoomIntoPhrase={openPhrase} onAuditionPhrase={auditionCanvasPhrase}
                   onAssignInstrument={(phraseId, instrumentId) => mutateWorkspace((current) => assignPhraseInstrument(current, phraseId, instrumentId).session)}
                   onPlacePhrase={(id) => placeCanvasPhrase(id)} onDuplicatePhrase={duplicateCanvasPhrase}
+                  onShowPhraseUsage={(id) => {
+                    setSoundAssignmentPhraseIds([]);
+                    setUsagePhraseId(id);
+                  }}
                   onMakeInstrumentPrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
                   onAddInstrument={() => setSharedLibraryId("new")} onEditInstrument={setSharedLibraryId}
                   onDropInstrumentExpression={dropCanvasInstrument}
@@ -7992,6 +8019,7 @@ export default function App() {
                   <span>{workspace.project()?.songs.find((song) => song.id === workspace.activeSongId())?.name}</span>
                 </div>
                 <Arrangement
+                revealedTrackId={selectedClipIds().size > 0 ? revealedPlacementTrackId() : null}
                 onPlacePhrase={placeCanvasPhrase}
                 onMakeClipUnique={(id) => { selectClips([id]); handleMakeClipUnique(id); handleOpenClip(id); }}
                 selectedPhraseId={selectedPhraseId()}
@@ -8589,6 +8617,12 @@ export default function App() {
                   onMoveTrackTo={handleMoveTrackTo}
                   onClose={() => setShowMixer(false)}
                 />
+              </Show>
+              <Show when={usagePhraseId() != null && workspace.project()}>
+                <PhraseUsagePanel project={workspace.project()!} phraseId={usagePhraseId()!}
+                  onClose={() => setUsagePhraseId(null)}
+                  onOpenPlacement={(songId, trackId, clipId) => { void revealPhrasePlacement(songId, trackId, clipId); }}
+                  onCreateVariation={(phraseId) => { setUsagePhraseId(null); duplicateCanvasPhrase(phraseId); }} />
               </Show>
               <Show when={soundAssignmentPhraseIds().length > 0}>
                 <SoundAssignmentPanel project={workspace.project()!} phraseIds={soundAssignmentPhraseIds()}

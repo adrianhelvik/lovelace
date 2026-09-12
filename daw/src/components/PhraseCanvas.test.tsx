@@ -537,4 +537,62 @@ describe("PhraseCanvas", () => {
     expect(calls.instrumentEdit).not.toHaveBeenCalled();
   });
 
+  it("finds one of 100 ideas by name without editing or auditioning it", async () => {
+    const patterns = Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1, name: `Idea ${index + 1}`, notes: [], length_beats: 4,
+      instrument_id: 2, canvas_position: { x: (index % 10) * 260, y: Math.floor(index / 10) * 160 },
+    }));
+    const session = {
+      bpm: 120, time_signature: [4, 4] as [number, number], tracks: [],
+      instruments: [{ id: 2, name: "Glass Lead", expression: "sine()", kind: "melodic" as const }], patterns,
+    } satisfies Session & Record<string, unknown>;
+    const openSong = vi.fn();
+    const found = setup({ session, onOpenSong: openSong });
+    fireEvent.click(found.getByLabelText("Find a phrase or song"));
+    const input = found.getByLabelText("Search phrases and songs");
+    await fireEvent.input(input, { target: { value: "Idea 100" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    const card = found.getByLabelText("Idea 100, 0 notes") as HTMLElement;
+    expect(document.activeElement).toBe(card);
+    const world = found.canvas.querySelector<HTMLElement>(".origin-top-left")!;
+    expect(Number(world.style.transform.match(/scale\(([^)]+)\)/)?.[1])).toBeGreaterThanOrEqual(.8);
+    expect(found.calls.edit).not.toHaveBeenCalled();
+    expect(found.calls.audition).not.toHaveBeenCalled();
+    expect(openSong).not.toHaveBeenCalled();
+  });
+
+  it("searches phrases by instrument and Escape restores the prior view", async () => {
+    const { canvas, getByLabelText, queryByLabelText, calls } = setup();
+    canvas.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 80, deltaY: 45 }));
+    const world = canvas.querySelector<HTMLElement>(".origin-top-left")!;
+    const before = world.style.transform;
+    fireEvent.click(getByLabelText("Find a phrase or song"));
+    const input = getByLabelText("Search phrases and songs");
+    await fireEvent.input(input, { target: { value: "Soft Pulse" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(world.style.transform).not.toBe(before);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(queryByLabelText("Search phrases and songs")).toBeNull();
+    expect(world.style.transform).toBe(before);
+    expect(calls.audition).not.toHaveBeenCalled();
+  });
+
+  it("focuses the selected idea and offers a one-step return", () => {
+    const { canvas, getByLabelText } = setup({ selectedPhraseId: 7 });
+    const world = canvas.querySelector<HTMLElement>(".origin-top-left")!;
+    const before = world.style.transform;
+    fireEvent.click(getByLabelText("Focus selected idea"));
+    expect(document.activeElement).toBe(getByLabelText("Night Figure, 1 notes"));
+    fireEvent.click(getByLabelText("Back to previous canvas view"));
+    expect(world.style.transform).toBe(before);
+  });
+
+  it("opens phrase usage from the linked-placement badge", () => {
+    const usage = vi.fn();
+    const { getByLabelText, calls } = setup({ onShowPhraseUsage: usage });
+    fireEvent.click(getByLabelText("Show uses of Night Figure"));
+    expect(usage).toHaveBeenCalledWith(7);
+    expect(calls.select).not.toHaveBeenCalled();
+  });
+
 });

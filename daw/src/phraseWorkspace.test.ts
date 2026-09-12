@@ -270,3 +270,43 @@ it("renames inherited placement labels while preserving custom occurrence names"
   expect(next.patterns![0].name).toBe("Bass answer");
   expect(next.tracks[0].clips.map((clip) => clip.name)).toEqual(["Bass answer", "Chorus entrance"]);
 });
+
+describe("independent phrase variations", () => {
+  it("places repeated variations outside phrase and caller-supplied song bounds", () => {
+    let session = normalizePhraseWorkspace(legacy());
+    const sourceId = session.patterns![0].id;
+    const placements = session.tracks;
+    const song = { x: 0, y: 160, width: 248, height: 112 };
+    const overlap = (a: { x: number; y: number; width: number; height: number }, b: typeof a) =>
+      a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+    for (let index = 0; index < 12; index++) {
+      const before = session;
+      const result = createPhraseVariation(session, sourceId, { occupiedCards: [song] });
+      session = result.session;
+      const created = session.patterns!.find(({ id }) => id === result.phraseId)!;
+      const bounds = { ...created.canvas_position!, width: 204, height: 126 };
+      expect(overlap(bounds, song)).toBe(false);
+      for (const phrase of before.patterns!) expect(overlap(bounds, { ...phrase.canvas_position!, width: 204, height: 126 })).toBe(false);
+      expect(session.tracks).toBe(placements);
+    }
+  });
+
+  it("deeply copies expression content while sharing instrument identity and honoring explicit position", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    const source = session.patterns![0];
+    source.notes[0].expression = { bend: { from: 0, to: 7, curve: "linear", points: [{ position: 0, value: 0 }, { position: 1, value: 7 }] } };
+    source.notes[0].attributes = { cutoff: 400 };
+    const position = { x: 8, y: 9 };
+    const result = createPhraseVariation(session, source.id, { canvasPosition: position });
+    const variation = result.session.patterns!.find(({ id }) => id === result.phraseId)!;
+    expect(variation.canvas_position).toEqual(position);
+    expect(variation.instrument_id).toBe(source.instrument_id);
+    variation.notes[0].expression!.bend!.points![1].value = 12;
+    variation.notes[0].attributes!.cutoff = 900;
+    variation.canvas_position!.x = 100;
+    expect(source.notes[0].expression!.bend!.points![1].value).toBe(7);
+    expect(source.notes[0].attributes!.cutoff).toBe(400);
+    expect(position.x).toBe(8);
+    expect(result.session.tracks).toBe(session.tracks);
+  });
+});

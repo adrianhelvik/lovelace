@@ -131,6 +131,8 @@ interface Props {
   /** When true, every muted (non-folder) track is hidden from the arrangement
    *  view — focus mode for large mixes. Mixer + emit are unaffected. */
   hideMutedTracks: boolean;
+  /** Navigation can temporarily expose a destination without changing musical state. */
+  revealedTrackId?: number | null;
   onToggleHideMutedTracks: () => void;
   /** Replace a track's automation curve for `param` (empty array clears it). */
   onChangeAutomation: (trackId: number, param: string, points: AutoPoint[]) => void;
@@ -256,12 +258,12 @@ export default function Arrangement(props: Props): JSX.Element {
     const ordered: Track[] = [];
     for (const t of tracks) {
       if (childIds.has(t.id)) continue; // emitted under its folder below
-      if (hide && !t.is_group && t.muted) continue;
+      if (hide && !t.is_group && t.muted && t.id !== props.revealedTrackId) continue;
       ordered.push(t);
-      if (t.is_group && !t.collapsed) {
+      if (t.is_group && (!t.collapsed || tracks.some((child) => child.id === props.revealedTrackId && child.group_id === t.id))) {
         for (const c of tracks) {
           if (!childIds.has(c.id) || c.group_id !== t.id) continue;
-          if (hide && c.muted) continue;
+          if (hide && c.muted && c.id !== props.revealedTrackId) continue;
           ordered.push(c);
         }
       }

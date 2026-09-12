@@ -327,19 +327,43 @@ export function createPrivateInstrumentVariation(
   };
 }
 
+export interface CanvasCardBounds extends CanvasPosition { width: number; height: number }
+
+/** Place a phrase beside the nearest free card edge, with a small reading gap.
+ * Additional obstacles belong to the caller (e.g. project-level song cards). */
+function variationPosition(session: Session, sourceId: number, additional: readonly CanvasCardBounds[]): CanvasPosition {
+  const cards = (session.patterns ?? []).map((phrase, index) => ({
+    ...(phrase.canvas_position ?? { x: index % 4 * 240, y: Math.floor(index / 4) * 160 }), width: 204, height: 126,
+  }));
+  const sourceIndex = session.patterns!.findIndex((phrase) => phrase.id === sourceId);
+  const origin = cards[sourceIndex];
+  const occupied = [...cards, ...additional];
+  const gap = 12;
+  const candidates = occupied.flatMap((card) => [
+    { x: card.x + card.width + gap, y: origin.y },
+    { x: card.x - 204 - gap, y: origin.y },
+    { x: origin.x, y: card.y + card.height + gap },
+    { x: origin.x, y: card.y - 126 - gap },
+    { x: card.x + card.width + gap, y: card.y },
+    { x: card.x, y: card.y + card.height + gap },
+  ]).filter(({ x, y }) => x >= 0 && y >= 0);
+  candidates.sort((a, b) => (a.x - origin.x) ** 2 + (a.y - origin.y) ** 2
+    - ((b.x - origin.x) ** 2 + (b.y - origin.y) ** 2) || a.y - b.y || a.x - b.x);
+  return candidates.find((candidate) => occupied.every((card) =>
+    candidate.x + 204 + gap <= card.x || card.x + card.width + gap <= candidate.x
+    || candidate.y + 126 + gap <= card.y || card.y + card.height + gap <= candidate.y))!;
+}
+
 export function createPhraseVariation(
   session: Session,
   phraseId: number,
-  changes: { name?: string; canvasPosition?: CanvasPosition } = {},
+  changes: { name?: string; canvasPosition?: CanvasPosition; occupiedCards?: readonly CanvasCardBounds[] } = {},
 ): { session: Session; phraseId?: number } {
   const source = session.patterns?.find(({ id }) => id === phraseId);
   if (!source) return { session };
   const id = nextId(session.patterns!.map((phrase) => phrase.id));
-  const position = changes.canvasPosition ?? {
-    x: (source.canvas_position?.x ?? 0) + 40,
-    y: (source.canvas_position?.y ?? 0) + 40,
-  };
-  const phrase = { ...source, id, name: changes.name ?? `${source.name ?? `Phrase ${source.id}`} variation`, canvas_position: position, notes: source.notes.map((note) => ({ ...note })) };
+  const position = changes.canvasPosition ?? variationPosition(session, phraseId, changes.occupiedCards ?? []);
+  const phrase = { ...structuredClone(source), id, name: changes.name ?? `${source.name ?? `Phrase ${source.id}`} variation`, canvas_position: { ...position } };
   return { session: { ...session, patterns: [...session.patterns!, phrase] }, phraseId: id };
 }
 
