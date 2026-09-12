@@ -8045,6 +8045,7 @@ export default function App() {
                 </div>
                 <Arrangement
                 revealedTrackId={selectedClipIds().size > 0 ? revealedPlacementTrackId() : null}
+                onEraseClips={handleRemoveClips}
                 onPlacePhrase={placeCanvasPhrase}
                 onMakeClipUnique={(id) => { selectClips([id]); handleMakeClipUnique(id); handleOpenClip(id); }}
                 selectedPhraseId={selectedPhraseId()}

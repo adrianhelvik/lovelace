@@ -177,7 +177,7 @@ describe("TrackLane asset drops and empty-space affordance", () => {
     const affordance = () => lane.querySelector('[aria-hidden="true"].border-dashed');
 
     lane.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 140 }));
-    expect(affordance()).not.toBeNull();
+    expect(affordance()).toBeNull();
 
     lane.querySelector<HTMLElement>("[data-clip-id='9']")!.dispatchEvent(
       new MouseEvent("pointermove", { bubbles: true, clientX: 140 }),
@@ -197,28 +197,26 @@ describe("TrackLane asset drops and empty-space affordance", () => {
     expect(lockedLane.querySelector('[aria-hidden="true"].border-dashed')).toBeNull();
   });
 
-  it("stamps the selected phrase with its authored length at the snapped hover position", () => {
+  it("does not stamp the selected phrase on hover or click", () => {
     const { container, calls } = renderLane({}, { selectedPhraseId: 21, selectedPhraseLengthBeats: 8 });
     const lane = container.querySelector<HTMLElement>("[data-track-lane]")!;
     vi.spyOn(lane, "getBoundingClientRect").mockReturnValue({ left: 100, top: 0, right: 1124, bottom: 88, width: 1024, height: 88, x: 100, y: 0, toJSON: () => ({}) });
 
     lane.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 294 }));
-    const ghost = lane.querySelector<HTMLElement>("[data-phrase-placement-ghost='true']")!;
-    expect(ghost.style.left).toBe("192px");
-    expect(ghost.style.width).toBe("256px");
+    expect(lane.querySelector("[data-phrase-placement-ghost]")).toBeNull();
 
     lane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 294 }));
-    expect(calls.phrase).toHaveBeenCalledWith(21, 7, 1.5);
+    expect(calls.phrase).not.toHaveBeenCalled();
     expect(calls.create).not.toHaveBeenCalled();
   });
 
-  it("creates an empty clip when no phrase is selected", () => {
+  it("does not create an empty clip from a plain click", () => {
     const { container, calls } = renderLane({}, { selectedPhraseId: null });
     const lane = container.querySelector<HTMLElement>("[data-track-lane]")!;
     vi.spyOn(lane, "getBoundingClientRect").mockReturnValue({ left: 100, top: 0, right: 1124, bottom: 88, width: 1024, height: 88, x: 100, y: 0, toJSON: () => ({}) });
 
     lane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 294 }));
-    expect(calls.create).toHaveBeenCalledWith(7, 1.5);
+    expect(calls.create).not.toHaveBeenCalled();
     expect(calls.phrase).not.toHaveBeenCalled();
   });
 });

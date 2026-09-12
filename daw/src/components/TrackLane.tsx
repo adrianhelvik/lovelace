@@ -2,7 +2,6 @@ import { For, Show, createSignal, type JSX } from "solid-js";
 import type { AutoPoint, Track, WavPeaks } from "../types";
 import { snapToGrid } from "../snap";
 import Clip from "./Clip";
-import UiIcon from "./UiIcon";
 import AutomationOverlay, { paramRange, type AutoRange } from "./AutomationOverlay";
 import { effectDef } from "../effects";
 
@@ -110,7 +109,6 @@ interface Props {
 
 export default function TrackLane(props: Props): JSX.Element {
   const [dropActive, setDropActive] = createSignal(false);
-  const [hoverBar, setHoverBar] = createSignal<number | null>(null);
   const assetTypes = ["application/x-lovelace-instrument", "application/x-lovelace-effect", "application/x-lovelace-effect-chain", "application/x-lovelace-phrase"];
   const acceptsAsset = (event: DragEvent) => assetTypes.some((type) => event.dataTransfer?.types.includes(type));
   function dropAsset(event: DragEvent) {
@@ -145,22 +143,6 @@ export default function TrackLane(props: Props): JSX.Element {
   const totalBeats = () => props.totalBars * props.beatsPerBar;
   const width = () => totalBeats() * props.pixelsPerBeat;
 
-  function onLanePointerDown(e: PointerEvent) {
-    if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest("[data-clip]")) return;
-    if (props.track.locked) return; // locked tracks: no new clips from the lane
-    e.preventDefault();
-    const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const bars = x / (props.beatsPerBar * props.pixelsPerBeat);
-    const startBars = Math.max(0, snapToGrid(bars, props.clipSnapBars));
-    if (props.selectedPhraseId != null && props.onPlacePhrase) {
-      props.onPlacePhrase(props.selectedPhraseId, props.track.id, startBars);
-    } else {
-      props.onCreateClipAt(props.track.id, startBars);
-    }
-  }
-
   function onLaneContextMenu(e: MouseEvent) {
     if ((e.target as HTMLElement).closest("[data-clip]")) return; // the Clip handles it
     const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
@@ -172,33 +154,14 @@ export default function TrackLane(props: Props): JSX.Element {
     <div
       class="relative border-b border-white/[0.035] bg-(--color-bg) shrink-0 transition-opacity"
       data-track-lane={props.track.id}
+      data-automation-active={props.track.automation_view ? "true" : undefined}
       classList={{ "opacity-40": props.dimmed, "ring-1 ring-inset ring-(--color-accent)": dropActive() }}
       style={{ width: `${width()}px`, height: `${props.height}px` }}
-      onPointerDown={onLanePointerDown}
       onContextMenu={onLaneContextMenu}
       onDragOver={(event) => { if (acceptsAsset(event)) { event.preventDefault(); event.stopPropagation(); setDropActive(true); } }}
       onDragLeave={(event) => { if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) setDropActive(false); }}
       onDrop={dropAsset}
-      onPointerMove={(event) => {
-        if (props.track.locked || props.track.automation_view || (event.target as Element).closest("[data-clip]")) { setHoverBar(null); return; }
-        const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
-        setHoverBar(Math.max(0, snapToGrid(x / (props.beatsPerBar * props.pixelsPerBeat), props.clipSnapBars)));
-      }}
-      onPointerLeave={() => setHoverBar(null)}
     >
-      <Show when={hoverBar() !== null && !props.track.automation_view}>
-        <div
-          aria-hidden="true"
-          data-phrase-placement-ghost={props.selectedPhraseId != null ? "true" : undefined}
-          class="absolute top-2 bottom-2 rounded-md border border-dashed border-white/15 bg-white/[0.025] pointer-events-none flex items-center justify-center text-(--color-text-muted)"
-          style={{
-            left: `${hoverBar()! * props.beatsPerBar * props.pixelsPerBeat}px`,
-            width: `${props.selectedPhraseId != null && (props.selectedPhraseLengthBeats ?? 0) > 0 ? props.selectedPhraseLengthBeats! * props.pixelsPerBeat : props.beatsPerBar * props.pixelsPerBeat}px`,
-          }}
-        >
-          <UiIcon name={props.selectedPhraseId != null ? "pattern" : "plus"} size={16} />
-        </div>
-      </Show>
       {/* Bar grid */}
       <For each={Array.from({ length: props.totalBars }, (_, i) => i + 1)}>
         {(bar) => (

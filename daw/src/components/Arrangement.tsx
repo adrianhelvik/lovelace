@@ -1,3 +1,4 @@
+import { installArrangementErase } from "../arrangementErase";
 import { For, Show, createEffect, createMemo, onMount, onCleanup, type JSX } from "solid-js";
 import type { AutoPoint, EffectSpec, Marker, Section, Session, TempoChange, Track, WavPeaks } from "../types";
 import { sessionLengthBeats } from "../types";
@@ -210,6 +211,7 @@ interface Props {
   clipDragDeltaTracks: number | null;
   onClipMoveStart: (anchorClipId: number, copy?: boolean) => void;
   /** Place a linked phrase instance. An undefined track creates a new lane. */
+  onEraseClips?: (ids: ReadonlySet<number>) => void;
   onPlacePhrase?: (phraseId: number, trackId: number | undefined, startBars: number) => void;
   onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean, dyPx: number) => void;
   onClipMoveEnd: () => void;
@@ -370,6 +372,20 @@ export default function Arrangement(props: Props): JSX.Element {
     el.addEventListener("gesturestart", start);
     el.addEventListener("gesturechange", change);
     onCleanup(() => { el.removeEventListener("gesturestart", start); el.removeEventListener("gesturechange", change); });
+  });
+
+  onMount(() => {
+    if (!scrollEl || !props.onEraseClips) return;
+    onCleanup(installArrangementErase(scrollEl, {
+      canErase: (id) => props.session.tracks.some((track) => !track.locked && track.clips.some((clip) => clip.id === id && !clip.locked)),
+      remove: (ids) => props.onEraseClips?.(ids),
+      menu: (target, event) => {
+        const clip = target.closest<HTMLElement>("[data-clip-id]");
+        if (clip) { props.onClipContextMenu(Number(clip.dataset.clipId), event); return; }
+        const lane = target.closest<HTMLElement>("[data-track-lane]");
+        if (lane) props.onLaneContextMenu(Number(lane.dataset.trackLane), Math.max(0, (event.clientX - lane.getBoundingClientRect().left) / (beatsPerBar() * props.pixelsPerBeat)), event);
+      },
+    }));
   });
 
   // Middle-click drag panning — the "hand tool" gesture FL Studio / Bitwig /

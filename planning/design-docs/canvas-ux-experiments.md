@@ -106,3 +106,17 @@ Verification: 651 frontend tests, typecheck, and production build pass. Added
 stationary dwell, leave-before-threshold, cancellation, native fallback, and
 continued drag/drop tests. Visually inspected the expanded song layout in the
 browser. Physical held dragging in the native app was not verified this pass.
+
+## Explicit placement and sweep erasing
+
+Empty-lane clicks no longer stamp a selected melody or create empty clips. The
+idle placement ghost is removed with that implicit mode; actual asset drops and
+explicit creation commands remain available.
+
+Right-button dragging across arrangement placements erases them visually during
+the sweep and commits their removal once on release. Stationary right-clicks
+retain contextual menus. Segment hit testing catches clips crossed between
+pointer events. Track/clip locks are respected, automation editing is excluded,
+and Escape, lost focus, pointer cancellation, or unmount restores the staged
+placements. Source phrases remain in the project. The existing removal action
+handles editor/selection cleanup and supplies one undo boundary for the sweep.
