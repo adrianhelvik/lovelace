@@ -1,10 +1,11 @@
+import { closeContextMenu, contextMenu } from "../contextMenu";
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDocument, Session } from "../types";
 import PhraseCanvas, { INSTRUMENT_ID_MIME, PHRASE_MIME, type PhraseCanvasProps } from "./PhraseCanvas";
 
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); closeContextMenu(); vi.useRealTimers(); });
 
 class Transfer {
   data = new Map<string, string>();
@@ -513,6 +514,20 @@ describe("PhraseCanvas", () => {
     fireEvent.click(getByLabelText("Stop First Light"));
     expect(audition).toHaveBeenCalledWith(1);
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("creates a song at the canvas context-menu position only when chosen", () => {
+    const createSong = vi.fn();
+    const { canvas, getByLabelText } = setup({ onCreateSong: createSong });
+    fireEvent.contextMenu(canvas, { clientX: 500, clientY: 200 });
+    expect(createSong).not.toHaveBeenCalled();
+    const item = contextMenu()!.items.find(item => item.type === "item" && item.label === "New song");
+    if (item?.type !== "item") throw new Error("Missing New song action");
+    item.onSelect();
+    expect(createSong).toHaveBeenCalledExactlyOnceWith({ x: 304, y: 200 });
+    closeContextMenu();
+    fireEvent.contextMenu(getByLabelText("Night Figure, 1 notes"));
+    expect(contextMenu()).toBeNull();
   });
 
   it("opens and cancels a pointer-local creation palette without simple-click creation", () => {

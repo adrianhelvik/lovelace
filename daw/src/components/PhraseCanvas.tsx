@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, createEffect, untrack, onCleanup, onMount, type JSX } from "solid-js";
 import type { Note, Pattern, ProjectDocument, Session, SongDocument } from "../types";
 import UiIcon from "./UiIcon";
+import { menuItem, openContextMenu } from "../contextMenu";
 import { miniatureVisibleBars, songDropAtPoint, type MiniatureDropTarget } from "./miniatureDrop";
 
 export const PHRASE_MIME = "application/x-lovelace-phrase";
@@ -806,7 +807,12 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
         </div>
       )}</Show>
 
-      <div ref={viewport} class="relative min-w-0 flex-1 touch-none overflow-hidden bg-[radial-gradient(circle_at_center,rgba(255,255,255,.042)_1px,transparent_1px)] bg-[size:24px_24px]" tabindex="0" onPointerDown={panCanvas} onDblClick={(event) => {
+      <div ref={viewport} class="relative min-w-0 flex-1 touch-none overflow-hidden bg-[radial-gradient(circle_at_center,rgba(255,255,255,.042)_1px,transparent_1px)] bg-[size:24px_24px]" tabindex="0" onPointerDown={panCanvas} onContextMenu={(event) => {
+        if ((event.target as Element).closest("[data-phrase-id],[data-song-drop],button,input,[data-creation-palette]")) return;
+        const position = clientToCanvas(event.clientX, event.clientY);
+        setCreationPalette(null);
+        openContextMenu(event, [props.onCreateSong && menuItem("New song", () => props.onCreateSong?.(position))]);
+      }} onDblClick={(event) => {
         if ((event.target as Element).closest("[data-phrase-id],[data-song-drop],button,input,[data-creation-palette]")) return;
         event.preventDefault();
         setCreationPalette({ clientX: event.clientX, clientY: event.clientY, position: clientToCanvas(event.clientX, event.clientY) });
