@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+import type { ProjectDocument, Session } from "./types";
+import { importParsedSession, importWav } from "./fileImport";
+
+const imported = (): Session => ({
+  bpm: 90, time_signature: [4, 4],
+  instruments: [{ id: 1, name: "Keys", expression: "sine(@pitch)", kind: "melodic" }],
+  patterns: [{ id: 1, name: "Hook", notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 1 }], length_beats: 4, instrument_id: 1, canvas_position: { x: 10, y: 20 } }],
+  tracks: [
+    { id: 1, name: "Band", instrument: "sine(@pitch)", clips: [], is_group: true },
+    { id: 2, name: "Keys", instrument: "sine(@pitch)", group_id: 1, clips: [{ id: 1, start_bars: 1, length_bars: 1, notes: [], pattern_id: 1 }] },
+  ],
+});
+
+const project = (): ProjectDocument => ({
+  schema_version: 2, next_song_id: 3, imports: [], graph_synths: [],
+  instruments: [{ id: 1, name: "Existing", expression: "square(@pitch)", kind: "melodic" }],
+  patterns: [{ id: 1, name: "Existing", notes: [], length_beats: 4, instrument_id: 1, canvas_position: { x: 0, y: 0 } }],
+  songs: [
+    { id: 1, name: "One", canvas_position: { x: 0, y: 200 }, bpm: 120, time_signature: [4, 4], tracks: [{ id: 1, name: "Locked", instrument: "sine(@pitch)", locked: true, clips: [] }] },
+    { id: 2, name: "Two", canvas_position: { x: 300, y: 200 }, bpm: 100, time_signature: [4, 4], tracks: [{ id: 1, name: "Open", instrument: "sine(@pitch)", clips: [] }] },
+  ],
+});
+
+describe("explicit file import destinations", () => {
+  it("imports MIDI assets onto canvas without adding song clips or colliding IDs", () => {
+    const before = project();
+    const result = importParsedSession(before, imported(), { kind: "canvas", position: { x: 400, y: 80 }, bpm: 120 });
+    expect(result.songs).toEqual(before.songs);
+    expect(result.patterns.map(({ id }) => id)).toEqual([1, 2]);
+    expect(result.instruments.map(({ id }) => id)).toEqual([1, 2]);
+    expect(result.patterns[0]).toEqual(before.patterns[0]);
+    expect(result.patterns[1]).toMatchObject({ id: 2, instrument_id: 2, canvas_position: { x: 400, y: 80 } });
+  });
+
+  it("imports into an inactive song with offset and preserves folder relationships", () => {
+    const before = project();
+    const result = importParsedSession(before, imported(), { kind: "song", songId: 2, offsetBars: 3 });
+    expect(result.songs[0]).toEqual(before.songs[0]);
+    const added = result.songs[1]!.tracks.slice(1);
+    expect(added).toHaveLength(2);
+    expect(added[1]!.group_id).toBe(added[0]!.id);
+    expect(added[1]!.clips[0]).toMatchObject({ start_bars: 4, pattern_id: 2 });
+  });
+
+  it("preserves musical beat spans across different time signatures", () => {
+    const source = { ...imported(), time_signature: [3, 4] as [number, number] };
+    const result = importParsedSession(project(), source, { kind: "song", songId: 2, offsetBars: 3 });
+    const tracks = result.songs[1]!.tracks;
+    const clip = tracks[tracks.length - 1]!.clips[0]!;
+    expect(clip.start_bars).toBe(3.75);
+    expect(clip.length_bars).toBe(0.75);
+  });
+
+  it("rejects a locked lane without mutating the source project", () => {
+    const before = project();
+    expect(() => importParsedSession(before, imported(), { kind: "lane", songId: 1, trackId: 1 })).toThrow("cannot accept");
+    expect(before).toEqual(project());
+  });
+
+  it("creates a canvas WAV phrase using destination tempo and no placement", () => {
+    const before = project();
+    const result = importWav(before, 'takes/a "quote".wav', 3, { kind: "canvas", position: { x: 44, y: 55 }, bpm: 100 });
+    expect(result.songs).toEqual(before.songs);
+    expect(result.patterns[result.patterns.length - 1]).toMatchObject({ length_beats: 5, canvas_position: { x: 44, y: 55 }, audio: 'file("takes/a \\"quote\\".wav")' });
+  });
+});

@@ -7,7 +7,7 @@ function graphIdentity(graph: GraphSynth): string {
   return JSON.stringify({ nodes: graph.nodes ?? [], mods: graph.mods ?? [], out: graph.out ?? "" });
 }
 
-function mergeDependencies(project: ProjectDocument, session: Session): { imports: LaceImport[]; graph_synths: GraphSynth[] } {
+export function mergeSessionDependencies(project: ProjectDocument, session: Session): { imports: LaceImport[]; graph_synths: GraphSynth[] } {
   const imports = project.imports.map((item) => ({ ...item, names: [...item.names] }));
   const symbols = new Map(imports.flatMap((item) => item.names.map((name) => [name, item.path] as const)));
   const graphs = [...project.graph_synths];
@@ -51,7 +51,7 @@ export function importSongSession(project: ProjectDocument, songId: number, impo
     if (pattern.instrument_id != null && !rawInstruments.has(pattern.instrument_id)) throw new Error(`Imported phrase ${pattern.id} references missing instrument ${pattern.instrument_id}.`);
   }
   const session = normalizePhraseWorkspace(imported);
-  const dependencies = mergeDependencies(project, session);
+  const dependencies = mergeSessionDependencies(project, session);
   let nextInstrumentId = Math.max(0, ...project.instruments.map(({ id }) => id)) + 1;
   let nextPatternId = Math.max(0, ...project.patterns.map(({ id }) => id)) + 1;
   const instrumentIds = new Map<number, number>();
