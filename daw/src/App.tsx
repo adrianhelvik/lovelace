@@ -1962,18 +1962,22 @@ export default function App() {
         return;
       }
       if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
         if (motionTarget()) {
           e.stopImmediatePropagation();
           setMotionTarget(null);
           return;
         }
-        // Esc is owned by the piano roll when it's open; closes the mixer if
-        // it's up; clears a clip selection; then a track selection; otherwise
-        // stops the transport. (Clip first since it's the most recent gesture
-        // most of the time.)
+        // Dismiss the innermost surface first, then return from the song
+        // to the canvas before clearing canvas selections or stopping playback.
         if (editorTarget() != null) return;
         if (showMixer()) {
           setShowMixer(false);
+          return;
+        }
+        if (showArrangement()) {
+          e.preventDefault();
+          setShowArrangement(false);
           return;
         }
         if (selectedPhraseId() != null) {
