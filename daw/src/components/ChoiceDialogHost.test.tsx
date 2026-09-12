@@ -1,0 +1,124 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { choose, closeChoiceDialog, enterNumber, enterText } from "../choiceDialog";
+import ChoiceDialogHost from "./ChoiceDialogHost";
+
+const unmounts: Array<() => void> = [];
+afterEach(() => {
+  closeChoiceDialog();
+  while (unmounts.length) unmounts.pop()!();
+});
+
+function renderHost() {
+  const view = render(() => <ChoiceDialogHost />);
+  unmounts.push(view.unmount);
+}
+
+describe("ChoiceDialogHost", () => {
+  const request = () => choose({
+    title: "Apply phrase",
+    options: [
+      { value: "resize", label: "Resize clips", primary: true },
+      { value: "keep", label: "Keep clip lengths" },
+    ],
+  });
+
+  it.each([["Resize clips", "resize"], ["Keep clip lengths", "keep"]] as const)(
+    "resolves %s explicitly",
+    async (label, expected) => {
+      renderHost();
+      const result = request();
+      await fireEvent.click(await screen.findByRole("button", { name: label }));
+      await expect(result).resolves.toBe(expected);
+    },
+  );
+
+  it("returns null from Cancel", async () => {
+    renderHost();
+    const result = request();
+    await fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await expect(result).resolves.toBeNull();
+  });
+
+  it("returns null from Escape and restores focus", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    renderHost();
+    const result = request();
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await expect(result).resolves.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    trigger.remove();
+  });
+
+  it.each([" ", "Delete"])("does not leak %s to app shortcuts", async (key) => {
+    const appShortcut = vi.fn();
+    window.addEventListener("keydown", appShortcut);
+    renderHost();
+    const result = request();
+    const primary = await screen.findByRole("button", { name: "Resize clips" });
+    primary.focus();
+    fireEvent.keyDown(primary, { key });
+    expect(appShortcut).not.toHaveBeenCalled();
+    closeChoiceDialog();
+    await result;
+    window.removeEventListener("keydown", appShortcut);
+  });
+
+  it("resolves a pending choice as cancelled when its host unmounts", async () => {
+    renderHost();
+    const result = request();
+    await screen.findByRole("dialog");
+    unmounts.pop()!();
+    await expect(result).resolves.toBeNull();
+  });
+
+  it("selects initial text and submits a single-line entry with Enter", async () => {
+    renderHost();
+    const result = enterText({ title: "Rename clip", label: "Clip name", value: "Verse" });
+    const input = await screen.findByRole("textbox", { name: "Clip name" }) as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 5]);
+    fireEvent.input(input, { target: { value: "Chorus" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await expect(result).resolves.toBe("Chorus");
+  });
+
+  it("keeps multiline Enter as content and submits with modifier-Enter", async () => {
+    renderHost();
+    const result = enterText({ title: "Comment", label: "Comment", multiline: true, value: "First" });
+    const input = await screen.findByRole("textbox", { name: "Comment" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.input(input, { target: { value: "First\nSecond" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await expect(result).resolves.toBe("First\nSecond");
+  });
+
+  it("validates and resolves numeric input as a number", async () => {
+    renderHost();
+    const result = enterNumber({ title: "Go to bar", label: "Bar", value: 1, min: 1, max: 16 });
+    const input = await screen.findByRole("spinbutton", { name: "Bar" });
+    fireEvent.input(input, { target: { value: "0" } });
+    expect(screen.getByRole("alert").textContent).toContain("1 or more");
+    expect(screen.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.input(input, { target: { value: "4.5" } });
+    fireEvent.submit(input.closest("form")!);
+    await expect(result).resolves.toBe(4.5);
+  });
+
+  it("traps Tab across every enabled entry control and Escape cancels", async () => {
+    renderHost();
+    const result = enterText({ title: "Rename", label: "Name" });
+    const input = await screen.findByRole("textbox", { name: "Name" });
+    const save = screen.getByRole("button", { name: "Save" });
+    save.focus();
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await expect(result).resolves.toBeNull();
+  });
+});
