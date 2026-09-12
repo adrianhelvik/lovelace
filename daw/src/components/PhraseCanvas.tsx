@@ -446,6 +446,28 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     });
   }
 
+  function zoomTargetAtPoint(x: number, y: number, target?: EventTarget | null): [number, HTMLElement] | undefined {
+    const hit = (target instanceof Element ? target.closest<HTMLElement>("[data-song-drop]") : null)
+      ?? viewport.ownerDocument.elementFromPoint?.(x, y)?.closest<HTMLElement>("[data-song-drop]");
+    if (hit && viewport.contains(hit)) return [Number(hit.dataset.songDrop), hit];
+    const song = [...songElements.entries()].find(([, element]) => {
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    });
+    return song ?? phraseAtPoint(x, y, target);
+  }
+
+  function enterZoomTarget(id: number, element: HTMLElement): boolean {
+    if (!element.hasAttribute("data-song-drop")) return enterPhrase(id, element);
+    if (!props.onOpenSong || semanticZoomEntered) return false;
+    semanticZoomEntered = true;
+    props.onOpenSong(id);
+    const owner = viewport.ownerDocument.defaultView!;
+    owner.clearTimeout(semanticZoomCooldown);
+    semanticZoomCooldown = owner.setTimeout(() => { semanticZoomEntered = false; }, 500);
+    return true;
+  }
+
   function enterPhrase(id: number, element: HTMLElement): boolean {
     if (!props.onZoomIntoPhrase || semanticZoomEntered) return false;
     semanticZoomEntered = true;
@@ -626,8 +648,8 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const anchorY = event.clientY - rect.top;
     const worldX = (anchorX - current.x) / current.zoom;
     const worldY = (anchorY - current.y) / current.zoom;
-    const target = phraseAtPoint(event.clientX, event.clientY, event.target);
-    if (event.deltaY < 0 && nextZoom >= 1.65 && target && enterPhrase(...target)) {
+    const target = zoomTargetAtPoint(event.clientX, event.clientY, event.target);
+    if (event.deltaY < 0 && nextZoom >= 1.65 && target && enterZoomTarget(...target)) {
       setView({ ...current, zoom: 1 });
       return;
     }
@@ -676,7 +698,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       clientX = gesture.clientX ?? 0;
       clientY = gesture.clientY ?? 0;
       startView = view();
-      target = phraseAtPoint(clientX, clientY, event.target);
+      target = zoomTargetAtPoint(clientX, clientY, event.target);
       event.preventDefault();
     };
     const change = (event: Event) => {
@@ -686,7 +708,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       clientX = gesture.clientX ?? clientX;
       clientY = gesture.clientY ?? clientY;
       const nextZoom = Math.max(.1, Math.min(1.8, startView.zoom * gesture.scale));
-      if (gesture.scale > 1 && nextZoom >= 1.65 && target && enterPhrase(...target)) {
+      if (gesture.scale > 1 && nextZoom >= 1.65 && target && enterZoomTarget(...target)) {
         setView({ ...startView, zoom: 1 });
         return;
       }

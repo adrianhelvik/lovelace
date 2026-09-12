@@ -326,6 +326,24 @@ describe("PhraseCanvas", () => {
     expect(zoomInto).not.toHaveBeenCalled();
   });
 
+  it.each(["wheel", "gesture"])("zooms into songs from their child controls with %s", (kind) => {
+    const open = vi.fn(); const phrase = vi.fn();
+    const { getByLabelText } = setup({ project: projectWithSongs(), onOpenSong: open, onZoomIntoPhrase: phrase });
+    const target = getByLabelText("Open First Light");
+    if (kind === "wheel") {
+      target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -300 }));
+      target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -300 }));
+    } else {
+      for (const [type, scale] of [["gesturestart", 1], ["gesturechange", 1.7], ["gesturechange", 1.8]] as const) {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperties(event, { scale: { value: scale }, clientX: { value: 500 }, clientY: { value: 200 } });
+        target.dispatchEvent(event);
+      }
+    }
+    expect(open).toHaveBeenCalledExactlyOnceWith(1);
+    expect(phrase).not.toHaveBeenCalled();
+  });
+
   it("enters a phrase when pinch zoom crosses the semantic threshold over its card", () => {
     const zoomInto = vi.fn();
     const { canvas, getByLabelText } = setup({ onZoomIntoPhrase: zoomInto });
