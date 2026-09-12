@@ -190,6 +190,10 @@ interface Props {
   instrument?: string;
   /** Display identity of the shared sound behind `instrument`. */
   soundName?: string;
+  /** Opens the complete contextual instrument editor without leaving the roll. */
+  onOpenSound?: () => void;
+  onOpenSoundEffects?: () => void;
+  onOpenLaneEffects?: () => void;
   /** Number of project phrases currently referencing this sound. */
   soundUsageCount?: number;
   /** Full session + stable track id used to prepare the exact native playback
@@ -2938,7 +2942,19 @@ export default function PianoRoll(props: Props): JSX.Element {
               ))}
             </select>
           </label>
-          <Show when={props.onTweakInstrument}>
+          <Show when={props.onOpenSound}>
+            <div class="flex min-w-0 items-center gap-0.5 rounded-md border border-(--color-border) bg-(--color-surface)">
+              <button class="flex h-8 max-w-36 items-center gap-1.5 rounded-l-md px-2 text-xs text-(--color-text) hover:bg-white/7"
+                aria-label={`Edit instrument ${props.soundName ?? "sound"}`} title="Edit instrument and shared sound effects" onClick={() => props.onOpenSound?.()}>
+                <UiIcon name="sound" size={14} /><span class="truncate">{props.soundName ?? "Sound"}</span>
+              </button>
+              <button class="icon-button" aria-label={`Edit sound effects for ${props.soundName ?? "sound"}`} title="Sound effects · follows this instrument everywhere" onClick={() => props.onOpenSoundEffects?.()}><UiIcon name="effects" size={14} /></button>
+            </div>
+          </Show>
+          <Show when={props.onOpenLaneEffects}>
+            <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-white/7" aria-label="Open lane effects" title="Lane effects · only this song lane" onClick={() => props.onOpenLaneEffects?.()}><UiIcon name="mixer" size={13} />Lane FX</button>
+          </Show>
+          <Show when={props.onTweakInstrument && !props.onOpenSound}>
             <div class="relative shrink-0">
               <button
                 class="icon-button"

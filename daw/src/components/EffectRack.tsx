@@ -30,6 +30,8 @@ interface Props {
   onLinkChain?: () => void;
   /** Detach from the shared chain (keep the effects locally). */
   onUnlinkChain?: () => void;
+  /** Heading for the rack's ownership scope, e.g. "Lane effects". */
+  scopeLabel?: string;
   onClose: () => void;
 }
 
@@ -39,6 +41,8 @@ function isParamAutomated(fx: EffectSpec, j: number): boolean {
 }
 
 export default function EffectRack(props: Props): JSX.Element {
+  let panel!: HTMLDivElement;
+  let priorFocus: HTMLElement | null = null;
   /** `null` = the picker is closed. A number = the picker is open in
    *  *replace* mode for that slot (the chosen effect kind replaces the one
    *  at this index instead of appending). `"append"` = classic append mode. */
@@ -119,14 +123,32 @@ export default function EffectRack(props: Props): JSX.Element {
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
-      e.stopPropagation();
+      e.preventDefault();
+      e.stopImmediatePropagation();
       if (picking() != null) setPicking(null);
       else props.onClose();
     }
   }
   onMount(() => {
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+    priorFocus = document.activeElement as HTMLElement | null;
+    panel.focus({ preventScroll: true });
+    const owner = panel.ownerDocument.defaultView ?? window;
+    const outside = (event: PointerEvent) => {
+      if (event.composedPath().includes(panel)) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+      const swallow = (click: MouseEvent) => { click.preventDefault(); click.stopImmediatePropagation(); clear(); };
+      const clear = () => { owner.removeEventListener("click", swallow, true); owner.clearTimeout(timer); };
+      const timer = owner.setTimeout(clear, 400);
+      owner.addEventListener("click", swallow, true);
+      props.onClose();
+    };
+    owner.addEventListener("pointerdown", outside, true);
+    owner.addEventListener("keydown", onKeyDown, true);
+    onCleanup(() => {
+      owner.removeEventListener("pointerdown", outside, true);
+      owner.removeEventListener("keydown", onKeyDown, true);
+      if (panel.contains(panel.ownerDocument.activeElement) && priorFocus?.isConnected) priorFocus.focus({ preventScroll: true });
+    });
   });
 
   // Reset the search query whenever the picker opens or closes — a fresh
@@ -229,15 +251,18 @@ export default function EffectRack(props: Props): JSX.Element {
   return (
     <div
       class="absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
-      onClick={props.onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="effect-rack-title"
     >
       <div
+        ref={panel}
+        tabIndex={-1}
         class="relative w-full max-w-[640px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
         classList={{ "min-h-[24rem]": picking() != null }}
         onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
       >
         <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border) shrink-0">
           <span
@@ -245,7 +270,7 @@ export default function EffectRack(props: Props): JSX.Element {
             style={{ "background-color": props.trackColor }}
           />
           <h2 id="effect-rack-title" class="text-sm font-semibold">
-            Effect Rack
+            {props.scopeLabel ?? "Effect Rack"}
             <span class="text-(--color-text-dim) font-normal"> · {props.trackName}</span>
             <Show when={props.chainBypass}>
               <span

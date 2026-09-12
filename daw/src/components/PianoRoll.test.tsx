@@ -53,6 +53,9 @@ function renderRoll(initial: Clip, options: {
   onBeginNoteEdit?: () => void;
   onDropInstrument?: (expression: string) => void;
   onOpenMotion?: () => void;
+  onOpenSound?: () => void;
+  onOpenSoundEffects?: () => void;
+  onOpenLaneEffects?: () => void;
   instrument?: string;
   soundName?: string;
   soundUsageCount?: number;
@@ -86,6 +89,9 @@ function renderRoll(initial: Clip, options: {
       onClose={() => {}}
       onDropInstrument={options.onDropInstrument}
       onOpenMotion={options.onOpenMotion}
+      onOpenSound={options.onOpenSound}
+      onOpenSoundEffects={options.onOpenSoundEffects}
+      onOpenLaneEffects={options.onOpenLaneEffects}
       instrument={options.instrument}
       soundName={options.soundName}
       soundUsageCount={options.soundUsageCount}
@@ -382,6 +388,20 @@ describe("PianoRoll pointer gestures", () => {
       assetDrop("application/x-lovelace-instrument", 'saw(0.4)'),
     );
     expect(onDropInstrument).toHaveBeenCalledWith('saw(0.4)');
+  });
+
+  it("opens the named instrument and separates sound effects from lane effects", async () => {
+    const onOpenSound = vi.fn(), onOpenSoundEffects = vi.fn(), onOpenLaneEffects = vi.fn();
+    renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, {
+      soundName: "Warm Saw", onOpenSound, onOpenSoundEffects, onOpenLaneEffects, onTweakInstrument: vi.fn(),
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Edit instrument Warm Saw" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Edit sound effects for Warm Saw" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Open lane effects" }));
+    expect(onOpenSound).toHaveBeenCalledOnce();
+    expect(onOpenSoundEffects).toHaveBeenCalledOnce();
+    expect(onOpenLaneEffects).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Sound controls" })).toBeNull();
   });
 
   it("shows shared sound identity before sculpting and offers a private variation", async () => {

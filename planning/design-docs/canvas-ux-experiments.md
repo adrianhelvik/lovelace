@@ -206,3 +206,54 @@ and precise-tempo entry cancellation leaving 120 BPM unchanged. A stale browser
 instance still ran the old native prompt after attempted reloads; a fresh instance
 confirmed the current implementation and the transport/context-menu/dialog
 integration regression passes. Musical content was not changed during inspection.
+
+## Sound access pass — 2026-09-12
+
+Pain: piano-roll Sound opens a limited sculpt popover; lane sound opens assignment;
+shared instrument edits open a preset library, while effects belong to lane mix.
+The same intent has three unrelated entry points, with no complete sound path.
+
+Plan: expose a named Sound entry plus Effects from the roll, and make a lane's
+single sound open directly. Use one contextual editor for source and sound effects,
+keep assignment as an explicit action, and label lane effects separately. Preserve
+editor/view on return and show shared usage before changes. Legacy lane sounds must
+remain editable rather than silently dropping edits without a phrase reference.
+
+Sound effects live in the existing instrument expression; no storage migration.
+Only safely understood numeric effect suffixes are editable; preserve opaque source
+and nested expressions. Reuse the effect rack and instrument controls instead of
+building a second parameter system. Sol owns this panel/expression boundary; App
+integration uses a stable target identity and validates before mutation.
+
+Acceptance: from song and piano roll open the actual named sound, add/change/remove
+an effect, distinguish shared-sound edits from lane processing, cancel/escape back
+without closing the underlying editor, and retain unsupported source verbatim.
+
+Delivered sound workflow:
+- Named instrument and sound-FX entries in the piano-roll toolbar; a single lane
+  sound opens directly, while genuinely mixed sounds retain the explicit chooser.
+- Contextual sound editor reuses existing synth/plugin controls and a collapsible
+  preset browser. Shared melody count, reassignment, private variation, and a
+  separate lane-FX handoff expose the scope before an edit.
+- Instrument expression effects can be added, adjusted, reordered, removed, and
+  dropped onto the roll. Conservative lexical parsing preserves nested/opaque
+  source; supported numeric effects use existing language expressions and catalog.
+- Legacy clips now write their lane fallback instrument rather than silently
+  ignoring edits. Lane fallback remains accessible explicitly in track actions.
+- Sound/lane panels consume dismissal, restore focus, and leave the piano roll
+  intact. The lane rack returns to the originating sound section. Same-song
+  sound undo preserves editor scope; changing songs still clears stale targets.
+
+Refinements: rejected a source-text-first panel in favor of existing graphical
+controls. Consolidated repeated expression scanners, tested quoted markers,
+nested/line comments, malformed payloads, scientific notation, and source removal.
+Live narrow-window inspection verified the named toolbar, add/undo, shared scope,
+and sound-to-lane-to-sound-to-notes return path. The temporary effect was undone.
+Native audio output remains outside browser verification; there is no new audio
+engine or project schema in this pass.
+
+Final verification: 725 frontend tests across 83 files pass, with TypeScript and
+production build. Preset replacement preserves the preset's included effects
+before the existing rack; with no rack it preserves the selected preset exactly.
+The source workflow remains advanced and explicit rather than writing incomplete
+expressions on each keystroke.

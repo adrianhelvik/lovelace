@@ -319,7 +319,7 @@ export default function TrackHeader(props: Props): JSX.Element {
     const multi = n > 1;
     const clipCount = props.track.clips.length;
     openContextMenu(e, [
-      menuItem("Browse instruments…", () => props.onOpenLibrary()),
+      menuItem("Edit lane fallback instrument…", () => props.onOpenLibrary()),
       !multi && menuItem(
         isSampleInstrument() ? "Replace sample…" : "Load sample…",
         () => props.onLoadSample(),
@@ -824,8 +824,8 @@ export default function TrackHeader(props: Props): JSX.Element {
         </div>
         <div class="flex h-6 min-w-0 items-center gap-0.5">
           <button class="flex h-6 min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 text-[9px] text-(--color-text-muted) transition-colors hover:bg-white/7 hover:text-(--color-text)"
-            aria-label={props.soundLabel ? `Open phrase sounds for ${props.track.name}: ${instrumentName()}` : `Choose fallback sound for ${props.track.name}: ${instrumentName()}`}
-            title={props.soundLabel ? `Phrase sounds · ${instrumentName()}` : `Fallback sound · ${instrumentName()}`}
+            aria-label={props.soundLabel ? `Edit instrument for ${props.track.name}: ${instrumentName()}` : `Edit fallback instrument for ${props.track.name}: ${instrumentName()}`}
+            title={props.soundLabel ? `Edit instrument · ${instrumentName()}` : `Fallback sound · ${instrumentName()}`}
             onClick={(event) => { event.stopPropagation(); props.soundLabel && props.onOpenPhraseSounds ? props.onOpenPhraseSounds() : props.onOpenLibrary(); }}>
             <UiIcon name="sound" size={12} />
             <span class="truncate">{instrumentName()}</span>
@@ -864,12 +864,12 @@ export default function TrackHeader(props: Props): JSX.Element {
             }}
             title={
               fxCount() === 0
-                ? "effect rack"
+                ? "Lane effects · this song only"
                 : props.track.fx_bypass
                   ? `effect rack (${fxCount()}) — BYPASSED${fxAutomationCount() > 0 ? `, ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
                   : `effect rack (${fxCount()})${fxAutomationCount() > 0 ? ` — ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
             }
-            aria-label={`Open effects for ${props.track.name}${fxCount() ? `, ${fxCount()} active` : ""}`}
+            aria-label={`Open lane effects for ${props.track.name}${fxCount() ? `, ${fxCount()} active` : ""}`}
           >
             <UiIcon name="effects" size={13} />
             <Show when={fxCount() > 0}><span class="absolute -right-0.5 -top-0.5 min-w-3 rounded-full bg-(--color-panel) px-0.5 text-center font-mono text-[7px] leading-3 text-(--color-accent-bright)">{fxCount()}</span></Show>

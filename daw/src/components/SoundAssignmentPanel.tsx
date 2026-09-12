@@ -6,7 +6,7 @@ interface Props {
   project: ProjectDocument;
   phraseIds: number[];
   onAssign: (phraseId: number, instrumentId: number) => void;
-  onEditShared: (instrumentId: number) => void;
+  onEditShared: (instrumentId: number, phraseId?: number) => void;
   onMakePrivate: (phraseId: number) => void;
   onClose: () => void;
   onAudition?: (phraseId: number) => void;
@@ -90,7 +90,7 @@ export default function SoundAssignmentPanel(props: Props): JSX.Element {
             </button>
           </Show>
           <Show when={sound()}>
-            <button type="button" class={iconButton} aria-label={`Edit shared sound ${sound()!.name}`} title={`Edit ${sound()!.name} for ${scope(sound()!.id)}`} onClick={() => props.onEditShared(sound()!.id)}><UiIcon name="settings" size={14} /></button>
+            <button type="button" class={iconButton} aria-label={`Edit shared sound ${sound()!.name}`} title={`Edit ${sound()!.name} for ${scope(sound()!.id)}`} onClick={() => props.onEditShared(sound()!.id, phrase()!.id)}><UiIcon name="settings" size={14} /></button>
             <button type="button" class={iconButton} aria-label={`Make private sound for ${title()}`} title="Make a private sound for this phrase" onClick={() => props.onMakePrivate(phrase()!.id)}><UiIcon name="duplicate" size={14} /></button>
           </Show>
         </div>

@@ -18,7 +18,7 @@ export interface SongNavigationController {
   /** Select a song and fully synchronize transport before resolving. */
   openSong: (songId: number) => Promise<boolean>;
   /** Run undo/redo, including fallback when it removes the active song. */
-  historyStep: (step: () => void) => Promise<boolean>;
+  historyStep: (step: () => void, preserveScopeIfSameSong?: boolean) => Promise<boolean>;
   /** True from an accepted request until the newest queued request settles. */
   isTransitioning: () => boolean;
 }
@@ -73,12 +73,13 @@ export function createSongNavigation(deps: SongNavigationDependencies): SongNavi
         return restoreCurrent(valid);
       });
     },
-    historyStep(step) {
+    historyStep(step, preserveScopeIfSameSong = false) {
       const valid = () => true;
       return enqueue(async () => {
         if (!await prepare(valid)) return false;
+        const previousSongId = deps.activeSongId();
         step();
-        deps.clearScopedUi();
+        if (!preserveScopeIfSameSong || deps.activeSongId() !== previousSongId) deps.clearScopedUi();
         return restoreCurrent(valid);
       });
     },

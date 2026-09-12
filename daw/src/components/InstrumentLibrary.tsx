@@ -21,6 +21,9 @@ interface Props {
   onClose: () => void;
   /** Return true when the pointer drop was accepted and the library should close. */
   onDropPresetAt?: (expression: string, clientX: number, clientY: number) => boolean | void;
+  /** Reuse the library's real instrument UI inside another panel. Controls
+   * shows sculpt/plugin parameters; browser shows search + preset cards. */
+  embedded?: "controls" | "browser";
 }
 
 export default function InstrumentLibrary(props: Props): JSX.Element {
@@ -156,24 +159,25 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   }
 
   onMount(() => {
+    if (props.embedded) return;
     window.addEventListener("keydown", onKeyDown);
     onCleanup(() => window.removeEventListener("keydown", onKeyDown));
   });
 
   return (
     <div
-      class="absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      class={props.embedded ? "min-h-0" : "absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"}
       classList={{ "pointer-events-none opacity-0": dragging() }}
-      onClick={props.onClose}
-      role="dialog"
-      aria-modal="true"
+      onClick={props.embedded ? undefined : props.onClose}
+      role={props.embedded ? "group" : "dialog"}
+      aria-modal={props.embedded ? undefined : "true"}
       aria-labelledby="instrument-library-title"
     >
       <div
-        class="w-full max-w-[720px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        class={props.embedded ? "flex min-h-0 flex-col" : "w-full max-w-[720px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"}
         onClick={(e) => e.stopPropagation()}
       >
-        <header class="flex items-center gap-3 px-4 py-2 border-b border-(--color-border) shrink-0">
+        <Show when={!props.embedded}><header class="flex items-center gap-3 px-4 py-2 border-b border-(--color-border) shrink-0">
           <span
             class="inline-block w-2 h-2 rounded-full"
             style={{ "background-color": props.trackColor }}
@@ -197,8 +201,9 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           >
             <UiIcon name="close" size={16} />
           </button>
-        </header>
+        </header></Show>
 
+        <Show when={props.embedded !== "controls"}>
         <div class="px-4 py-2 flex items-center gap-2">
           <UiIcon name="search" size={15} class="text-(--color-text-muted)" />
           <input
@@ -211,10 +216,11 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
             autofocus
           />
         </div>
+        </Show>
 
         {/* Category chips scroll horizontally — they must never shrink or
             wrap their labels, or the row collapses into a word-soup. */}
-        <div class="px-5 py-2 border-b border-(--color-border) flex gap-1.5 overflow-x-auto">
+        <Show when={props.embedded !== "controls"}><div class="px-5 py-2 border-b border-(--color-border) flex gap-1.5 overflow-x-auto">
           <button
             class="chip-button text-xs whitespace-nowrap shrink-0"
             classList={{ "chip-button-hover": activeCategory() === null }}
@@ -233,9 +239,10 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
               </button>
             )}
           </For>
-        </div>
+        </div></Show>
 
-        <div class="flex-1 overflow-y-auto p-3">
+        <div class={props.embedded ? "min-h-0 flex-1 overflow-y-auto" : "flex-1 overflow-y-auto p-3"}>
+          <Show when={props.embedded !== "browser"}>
           <SynthShape expression={props.currentExpression} onChange={props.onTweakInstrument} />
           <Show when={knobDevice()}>
             {(device) => {
@@ -289,6 +296,8 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
               );
             }}
           </Show>
+          </Show>
+          <Show when={props.embedded !== "controls"}>
           <Show
             when={filtered().length > 0}
             fallback={
@@ -329,6 +338,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                 }}
               </For>
             </ul>
+          </Show>
           </Show>
         </div>
 
