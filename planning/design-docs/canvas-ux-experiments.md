@@ -257,3 +257,42 @@ production build. Preset replacement preserves the preset's included effects
 before the existing rack; with no rack it preserves the selected preset exactly.
 The source workflow remains advanced and explicit rather than writing incomplete
 expressions on each keystroke.
+
+## Compose–shape–listen continuity plan — 2026-09-12
+
+1. Layers: dock sound editing beside the workspace at desktop widths and below
+   it on narrow windows. Keep notes/canvas interactive; scope keyboard handling
+   to the focused surface. Escape in the dock closes its picker, then the dock.
+2. Interaction quality: consistent sound-effect parameters with drag, keyboard,
+   precise numeric entry and reset; keyboard-searchable effect picker; reuse
+   current preset and synth controls. Do not add another parameter model.
+3. Discoverability: concise local hints and named audition/context actions,
+   sensible empty/search states, visible source→effects relationship. Avoid a
+   tutorial overlay or more permanent toolbar chrome.
+4. Listening: explicit audition button and focused Space; loop the relevant
+   melody using the native scheduled preview. Refresh latest sound edits with
+   debounce; cancel pending work on stop/scope changes. Use a labelled reference
+   note when no playable melody exists. Never auto-start audio when opening.
+
+Sol owns dock/control/picker interaction and a separate Sol agent owns a tested
+native audition lifecycle controller. Root integrates stable context and layout.
+Acceptance: edit notes while sound stays open, audition the named passage, tweak
+an effect, stop without late playback resurrection, navigate away cleanly, and
+verify narrow/wide layout plus keyboard entry and cancellation. Native audio
+quality and hardware output must be reported separately from browser validation.
+
+Implemented with three Sol workstreams: dock/control interactions, cancellable
+audition lifecycle, and isolated musical/routing context. Preview context retains
+ancestor groups and relevant buses without sibling material; labels distinguish
+lane mix, isolated sound, and reference C4. Continuous edits keep the current
+preview until the debounced replacement begins; stopping cancels pending work.
+
+Review iterations corrected numeric-entry clamping, cancellation during preview
+preparation, external section switching, a crushed 380px header, and dynamic
+picker focus. Live browser checks verified the dock beside the piano roll and
+below it at narrow width, external Sound FX navigation, immediate search focus,
+and picker Escape dismissal. No musical content was changed during this check.
+Final verification: 749 frontend tests across 86 files, TypeScript, and production
+build. Native hardware audio remains unverified by ear; browser audition is
+explicitly unavailable rather than simulated. Existing build chunk-size warnings
+remain. The plan introduces no new storage format or audio engine.

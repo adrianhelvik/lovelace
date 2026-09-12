@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import SoundEditor from "./SoundEditor";
 import { readSoundExpressionEffects } from "../soundExpressionEffects";
@@ -47,4 +48,65 @@ it("routes undo from an effect slider while leaving text inputs native", () => {
   slider.focus();
   fireEvent.keyDown(slider, { key: "z", metaKey: true });
   expect(undo).toHaveBeenCalledOnce();
+});
+
+it("keeps docked shortcuts local to the focused panel", () => {
+  const close = vi.fn();
+  render(() => <SoundEditor presentation="docked" name="Bass" expression="saw(@pitch)" onChange={() => {}} onClose={close} />);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("auditions with Space from panel controls but not from text input", () => {
+  const audition = vi.fn();
+  render(() => <SoundEditor presentation="docked" name="Bass" expression="saw(@pitch)" onChange={() => {}} onClose={() => {}} onToggleAudition={audition} />);
+  fireEvent.keyDown(screen.getByRole("button", { name: "Audition sound" }), { code: "Space" });
+  expect(audition).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByText(/Advanced source/));
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Lovelace expression" }), { code: "Space" });
+  expect(audition).toHaveBeenCalledOnce();
+});
+
+it("supports precise values, reset, and keyboard effect picking", () => {
+  const change = vi.fn();
+  render(() => <SoundEditor name="Bass" expression="saw(@pitch) /* lovelace:sound-effects */ -> saturate(0.4)" initialSection="effects" onChange={change} onClose={() => {}} />);
+  const exact = screen.getByRole("spinbutton", { name: "amount value" });
+  fireEvent.focus(exact);
+  fireEvent.input(exact, { target: { value: "0.73" } });
+  fireEvent.blur(exact);
+  expect(change).toHaveBeenCalledWith(expect.stringContaining("saturate(0.73)"), false);
+  fireEvent.dblClick(screen.getByRole("slider", { name: "amount slider" }));
+  expect(change).toHaveBeenLastCalledWith(expect.stringContaining("saturate(0.4)"), false);
+  fireEvent.click(screen.getByRole("button", { name: "+ Add sound effect" }));
+  const search = screen.getByRole("textbox", { name: "Filter sound effects" });
+  fireEvent.input(search, { target: { value: "reverb" } });
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(change).toHaveBeenLastCalledWith(expect.stringContaining("reverb("), true);
+});
+
+it("keeps a busy playing audition cancellable by button and Space", () => {
+  const audition = vi.fn();
+  render(() => <SoundEditor presentation="docked" name="Bass" expression="saw(@pitch)" auditioning auditionBusy onToggleAudition={audition} onChange={() => {}} onClose={() => {}} />);
+  const stop = screen.getByRole("button", { name: "Stop audition" });
+  expect((stop as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(stop);
+  fireEvent.keyDown(stop, { code: "Space" });
+  expect(audition).toHaveBeenCalledTimes(2);
+});
+
+it("follows external section requests while the dock remains open", () => {
+  const [requested, setRequested] = createSignal<"instrument" | "effects">("instrument");
+  render(() => <SoundEditor presentation="docked" name="Bass" expression="saw(@pitch)" initialSection={requested()} onChange={() => {}} onClose={() => {}} />);
+  expect(screen.queryByRole("button", { name: "+ Add sound effect" })).toBeNull();
+  setRequested("effects");
+  expect(screen.getByRole("button", { name: "+ Add sound effect" })).toBeTruthy();
+});
+
+it("moves focus into effect search when the picker opens", async () => {
+  render(() => <SoundEditor presentation="docked" name="Bass" expression="saw(@pitch)" initialSection="effects" onChange={() => {}} onClose={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "+ Add sound effect" }));
+  await Promise.resolve();
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Filter sound effects" }));
 });

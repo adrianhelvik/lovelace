@@ -1,8 +1,9 @@
-import { For, Index, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { createDefaultEffect, effectCatalog, effectDef } from "../effects";
 import { readSoundExpressionEffects, replaceSoundExpressionSource, writeSoundExpressionEffects } from "../soundExpressionEffects";
 import InstrumentLibrary from "./InstrumentLibrary";
 import UiIcon from "./UiIcon";
+import ParameterControl from "./ParameterControl";
 
 export interface SoundEditorProps {
   name: string;
@@ -19,6 +20,12 @@ export interface SoundEditorProps {
   onOpenLaneEffects?: () => void;
   onUndo?: () => void;
   onRedo?: () => void;
+  presentation?: "modal" | "docked";
+  onToggleAudition?: () => void;
+  auditioning?: boolean;
+  auditionLabel?: string;
+  auditionDisabled?: boolean;
+  auditionBusy?: boolean;
 }
 
 export default function SoundEditor(props: SoundEditorProps): JSX.Element {
@@ -28,6 +35,7 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
   const [browsing, setBrowsing] = createSignal(false);
   const [advanced, setAdvanced] = createSignal(false);
   const [sourceDraft, setSourceDraft] = createSignal("");
+  const [pickerHighlight, setPickerHighlight] = createSignal(0);
   const parts = createMemo(() => readSoundExpressionEffects(props.expression));
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
@@ -43,12 +51,20 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
     event.stopPropagation();
     const target = event.target as HTMLElement;
     const editingText = target.matches('textarea, input:not([type="range"])') || target.isContentEditable;
+    if (!editingText && event.code === "Space" && props.onToggleAudition && !props.auditionDisabled) {
+      event.preventDefault(); props.onToggleAudition(); return;
+    }
+    if (props.presentation === "docked" && event.key === "Escape") {
+      event.preventDefault();
+      if (adding()) setAdding(false); else props.onClose();
+      return;
+    }
     if (!editingText && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
       event.preventDefault();
       if (event.shiftKey) props.onRedo?.(); else props.onUndo?.();
       return;
     }
-    if (event.key !== "Tab") return;
+    if (props.presentation === "docked" || event.key !== "Tab") return;
     const focusable = [...panel.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')]
       .filter((item) => item.offsetParent !== null);
     if (focusable.length === 0) { event.preventDefault(); panel.focus(); return; }
@@ -58,6 +74,7 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
   }
 
   onMount(() => {
+    if (props.presentation === "docked") return;
     returnFocus = document.activeElement as HTMLElement | null;
     panel.focus({ preventScroll: true });
     const owner = panel.ownerDocument.defaultView ?? window;
@@ -82,30 +99,44 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
     onCleanup(() => { owner.removeEventListener("pointerdown", outside, true); owner.removeEventListener("keydown", escape, true); returnFocus?.focus?.({ preventScroll: true }); });
   });
 
+  createEffect(() => { query(); setPickerHighlight(0); });
+  createEffect(() => {
+    const requested = props.initialSection;
+    if (requested) setSection(requested);
+  });
+  const chooseEffect = (kind: string) => {
+    changeEffects([...parts().effects, createDefaultEffect(kind)], true);
+    setAdding(false); setQuery("");
+  };
+
   return (
-    <div class="absolute inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm">
-      <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="sound-editor-title"
-        class="flex max-h-[92dvh] w-full max-w-[680px] flex-col overflow-hidden rounded-xl border border-(--color-border-strong) bg-(--color-surface) shadow-2xl outline-none"
+    <div class={props.presentation === "docked" ? "flex h-full min-h-0 w-full" : "absolute inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"}>
+      <div ref={panel} tabIndex={-1} role="dialog" aria-labelledby="sound-editor-title"
+        aria-modal={props.presentation === "docked" ? undefined : "true"}
+        class={props.presentation === "docked" ? "flex h-full min-h-0 w-full flex-col overflow-hidden border border-(--color-border-strong) bg-(--color-surface) outline-none" : "flex max-h-[92dvh] w-full max-w-[680px] flex-col overflow-hidden rounded-xl border border-(--color-border-strong) bg-(--color-surface) shadow-2xl outline-none"}
         onKeyDown={containKeys} onPointerDown={(e) => e.stopPropagation()}>
-        <header class="flex flex-wrap items-center gap-2 border-b border-(--color-border) px-4 py-3 sm:flex-nowrap sm:gap-3">
+        <header class={props.presentation === "docked" ? "grid grid-cols-[2rem_minmax(0,1fr)_2rem_2rem] items-center gap-2 border-b border-(--color-border) px-3 py-3" : "flex flex-wrap items-center gap-2 border-b border-(--color-border) px-4 py-3 sm:flex-nowrap sm:gap-3"}>
           <span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-(--color-accent)/15 text-(--color-accent-bright)"><UiIcon name="sound" size={17}/></span>
           <div class="min-w-0 flex-1">
             <h2 id="sound-editor-title" class="truncate text-sm font-semibold">{props.name}</h2>
-            <div class="text-[10px] text-(--color-text-muted)">
+            <div class="truncate text-[10px] text-(--color-text-muted)" title={props.scopeLabel}>
               {props.scopeLabel ?? (props.usageCount != null ? `Shared sound · ${props.usageCount} ${props.usageCount === 1 ? "melody" : "melodies"}` : "Lane fallback sound")}
             </div>
           </div>
-          <Show when={props.onChooseSound}><button class="chip-button hover:chip-button-hover text-[11px]" onClick={props.onChooseSound}>Choose sound</button></Show>
-          <Show when={(props.usageCount ?? 0) > 1 && props.onMakePrivate}><button class="chip-button hover:chip-button-hover text-[11px]" onClick={props.onMakePrivate}>Make private</button></Show>
+          <Show when={props.onToggleAudition}><button class="icon-button" disabled={props.auditionDisabled} aria-label={props.auditioning ? "Stop audition" : props.auditionBusy ? "Cancel audition" : "Audition sound"} aria-pressed={!!props.auditioning} title={`${props.auditionLabel ?? "Audition sound"} · Space`} onClick={props.onToggleAudition}>{props.auditionBusy ? <span class="animate-pulse text-xs" aria-hidden="true">…</span> : <UiIcon name={props.auditioning ? "stop" : "play"} size={15}/>}</button></Show>
           <button class="icon-button" aria-label="Close sound editor" title="Close · Esc" onClick={props.onClose}><UiIcon name="close" size={15}/></button>
+          <Show when={props.onChooseSound || ((props.usageCount ?? 0) > 1 && props.onMakePrivate)}><div class={props.presentation === "docked" ? "col-span-4 flex flex-wrap gap-2 border-t border-(--color-border) pt-2" : "contents"}>
+            <Show when={props.onChooseSound}><button class="chip-button hover:chip-button-hover text-[11px]" onClick={props.onChooseSound}>Choose sound</button></Show>
+            <Show when={(props.usageCount ?? 0) > 1 && props.onMakePrivate}><button class="chip-button hover:chip-button-hover text-[11px]" onClick={props.onMakePrivate}>Make private</button></Show>
+          </div></Show>
         </header>
 
-        <nav class="flex border-b border-(--color-border) px-4 pt-2" aria-label="Sound editor sections">
+        <nav class="flex min-w-0 border-b border-(--color-border) px-3 pt-2" aria-label="Sound editor sections">
           <For each={[{ id: "instrument" as const, label: "Instrument" }, { id: "effects" as const, label: `Sound effects${parts().effects.length ? ` · ${parts().effects.length}` : ""}` }]}>
             {(item) => <button class="border-b-2 px-3 py-2 text-xs transition-colors" classList={{ "border-(--color-accent) text-(--color-text)": section() === item.id, "border-transparent text-(--color-text-muted) hover:text-(--color-text)": section() !== item.id }} onClick={() => { setSection(item.id); props.onSectionChange?.(item.id); }}>{item.label}</button>}
           </For>
           <Show when={props.onOpenLaneEffects}>
-            <button class="ml-auto px-2 text-[10px] text-(--color-text-muted) hover:text-(--color-accent-bright)" onClick={props.onOpenLaneEffects}>Lane effects · {props.laneName ?? "placement"} ↗</button>
+            <button class="ml-auto min-w-0 truncate px-2 text-[10px] text-(--color-text-muted) hover:text-(--color-accent-bright)" title={`Lane effects · ${props.laneName ?? "placement"}`} onClick={props.onOpenLaneEffects}>Lane effects · {props.laneName ?? "placement"} ↗</button>
           </Show>
         </nav>
 
@@ -122,12 +153,13 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
                       <button class="icon-button" aria-label={`Move ${fx().kind} later`} disabled={index === parts().effects.length - 1} onClick={() => { const next = [...parts().effects]; [next[index], next[index + 1]] = [next[index + 1]!, next[index]!]; changeEffects(next, true); }}><UiIcon name="chevronDown" size={12}/></button>
                       <button class="icon-button" aria-label={`Remove ${fx().kind}`} onClick={() => changeEffects(parts().effects.filter((_, i) => i !== index), true)}><UiIcon name="close" size={12}/></button>
                     </div>
-                    <Index each={fx().params}>{(value, paramIndex) => { const p = () => def()?.params[paramIndex]; return <label class="mb-2 flex items-center gap-2 font-mono text-[10px] text-(--color-text-muted)"><span class="w-20 truncate">{p()?.name ?? `arg ${paramIndex + 1}`}</span><input class="h-1 flex-1 accent-(--color-accent)" type="range" min={p()?.min ?? 0} max={p()?.max ?? 1} step={p()?.step ?? .01} value={value()} onInput={(e) => { const next = parts().effects.map((item, i) => i === index ? { ...item, params: item.params.map((v, j) => j === paramIndex ? Number(e.currentTarget.value) : v) } : item); changeEffects(next, false); }}/><span class="w-16 text-right">{value()}{p()?.unit ? ` ${p()!.unit}` : ""}</span></label>; }}</Index>
+                    <div class="flex flex-col gap-2"><Index each={fx().params}>{(value, paramIndex) => { const p = () => def()?.params[paramIndex]; const set = (nextValue: number) => { const next = parts().effects.map((item, i) => i === index ? { ...item, params: item.params.map((v, j) => j === paramIndex ? nextValue : v) } : item); changeEffects(next, false); }; return <ParameterControl label={p()?.name ?? `arg ${paramIndex + 1}`} value={value()} min={p()?.min ?? 0} max={p()?.max ?? 1} step={p()?.step ?? .01} unit={p()?.unit} onInput={set} onReset={() => { const fallback = p()?.default; if (fallback != null) set(fallback); }} />; }}</Index></div>
+                    <div class="mt-2 text-right text-[9px] text-(--color-text-dim)">Drag or arrows for precision · double-click resets</div>
                   </section>;
                 }}</Index>
               </Show>
               <button class="chip-button hover:chip-button-hover w-full" onClick={() => setAdding((v) => !v)}>{adding() ? "Cancel" : "+ Add sound effect"}</button>
-              <Show when={adding()}><div class="rounded-lg border border-(--color-border-strong) bg-(--color-panel) p-2"><input autofocus value={query()} onInput={(e) => setQuery(e.currentTarget.value)} placeholder="Filter effects…" class="mb-2 w-full rounded border border-(--color-border) bg-(--color-bg) px-2 py-1.5 text-xs outline-none focus:border-(--color-accent)"/><div class="max-h-52 overflow-y-auto"><For each={filtered()}>{(def) => <button class="flex w-full items-start gap-3 rounded px-2 py-2 text-left hover:bg-(--color-panel-hi)" onClick={() => { changeEffects([...parts().effects, createDefaultEffect(def.kind)], true); setAdding(false); setQuery(""); }}><span class="min-w-28 text-xs font-medium">{def.label}</span><span class="text-[10px] text-(--color-text-muted)">{def.description}</span></button>}</For></div></div></Show>
+              <Show when={adding()}><div class="rounded-lg border border-(--color-border-strong) bg-(--color-panel) p-2"><input ref={(element) => queueMicrotask(() => { if (element.isConnected) element.focus({ preventScroll: true }); })} value={query()} aria-label="Filter sound effects" onInput={(e) => setQuery(e.currentTarget.value)} onKeyDown={(event) => { const list = filtered(); if (event.key === "ArrowDown") { event.preventDefault(); setPickerHighlight((i) => Math.min(list.length - 1, i + 1)); } else if (event.key === "ArrowUp") { event.preventDefault(); setPickerHighlight((i) => Math.max(0, i - 1)); } else if (event.key === "Enter" && list[pickerHighlight()]) { event.preventDefault(); chooseEffect(list[pickerHighlight()]!.kind); } }} placeholder="Filter effects…" class="mb-2 w-full rounded border border-(--color-border) bg-(--color-bg) px-2 py-1.5 text-xs outline-none focus:border-(--color-accent)"/><div class="max-h-52 overflow-y-auto"><For each={filtered()} fallback={<div class="px-3 py-8 text-center text-xs text-(--color-text-muted)">No effects match “{query()}”. Try a broader name.</div>}>{(def, index) => <button class="flex w-full items-start gap-3 rounded px-2 py-2 text-left hover:bg-(--color-panel-hi)" classList={{ "bg-(--color-panel-hi)": index() === pickerHighlight() }} onPointerMove={() => setPickerHighlight(index())} onClick={() => chooseEffect(def.kind)}><span class="min-w-28 text-xs font-medium">{def.label}</span><span class="text-[10px] text-(--color-text-muted)">{def.description}</span></button>}</For></div></div></Show>
             </div>
           }>
             <div class="flex flex-col gap-3">

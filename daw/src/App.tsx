@@ -128,6 +128,8 @@ import Arrangement, { TRACK_HEADER_WIDTH } from "./components/Arrangement";
 import PhraseCanvas, { type CanvasOpenSongOptions, type CanvasView } from "./components/PhraseCanvas";
 
 import { createPhrasePlayback } from "./phrasePlayback";
+import { createSoundAudition } from "./soundAudition";
+import { resolveSoundAuditionContext } from "./soundAuditionContext";
 import UiIcon from "./components/UiIcon";
 import { reconcilePhraseEdits } from "./phraseReconcile";
 import { clipEditorTarget, clipIdForEditor, phraseEditorClip, phraseEditorTarget,
@@ -256,9 +258,9 @@ export default function App() {
     | { kind: "lane"; songId: number; trackId: number };
   const [soundTarget, setSoundTarget] = createSignal<SoundTarget | null>(null);
   const [soundSection, setSoundSection] = createSignal<"instrument" | "effects">("instrument");
-  const closeSoundEditor = () => setSoundTarget(null);
+  const closeSoundEditor = () => { stopSoundListening(); setSoundTarget(null); };
   function openSoundEditor(target: SoundTarget, section: "instrument" | "effects" = "instrument") {
-    setSoundSection(section); setSoundTarget(target);
+    stopSoundListening(); setSoundSection(section); setSoundTarget(target);
     setSharedLibraryId(null); setLibraryTrackId(null); setSoundAssignmentPhraseIds([]);
   }
   const [sharedLibraryId, setSharedLibraryId] = createSignal<number | "new" | null>(null);
@@ -599,10 +601,32 @@ export default function App() {
     : null;
   let browserAuditionGeneration = 0;
   const phrasePlayback = createPhrasePlayback(isTauri() ? createTrackPreview() : null);
+  let soundListenGeneration = 0;
+  function soundAuditionContext() {
+    const current = session(), target = soundTarget();
+    return current && target ? resolveSoundAuditionContext(current, target, workspace.activeSongId()) : null;
+  }
+  const soundAudition = createSoundAudition(() => isTauri() ? createTrackPreview() : null, soundAuditionContext);
+  function stopSoundListening() { soundListenGeneration++; soundAudition.stop(); }
+  async function toggleSoundListening() {
+    if (soundAudition.playing() || soundAudition.busy()) { stopSoundListening(); return; }
+    if (!isTauri() || !soundAuditionContext() || recording() || countingIn()) return;
+    stopBrowserAudition();
+    const generation = soundListenGeneration;
+    const target = soundTarget();
+    await transport.stop();
+    if (generation !== soundListenGeneration || target !== soundTarget()) return;
+    await soundAudition.start();
+  }
+  createEffect(() => {
+    soundAuditionContext();
+    untrack(() => soundAudition.refresh());
+  });
   const auditioningPhraseId = phrasePlayback.playingId;
   const phrasePositionBeats = phrasePlayback.positionBeats;
 
   function stopBrowserAudition() {
+    stopSoundListening();
     phrasePlayback.stop();
     browserAuditionGeneration += 1;
     browserPhrase?.stop();
@@ -758,6 +782,7 @@ export default function App() {
     stopBrowserAudition();
     browserPreview?.dispose();
     phrasePlayback.dispose();
+    soundAudition.dispose();
   });
 
   /** Handle one live MIDI note event: sound it on the armed track's instrument
@@ -1266,7 +1291,7 @@ export default function App() {
   // Register before asynchronous startup; commands also work inside editors.
   onMount(() => {
     const commandShortcut = (event: KeyboardEvent) => {
-      if (choiceDialog() || soundTarget()) return;
+      if (choiceDialog()) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1577,7 +1602,7 @@ export default function App() {
       unlisten = await listen<{ paths: string[]; position: { x: number; y: number } }>(
         "tauri://drag-drop",
         async (event) => {
-          if (choiceDialog() || soundTarget()) return;
+          if (choiceDialog()) return;
           const dpr0 = window.devicePixelRatio || 1;
           const dropX = event.payload.position.x / dpr0;
           const dropY = event.payload.position.y / dpr0;
@@ -1968,7 +1993,7 @@ export default function App() {
     onCleanup(() => window.removeEventListener("beforeunload", beforeUnload));
 
     const handler = async (e: KeyboardEvent) => {
-      if (choiceDialog() || soundTarget()) return;
+      if (choiceDialog()) return;
       const target = e.target as HTMLElement | null;
       if (!workspaceHandlesKey(e.key, !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"))) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -3122,6 +3147,7 @@ export default function App() {
    *  start (the backend's stop resets the cursor to 0), so press-space ×3 is
    *  play → stop → play-from-the-top — what you'd expect from any DAW. */
   async function playCurrentSong(snapshot: Session) {
+    stopSoundListening();
     if (songNavigation.isTransitioning() || snapshot !== session()) return;
     const songId = workspace.activeSongId();
     if (songId != null) setPlaybackTarget({ kind: "song", id: songId });
@@ -3132,7 +3158,7 @@ export default function App() {
     if (songNavigation.isTransitioning()) return;
     const target = playbackTarget();
     if (!target) return;
-    if (auditioningPhraseId() != null || transport.state() === "playing") {
+    if (soundAudition.playing() || auditioningPhraseId() != null || transport.state() === "playing") {
       stopBrowserAudition();
       await transport.stop();
       return;
@@ -8125,6 +8151,7 @@ export default function App() {
                 *content* width and pushing them partly or fully off-screen.
                 Opening one could also focus-scroll the clipped ancestor,
                 leaving the whole UI shifted after close. */}
+            <div class="flex-1 min-w-0 min-h-0 flex flex-col lg:flex-row">
             <div ref={phraseWorkspaceEl} class="flex-1 min-w-0 min-h-0 relative flex flex-col">
               <Show when={!showArrangement()}>
               <div class="absolute right-3 top-3 z-20">
@@ -8852,30 +8879,6 @@ export default function App() {
                   onMakePrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
                   onClose={() => setSoundAssignmentPhraseIds([])} />
               </Show>
-              <Show when={currentSoundEditor()}>{(sound) => <SoundEditor
-                name={sound().name} expression={sound().expression} usageCount={sound().usageCount}
-                scopeLabel={soundTarget()?.kind === "lane" ? "Lane fallback sound · this song" : undefined}
-                initialSection={soundSection()} onSectionChange={setSoundSection} onChange={changePanelSound} onClose={closeSoundEditor}
-                onUndo={() => stepSoundHistory(history.undo)} onRedo={() => stepSoundHistory(history.redo)}
-                onChooseSound={soundTarget()?.kind === "shared" && (soundTarget() as { phraseId?: number }).phraseId != null ? () => {
-                  const target = soundTarget(); closeSoundEditor();
-                  if (target?.kind === "shared" && target.phraseId != null) setSoundAssignmentPhraseIds([target.phraseId]);
-                } : undefined}
-                onMakePrivate={soundTarget()?.kind === "shared" && (soundTarget() as { phraseId?: number }).phraseId != null && (sound().usageCount ?? 0) > 1 ? () => {
-                  const target = soundTarget();
-                  if (target?.kind !== "shared" || target.phraseId == null) return;
-                  mutateWorkspace((current) => createPrivateInstrumentVariation(current, target.phraseId!).session);
-                  const instrument = session() && getPhraseInstrument(session()!, target.phraseId);
-                  if (instrument) setSoundTarget({ ...target, instrumentId: instrument.id });
-                } : undefined}
-                laneName={soundTarget()?.songId === workspace.activeSongId() ? session()?.tracks.find((track) => track.id === soundTarget()?.trackId)?.name : undefined}
-                onOpenLaneEffects={soundTarget()?.songId === workspace.activeSongId() && soundTarget()?.trackId != null ? () => {
-                  const target = soundTarget();
-                  if (target) returnFromLaneEffects = { target, section: soundSection() };
-                  closeSoundEditor();
-                  if (target?.songId === workspace.activeSongId() && target.trackId != null) setEffectRackTrackId(target.trackId);
-                } : undefined}
-              />}</Show>
               <Show when={sharedLibraryId() != null}>
                 <InstrumentLibrary
                   onDropPresetAt={(expression, x, y) => dropInstrumentAt(expression, x, y)}
@@ -9005,6 +9008,39 @@ export default function App() {
                   />
                 )}
               </Show>
+            </div>
+            <Show when={currentSoundEditor()}>
+              <aside aria-label="Sound workspace" class="h-[42%] min-h-[220px] shrink-0 border-t border-(--color-border-strong) bg-(--color-surface) lg:h-full lg:min-h-0 lg:w-[380px] lg:max-w-[42%] lg:border-l lg:border-t-0">
+              <Show when={currentSoundEditor()}>{(sound) => <SoundEditor presentation="docked"
+                onToggleAudition={() => { void toggleSoundListening(); }}
+                auditioning={soundAudition.playing()} auditionBusy={soundAudition.busy()}
+                auditionDisabled={!isTauri() || !soundAuditionContext() || recording() || countingIn()}
+                auditionLabel={isTauri() ? soundAuditionContext()?.label ?? "No sound to audition" : "Audition in the desktop app"}
+                name={sound().name} expression={sound().expression} usageCount={sound().usageCount}
+                scopeLabel={soundTarget()?.kind === "lane" ? "Lane fallback sound · this song" : undefined}
+                initialSection={soundSection()} onSectionChange={setSoundSection} onChange={changePanelSound} onClose={closeSoundEditor}
+                onUndo={() => stepSoundHistory(history.undo)} onRedo={() => stepSoundHistory(history.redo)}
+                onChooseSound={soundTarget()?.kind === "shared" && (soundTarget() as { phraseId?: number }).phraseId != null ? () => {
+                  const target = soundTarget(); closeSoundEditor();
+                  if (target?.kind === "shared" && target.phraseId != null) setSoundAssignmentPhraseIds([target.phraseId]);
+                } : undefined}
+                onMakePrivate={soundTarget()?.kind === "shared" && (soundTarget() as { phraseId?: number }).phraseId != null && (sound().usageCount ?? 0) > 1 ? () => {
+                  const target = soundTarget();
+                  if (target?.kind !== "shared" || target.phraseId == null) return;
+                  mutateWorkspace((current) => createPrivateInstrumentVariation(current, target.phraseId!).session);
+                  const instrument = session() && getPhraseInstrument(session()!, target.phraseId);
+                  if (instrument) setSoundTarget({ ...target, instrumentId: instrument.id });
+                } : undefined}
+                laneName={soundTarget()?.songId === workspace.activeSongId() ? session()?.tracks.find((track) => track.id === soundTarget()?.trackId)?.name : undefined}
+                onOpenLaneEffects={soundTarget()?.songId === workspace.activeSongId() && soundTarget()?.trackId != null ? () => {
+                  const target = soundTarget();
+                  if (target) returnFromLaneEffects = { target, section: soundSection() };
+                  closeSoundEditor();
+                  if (target?.songId === workspace.activeSongId() && target.trackId != null) setEffectRackTrackId(target.trackId);
+                } : undefined}
+              />}</Show>
+              </aside>
+            </Show>
             </div>
             <Show when={showSource()}>
               <SourceWorkspace
