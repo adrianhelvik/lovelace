@@ -120,3 +120,36 @@ pointer events. Track/clip locks are respected, automation editing is excluded,
 and Escape, lost focus, pointer cancellation, or unmount restores the staged
 placements. Source phrases remain in the project. The existing removal action
 handles editor/selection cleanup and supplies one undo boundary for the sweep.
+
+## Coherence implementation plan — 2026-09-12
+
+Pain: shared project ideas and legacy track-owned editing coexist, leaving
+navigation, action scope, and creation destinations inconsistent.
+
+Acceptance workflow: find an idea at overview scale; see its song/instrument
+relationships; enter a song with a coherent return path; drag an idea into an
+intentional placement; distinguish shared-note and shared-sound editing; hear
+the named target; cancel an operation without edits; return to the same view.
+
+Pass A, orientation (audit 1,2,3,7,12): focus a song rather than impose a half-height
+split, retain an intentional adjustable browse split and spring-loaded dragging;
+readable semantic overview; visible playback target; predictable dismissal and
+view restoration. Navigation/layout state must not mutate musical documents.
+
+Pass B, scope (audit 4,5,6,10,11): reveal selected idea relationships without
+persistent connection clutter; expose shared melody and sound as separate
+scopes; present lanes as mixing containers; keep selected actions readable and
+reachable across zoom levels. Preserve linked editing, independent variations,
+shared instruments and locked-placement protection.
+
+Pass C, creation and choices (audit 8,9): unify contextual canvas creation,
+make file drops destination-aware, replace ambiguous Cancel branches with named
+choices and real cancellation. Keep musical file data/project state unchanged
+until an explicit accepting action or actual drop.
+
+Sol agents own bounded component work. App integration has a single owner.
+After each pass: inspect diffs and interaction tests, run typecheck/build, render
+the actual interface, then record a refinement or acceptance decision. If props
+or handlers multiply without clear ownership, extract the decision/controller
+before adding another behavior. No new dependencies or storage migration unless
+required by a demonstrated model boundary. Commit verified stages on main.
