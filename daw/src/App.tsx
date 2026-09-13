@@ -6222,11 +6222,12 @@ export default function App() {
   }
 
   async function focusCanvasSong(songId: number) {
-    if (!await songNavigation.openSong(songId)) return;
+    if (!await songNavigation.openSong(songId)) return false;
     stopBrowserAudition();
     setPlaybackTarget({ kind: "song", id: songId });
     setEditorTarget(null);
     setShowArrangement(false);
+    return true;
   }
 
   function transferCanvasOccurrence(source: PlacementSource, target: PlacementTarget, mode: "move" | "copy" | "repeat") {
@@ -8234,7 +8235,7 @@ export default function App() {
                   onFocusSong={(id) => { void focusCanvasSong(id); }}
                   onSeekSong={(id, bars) => { void (async () => { await focusCanvasSong(id); const song = workspace.project()?.songs.find((item) => item.id === id); if (song) await transport.seek(bars * song.time_signature[0], song.bpm); })(); }}
                   onTransferPlacement={transferCanvasOccurrence}
-                  onEditSongPlacement={(songId, _trackId, clipId) => { void (async () => { if (await openSong(songId)) handleOpenClip(clipId); })(); }}
+                  onEditSongPlacement={(songId, _trackId, clipId) => { void (async () => { if (await focusCanvasSong(songId)) handleOpenClip(clipId); })(); }}
                   onAuditionPlacement={(source) => { void auditionCanvasPlacement(source); }}
                   onRenameSong={(id, name) => workspace.editProject((project) => renameSong(project, id, name))}
                   onMoveSong={(id, position) => workspace.editProject((project) => moveSong(project, id, position))}
