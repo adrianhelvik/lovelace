@@ -45,3 +45,28 @@ continue to play and save. If routing cannot be translated safely, reject that
 transfer clearly and atomically rather than strip processing.
 
 Native hardware listening remains distinct from browser and model verification.
+
+## Implementation review
+
+Implemented the occurrence model and replaced the legacy song-card renderer with
+song regions. Removed the unused song dock and miniature drop geometry. Pointer
+movement, native file drops, search and playback now resolve explicit occurrences
+and song scope. The detailed arrangement remains an explicit advanced action;
+closing notes opened from a region returns to the canvas.
+
+Validation: 733 frontend tests, TypeScript checking, and five native project
+document tests pass. Browser checks covered moving out of a song and back at a
+new time, separate undo for both moves, finding a placed melody, single-click
+editing, and returning to the canvas. The native build is checked separately;
+hardware audio has not been assessed by ear in this pass.
+
+Supported cross-song routing includes track effects, shared effect-chain
+inlining, simple groups and structured single-input buses/sends. Opaque or
+shared-input routing, routed/nested groups, duck dependencies and section-specific
+overrides fail atomically with an explanation. Loose occurrences retain routing
+provenance; a future song/track deletion feature must preserve or explicitly
+resolve that provenance rather than strand an occurrence.
+
+Occurrence audition preserves the clip and its onset tempo. The existing native
+isolated preview still flattens tempo changes within a clip; full-song playback
+remains the reference for those transitions.
