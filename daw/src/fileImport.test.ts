@@ -85,7 +85,7 @@ describe("explicit file import destinations", () => {
     const result = importWav(before, 'takes/a "quote".wav', 3, { kind: "canvas", position: { x: 44, y: 55 }, bpm: 100 });
     expect(result.songs).toEqual(before.songs);
     expect(result.patterns[result.patterns.length - 1]).toMatchObject({ length_beats: 5, canvas_position: { x: 44, y: 55 }, audio: 'file("takes/a \\"quote\\".wav")' });
-    expect(result.loose_placements?.at(-1)).toMatchObject({ canvas_position: { x: 44, y: 55 }, clip: { pattern_id: 2, length_bars: 1.25 } });
+    expect(result.loose_placements?.[result.loose_placements.length - 1]).toMatchObject({ canvas_position: { x: 44, y: 55 }, clip: { pattern_id: 2, length_bars: 1.25 } });
   });
 
   it("does not create loose occurrences for song imports in an explicit project", () => {
