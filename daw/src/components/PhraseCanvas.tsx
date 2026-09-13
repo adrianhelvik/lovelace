@@ -4,6 +4,9 @@ import UiIcon from "./UiIcon";
 import { menuItem, openContextMenu } from "../contextMenu";
 import { miniatureVisibleBars, songDropAtPoint, type MiniatureDropTarget } from "./miniatureDrop";
 import { canvasRelationships, isCanvasOverview } from "./canvasRelationships";
+import SongRegion from "./SongRegion";
+import { SONG_REGION_CONTENT_PADDING, SONG_REGION_HEADER_HEIGHT, SONG_REGION_PX_PER_BAR, SONG_REGION_RULER_HEIGHT, songRegionClipY, songRegionDropAtPoint, songRegionSize } from "./songRegionGeometry";
+import type { PlacementSource, PlacementTarget } from "../canvasPlacements";
 
 export const PHRASE_MIME = "application/x-lovelace-phrase";
 export const INSTRUMENT_ID_MIME = "application/x-lovelace-instrument-id";
@@ -72,10 +75,14 @@ export interface PhraseCanvasProps {
   viewResetKey?: string | number;
   onViewChange?: (view: CanvasView) => void;
   onPlacePhraseInSong?: (phraseId: number, songId: number, trackId?: number, startBars?: number) => void;
-  onDropInstrumentInSong?: (instrument: { id?: number; expression?: string }, songId: number, trackId?: number, startBars?: number) => void;
+  onDropInstrumentInSong?: (instrument: { id?: number; expression?: string }, songId: number, trackId?: number, startBars?: number, y?: number) => void;
   onAuditionSong?: (songId: number) => void;
   auditioningSongId?: number | null;
   songPositionBars?: Readonly<Record<number, number>>;
+  onTransferPlacement?: (source: PlacementSource, target: PlacementTarget, mode: "move" | "copy" | "repeat") => void;
+  onEditSongPlacement?: (songId: number, trackId: number, clipId: number) => void;
+  onFocusSong?: (songId: number) => void;
+  onSeekSong?: (songId: number, bars: number) => void;
 }
 
 function defaultPosition(index: number): CanvasPosition {
@@ -128,6 +135,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   let semanticZoomEntered = false;
   let semanticZoomCooldown: number | undefined;
   let cancelGesture: (() => void) | undefined;
+  let suppressOccurrenceClick = false;
   let suppressCardClick: HTMLElement | null = null;
   const suppressNextCardClick = (card: HTMLElement, untilNextPointerDown = false) => {
     suppressCardClick = card;
@@ -176,8 +184,76 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   let suppressInstrumentClickTimer: number | undefined;
   const instruments = () => props.session.instruments ?? [];
   const phrases = () => (props.session.patterns ?? []) as CanvasPhrase[];
+  const loose = () => props.project?.loose_placements ?? [];
+  const occurrenceMode = () => !!props.project;
+  const [occurrenceDrag, setOccurrenceDrag] = createSignal<{ x: number; y: number; label: string; mode: "move" | "copy"; target?: PlacementTarget } | null>(null);
   const phraseById = createMemo(() => new Map(phrases().map((phrase) => [phrase.id, phrase])));
   const songs = () => props.project?.songs ?? [];
+  function focusSongRegion(id: number) {
+    props.onFocusSong?.(id);
+    const song = songs().find((item) => item.id === id);
+    if (!song) return;
+    const bounds = songRegionSize(song);
+    const rect = viewport.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    setNavigationBack(view());
+    const zoom = Math.max(.1, Math.min(1.15, (rect.width - 48) / bounds.width, (rect.height - 48) / bounds.height));
+    setView({ zoom, x: rect.width / 2 - (songPosition(song).x + bounds.width / 2) * zoom,
+      y: rect.height / 2 - (songPosition(song).y + bounds.height / 2) * zoom });
+  }
+  function regionTarget(clientX: number, clientY: number, snapBars = .25): PlacementTarget | undefined {
+    const hit = viewport.ownerDocument.elementFromPoint?.(clientX, clientY)?.closest<HTMLElement>("[data-song-drop]");
+    const id = Number(hit?.dataset.songDrop);
+    const song = songs().find((item) => item.id === id);
+    if (!hit || !song) return undefined;
+    const point = clientToCanvas(clientX, clientY);
+    const position = songPosition(song);
+    const size = songRegionSize(song);
+    const rect = { left: position.x, top: position.y + SONG_REGION_HEADER_HEIGHT + SONG_REGION_RULER_HEIGHT,
+      width: size.width, height: size.height - SONG_REGION_HEADER_HEIGHT - SONG_REGION_RULER_HEIGHT };
+    const target = songRegionDropAtPoint(rect, song, point.x, point.y, snapBars);
+    return target ? { kind: "song", songId: id, startBeats: target.startBars * (song.time_signature[0] * 4 / song.time_signature[1]), y: target.y } : undefined;
+  }
+
+  function startOccurrenceMove(event: PointerEvent, source: PlacementSource, label: string, origin: CanvasPosition) {
+    if (event.button !== 0 || cardControl(event.target)) return;
+    event.preventDefault(); event.stopPropagation(); cancelGesture?.();
+    const owner = viewport.ownerDocument.defaultView!;
+    const start = { x: event.clientX, y: event.clientY };
+    const offset = { x: clientToCanvas(start.x, start.y).x - origin.x, y: clientToCanvas(start.x, start.y).y - origin.y };
+    let moved = false;
+    const mode = event.altKey ? "copy" as const : "move" as const;
+    const move = (next: PointerEvent) => {
+      if (next.pointerId !== event.pointerId) return;
+      moved ||= cardDragStarted(start, next);
+      if (!moved) return;
+      const target = regionTarget(next.clientX, next.clientY, next.shiftKey ? 0 : .25);
+      setOccurrenceDrag({ x: next.clientX, y: next.clientY, label, mode, target });
+    };
+    const cleanup = () => {
+      owner.removeEventListener("pointermove", move); owner.removeEventListener("pointerup", finish);
+      owner.removeEventListener("pointercancel", cancel); owner.removeEventListener("blur", cancel);
+      owner.removeEventListener("keydown", key, true); setOccurrenceDrag(null); cancelGesture = undefined;
+    };
+    const finish = (next: PointerEvent) => {
+      if (next.pointerId !== event.pointerId) return;
+      move(next); const target = occurrenceDrag()?.target;
+      cleanup();
+      if (!moved) return;
+      next.preventDefault();
+      suppressOccurrenceClick = true;
+      owner.setTimeout(() => { suppressOccurrenceClick = false; }, 0);
+      const rect = viewport.getBoundingClientRect();
+      if (!target && (next.clientX < rect.left || next.clientX > rect.right || next.clientY < rect.top || next.clientY > rect.bottom)) return;
+      props.onTransferPlacement?.(source, target ?? { kind: "loose", position: { x: clientToCanvas(next.clientX, next.clientY).x - offset.x,
+        y: clientToCanvas(next.clientX, next.clientY).y - offset.y } }, mode);
+    };
+    const cancel = () => cleanup();
+    const key = (next: KeyboardEvent) => { if (next.key === "Escape") { next.preventDefault(); next.stopImmediatePropagation(); cancel(); } };
+    owner.addEventListener("pointermove", move); owner.addEventListener("pointerup", finish);
+    owner.addEventListener("pointercancel", cancel); owner.addEventListener("blur", cancel);
+    owner.addEventListener("keydown", key, true); cancelGesture = cancel;
+  }
   const active = () => props.active !== false;
   const overview = createMemo(() => isCanvasOverview(view().zoom));
   const relationships = createMemo(() => canvasRelationships(props.project, phrases(), props.selectedPhraseId, props.activeSongId));
@@ -218,11 +294,12 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   const navigationItems = createMemo(() => {
     const query = searchQuery().trim().toLocaleLowerCase();
     return [
-      ...phrases().map((phrase, index) => {
-        const instrument = instrumentById(phrase.instrument_id);
-        return { kind: "phrase" as const, id: phrase.id, label: phraseTitle(phrase, index), detail: instrument?.name ?? "Phrase", position: positionOf(phrase, index), width: 204, height: 126 };
+      ...loose().map((placement, index) => {
+        const phrase = phraseById().get(placement.clip.pattern_id ?? -1);
+        const instrument = instrumentById(phrase?.instrument_id);
+        return { kind: "phrase" as const, id: placement.id, phraseId: phrase?.id, label: placement.clip.name ?? phrase?.name ?? `Melody ${index + 1}`, detail: instrument?.name ?? "Melody", position: placement.canvas_position, width: 204, height: 126 };
       }),
-      ...songs().map((song) => ({ kind: "song" as const, id: song.id, label: song.name, detail: "Song", position: songPosition(song), width: 248, height: 112 })),
+      ...songs().map((song) => ({ kind: "song" as const, id: song.id, phraseId: undefined, label: song.name, detail: "Song", position: songPosition(song), ...songRegionSize(song) })),
     ].filter((item) => !query || `${item.label} ${item.detail}`.toLocaleLowerCase().includes(query));
   });
 
@@ -231,7 +308,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const zoom = Math.max(.8, Math.min(1, view().zoom));
     setView({ zoom, x: rect.width / 2 - (item.position.x + item.width / 2) * zoom,
       y: rect.height / 2 - (item.position.y + item.height / 2) * zoom });
-    if (focus) (item.kind === "phrase" ? phraseElements : songElements).get(item.id)?.focus({ preventScroll: true });
+    if (focus) viewport.querySelector<HTMLElement>(item.kind === "phrase" ? `[data-loose-placement="${item.id}"]` : `[data-song-drop="${item.id}"]`)?.focus({ preventScroll: true });
   }
 
   function openSearch() {
@@ -245,9 +322,8 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   }
 
   function focusSelectedIdea() {
-    const phraseIndex = phrases().findIndex(({ id }) => id === props.selectedPhraseId);
-    const item = phraseIndex >= 0
-      ? navigationItems().find((candidate) => candidate.kind === "phrase" && candidate.id === props.selectedPhraseId)
+    const item = props.selectedPhraseId != null
+      ? navigationItems().find((candidate) => candidate.kind === "phrase" && candidate.phraseId === props.selectedPhraseId)
       : navigationItems().find((candidate) => candidate.kind === "song" && candidate.id === props.activeSongId);
     if (!item) return;
     setNavigationBack(view()); centerNavigationItem(item, true);
@@ -276,14 +352,14 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   });
 
   function visibleCreationPosition(): CanvasPosition {
-    if (!viewport) return defaultPosition(phrases().length);
+    if (!viewport) return defaultPosition(loose().length);
     const rect = viewport.getBoundingClientRect();
     const current = view();
     const center = clientToCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2);
     let candidate = { x: center.x - 102, y: center.y - 63 };
     const occupied = [
-      ...phrases().map((phrase, index) => ({ ...positionOf(phrase, index), width: 216, height: 138 })),
-      ...songs().map((song) => ({ ...songPosition(song), width: 260, height: 124 })),
+      ...loose().map((placement) => ({ ...placement.canvas_position, width: 216, height: 138 })),
+      ...songs().map((song) => ({ ...songPosition(song), ...songRegionSize(song) })),
     ];
     for (let attempt = 0; attempt < 16; attempt++) {
       const overlaps = occupied.some((position) => candidate.x < position.x + position.width
@@ -298,24 +374,24 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     if (!viewport) return { x: 0, y: 0 };
     const rect = viewport.getBoundingClientRect();
     const center = clientToCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    let candidate = { x: center.x - 124, y: center.y - 56 };
+    let candidate = { x: center.x - 400, y: center.y - 150 };
     const occupied = [
-      ...phrases().map((phrase, index) => ({ ...positionOf(phrase, index), width: 216, height: 138 })),
-      ...songs().map((song) => ({ ...songPosition(song), width: 260, height: 124 })),
+      ...loose().map((placement) => ({ ...placement.canvas_position, width: 216, height: 138 })),
+      ...songs().map((song) => ({ ...songPosition(song), ...songRegionSize(song) })),
     ];
     for (let attempt = 0; attempt < 16; attempt++) {
       if (!occupied.some((position) => candidate.x < position.x + position.width
-        && candidate.x + 260 > position.x && candidate.y < position.y + position.height && candidate.y + 124 > position.y)) return candidate;
-      candidate = { x: candidate.x + 32, y: candidate.y + 24 };
+        && candidate.x + 800 > position.x && candidate.y < position.y + position.height && candidate.y + 300 > position.y)) return candidate;
+      candidate = { x: candidate.x + 120, y: candidate.y + 80 };
     }
     return candidate;
   }
 
   function revealSelectedPhrase() {
     const id = props.selectedPhraseId;
-    const phrase = phrases().find((item) => item.id === id);
-    if (!phrase || !viewport) return;
-    const position = phrase.canvas_position ?? defaultPosition(phrases().indexOf(phrase));
+    const placement = loose().find((item) => item.clip.pattern_id === id);
+    if (!placement || !viewport) return;
+    const position = placement.canvas_position;
     untrack(() => {
       const rect = viewport.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
@@ -445,6 +521,13 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       suppressInstrumentClickTimer = owner.setTimeout(() => {
         if (suppressInstrumentClick === instrument.id) suppressInstrumentClick = null;
       }, 0);
+      const region = regionTarget(next.clientX, next.clientY, next.shiftKey ? 0 : .25);
+      if (region?.kind === "song") {
+        const song = songs().find((item) => item.id === region.songId);
+        const beatsPerBar = song ? song.time_signature[0] * 4 / song.time_signature[1] : 4;
+        props.onDropInstrumentInSong?.({ id: instrument.id }, region.songId, undefined, region.startBeats / beatsPerBar, region.y);
+        return;
+      }
       const hit = viewport.ownerDocument.elementFromPoint?.(next.clientX, next.clientY);
       const songTarget = hit?.closest<HTMLElement>("[data-song-drop]");
       const rect = viewport.getBoundingClientRect();
@@ -720,7 +803,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const worldX = (anchorX - current.x) / current.zoom;
     const worldY = (anchorY - current.y) / current.zoom;
     const target = zoomTargetAtPoint(event.clientX, event.clientY, event.target);
-    if (event.deltaY < 0 && nextZoom >= 1.65 && target && enterZoomTarget(...target)) {
+    if (!occurrenceMode() && event.deltaY < 0 && nextZoom >= 1.65 && target && enterZoomTarget(...target)) {
       setView({ ...current, zoom: 1 });
       return;
     }
@@ -736,6 +819,13 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   onMount(() => {
     if (!props.onRegisterInstrumentDrop) return;
     props.onRegisterInstrumentDrop((expression, clientX, clientY) => {
+      const region = regionTarget(clientX, clientY);
+      if (region?.kind === "song") {
+        const song = songs().find((item) => item.id === region.songId);
+        const beatsPerBar = song ? song.time_signature[0] * 4 / song.time_signature[1] : 4;
+        props.onDropInstrumentInSong?.({ expression }, region.songId, undefined, region.startBeats / beatsPerBar, region.y);
+        return true;
+      }
       const songTarget = viewport.ownerDocument.elementFromPoint?.(clientX, clientY)?.closest<HTMLElement>("[data-song-drop]");
       const rawSongId = songTarget?.dataset.songDrop;
       const songId = Number(rawSongId);
@@ -812,6 +902,13 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const expression = event.dataTransfer?.getData(INSTRUMENT_EXPRESSION_MIME);
     if (!hasInstrument && !expression) return;
     event.preventDefault();
+    const target = regionTarget(event.clientX, event.clientY);
+    if (target?.kind === "song") {
+      const song = songs().find((item) => item.id === target.songId);
+      const beatsPerBar = song ? song.time_signature[0] * 4 / song.time_signature[1] : 4;
+      props.onDropInstrumentInSong?.(hasInstrument ? { id: instrumentId } : { expression: expression! }, target.songId, undefined, target.startBeats / beatsPerBar, target.y);
+      return;
+    }
     const position = clientToCanvas(event.clientX, event.clientY);
     if (hasInstrument) props.onCreatePhrase(instrumentId, position);
     else if (expression) props.onDropInstrumentExpression?.(expression, position);
@@ -923,7 +1020,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
         setCreationPalette({ clientX: event.clientX, clientY: event.clientY, position: clientToCanvas(event.clientX, event.clientY) });
       }} onDragOver={(event) => { if (event.dataTransfer?.types.includes(INSTRUMENT_ID_MIME) || event.dataTransfer?.types.includes(INSTRUMENT_EXPRESSION_MIME)) event.preventDefault(); }} onDrop={onCanvasDrop} aria-label="Open phrase workspace">
         <div class="canvas-world absolute origin-top-left" data-canvas-view={overview() ? "overview" : "detail"} style={{ transform: `translate(${view().x}px, ${view().y}px) scale(${view().zoom})` }}>
-          <For each={[...relationships().phraseIds]}>{(id) => {
+          <Show when={!occurrenceMode()}><For each={[...relationships().phraseIds]}>{(id) => {
             const phrase = () => phraseById().get(id);
             const index = () => phrases().findIndex((item) => item.id === id);
             return <Show when={phrase()}>{(item) => <div data-relationship-phrase={id} class="pointer-events-none absolute h-[126px] w-[204px] rounded-lg ring-2 ring-(--color-accent-bright)/55 shadow-[0_0_18px_rgba(224,160,80,.14)]" style={{ left: `${positionOf(item(), index()).x}px`, top: `${positionOf(item(), index()).y}px`, "z-index": 19 }} />}</Show>;
@@ -1053,6 +1150,34 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
               </button>
             </article>
           )}</For>
+          </Show>
+          <Show when={occurrenceMode()}>
+            <For each={loose()}>{(placement, index) => {
+              const phrase = () => phraseById().get(placement.clip.pattern_id ?? -1);
+              const label = () => placement.clip.name ?? phrase()?.name ?? `Melody ${index() + 1}`;
+              const sound = () => instrumentById(phrase()?.instrument_id);
+              return <article data-loose-placement={placement.id} data-phrase-id={placement.clip.pattern_id} class="group absolute flex h-[126px] w-[204px] flex-col overflow-hidden rounded-lg border border-(--color-border-strong) bg-(--color-surface) shadow-lg shadow-black/25 hover:border-(--color-accent-bright) focus-within:border-(--color-accent-bright)" style={{ left: `${placement.canvas_position.x}px`, top: `${placement.canvas_position.y}px`, "pointer-events": occurrenceDrag() ? "none" : undefined }} tabIndex={0} aria-label={`${label()}, loose occurrence`} onPointerDown={(event) => startOccurrenceMove(event, { kind: "loose", id: placement.id }, label(), placement.canvas_position)} onClick={() => { if (!suppressOccurrenceClick && placement.clip.pattern_id != null) props.onEditPhrase(placement.clip.pattern_id); }} onKeyDown={(event) => { if (event.key === "Enter" && placement.clip.pattern_id != null) { event.preventDefault(); props.onEditPhrase(placement.clip.pattern_id); } }}>
+                <header class="flex h-8 shrink-0 items-center gap-2 border-b border-(--color-border) px-2"><UiIcon name="grip" size={12} class="text-(--color-text-muted)" /><span class="min-w-0 flex-1 truncate text-xs font-semibold">{label()}</span><span class="text-[9px] text-(--color-text-dim)">Free</span></header>
+                <div class="flex-1 overflow-hidden px-2 pt-1 text-(--color-accent-bright)"><MiniNotes notes={phrase()?.notes ?? placement.clip.notes} length={placement.clip.length_bars * placement.beats_per_bar} audio={!!placement.clip.audio} /></div>
+                <footer class="flex h-8 shrink-0 items-center gap-2 border-t border-(--color-border) px-2"><span class="min-w-0 flex-1 truncate text-[10px] text-[#8ee7cc]">{sound()?.name ?? "Sound"}</span><span class="text-[9px] text-(--color-text-muted)">{Math.round(placement.clip.length_bars * placement.beats_per_bar * 10) / 10} beats</span></footer>
+              </article>;
+            }}</For>
+            <For each={songs()}>{(song) => <SongRegion song={{ ...song, canvas_position: songPosition(song) }} patterns={phrases()} instruments={instruments()} active={props.activeSongId === song.id} playing={props.auditioningSongId === song.id} playheadBars={props.songPositionBars?.[song.id]} onFocus={focusSongRegion} onOpen={(id) => openSong(id)} onPlay={props.onAuditionSong} onRename={props.onRenameSong} onMove={(_id, event) => startSongMove(event, song)} onPlacementPointerDown={(source, event) => {
+              const clip = song.tracks.find((track) => track.id === source.trackId)?.clips.find((item) => item.id === source.clipId);
+              if (!clip) return;
+              const name = clip.name ?? phraseById().get(clip.pattern_id ?? -1)?.name ?? "Melody";
+              const trackIndex = song.tracks.filter((item) => !item.is_group).findIndex((item) => item.id === source.trackId);
+              const origin = { x: songPosition(song).x + SONG_REGION_CONTENT_PADDING + clip.start_bars * SONG_REGION_PX_PER_BAR, y: songPosition(song).y + SONG_REGION_HEADER_HEIGHT + SONG_REGION_RULER_HEIGHT + songRegionClipY(clip, Math.max(0, trackIndex)) };
+              startOccurrenceMove(event, { kind: "song", ...source }, name, origin);
+            }} onEditPlacement={(source) => props.onEditSongPlacement?.(source.songId, source.trackId, source.clipId)} onRepeatPlacement={(source) => {
+              const clip = song.tracks.find((track) => track.id === source.trackId)?.clips.find((item) => item.id === source.clipId);
+              if (clip) props.onTransferPlacement?.({ kind: "song", ...source }, { kind: "song", songId: source.songId, startBeats: (clip.start_bars + clip.length_bars) * (song.time_signature[0] * 4 / song.time_signature[1]), y: songRegionClipY(clip, Math.max(0, song.tracks.filter((item) => !item.is_group).findIndex((item) => item.id === source.trackId))) }, "repeat");
+            }} onSeek={props.onSeekSong} />}</For>
+            <Show when={occurrenceDrag()?.target?.kind === "song" ? occurrenceDrag()?.target as Extract<PlacementTarget, { kind: "song" }> : undefined}>{(target) => {
+              const song = () => songs().find((item) => item.id === target().songId);
+              return <Show when={song()}>{(item) => <div data-song-drop-preview class="pointer-events-none absolute z-50 min-h-[42px] min-w-[86px] rounded-md border border-[#66d9b4] bg-[#66d9b4]/15 px-2 py-1 text-[10px] text-[#a8f3dc] shadow-lg" style={{ left: `${songPosition(item()).x + SONG_REGION_CONTENT_PADDING + target().startBeats / (item().time_signature[0] * 4 / item().time_signature[1]) * SONG_REGION_PX_PER_BAR}px`, top: `${songPosition(item()).y + SONG_REGION_HEADER_HEIGHT + SONG_REGION_RULER_HEIGHT + target().y}px` }}>{occurrenceDrag()!.mode === "copy" ? "Copy" : "Move"} · bar {Math.round(target().startBeats / (item().time_signature[0] * 4 / item().time_signature[1]) * 4) / 4 + 1}</div>}</Show>;
+            }}</Show>
+          </Show>
           <Show when={instrumentInsertPreview()}>{(position) => (
             <div data-instrument-drop-preview="canvas" class="pointer-events-none absolute h-[126px] w-[204px] rounded-lg border border-dashed border-[#66d9b4]/80 bg-[#66d9b4]/6 shadow-[0_0_24px_rgba(102,217,180,.08)]" style={{ left: `${position().x}px`, top: `${position().y}px` }} aria-hidden="true" />
           )}</Show>
@@ -1128,8 +1253,8 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
           <button class="flex h-7 items-center gap-2 rounded px-1.5 hover:text-(--color-text)" aria-label="Fit all phrases" title="Fit all phrases and songs" onClick={() => {
             const rect = viewport.getBoundingClientRect();
             const bounds = [
-              ...phrases().map((phrase, index) => ({ position: positionOf(phrase, index), width: 204, height: 126 })),
-              ...songs().map((song) => ({ position: songPosition(song), width: 248, height: 112 })),
+              ...loose().map((placement) => ({ position: placement.canvas_position, width: 204, height: 126 })),
+              ...songs().map((song) => ({ position: songPosition(song), ...songRegionSize(song) })),
             ];
             const left = Math.min(0, ...bounds.map(({ position }) => position.x));
             const top = Math.min(0, ...bounds.map(({ position }) => position.y));
