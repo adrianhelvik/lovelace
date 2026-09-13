@@ -56,6 +56,8 @@ export interface Note {
 
 export interface Clip {
   id: number;
+  /** Vertical position inside a song canvas, independent of audio routing. */
+  canvas_y?: number;
   start_bars: number;
   length_bars: number;
   notes: Note[];
@@ -641,6 +643,18 @@ export interface ProjectDocument {
   graph_synths: GraphSynth[];
   songs: SongDocument[];
   next_song_id: number;
+  /** Free occurrences. Missing means a legacy project awaiting one-time migration. */
+  loose_placements?: LoosePlacement[];
+}
+
+export interface LoosePlacement {
+  id: number;
+  canvas_position: { x: number; y: number };
+  clip: Clip;
+  /** Meter of the source occurrence, preserving its musical duration on transfer. */
+  beats_per_bar: number;
+  source_song_id?: number;
+  source_track_id?: number;
 }
 
 export interface LoopRegion {

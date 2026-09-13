@@ -17,6 +17,20 @@ pub struct ProjectDocument {
     pub graph_synths: Vec<GraphSynth>,
     pub songs: Vec<SongDocument>,
     pub next_song_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loose_placements: Option<Vec<LoosePlacement>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoosePlacement {
+    pub id: u32,
+    pub canvas_position: CanvasPosition,
+    pub clip: Clip,
+    pub beats_per_bar: f64,
+    #[serde(default)]
+    pub source_song_id: Option<u32>,
+    #[serde(default)]
+    pub source_track_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +104,7 @@ impl From<Session> for ProjectDocument {
             } };
         Self {
             schema_version: 2, next_song_id: 2,
+            loose_placements: None,
             patterns: session.patterns,
             instruments: session.instruments,
             imports: session.imports,
@@ -137,6 +152,13 @@ impl ProjectDocument {
             if let Some(id) = pattern.instrument_id {
                 if !self.instruments.iter().any(|instrument| instrument.id == id) {
                     return Err(format!("phrase {} references missing instrument {id}", pattern.id));
+                }
+            }
+        }
+        for placement in self.loose_placements.iter().flatten() {
+            if let Some(id) = placement.clip.pattern_id {
+                if !self.patterns.iter().any(|pattern| pattern.id == id) {
+                    return Err(format!("loose occurrence {} references missing phrase {id}", placement.id));
                 }
             }
         }
@@ -217,6 +239,35 @@ mod tests {
         let saved = serde_json::to_value(&positioned).unwrap();
         let loaded: ProjectDocument = serde_json::from_value(saved).unwrap();
         assert_eq!(loaded.songs[0].canvas_position.y, 554.0);
+    }
+
+    #[test]
+    fn loose_occurrence_roundtrips_and_absent_field_remains_absent() {
+        let mut document = ProjectDocument::from(crate::project::blank_session());
+        let raw = serde_json::to_value(&document).unwrap();
+        assert!(raw.get("loose_placements").is_none());
+        let restored: ProjectDocument = serde_json::from_value(raw).unwrap();
+        assert!(restored.loose_placements.is_none());
+        let mut clip = Clip::default();
+        clip.canvas_y = Some(77.0);
+        clip.transpose = 3;
+        document.loose_placements = Some(vec![LoosePlacement {
+            id: 5, canvas_position: CanvasPosition { x: 12.0, y: 30.0 },
+            clip, beats_per_bar: 3.0, source_song_id: Some(1), source_track_id: Some(8),
+        }]);
+        let path = std::env::temp_dir().join(format!("lovelace_loose_{}.lvld", std::process::id()));
+        crate::project::ProjectFile::new(document).save(&path).unwrap();
+        let loaded = crate::project::ProjectFile::load(&path).unwrap().project;
+        std::fs::remove_file(path).ok();
+        let occurrence = &loaded.loose_placements.as_ref().unwrap()[0];
+        assert_eq!(occurrence.beats_per_bar, 3.0);
+        assert_eq!(occurrence.clip.canvas_y, Some(77.0));
+        assert_eq!(occurrence.clip.transpose, 3);
+        assert_eq!(occurrence.source_track_id, Some(8));
+        document = loaded;
+        document.loose_placements = Some(vec![]);
+        let empty: ProjectDocument = serde_json::from_value(serde_json::to_value(document).unwrap()).unwrap();
+        assert_eq!(empty.loose_placements.unwrap().len(), 0);
     }
 
     #[test]

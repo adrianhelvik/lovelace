@@ -65,7 +65,7 @@ export function migrateSessionToProject(legacySession: Session): ProjectDocument
     x: Math.min(...phrasePositions.map(({ x }) => x)),
     y: Math.max(...phrasePositions.map(({ y }) => y + 126)) + 28,
   };
-  return {
+  return normalizeProjectDocument({
     schema_version: 2,
     title: session.title,
     author: session.author,
@@ -76,7 +76,7 @@ export function migrateSessionToProject(legacySession: Session): ProjectDocument
     graph_synths: session.graph_synths ?? [],
     songs: [songFromSession(session, 1, songName(session), songCanvasPosition)],
     next_song_id: 2,
-  };
+  });
 }
 
 export function normalizeProjectDocument(project: ProjectDocument): ProjectDocument {
@@ -103,6 +103,43 @@ export function normalizeProjectDocument(project: ProjectDocument): ProjectDocum
       normalized = commitSongSession(normalized, song.id, canonical);
     }
   }
+  if (normalized.loose_placements == null) {
+    const used = new Set(normalized.songs.flatMap((song) => song.tracks.flatMap((track) => track.clips.map((clip) => clip.pattern_id))));
+    const cards = normalized.patterns.filter((pattern) => !used.has(pattern.id)).map((pattern, index) => ({
+      id: index + 1,
+      canvas_position: pattern.canvas_position ?? { x: 52 + (index % 4) * 236, y: 48 + Math.floor(index / 4) * 154 },
+      beats_per_bar: 4,
+      clip: { id: index + 1, start_bars: 0, length_bars: Math.max(0.25, pattern.length_beats / 4),
+        notes: pattern.notes, pattern_id: pattern.id, loop_unit_beats: pattern.length_beats, name: pattern.name, audio: pattern.audio },
+    }));
+    // Older song cards were much narrower. Separate only overlapping song
+    // rectangles once during migration, retaining intentional explicit layouts.
+    const occupied = cards.map(({ canvas_position: pos }) => ({ x: pos.x, y: pos.y, width: 220, height: 126 }));
+    const songs = normalized.songs.map((song) => {
+      const width = Math.max(800, ...song.tracks.flatMap((track) => track.clips.map((clip) => 240 + (clip.start_bars + clip.length_bars) * 48)));
+      const height = Math.max(304, 64 + song.tracks.length * 64, ...song.tracks.flatMap((track) => track.clips.map((clip) => (clip.canvas_y ?? 0) + 96)));
+      let { x, y } = song.canvas_position;
+      while (occupied.some((other) => x < other.x + other.width && x + width > other.x && y < other.y + other.height && y + height > other.y)) {
+        y = Math.max(...occupied.filter((other) => x < other.x + other.width && x + width > other.x && y < other.y + other.height && y + height > other.y)
+          .map((other) => other.y + other.height + 28));
+      }
+      occupied.push({ x, y, width, height });
+      return y === song.canvas_position.y ? song : { ...song, canvas_position: { x, y } };
+    });
+    normalized = { ...normalized, songs, loose_placements: cards };
+  }
+  const byId = new Map(normalized.patterns.map((pattern) => [pattern.id, pattern]));
+  let refreshed = false;
+  const loose = (normalized.loose_placements ?? []).map((placement) => {
+    const pattern = placement.clip.pattern_id == null ? undefined : byId.get(placement.clip.pattern_id);
+    if (!pattern) return placement;
+    const clip = placement.clip;
+    const name = clip.name ?? pattern.name;
+    if (clip.notes === pattern.notes && clip.audio === pattern.audio && clip.loop_unit_beats === pattern.length_beats && clip.name === name) return placement;
+    refreshed = true;
+    return { ...placement, clip: { ...clip, notes: pattern.notes, audio: pattern.audio, loop_unit_beats: pattern.length_beats, name } };
+  });
+  if (refreshed) normalized = { ...normalized, loose_placements: loose };
   return normalized;
 }
 
@@ -205,6 +242,11 @@ export function validateProjectDocument(project: ProjectDocument): ProjectValida
   for (const pattern of project.patterns) {
     if (pattern.instrument_id != null && !instruments.has(pattern.instrument_id)) {
       issues.push({ kind: "dangling_instrument", patternId: pattern.id, instrumentId: pattern.instrument_id });
+    }
+  }
+  for (const placement of project.loose_placements ?? []) {
+    if (placement.clip.pattern_id != null && !patterns.has(placement.clip.pattern_id)) {
+      issues.push({ kind: "dangling_pattern", clipId: placement.clip.id, patternId: placement.clip.pattern_id });
     }
   }
   if (project.next_song_id <= Math.max(0, ...project.songs.map(({ id }) => id))) {

@@ -1102,6 +1102,8 @@ fn format_velocity(v: f32) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u32,
+    #[serde(default)]
+    pub canvas_y: Option<f64>,
     pub start_bars: f64,
     pub length_bars: f64,
     pub notes: Vec<Note>,
@@ -1180,6 +1182,7 @@ impl Default for Clip {
     fn default() -> Self {
         Self {
             id: 0,
+            canvas_y: None,
             start_bars: 0.0,
             length_bars: 1.0,
             notes: Vec::new(),
@@ -1427,6 +1430,7 @@ impl Session {
             track.solo = false;
             if track.id == track_id {
                 track.clips = vec![Clip {
+                    canvas_y: None,
                     id: 0,
                     start_bars: 0.0,
                     length_bars: 1.0,
@@ -4261,6 +4265,7 @@ mod tests {
                 notes: None,
                 color: None,
                 clips: vec![Clip {
+                    canvas_y: None,
                     id: 1,
                     start_bars: 0.0,
                     length_bars: 1.0,
@@ -4698,6 +4703,7 @@ mod tests {
         s.tracks[0].instrument = "saw(@pitch)".into();
         s.tracks[0].volume = 0.5;
         s.tracks[0].clips = vec![Clip {
+            canvas_y: None,
             id: 20,
             start_bars: 2.0,
             length_bars: 1.0,
@@ -4761,6 +4767,7 @@ mod tests {
         let mut s = three_note_session();
         s.tracks[0].instrument = "saw(@pitch)".into();
         s.tracks[0].clips = vec![Clip {
+            canvas_y: None,
             id: 21,
             start_bars: 2.0,
             length_bars: 1.0,
@@ -4811,6 +4818,7 @@ mod tests {
 
         let mut s = three_note_session();
         s.tracks[0].clips = vec![Clip {
+            canvas_y: None,
             id: 30,
             start_bars: 0.0,
             length_bars: 1.0,
@@ -4874,6 +4882,7 @@ mod tests {
         audio_track.name = "vox".into();
         audio_track.instrument = String::new();
         audio_track.clips = vec![Clip {
+            canvas_y: None,
             id: 20,
             start_bars: 0.0,
             length_bars: 1.0,
@@ -4922,6 +4931,7 @@ mod tests {
         let mut s = three_note_session();
         // Place the clip at bar 0.5 → beat 2 → t=1.0s at 120 BPM.
         s.tracks[0].clips = vec![Clip {
+            canvas_y: None,
             id: 30,
             start_bars: 0.5,
             length_bars: 1.0,
@@ -5901,6 +5911,7 @@ mod tests {
                 notes: None,
                     color: None,
                     clips: vec![Clip {
+                        canvas_y: None,
                         id: 1,
                         start_bars: 0.0,
                         length_bars: 1.0,
@@ -5958,6 +5969,7 @@ mod tests {
                 notes: None,
                     color: None,
                     clips: vec![Clip {
+                        canvas_y: None,
                         id: 2,
                         start_bars: 0.0,
                         length_bars: 1.0,
@@ -6137,6 +6149,7 @@ mod tests {
                 color: None,
                 clips: vec![
                     Clip {
+                        canvas_y: None,
                         id: 1,
                         start_bars: 0.0,
                         length_bars: 1.0,
@@ -6164,6 +6177,7 @@ mod tests {
                         audio: None,
                     },
                     Clip {
+                        canvas_y: None,
                         id: 2,
                         start_bars: 1.0,
                         length_bars: 1.0,
@@ -6284,6 +6298,7 @@ mod tests {
                 color: None,
                 clips: vec![
                     Clip {
+                        canvas_y: None,
                         id: 1,
                         start_bars: 0.0,
                         length_bars: 2.0,
@@ -6311,6 +6326,7 @@ mod tests {
                         audio: None,
                     },
                     Clip {
+                        canvas_y: None,
                         id: 2,
                         start_bars: 1.0, // overlaps clip 1 (which ends at bar 2)
                         length_bars: 1.0,
@@ -6368,6 +6384,7 @@ mod tests {
         // the result must render.
         let mut session = three_note_session();
         session.tracks[0].clips = vec![Clip {
+            canvas_y: None,
             id: 1,
             start_bars: 0.0,
             length_bars: 1.0,
@@ -7012,6 +7029,7 @@ mod tests {
                 notes: None,
                 color: None,
                 clips: vec![Clip {
+                    canvas_y: None,
                     id: 1,
                     start_bars: 0.0,
                     length_bars: 1.0,
@@ -7105,6 +7123,7 @@ mod tests {
                 notes: None,
                 color: None,
                 clips: vec![Clip {
+                    canvas_y: None,
                     id: 1,
                     start_bars: 0.0,
                     length_bars: 1.0,
@@ -7888,6 +7907,7 @@ mod tests {
         let mut session = three_note_session();
         session.tracks[0].clips = vec![
             Clip {
+                canvas_y: None,
                 id: 1,
                 start_bars: 0.0,
                 length_bars: 1.0,
@@ -7915,6 +7935,7 @@ mod tests {
                 audio: None,
             },
             Clip {
+                canvas_y: None,
                 id: 2,
                 start_bars: 1.0,
                 length_bars: 1.0,
@@ -8322,6 +8343,7 @@ mod tests {
     fn clip_fades_scale_note_velocities_at_onset() {
         // 8-beat clip (2 bars @ 4/4), a note every beat at velocity 0.8.
         let mut clip = Clip {
+            canvas_y: None,
             id: 1,
             start_bars: 0.0,
             length_bars: 2.0,
@@ -8352,6 +8374,7 @@ mod tests {
     #[test]
     fn phrase_loop_unit_preserves_trailing_silence() {
         let clip = Clip {
+            canvas_y: None,
             id: 1,
             length_bars: 4.0,
             loop_clip: true,
@@ -8949,6 +8972,7 @@ mod tests {
         let track_id = session.tracks[0].id;
         session.tracks[0].clips = vec![
             Clip {
+                canvas_y: None,
                 id: 30,
                 start_bars: 5.0,
                 length_bars: 3.0,
@@ -8956,6 +8980,7 @@ mod tests {
                 ..Clip::default()
             },
             Clip {
+                canvas_y: None,
                 id: 31,
                 start_bars: 9.0,
                 length_bars: 1.0,

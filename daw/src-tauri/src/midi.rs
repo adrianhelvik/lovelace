@@ -385,6 +385,7 @@ pub fn smf_to_session(data: &[u8]) -> Result<crate::session::Session, String> {
                 .to_string(),
             source_synth: None,
             clips: vec![Clip {
+                canvas_y: None,
                 id: {
                     let id = next_clip_id;
                     next_clip_id += 1;
@@ -617,6 +618,7 @@ mod tests {
                 notes: None,
                     color: None,
                     clips: vec![Clip {
+                        canvas_y: None,
                         id: 1,
                         start_bars: 0.0,
                         length_bars: 1.0,
@@ -671,6 +673,7 @@ mod tests {
                     color: None,
                     clips: vec![
                         Clip {
+                            canvas_y: None,
                             id: 2,
                             start_bars: 0.0,
                             length_bars: 1.0,
@@ -690,6 +693,7 @@ mod tests {
                             audio: None,
                         },
                         Clip {
+                            canvas_y: None,
                             id: 3,
                             start_bars: 1.0,
                             length_bars: 1.0,
@@ -787,6 +791,7 @@ mod tests {
                 notes: None,
                 color: None,
                 clips: vec![Clip {
+                    canvas_y: None,
                     id: 1,
                     start_bars: 2.0,
                     length_bars: 1.0,
