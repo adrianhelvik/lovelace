@@ -280,7 +280,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const rect = viewport.getBoundingClientRect();
     const current = view();
     const center = clientToCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    let candidate = { x: Math.max(0, center.x - 102), y: Math.max(0, center.y - 63) };
+    let candidate = { x: center.x - 102, y: center.y - 63 };
     const occupied = [
       ...phrases().map((phrase, index) => ({ ...positionOf(phrase, index), width: 216, height: 138 })),
       ...songs().map((song) => ({ ...songPosition(song), width: 260, height: 124 })),
@@ -289,7 +289,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       const overlaps = occupied.some((position) => candidate.x < position.x + position.width
         && candidate.x + 216 > position.x && candidate.y < position.y + position.height && candidate.y + 138 > position.y);
       if (!overlaps) return candidate;
-      candidate = { x: Math.max(0, candidate.x + 32 / current.zoom), y: Math.max(0, candidate.y + 24 / current.zoom) };
+      candidate = { x: candidate.x + 32 / current.zoom, y: candidate.y + 24 / current.zoom };
     }
     return candidate;
   }
@@ -298,7 +298,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     if (!viewport) return { x: 0, y: 0 };
     const rect = viewport.getBoundingClientRect();
     const center = clientToCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    let candidate = { x: Math.max(0, center.x - 124), y: Math.max(0, center.y - 56) };
+    let candidate = { x: center.x - 124, y: center.y - 56 };
     const occupied = [
       ...phrases().map((phrase, index) => ({ ...positionOf(phrase, index), width: 216, height: 138 })),
       ...songs().map((song) => ({ ...songPosition(song), width: 260, height: 124 })),
@@ -306,7 +306,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     for (let attempt = 0; attempt < 16; attempt++) {
       if (!occupied.some((position) => candidate.x < position.x + position.width
         && candidate.x + 260 > position.x && candidate.y < position.y + position.height && candidate.y + 124 > position.y)) return candidate;
-      candidate = { x: Math.max(0, candidate.x + 32), y: Math.max(0, candidate.y + 24) };
+      candidate = { x: candidate.x + 32, y: candidate.y + 24 };
     }
     return candidate;
   }
@@ -563,7 +563,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const move = (next: PointerEvent) => {
       if (next.pointerId !== event.pointerId) return;
       const zoom = view().zoom;
-      latest = { x: Math.max(0, origin.x + (next.clientX - start.x) / zoom), y: Math.max(0, origin.y + (next.clientY - start.y) / zoom) };
+      latest = { x: origin.x + (next.clientX - start.x) / zoom, y: origin.y + (next.clientY - start.y) / zoom };
       moved ||= cardDragStarted(start, next);
       setDragPosition({ id: phrase.id, position: latest });
       if (moved) {
@@ -650,7 +650,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     let moved = false;
     const move = (next: PointerEvent) => {
       if (next.pointerId !== event.pointerId) return;
-      latest = { x: Math.max(0, origin.x + (next.clientX - start.x) / view().zoom), y: Math.max(0, origin.y + (next.clientY - start.y) / view().zoom) };
+      latest = { x: origin.x + (next.clientX - start.x) / view().zoom, y: origin.y + (next.clientY - start.y) / view().zoom };
       moved ||= cardDragStarted(start, next);
       if (moved) setSongDragPosition({ id: song.id, position: latest });
     };
@@ -825,7 +825,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       event.preventDefault(); event.stopPropagation();
       const amount = event.shiftKey ? 20 : 4;
       const current = positionOf(phrase, index);
-      props.onMovePhrase(phrase.id, { x: Math.max(0, current.x + directions[event.key].x * amount), y: Math.max(0, current.y + directions[event.key].y * amount) });
+      props.onMovePhrase(phrase.id, { x: current.x + directions[event.key].x * amount, y: current.y + directions[event.key].y * amount });
     } else if (event.key === "Enter") {
       event.preventDefault(); event.stopPropagation(); openPhrase(phrase.id);
     } else if (event.key === " ") {

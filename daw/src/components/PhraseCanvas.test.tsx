@@ -289,6 +289,22 @@ describe("PhraseCanvas", () => {
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: originalElementFromPoint });
   });
 
+  it("moves phrases and songs freely across the canvas origin at non-default zoom", () => {
+    const moveSong = vi.fn();
+    const { getByLabelText, calls } = setup({ project: projectWithSongs(), initialView: { x: 400, y: 200, zoom: 2 }, onMoveSong: moveSong });
+    const phrase = getByLabelText("Night Figure, 1 notes");
+    phrase.dispatchEvent(pointer("pointerdown", 650, 270));
+    window.dispatchEvent(pointer("pointermove", 450, 150));
+    window.dispatchEvent(pointer("pointerup", 450, 150));
+    expect(calls.move).toHaveBeenLastCalledWith(7, { x: -80, y: -30 });
+    const song = getByLabelText("Open First Light");
+    song.dispatchEvent(pointer("pointerdown", 750, 270));
+    window.dispatchEvent(pointer("pointermove", 50, 150));
+    window.dispatchEvent(pointer("pointerup", 50, 150));
+    expect(moveSong).toHaveBeenLastCalledWith(1, { x: -50, y: -20 });
+
+  });
+
   it("supports direct keyboard audition, editing, and precise movement", () => {
     const { getByLabelText, calls } = setup();
     const card = getByLabelText("Night Figure, 1 notes");
