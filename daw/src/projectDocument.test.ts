@@ -74,6 +74,24 @@ describe("ProjectDocument", () => {
     expect(placement.loop_unit_beats).toBe(6);
   });
 
+  it("updates inherited occurrence names across songs and free canvas while preserving overrides", () => {
+    const base = migrateSessionToProject({ ...legacy, patterns: [{ id: 20, name: "Old", notes: [], length_beats: 4,
+      canvas_position: { x: 20, y: 20 } }] });
+    const withSong = createSong(base).project;
+    const withNames: ProjectDocument = { ...withSong,
+      loose_placements: [{ id: 1, canvas_position: { x: 1, y: 2 }, beats_per_bar: 4,
+        clip: { id: 1, start_bars: 0, length_bars: 1, notes: [], pattern_id: 20, name: "Old" } },
+      { id: 2, canvas_position: { x: 3, y: 4 }, beats_per_bar: 4,
+        clip: { id: 2, start_bars: 0, length_bars: 1, notes: [], pattern_id: 20, name: "Custom" } }],
+      songs: withSong.songs.map((song, index) => index ? { ...song, tracks: [{ id: 1, name: "Other", instrument: "sine(@pitch)",
+        clips: [{ id: 9, start_bars: 0, length_bars: 1, notes: [], pattern_id: 20, name: "Old" }] }] } : song) };
+    const session = projectSongSession(withNames, 1)!;
+    const renamed = commitSongSession(withNames, 1, { ...session, patterns: session.patterns!.map((pattern) => pattern.id === 20
+      ? { ...pattern, name: "New" } : pattern) });
+    expect(renamed.loose_placements?.map((placement) => placement.clip.name)).toEqual(["New", "Custom"]);
+    expect(renamed.songs[1].tracks[0].clips[0].name).toBe("New");
+  });
+
   it("creates, renames, and moves songs with monotonic ids", () => {
     const base = migrateSessionToProject(legacy);
     const created = createSong({ ...base, next_song_id: 9 }, { name: "Sketch", canvasPosition: { x: 10, y: 20 } });

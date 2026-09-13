@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { createProjectWorkspace } from "./createProjectWorkspace";
 import { createSong, migrateSessionToProject } from "./projectDocument";
+import { transferPlacement } from "./canvasPlacements";
 import type { ProjectDocument, Session } from "./types";
 
 const legacy: Session = {
@@ -59,6 +60,24 @@ describe("createProjectWorkspace", () => {
     expect(workspace.project()).toBe(before);
     expect(workspace.activeSongId()).toBe(2);
     expect(workspace.session()?.bpm).toBe(90);
+  });
+
+  it("undoes and redoes one cross-song occurrence move as a whole project transaction", () => {
+    const workspace = createProjectWorkspace();
+    workspace.resetProject(twoSongs(), 1);
+    const before = workspace.project()!;
+    const clip = before.songs[0].tracks[0].clips[0];
+    workspace.editProject((project) => transferPlacement(project, { source: { kind: "song", songId: 1, trackId: 1, clipId: clip.id },
+      target: { kind: "song", songId: 2, startBeats: 6, y: 40 }, mode: "move" }).project);
+    expect(workspace.project()!.songs[0].tracks[0].clips).toHaveLength(0);
+    expect(workspace.project()!.songs[1].tracks.flatMap((track) => track.clips)).toHaveLength(1);
+    workspace.selectSong(2);
+    workspace.history.undo();
+    expect(workspace.project()).toBe(before);
+    expect(workspace.activeSongId()).toBe(2);
+    workspace.history.redo();
+    expect(workspace.project()!.songs[0].tracks[0].clips).toHaveLength(0);
+    expect(workspace.project()!.songs[1].tracks.flatMap((track) => track.clips)).toHaveLength(1);
   });
 
   it("does not coalesce rapid edits made on opposite sides of a song switch", () => {

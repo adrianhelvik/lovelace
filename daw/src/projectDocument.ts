@@ -168,6 +168,13 @@ export function commitSongSession(project: ProjectDocument, songId: number, sess
   const prior = project.songs[index];
   const canonical = refreshPlacementCaches(session);
   const song = songFromSession(canonical, songId, prior.name, prior.canvas_position);
+  const oldNames = new Map((project.patterns ?? []).map((pattern) => [pattern.id, pattern.name]));
+  const renamed = new Map((canonical.patterns ?? []).filter((pattern) => oldNames.has(pattern.id) && oldNames.get(pattern.id) !== pattern.name)
+    .map((pattern) => [pattern.id, { before: oldNames.get(pattern.id), after: pattern.name }]));
+  const inheritName = <T extends { pattern_id?: number; name?: string }>(clip: T): T => {
+    const change = clip.pattern_id == null ? undefined : renamed.get(clip.pattern_id);
+    return change && clip.name === change.before ? { ...clip, name: change.after } : clip;
+  };
   return {
     ...project,
     title: canonical.title,
@@ -177,7 +184,11 @@ export function commitSongSession(project: ProjectDocument, songId: number, sess
     instruments: canonical.instruments ?? [],
     imports: canonical.imports ?? [],
     graph_synths: canonical.graph_synths ?? [],
-    songs: project.songs.map((candidate) => candidate.id === songId ? song : candidate),
+    songs: project.songs.map((candidate) => {
+      const selected = candidate.id === songId ? song : candidate;
+      return renamed.size ? { ...selected, tracks: selected.tracks.map((track) => ({ ...track, clips: track.clips.map(inheritName) })) } : selected;
+    }),
+    loose_placements: renamed.size ? project.loose_placements?.map((placement) => ({ ...placement, clip: inheritName(placement.clip) })) : project.loose_placements,
   };
 }
 

@@ -32,12 +32,17 @@ export function occurrencePreview(projectInput: ProjectDocument, source: Placeme
   const previewClip: Clip = { ...clip, id: 1, start_bars: 0, length_bars: clip.length_bars * sourceMeter / targetMeter,
     notes: pattern?.notes ?? clip.notes, audio: pattern?.audio ?? clip.audio, muted: false };
   const instrument = pattern?.instrument_id == null ? undefined : project.instruments.find(({ id }) => id === pattern.instrument_id);
+  if (!track && !previewClip.audio && !instrument) return null;
   const previewTrackId = track?.id ?? Math.max(0, ...session.tracks.map(({ id }) => id)) + 1;
   const previewTrack: Track = track ? { ...track, clips: [previewClip], muted: false, solo: false } : {
     id: previewTrackId, name: clip.name ?? pattern?.name ?? "Region", instrument: instrument?.expression ?? "sine(@pitch)",
     clips: [previewClip], muted: false, solo: false,
   };
   const tracks = track ? session.tracks.map((candidate) => candidate.id === track.id ? previewTrack : candidate) : [...session.tracks, previewTrack];
-  return { session: { ...session, tracks }, trackId: previewTrackId, phraseId: clip.pattern_id ?? null,
+  // Native phrase preview isolates the clip and clears the song tempo map.
+  // Start that isolated candidate at the tempo active under the occurrence.
+  const bpm = source.kind === "song" ? (song.tempo_changes ?? []).filter((change) => change.bar <= clip.start_bars)
+    .sort((a, b) => b.bar - a.bar)[0]?.bpm ?? song.bpm : song.bpm;
+  return { session: { ...session, bpm, tracks }, trackId: previewTrackId, phraseId: clip.pattern_id ?? null,
     lengthBeats: previewClip.length_bars * targetMeter };
 }

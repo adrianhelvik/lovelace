@@ -16,8 +16,11 @@ const project = (): ProjectDocument => ({ schema_version: 2, next_song_id: 2, pa
 
 describe("occurrence preview", () => {
   it("retains song track, group, FX and all selected clip transforms while zeroing only start", () => {
-    const result = occurrencePreview(project(), { kind: "song", songId: 1, trackId: 7, clipId: 20 }, 1)!;
+    const source = project();
+    source.songs[0].tempo_changes = [{ bar: 3, bpm: 86 }];
+    const result = occurrencePreview(source, { kind: "song", songId: 1, trackId: 7, clipId: 20 }, 1)!;
     expect(result).toMatchObject({ trackId: 7, phraseId: 4, lengthBeats: 6 });
+    expect(result.session.bpm).toBe(86);
     expect(result.session.tracks[0]).toMatchObject({ group_id: 8, effect_chain_id: 3, clips: [{ id: 1, start_bars: 0,
       length_bars: 2, transpose: 5, gain: 0.4, loop: true, fade_in_beats: 1, fade_out_beats: 2 }] });
     expect(result.session.tracks[1].is_group).toBe(true);
