@@ -7,7 +7,7 @@ import { recordedAudioExpr } from "./recordingClip";
 
 export type FileImportDestination =
   | { kind: "canvas"; position: CanvasPosition; bpm: number }
-  | { kind: "song"; songId: number; offsetBars?: number }
+  | { kind: "song"; songId: number; offsetBars?: number; y?: number }
   | { kind: "lane"; songId: number; trackId: number; offsetBars?: number };
 
 const nextId = (ids: readonly number[]) => Math.max(0, ...ids) + 1;
@@ -15,6 +15,7 @@ const nextId = (ids: readonly number[]) => Math.max(0, ...ids) + 1;
 function assertDestination(destination: FileImportDestination): void {
   if (destination.kind === "canvas" && (!Number.isFinite(destination.bpm) || destination.bpm <= 0)) throw new Error("Canvas import tempo must be positive.");
   if (destination.kind !== "canvas" && (!Number.isFinite(destination.offsetBars ?? 0) || (destination.offsetBars ?? 0) < 0)) throw new Error("Import offset must be a non-negative bar position.");
+  if (destination.kind === "song" && destination.y != null && (!Number.isFinite(destination.y) || destination.y < 0)) throw new Error("Import vertical position must be non-negative.");
 }
 
 function freeCanvasPosition(project: ProjectDocument): CanvasPosition {
@@ -134,12 +135,19 @@ export function importParsedSession(project: ProjectDocument, imported: Session,
   // musical beats survive when a 3/4 file joins a 4/4 destination grid.
   const barScale = Math.max(1, mapped.session.time_signature[0]) / Math.max(1, target.time_signature[0]);
   const trackIds = new Map<number, number>();
-  const importedTracks = mapped.session.tracks.map((track) => {
+  const sourceClipYs = destination.kind === "song" && destination.y != null
+    ? mapped.session.tracks.filter((track) => !track.is_group).flatMap((track, index) =>
+      track.clips.map((clip) => clip.canvas_y ?? index * 64)) : [];
+  const sourceTop = sourceClipYs.length ? Math.min(...sourceClipYs) : 0;
+  const importedTracks = mapped.session.tracks.map((track, trackIndex) => {
+    const visualTrackIndex = mapped.session.tracks.slice(0, trackIndex).filter((item) => !item.is_group).length;
     const id = trackId++;
     trackIds.set(track.id, id);
     return { ...structuredClone(track), id, clips: track.clips.map((clip) => ({
       ...structuredClone(clip), id: clipId++, start_bars: clip.start_bars * barScale + offset,
       length_bars: clip.length_bars * barScale,
+      ...(destination.kind === "song" && destination.y != null && !track.is_group
+        ? { canvas_y: destination.y + (clip.canvas_y ?? visualTrackIndex * 64) - sourceTop } : {}),
       pattern_id: clip.pattern_id == null ? undefined : mapped.phraseIds.get(clip.pattern_id),
     })) };
   }).map((track) => ({ ...track, group_id: track.group_id == null ? undefined : trackIds.get(track.group_id) }));
@@ -174,7 +182,8 @@ export function importWav(project: ProjectDocument, path: string, durationSecond
   const target = projectSongSession(result, destination.songId)!;
   const bars = lengthBeats / Math.max(1, target.time_signature[0]);
   const nextClipId = nextId(target.tracks.flatMap((track) => track.clips.map(({ id }) => id)));
-  const clip: Clip = { id: nextClipId, start_bars: destination.offsetBars ?? 0, length_bars: bars, notes: [], audio: phrase.audio, pattern_id: id, loop_unit_beats: lengthBeats, name };
+  const clip: Clip = { id: nextClipId, start_bars: destination.offsetBars ?? 0, length_bars: bars, notes: [], audio: phrase.audio, pattern_id: id, loop_unit_beats: lengthBeats, name,
+    ...(destination.kind === "song" && destination.y != null ? { canvas_y: destination.y } : {}) };
   if (destination.kind === "lane") {
     const lane = target.tracks.find(({ id }) => id === destination.trackId);
     if (!lane) throw new Error(`Track ${destination.trackId} no longer exists.`);

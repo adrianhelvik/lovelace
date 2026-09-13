@@ -56,6 +56,15 @@ describe("explicit file import destinations", () => {
     expect(added[1]!.clips[0]).toMatchObject({ start_bars: 4, pattern_id: 2 });
   });
 
+  it("anchors imported MIDI and WAV clips at a song region drop position", () => {
+    const midi = importParsedSession(project(), imported(), { kind: "song", songId: 2, offsetBars: 2.25, y: 93 });
+    const midiClip = midi.songs[1]!.tracks[midi.songs[1]!.tracks.length - 1]!.clips[0]!;
+    expect(midiClip).toMatchObject({ start_bars: 3.25, canvas_y: 93 });
+    const wav = importWav(project(), "take.wav", 2, { kind: "song", songId: 2, offsetBars: 2.25, y: 93 });
+    const wavClip = wav.songs[1]!.tracks[wav.songs[1]!.tracks.length - 1]!.clips[0]!;
+    expect(wavClip).toMatchObject({ start_bars: 2.25, canvas_y: 93 });
+  });
+
   it("preserves musical beat spans across different time signatures", () => {
     const source = { ...imported(), time_signature: [3, 4] as [number, number] };
     const result = importParsedSession(project(), source, { kind: "song", songId: 2, offsetBars: 3 });

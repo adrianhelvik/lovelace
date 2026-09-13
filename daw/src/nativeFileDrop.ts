@@ -1,7 +1,7 @@
 import type { ProjectDocument } from "./types";
 import type { FileImportDestination } from "./fileImport";
 import { snapToGrid } from "./snap";
-import { songDropAtPoint } from "./components/miniatureDrop";
+import { songRegionDropAtPoint } from "./components/songRegionGeometry";
 
 interface ArrangementDropGeometry {
   element: HTMLElement;
@@ -33,21 +33,21 @@ function arrangementBar(input: NativeFileDropTargetInput): number {
 
 /** Resolve one OS file drop to an explicit scope; null means unsupported/blocked. */
 export function nativeFileDropDestination(input: NativeFileDropTargetInput): FileImportDestination | null {
+  // A region placement also carries data-track-id. Resolve the enclosing song
+  // first so identical track IDs in two songs cannot redirect a file import.
+  const region = input.hit?.closest<HTMLElement>("[data-song-drop]");
+  const song = region && input.project.songs.find(({ id }) => id === Number(region.dataset.songDrop));
+  if (region && song) {
+    const content = region.querySelector<HTMLElement>("[data-song-miniature]");
+    const point = content && songRegionDropAtPoint(content.getBoundingClientRect(), song, input.clientX, input.clientY);
+    return { kind: "song", songId: song.id, offsetBars: point?.startBars ?? 0, ...(point ? { y: point.y } : {}) };
+  }
   const lane = input.hit?.closest<HTMLElement>("[data-track-lane], [data-track-id]");
   if (lane && input.activeSongId != null) {
     const trackId = Number(lane.dataset.trackLane ?? lane.dataset.trackId);
     const track = input.project.songs.find(({ id }) => id === input.activeSongId)?.tracks.find(({ id }) => id === trackId);
     if (!track || track.locked || track.is_group) return null;
     return { kind: "lane", songId: input.activeSongId, trackId, offsetBars: arrangementBar(input) };
-  }
-  const songCard = input.hit?.closest<HTMLElement>("[data-song-drop]");
-  const song = songCard && input.project.songs.find(({ id }) => id === Number(songCard.dataset.songDrop));
-  if (songCard && song) {
-    const target = songDropAtPoint(songCard, song, input.clientX, input.clientY);
-    if (target?.blocked) return null;
-    return target?.trackId != null
-      ? { kind: "lane", songId: song.id, trackId: target.trackId, offsetBars: target.startBars }
-      : { kind: "song", songId: song.id, offsetBars: target?.startBars ?? 0 };
   }
   const canvasPosition = input.resolveCanvasPoint?.(input.clientX, input.clientY);
   if (canvasPosition) {
