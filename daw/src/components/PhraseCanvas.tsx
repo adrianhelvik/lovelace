@@ -818,6 +818,9 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   }
 
   function moveWithKeyboard(event: KeyboardEvent, phrase: CanvasPhrase, index: number) {
+    // Card shortcuts belong to the focused card, never its rename field or
+    // nested action buttons (whose keys retain their native behavior).
+    if (event.target !== event.currentTarget) return;
     const directions: Record<string, CanvasPosition> = { ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 }, ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 } };
     if (event.key === "F2" && props.onRenamePhrase) {
       event.preventDefault(); event.stopPropagation(); startRename(phrase, index);

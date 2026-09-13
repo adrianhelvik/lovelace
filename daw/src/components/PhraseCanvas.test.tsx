@@ -316,6 +316,23 @@ describe("PhraseCanvas", () => {
     expect(calls.move).toHaveBeenCalledWith(7, { x: 40, y: 30 });
   });
 
+  it("leaves spaces and arrow keys to the phrase rename field", () => {
+    const { getByLabelText, calls } = setup();
+    fireEvent.keyDown(getByLabelText("Night Figure, 1 notes"), { key: "F2" });
+    const input = getByLabelText("Rename Night Figure");
+    for (const key of [" ", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]) {
+      const event = new KeyboardEvent("keydown", { key, code: key === " " ? "Space" : key, bubbles: true, cancelable: true });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(calls.audition).not.toHaveBeenCalled();
+    expect(calls.move).not.toHaveBeenCalled();
+    expect(calls.edit).not.toHaveBeenCalled();
+    fireEvent.input(input, { target: { value: "Night Figure Two" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(calls.rename).toHaveBeenCalledWith(7, "Night Figure Two");
+  });
+
   it("renames directly with F2 and commits once on Enter", async () => {
     const { getByLabelText, calls } = setup();
     const card = getByLabelText("Night Figure, 1 notes");

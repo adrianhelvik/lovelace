@@ -1995,7 +1995,7 @@ export default function App() {
     const handler = async (e: KeyboardEvent) => {
       if (choiceDialog()) return;
       const target = e.target as HTMLElement | null;
-      if (!workspaceHandlesKey(e.key, !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"))) return;
+      if (!workspaceHandlesKey(e.key, !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable))) return;
       const mod = e.metaKey || e.ctrlKey;
 
       if (e.code === "Space" && !mod) {
