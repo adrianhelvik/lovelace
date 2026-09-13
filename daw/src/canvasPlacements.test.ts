@@ -61,15 +61,44 @@ describe("canvas occurrence transactions", () => {
     const denied = transferPlacement(locked, input);
     expect(denied.project).toBe(locked);
     expect(denied.error).toMatch(/locked/);
-    const routed = { ...audio, songs: audio.songs.map((song, index) => index ? song : ({ ...song,
-      tracks: song.tracks.map((track) => ({ ...track, sends: [{ bus: "Aux", gain: 1 }] })) })) };
-    const blocked = transferPlacement(routed, { ...input, target: { kind: "song", songId: 2, startBeats: 0, y: 3 } });
-    expect(blocked.project).toBe(routed);
-    expect(blocked.error).toMatch(/routing/);
+    const routed: ProjectDocument = { ...audio, songs: audio.songs.map((song, index) => index ? song : ({ ...song,
+      buses: [{ id: 8, name: "Aux", inputs: [7], effects: [{ kind: "reverb", params: [] }] }],
+      master_mix: [{ bus: "Aux", gain_db: -3 }],
+      tracks: song.tracks.map((track) => ({ ...track, sends: [{ bus: "Aux", gain_db: -5 }] })) })) };
+    const routedMove = transferPlacement(routed, { ...input, target: { kind: "song", songId: 2, startBeats: 0, y: 3 } });
+    expect(routedMove.error).toBeUndefined();
+    expect(routedMove.project.songs[1].buses?.[0]).toMatchObject({ name: "Aux", inputs: [1] });
+    expect(routedMove.project.songs[1].tracks[0].sends?.[0].bus).toBe("Aux");
+    expect(routedMove.project.songs[1].master_mix?.[0].gain_db).toBe(-3);
+    const ducked: ProjectDocument = { ...routed, songs: routed.songs.map((song, index) => index ? song : ({ ...song,
+      ducks: [{ trigger: "Aux", target: "Keys", amount_db: -3 }] })) };
+    const blocked = transferPlacement(ducked, { ...input, target: { kind: "song", songId: 2, startBeats: 0, y: 3 } });
+    expect(blocked.project).toBe(ducked);
+    expect(blocked.error).toMatch(/duck routing/);
     const loose = transferPlacement(audio, input);
     const missing = { ...loose.project, songs: loose.project.songs.map((song, index) => index ? song : ({ ...song, tracks: [] })) };
     const unresolved = transferPlacement(missing, { source: loose.selection!, target: { kind: "song", songId: 2, startBeats: 0, y: 3 }, mode: "move" });
     expect(unresolved.project).toBe(missing);
     expect(unresolved.error).toMatch(/routing track/);
+  });
+
+  it("copies nested note gestures independently and carries group and shared FX across songs", () => {
+    const project = createSong(normalizeProjectDocument(base())).project;
+    project.patterns[0].notes = [{ pitch: 60, start_beats: 0, length_beats: 2, velocity: 1,
+      expression: { bend: { from: 0, to: 2, curve: "linear", points: [{ position: 0, value: 0 }] } } }];
+    project.songs[0].effect_chains = [{ id: 9, effects: [{ kind: "reverb", params: [] }] }];
+    project.songs[0].tracks[0].effect_chain_id = 9;
+    project.songs[0].tracks[0].group_id = 12;
+    project.songs[0].tracks.push({ id: 12, name: "Folder", instrument: "", is_group: true, clips: [], volume: 0.5 });
+    const result = transferPlacement(project, { source: { kind: "song", songId: 1, trackId: 7, clipId: 1 },
+      target: { kind: "song", songId: 2, startBeats: 0, y: 30 }, mode: "copy" });
+    expect(result.error).toBeUndefined();
+    const group = result.project.songs[1].tracks[0];
+    const track = result.project.songs[1].tracks[1];
+    expect(group).toMatchObject({ is_group: true, volume: 0.5, clips: [] });
+    expect(track).toMatchObject({ group_id: group.id, effect_chain_id: undefined, effects: [{ kind: "reverb", params: [] }] });
+    const copiedId = track.clips[0].pattern_id!;
+    result.project.patterns.find(({ id }) => id === copiedId)!.notes[0].expression!.bend!.points![0].value = 5;
+    expect(project.patterns[0].notes[0].expression!.bend!.points![0].value).toBe(0);
   });
 });

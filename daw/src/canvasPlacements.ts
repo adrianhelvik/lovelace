@@ -45,9 +45,31 @@ export function transferPlacement(inputProject: ProjectDocument, input: Transfer
   if (input.target.kind === "loose" && (!Number.isFinite(input.target.position.x) || !Number.isFinite(input.target.position.y))) return fail("Invalid destination position");
   const originSong = sourceSong ?? project.songs.find(({ id }) => id === sourceLoose?.source_song_id);
   const crossSong = targetSong && originSong?.id !== targetSong.id;
-  if (crossSong && sourceTrack && (sourceTrack.group_id != null || sourceTrack.sends?.length || sourceTrack.effect_chain_id != null ||
-    originSong?.buses?.length || originSong?.ducks?.length || originSong?.master_mix?.length)) {
-    return fail("Cross-song routing for grouped, sent, or shared-effect tracks requires an explicit destination track");
+  const sourceGroup = originSong?.tracks.find(({ id }) => id === sourceTrack?.group_id);
+  const sourceBuses = originSong?.buses?.filter((bus) => sourceTrack &&
+    (bus.inputs?.includes(sourceTrack.id) || sourceTrack.sends?.some((send) => send.bus === bus.name))) ?? [];
+  if (crossSong && sourceGroup && originSong?.buses?.some((bus) => bus.inputs?.includes(sourceGroup.id))) {
+    return fail("Group bus routing needs an explicit destination");
+  }
+  if (crossSong && sourceBuses.some((bus) => bus.source && !bus.modified)) return fail("Verbatim bus routing needs an explicit destination");
+  if (crossSong && sourceTrack?.sends?.some((send) => send.source && !send.modified)) return fail("Verbatim send routing needs an explicit destination");
+  if (crossSong && sourceBuses.some((bus) => bus.inputs?.some((id) => id !== sourceTrack?.id))) {
+    return fail("Shared bus inputs need an explicit destination");
+  }
+  if (crossSong && sourceTrack?.sends?.some((send) => !sourceBuses.some((bus) => bus.name === send.bus))) return fail("Source send bus was not found");
+  const affectedNames = new Set([sourceTrack?.name, ...sourceBuses.map((bus) => bus.name)]);
+  if (crossSong && originSong?.ducks?.some((duck) => affectedNames.has(duck.trigger) || affectedNames.has(duck.target))) {
+    return fail("Cross-song duck routing needs an explicit destination");
+  }
+  if (crossSong && sourceTrack?.effect_chain_id != null && !originSong?.effect_chains?.some(({ id }) => id === sourceTrack.effect_chain_id)) {
+    return fail("Source effect chain was not found");
+  }
+  if (crossSong && sourceTrack?.group_id != null && !sourceGroup) return fail("Source group was not found");
+  if (crossSong && sourceGroup && (sourceGroup.sends?.length || sourceGroup.effect_chain_id != null || sourceGroup.group_id != null)) {
+    return fail("Nested or routed group needs an explicit destination");
+  }
+  if (crossSong && sourceTrack && originSong?.sections?.some((section) => section.track_overrides?.[String(sourceTrack.id)])) {
+    return fail("Section-specific track routing needs an explicit destination");
   }
   if (targetSong && sourceLoose?.source_track_id != null && !sourceTrack) return fail("Original routing track was not found");
   const originalMeter = sourceSong ? beatsPerBar(sourceSong) : sourceLoose!.beats_per_bar;
@@ -81,10 +103,31 @@ export function transferPlacement(inputProject: ProjectDocument, input: Transfer
   let destTrack: Track | undefined = sourceSong?.id === destSong.id ? sourceTrack : undefined;
   if (!destTrack && sourceLoose?.source_song_id === destSong.id) destTrack = destSong.tracks.find(({ id }) => id === sourceLoose.source_track_id);
   let newTrack: Track | undefined;
+  let newGroup: Track | undefined;
+  let clonedBuses = destSong.buses ?? [];
+  let clonedMix = destSong.master_mix ?? [];
   if (!destTrack) {
     if (sourceTrack) {
+      const names = new Map<string, string>();
+      if (crossSong) {
+        for (const bus of sourceBuses) {
+          let name = bus.name;
+          for (let suffix = 2; clonedBuses.some((item) => item.name === name); suffix++) name = `${bus.name} ${suffix}`;
+          names.set(bus.name, name);
+          clonedBuses = [...clonedBuses, { ...structuredClone(bus), id: nextId(clonedBuses.map(({ id }) => id)), name,
+            inputs: bus.inputs?.includes(sourceTrack.id) ? [nextId(destSong.tracks.map(({ id }) => id)) + (sourceGroup ? 1 : 0)] : [], source: undefined, modified: true }];
+          clonedMix = [...clonedMix, ...(originSong?.master_mix ?? []).filter((entry) => entry.bus === bus.name)
+            .map((entry) => ({ ...entry, bus: name }))];
+        }
+      }
+      const chain = originSong?.effect_chains?.find(({ id }) => id === sourceTrack.effect_chain_id);
+      if (crossSong && sourceGroup) newGroup = { ...structuredClone(sourceGroup), id: nextId(destSong.tracks.map(({ id }) => id)), clips: [] };
+      const trackId = newGroup ? newGroup.id + 1 : nextId(destSong.tracks.map(({ id }) => id));
       newTrack = { ...sourceTrack, id: nextId(destSong.tracks.map(({ id }) => id)), name: sourceTrack.name, clips: [],
-        effects: sourceTrack.effects?.map((effect) => ({ ...effect })) };
+        ...(newGroup ? { id: trackId, group_id: newGroup.id } : {}),
+        effect_chain_id: crossSong ? undefined : sourceTrack.effect_chain_id,
+        effects: structuredClone(crossSong && chain ? chain.effects : sourceTrack.effects ?? []),
+        sends: crossSong ? sourceTrack.sends?.map((send) => ({ ...send, bus: names.get(send.bus) ?? send.bus, source: undefined, modified: true })) : sourceTrack.sends };
     } else {
       const pattern = patterns.find(({ id }) => id === clip.pattern_id);
       newTrack = { id: nextId(destSong.tracks.map(({ id }) => id)), name: clip.name ?? pattern?.name ?? "Region",
@@ -95,8 +138,8 @@ export function transferPlacement(inputProject: ProjectDocument, input: Transfer
   if (destTrack.locked) return fail("Destination track is locked");
   const id = nextId(destSong.tracks.flatMap((track) => track.clips.map((item) => item.id)));
   clip = { ...clip, id, start_bars: input.target.startBeats / targetMeter, canvas_y: input.target.y };
-  songs = songs.map((song) => song.id !== destSong.id ? song : ({ ...song, tracks: newTrack
-    ? [...song.tracks, { ...newTrack, clips: [clip] }]
+  songs = songs.map((song) => song.id !== destSong.id ? song : ({ ...song, buses: clonedBuses, master_mix: clonedMix, tracks: newTrack
+    ? [...song.tracks, ...(newGroup ? [newGroup] : []), { ...newTrack, clips: [clip] }]
     : song.tracks.map((track) => track.id === destTrack!.id ? { ...track, clips: [...track.clips, clip] } : track) }));
   return { project: { ...project, patterns, songs, loose_placements: placements }, selection: { kind: "song", songId: destSong.id, trackId: destTrack.id, clipId: id } };
 }
