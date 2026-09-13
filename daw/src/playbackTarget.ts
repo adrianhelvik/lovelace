@@ -2,7 +2,8 @@ import type { ProjectDocument } from "./types";
 
 export type PlaybackTarget = { kind: "phrase" | "song"; id: number };
 
-/** Layout is intentionally absent: opening a panel must not retarget Space. */
+/** Preserve an explicit target across incidental layout changes. Entering a
+ * song explicitly sets a song target at the navigation boundary. */
 export function resolvePlaybackTarget(project: ProjectDocument | null, activeSongId: number | null, requested: PlaybackTarget | null): PlaybackTarget | null {
   if (!project) return null;
   if (requested?.kind === "phrase" && project.patterns.some((phrase) => phrase.id === requested.id)) return requested;

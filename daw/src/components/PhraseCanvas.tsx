@@ -86,6 +86,14 @@ function phraseTitle(phrase: CanvasPhrase, index: number): string {
   return phrase.name || phrase.source_name || `Phrase ${index + 1}`;
 }
 
+const CARD_DRAG_THRESHOLD = 3;
+function cardDragStarted(start: { x: number; y: number }, next: PointerEvent): boolean {
+  return Math.abs(next.clientX - start.x) + Math.abs(next.clientY - start.y) > CARD_DRAG_THRESHOLD;
+}
+function cardControl(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest("button:not([data-card-surface]), input, select, textarea, [data-no-card-drag]");
+}
+
 function MiniNotes(props: { notes: Note[]; length: number; audio?: boolean }): JSX.Element {
   const notes = () => props.notes.filter((note) => !note.muted);
   const range = createMemo(() => {
@@ -120,6 +128,15 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   let semanticZoomEntered = false;
   let semanticZoomCooldown: number | undefined;
   let cancelGesture: (() => void) | undefined;
+  let suppressCardClick: HTMLElement | null = null;
+  const suppressNextCardClick = (card: HTMLElement, untilNextPointerDown = false) => {
+    suppressCardClick = card;
+    if (!untilNextPointerDown) viewport.ownerDocument.defaultView?.setTimeout(() => { if (suppressCardClick === card) suppressCardClick = null; }, 0);
+  };
+  const shouldOpenCardClick = (event: MouseEvent, card: HTMLElement) => {
+    if (suppressCardClick === card) { suppressCardClick = null; event.preventDefault(); return false; }
+    return !cardControl(event.target);
+  };
   const [view, setView] = createSignal<CanvasView>(props.initialView ?? { x: 0, y: 0, zoom: 1 });
   let viewResetInitialized = false;
   createEffect(() => {
@@ -526,13 +543,14 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   }
 
   function startMove(event: PointerEvent, phrase: CanvasPhrase, index: number) {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button, input, [data-no-card-drag]")) return;
+    if (event.button !== 0 || cardControl(event.target)) return;
     event.preventDefault();
     event.stopPropagation();
     cancelGesture?.();
     const owner = viewport.ownerDocument.defaultView!;
     const start = { x: event.clientX, y: event.clientY };
     const card = event.currentTarget as HTMLElement;
+    if (suppressCardClick === card) suppressCardClick = null;
     const origin = positionOf(phrase, index);
     let latest = origin;
     let moved = false;
@@ -546,7 +564,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       if (next.pointerId !== event.pointerId) return;
       const zoom = view().zoom;
       latest = { x: Math.max(0, origin.x + (next.clientX - start.x) / zoom), y: Math.max(0, origin.y + (next.clientY - start.y) / zoom) };
-      moved ||= Math.abs(next.clientX - start.x) + Math.abs(next.clientY - start.y) > 3;
+      moved ||= cardDragStarted(start, next);
       setDragPosition({ id: phrase.id, position: latest });
       if (moved) {
         setPhrasePointerGhost({ id: phrase.id, title: phraseTitle(phrase, index), x: next.clientX, y: next.clientY });
@@ -565,10 +583,12 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       owner.removeEventListener("pointercancel", cancel);
       owner.removeEventListener("blur", cancel);
       owner.removeEventListener("keydown", key, true);
+      cancelGesture = undefined;
       setDragPosition(null);
       setSongDropPreview(null);
       endDrag();
       if (moved) {
+        suppressNextCardClick(card);
         const hit = viewport.ownerDocument.elementFromPoint?.(next.clientX, next.clientY);
         const songTarget = hit?.closest<HTMLElement>("[data-song-drop]");
         if (songTarget) {
@@ -597,6 +617,8 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       owner.removeEventListener("pointercancel", cancel);
       owner.removeEventListener("blur", cancel);
       owner.removeEventListener("keydown", key, true);
+      cancelGesture = undefined;
+      suppressNextCardClick(card, true);
       setDragPosition(null);
       setSongDropPreview(null);
       endDrag();
@@ -616,18 +638,20 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   }
 
   function startSongMove(event: PointerEvent, song: SongDocument) {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || cardControl(event.target)) return;
     event.preventDefault(); event.stopPropagation();
     cancelGesture?.();
     const owner = viewport.ownerDocument.defaultView!;
     const start = { x: event.clientX, y: event.clientY };
     const origin = songPosition(song);
+    const card = event.currentTarget as HTMLElement;
+    if (suppressCardClick === card) suppressCardClick = null;
     let latest = origin;
     let moved = false;
     const move = (next: PointerEvent) => {
       if (next.pointerId !== event.pointerId) return;
       latest = { x: Math.max(0, origin.x + (next.clientX - start.x) / view().zoom), y: Math.max(0, origin.y + (next.clientY - start.y) / view().zoom) };
-      moved ||= Math.abs(next.clientX - start.x) + Math.abs(next.clientY - start.y) > 3;
+      moved ||= cardDragStarted(start, next);
       if (moved) setSongDragPosition({ id: song.id, position: latest });
     };
     const cleanup = () => {
@@ -641,9 +665,9 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const finish = (next: PointerEvent) => {
       if (next.pointerId !== event.pointerId) return;
       move(next); cleanup();
-      if (moved) props.onMoveSong?.(song.id, latest);
+      if (moved) { suppressNextCardClick(card); props.onMoveSong?.(song.id, latest); }
     };
-    const cancel = () => cleanup();
+    const cancel = () => { cleanup(); suppressNextCardClick(card, true); };
     const key = (next: KeyboardEvent) => {
       if (next.key !== "Escape") return;
       next.preventDefault(); next.stopImmediatePropagation(); cancel();
@@ -920,7 +944,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                   tabindex="0"
                   aria-label={`${phraseTitle(phrase(), index())}, ${phrase().notes.length} notes`}
                   onKeyDown={(event) => moveWithKeyboard(event, phrase(), index())}
-                  onDblClick={(event) => { if (!(event.target as Element).closest("button,input")) openPhrase(phrase().id); }}
+                  onClick={(event) => { if (shouldOpenCardClick(event, event.currentTarget)) openPhrase(phrase().id); }}
                   onPointerDown={(event) => startMove(event, phrase(), index())}
                   onDragOver={(event) => { if (event.dataTransfer?.types.includes(INSTRUMENT_ID_MIME) || event.dataTransfer?.types.includes(INSTRUMENT_EXPRESSION_MIME)) { event.preventDefault(); event.stopPropagation(); setDropTarget(phrase().id); } }}
                   onDragLeave={() => setDropTarget(null)}
@@ -973,11 +997,13 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
               style={{ left: `${songPosition(song).x}px`, top: `${songPosition(song).y}px`, "z-index": songDragPosition()?.id === song.id ? 40 : props.activeSongId === song.id ? 18 : 2 }}
               tabindex="0"
               aria-label={`${song.name}, song`}
+              onPointerDown={(event) => startSongMove(event, song)}
+              onClick={(event) => { if (shouldOpenCardClick(event, event.currentTarget)) openSong(song.id); }}
               onKeyDown={(event) => {
+                if (event.target !== event.currentTarget) return;
                 if (event.key === "Enter") { event.preventDefault(); openSong(song.id); }
                 else if (event.key === "F2" && props.onRenameSong) { event.preventDefault(); setRenamingSong({ id: song.id, value: song.name }); }
               }}
-              onDblClick={() => openSong(song.id)}
               onDragOver={(event) => { if (event.dataTransfer?.types.includes(PHRASE_MIME) || event.dataTransfer?.types.includes(INSTRUMENT_ID_MIME) || event.dataTransfer?.types.includes(INSTRUMENT_EXPRESSION_MIME)) { event.preventDefault(); event.stopPropagation(); const target = songDropAt(song, event.clientX, event.clientY); if (target) setSongDropPreview({ songId: song.id, target }); } }}
               onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setSongDropPreview(null); if (phraseDwellSongId() === song.id) clearPhraseDwell(); } }}
               onDrop={(event) => {
@@ -995,9 +1021,9 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
             >
               <Show when={phraseDwellSongId() === song.id}><span class="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 origin-left bg-(--color-accent-bright)" style={{ animation: "phrase-song-dwell 550ms linear forwards" }} /></Show>
               <header class="canvas-detail-controls flex h-9 items-center gap-2 overflow-hidden rounded-t-xl border-b border-white/8 px-2">
-                <button class="grid h-6 w-5 cursor-grab place-items-center text-(--color-text-muted) active:cursor-grabbing" aria-label={`Move ${song.name}`} onPointerDown={(event) => startSongMove(event, song)}><UiIcon name="grip" size={13} /></button>
+                <span class="grid h-6 w-5 cursor-grab place-items-center text-(--color-text-muted) active:cursor-grabbing" aria-label={`Move ${song.name}`}><UiIcon name="grip" size={13} /></span>
                 <Show when={renamingSong()?.id === song.id} fallback={
-                  <button class="min-w-0 flex-1 truncate text-left text-xs font-semibold" onClick={() => openSong(song.id)}>{song.name}</button>
+                  <button data-card-surface class="min-w-0 flex-1 truncate text-left text-xs font-semibold">{song.name}</button>
                 }>
                   <input ref={(element) => queueMicrotask(() => { element.focus(); element.select(); })} class="h-6 min-w-0 flex-1 rounded border border-[#7aa7ff] bg-black/20 px-1.5 text-xs outline-none" aria-label={`Rename song ${song.name}`} value={renamingSong()!.value}
                     onInput={(event) => setRenamingSong({ id: song.id, value: event.currentTarget.value })}
@@ -1012,7 +1038,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                   <span class="font-mono text-[8px] text-(--color-text-muted)" title={`${song.tracks.length} track${song.tracks.length === 1 ? "" : "s"}`}>{song.tracks.length}T</span>
                 </Show>
               </header>
-              <button data-song-miniature={song.id} class="canvas-song-preview relative grid flex-1 overflow-hidden rounded-b-xl px-3 py-2 text-left" style={{ "grid-template-rows": `repeat(${Math.min(4, song.tracks.filter((track) => !track.is_group).length) + 1}, minmax(0, 1fr))`, gap: "3px" }} aria-label={`Open ${song.name}`} onClick={() => openSong(song.id)}>
+              <button data-card-surface data-song-miniature={song.id} class="canvas-song-preview relative grid flex-1 overflow-hidden rounded-b-xl px-3 py-2 text-left" style={{ "grid-template-rows": `repeat(${Math.min(4, song.tracks.filter((track) => !track.is_group).length) + 1}, minmax(0, 1fr))`, gap: "3px" }} aria-label={`Open ${song.name}`}>
                 <For each={song.tracks.filter((track) => !track.is_group).slice(0, 4)}>{(track, trackIndex) => (
                   <div class={`relative min-h-[4px] rounded-sm ${track.locked ? "bg-white/[.025] opacity-45" : "bg-white/[.035]"}`}>
                     <For each={track.clips.slice(0, 8)}>{(clip) => <span class="absolute inset-y-[1px] rounded-sm bg-[#7aa7ff]/45" style={{ left: `${Math.min(96, clip.start_bars / songVisibleBars(song) * 100)}%`, width: `${Math.max(3, Math.min(35, clip.length_bars / songVisibleBars(song) * 100))}%`, opacity: `${.85 - trackIndex() * .1}` }} />}</For>

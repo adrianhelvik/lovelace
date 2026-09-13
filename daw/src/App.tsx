@@ -6157,6 +6157,10 @@ export default function App() {
     songTransition = undefined;
     songClosing = false;
     if (!await songNavigation.openSong(songId)) return false;
+    // Entering a song is an explicit playback-context change, including when
+    // navigation reuses the already-active song after a phrase audition.
+    stopBrowserAudition();
+    setPlaybackTarget({ kind: "song", id: songId });
     setEditorTarget(null);
     const intent = typeof options === "string" ? options : options.intent;
     songOrigin = typeof options === "string" ? undefined : options.origin;

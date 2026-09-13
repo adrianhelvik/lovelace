@@ -407,16 +407,85 @@ describe("PhraseCanvas", () => {
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: originalElementFromPoint });
   });
 
-  it("uses semantic phrase entry for double click, Enter, and the edit button", () => {
+  it("uses semantic phrase entry for single click, Enter, and the edit button", () => {
     const zoomInto = vi.fn();
     const { getByLabelText, calls } = setup({ onZoomIntoPhrase: zoomInto });
     const card = getByLabelText("Night Figure, 1 notes") as HTMLElement;
     vi.spyOn(card, "getBoundingClientRect").mockReturnValue({ left: 216, top: 30, right: 420, bottom: 156, width: 204, height: 126, x: 216, y: 30, toJSON: () => ({}) });
-    fireEvent.dblClick(card);
+    fireEvent.click(card);
     fireEvent.keyDown(card, { key: "Enter" });
     fireEvent.click(getByLabelText("Edit Night Figure"));
     expect(zoomInto).toHaveBeenCalledTimes(3);
     expect(calls.edit).not.toHaveBeenCalled();
+  });
+
+  it("opens a phrase from its body, but not after dragging or from nested controls", () => {
+    const { getByLabelText, calls } = setup();
+    const card = getByLabelText("Night Figure, 1 notes");
+    fireEvent.click(card.querySelector("svg")!);
+    expect(calls.edit).toHaveBeenCalledOnce();
+    calls.edit.mockClear();
+    card.dispatchEvent(pointer("pointerdown", 230, 40));
+    window.dispatchEvent(pointer("pointermove", 260, 80));
+    window.dispatchEvent(pointer("pointerup", 260, 80));
+    fireEvent.click(card);
+    expect(calls.edit).not.toHaveBeenCalled();
+    fireEvent.click(getByLabelText("Audition Night Figure"));
+    expect(calls.audition).toHaveBeenCalledOnce();
+    expect(calls.edit).not.toHaveBeenCalled();
+  });
+
+  it("does not open a canceled phrase gesture, then accepts a new click", () => {
+    const { getByLabelText, calls } = setup();
+    const card = getByLabelText("Night Figure, 1 notes");
+    card.dispatchEvent(pointer("pointerdown", 230, 40));
+    window.dispatchEvent(pointer("pointermove", 260, 80));
+    fireEvent.keyDown(window, { key: "Escape" });
+    window.dispatchEvent(pointer("pointerup", 260, 80));
+    fireEvent.click(card);
+    expect(calls.edit).not.toHaveBeenCalled();
+    card.dispatchEvent(pointer("pointerdown", 230, 40));
+    window.dispatchEvent(pointer("pointerup", 230, 40));
+    fireEvent.click(card);
+    expect(calls.edit).toHaveBeenCalledOnce();
+  });
+
+  it("drags a song from its preview and header while leaving controls independent", () => {
+    const open = vi.fn(); const move = vi.fn(); const audition = vi.fn();
+    const { getByLabelText } = setup({ project: projectWithSongs(), onOpenSong: open, onMoveSong: move, onAuditionSong: audition });
+    const preview = getByLabelText("Open First Light");
+    preview.dispatchEvent(pointer("pointerdown", 500, 50));
+    window.dispatchEvent(pointer("pointermove", 540, 80));
+    window.dispatchEvent(pointer("pointerup", 540, 80));
+    fireEvent.click(preview);
+    expect(move).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+    const card = getByLabelText("First Light, song");
+    fireEvent.click(card);
+    expect(open).toHaveBeenCalledOnce();
+    fireEvent.click(getByLabelText("Audition First Light"));
+    expect(audition).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledOnce();
+  });
+
+  it("does not open a canceled song gesture or handle Enter from nested controls", () => {
+    const open = vi.fn(); const audition = vi.fn(); const move = vi.fn();
+    const { getByLabelText } = setup({ project: projectWithSongs(), onOpenSong: open, onMoveSong: move, onAuditionSong: audition });
+    const card = getByLabelText("First Light, song");
+    const preview = getByLabelText("Open First Light");
+    preview.dispatchEvent(pointer("pointerdown", 500, 50));
+    window.dispatchEvent(pointer("pointermove", 540, 80));
+    fireEvent.keyDown(window, { key: "Escape" });
+    window.dispatchEvent(pointer("pointerup", 540, 80));
+    fireEvent.click(preview);
+    expect(open).not.toHaveBeenCalled();
+    expect(move).not.toHaveBeenCalled();
+    fireEvent.keyDown(getByLabelText("Audition First Light"), { key: "Enter" });
+    expect(open).not.toHaveBeenCalled();
+    card.dispatchEvent(pointer("pointerdown", 500, 50));
+    window.dispatchEvent(pointer("pointerup", 500, 50));
+    fireEvent.click(card);
+    expect(open).toHaveBeenCalledOnce();
   });
 
   it("detaches the sound of the phrase, using its phrase ID", () => {
