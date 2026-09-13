@@ -1,5 +1,6 @@
-import type { Clip, InstrumentDefinition, Pattern, ProjectDocument, Session, Track } from "./types";
+import type { Clip, InstrumentDefinition, LoosePlacement, Pattern, ProjectDocument, Session, Track } from "./types";
 import { commitSongSession, projectSongSession, validateProjectDocument, type CanvasPosition } from "./projectDocument";
+import { addLoosePhrase } from "./canvasPlacements";
 import { normalizePhraseWorkspace } from "./phraseWorkspace";
 import { mergeSessionDependencies } from "./songImport";
 import { recordedAudioExpr } from "./recordingClip";
@@ -28,6 +29,18 @@ function valid(project: ProjectDocument): ProjectDocument {
   const issues = validateProjectDocument(project);
   if (issues.length) throw new Error(`Imported file has invalid references: ${issues.map(({ kind }) => kind).join(", ")}.`);
   return project;
+}
+
+function withLegacyLoosePlacements(project: ProjectDocument): ProjectDocument {
+  if (project.loose_placements != null) return project;
+  const used = new Set(project.songs.flatMap(song => song.tracks.flatMap(track => track.clips.map(clip => clip.pattern_id))));
+  const loose_placements: LoosePlacement[] = project.patterns.filter(pattern => !used.has(pattern.id)).map((pattern, index) => ({
+    id: index + 1, canvas_position: pattern.canvas_position ?? { x: 52 + index % 4 * 236, y: 48 + Math.floor(index / 4) * 154 },
+    beats_per_bar: 4,
+    clip: { id: index + 1, start_bars: 0, length_bars: Math.max(.25, pattern.length_beats / 4), notes: pattern.notes,
+      pattern_id: pattern.id, loop_unit_beats: pattern.length_beats, name: pattern.name, audio: pattern.audio },
+  }));
+  return { ...project, loose_placements };
 }
 
 function remapAssets(project: ProjectDocument, imported: Session, position?: CanvasPosition) {
@@ -79,14 +92,39 @@ function remapAssets(project: ProjectDocument, imported: Session, position?: Can
 /** Import a parsed MIDI/session into an explicit canvas, song, or lane scope. */
 export function importParsedSession(project: ProjectDocument, imported: Session, destination: FileImportDestination): ProjectDocument {
   assertDestination(destination);
-  const mapped = remapAssets(project, imported, destination.kind === "canvas" ? destination.position : undefined);
+  const base = destination.kind === "canvas" ? withLegacyLoosePlacements(project) : project;
+  const mapped = remapAssets(base, imported, destination.kind === "canvas" ? destination.position : undefined);
   let result: ProjectDocument = {
-    ...project,
-    instruments: [...project.instruments, ...mapped.instruments],
-    patterns: [...project.patterns, ...mapped.patterns],
+    ...base,
+    instruments: [...base.instruments, ...mapped.instruments],
+    patterns: [...base.patterns, ...mapped.patterns],
     ...mapped.dependencies,
   };
-  if (destination.kind === "canvas") return valid(result);
+  if (destination.kind === "canvas") {
+    const beatsPerBar = Math.max(1, mapped.session.time_signature[0]);
+    const represented = new Set<number>();
+    const occurrences: LoosePlacement[] = [...(result.loose_placements ?? [])];
+    let id = nextId(occurrences.map((placement) => placement.id));
+    for (const track of mapped.session.tracks.filter((item) => !item.is_group)) {
+      for (const clip of track.clips) {
+        const phraseId = clip.pattern_id == null ? undefined : mapped.phraseIds.get(clip.pattern_id);
+        const phrase = mapped.patterns.find((item) => item.id === phraseId);
+        if (phraseId == null || !phrase) continue;
+        represented.add(phraseId);
+        occurrences.push({ id, beats_per_bar: beatsPerBar,
+          canvas_position: { x: (phrase.canvas_position?.x ?? destination.position.x) + clip.start_bars * 48,
+            y: phrase.canvas_position?.y ?? destination.position.y },
+          clip: { ...structuredClone(clip), id: id++, start_bars: 0, pattern_id: phraseId,
+            notes: phrase.notes, audio: phrase.audio, loop_unit_beats: phrase.length_beats },
+        });
+      }
+    }
+    result = { ...result, loose_placements: occurrences };
+    for (const phrase of mapped.patterns.filter((item) => !represented.has(item.id))) {
+      result = addLoosePhrase(result, phrase.id, phrase.canvas_position ?? destination.position);
+    }
+    return valid(result);
+  }
   const target = projectSongSession(result, destination.songId);
   if (!target) throw new Error(`Song ${destination.songId} no longer exists.`);
   let trackId = nextId(target.tracks.map(({ id }) => id));
@@ -118,20 +156,21 @@ export function importParsedSession(project: ProjectDocument, imported: Session,
   return valid(result);
 }
 
-/** Create a true audio phrase from a WAV duration. Canvas scope creates no placement. */
+/** Create a true audio phrase from a WAV duration. Canvas scope also creates an occurrence. */
 export function importWav(project: ProjectDocument, path: string, durationSeconds: number, destination: FileImportDestination): ProjectDocument {
   assertDestination(destination);
   if (!Number.isFinite(durationSeconds) || !(durationSeconds > 0)) throw new Error("WAV duration must be positive.");
-  const song = destination.kind === "canvas" ? undefined : project.songs.find(({ id }) => id === destination.songId);
+  const base = destination.kind === "canvas" ? withLegacyLoosePlacements(project) : project;
+  const song = destination.kind === "canvas" ? undefined : base.songs.find(({ id }) => id === destination.songId);
   if (destination.kind !== "canvas" && !song) throw new Error(`Song ${destination.songId} no longer exists.`);
   const bpm = destination.kind === "canvas" ? destination.bpm : song!.bpm;
   const lengthBeats = Math.max(0.25, durationSeconds * bpm / 60);
-  const id = nextId(project.patterns.map(({ id }) => id));
+  const id = nextId(base.patterns.map(({ id }) => id));
   const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1).replace(/\.[^.]+$/, "") || `Audio ${id}`;
   const phrase: Pattern = { id, name, notes: [], audio: recordedAudioExpr(path), length_beats: lengthBeats,
-    canvas_position: destination.kind === "canvas" ? destination.position : freeCanvasPosition(project) };
-  let result = { ...project, patterns: [...project.patterns, phrase] };
-  if (destination.kind === "canvas") return valid(result);
+    canvas_position: destination.kind === "canvas" ? destination.position : freeCanvasPosition(base) };
+  let result = { ...base, patterns: [...base.patterns, phrase] };
+  if (destination.kind === "canvas") return valid(addLoosePhrase(result, id, destination.position));
   const target = projectSongSession(result, destination.songId)!;
   const bars = lengthBeats / Math.max(1, target.time_signature[0]);
   const nextClipId = nextId(target.tracks.flatMap((track) => track.clips.map(({ id }) => id)));

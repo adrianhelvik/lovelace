@@ -31,6 +31,19 @@ describe("explicit file import destinations", () => {
     expect(result.instruments.map(({ id }) => id)).toEqual([1, 2]);
     expect(result.patterns[0]).toEqual(before.patterns[0]);
     expect(result.patterns[1]).toMatchObject({ id: 2, instrument_id: 2, canvas_position: { x: 400, y: 80 } });
+    expect(result.loose_placements).toHaveLength(2);
+    expect(result.loose_placements?.[1]).toMatchObject({ canvas_position: { x: 448, y: 80 }, beats_per_bar: 4,
+      clip: { pattern_id: 2, start_bars: 0, length_bars: 1 } });
+  });
+
+  it("creates canvas occurrences in an explicit empty project and preserves imported clip transforms", () => {
+    const before = { ...project(), loose_placements: [] };
+    const source = imported();
+    source.tracks[1]!.clips[0] = { ...source.tracks[1]!.clips[0]!, length_bars: 3, muted: true, gain: .4, transpose: 7, loop: true };
+    const result = importParsedSession(before, source, { kind: "canvas", position: { x: 400, y: 80 }, bpm: 120 });
+    expect(result.loose_placements).toHaveLength(1);
+    expect(result.loose_placements![0]!.clip).toMatchObject({ pattern_id: 2, length_bars: 3, muted: true, gain: .4, transpose: 7, loop: true });
+    expect(result.songs).toEqual(before.songs);
   });
 
   it("imports into an inactive song with offset and preserves folder relationships", () => {
@@ -67,10 +80,17 @@ describe("explicit file import destinations", () => {
     expect(before).toEqual(project());
   });
 
-  it("creates a canvas WAV phrase using destination tempo and no placement", () => {
+  it("creates a canvas WAV phrase and occurrence using destination tempo", () => {
     const before = project();
     const result = importWav(before, 'takes/a "quote".wav', 3, { kind: "canvas", position: { x: 44, y: 55 }, bpm: 100 });
     expect(result.songs).toEqual(before.songs);
     expect(result.patterns[result.patterns.length - 1]).toMatchObject({ length_beats: 5, canvas_position: { x: 44, y: 55 }, audio: 'file("takes/a \\"quote\\".wav")' });
+    expect(result.loose_placements?.at(-1)).toMatchObject({ canvas_position: { x: 44, y: 55 }, clip: { pattern_id: 2, length_bars: 1.25 } });
+  });
+
+  it("does not create loose occurrences for song imports in an explicit project", () => {
+    const before = { ...project(), loose_placements: [] };
+    expect(importParsedSession(before, imported(), { kind: "song", songId: 2 }).loose_placements).toEqual([]);
+    expect(importWav(before, "take.wav", 2, { kind: "song", songId: 2 }).loose_placements).toEqual([]);
   });
 });
