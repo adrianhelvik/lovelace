@@ -1,5 +1,6 @@
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
 import { addLoosePhrase, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
+import { occurrencePreview } from "./occurrencePreview";
 import SoundAssignmentPanel from "./components/SoundAssignmentPanel";
 import PhraseUsagePanel from "./components/PhraseUsagePanel";
 import { resolvePlaybackTarget, type PlaybackTarget } from "./playbackTarget";
@@ -6247,12 +6248,15 @@ export default function App() {
     else if (selectedPhrase != null) setSelectedPhraseId(selectedPhrase);
   }
 
-  function placePhraseInSong(phraseId: number, songId: number, trackId?: number, startBars = 0) {
+  function placePhraseInSong(phraseId: number, songId: number, trackId?: number, startBars = 0, y?: number) {
     workspace.editProject((project) => {
       const target = projectSongSession(project, songId);
       if (!target) return project;
       const placed = placePhrase(target, phraseId, { trackId, startBars });
-      return placed.clipId == null ? project : commitSongSession(project, songId, placed.session);
+      if (placed.clipId == null) return project;
+      const committed = commitSongSession(project, songId, placed.session);
+      return y == null ? committed : { ...committed, songs: committed.songs.map((song) => song.id !== songId ? song : ({ ...song,
+        tracks: song.tracks.map((track) => ({ ...track, clips: track.clips.map((clip) => clip.id === placed.clipId ? { ...clip, canvas_y: y } : clip) })) })) };
     });
   }
 
@@ -6443,6 +6447,21 @@ export default function App() {
     });
   }
 
+  async function auditionCanvasPlacement(source: PlacementSource) {
+    if (songNavigation.isTransitioning()) return;
+    const project = workspace.project();
+    if (!project) return;
+    const preview = occurrencePreview(project, source, workspace.activeSongId());
+    if (!preview) { showToast("This region's source sound is unavailable", "warn"); return; }
+    stopBrowserAudition();
+    const request = browserAuditionGeneration;
+    if (transport.state() === "playing") await transport.stop();
+    if (request !== browserAuditionGeneration || songNavigation.isTransitioning() || workspace.project() !== project) return;
+    if (preview.phraseId != null) setSelectedPhraseId(preview.phraseId);
+    await phrasePlayback.play({ phraseId: preview.phraseId ?? -preview.trackId, session: preview.session,
+      trackId: preview.trackId, lengthBeats: preview.lengthBeats });
+  }
+
   function editingSharedSound() {
     const info = editingClipInfo();
     const current = session();
@@ -6617,11 +6636,12 @@ export default function App() {
     });
   }
 
-  /** How many clips reference the given pattern id (for "N instances" labels). */
+  /** Every occurrence of one shared phrase, including free canvas regions. */
   function patternInstanceCount(patternId: number): number {
-    return workspace.project()?.songs.reduce((songTotal, song) => songTotal + song.tracks.reduce(
+    const project = workspace.project();
+    return (project?.songs.reduce((songTotal, song) => songTotal + song.tracks.reduce(
       (trackTotal, track) => trackTotal + track.clips.filter((clip) => clip.pattern_id === patternId).length, 0,
-    ), 0) ?? 0;
+    ), 0) ?? 0) + (project?.loose_placements?.filter((placement) => placement.clip.pattern_id === patternId).length ?? 0);
   }
 
   // --- Tier 2.1: mid-song tempo / time-signature changes -----------------
@@ -8212,9 +8232,10 @@ export default function App() {
                   songPositionBars={workspace.activeSongId() != null ? { [workspace.activeSongId()!]: transport.positionBeats(bpm()) / beatsPerBar() } : {}}
                   onCreateSong={createCanvasSong} onOpenSong={(id, options) => { void openSong(id, options); }}
                   onFocusSong={(id) => { void focusCanvasSong(id); }}
-                  onSeekSong={(id, bars) => { void (async () => { await focusCanvasSong(id); const song = workspace.project()?.songs.find((item) => item.id === id); if (song) await transport.seek(bars * song.time_signature[0] * 4 / song.time_signature[1], song.bpm); })(); }}
+                  onSeekSong={(id, bars) => { void (async () => { await focusCanvasSong(id); const song = workspace.project()?.songs.find((item) => item.id === id); if (song) await transport.seek(bars * song.time_signature[0], song.bpm); })(); }}
                   onTransferPlacement={transferCanvasOccurrence}
-                  onEditSongPlacement={(songId, _trackId, clipId) => { void (async () => { if (await songNavigation.openSong(songId)) handleOpenClip(clipId); })(); }}
+                  onEditSongPlacement={(songId, _trackId, clipId) => { void (async () => { if (await openSong(songId)) handleOpenClip(clipId); })(); }}
+                  onAuditionPlacement={(source) => { void auditionCanvasPlacement(source); }}
                   onRenameSong={(id, name) => workspace.editProject((project) => renameSong(project, id, name))}
                   onMoveSong={(id, position) => workspace.editProject((project) => moveSong(project, id, position))}
                   onPlacePhraseInSong={placePhraseInSong} onDropInstrumentInSong={dropSoundInSong}
@@ -8245,7 +8266,7 @@ export default function App() {
                       if (targetSong) {
                         const content = song.querySelector<HTMLElement>("[data-song-miniature]");
                         const placement = content && songRegionDropAtPoint(content.getBoundingClientRect(), targetSong, x, y);
-                        placePhraseInSong(phraseId, targetSong.id, undefined, placement?.startBars ?? 0);
+                        placePhraseInSong(phraseId, targetSong.id, undefined, placement?.startBars ?? 0, placement?.y);
                       }
                       return;
                     }
