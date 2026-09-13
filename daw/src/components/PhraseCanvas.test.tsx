@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDocument, Session } from "../types";
+import { closeContextMenu, contextMenu } from "../contextMenu";
 import PhraseCanvas, { INSTRUMENT_ID_MIME, type PhraseCanvasProps } from "./PhraseCanvas";
 
 class Transfer {
@@ -11,8 +12,8 @@ class Transfer {
   getData(type: string) { return this.data.get(type) ?? ""; }
   setData(type: string, value: string) { this.data.set(type, value); }
 }
-function pointer(type: string, x: number, y: number) {
-  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+function pointer(type: string, x: number, y: number, options: MouseEventInit = {}) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y, ...options });
   Object.defineProperty(event, "pointerId", { value: 4 });
   return event;
 }
@@ -31,12 +32,13 @@ function fixture() {
 }
 function setup(overrides: Partial<PhraseCanvasProps> = {}) {
   const { session, project } = fixture();
-  const calls = { create: vi.fn(), edit: vi.fn(), audition: vi.fn(), transfer: vi.fn(), rename: vi.fn(), moveSong: vi.fn(), openSong: vi.fn(), focusSong: vi.fn(), dropInstrument: vi.fn(), assign: vi.fn(), choose: vi.fn(), place: vi.fn(), seek: vi.fn() };
+  const calls = { create: vi.fn(), edit: vi.fn(), editSong: vi.fn(), audition: vi.fn(), transfer: vi.fn(), rename: vi.fn(), moveSong: vi.fn(), openSong: vi.fn(), focusSong: vi.fn(), dropInstrument: vi.fn(), assign: vi.fn(), choose: vi.fn(), place: vi.fn(), seek: vi.fn() };
   const props: PhraseCanvasProps = {
     session, project, onCreatePhrase: calls.create, onMovePhrase: vi.fn(), onEditPhrase: calls.edit,
     onAuditionPhrase: vi.fn(), onAuditionPlacement: calls.audition, onAssignInstrument: calls.assign,
     onPlacePhrase: vi.fn(), onDuplicatePhrase: vi.fn(), onMakeInstrumentPrivate: vi.fn(), onAddInstrument: vi.fn(), onEditInstrument: vi.fn(),
     onTransferPlacement: calls.transfer, onRenamePhrase: calls.rename, onMoveSong: calls.moveSong, onOpenSong: calls.openSong,
+    onEditSongPlacement: calls.editSong,
     onFocusSong: calls.focusSong, onDropInstrumentInSong: calls.dropInstrument, onChoosePhraseSound: calls.choose,
     onPlacePhraseInSong: calls.place, onSeekSong: calls.seek, ...overrides,
   };
@@ -45,7 +47,7 @@ function setup(overrides: Partial<PhraseCanvasProps> = {}) {
   vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ left: 196, top: 0, right: 996, bottom: 500, width: 800, height: 500, x: 196, y: 0, toJSON: () => ({}) });
   return { ...result, calls, canvas };
 }
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); closeContextMenu(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("PhraseCanvas occurrences and regions", () => {
   it("renders one loose occurrence and a full song region without a definition card", () => {
@@ -62,6 +64,7 @@ describe("PhraseCanvas occurrences and regions", () => {
     fireEvent.click(canvas.querySelector("[data-loose-placement]")!);
     fireEvent.click(canvas.querySelector("[data-song-placement]")!);
     expect(calls.edit).toHaveBeenCalledWith(7);
+    expect(calls.editSong).toHaveBeenCalledWith(1, 11, 31);
     expect(calls.openSong).not.toHaveBeenCalled();
   });
 
@@ -155,5 +158,122 @@ describe("PhraseCanvas occurrences and regions", () => {
     const transform = canvas.querySelector<HTMLElement>(".canvas-world")!.style.transform;
     expect(transform).toContain("scale(");
     expect(transform).not.toBe("translate(0px, 0px) scale(1)");
+  });
+
+  it("Alt-drags a loose occurrence as a copy without opening its editor", () => {
+    const { canvas, calls } = setup();
+    const loose = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => canvas.querySelector("[data-song-drop]") });
+    loose.dispatchEvent(pointer("pointerdown", 226, 40, { altKey: true }));
+    window.dispatchEvent(pointer("pointermove", 620, 154, { altKey: true }));
+    window.dispatchEvent(pointer("pointerup", 620, 154, { altKey: true }));
+    fireEvent.click(loose);
+    expect(calls.transfer).toHaveBeenCalledWith({ kind: "loose", id: 9 }, expect.objectContaining({ kind: "song", songId: 1 }), "copy");
+    expect(calls.edit).not.toHaveBeenCalled();
+    expect(calls.editSong).not.toHaveBeenCalled();
+  });
+
+  it("repeats a placed occurrence from its nested button without dragging or editing", () => {
+    const { getByLabelText, calls } = setup();
+    const repeat = getByLabelText("Repeat Night Figure");
+    repeat.dispatchEvent(pointer("pointerdown", 600, 110));
+    window.dispatchEvent(pointer("pointerup", 600, 110));
+    fireEvent.click(repeat);
+    expect(calls.transfer).toHaveBeenCalledWith({ kind: "song", songId: 1, trackId: 11, clipId: 31 },
+      { kind: "song", songId: 1, startBeats: 12, y: 0 }, "repeat");
+    expect(calls.editSong).not.toHaveBeenCalled();
+    expect(calls.moveSong).not.toHaveBeenCalled();
+  });
+
+  it("cancels occurrence drags on pointercancel, blur, and unmount", () => {
+    const { canvas, calls, unmount } = setup();
+    const loose = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
+    for (const cancel of [() => window.dispatchEvent(pointer("pointercancel", 300, 90)), () => window.dispatchEvent(new Event("blur"))]) {
+      loose.dispatchEvent(pointer("pointerdown", 216, 30));
+      window.dispatchEvent(pointer("pointermove", 300, 90));
+      cancel();
+      window.dispatchEvent(pointer("pointerup", 300, 90));
+    }
+    loose.dispatchEvent(pointer("pointerdown", 216, 30));
+    window.dispatchEvent(pointer("pointermove", 300, 90));
+    unmount();
+    window.dispatchEvent(pointer("pointerup", 300, 90));
+    expect(calls.transfer).not.toHaveBeenCalled();
+  });
+
+  it("assigns a shelf sound to a melody under a pointer drop", () => {
+    const { canvas, calls, getByLabelText } = setup();
+    const loose = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => loose });
+    getByLabelText("Project instruments").querySelector<HTMLElement>("[data-instrument-id]")!.dispatchEvent(pointer("pointerdown", 100, 50));
+    window.dispatchEvent(pointer("pointermove", 300, 100));
+    window.dispatchEvent(pointer("pointerup", 300, 100));
+    expect(calls.assign).toHaveBeenCalledWith(7, 2);
+    expect(calls.create).not.toHaveBeenCalled();
+  });
+
+  it("assigns a native instrument drop to the melody under the pointer", () => {
+    const { canvas, calls } = setup();
+    const loose = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => loose });
+    const transfer = new Transfer(); transfer.setData(INSTRUMENT_ID_MIME, "2");
+    canvas.dispatchEvent(dragEvent("drop", transfer, 296, 80));
+    expect(calls.assign).toHaveBeenCalledWith(7, 2);
+    expect(calls.create).not.toHaveBeenCalled();
+  });
+
+  it("offers New melody and New song at empty canvas context, using the clicked position", () => {
+    const createSong = vi.fn();
+    const { canvas, calls, getByLabelText } = setup({ onCreateSong: createSong });
+    fireEvent.contextMenu(canvas, { clientX: 296, clientY: 80 });
+    const items = contextMenu()!.items.filter(item => item.type === "item");
+    expect(items.map(item => item.label)).toEqual(["New melody…", "New song"]);
+    items.find(item => item.label === "New melody…")!.onSelect();
+    fireEvent.click(getByLabelText("Create phrase with Soft Pulse here"));
+    expect(calls.create).toHaveBeenCalledWith(2, { x: 100, y: 80 });
+    fireEvent.contextMenu(canvas, { clientX: 396, clientY: 180 });
+    const newSong = contextMenu()!.items.find(item => item.type === "item" && item.label === "New song");
+    if (newSong?.type !== "item") throw new Error("New song command missing");
+    newSong.onSelect();
+    expect(createSong).toHaveBeenCalledWith({ x: 200, y: 180 });
+  });
+
+  it("moves a song from its blank header but leaves explicit controls independent", () => {
+    const { canvas, getByLabelText, calls } = setup();
+    const header = canvas.querySelector<HTMLElement>("[data-song-drop] header")!;
+    header.dispatchEvent(pointer("pointerdown", 500, 60));
+    window.dispatchEvent(pointer("pointermove", 550, 90));
+    window.dispatchEvent(pointer("pointerup", 550, 90));
+    expect(calls.moveSong).toHaveBeenCalledWith(1, { x: 350, y: 70 });
+    expect(calls.openSong).not.toHaveBeenCalled();
+    const advanced = getByLabelText("Open advanced editor for First Light");
+    advanced.dispatchEvent(pointer("pointerdown", 500, 60));
+    window.dispatchEvent(pointer("pointerup", 500, 60));
+    fireEvent.click(advanced);
+    expect(calls.moveSong).toHaveBeenCalledTimes(1);
+    expect(calls.openSong).toHaveBeenCalledTimes(1);
+  });
+
+  it("drags blank song content without focusing or activating nested controls", () => {
+    const { canvas, calls } = setup();
+    const body = canvas.querySelector<HTMLElement>("[data-song-miniature]")!;
+    body.dispatchEvent(pointer("pointerdown", 500, 200));
+    window.dispatchEvent(pointer("pointermove", 550, 230));
+    window.dispatchEvent(pointer("pointerup", 550, 230));
+    fireEvent.click(body);
+    expect(calls.moveSong).toHaveBeenCalledWith(1, { x: 350, y: 70 });
+    expect(calls.focusSong).not.toHaveBeenCalled();
+    expect(calls.openSong).not.toHaveBeenCalled();
+  });
+
+  it("wheel zoom over a song focuses that region without opening the advanced editor", () => {
+    const { canvas, calls } = setup({ initialView: { x: 0, y: 0, zoom: 1 } });
+    const region = canvas.querySelector<HTMLElement>("[data-song-drop]")!;
+    const wheel = new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -500, clientX: 500, clientY: 100 });
+    region.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(calls.focusSong).toHaveBeenCalledWith(1);
+    expect(calls.openSong).not.toHaveBeenCalled();
+    expect(canvas.querySelector<HTMLElement>(".canvas-world")!.style.transform).not.toBe("translate(0px, 0px) scale(1)");
   });
 });
