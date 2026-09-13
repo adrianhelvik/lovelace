@@ -1,0 +1,71 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import type { SongDocument, Track } from "../types";
+import SongRegion from "./SongRegion";
+import { SONG_REGION_HEADER_HEIGHT, SONG_REGION_RULER_HEIGHT, songRegionClipY, songRegionDropAtPoint, songRegionSize } from "./songRegionGeometry";
+
+afterEach(cleanup);
+
+function song(trackCount = 1, clipsPerTrack = 1): SongDocument {
+  const tracks: Track[] = Array.from({ length: trackCount }, (_, trackIndex) => ({
+    id: trackIndex + 1, name: `Track ${trackIndex + 1}`, instrument: "sine", clips: Array.from({ length: clipsPerTrack }, (_, clipIndex) => ({ id: trackIndex * 100 + clipIndex + 1, start_bars: clipIndex * 2, length_bars: 2, notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 1 }] })),
+  }));
+  return { id: 1, name: "Song", canvas_position: { x: 20, y: 30 }, bpm: 120, time_signature: [4, 4], tracks };
+}
+
+describe("song region geometry", () => {
+  it("fits every placement and the complete timeline", () => {
+    const document = song(6, 9);
+    const last = document.tracks[5].clips[8] as typeof document.tracks[5]["clips"][number] & { canvas_y?: number };
+    last.canvas_y = 520;
+    const size = songRegionSize(document);
+    expect(size.width).toBeGreaterThanOrEqual(18 * 48 + 36);
+    expect(size.height).toBeGreaterThanOrEqual(520 + 42 + SONG_REGION_HEADER_HEIGHT + SONG_REGION_RULER_HEIGHT);
+    expect(songRegionClipY(last, 5)).toBe(520);
+    last.canvas_y = -12;
+    expect(songRegionClipY(last, 5)).toBe(0);
+  });
+
+  it("maps content coordinates to snapped bars and free vertical position", () => {
+    const document = song();
+    const rect = { left: 100, top: 200, width: 800, height: 240 };
+    expect(songRegionDropAtPoint(rect, document, 100 + 18 + 48 * 2.3, 237)).toEqual({ startBars: 2.25, y: 37 });
+    expect(songRegionDropAtPoint({ ...rect, width: 400, height: 120 }, document, 100 + (18 + 48 * 2.3) / 2, 218.5)).toEqual({ startBars: 2.25, y: 37 });
+    expect(songRegionDropAtPoint(rect, document, 99, 237)).toBeUndefined();
+    expect(songRegionDropAtPoint(rect, document, 150, 441)).toBeUndefined();
+  });
+});
+
+describe("SongRegion", () => {
+  it("shows every track and placement, and exposes actions", () => {
+    const document = song(6, 9);
+    const onOpen = vi.fn();
+    const onFocus = vi.fn();
+    const onRepeatPlacement = vi.fn();
+    const onPlacementPointerDown = vi.fn();
+    const { container } = render(() => <SongRegion song={document} onOpen={onOpen} onFocus={onFocus} onRepeatPlacement={onRepeatPlacement} onPlacementPointerDown={onPlacementPointerDown} />);
+    expect(container.querySelectorAll("[data-song-placement]")).toHaveLength(54);
+    expect(container.querySelector('[data-song-miniature="1"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open advanced editor for Song" }));
+    expect(onOpen).toHaveBeenCalledWith(1);
+    fireEvent.click(screen.getByRole("button", { name: "Focus Song" }));
+    expect(onFocus).toHaveBeenCalledWith(1);
+    fireEvent.click(screen.getAllByRole("button", { name: "Repeat Track 6" })[0]);
+    expect(onRepeatPlacement).toHaveBeenCalledWith({ songId: 1, trackId: 6, clipId: 501 });
+  });
+
+  it("renames from the keyboard without opening the advanced editor", async () => {
+    const onRename = vi.fn();
+    const onOpen = vi.fn();
+    render(() => <SongRegion song={song()} onRename={onRename} onOpen={onOpen} />);
+    fireEvent.click(screen.getByRole("button", { name: "Rename song Song" }));
+    const input = screen.getByRole("textbox", { name: "Rename song Song" }) as HTMLInputElement;
+    await Promise.resolve();
+    expect(document.activeElement).toBe(input);
+    fireEvent.input(input, { target: { value: "New song" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onRename).toHaveBeenCalledWith(1, "New song");
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+});
