@@ -1102,7 +1102,7 @@ fn format_velocity(v: f32) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas_y: Option<f64>,
     pub start_bars: f64,
     pub length_bars: f64,
