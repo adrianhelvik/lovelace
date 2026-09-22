@@ -59,3 +59,52 @@ it("restores the library on rejected drops and cancels on window blur", () => {
   expect(drop).toHaveBeenCalledOnce();
   expect(screen.getByRole("dialog").classList.contains("pointer-events-none")).toBe(false);
 });
+
+it("communicates preset differences and previews without selecting", () => {
+  const audition = vi.fn();
+  const select = vi.fn();
+  const close = vi.fn();
+  const { container } = render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="Add shared sound" trackColor="#fff"
+    isCreating onSelect={select} onAudition={audition} onClose={close} onTweakInstrument={() => {}} />);
+
+  expect(screen.getByText("Pure sine wave — the cleanest sub bass")).toBeTruthy();
+  expect(screen.getByText("Chorused saw — the wide, growling DnB sub")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Bass sounds" })).toBeTruthy();
+  const presetMarks = container.querySelectorAll("li button:first-child svg path");
+  expect(presetMarks[0]?.getAttribute("d")).not.toBe(presetMarks[1]?.getAttribute("d"));
+  expect(screen.queryByRole("img", { name: "waveform: sine" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Hear Sub Sine" }));
+  expect(audition).toHaveBeenCalledOnce();
+  expect(select).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: /Design your own sound/ }));
+  expect(screen.getByRole("img", { name: "waveform: sine" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Lead" }));
+  expect(screen.getByRole("button", { name: "Lead" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByRole("region", { name: "Bass sounds" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Lead sounds" })).toBeTruthy();
+});
+
+it("does not offer an audition control when playback is unavailable", () => {
+  render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="Add shared sound" trackColor="#fff"
+    onSelect={() => {}} onClose={() => {}} onTweakInstrument={() => {}} />);
+
+  expect(screen.queryByRole("button", { name: "Hear Sub Sine" })).toBeNull();
+  expect(screen.queryByText("Hear a sound before choosing it")).toBeNull();
+});
+
+it("closes on Escape without sending the key to the DAW", () => {
+  const globalKey = vi.fn();
+  window.addEventListener("keydown", globalKey);
+  const close = vi.fn();
+  render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="Add shared sound" trackColor="#fff"
+    onSelect={() => {}} onClose={close} onTweakInstrument={() => {}} />);
+
+  fireEvent.keyDown(screen.getByRole("searchbox", { name: "Search presets" }), { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+  expect(globalKey).not.toHaveBeenCalled();
+  window.removeEventListener("keydown", globalKey);
+});

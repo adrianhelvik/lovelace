@@ -1,5 +1,6 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
-import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, synthesisType } from "../presets";
+import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
+import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, synthesisType, type InstrumentPreset } from "../presets";
+import { firstOscFn, waveformPath } from "../synthShape";
 import SynthShape from "./SynthShape";
 import UiIcon from "./UiIcon";
 import {
@@ -19,6 +20,9 @@ interface Props {
   /** Live change (plugin param knob drag) — coalesces in undo history. */
   onTweakInstrument: (expr: string) => void;
   onClose: () => void;
+  onAudition?: (expression: string) => void;
+  /** A new shared sound has no current oscillator to shape yet. */
+  isCreating?: boolean;
   /** Return true when the pointer drop was accepted and the library should close. */
   onDropPresetAt?: (expression: string, clientX: number, clientY: number) => boolean | void;
   /** Reuse the library's real instrument UI inside another panel. Controls
@@ -29,6 +33,7 @@ interface Props {
 export default function InstrumentLibrary(props: Props): JSX.Element {
   const [search, setSearch] = createSignal("");
   const [activeCategory, setActiveCategory] = createSignal<string | null>(null);
+  const [customOpen, setCustomOpen] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   let dragFrame: number | undefined;
 
@@ -145,6 +150,15 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
       );
     });
   });
+  const presetGroups = createMemo(() => {
+    const groups = new Map<string, InstrumentPreset[]>();
+    for (const preset of filtered()) {
+      const group = groups.get(preset.category) ?? [];
+      group.push(preset);
+      groups.set(preset.category, group);
+    }
+    return [...groups].map(([category, presets]) => ({ category, presets }));
+  });
 
   // When the track's current instrument is a knobbable plugin instrument, the
   // params panel shows real sliders for it (reactive to both the catalog
@@ -153,16 +167,11 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
+      e.preventDefault();
       e.stopPropagation();
       props.onClose();
     }
   }
-
-  onMount(() => {
-    if (props.embedded) return;
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
-  });
 
   return (
     <div
@@ -172,6 +181,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
       role={props.embedded ? "group" : "dialog"}
       aria-modal={props.embedded ? undefined : "true"}
       aria-labelledby="instrument-library-title"
+      onKeyDown={props.embedded ? undefined : onKeyDown}
     >
       <div
         class={props.embedded ? "flex min-h-0 flex-col" : "w-full max-w-[720px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"}
@@ -209,7 +219,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           <input
             type="search"
             aria-label="Search presets"
-            placeholder="Search"
+            placeholder="Search sounds by name or character"
             class="flex-1 h-8 px-2 text-sm bg-(--color-bg) border border-(--color-border) rounded outline-none focus:border-(--color-accent)"
             value={search()}
             onInput={(e) => setSearch(e.currentTarget.value)}
@@ -218,12 +228,12 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         </div>
         </Show>
 
-        {/* Category chips scroll horizontally — they must never shrink or
-            wrap their labels, or the row collapses into a word-soup. */}
-        <Show when={props.embedded !== "controls"}><div class="px-5 py-2 border-b border-(--color-border) flex gap-1.5 overflow-x-auto">
+        {/* Wrap categories so each label remains visible at narrow widths. */}
+        <Show when={props.embedded !== "controls"}><div class="px-5 py-2 border-b border-(--color-border) flex flex-wrap gap-1.5">
           <button
             class="chip-button text-xs whitespace-nowrap shrink-0"
-            classList={{ "chip-button-hover": activeCategory() === null }}
+            classList={{ "border-(--color-accent)! bg-(--color-accent)/15 text-(--color-accent-bright)": activeCategory() === null }}
+            aria-pressed={activeCategory() === null}
             onClick={() => setActiveCategory(null)}
           >
             All
@@ -232,7 +242,8 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
             {(cat) => (
               <button
                 class="chip-button text-xs whitespace-nowrap shrink-0"
-                classList={{ "chip-button-hover": activeCategory() === cat }}
+                classList={{ "border-(--color-accent)! bg-(--color-accent)/15 text-(--color-accent-bright)": activeCategory() === cat }}
+                aria-pressed={activeCategory() === cat}
                 onClick={() => setActiveCategory(cat)}
               >
                 {cat}
@@ -242,7 +253,23 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         </div></Show>
 
         <div class={props.embedded ? "min-h-0 flex-1 overflow-y-auto" : "flex-1 overflow-y-auto p-3"}>
-          <Show when={props.embedded !== "browser"}>
+          <Show when={props.isCreating && props.embedded !== "browser"}>
+            <section class="mb-3 rounded-md border border-(--color-border) bg-(--color-bg)/70 p-3" aria-label="Design your own sound">
+              <button class="flex w-full items-center justify-between gap-3 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)" aria-expanded={customOpen()} onClick={() => setCustomOpen((open) => !open)}>
+                <span class="flex flex-col gap-0.5">
+                  <span class="text-xs font-semibold text-(--color-text)">Design your own sound</span>
+                  <span class="text-[11px] text-(--color-text-dim)">Start with a sine wave and shape it yourself.</span>
+                </span>
+                <span class="shrink-0 text-[11px] text-(--color-accent-bright)">{customOpen() ? "Hide controls" : "Show controls"}</span>
+              </button>
+              <Show when={customOpen()}>
+                <div class="mt-3 border-t border-(--color-border) pt-3">
+                  <SynthShape expression={props.currentExpression} onChange={props.onTweakInstrument} />
+                </div>
+              </Show>
+            </section>
+          </Show>
+          <Show when={props.embedded !== "browser" && !props.isCreating}>
           <SynthShape expression={props.currentExpression} onChange={props.onTweakInstrument} />
           <Show when={knobDevice()}>
             {(device) => {
@@ -298,46 +325,85 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           </Show>
           </Show>
           <Show when={props.embedded !== "controls"}>
+          <div class="mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-0.5 text-[11px] text-(--color-text-muted)">
+            <span role="status">{filtered().length} {filtered().length === 1 ? "sound" : "sounds"}</span>
+            <Show when={props.onAudition}>
+              <span>Hear a sound before choosing it</span>
+            </Show>
+          </div>
           <Show
             when={filtered().length > 0}
             fallback={
               <div class="text-center text-(--color-text-muted) py-8 text-sm">
-                no presets match
+                No sounds match your search or category.
               </div>
             }
           >
-            <ul class="grid grid-cols-2 gap-2">
-              <For each={filtered()}>
-                {(preset) => {
-                  const isActive = preset.expression === props.currentExpression;
-                  return (
-                    <li>
-                      <button
-                        class="w-full h-11 flex items-center gap-2.5 text-left px-3 bg-(--color-bg) hover:bg-(--color-panel) border border-(--color-border) hover:border-(--color-border-strong) rounded transition-colors group cursor-grab active:cursor-grabbing"
-                        classList={{
-                          "border-(--color-accent)! bg-(--color-panel)!":
-                            isActive,
-                        }}
-                        onClick={() => {
-                          props.onSelect(preset.expression);
-                          props.onClose();
-                        }}
-                        title={preset.description}
-                        style={{ "touch-action": props.onDropPresetAt ? "none" : undefined }}
-                        onPointerDown={(event) => startPresetPointer(event, preset.expression)}
-                        draggable={!props.onDropPresetAt}
-                        onDragStart={(event) => startPresetDrag(event, preset.expression, preset.name)}
-                        onDragEnd={endPresetDrag}
-                      >
-                        <UiIcon name="wave" size={26} class="shrink-0 text-(--color-accent-bright)/70" />
-                        <span class="text-xs font-medium truncate flex-1 text-(--color-text)">{preset.name}</span>
-                        <UiIcon name="grip" size={14} class="text-(--color-text-muted)/45 group-hover:text-(--color-text-muted)" />
-                      </button>
-                    </li>
-                  );
-                }}
-              </For>
-            </ul>
+            <div class="space-y-5">
+              <For each={presetGroups()}>{(group) => (
+                <section aria-label={`${group.category} sounds`}>
+                  <h3 aria-label={`${group.category}, ${group.presets.length} sounds`} class="mb-2 flex items-baseline gap-2 px-0.5 text-[11px] font-semibold uppercase tracking-wider text-(--color-text-dim)">
+                    {group.category}
+                    <span class="font-normal tracking-normal text-(--color-text-muted)">{group.presets.length}</span>
+                  </h3>
+                  <ul class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <For each={group.presets}>
+                      {(preset) => {
+                        const isActive = preset.expression === props.currentExpression;
+                        const family = synthesisType(preset.expression);
+                        const oscillator = firstOscFn(preset.expression);
+                        return (
+                          <li class="flex min-w-0 rounded-md border border-(--color-border) bg-(--color-bg) transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel)/55 focus-within:border-(--color-accent)">
+                            <button
+                              aria-label={preset.name}
+                              aria-description={preset.description}
+                              class="group flex min-h-[76px] min-w-0 flex-1 items-start gap-3 rounded-l-md px-3 py-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
+                              classList={{
+                                "bg-(--color-accent)/10": isActive,
+                                "cursor-grab active:cursor-grabbing": !!props.onDropPresetAt,
+                              }}
+                              onClick={() => {
+                                props.onSelect(preset.expression);
+                                props.onClose();
+                              }}
+                              style={{ "touch-action": props.onDropPresetAt ? "none" : undefined }}
+                              onPointerDown={(event) => startPresetPointer(event, preset.expression)}
+                              draggable={!props.onDropPresetAt}
+                              onDragStart={(event) => startPresetDrag(event, preset.expression, preset.name)}
+                              onDragEnd={endPresetDrag}
+                            >
+                              <span class="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-(--color-accent)/20 bg-(--color-accent)/10 font-mono text-[11px] font-semibold text-(--color-accent-bright)" aria-hidden="true">
+                                <Show when={oscillator} fallback={family.id === "supersaw" ? "7×" : family.label.slice(0, 2).toUpperCase()}>
+                                  <svg width="28" height="20" viewBox="0 0 28 20" fill="none"><path d={waveformPath(oscillator!, 28, 20, 2)} stroke="currentColor" stroke-width="1.5" /></svg>
+                                </Show>
+                              </span>
+                              <span class="flex min-w-0 flex-1 flex-col gap-1">
+                                <span class="truncate text-xs font-semibold text-(--color-text)">{preset.name}</span>
+                                <span class="line-clamp-2 text-[11px] leading-snug text-(--color-text-dim)">{preset.description}</span>
+                                <Show when={family.id !== "subtractive" && family.label !== preset.category}>
+                                  <span class="text-[10px] text-(--color-text-muted)">{family.label} synthesis</span>
+                                </Show>
+                              </span>
+                            </button>
+                            <Show when={props.onAudition}>
+                              <button
+                                class="my-2 mr-2 grid h-8 w-8 shrink-0 place-items-center self-start rounded-md border border-(--color-border-strong) text-(--color-text-dim) hover:border-(--color-accent) hover:text-(--color-accent-bright) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
+                                aria-label={`Hear ${preset.name}`}
+                                title={`Hear ${preset.name}`}
+                                onPointerDown={(event) => event.stopPropagation()}
+                                onClick={() => props.onAudition?.(preset.expression)}
+                              >
+                                <UiIcon name="play" size={13} />
+                              </button>
+                            </Show>
+                          </li>
+                        );
+                      }}
+                    </For>
+                  </ul>
+                </section>
+              )}</For>
+            </div>
           </Show>
           </Show>
         </div>

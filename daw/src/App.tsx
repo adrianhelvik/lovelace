@@ -8908,12 +8908,16 @@ export default function App() {
               <Show when={sharedLibraryId() != null}>
                 <InstrumentLibrary
                   onDropPresetAt={(expression, x, y) => dropInstrumentAt(expression, x, y)}
+                  isCreating={sharedLibraryId() === "new"}
                   currentExpression={s().instruments?.find((sound) => sound.id === sharedLibraryId())?.expression ?? "sine(@pitch)"}
                   trackName={s().instruments?.find((sound) => sound.id === sharedLibraryId())?.name ?? "Add shared sound"}
                   trackColor="var(--color-accent)"
-                  onSelect={(expression) => chooseSharedInstrument(expression)}
+                  onAudition={isTauri()
+                    ? (expression) => { void playBrowserAudition(prepareStandalonePresetAudition(expression), 1); }
+                    : undefined}
+                  onSelect={(expression) => { stopBrowserAudition(); chooseSharedInstrument(expression); }}
                   onTweakInstrument={(expression) => chooseSharedInstrument(expression, false)}
-                  onClose={() => setSharedLibraryId(null)} />
+                  onClose={() => { stopBrowserAudition(); setSharedLibraryId(null); }} />
               </Show>
               <Show when={(() => {
                 const id = libraryTrackId();
@@ -8927,13 +8931,14 @@ export default function App() {
                     currentExpression={info().track.instrument}
                     trackName={info().track.name}
                     trackColor={resolveTrackColor(info().idx)}
-                    onSelect={(expr) =>
-                      handleChangeInstrument(info().track.id, expr)
-                    }
+                    onAudition={isTauri()
+                      ? (expression) => auditionPreset(info().track.id, expression)
+                      : undefined}
+                    onSelect={(expr) => { stopBrowserAudition(); handleChangeInstrument(info().track.id, expr); }}
                     onTweakInstrument={(expr) =>
                       handleTweakInstrument(info().track.id, expr)
                     }
-                    onClose={() => setLibraryTrackId(null)}
+                    onClose={() => { stopBrowserAudition(); setLibraryTrackId(null); }}
                   />
                 )}
               </Show>
