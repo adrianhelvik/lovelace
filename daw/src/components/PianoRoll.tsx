@@ -54,7 +54,7 @@ import {
   pitchForTypingKey,
 } from "../midiTyping";
 import SynthShape from "./SynthShape";
-import { BASIC_WAVES, firstOscFn, withOscType } from "../synthShape";
+import { BASIC_WAVES, activeBasicWave, withBasicWaveChoice } from "../synthShape";
 import { readSoundExpressionEffects, replaceSoundExpressionSource } from "../soundExpressionEffects";
 import NoteExpressionInspector, { type NoteGestureKind } from "./NoteExpressionInspector";
 import NoteGestureLane from "./NoteGestureLane";
@@ -378,6 +378,16 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [pcColors, setPcColors] = createSignal(false);
   const [showGhosts, setShowGhosts] = createSignal(false);
   const [soundOpen, setSoundOpen] = createSignal(false);
+  let soundControlsRef: HTMLDivElement | undefined;
+  createEffect(() => {
+    if (!soundOpen() || !soundControlsRef) return;
+    const owner = soundControlsRef.ownerDocument;
+    const dismissOutside = (event: PointerEvent) => {
+      if (!event.composedPath().includes(soundControlsRef!)) setSoundOpen(false);
+    };
+    owner.addEventListener("pointerdown", dismissOutside, true);
+    onCleanup(() => owner.removeEventListener("pointerdown", dismissOutside, true));
+  });
   const [motionOpen, setMotionOpen] = createSignal(false);
   const [noteEditScope, setNoteEditScope] = createSignal<NoteEditScope>("selected");
   const [scopeHovered, setScopeHovered] = createSignal(false);
@@ -2945,7 +2955,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             </select>
           </label>
           <Show when={props.onOpenSound || props.onTweakInstrument}>
-            <div class="relative flex min-w-0 items-center gap-0.5 rounded-md border border-(--color-border) bg-(--color-surface)">
+            <div ref={soundControlsRef} class="relative flex min-w-0 items-center gap-0.5 rounded-md border border-(--color-border) bg-(--color-surface)">
               <Show when={props.onTweakInstrument}>
                 <button
                   class="flex h-8 max-w-36 shrink-0 items-center gap-1.5 rounded-l-md px-2 text-xs text-(--color-text) hover:bg-white/7"
@@ -2972,17 +2982,17 @@ export default function PianoRoll(props: Props): JSX.Element {
                   <UiIcon name="sound" size={14} /><span class="truncate">{props.soundName ?? "Sound"}</span>
                 </button>
               </Show>
-              <Show when={props.onTweakInstrument && firstOscFn(props.instrument ?? "")}>
+              <Show when={props.onTweakInstrument && activeBasicWave(props.instrument ?? "")}>
                 <div class="hidden min-[1200px]:flex items-center gap-px border-l border-(--color-border) px-1" role="group" aria-label="Waveform">
                   <For each={BASIC_WAVES}>
                     {(wave) => (
                       <button
                         class="rounded px-1.5 py-1 text-[9px] font-medium capitalize hover:bg-white/7"
-                        classList={{ "bg-(--color-accent)/25 text-(--color-accent-bright)": firstOscFn(props.instrument ?? "") === wave, "text-(--color-text-muted)": firstOscFn(props.instrument ?? "") !== wave }}
+                        classList={{ "bg-(--color-accent)/25 text-(--color-accent-bright)": activeBasicWave(props.instrument ?? "") === wave, "text-(--color-text-muted)": activeBasicWave(props.instrument ?? "") !== wave }}
                         aria-label={`Use ${wave} waveform`}
-                        aria-pressed={firstOscFn(props.instrument ?? "") === wave}
+                        aria-pressed={activeBasicWave(props.instrument ?? "") === wave}
                         title={`${wave} waveform${(props.soundUsageCount ?? 0) > 1 ? ` · shared by ${props.soundUsageCount} phrases` : ""}`}
-                        onClick={() => props.onTweakInstrument?.(withOscType(props.instrument ?? "", wave))}
+                        onClick={() => props.onTweakInstrument?.(withBasicWaveChoice(props.instrument ?? "", wave))}
                       >{wave}</button>
                     )}
                   </For>
@@ -3027,7 +3037,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                 </Show>
               </Show>
               <Show when={props.onOpenSoundEffects}>
-                <button class="icon-button" aria-label={`Edit sound effects for ${props.soundName ?? "sound"}`} title="Sound effects · follows this instrument everywhere" onClick={() => props.onOpenSoundEffects?.()}><UiIcon name="effects" size={14} /></button>
+                <button class="icon-button" aria-label={`Edit sound effects for ${props.soundName ?? "sound"}`} title="Sound effects · follows this instrument everywhere" onClick={() => { setSoundOpen(false); props.onOpenSoundEffects?.(); }}><UiIcon name="effects" size={14} /></button>
               </Show>
             </div>
           </Show>

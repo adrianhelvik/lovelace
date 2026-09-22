@@ -174,6 +174,130 @@ export function withOscType(expr: string, to: BasicWave): string {
   return expr.replace(new RegExp(`\\b${from}\\s*\\(`), `${to}(`);
 }
 
+/** The three synthesis modes the visual editor can switch between.
+ * Other synthesis expressions remain available through the source editor. */
+export type OscillatorMode = "basic" | "morph" | "fm";
+
+const WAVE_MORPH_POSITION: Record<BasicWave, number> = {
+  sine: 0,
+  triangle: 1 / 3,
+  saw: 2 / 3,
+  square: 1,
+};
+
+function nearestMorphWave(position: number): BasicWave {
+  const frame = MORPH_FRAMES[Math.round(clamp01(position) * (MORPH_FRAMES.length - 1))];
+  return frame === "tri" ? "triangle" : frame;
+}
+
+export interface FmShape {
+  carrier: BasicWave;
+  frequency: string;
+  ratio: number;
+  depth: number;
+}
+
+/** Inspect only the leading source call. A nested oscillator or a call inside
+ * the managed effects rack must never become an edit target. */
+function editableSource(expr: string) {
+  const source = readSoundExpressionEffects(expr).sourceExpression;
+  const parsed = parseLeadingCall(source);
+  if (!parsed || (source.slice(parsed.end + 1).trim() && !source.slice(parsed.end + 1).trim().startsWith("->"))) return null;
+  const loc = locateCall(expr, parsed.call.fn);
+  return loc && loc.nameStart === expr.search(/\S/) ? { call: parsed.call, loc } : null;
+}
+
+/** Read FM expressions built by the visual editor (and matching preset forms).
+ * Unrecognised modulators are left alone instead of being simplified. */
+export function extractFmShape(expr: string): FmShape | null {
+  const source = editableSource(expr);
+  if (!source || source.call.fn !== "fm") return null;
+  const args = source.call.args;
+  if (args.length !== 3 || args.some((a) => a.key)) return null;
+  const carrier = parseLeadingCall(args[0]!.raw);
+  const modulator = parseLeadingCall(args[1]!.raw);
+  if (!carrier || !modulator || carrier.end !== args[0]!.raw.length - 1 || modulator.end !== args[1]!.raw.length - 1) return null;
+  if (!(BASIC_WAVES as readonly string[]).includes(carrier.call.fn) || carrier.call.args.length !== 1 || modulator.call.fn !== "sine" || modulator.call.args.length !== 1) return null;
+  const frequency = carrier.call.args[0]!.raw;
+  if (carrier.call.args[0]!.key || modulator.call.args[0]!.key) return null;
+  const mod = modulator.call.args[0]!.raw.match(/^@pitch(?:\s*\*\s*(\d+(?:\.\d+)?))?$/);
+  const depth = parseScalar(args[2]!.raw);
+  if (!mod || depth == null || depth < 0) return null;
+  const ratio = Number(mod[1] ?? 1);
+  if (ratio <= 0) return null;
+  return { carrier: carrier.call.fn as BasicWave, frequency, ratio, depth };
+}
+
+/** Switch a simple source among basic, built-in wavetable, and FM synthesis.
+ * Replaces only the leading call, retaining filters, envelope, and rack. */
+export function withOscillatorMode(expr: string, mode: OscillatorMode): string {
+  const source = editableSource(expr);
+  const currentMode = oscillatorMode(expr);
+  if (!source || !currentMode) return expr;
+  const { call, loc } = source;
+  const fm = extractFmShape(expr);
+  const basic = currentMode === "basic";
+  const morph = currentMode === "morph";
+  const frequency = fm?.frequency ?? call.args[0]?.raw ?? "@pitch";
+  if (mode === "morph" && morph) return expr;
+  if (mode === "fm" && fm) return expr;
+  if (mode === "basic" && basic) return expr;
+  const carrier = fm?.carrier ?? (basic ? call.fn as BasicWave : nearestMorphWave(extractMorph(expr)?.morph ?? 0));
+  const position = morph ? extractMorph(expr)?.morph ?? 0 : WAVE_MORPH_POSITION[carrier];
+  let replacement: string;
+  if (mode === "basic") replacement = `${carrier}(${frequency})`;
+  else if (mode === "morph") replacement = `wavetable(${frequency}, ${fmt(Math.round(position * 1000) / 1000)})`;
+  else replacement = `fm(${carrier}(${frequency}), sine(@pitch * 2), 120)`;
+  return expr.slice(0, loc.nameStart) + replacement + expr.slice(loc.close + 1);
+}
+
+/** Edit the supported FM controls without changing the rest of the sound. */
+export function withFmShape(expr: string, change: Partial<Pick<FmShape, "carrier" | "ratio" | "depth">>): string {
+  const fm = extractFmShape(expr);
+  const source = editableSource(expr);
+  if (!fm || !source) return expr;
+  const carrier = change.carrier ?? fm.carrier;
+  const ratio = change.ratio == null ? fm.ratio : Math.round(clamp(change.ratio, Math.min(0.25, fm.ratio), Math.max(16, Math.ceil(fm.ratio))) * 100) / 100;
+  const depth = change.depth == null ? fm.depth : Math.round(clamp(change.depth, 0, Math.max(2000, Math.ceil(fm.depth / 500) * 500)));
+  const mod = ratio === 1 ? "@pitch" : `@pitch * ${fmt(ratio)}`;
+  const replacement = `fm(${carrier}(${fm.frequency}), sine(${mod}), ${fmt(depth)})`;
+  return expr.slice(0, source.loc.nameStart) + replacement + expr.slice(source.loc.close + 1);
+}
+
+export function oscillatorMode(expr: string): OscillatorMode | null {
+  const source = editableSource(expr);
+  if (!source) return null;
+  if ((BASIC_WAVES as readonly string[]).includes(source.call.fn)) return "basic";
+  if (source.call.fn === "wavetable") {
+    const morphArg = source.call.args.find((a) => a.key === "morph")?.raw
+      ?? source.call.args.filter((a) => a.key == null)[1]?.raw;
+    return morphArg == null || parseScalar(morphArg) != null ? "morph" : null;
+  }
+  if (extractFmShape(expr)) return "fm";
+  return null;
+}
+
+/** A shared, at-a-glance wave choice for the phrase toolbar and shape panel.
+ * Morph reports its nearest built-in frame; FM reports its carrier. */
+export function activeBasicWave(expr: string): BasicWave | null {
+  switch (oscillatorMode(expr)) {
+    case "basic": return editableSource(expr)?.call.fn as BasicWave;
+    case "morph": return nearestMorphWave(extractMorph(expr)?.morph ?? 0);
+    case "fm": return extractFmShape(expr)?.carrier ?? null;
+    default: return null;
+  }
+}
+
+/** Apply a toolbar wave choice in the current synthesis mode. */
+export function withBasicWaveChoice(expr: string, wave: BasicWave): string {
+  switch (oscillatorMode(expr)) {
+    case "basic": return withOscType(expr, wave);
+    case "morph": return withMorph(expr, WAVE_MORPH_POSITION[wave]);
+    case "fm": return withFmShape(expr, { carrier: wave });
+    default: return expr;
+  }
+}
+
 /** One cycle of a waveform as an SVG path inside a `w`×`h` box (y down). Used
  *  for the oscillator picker's at-a-glance shape. */
 export function waveformPath(type: BasicWave, w: number, h: number, pad = 2): string {

@@ -110,3 +110,21 @@ it("moves focus into effect search when the picker opens", async () => {
   await Promise.resolve();
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Filter sound effects" }));
 });
+
+it("offers shared FM and morph controls in the docked sound editor", () => {
+  const [expression, setExpression] = createSignal("saw(@pitch) -> adsr(0.01, 0.1, 0.8, 0.2)");
+  render(() => <SoundEditor presentation="docked" name="Bass" expression={expression()}
+    onChange={(next) => setExpression(next)} onClose={() => {}} />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Use FM synthesis" }));
+  expect(expression()).toContain("fm(saw(@pitch), sine(@pitch * 2), 120)");
+  fireEvent.input(screen.getByRole("slider", { name: "FM ratio" }), { target: { value: "3.5" } });
+  expect(expression()).toContain("sine(@pitch * 3.5)");
+  fireEvent.click(screen.getByRole("button", { name: "Use triangle waveform" }));
+  expect(expression()).toContain("fm(triangle(@pitch)");
+
+  fireEvent.click(screen.getByRole("button", { name: "Use Morph synthesis" }));
+  fireEvent.input(screen.getByRole("slider", { name: "Wavetable morph position" }), { target: { value: "0.75" } });
+  expect(expression()).toContain("wavetable(@pitch, 0.75)");
+  expect(expression()).toContain("-> adsr(0.01, 0.1, 0.8, 0.2)");
+});

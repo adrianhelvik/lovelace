@@ -445,6 +445,32 @@ describe("PianoRoll pointer gestures", () => {
     expect(screen.queryByRole("button", { name: "Add filter" })).toBeNull();
   });
 
+  it("keeps direct wave controls in place while switching to FM and Morph", async () => {
+    const [instrument, setInstrument] = createSignal("saw(@pitch)");
+    renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, {
+      instrument, soundName: "Custom sound", onTweakInstrument: setInstrument,
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Shape Custom sound" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Use FM synthesis" }));
+    expect(screen.getByRole("group", { name: "Waveform" })).toBeTruthy();
+    await fireEvent.click(screen.getAllByRole("button", { name: "Use square waveform" })[0]!);
+    expect(instrument()).toContain("fm(square(@pitch)");
+    await fireEvent.click(screen.getByRole("button", { name: "Use Morph synthesis" }));
+    expect(screen.getByRole("group", { name: "Waveform" })).toBeTruthy();
+    await fireEvent.click(screen.getAllByRole("button", { name: "Use triangle waveform" })[0]!);
+    expect(instrument()).toBe("wavetable(@pitch, 0.333)");
+  });
+
+  it("dismisses sound shaping when moving to another part of the editor", async () => {
+    renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, {
+      instrument: "saw(@pitch)", soundName: "Bass", onTweakInstrument: vi.fn(),
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Shape Bass" }));
+    expect(screen.getByRole("dialog", { name: "Shape Bass" })).toBeTruthy();
+    await fireEvent.pointerDown(screen.getByRole("button", { name: "Clip settings" }));
+    expect(screen.queryByRole("dialog", { name: "Shape Bass" })).toBeNull();
+  });
+
   it("keeps managed effects when shaping a phrase sound in place", async () => {
     const tweak = vi.fn();
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, {

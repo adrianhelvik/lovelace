@@ -14,8 +14,8 @@ import {
   withDefaultFilter,
   withFilterMode,
   withFilterKeyTracking,
-  firstOscFn,
-  withOscType,
+  activeBasicWave,
+  withBasicWaveChoice,
   waveformPath,
   BASIC_WAVES,
   extractMorph,
@@ -25,6 +25,11 @@ import {
   morphWaveformPath,
   morphLabel,
   MORPH_FRAMES,
+  extractFmShape,
+  oscillatorMode,
+  withFmShape,
+  withOscillatorMode,
+  type OscillatorMode,
   type Envelope,
 } from "../synthShape";
 import { pickSampleFile } from "../project";
@@ -48,7 +53,9 @@ const H = 46;
 export default function SynthShape(props: Props): JSX.Element {
   const env = createMemo(() => extractEnvelope(props.expression));
   const filter = createMemo(() => extractFilter(props.expression));
-  const osc = createMemo(() => firstOscFn(props.expression));
+  const osc = createMemo(() => activeBasicWave(props.expression));
+  const fm = createMemo(() => extractFmShape(props.expression));
+  const mode = createMemo(() => oscillatorMode(props.expression));
   const morph = createMemo(() => extractMorph(props.expression));
   const sourceCalls = createMemo(() => parseChain(readSoundExpressionEffects(props.expression).sourceExpression));
   const hasEnvelopeStage = createMemo(() => sourceCalls().some(({ fn }) => fn === "adsr" || fn === "ar"));
@@ -170,8 +177,26 @@ export default function SynthShape(props: Props): JSX.Element {
   }
 
   return (
-    <Show when={env() || filter() || osc() || morph() || (props.onChange && sourceCalls().length > 0)}>
-      <div class="flex gap-2 flex-wrap mb-3">
+    <Show when={env() || filter() || osc() || fm() || morph() || (props.onChange && sourceCalls().length > 0)}>
+      <div class="mb-3">
+        <Show when={props.onChange && mode()}>
+          <div class="mb-2 flex flex-wrap items-center gap-1" role="group" aria-label="Oscillator mode">
+            <span class="mr-1 text-[9px] uppercase tracking-wider text-(--color-text-muted)">Synthesis</span>
+            <For each={[{ id: "basic", label: "Basic" }, { id: "morph", label: "Morph" }, { id: "fm", label: "FM" }] as { id: OscillatorMode; label: string }[]}>
+              {(option) => <button
+                class="rounded border px-2 py-1 text-[10px] transition-colors"
+                classList={{
+                  "border-(--color-accent) bg-(--color-accent)/20 text-(--color-accent-bright)": mode() === option.id,
+                  "border-(--color-border) text-(--color-text-muted) hover:bg-(--color-panel-hi)": mode() !== option.id,
+                }}
+                aria-label={`Use ${option.label} synthesis`}
+                aria-pressed={mode() === option.id}
+                onClick={() => props.onChange?.(withOscillatorMode(props.expression, option.id))}
+              >{option.label}</button>}
+            </For>
+          </div>
+        </Show>
+        <div class="flex gap-2 flex-wrap">
         <Show when={osc()}>
           {(o) => (
             <figure class="bg-(--color-bg) border border-(--color-border) rounded p-1.5">
@@ -194,7 +219,7 @@ export default function SynthShape(props: Props): JSX.Element {
                         aria-label={`Use ${w} waveform`}
                         aria-pressed={o() === w}
                         title={`${w} waveform`}
-                        onClick={() => props.onChange?.(withOscType(props.expression, w))}
+                        onClick={() => props.onChange?.(withBasicWaveChoice(props.expression, w))}
                       >
                         <svg width="16" height="10" viewBox="0 0 16 10" class="block">
                           <path
@@ -209,16 +234,39 @@ export default function SynthShape(props: Props): JSX.Element {
                     )}
                   </For>
                 </div>
-                <button
-                  class="mt-1 w-full text-[8px] uppercase tracking-wider text-(--color-text-muted) hover:text-(--color-accent-bright) border border-(--color-border) hover:border-(--color-accent) rounded px-1 py-0.5 transition-colors"
-                  title="Load a WAV as a custom wavetable (Serum-style single-cycle frames)"
-                  onClick={() => void loadWavetable()}
-                >
-                  Load wavetable…
-                </button>
+                <Show when={!fm()}>
+                  <button
+                    class="mt-1 w-full text-[8px] uppercase tracking-wider text-(--color-text-muted) hover:text-(--color-accent-bright) border border-(--color-border) hover:border-(--color-accent) rounded px-1 py-0.5 transition-colors"
+                    title="Load a WAV as a custom wavetable (Serum-style single-cycle frames)"
+                    onClick={() => void loadWavetable()}
+                  >
+                    Load wavetable…
+                  </button>
+                </Show>
               </Show>
             </figure>
           )}
+        </Show>
+        <Show when={fm()}>
+          {(shape) => <figure class="min-w-44 bg-(--color-bg) border border-(--color-border) rounded p-2 text-[10px] text-(--color-text-muted)">
+            <figcaption class="mb-2 text-center uppercase tracking-wider">FM modulation</figcaption>
+            <label class="mb-2 flex items-center gap-2">
+              <span class="w-12">Ratio</span>
+              <input type="range" min={Math.min(0.25, shape().ratio)} max={Math.max(16, Math.ceil(shape().ratio))} step="0.01" value={shape().ratio}
+                class="min-w-0 flex-1 accent-(--color-accent-bright)" aria-label="FM ratio"
+                disabled={!props.onChange}
+                onInput={(event) => props.onChange?.(withFmShape(props.expression, { ratio: event.currentTarget.valueAsNumber }))} />
+              <span class="w-8 text-right tabular">{shape().ratio.toFixed(2)}</span>
+            </label>
+            <label class="flex items-center gap-2">
+              <span class="w-12">Depth</span>
+              <input type="range" min="0" max={Math.max(2000, Math.ceil(shape().depth / 500) * 500)} step="1" value={shape().depth}
+                class="min-w-0 flex-1 accent-(--color-accent-bright)" aria-label="FM depth in Hz"
+                disabled={!props.onChange}
+                onInput={(event) => props.onChange?.(withFmShape(props.expression, { depth: event.currentTarget.valueAsNumber }))} />
+              <span class="w-13 text-right tabular">{Math.round(shape().depth)} Hz</span>
+            </label>
+          </figure>}
         </Show>
         <Show when={morph()}>
           {(m) => {
@@ -273,6 +321,11 @@ export default function SynthShape(props: Props): JSX.Element {
                   {m().morph.toFixed(2)}
                   <Show when={m().modulated}> · <span class="text-(--color-accent-bright)">mod</span></Show>
                 </figcaption>
+                <Show when={props.onChange}>
+                  <input type="range" min="0" max="1" step="0.01" value={m().morph}
+                    class="mt-1 block w-full accent-(--color-accent-bright)" aria-label="Wavetable morph position"
+                    onInput={(event) => props.onChange?.(withMorph(props.expression, event.currentTarget.valueAsNumber))} />
+                </Show>
                 {/* Custom-wavetable file: allow replacing the WAV in place. The
                     morph preview approximates the timbre with the built-in bank
                     (the browser can't read the file's frames); the engine plays
@@ -491,6 +544,7 @@ export default function SynthShape(props: Props): JSX.Element {
             Add filter
           </button>
         </Show>
+        </div>
       </div>
     </Show>
   );

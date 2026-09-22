@@ -16,6 +16,12 @@ import {
   extractOscType,
   firstOscFn,
   withOscType,
+  activeBasicWave,
+  withBasicWaveChoice,
+  extractFmShape,
+  oscillatorMode,
+  withFmShape,
+  withOscillatorMode,
   withDefaultEnvelope,
   withDefaultFilter,
   waveformPath,
@@ -65,6 +71,78 @@ describe("oscillator swapping", () => {
       expect(d.startsWith("M")).toBe(true);
       expect(d.length).toBeGreaterThan(5);
     }
+  });
+});
+
+describe("visual oscillator modes", () => {
+  const sound = "saw(@pitch) -> lpf(2000, 0.3) -> adsr(0.01, 0.1, 0.8, 0.2) /* lovelace:sound-effects */ -> saturate(0.4)";
+
+  it("switches source modes without changing shaping or managed effects", () => {
+    const fm = withOscillatorMode(sound, "fm");
+    expect(fm).toBe(sound.replace("saw(@pitch)", "fm(saw(@pitch), sine(@pitch * 2), 120)"));
+    expect(oscillatorMode(fm)).toBe("fm");
+    expect(withOscillatorMode(fm, "basic")).toBe(sound);
+    const morph = withOscillatorMode(sound, "morph");
+    expect(morph).toBe(sound.replace("saw(@pitch)", "wavetable(@pitch, 0.667)"));
+    expect(oscillatorMode(morph)).toBe("morph");
+    expect(withOscillatorMode(morph, "fm")).toContain("fm(saw(@pitch), sine(@pitch * 2), 120) -> lpf");
+    expect(withOscillatorMode(fm, "morph")).toContain("wavetable(@pitch, 0.667) -> lpf");
+  });
+
+  it("preserves the nearest basic timbre when entering and leaving Morph", () => {
+    const positions = { sine: 0, triangle: 0.333, saw: 0.667, square: 1 } as const;
+    for (const [wave, position] of Object.entries(positions)) {
+      const basic = `${wave}(@pitch) -> adsr(0.01, 0.1, 1, 0.2)`;
+      const morphed = withOscillatorMode(basic, "morph");
+      expect(morphed).toBe(`wavetable(@pitch, ${position}) -> adsr(0.01, 0.1, 1, 0.2)`);
+      expect(withOscillatorMode(morphed, "basic")).toBe(basic);
+    }
+    expect(withOscillatorMode("wavetable(@pitch, 0.48)", "basic")).toBe("triangle(@pitch)");
+    expect(withOscillatorMode("wavetable(@pitch, 0.85)", "fm")).toBe("fm(square(@pitch), sine(@pitch * 2), 120)");
+  });
+
+  it("shares wave selection across Basic, FM carrier, and Morph frames", () => {
+    expect(activeBasicWave("saw(@pitch)")).toBe("saw");
+    expect(activeBasicWave("fm(triangle(@pitch), sine(@pitch * 3), 500)")).toBe("triangle");
+    expect(activeBasicWave("wavetable(@pitch, 0.8)")).toBe("saw");
+    expect(withBasicWaveChoice("saw(@pitch)", "square")).toBe("square(@pitch)");
+    expect(withBasicWaveChoice("fm(saw(@pitch), sine(@pitch * 3), 500)", "square"))
+      .toBe("fm(square(@pitch), sine(@pitch * 3), 500)");
+    expect(withBasicWaveChoice("wavetable(@pitch, 0.2)", "square")).toBe("wavetable(@pitch, 1)");
+  });
+
+  it("does not offer a misleading wave choice for unsupported custom sources", () => {
+    for (const custom of ["supersaw(@pitch, 7, 20)", "fm(sine(@pitch), lfo(2hz), depth)", "wavetable(@pitch, movement)"]) {
+      expect(activeBasicWave(custom)).toBeNull();
+      expect(withBasicWaveChoice(custom, "square")).toBe(custom);
+      expect(withOscillatorMode(custom, "basic")).toBe(custom);
+    }
+  });
+
+  it("changes supported FM carrier, ratio, and depth", () => {
+    const fm = withOscillatorMode(sound, "fm");
+    const changed = withFmShape(fm, { carrier: "triangle", ratio: 3.5, depth: 420 });
+    expect(extractFmShape(changed)).toEqual({ carrier: "triangle", frequency: "@pitch", ratio: 3.5, depth: 420 });
+    expect(changed).toContain("fm(triangle(@pitch), sine(@pitch * 3.5), 420) -> lpf");
+    expect(changed).toContain("/* lovelace:sound-effects */ -> saturate(0.4)");
+  });
+
+  it("keeps extended FM values when editing another control", () => {
+    const custom = "fm(saw(@pitch), sine(@pitch * 24), 5000) -> adsr(0.01, 0.1, 1, 0.2)";
+    expect(withFmShape(custom, { carrier: "square" })).toBe(
+      "fm(square(@pitch), sine(@pitch * 24), 5000) -> adsr(0.01, 0.1, 1, 0.2)",
+    );
+    expect(withFmShape(custom, { ratio: 23 })).toContain("sine(@pitch * 23), 5000)");
+    expect(withFmShape(custom, { depth: 4500 })).toContain("sine(@pitch * 24), 4500)");
+    expect(withFmShape("fm(sine(@pitch), sine(@pitch * 0.1), 200)", { ratio: 0.2 }))
+      .toBe("fm(sine(@pitch), sine(@pitch * 0.2), 200)");
+  });
+
+  it("leaves custom modulation expressions untouched", () => {
+    const custom = "fm(saw(@pitch), lfo(2hz), depth) -> adsr(0.1, 0.1, 1, 0.1)";
+    expect(oscillatorMode(custom)).toBeNull();
+    expect(withOscillatorMode(custom, "basic")).toBe(custom);
+    expect(withFmShape(custom, { depth: 500 })).toBe(custom);
   });
 });
 
