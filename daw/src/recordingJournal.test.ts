@@ -80,4 +80,35 @@ describe("recording checkpoint journal", () => {
     journal.finish();
     vi.useRealTimers();
   });
+
+  it("coalesces missed intervals while a checkpoint is slow and drains before Stop", async () => {
+    vi.useFakeTimers();
+    const releases: Array<() => void> = [];
+    const capture = vi.fn(async () => {
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return checkpoint("/recovery/take.wav");
+    });
+    const persist = vi.fn(async () => {});
+    const journal = createRecordingJournal({
+      intervalMs: 10,
+      checkpoint: capture,
+      persist,
+      reportError: vi.fn(),
+    });
+
+    journal.start(7);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(capture).toHaveBeenCalledOnce();
+
+    const stopped = journal.stop();
+    releases.shift()?.();
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(2));
+    releases.shift()?.();
+    await stopped;
+
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(persist).toHaveBeenCalledTimes(2);
+    journal.finish();
+    vi.useRealTimers();
+  });
 });
