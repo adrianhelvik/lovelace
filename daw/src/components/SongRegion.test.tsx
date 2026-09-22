@@ -38,6 +38,14 @@ describe("song region geometry", () => {
 });
 
 describe("SongRegion", () => {
+  it("offers a sound picker when the first song has no instruments", () => {
+    const onChooseSound = vi.fn();
+    render(() => <SongRegion song={song(0, 0)} instruments={[]} onChooseSound={onChooseSound} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Choose a sound" }));
+    expect(onChooseSound).toHaveBeenCalledOnce();
+  });
+
   it("shows every track and placement, and exposes actions", () => {
     const document = song(6, 9);
     const onOpen = vi.fn();

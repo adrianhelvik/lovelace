@@ -1,4 +1,4 @@
-import { For, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 
 interface Props {
   onClose: () => void;
@@ -176,41 +176,98 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
 ];
 
 export default function ShortcutsOverlay(props: Props): JSX.Element {
+  const [query, setQuery] = createSignal("");
+  const [category, setCategory] = createSignal<string | null>(null);
+  const visibleSections = createMemo(() => {
+    const terms = query().toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+    return SECTIONS.filter((section) => category() === null || category() === section.title)
+      .map((section) => ({
+        ...section,
+        items: section.items.filter(([keys, description]) =>
+          terms.every((term) => `${section.title} ${keys} ${description}`.toLocaleLowerCase().includes(term))),
+      }))
+      .filter((section) => section.items.length > 0);
+  });
+  const resultCount = createMemo(() => visibleSections().reduce((total, section) => total + section.items.length, 0));
+  let searchInput!: HTMLInputElement;
+  let dialog!: HTMLDivElement;
+  let previousFocus: HTMLElement | null = null;
+
   function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape" || e.key === "?") {
-      e.stopPropagation();
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
       props.onClose();
+    } else if (e.key === "Tab") {
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>("button, input"));
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last?.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first?.focus();
+      }
     }
   }
   onMount(() => {
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+    previousFocus = document.activeElement as HTMLElement | null;
+    searchInput.focus();
+    onCleanup(() => previousFocus?.isConnected && previousFocus.focus());
   });
 
   return (
     <div
       class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
-      onClick={props.onClose}
+      onPointerDown={(event) => { if (event.target === event.currentTarget) props.onClose(); }}
       role="dialog"
       aria-modal="true"
       aria-labelledby="shortcuts-title"
+      onKeyDown={onKeyDown}
     >
       <div
+        ref={dialog}
         class="w-full max-w-[760px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
       >
-        <header class="flex items-center px-5 py-3 border-b border-(--color-border) shrink-0">
-          <h2 id="shortcuts-title" class="text-sm font-semibold">Keyboard shortcuts</h2>
+        <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border) shrink-0">
+          <div>
+            <h2 id="shortcuts-title" class="text-sm font-semibold">Keyboard shortcuts</h2>
+            <p class="text-[11px] text-(--color-text-muted)">Find an action, then get back to your music.</p>
+          </div>
           <button
             class="ml-auto chip-button hover:chip-button-hover"
             onClick={props.onClose}
-            aria-label="close shortcuts (Esc)"
+            aria-label="Close shortcuts"
           >
-            Close
+            Close <kbd class="ml-2 text-[10px] text-(--color-text-muted)">Esc</kbd>
           </button>
         </header>
-        <div class="flex-1 min-h-0 overflow-y-auto p-5 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-5">
-          <For each={SECTIONS}>
+        <div class="shrink-0 border-b border-(--color-border) px-5 py-3">
+          <label for="shortcut-search" class="sr-only">Search shortcuts</label>
+          <input
+            ref={searchInput}
+            id="shortcut-search"
+            type="search"
+            value={query()}
+            onInput={(event) => setQuery(event.currentTarget.value)}
+            placeholder="Search actions or keys, e.g. quantize or Shift-Space"
+            class="w-full rounded-md border border-(--color-border-strong) bg-(--color-bg) px-3 py-2 text-xs text-(--color-text) outline-none placeholder:text-(--color-text-muted) focus:border-(--color-accent-bright)"
+          />
+          <div class="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Shortcut category">
+            <button class="rounded px-2.5 py-1 text-[11px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" classList={{ "bg-(--color-accent)/20 text-(--color-accent-bright)": category() === null, "text-(--color-text-dim) hover:bg-(--color-panel)": category() !== null }} aria-pressed={category() === null} onClick={() => setCategory(null)}>All</button>
+            <For each={SECTIONS}>{(section) => (
+              <button class="rounded px-2.5 py-1 text-[11px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" classList={{ "bg-(--color-accent)/20 text-(--color-accent-bright)": category() === section.title, "text-(--color-text-dim) hover:bg-(--color-panel)": category() !== section.title }} aria-pressed={category() === section.title} onClick={() => setCategory(section.title)}>{section.title}</button>
+            )}</For>
+          </div>
+        </div>
+        <div class="flex-1 min-h-0 overflow-y-auto p-5">
+          <p role="status" class="mb-4 text-[11px] text-(--color-text-muted)">{resultCount()} {resultCount() === 1 ? "shortcut" : "shortcuts"}</p>
+          <Show when={resultCount() === 0}>
+            <p class="rounded-md border border-(--color-border) bg-(--color-panel)/30 px-4 py-8 text-center text-xs text-(--color-text-dim)">No shortcuts match. Try a different action or key.</p>
+          </Show>
+          <div class="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2">
+          <For each={visibleSections()}>
             {(section) => (
               <div>
                 <h3 class="text-[11px] uppercase tracking-wider text-(--color-text-muted) mb-2">
@@ -219,9 +276,9 @@ export default function ShortcutsOverlay(props: Props): JSX.Element {
                 <dl class="space-y-1">
                   <For each={section.items}>
                     {([keys, desc]) => (
-                      <div class="flex items-baseline gap-3 text-xs">
-                        <dt class="shrink-0 w-44 font-mono text-(--color-text)">{keys}</dt>
-                        <dd class="text-(--color-text-dim)">{desc}</dd>
+                      <div class="flex flex-col gap-0.5 border-b border-(--color-border) py-1.5 text-xs last:border-b-0">
+                        <dt class="font-mono text-(--color-text)">{keys}</dt>
+                        <dd class="leading-relaxed text-(--color-text-dim)">{desc}</dd>
                       </div>
                     )}
                   </For>
@@ -229,6 +286,7 @@ export default function ShortcutsOverlay(props: Props): JSX.Element {
               </div>
             )}
           </For>
+          </div>
         </div>
       </div>
     </div>

@@ -89,10 +89,6 @@ function defaultPosition(index: number): CanvasPosition {
   return { x: 52 + (index % 4) * 236, y: 48 + Math.floor(index / 4) * 154 };
 }
 
-function phraseTitle(phrase: CanvasPhrase, index: number): string {
-  return phrase.name || phrase.source_name || `Phrase ${index + 1}`;
-}
-
 const CARD_DRAG_THRESHOLD = 3;
 function cardDragStarted(start: { x: number; y: number }, next: PointerEvent): boolean {
   return Math.abs(next.clientX - start.x) + Math.abs(next.clientY - start.y) > CARD_DRAG_THRESHOLD;
@@ -892,7 +888,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                 <footer class="flex h-8 shrink-0 items-center gap-2 border-t border-(--color-border) px-2"><button disabled={!props.onChoosePhraseSound || !phrase()} class="min-w-0 flex-1 truncate rounded px-1 text-left text-[10px] text-[#8ee7cc] disabled:opacity-60" aria-label={`Choose sound for ${label()}`} onClick={() => { if (phrase()) props.onChoosePhraseSound?.(phrase()!.id); }}>{sound()?.name ?? "Choose sound"}</button><button class="grid h-6 w-6 place-items-center rounded text-(--color-accent-bright) opacity-0 group-hover:opacity-100 focus:opacity-100" aria-label={`Audition ${label()}`} onClick={() => props.onAuditionPlacement?.(source)}><UiIcon name="play" size={12} /></button><span class="text-[9px] text-(--color-text-muted)">{Math.round(placement.clip.length_bars * placement.beats_per_bar * 10) / 10} beats</span></footer>
               </article>;
             }}</For>
-            <For each={songs()}>{(song) => <SongRegion song={{ ...song, canvas_position: songPosition(song) }} patterns={phrases()} instruments={instruments()} active={props.activeSongId === song.id} playing={props.auditioningSongId === song.id} playheadBars={props.songPositionBars?.[song.id]} onFocus={focusSongOnClick} onOpen={(id) => openSong(id)} onPlay={props.onAuditionSong} onRename={props.onRenameSong} onMove={(_id, event) => startSongMove(event, song)} onPlacementClick={source => { if (shouldOpenOccurrenceClick()) props.onEditSongPlacement?.(source.songId, source.trackId, source.clipId); }} onAuditionPlacement={source => props.onAuditionPlacement?.({ kind: "song", ...source })} onPlacementPointerDown={(source, event) => {
+            <For each={songs()}>{(song) => <SongRegion song={{ ...song, canvas_position: songPosition(song) }} patterns={phrases()} instruments={instruments()} active={props.activeSongId === song.id} playing={props.auditioningSongId === song.id} playheadBars={props.songPositionBars?.[song.id]} onFocus={focusSongOnClick} onOpen={(id) => openSong(id)} onPlay={props.onAuditionSong} onChooseSound={props.onAddInstrument} onRename={props.onRenameSong} onMove={(_id, event) => startSongMove(event, song)} onPlacementClick={source => { if (shouldOpenOccurrenceClick()) props.onEditSongPlacement?.(source.songId, source.trackId, source.clipId); }} onAuditionPlacement={source => props.onAuditionPlacement?.({ kind: "song", ...source })} onPlacementPointerDown={(source, event) => {
               setFocusedOccurrence({ kind: "song", ...source });
               const clip = song.tracks.find((track) => track.id === source.trackId)?.clips.find((item) => item.id === source.clipId);
               if (!clip) return;
