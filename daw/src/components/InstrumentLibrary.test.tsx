@@ -96,6 +96,28 @@ it("does not offer an audition control when playback is unavailable", () => {
   expect(screen.queryByText("Hear a sound before choosing it")).toBeNull();
 });
 
+it("moves directly from search to sounds and chooses a single match with Enter", () => {
+  const select = vi.fn();
+  const close = vi.fn();
+  render(() => <InstrumentLibrary currentExpression="" trackName="Library" trackColor="#fff"
+    onSelect={select} onClose={close} onTweakInstrument={() => {}} />);
+
+  const search = screen.getByRole("searchbox", { name: "Search presets" });
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Sub Sine" }));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Saw Bass" }));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(search);
+
+  fireEvent.input(search, { target: { value: "Velvet Lead" } });
+  expect(screen.getByRole("status").textContent).toContain("Enter to choose");
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(select).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it("closes on Escape without sending the key to the DAW", () => {
   const globalKey = vi.fn();
   window.addEventListener("keydown", globalKey);

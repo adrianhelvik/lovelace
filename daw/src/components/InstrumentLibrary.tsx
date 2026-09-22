@@ -36,6 +36,8 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   const [customOpen, setCustomOpen] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   let dragFrame: number | undefined;
+  let searchInput: HTMLInputElement | undefined;
+  let presetResults: HTMLDivElement | undefined;
 
   let cancelPointerDrag: (() => void) | undefined;
   let clearDragClick: (() => void) | undefined;
@@ -173,6 +175,38 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
     }
   }
 
+  function selectPreset(expression: string) {
+    props.onSelect(expression);
+    props.onClose();
+  }
+
+  function resultButtons() {
+    return [...(presetResults?.querySelectorAll<HTMLButtonElement>("[data-preset-choice]") ?? [])];
+  }
+
+  function onSearchKeyDown(event: KeyboardEvent) {
+    if (event.key === "ArrowDown") {
+      const first = resultButtons()[0];
+      if (first) {
+        event.preventDefault();
+        first.focus();
+      }
+    } else if (event.key === "Enter" && filtered().length === 1) {
+      event.preventDefault();
+      selectPreset(filtered()[0]!.expression);
+    }
+  }
+
+  function onPresetKeyDown(event: KeyboardEvent) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const buttons = resultButtons();
+    const index = buttons.indexOf(event.currentTarget as HTMLButtonElement);
+    if (index < 0) return;
+    event.preventDefault();
+    if (event.key === "ArrowUp" && index === 0) searchInput?.focus();
+    else buttons[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+  }
+
   return (
     <div
       class={props.embedded ? "min-h-0" : "absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"}
@@ -217,12 +251,14 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         <div class="px-4 py-2 flex items-center gap-2">
           <UiIcon name="search" size={15} class="text-(--color-text-muted)" />
           <input
+            ref={searchInput}
             type="search"
             aria-label="Search presets"
             placeholder="Search sounds by name or character"
             class="flex-1 h-8 px-2 text-sm bg-(--color-bg) border border-(--color-border) rounded outline-none focus:border-(--color-accent)"
             value={search()}
             onInput={(e) => setSearch(e.currentTarget.value)}
+            onKeyDown={onSearchKeyDown}
             autofocus
           />
         </div>
@@ -326,7 +362,10 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           </Show>
           <Show when={props.embedded !== "controls"}>
           <div class="mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-0.5 text-[11px] text-(--color-text-muted)">
-            <span role="status">{filtered().length} {filtered().length === 1 ? "sound" : "sounds"}</span>
+            <span role="status">
+              {filtered().length} {filtered().length === 1 ? "sound" : "sounds"}
+              <Show when={filtered().length === 1}> · Enter to choose</Show>
+            </span>
             <Show when={props.onAudition}>
               <span>Hear a sound before choosing it</span>
             </Show>
@@ -339,7 +378,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
               </div>
             }
           >
-            <div class="space-y-5">
+            <div ref={presetResults} class="space-y-5">
               <For each={presetGroups()}>{(group) => (
                 <section aria-label={`${group.category} sounds`}>
                   <h3 aria-label={`${group.category}, ${group.presets.length} sounds`} class="mb-2 flex items-baseline gap-2 px-0.5 text-[11px] font-semibold uppercase tracking-wider text-(--color-text-dim)">
@@ -355,6 +394,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                         return (
                           <li class="flex min-w-0 rounded-md border border-(--color-border) bg-(--color-bg) transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel)/55 focus-within:border-(--color-accent)">
                             <button
+                              data-preset-choice
                               aria-label={preset.name}
                               aria-description={preset.description}
                               class="group flex min-h-[76px] min-w-0 flex-1 items-start gap-3 rounded-l-md px-3 py-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
@@ -362,10 +402,8 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                                 "bg-(--color-accent)/10": isActive,
                                 "cursor-grab active:cursor-grabbing": !!props.onDropPresetAt,
                               }}
-                              onClick={() => {
-                                props.onSelect(preset.expression);
-                                props.onClose();
-                              }}
+                              onClick={() => selectPreset(preset.expression)}
+                              onKeyDown={onPresetKeyDown}
                               style={{ "touch-action": props.onDropPresetAt ? "none" : undefined }}
                               onPointerDown={(event) => startPresetPointer(event, preset.expression)}
                               draggable={!props.onDropPresetAt}
