@@ -77,7 +77,9 @@ import {
   type EffectAudition,
   prepareEffectAudition,
   preparePresetAudition,
+  prepareSharedPresetAudition,
   prepareStandalonePresetAudition,
+  sharedPresetContext,
 } from "./presetAudition";
 import {
   createLaceSourceDocument,
@@ -8912,8 +8914,20 @@ export default function App() {
                   currentExpression={s().instruments?.find((sound) => sound.id === sharedLibraryId())?.expression ?? "sine(@pitch)"}
                   trackName={s().instruments?.find((sound) => sound.id === sharedLibraryId())?.name ?? "Add shared sound"}
                   trackColor="var(--color-accent)"
+                  auditionSource={sharedLibraryId() === "new"
+                    ? "Reference · C4"
+                    : sharedPresetContext(s(), sharedLibraryId() as number,
+                      selectedPhraseId())?.materialLabel}
                   onAudition={isTauri()
-                    ? (expression) => { void playBrowserAudition(prepareStandalonePresetAudition(expression), 1); }
+                    ? (expression) => {
+                        if (sharedLibraryId() === "new") {
+                          void playBrowserAudition(prepareStandalonePresetAudition(expression), 1);
+                          return;
+                        }
+                        const audition = prepareSharedPresetAudition(s(),
+                          sharedLibraryId() as number, expression, selectedPhraseId());
+                        if (audition) void playBrowserAudition(audition, audition.trackId);
+                      }
                     : undefined}
                   onSelect={(expression) => { stopBrowserAudition(); chooseSharedInstrument(expression); }}
                   onTweakInstrument={(expression) => chooseSharedInstrument(expression, false)}

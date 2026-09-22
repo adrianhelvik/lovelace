@@ -17,12 +17,19 @@ export interface SoundAuditionContext {
   trackId: number;
   lengthBeats: number;
   label: string;
+  /** Whether the preview uses real phrase material rather than the C4 reference. */
+  hasMaterial: boolean;
+  materialLabel: string;
 }
 
 const REFERENCE_LENGTH_BEATS = 4;
 
 function playableNotes(clip: Clip, beatsPerBar: number) {
-  return effectiveClipNotes(clip, beatsPerBar).length > 0;
+  return effectiveClipNotes(clip, beatsPerBar).some((note) =>
+    Number.isInteger(note.pitch) && note.pitch >= 0 && note.pitch <= 127 &&
+    Number.isFinite(note.start_beats) && Number.isFinite(note.length_beats) &&
+    note.length_beats > 0,
+  );
 }
 
 function canonicalClip(session: Session, phraseId: number): Clip | undefined {
@@ -128,7 +135,8 @@ export function resolveSoundAuditionContext(
       drum_view: instrument.kind === "drums",
       clips: [{ ...clip!, length_bars: lengthBeats / beatsPerBar, loop_unit_beats: lengthBeats }],
     };
-    return { session: previewSession(session, track), trackId: track.id, lengthBeats, label };
+    return { session: previewSession(session, track), trackId: track.id, lengthBeats, label,
+      hasMaterial, materialLabel };
   }
 
   if (target.songId !== activeSongId) return null;
@@ -163,5 +171,6 @@ export function resolveSoundAuditionContext(
       ? undefined
       : Math.min(clip.loop_unit_beats, lengthBeats),
   }] };
-  return { session: previewSession(session, track), trackId: track.id, lengthBeats, label };
+  return { session: previewSession(session, track), trackId: track.id, lengthBeats, label,
+    hasMaterial: !!source, materialLabel: label };
 }

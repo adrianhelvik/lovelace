@@ -96,6 +96,14 @@ it("does not offer an audition control when playback is unavailable", () => {
   expect(screen.queryByText("Hear a sound before choosing it")).toBeNull();
 });
 
+it("names the phrase used to hear candidate presets", () => {
+  render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="Glass" trackColor="#fff"
+    auditionSource="Glass motif" onAudition={() => {}} onSelect={() => {}}
+    onClose={() => {}} onTweakInstrument={() => {}} />);
+
+  expect(screen.getByText("Hear with Glass motif before choosing")).toBeTruthy();
+});
+
 it("moves directly from search to sounds and chooses a single match with Enter", () => {
   const select = vi.fn();
   const close = vi.fn();

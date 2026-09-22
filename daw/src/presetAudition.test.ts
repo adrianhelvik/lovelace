@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { prepareEffectAudition, preparePresetAudition, prepareStandalonePresetAudition } from "./presetAudition";
+import { prepareEffectAudition, preparePresetAudition, prepareSharedPresetAudition, prepareStandalonePresetAudition, sharedPresetContext } from "./presetAudition";
 import type { Session } from "./types";
 
 const session: Session = {
@@ -33,6 +33,49 @@ const session: Session = {
 };
 
 describe("preset audition isolation", () => {
+  it("plays an existing shared sound's preferred phrase through a candidate voice", () => {
+    const shared: Session = {
+      ...session,
+      instruments: [{ id: 9, name: "Lead sound", expression: "sine(@pitch)", kind: "melodic" }],
+      patterns: [
+        { id: 20, name: "First idea", instrument_id: 9, length_beats: 2,
+          notes: [{ pitch: 64, start_beats: 0, length_beats: 1, velocity: 0.7 }] },
+        { id: 21, name: "Chosen melody", instrument_id: 9, length_beats: 4,
+          notes: [{ pitch: 74, start_beats: 0.5, length_beats: 1, velocity: 0.9 }] },
+      ],
+    };
+
+    const audition = prepareSharedPresetAudition(shared, 9, "drum_kit()", 21)!;
+    expect(sharedPresetContext(shared, 9, 21)?.materialLabel).toBe("Chosen melody");
+    expect(audition.trackId).toBe(3);
+    expect(audition.notes).toEqual(shared.patterns![1].notes);
+    expect(audition.maxBeats).toBe(4);
+    expect(audition.session.tracks.find(({ id }) => id === audition.trackId))
+      .toMatchObject({ instrument: "drum_kit()", drum_view: true });
+    expect(audition.session.tracks.some(({ id }) => id === 1)).toBe(false);
+    expect(shared.instruments![0].expression).toBe("sine(@pitch)");
+    expect(shared.tracks[0].instrument).toBe("sine(@pitch)");
+  });
+
+  it("uses another playable shared phrase before falling back to the standalone C4 note", () => {
+    const shared: Session = {
+      ...session,
+      instruments: [{ id: 9, name: "Lead sound", expression: "sine(@pitch)", kind: "melodic" }],
+      patterns: [
+        { id: 20, name: "Empty idea", instrument_id: 9, length_beats: 2, notes: [] },
+        { id: 21, name: "Usable idea", instrument_id: 9, length_beats: 3,
+          notes: [{ pitch: 72, start_beats: 0, length_beats: 1, velocity: 0.8 }] },
+      ],
+    };
+    expect(prepareSharedPresetAudition(shared, 9, "square(@pitch)", 20)?.notes[0].pitch).toBe(72);
+    shared.patterns = [shared.patterns![0]];
+    const fallback = prepareSharedPresetAudition(shared, 9, "square(@pitch)")!;
+    expect(fallback.trackId).toBe(1);
+    expect(fallback.notes).toEqual(prepareStandalonePresetAudition("square(@pitch)").notes);
+    expect(sharedPresetContext(shared, 9)?.materialLabel).toBe("Reference · C4");
+    expect(prepareSharedPresetAudition(shared, 999, "square(@pitch)")).toBeNull();
+  });
+
   it("auditions without a destination or song state and creates a fresh scratch voice", () => {
     const first = prepareStandalonePresetAudition("sine(@pitch)");
     first.session.tracks[0]!.muted = true;

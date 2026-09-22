@@ -21,6 +21,8 @@ interface Props {
   onTweakInstrument: (expr: string) => void;
   onClose: () => void;
   onAudition?: (expression: string) => void;
+  /** Musical material used by Hear; omitted by libraries without a known source. */
+  auditionSource?: string;
   /** A new shared sound has no current oscillator to shape yet. */
   isCreating?: boolean;
   /** Return true when the pointer drop was accepted and the library should close. */
@@ -367,7 +369,9 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
               <Show when={filtered().length === 1}> · Enter to choose</Show>
             </span>
             <Show when={props.onAudition}>
-              <span>Hear a sound before choosing it</span>
+              <span>{props.auditionSource
+                ? `Hear with ${props.auditionSource} before choosing`
+                : "Hear a sound before choosing it"}</span>
             </Show>
           </div>
           <Show

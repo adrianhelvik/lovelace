@@ -1,5 +1,6 @@
-import type { EffectSpec, Note, Session, Track } from "./types";
+import { effectiveClipNotes, type EffectSpec, type Note, type Session, type Track } from "./types";
 import { applyTrackEffects } from "./sessionEdit";
+import { resolveSoundAuditionContext, type SoundAuditionContext } from "./soundAuditionContext";
 
 export interface PresetAudition {
   kind: "notes";
@@ -7,6 +8,10 @@ export interface PresetAudition {
   notes: Note[];
   maxBeats: number;
   fallbackPitch: number;
+}
+
+export interface SharedPresetAudition extends PresetAudition {
+  trackId: number;
 }
 
 export interface AudioEffectAudition {
@@ -26,6 +31,59 @@ export function prepareStandalonePresetAudition(instrument: string): PresetAudit
     notes: [{ pitch: 60, start_beats: 0, length_beats: 1.5, velocity: 0.75 }],
     maxBeats: 4,
     fallbackPitch: 60,
+  };
+}
+
+/** A selected phrase wins when it belongs to this sound and can be played.
+ * Otherwise the first playable phrase for the sound is used. */
+export function sharedPresetContext(
+  session: Session,
+  instrumentId: number,
+  preferredPhraseId?: number | null,
+): SoundAuditionContext | null {
+  const selected = preferredPhraseId == null ? null : resolveSoundAuditionContext(
+    session, { kind: "shared", instrumentId, phraseId: preferredPhraseId }, null,
+  );
+  return selected?.hasMaterial ? selected : resolveSoundAuditionContext(
+    session, { kind: "shared", instrumentId }, null,
+  );
+}
+
+/** Use a shared sound's canonical phrase to compare candidate presets. The
+ * returned graph and note schedule are independent of the project session. */
+export function prepareSharedPresetAudition(
+  session: Session,
+  instrumentId: number,
+  instrument: string,
+  preferredPhraseId?: number | null,
+): SharedPresetAudition | null {
+  const context = sharedPresetContext(session, instrumentId, preferredPhraseId);
+  if (!context) return null;
+  const standalone = () => ({ ...prepareStandalonePresetAudition(instrument), trackId: 1 });
+  if (!context.hasMaterial) return standalone();
+
+  const track = context.session.tracks.find(({ id }) => id === context.trackId);
+  const clip = track?.clips[0];
+  if (!clip) return standalone();
+  const notes = effectiveClipNotes(clip, Math.max(1, session.time_signature[0]));
+  if (!notes.some((note) => !note.muted && Number.isInteger(note.pitch)
+    && note.pitch >= 0 && note.pitch <= 127 && Number.isFinite(note.start_beats)
+    && Number.isFinite(note.length_beats) && note.length_beats > 0)) {
+    return standalone();
+  }
+
+  return {
+    kind: "notes",
+    trackId: context.trackId,
+    session: {
+      ...context.session,
+      tracks: context.session.tracks.map((candidate) => candidate.id === context.trackId
+        ? { ...candidate, instrument, drum_view: instrument.trimStart().startsWith("drum_kit(") }
+        : candidate),
+    },
+    notes,
+    maxBeats: Math.min(8, Math.max(0.25, context.lengthBeats)),
+    fallbackPitch: notes[0]?.pitch ?? 60,
   };
 }
 
