@@ -6219,6 +6219,7 @@ export default function App() {
   }
 
   function dropSoundInSong(instrument: { id?: number; expression?: string }, songId: number, trackId?: number, startBars = 0, y?: number) {
+    let placement: { trackId: number; clipId: number } | undefined;
     workspace.editProject((project) => {
       const target = projectSongSession(project, songId);
       if (!target) return project;
@@ -6227,12 +6228,14 @@ export default function App() {
       if (!sound || !sound.session.instruments?.some((item) => item.id === sound.instrumentId)) return project;
       const phrase = createPhrase(sound.session, { instrumentId: sound.instrumentId, canvasPosition: { x: 52, y: Math.max(20, ...(sound.session.patterns ?? []).map((phrase) => (phrase.canvas_position?.y ?? 0) + 150)) } });
       const placed = placePhrase(phrase.session, phrase.phraseId, { trackId, startBars });
-      if (placed.clipId == null) return project;
+      if (placed.clipId == null || placed.trackId == null) return project;
+      placement = { trackId: placed.trackId, clipId: placed.clipId };
       const committed = commitSongSession(project, songId, placed.session);
       return y == null ? committed : { ...committed, songs: committed.songs.map((song) => song.id === songId
         ? { ...song, tracks: song.tracks.map((track) => ({ ...track, clips: track.clips.map((clip) => clip.id === placed.clipId ? { ...clip, canvas_y: y } : clip) })) }
         : song) };
     });
+    return placement;
   }
 
   function assignExpressionToPhrase(phraseId: number, expression: string) {

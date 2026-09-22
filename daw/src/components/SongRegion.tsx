@@ -23,12 +23,15 @@ export interface SongRegionProps {
   onRepeatPlacement?: (source: SongPlacementSource) => void;
   onSeek?: (songId: number, bars: number) => void;
   onChooseSound?: () => void;
+  onPlaceSound?: (instrumentId: number) => void;
 }
 
 export default function SongRegion(props: SongRegionProps): JSX.Element {
   const [renaming, setRenaming] = createSignal(false);
   const [name, setName] = createSignal("");
   const tracks = createMemo(() => props.song.tracks.filter(track => !track.is_group));
+  const firstSound = createMemo(() => props.instruments?.length === 1 && !props.patterns?.length && props.onPlaceSound
+    ? props.instruments[0] : undefined);
   const size = createMemo(() => songRegionSize(props.song));
   const bars = createMemo(() => songRegionVisibleBars(props.song));
   const patternFor = (id?: number) => props.patterns?.find(pattern => pattern.id === id);
@@ -64,9 +67,17 @@ export default function SongRegion(props: SongRegionProps): JSX.Element {
     </div>
     <div data-song-miniature={props.song.id} class="relative cursor-grab bg-[#101927] active:cursor-grabbing" style={{ height: `${size().height - SONG_REGION_HEADER_HEIGHT - SONG_REGION_RULER_HEIGHT}px`, "background-image": `repeating-linear-gradient(to right, transparent 0px, transparent ${SONG_REGION_PX_PER_BAR - 1}px, rgba(122,167,255,.07) ${SONG_REGION_PX_PER_BAR - 1}px, rgba(122,167,255,.07) ${SONG_REGION_PX_PER_BAR}px)`, "background-position-x": `${SONG_REGION_CONTENT_PADDING}px` }} onPointerDown={event => { if (!(event.target as Element).closest("[data-song-placement],button,input")) props.onMove?.(props.song.id, event); }} onClick={event => { if (!(event.target as Element).closest("[data-song-placement],button,input")) props.onFocus?.(props.song.id); }}>
       <Show when={tracks().every(track => track.clips.length === 0)}>
-        <div class="absolute inset-4 grid place-items-center rounded-lg border border-dashed border-[#7aa7ff]/25 px-4 text-center">
-          <Show when={props.instruments?.length === 0 && props.onChooseSound} fallback={<span class="pointer-events-none text-[11px] text-(--color-text-muted)">Drag a melody or sound here to build this song</span>}>
-            <div class="flex flex-col items-center gap-2">
+        <div class="absolute inset-4 flex items-center rounded-lg border border-dashed border-[#7aa7ff]/25 px-8 text-left">
+          <Show when={props.instruments?.length === 0 && props.onChooseSound} fallback={
+            <Show when={firstSound()} fallback={<span class="pointer-events-none text-[11px] text-(--color-text-muted)">Drag a melody or sound here to build this song</span>}>
+              {(sound) => <div class="flex flex-col items-start gap-2">
+                <span class="text-xs font-medium text-(--color-text-dim)">Your sound is ready</span>
+                <button class="rounded-md border border-(--color-accent)/60 bg-(--color-accent)/15 px-3 py-1.5 text-xs font-semibold text-(--color-accent-bright) hover:bg-(--color-accent)/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" onClick={() => props.onPlaceSound?.(sound().id)}>Start melody with {sound().name}</button>
+                <span class="text-[10px] text-(--color-text-muted)">Creates a clip at bar 1 and opens the piano roll</span>
+              </div>}
+            </Show>
+          }>
+            <div class="flex flex-col items-start gap-2">
               <span class="text-xs font-medium text-(--color-text-dim)">Start with a sound</span>
               <button class="rounded-md border border-(--color-accent)/60 bg-(--color-accent)/15 px-3 py-1.5 text-xs font-semibold text-(--color-accent-bright) hover:bg-(--color-accent)/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" onClick={() => props.onChooseSound?.()}>Choose a sound</button>
               <span class="text-[10px] text-(--color-text-muted)">Then sketch a melody and place it here</span>

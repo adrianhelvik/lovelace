@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDocument, Session } from "../types";
 import { closeContextMenu, contextMenu } from "../contextMenu";
@@ -50,6 +50,21 @@ function setup(overrides: Partial<PhraseCanvasProps> = {}) {
 afterEach(() => { cleanup(); closeContextMenu(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("PhraseCanvas occurrences and regions", () => {
+  it("places the first sound in a song and opens the created melody", () => {
+    const { session, project } = fixture();
+    session.patterns = [];
+    project.patterns = [];
+    project.loose_placements = [];
+    project.songs[0]!.tracks = [];
+    const drop = vi.fn(() => ({ trackId: 12, clipId: 44 }));
+    const edit = vi.fn();
+    setup({ session, project, onDropInstrumentInSong: drop, onEditSongPlacement: edit });
+
+    fireEvent.click(screen.getByRole("button", { name: "Start melody with Soft Pulse" }));
+    expect(drop).toHaveBeenCalledWith({ id: 2 }, 1);
+    expect(edit).toHaveBeenCalledWith(1, 12, 44);
+  });
+
   it("renders one loose occurrence and a full song region without a definition card", () => {
     const { canvas } = setup();
     expect(canvas.querySelectorAll("[data-loose-placement]")).toHaveLength(1);

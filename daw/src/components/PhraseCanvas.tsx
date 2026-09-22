@@ -74,7 +74,7 @@ export interface PhraseCanvasProps {
   viewResetKey?: string | number;
   onViewChange?: (view: CanvasView) => void;
   onPlacePhraseInSong?: (phraseId: number, songId: number, trackId?: number, startBars?: number, y?: number) => void;
-  onDropInstrumentInSong?: (instrument: { id?: number; expression?: string }, songId: number, trackId?: number, startBars?: number, y?: number) => void;
+  onDropInstrumentInSong?: (instrument: { id?: number; expression?: string }, songId: number, trackId?: number, startBars?: number, y?: number) => { trackId: number; clipId: number } | undefined;
   onAuditionSong?: (songId: number) => void;
   auditioningSongId?: number | null;
   songPositionBars?: Readonly<Record<number, number>>;
@@ -179,6 +179,10 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   const [focusedOccurrence, setFocusedOccurrence] = createSignal<PlacementSource | null>(null);
   const phraseById = createMemo(() => new Map(phrases().map((phrase) => [phrase.id, phrase])));
   const songs = () => props.project?.songs ?? [];
+  function placeSoundAndEdit(instrumentId: number, songId: number) {
+    const placement = props.onDropInstrumentInSong?.({ id: instrumentId }, songId);
+    if (placement) props.onEditSongPlacement?.(songId, placement.trackId, placement.clipId);
+  }
   function focusSongRegion(id: number) {
     props.onFocusSong?.(id);
     const song = songs().find((item) => item.id === id);
@@ -888,7 +892,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                 <footer class="flex h-8 shrink-0 items-center gap-2 border-t border-(--color-border) px-2"><button disabled={!props.onChoosePhraseSound || !phrase()} class="min-w-0 flex-1 truncate rounded px-1 text-left text-[10px] text-[#8ee7cc] disabled:opacity-60" aria-label={`Choose sound for ${label()}`} onClick={() => { if (phrase()) props.onChoosePhraseSound?.(phrase()!.id); }}>{sound()?.name ?? "Choose sound"}</button><button class="grid h-6 w-6 place-items-center rounded text-(--color-accent-bright) opacity-0 group-hover:opacity-100 focus:opacity-100" aria-label={`Audition ${label()}`} onClick={() => props.onAuditionPlacement?.(source)}><UiIcon name="play" size={12} /></button><span class="text-[9px] text-(--color-text-muted)">{Math.round(placement.clip.length_bars * placement.beats_per_bar * 10) / 10} beats</span></footer>
               </article>;
             }}</For>
-            <For each={songs()}>{(song) => <SongRegion song={{ ...song, canvas_position: songPosition(song) }} patterns={phrases()} instruments={instruments()} active={props.activeSongId === song.id} playing={props.auditioningSongId === song.id} playheadBars={props.songPositionBars?.[song.id]} onFocus={focusSongOnClick} onOpen={(id) => openSong(id)} onPlay={props.onAuditionSong} onChooseSound={props.onAddInstrument} onRename={props.onRenameSong} onMove={(_id, event) => startSongMove(event, song)} onPlacementClick={source => { if (shouldOpenOccurrenceClick()) props.onEditSongPlacement?.(source.songId, source.trackId, source.clipId); }} onAuditionPlacement={source => props.onAuditionPlacement?.({ kind: "song", ...source })} onPlacementPointerDown={(source, event) => {
+            <For each={songs()}>{(song) => <SongRegion song={{ ...song, canvas_position: songPosition(song) }} patterns={phrases()} instruments={instruments()} active={props.activeSongId === song.id} playing={props.auditioningSongId === song.id} playheadBars={props.songPositionBars?.[song.id]} onFocus={focusSongOnClick} onOpen={(id) => openSong(id)} onPlay={props.onAuditionSong} onChooseSound={props.onAddInstrument} onPlaceSound={props.onDropInstrumentInSong ? (instrumentId) => placeSoundAndEdit(instrumentId, song.id) : undefined} onRename={props.onRenameSong} onMove={(_id, event) => startSongMove(event, song)} onPlacementClick={source => { if (shouldOpenOccurrenceClick()) props.onEditSongPlacement?.(source.songId, source.trackId, source.clipId); }} onAuditionPlacement={source => props.onAuditionPlacement?.({ kind: "song", ...source })} onPlacementPointerDown={(source, event) => {
               setFocusedOccurrence({ kind: "song", ...source });
               const clip = song.tracks.find((track) => track.id === source.trackId)?.clips.find((item) => item.id === source.clipId);
               if (!clip) return;

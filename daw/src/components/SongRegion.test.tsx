@@ -46,6 +46,15 @@ describe("SongRegion", () => {
     expect(onChooseSound).toHaveBeenCalledOnce();
   });
 
+  it("offers to place the first sound when the song has no melodies", () => {
+    const onPlaceSound = vi.fn();
+    render(() => <SongRegion song={song(0, 0)} patterns={[]} instruments={[{ id: 7, name: "Electric Piano", expression: "sine()", kind: "melodic" }]} onPlaceSound={onPlaceSound} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Start melody with Electric Piano" }));
+    expect(onPlaceSound).toHaveBeenCalledWith(7);
+    expect(screen.queryByRole("button", { name: "Choose a sound" })).toBeNull();
+  });
+
   it("shows every track and placement, and exposes actions", () => {
     const document = song(6, 9);
     const onOpen = vi.fn();
