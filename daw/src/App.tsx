@@ -5,7 +5,8 @@ import SoundAssignmentPanel from "./components/SoundAssignmentPanel";
 import PhraseUsagePanel from "./components/PhraseUsagePanel";
 import { resolvePlaybackTarget, type PlaybackTarget } from "./playbackTarget";
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, untrack } from "solid-js";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, ProjectDocument, Session, TempoChange, Track, WavPeaks } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
@@ -897,7 +898,6 @@ export default function App() {
 
   let midiUnlisten: (() => void) | null = null;
   onMount(async () => {
-    const { listen } = await import("@tauri-apps/api/event");
     try {
       midiUnlisten = await listen<MidiEvent>("midi://event", (e) =>
         handleMidiEvent(e.payload),
@@ -1599,7 +1599,6 @@ export default function App() {
   // destination before asynchronous parsing begins. The captured project
   // identity prevents a slow file read from mutating a newly opened project.
   onMount(async () => {
-    const { listen } = await import("@tauri-apps/api/event");
     let unlisten: (() => void) | null = null;
     try {
       unlisten = await listen<{ paths: string[]; position: { x: number; y: number } }>(
@@ -1629,7 +1628,6 @@ export default function App() {
             const fileDestination = staggerCanvasDestination(destination, fileIndex);
             try {
               if (/\.midi?$/i.test(path)) {
-                const { invoke } = await import("@tauri-apps/api/core");
                 const parsed = await invoke<Session>("import_midi", { path });
                 if (workspace.project() !== captured) { showToast("The project changed while MIDI was opening. Drop it again.", "warn"); return; }
                 let importedPhraseIds: number[] = [];
