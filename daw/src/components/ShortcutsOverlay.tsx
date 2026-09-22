@@ -264,7 +264,10 @@ export default function ShortcutsOverlay(props: Props): JSX.Element {
         <div class="flex-1 min-h-0 overflow-y-auto p-5">
           <p role="status" class="mb-4 text-[11px] text-(--color-text-muted)">{resultCount()} {resultCount() === 1 ? "shortcut" : "shortcuts"}</p>
           <Show when={resultCount() === 0}>
-            <p class="rounded-md border border-(--color-border) bg-(--color-panel)/30 px-4 py-8 text-center text-xs text-(--color-text-dim)">No shortcuts match. Try a different action or key.</p>
+            <div class="rounded-md border border-(--color-border) bg-(--color-panel)/30 px-4 py-8 text-center text-xs text-(--color-text-dim)">
+              <p>No shortcuts match. Try a different action or key.</p>
+              <button class="mt-3 rounded border border-(--color-border-strong) px-3 py-1.5 text-(--color-text) hover:bg-(--color-panel) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" onClick={() => { setQuery(""); setCategory(null); searchInput.focus(); }}>Clear search and filter</button>
+            </div>
           </Show>
           <div class="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2">
           <For each={visibleSections()}>

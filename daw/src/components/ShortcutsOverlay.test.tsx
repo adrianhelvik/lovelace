@@ -20,7 +20,9 @@ describe("keyboard shortcut guide", () => {
 
     await fireEvent.input(search, { target: { value: "Shift-Space" } });
     expect(screen.getByText("No shortcuts match. Try a different action or key.")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "All" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Clear search and filter" }));
+    expect((search as HTMLInputElement).value).toBe("");
+    expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
     expect(within(screen.getByRole("dialog")).getByText("Shift-Space")).toBeTruthy();
     view.unmount();
   });
