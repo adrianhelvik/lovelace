@@ -11,6 +11,8 @@
 // arg like `cutoff`, an oscillator it doesn't model) just yields `null` and the
 // caller draws nothing, never a wrong picture.
 
+import { readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
+
 // ── expression parsing ────────────────────────────────────────────────────
 
 /** Split a comma list, respecting nested ()/[]/{} (so `lpf(1000, 0.5)` passed
@@ -512,6 +514,20 @@ export function withEnvelope(expr: string, env: Envelope): string {
   return next;
 }
 
+/** Add a conventional amp envelope after the source and its first filter.
+ *  Placing it before downstream effects lets delay and reverb tails ring out. */
+export function withDefaultEnvelope(expr: string): string {
+  const { sourceExpression, effects } = readSoundExpressionEffects(expr);
+  const calls = parseChain(sourceExpression);
+  if (!calls.length || calls.some((call) => call.fn === "adsr" || call.fn === "ar")) return expr;
+  const filter = calls.find((call) => FILTER_KINDS.has(call.fn));
+  const preceding = locateCall(sourceExpression, filter?.fn ?? calls[0].fn);
+  if (!preceding) return expr;
+  const at = preceding.close + 1;
+  const source = `${sourceExpression.slice(0, at)} -> adsr(0.005, 0.1, 0.7, 0.2)${sourceExpression.slice(at)}`;
+  return effects.length ? writeSoundExpressionEffects(source, effects) : source;
+}
+
 // ── filter response ──────────────────────────────────────────────────────
 
 export type FilterKind = "lpf" | "hpf" | "bpf" | "ladder";
@@ -599,6 +615,18 @@ export function extractFilter(expr: string): Filter | null {
     };
   }
   return null;
+}
+
+/** Introduce a gentle low-pass stage while preserving the rest of the chain.
+ *  An existing filter, including one with modulated parameters, wins. */
+export function withDefaultFilter(expr: string): string {
+  const { sourceExpression, effects } = readSoundExpressionEffects(expr);
+  const calls = parseChain(sourceExpression);
+  if (!calls.length || calls.some((call) => FILTER_KINDS.has(call.fn))) return expr;
+  const oscillator = locateCall(sourceExpression, calls[0].fn);
+  if (!oscillator) return expr;
+  const source = `${sourceExpression.slice(0, oscillator.close + 1)} -> lpf(4000, 0.2)${sourceExpression.slice(oscillator.close + 1)}`;
+  return effects.length ? writeSoundExpressionEffects(source, effects) : source;
 }
 
 /** Switch the first lpf-family filter between fixed / velocity-tracking /

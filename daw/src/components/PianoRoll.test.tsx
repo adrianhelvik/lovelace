@@ -56,7 +56,7 @@ function renderRoll(initial: Clip, options: {
   onOpenSound?: () => void;
   onOpenSoundEffects?: () => void;
   onOpenLaneEffects?: () => void;
-  instrument?: string;
+  instrument?: string | (() => string);
   soundName?: string;
   soundUsageCount?: number;
   onTweakInstrument?: (expression: string) => void;
@@ -92,7 +92,7 @@ function renderRoll(initial: Clip, options: {
       onOpenSound={options.onOpenSound}
       onOpenSoundEffects={options.onOpenSoundEffects}
       onOpenLaneEffects={options.onOpenLaneEffects}
-      instrument={options.instrument}
+      instrument={typeof options.instrument === "function" ? options.instrument() : options.instrument}
       soundName={options.soundName}
       soundUsageCount={options.soundUsageCount}
       onTweakInstrument={options.onTweakInstrument}
@@ -395,13 +395,14 @@ describe("PianoRoll pointer gestures", () => {
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, {
       soundName: "Warm Saw", onOpenSound, onOpenSoundEffects, onOpenLaneEffects, onTweakInstrument: vi.fn(),
     });
-    await fireEvent.click(screen.getByRole("button", { name: "Edit instrument Warm Saw" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Shape Warm Saw" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Open full sound editor" }));
     await fireEvent.click(screen.getByRole("button", { name: "Edit sound effects for Warm Saw" }));
     await fireEvent.click(screen.getByRole("button", { name: "Open lane effects" }));
     expect(onOpenSound).toHaveBeenCalledOnce();
     expect(onOpenSoundEffects).toHaveBeenCalledOnce();
     expect(onOpenLaneEffects).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("button", { name: "Sound controls" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Shape Warm Saw" })).toBeTruthy();
   });
 
   it("shows shared sound identity before sculpting and offers a private variation", async () => {
@@ -413,11 +414,46 @@ describe("PianoRoll pointer gestures", () => {
       onTweakInstrument: vi.fn(),
       onMakeSoundPrivate: makePrivate,
     });
-    await fireEvent.click(screen.getByRole("button", { name: "Sound controls" }));
-    expect(screen.getByText("Warm Saw")).toBeTruthy();
-    expect(screen.getByText("Shared · 3 phrases")).toBeTruthy();
+    expect(screen.getByText("Shared · 3")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Shape Warm Saw" }));
+    expect(screen.getAllByText("Warm Saw").length).toBeGreaterThan(0);
+    expect(screen.getByText("Changes affect 3 phrases")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Make private variation of Warm Saw" }));
     expect(makePrivate).toHaveBeenCalledOnce();
+  });
+
+  it("changes a bare saw to sine directly and offers envelope and filter shaping in the roll", async () => {
+    const [instrument, setInstrument] = createSignal("saw(@pitch)");
+    const tweak = vi.fn(setInstrument);
+    renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, {
+      instrument, soundName: "Custom sound", soundUsageCount: 2,
+      onOpenSound: vi.fn(), onTweakInstrument: tweak,
+    });
+    expect(screen.getByText("Shared · 2")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Use sine waveform" }));
+    expect(tweak).toHaveBeenCalledWith("sine(@pitch)");
+    expect(screen.getByRole("button", { name: "Use sine waveform" }).getAttribute("aria-pressed")).toBe("true");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Shape Custom sound" }));
+    expect(screen.getByRole("button", { name: "Add envelope" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add filter" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Add envelope" }));
+    expect(tweak).toHaveBeenCalledWith("sine(@pitch) -> adsr(0.005, 0.1, 0.7, 0.2)");
+    await fireEvent.click(screen.getByRole("button", { name: "Add filter" }));
+    expect(tweak).toHaveBeenCalledWith("sine(@pitch) -> lpf(4000, 0.2) -> adsr(0.005, 0.1, 0.7, 0.2)");
+    expect(screen.queryByRole("button", { name: "Add envelope" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add filter" })).toBeNull();
+  });
+
+  it("keeps managed effects when shaping a phrase sound in place", async () => {
+    const tweak = vi.fn();
+    renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, {
+      instrument: "saw(@pitch) /* lovelace:sound-effects */ -> saturate(0.4)",
+      soundName: "Bass", onOpenSound: vi.fn(), onTweakInstrument: tweak,
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Shape Bass" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Add filter" }));
+    expect(tweak).toHaveBeenCalledWith("saw(@pitch) -> lpf(4000, 0.2) /* lovelace:sound-effects */ -> saturate(0.4)");
   });
 
   it("opens timeline motion directly from the gesture dock", async () => {

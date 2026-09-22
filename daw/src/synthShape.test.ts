@@ -16,6 +16,8 @@ import {
   extractOscType,
   firstOscFn,
   withOscType,
+  withDefaultEnvelope,
+  withDefaultFilter,
   waveformPath,
   withFilterMode,
   withFilterKeyTracking,
@@ -63,6 +65,35 @@ describe("oscillator swapping", () => {
       expect(d.startsWith("M")).toBe(true);
       expect(d.length).toBeGreaterThan(5);
     }
+  });
+});
+
+describe("adding shaping stages", () => {
+  it("gives a bare oscillator editable envelope and filter stages", () => {
+    expect(withDefaultEnvelope("saw(@pitch)")).toBe("saw(@pitch) -> adsr(0.005, 0.1, 0.7, 0.2)");
+    expect(withDefaultFilter("saw(@pitch)")).toBe("saw(@pitch) -> lpf(4000, 0.2)");
+  });
+
+  it("preserves downstream stages and never duplicates existing shaping", () => {
+    const expr = "sine(@pitch) -> drive(0.3) -> delay(0.25, 0.2)";
+    expect(withDefaultEnvelope(expr)).toBe("sine(@pitch) -> adsr(0.005, 0.1, 0.7, 0.2) -> drive(0.3) -> delay(0.25, 0.2)");
+    expect(withDefaultEnvelope("sine(@pitch) -> lpf(2000, 0.2) -> delay(0.25, 0.2)"))
+      .toBe("sine(@pitch) -> lpf(2000, 0.2) -> adsr(0.005, 0.1, 0.7, 0.2) -> delay(0.25, 0.2)");
+    expect(withDefaultFilter(expr)).toBe("sine(@pitch) -> lpf(4000, 0.2) -> drive(0.3) -> delay(0.25, 0.2)");
+    expect(withDefaultEnvelope("saw(@pitch) -> ar(0.01, 0.2)")).toBe("saw(@pitch) -> ar(0.01, 0.2)");
+    expect(withDefaultFilter("saw(@pitch) -> lpf_env(300, 2400, 0.8)")).toBe("saw(@pitch) -> lpf_env(300, 2400, 0.8)");
+  });
+
+  it("adds shaping before managed sound effects and keeps the rack readable", async () => {
+    const { readSoundExpressionEffects } = await import("./soundExpressionEffects");
+    const marked = "saw(@pitch) /* lovelace:sound-effects */ -> saturate(0.4)";
+    for (const shaped of [withDefaultEnvelope(marked), withDefaultFilter(marked)]) {
+      const parts = readSoundExpressionEffects(shaped);
+      expect(parts.effects).toEqual([{ kind: "saturate", params: [0.4] }]);
+      expect(shaped.indexOf("/* lovelace:sound-effects */")).toBeGreaterThan(shaped.indexOf("saw(@pitch)"));
+    }
+    expect(withDefaultEnvelope(marked)).toContain("-> adsr(0.005, 0.1, 0.7, 0.2) /* lovelace:sound-effects */");
+    expect(withDefaultFilter(marked)).toContain("-> lpf(4000, 0.2) /* lovelace:sound-effects */");
   });
 });
 

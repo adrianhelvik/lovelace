@@ -54,6 +54,8 @@ import {
   pitchForTypingKey,
 } from "../midiTyping";
 import SynthShape from "./SynthShape";
+import { BASIC_WAVES, firstOscFn, withOscType } from "../synthShape";
+import { readSoundExpressionEffects, replaceSoundExpressionSource } from "../soundExpressionEffects";
 import NoteExpressionInspector, { type NoteGestureKind } from "./NoteExpressionInspector";
 import NoteGestureLane from "./NoteGestureLane";
 import { expressionValueAt, readNoteExpressions } from "../noteExpression";
@@ -2942,51 +2944,95 @@ export default function PianoRoll(props: Props): JSX.Element {
               ))}
             </select>
           </label>
-          <Show when={props.onOpenSound}>
-            <div class="flex min-w-0 items-center gap-0.5 rounded-md border border-(--color-border) bg-(--color-surface)">
-              <button class="flex h-8 max-w-36 items-center gap-1.5 rounded-l-md px-2 text-xs text-(--color-text) hover:bg-white/7"
-                aria-label={`Edit instrument ${props.soundName ?? "sound"}`} title="Edit instrument and shared sound effects" onClick={() => props.onOpenSound?.()}>
-                <UiIcon name="sound" size={14} /><span class="truncate">{props.soundName ?? "Sound"}</span>
-              </button>
-              <button class="icon-button" aria-label={`Edit sound effects for ${props.soundName ?? "sound"}`} title="Sound effects · follows this instrument everywhere" onClick={() => props.onOpenSoundEffects?.()}><UiIcon name="effects" size={14} /></button>
+          <Show when={props.onOpenSound || props.onTweakInstrument}>
+            <div class="relative flex min-w-0 items-center gap-0.5 rounded-md border border-(--color-border) bg-(--color-surface)">
+              <Show when={props.onTweakInstrument}>
+                <button
+                  class="flex h-8 max-w-36 shrink-0 items-center gap-1.5 rounded-l-md px-2 text-xs text-(--color-text) hover:bg-white/7"
+                  classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": soundOpen() }}
+                  onClick={() => {
+                    setSoundOpen((open) => !open);
+                    closeHeaderMenus();
+                  }}
+                  aria-label={`Shape ${props.soundName ?? "sound"}`}
+                  aria-expanded={soundOpen()}
+                  title="Shape waveform, envelope, and filter"
+                >
+                  <UiIcon name="sound" size={14} />
+                  <span class="truncate">{props.soundName ?? "Sound"}</span>
+                  <span aria-hidden="true" class="text-(--color-text-muted)">⌄</span>
+                </button>
+              </Show>
+              <Show when={(props.soundUsageCount ?? 0) > 1}>
+                <span class="shrink-0 px-1 text-[9px] text-(--color-text-muted)" title={`Sound changes affect ${props.soundUsageCount} phrases`}>Shared · {props.soundUsageCount}</span>
+              </Show>
+              <Show when={!props.onTweakInstrument && props.onOpenSound}>
+                <button class="flex h-8 max-w-36 items-center gap-1.5 rounded-l-md px-2 text-xs text-(--color-text) hover:bg-white/7"
+                  aria-label={`Edit instrument ${props.soundName ?? "sound"}`} onClick={() => props.onOpenSound?.()}>
+                  <UiIcon name="sound" size={14} /><span class="truncate">{props.soundName ?? "Sound"}</span>
+                </button>
+              </Show>
+              <Show when={props.onTweakInstrument && firstOscFn(props.instrument ?? "")}>
+                <div class="hidden min-[1200px]:flex items-center gap-px border-l border-(--color-border) px-1" role="group" aria-label="Waveform">
+                  <For each={BASIC_WAVES}>
+                    {(wave) => (
+                      <button
+                        class="rounded px-1.5 py-1 text-[9px] font-medium capitalize hover:bg-white/7"
+                        classList={{ "bg-(--color-accent)/25 text-(--color-accent-bright)": firstOscFn(props.instrument ?? "") === wave, "text-(--color-text-muted)": firstOscFn(props.instrument ?? "") !== wave }}
+                        aria-label={`Use ${wave} waveform`}
+                        aria-pressed={firstOscFn(props.instrument ?? "") === wave}
+                        title={`${wave} waveform${(props.soundUsageCount ?? 0) > 1 ? ` · shared by ${props.soundUsageCount} phrases` : ""}`}
+                        onClick={() => props.onTweakInstrument?.(withOscType(props.instrument ?? "", wave))}
+                      >{wave}</button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show when={props.onTweakInstrument}>
+                <Show when={soundOpen()}>
+                  <div
+                    role="dialog"
+                    aria-label={`Shape ${props.soundName ?? "sound"}`}
+                    class="absolute top-full left-0 mt-1 z-30 max-h-[min(30rem,calc(100dvh-25rem))] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain bg-(--color-surface) border border-(--color-border-strong) rounded-lg shadow-2xl p-3"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Escape") setSoundOpen(false);
+                    }}
+                  >
+                    <div class="mb-2 flex min-w-48 items-center gap-2">
+                      <div class="min-w-0 flex-1">
+                        <div class="truncate text-[11px] font-medium text-(--color-text)">
+                          {props.soundName ?? (props.instrument ? "Sound" : "No sculptable sound")}
+                        </div>
+                        <Show when={props.soundUsageCount != null}>
+                          <div class="text-[9px] text-(--color-text-muted)">Changes affect {props.soundUsageCount} {props.soundUsageCount === 1 ? "phrase" : "phrases"}</div>
+                        </Show>
+                      </div>
+                      <Show when={(props.soundUsageCount ?? 0) > 1 && props.onMakeSoundPrivate}>
+                        <button class="rounded border border-(--color-border) px-2 py-1 text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" aria-label={`Make private variation of ${props.soundName ?? "sound"}`} title="Make a private sound for this phrase" onClick={() => props.onMakeSoundPrivate?.()}>Make private</button>
+                      </Show>
+                    </div>
+                    <p class="mb-2 text-[10px] text-(--color-text-muted)">Drag the envelope points or filter curve to shape the sound.</p>
+                    <SynthShape
+                      expression={readSoundExpressionEffects(props.instrument ?? "").sourceExpression}
+                      onChange={(source) => props.onTweakInstrument?.(replaceSoundExpressionSource(props.instrument ?? "", source))}
+                    />
+                    <Show when={props.onOpenSound}>
+                      <button class="w-full rounded border border-(--color-border) px-2 py-1 text-left text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" onClick={() => { setSoundOpen(false); props.onOpenSound?.(); }}>
+                        Open full sound editor
+                      </button>
+                    </Show>
+                  </div>
+                </Show>
+              </Show>
+              <Show when={props.onOpenSoundEffects}>
+                <button class="icon-button" aria-label={`Edit sound effects for ${props.soundName ?? "sound"}`} title="Sound effects · follows this instrument everywhere" onClick={() => props.onOpenSoundEffects?.()}><UiIcon name="effects" size={14} /></button>
+              </Show>
             </div>
           </Show>
           <Show when={props.onOpenLaneEffects}>
             <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-white/7" aria-label="Open lane effects" title="Lane effects · only this song lane" onClick={() => props.onOpenLaneEffects?.()}><UiIcon name="mixer" size={13} />Lane FX</button>
-          </Show>
-          <Show when={props.onTweakInstrument && !props.onOpenSound}>
-            <div class="relative shrink-0">
-              <button
-                class="icon-button"
-                classList={{ "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": soundOpen() }}
-                onClick={() => setSoundOpen((v) => !v)}
-                aria-label="Sound controls"
-                title="Sound controls"
-              >
-                <UiIcon name="sound" size={16} />
-              </button>
-              <Show when={soundOpen()}>
-                <div
-                  class="absolute top-full right-0 mt-1 z-30 bg-(--color-surface) border border-(--color-border-strong) rounded-lg shadow-2xl p-3"
-                  onPointerDown={(e) => e.stopPropagation()}
-                >
-                  <div class="mb-2 flex min-w-48 items-center gap-2">
-                    <div class="min-w-0 flex-1">
-                      <div class="truncate text-[11px] font-medium text-(--color-text)">
-                        {props.soundName ?? (props.instrument ? "Sound" : "No sculptable sound")}
-                      </div>
-                      <Show when={props.soundUsageCount != null}>
-                        <div class="text-[9px] text-(--color-text-muted)">Shared · {props.soundUsageCount} {props.soundUsageCount === 1 ? "phrase" : "phrases"}</div>
-                      </Show>
-                    </div>
-                    <Show when={(props.soundUsageCount ?? 0) > 1 && props.onMakeSoundPrivate}>
-                      <button class="icon-button" aria-label={`Make private variation of ${props.soundName ?? "sound"}`} title="Make a private sound for this phrase" onClick={() => props.onMakeSoundPrivate?.()}><UiIcon name="duplicate" size={13} /></button>
-                    </Show>
-                  </div>
-                  <SynthShape expression={props.instrument ?? ""} onChange={props.onTweakInstrument} />
-                </div>
-              </Show>
-            </div>
           </Show>
           <div class="relative shrink-0">
             <button

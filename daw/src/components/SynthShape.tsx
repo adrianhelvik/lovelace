@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import {
+  parseChain,
   extractEnvelope,
   extractFilter,
   envelopePath,
@@ -9,6 +10,8 @@ import {
   xToFreq,
   withChainArg,
   withEnvelope,
+  withDefaultEnvelope,
+  withDefaultFilter,
   withFilterMode,
   withFilterKeyTracking,
   firstOscFn,
@@ -25,6 +28,7 @@ import {
   type Envelope,
 } from "../synthShape";
 import { pickSampleFile } from "../project";
+import { readSoundExpressionEffects } from "../soundExpressionEffects";
 
 interface Props {
   /** The instrument / synth-out expression to visualize. */
@@ -46,6 +50,9 @@ export default function SynthShape(props: Props): JSX.Element {
   const filter = createMemo(() => extractFilter(props.expression));
   const osc = createMemo(() => firstOscFn(props.expression));
   const morph = createMemo(() => extractMorph(props.expression));
+  const sourceCalls = createMemo(() => parseChain(readSoundExpressionEffects(props.expression).sourceExpression));
+  const hasEnvelopeStage = createMemo(() => sourceCalls().some(({ fn }) => fn === "adsr" || fn === "ar"));
+  const hasFilterStage = createMemo(() => sourceCalls().some(({ fn }) => ["lpf", "hpf", "bpf", "ladder", "lpf_vel", "lpf_env"].includes(fn)));
 
   const hz = (f: number) => (f >= 1000 ? `${(f / 1000).toFixed(1)}k` : `${Math.round(f)}`);
   const secs = (s: number) => (s >= 1 ? `${s.toFixed(2)}s` : `${Math.round(s * 1000)}ms`);
@@ -163,7 +170,7 @@ export default function SynthShape(props: Props): JSX.Element {
   }
 
   return (
-    <Show when={env() || filter() || osc() || morph()}>
+    <Show when={env() || filter() || osc() || morph() || (props.onChange && sourceCalls().length > 0)}>
       <div class="flex gap-2 flex-wrap mb-3">
         <Show when={osc()}>
           {(o) => (
@@ -179,12 +186,14 @@ export default function SynthShape(props: Props): JSX.Element {
                   <For each={BASIC_WAVES}>
                     {(w) => (
                       <button
-                        class="rounded-sm p-px transition-colors border"
+                        class="flex min-w-9 flex-col items-center rounded-sm px-1 py-0.5 transition-colors border"
                         classList={{
                           "bg-(--color-accent)/25 border-(--color-accent)": o() === w,
                           "bg-(--color-panel) border-transparent hover:bg-(--color-panel-hi)": o() !== w,
                         }}
-                        title={w}
+                        aria-label={`Use ${w} waveform`}
+                        aria-pressed={o() === w}
+                        title={`${w} waveform`}
                         onClick={() => props.onChange?.(withOscType(props.expression, w))}
                       >
                         <svg width="16" height="10" viewBox="0 0 16 10" class="block">
@@ -195,6 +204,7 @@ export default function SynthShape(props: Props): JSX.Element {
                             stroke-width="1"
                           />
                         </svg>
+                        <span class="text-[8px] capitalize">{w}</span>
                       </button>
                     )}
                   </For>
@@ -328,21 +338,22 @@ export default function SynthShape(props: Props): JSX.Element {
                         return { x: (p.holdEnd.x + p.end.x) / 2, y: (p.holdEnd.y + p.end.y) / 2 };
                       };
                       const handle = (kind: EnvHandle, pt: () => { x: number; y: number }, cursor: string, title: string) => (
-                        <circle
-                          cx={pt().x}
-                          cy={pt().y}
-                          r="3.5"
-                          fill="var(--color-accent-bright)"
-                          stroke="var(--color-bg)"
-                          stroke-width="1"
-                          class={`touch-none ${cursor}`}
-                          on:pointerdown={(ev: PointerEvent & { currentTarget: Element }) => startEnv(kind, ev)}
-                          on:pointermove={moveEnv}
-                          on:pointerup={endEnv}
-                          on:dblclick={() => resetEnv(kind)}
-                        >
-                          <title>{title}</title>
-                        </circle>
+                        <g>
+                          <circle
+                            cx={pt().x}
+                            cy={pt().y}
+                            r="9"
+                            fill="transparent"
+                            class={`touch-none ${cursor}`}
+                            on:pointerdown={(ev: PointerEvent & { currentTarget: Element }) => startEnv(kind, ev)}
+                            on:pointermove={moveEnv}
+                            on:pointerup={endEnv}
+                            on:dblclick={() => resetEnv(kind)}
+                          >
+                            <title>{title}</title>
+                          </circle>
+                          <circle cx={pt().x} cy={pt().y} r="3.5" fill="var(--color-accent-bright)" stroke="var(--color-bg)" stroke-width="1" pointer-events="none" />
+                        </g>
                       );
                       return (
                         <>
@@ -469,6 +480,16 @@ export default function SynthShape(props: Props): JSX.Element {
               </figure>
             );
           }}
+        </Show>
+        <Show when={props.onChange && sourceCalls().length > 0 && !hasEnvelopeStage()}>
+          <button class="self-start rounded border border-(--color-border) px-2 py-1 text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" onClick={() => props.onChange?.(withDefaultEnvelope(props.expression))}>
+            Add envelope
+          </button>
+        </Show>
+        <Show when={props.onChange && sourceCalls().length > 0 && !hasFilterStage()}>
+          <button class="self-start rounded border border-(--color-border) px-2 py-1 text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" onClick={() => props.onChange?.(withDefaultFilter(props.expression))}>
+            Add filter
+          </button>
         </Show>
       </div>
     </Show>
