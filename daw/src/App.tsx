@@ -115,6 +115,7 @@ import {
   setSampleStretch,
 } from "./warp";
 import { trimAudioLeft, trimAudioRight } from "./audioTrim";
+import { cropClipNotesToSpan, fitClipLengthToNotes, trimClipLeadingSilence } from "./clipNoteEdits";
 import {
   appendAudioTrack,
   appendDrumTrack,
@@ -3427,7 +3428,6 @@ export default function App() {
     const ids = selectedClipIds();
     if (ids.size === 0) return;
     const bpb = beatsPerBar();
-    const EPS = 1e-9;
     history.beginTransaction();
     setSession((cur) => {
       if (!cur) return cur;
@@ -3435,20 +3435,7 @@ export default function App() {
         ...cur,
         tracks: cur.tracks.map((t) => ({
           ...t,
-          clips: t.clips.map((c) => {
-            if (!ids.has(c.id)) return c;
-            const span = c.length_bars * bpb;
-            const cropped = c.notes
-              .map((n) => {
-                const start = Math.max(0, n.start_beats);
-                if (start >= span - EPS) return null;
-                const end = Math.min(start + n.length_beats, span);
-                if (end <= start + EPS) return null;
-                return { ...n, start_beats: start, length_beats: end - start };
-              })
-              .filter((n): n is NonNullable<typeof n> => n !== null);
-            return { ...c, notes: cropped };
-          }),
+          clips: t.clips.map((c) => ids.has(c.id) ? cropClipNotesToSpan(c, bpb) : c),
         })),
       };
     });
@@ -3462,7 +3449,6 @@ export default function App() {
     const ids = selectedClipIds();
     if (ids.size === 0) return;
     const bpb = beatsPerBar();
-    const EPS = 1e-9;
     history.beginTransaction();
     setSession((cur) => {
       if (!cur) return cur;
@@ -3470,18 +3456,7 @@ export default function App() {
         ...cur,
         tracks: cur.tracks.map((t) => ({
           ...t,
-          clips: t.clips.map((c) => {
-            if (!ids.has(c.id)) return c;
-            if (c.notes.length === 0) return c;
-            const contentEndBeats = c.notes.reduce(
-              (m, n) => (n.muted ? m : Math.max(m, Math.max(0, n.start_beats) + Math.max(0, n.length_beats))),
-              0,
-            );
-            if (contentEndBeats <= EPS) return c;
-            const wantedBars = Math.max(1, Math.ceil(contentEndBeats / bpb - EPS));
-            if (Math.abs(wantedBars - c.length_bars) < EPS) return c;
-            return { ...c, length_bars: wantedBars };
-          }),
+          clips: t.clips.map((c) => ids.has(c.id) ? fitClipLengthToNotes(c, bpb) : c),
         })),
       };
     });
@@ -3865,25 +3840,7 @@ export default function App() {
         ...cur,
         tracks: cur.tracks.map((t) => ({
           ...t,
-          clips: t.clips.map((c) => {
-            if (!ids.has(c.id) || c.loop || c.notes.length === 0) return c;
-            const earliest = Math.min(
-              ...c.notes.filter((n) => !n.muted).map((n) => n.start_beats),
-            );
-            if (!Number.isFinite(earliest) || earliest < 1e-6) return c;
-            const shiftBars = earliest / bpb;
-            const newLen = c.length_bars - shiftBars;
-            if (newLen < 1 / 64) return c; // would collapse the clip
-            return {
-              ...c,
-              start_bars: c.start_bars + shiftBars,
-              length_bars: newLen,
-              notes: c.notes.map((n) => ({
-                ...n,
-                start_beats: Math.max(0, n.start_beats - earliest),
-              })),
-            };
-          }),
+          clips: t.clips.map((c) => ids.has(c.id) ? trimClipLeadingSilence(c, bpb) : c),
         })),
       };
     });
