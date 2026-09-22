@@ -15,6 +15,18 @@ describe("workspace commands", () => {
     expect(filterCommands(commands, "delete")).toEqual([]);
   });
 
+  it("puts direct action matches ahead of keyword and group matches", () => {
+    const commands: Command[] = [
+      { id: "keyword", label: "Add instrument", group: "Create", keywords: "play notes", run: () => {} },
+      { id: "group", label: "Save project", group: "Playback", run: () => {} },
+      { id: "exact", label: "Play", group: "Transport", shortcut: "Space", run: () => {} },
+      { id: "prefix", label: "Play from start", group: "Transport", run: () => {} },
+    ];
+
+    expect(filterCommands(commands, "play").map((command) => command.id)).toEqual(["exact", "prefix", "keyword", "group"]);
+    expect(filterCommands(commands, "space").map((command) => command.id)).toEqual(["exact"]);
+  });
+
   it("searches, navigates and executes exactly one command without reaching DAW shortcuts", async () => {
     const first = vi.fn();
     const second = vi.fn();

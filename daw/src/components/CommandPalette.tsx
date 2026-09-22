@@ -12,8 +12,34 @@ export interface Command {
 }
 
 export function filterCommands(commands: Command[], query: string): Command[] {
-  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  return commands.filter((command) => !command.disabled && terms.every((term) => `${command.label} ${command.group} ${command.keywords ?? ""}`.toLowerCase().includes(term)));
+  const normalizedQuery = query.toLocaleLowerCase().trim();
+  const terms = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (!terms.length) return commands.filter((command) => !command.disabled);
+
+  function score(command: Command): number | null {
+    const label = command.label.toLocaleLowerCase();
+    const keywords = command.keywords?.toLocaleLowerCase() ?? "";
+    const group = command.group.toLocaleLowerCase();
+    const shortcut = command.shortcut?.toLocaleLowerCase() ?? "";
+    let total = 0;
+    for (const term of terms) {
+      if (label === term || shortcut === term) continue;
+      if (label.startsWith(term)) total += 1;
+      else if (label.split(/\s+/).some((word) => word.startsWith(term))) total += 2;
+      else if (label.includes(term)) total += 3;
+      else if (keywords.includes(term)) total += 4;
+      else if (shortcut.includes(term)) total += 5;
+      else if (group.includes(term)) total += 6;
+      else return null;
+    }
+    return label === normalizedQuery ? -1 : total;
+  }
+
+  return commands
+    .map((command, index) => ({ command, index, relevance: command.disabled ? null : score(command) }))
+    .filter((entry): entry is { command: Command; index: number; relevance: number } => entry.relevance !== null)
+    .sort((a, b) => a.relevance - b.relevance || a.index - b.index)
+    .map((entry) => entry.command);
 }
 
 export default function CommandPalette(props: { commands: Command[]; onClose: () => void }): JSX.Element {
