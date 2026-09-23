@@ -6,6 +6,7 @@ import { canvasRelationships, isCanvasOverview } from "./canvasRelationships";
 import SongRegion from "./SongRegion";
 import { SONG_REGION_CONTENT_PADDING, SONG_REGION_HEADER_HEIGHT, SONG_REGION_PX_PER_BAR, SONG_REGION_RULER_HEIGHT, songRegionClipY, songRegionDropAtPoint, songRegionSize } from "./songRegionGeometry";
 import type { PlacementSource, PlacementTarget } from "../canvasPlacements";
+import { boundCanvasView } from "../canvasView";
 
 export const PHRASE_MIME = "application/x-lovelace-phrase";
 export const INSTRUMENT_ID_MIME = "application/x-lovelace-instrument-id";
@@ -72,6 +73,8 @@ export interface PhraseCanvasProps {
   initialView?: CanvasView;
   /** Change when replacing the project to reset this mounted canvas to initialView. */
   viewResetKey?: string | number;
+  /** Bound a restored view to the nearest item when its viewport is empty. */
+  boundInitialView?: boolean;
   onViewChange?: (view: CanvasView) => void;
   onPlacePhraseInSong?: (phraseId: number, songId: number, trackId?: number, startBars?: number, y?: number) => void;
   onDropInstrumentInSong?: (instrument: { id?: number; expression?: string }, songId: number, trackId?: number, startBars?: number, y?: number) => { trackId: number; clipId: number } | undefined;
@@ -142,11 +145,32 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     if (!untilNextPointerDown) viewport.ownerDocument.defaultView?.setTimeout(() => { if (suppressCardClick === card) suppressCardClick = null; }, 0);
   };
   const [view, setView] = createSignal<CanvasView>(props.initialView ?? { x: 0, y: 0, zoom: 1 });
+  let pendingBoundView: CanvasView | null = null;
+  const canvasBounds = () => [
+    ...loose().map((placement) => ({ ...placement.canvas_position, width: 204, height: 126 })),
+    ...songs().map((song) => ({ ...song.canvas_position, ...songRegionSize(song) })),
+  ];
+  const applyPendingBoundView = () => {
+    if (!pendingBoundView || !viewport) return;
+    const rect = viewport.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    setView(boundCanvasView(pendingBoundView, canvasBounds(), rect.width, rect.height));
+    pendingBoundView = null;
+  };
+  const initialView = () => untrack(() => {
+    const saved = props.initialView ?? { x: 0, y: 0, zoom: 1 };
+    pendingBoundView = props.boundInitialView ? saved : null;
+    if (!pendingBoundView || !viewport) return saved;
+    const rect = viewport.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return saved;
+    pendingBoundView = null;
+    return boundCanvasView(saved, canvasBounds(), rect.width, rect.height);
+  });
   let viewResetInitialized = false;
   createEffect(() => {
     void props.viewResetKey;
-    if (!viewResetInitialized) { viewResetInitialized = true; return; }
-    setView(props.initialView ?? { x: 0, y: 0, zoom: 1 });
+    if (!viewResetInitialized) { viewResetInitialized = true; if (untrack(() => props.boundInitialView)) setView(initialView()); return; }
+    setView(initialView());
     setNavigationBack(null);
   });
   const [instrumentPointerDrag, setInstrumentPointerDrag] = createSignal<{ instrument: CanvasInstrument; x: number; y: number } | null>(null);
@@ -257,6 +281,21 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     owner.addEventListener("keydown", key, true); cancelGesture = cancel;
   }
   const active = () => props.active !== false;
+  let wasActive = active();
+  createEffect(() => {
+    const isActive = active();
+    if (isActive) {
+      if (!wasActive && !pendingBoundView) pendingBoundView = untrack(view);
+      applyPendingBoundView();
+    }
+    wasActive = isActive;
+  });
+  onMount(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => { if (active()) applyPendingBoundView(); });
+    observer.observe(viewport);
+    onCleanup(() => observer.disconnect());
+  });
   const overview = createMemo(() => isCanvasOverview(view().zoom));
   const relationships = createMemo(() => canvasRelationships(props.project, phrases(), props.selectedPhraseId, props.activeSongId));
   const openSong = (id: number, intent: CanvasOpenSongOptions["intent"] = "default") => {

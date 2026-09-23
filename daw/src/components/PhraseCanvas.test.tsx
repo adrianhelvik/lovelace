@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { batch, createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDocument, Session } from "../types";
 import { closeContextMenu, contextMenu } from "../contextMenu";
@@ -50,6 +51,56 @@ function setup(overrides: Partial<PhraseCanvasProps> = {}) {
 afterEach(() => { cleanup(); closeContextMenu(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("PhraseCanvas occurrences and regions", () => {
+  it("bounds a saved view against the newly opened project after the hidden canvas becomes visible", async () => {
+    const { session, project: first } = fixture();
+    const second: ProjectDocument = { ...first,
+      loose_placements: [{ ...first.loose_placements![0]!, canvas_position: { x: -800, y: -400 } }],
+      songs: [],
+    };
+    const [project, setProject] = createSignal(first);
+    const [active, setActive] = createSignal(false);
+    const [view, setView] = createSignal({ x: 0, y: 0, zoom: 1 });
+    const [resetKey, setResetKey] = createSignal(0);
+    const onViewChange = vi.fn();
+    const result = render(() => <PhraseCanvas session={session} project={project()} active={active()}
+      initialView={view()} viewResetKey={resetKey()} boundInitialView onViewChange={onViewChange}
+      onCreatePhrase={() => {}} onMovePhrase={() => {}} onEditPhrase={() => {}}
+      onAuditionPhrase={() => {}} onAssignInstrument={() => {}} onPlacePhrase={() => {}}
+      onDuplicatePhrase={() => {}} onMakeInstrumentPrivate={() => {}} onAddInstrument={() => {}}
+      onEditInstrument={() => {}} />);
+    const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
+    let visible = false;
+    vi.spyOn(canvas, "getBoundingClientRect").mockImplementation(() => ({ left: 0, top: 0,
+      right: visible ? 800 : 0, bottom: visible ? 500 : 0, width: visible ? 800 : 0,
+      height: visible ? 500 : 0, x: 0, y: 0, toJSON: () => ({}) }));
+
+    batch(() => {
+      setProject(second);
+      setView({ x: 5000, y: 3000, zoom: 1 });
+      setResetKey(1);
+    });
+    visible = true;
+    setActive(true);
+    await waitFor(() => expect(onViewChange).toHaveBeenLastCalledWith({ x: 1098, y: 587, zoom: 1 }));
+  });
+  it("returns to the nearest item when reopening a canvas panned into empty space", async () => {
+    const { session, project } = fixture();
+    const [active, setActive] = createSignal(true);
+    const onViewChange = vi.fn();
+    const result = render(() => <PhraseCanvas session={session} project={{ ...project, songs: [] }} active={active()}
+      initialView={{ x: 5000, y: 3000, zoom: 1 }} onViewChange={onViewChange}
+      onCreatePhrase={() => {}} onMovePhrase={() => {}} onEditPhrase={() => {}}
+      onAuditionPhrase={() => {}} onAssignInstrument={() => {}} onPlacePhrase={() => {}}
+      onDuplicatePhrase={() => {}} onMakeInstrumentPrivate={() => {}} onAddInstrument={() => {}}
+      onEditInstrument={() => {}} />);
+    const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 800,
+      bottom: 500, width: 800, height: 500, x: 0, y: 0, toJSON: () => ({}) });
+
+    setActive(false);
+    setActive(true);
+    await waitFor(() => expect(onViewChange).toHaveBeenLastCalledWith({ x: 278, y: 157, zoom: 1 }));
+  });
   it("places the first sound in a song and opens the created melody", () => {
     const { session, project } = fixture();
     session.patterns = [];

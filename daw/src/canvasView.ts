@@ -1,0 +1,62 @@
+import type { CanvasView } from "./components/PhraseCanvas";
+
+const STORAGE_KEY = "lovelace-daw:canvas-views:v1";
+const MAX_SAVED_PROJECTS = 24;
+
+export interface CanvasItemBounds { x: number; y: number; width: number; height: number }
+
+function validView(value: unknown): value is CanvasView {
+  if (!value || typeof value !== "object") return false;
+  const view = value as Partial<CanvasView>;
+  return Number.isFinite(view.x) && Number.isFinite(view.y) &&
+    typeof view.zoom === "number" && Number.isFinite(view.zoom) && view.zoom >= .1 && view.zoom <= 1.8;
+}
+
+/** Keep canvas navigation local to the app, without marking a project as edited. */
+export function loadCanvasView(path: string): CanvasView | null {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "[]") as unknown;
+    if (!Array.isArray(saved)) return null;
+    const entry = saved.find((item) => Array.isArray(item) && item[0] === path);
+    return entry && validView(entry[1]) ? entry[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCanvasView(path: string, view: CanvasView): void {
+  if (!validView(view)) return;
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "[]") as unknown;
+    const entries: [string, CanvasView][] = Array.isArray(saved)
+      ? saved.filter((item): item is [string, CanvasView] => Array.isArray(item) &&
+        typeof item[0] === "string" && item[0] !== path && validView(item[1]))
+      : [];
+    entries.unshift([path, view]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.slice(0, MAX_SAVED_PROJECTS)));
+  } catch {
+    // Storage can be unavailable in the web shell or full; the canvas still works.
+  }
+}
+
+/** Preserve a saved view whenever it sees content; otherwise reveal the nearest item. */
+export function boundCanvasView(view: CanvasView, items: readonly CanvasItemBounds[], width: number, height: number): CanvasView {
+  if (!validView(view) || width <= 0 || height <= 0 || items.length === 0) return view;
+  const left = -view.x / view.zoom;
+  const top = -view.y / view.zoom;
+  const right = left + width / view.zoom;
+  const bottom = top + height / view.zoom;
+  if (items.some((item) => item.x < right && item.x + item.width > left &&
+    item.y < bottom && item.y + item.height > top)) return view;
+
+  const centerX = (left + right) / 2;
+  const centerY = (top + bottom) / 2;
+  const nearest = items.reduce((best, item) => {
+    const dx = centerX - Math.max(item.x, Math.min(centerX, item.x + item.width));
+    const dy = centerY - Math.max(item.y, Math.min(centerY, item.y + item.height));
+    const distance = dx * dx + dy * dy;
+    return distance < best.distance ? { item, distance } : best;
+  }, { item: items[0]!, distance: Infinity }).item;
+  return { ...view, x: width / 2 - (nearest.x + nearest.width / 2) * view.zoom,
+    y: height / 2 - (nearest.y + nearest.height / 2) * view.zoom };
+}

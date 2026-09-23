@@ -21,6 +21,7 @@ import { importSongSession } from "./songImport";
 import { importParsedSession, importWav } from "./fileImport";
 import { createSplitResizeController } from "./splitResizeGesture";
 import { nativeFileDropDestination, staggerCanvasDestination } from "./nativeFileDrop";
+import { loadCanvasView, saveCanvasView } from "./canvasView";
 import { recoverySession } from "./recovery";
 import { createDebouncer, createSwapScheduler } from "./liveEdit";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
@@ -260,6 +261,21 @@ export default function App() {
   const [arrangementSplitHeight, setArrangementSplitHeight] = createSignal(360);
   const [canvasView, setCanvasView] = createSignal<CanvasView>({ x: 0, y: 0, zoom: 1 });
   const [canvasViewResetKey, setCanvasViewResetKey] = createSignal(0);
+  const [boundInitialCanvasView, setBoundInitialCanvasView] = createSignal(false);
+  // Pause view persistence while replacing a project, so updates from the old
+  // canvas cannot overwrite the view associated with the newly opened path.
+  let canvasStoragePath: string | null = null;
+  function restoreCanvasView(path: string | null) {
+    canvasStoragePath = path;
+    const saved = path ? loadCanvasView(path) : null;
+    setCanvasView(saved ?? { x: 0, y: 0, zoom: 1 });
+    setBoundInitialCanvasView(saved != null);
+    setCanvasViewResetKey((key) => key + 1);
+  }
+  function updateCanvasView(view: CanvasView) {
+    setCanvasView(view);
+    if (canvasStoragePath) saveCanvasView(canvasStoragePath, view);
+  }
   type SoundTarget = { kind: "shared"; instrumentId: number; phraseId?: number; songId?: number; trackId?: number }
     | { kind: "lane"; songId: number; trackId: number };
   const [soundTarget, setSoundTarget] = createSignal<SoundTarget | null>(null);
@@ -1681,9 +1697,11 @@ export default function App() {
       setEditorTarget(null);
       stopBrowserAudition();
       setPlaybackTarget(null);
-      closeSoundEditor(); setCanvasView({ x: 0, y: 0, zoom: 1 }); setCanvasViewResetKey((key) => key + 1);
+      closeSoundEditor();
+      canvasStoragePath = null;
       workspace.resetProject(result.project);
       setProjectPath(result.path);
+      restoreCanvasView(result.path);
       await restoreLoopFromSession(session()!);
     } catch {
       // Stale / missing file — leave the blank project and let the user re-pick.
@@ -1786,8 +1804,10 @@ export default function App() {
       setSelectedPhraseId(null);
       setEditorTarget(null);
       stopBrowserAudition();
+      canvasStoragePath = null;
       workspace.restoreProject(recoveredProject, draft.active_song_id);
       setProjectPath(draft.project_path);
+      restoreCanvasView(draft.project_path);
       setEmitted("");
       setSourceDraftState(draft.source_draft);
       setRecordingRecovery(null);
@@ -1858,7 +1878,9 @@ export default function App() {
     setEditorTarget(null);
     stopBrowserAudition();
     setPlaybackTarget(null);
-    closeSoundEditor(); setCanvasView({ x: 0, y: 0, zoom: 1 }); setCanvasViewResetKey((key) => key + 1);
+    closeSoundEditor();
+    restoreCanvasView(null);
+    canvasStoragePath = null;
     history.resetSession(fresh);
     if (recovery) setPendingRecovery(recovery);
     else await reopenMostRecentProject();
@@ -2869,7 +2891,9 @@ export default function App() {
     setEditorTarget(null);
     stopBrowserAudition();
     setPlaybackTarget(null);
+    canvasStoragePath = null;
     history.resetSession(fresh);
+    restoreCanvasView(null);
     setProjectPath(null);
     setEmitted("");
     clearClipSelection();
@@ -2893,7 +2917,9 @@ export default function App() {
     setEditorTarget(null);
     stopBrowserAudition();
     setPlaybackTarget(null);
+    canvasStoragePath = null;
     history.resetSession(demo);
+    restoreCanvasView(null);
     setProjectPath(null);
     setEmitted("");
     clearClipSelection();
@@ -2921,9 +2947,11 @@ export default function App() {
     setEditorTarget(null);
     stopBrowserAudition();
     setPlaybackTarget(null);
-    closeSoundEditor(); setCanvasView({ x: 0, y: 0, zoom: 1 }); setCanvasViewResetKey((key) => key + 1);
+    closeSoundEditor();
+    canvasStoragePath = null;
     workspace.resetProject(result.project);
     setProjectPath(result.path);
+    restoreCanvasView(result.path);
     setEmitted("");
     clearClipSelection();
     clearTrackSelection();
@@ -2950,9 +2978,11 @@ export default function App() {
       setEditorTarget(null);
       stopBrowserAudition();
       setPlaybackTarget(null);
-      closeSoundEditor(); setCanvasView({ x: 0, y: 0, zoom: 1 }); setCanvasViewResetKey((key) => key + 1);
+      closeSoundEditor();
+      canvasStoragePath = null;
       workspace.resetProject(result.project);
       setProjectPath(result.path);
+      restoreCanvasView(result.path);
       setEmitted("");
       setSourceDraftState(null);
       setRecordingRecovery(null);
@@ -2988,6 +3018,8 @@ export default function App() {
       const result = await saveProjectAs(s);
       if (result) {
         setProjectPath(result.path);
+        canvasStoragePath = result.path;
+        saveCanvasView(result.path, canvasView());
         await markSavedAndReconcileRecovery(s, result.path);
         const next = await pushRecent(result.path);
         if (next) setRecents(next);
@@ -3002,6 +3034,8 @@ export default function App() {
     const result = await saveProjectAs(s);
     if (result) {
       setProjectPath(result.path);
+      canvasStoragePath = result.path;
+      saveCanvasView(result.path, canvasView());
       await markSavedAndReconcileRecovery(s, result.path);
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
@@ -8186,8 +8220,9 @@ export default function App() {
               <div class="min-h-[180px] flex-1 relative overflow-hidden" classList={{ hidden: showArrangement() && arrangementPresentation() === "focused" }}>
                 <PhraseCanvas project={workspace.project()!} activeSongId={workspace.activeSongId()}
                   onRegisterCanvasPointResolver={(resolver) => { resolveCanvasPoint = resolver; }}
-                  active={editorTarget() == null && (!showArrangement() || arrangementPresentation() === "split")} initialView={canvasView()} onViewChange={setCanvasView}
+                  active={editorTarget() == null && (!showArrangement() || arrangementPresentation() === "split")} initialView={canvasView()} onViewChange={updateCanvasView}
                   viewResetKey={canvasViewResetKey()}
+                  boundInitialView={boundInitialCanvasView()}
                   onAuditionSong={(id) => { void auditionCanvasSong(id); }}
                   auditioningSongId={transport.state() === "playing" && playbackTarget()?.kind === "song" ? playbackTarget()!.id : null}
                   songPositionBars={workspace.activeSongId() != null ? { [workspace.activeSongId()!]: transport.positionBeats(bpm()) / beatsPerBar() } : {}}
