@@ -1,3 +1,4 @@
+import { newTrackName, soundName } from "./trackNames";
 import type { Clip, LoosePlacement, Pattern, ProjectDocument, SongDocument, Track } from "./types";
 import { normalizeProjectDocument } from "./projectDocument";
 
@@ -37,8 +38,8 @@ export function transferPlacement(inputProject: ProjectDocument, input: Transfer
   const sourceTrack = source.kind === "song" ? sourceSong?.tracks.find(({ id }) => id === source.trackId)
     : project.songs.find(({ id }) => id === sourceLoose?.source_song_id)?.tracks.find(({ id }) => id === sourceLoose?.source_track_id);
   const sourceClip = source.kind === "song" ? sourceTrack?.clips.find(({ id }) => id === source.clipId) : sourceLoose?.clip;
-  if (!sourceClip) return fail("Source occurrence was not found");
-  if (sourceClip.locked || sourceTrack?.locked) return fail("Source occurrence is locked");
+  if (!sourceClip) return fail("This phrase no longer exists");
+  if (sourceClip.locked || sourceTrack?.locked) return fail("This clip or its track is locked");
   const targetSong = target.kind === "song" ? project.songs.find(({ id }) => id === target.songId) : undefined;
   if (input.target.kind === "song" && !targetSong) return fail("Destination song was not found");
   if (input.target.kind === "song" && (!Number.isFinite(input.target.startBeats) || input.target.startBeats < 0 || !Number.isFinite(input.target.y))) return fail("Invalid destination position");
@@ -130,7 +131,9 @@ export function transferPlacement(inputProject: ProjectDocument, input: Transfer
         sends: crossSong ? sourceTrack.sends?.map((send) => ({ ...send, bus: names.get(send.bus) ?? send.bus, source: undefined, modified: true })) : sourceTrack.sends };
     } else {
       const pattern = patterns.find(({ id }) => id === clip.pattern_id);
-      newTrack = { id: nextId(destSong.tracks.map(({ id }) => id)), name: clip.name ?? pattern?.name ?? "Region",
+      const sound = pattern?.audio ? soundName(pattern.audio)
+        : project.instruments?.find(({ id }) => id === pattern?.instrument_id)?.name ?? soundName("sine(440)");
+      newTrack = { id: nextId(destSong.tracks.map(({ id }) => id)), name: newTrackName(destSong.tracks, sound),
         instrument: "sine(440)", clips: [] };
     }
     destTrack = newTrack;

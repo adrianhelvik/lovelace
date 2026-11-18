@@ -1,4 +1,5 @@
 import { createSignal, onCleanup, Show, type JSX } from "solid-js";
+import DecimalInput from "./DecimalInput";
 
 interface ScrubValueProps {
   value: number;
@@ -76,7 +77,7 @@ export default function ScrubValue(props: ScrubValueProps): JSX.Element {
         props.onChange(clamp(props.value + (event.key === "ArrowUp" ? 1 : -1) * props.step * (event.shiftKey ? 10 : 1)));
       }}>{props.format(props.value)}</button>
   }>
-    <input ref={input} aria-label={props.label} type="number" min={props.min} max={props.max} step={props.step} value={props.value}
+    <DecimalInput ref={input} aria-label={props.label} min={props.min} max={props.max} step={props.step} value={props.value}
       class="h-6 w-16 rounded bg-black/20 px-1 font-mono text-[10px] text-(--color-text) outline-1 outline-(--color-accent)"
       onBlur={commit} onKeyDown={(event) => {
         event.stopPropagation();

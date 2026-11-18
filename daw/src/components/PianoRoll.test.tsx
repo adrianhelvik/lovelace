@@ -398,7 +398,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(onDropInstrument).toHaveBeenCalledWith('saw(0.4)');
   });
 
-  it("opens the named instrument and separates sound effects from lane effects", async () => {
+  it("opens the named instrument and separates sound effects from track effects", async () => {
     const onOpenSound = vi.fn(), onOpenSoundEffects = vi.fn(), onOpenLaneEffects = vi.fn();
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, {
       soundName: "Warm Saw", onOpenSound, onOpenSoundEffects, onOpenLaneEffects, onTweakInstrument: vi.fn(),
@@ -406,7 +406,7 @@ describe("PianoRoll pointer gestures", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Shape Warm Saw" }));
     await fireEvent.click(screen.getByRole("button", { name: "Open full sound editor" }));
     await fireEvent.click(screen.getByRole("button", { name: "Edit sound effects for Warm Saw" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Open lane effects" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Open track effects" }));
     expect(onOpenSound).toHaveBeenCalledOnce();
     expect(onOpenSoundEffects).toHaveBeenCalledOnce();
     expect(onOpenLaneEffects).toHaveBeenCalledOnce();

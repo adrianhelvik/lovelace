@@ -124,14 +124,14 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
           <div class="min-w-0 flex-1">
             <h2 id="sound-editor-title" class="truncate text-sm font-semibold">{props.name}</h2>
             <div class="truncate text-[10px] text-(--color-text-muted)" title={props.scopeLabel}>
-              {props.scopeLabel ?? (props.usageCount != null ? `Shared sound · ${props.usageCount} ${props.usageCount === 1 ? "melody" : "melodies"}` : "Lane fallback sound")}
+              {props.scopeLabel ?? (props.usageCount != null ? `Shared sound · ${props.usageCount} ${props.usageCount === 1 ? "phrase" : "phrases"}` : "Track sound")}
             </div>
           </div>
           <Show when={props.onToggleAudition}><button class="icon-button toggle" disabled={props.auditionDisabled} aria-label={props.auditioning ? "Stop audition" : props.auditionBusy ? "Cancel audition" : "Audition sound"} aria-pressed={!!props.auditioning} title={`${props.auditionLabel ?? "Audition sound"} · Space`} onClick={props.onToggleAudition}>{props.auditionBusy ? <span class="animate-pulse text-xs" aria-hidden="true">…</span> : <UiIcon name={props.auditioning ? "stop" : "play"} size={15}/>}</button></Show>
           <button class="icon-button" aria-label="Close sound editor" title="Close · Esc" onClick={props.onClose}><UiIcon name="close" size={15}/></button>
           <Show when={props.onChooseSound || ((props.usageCount ?? 0) > 1 && props.onMakePrivate)}><div class={props.presentation === "docked" ? "col-span-4 flex flex-wrap gap-2 border-t border-(--color-border) pt-2" : "contents"}>
             <Show when={props.onChooseSound}><button class="chip-button hover:chip-button-hover text-[11px]" onClick={props.onChooseSound}>Choose sound</button></Show>
-            <Show when={(props.usageCount ?? 0) > 1 && props.onMakePrivate}><button class="chip-button hover:chip-button-hover text-[11px]" onClick={props.onMakePrivate}>Make private</button></Show>
+            <Show when={(props.usageCount ?? 0) > 1 && props.onMakePrivate}><button class="chip-button hover:chip-button-hover text-[11px]" onClick={props.onMakePrivate}>Copy for this phrase</button></Show>
           </div></Show>
         </header>
 
@@ -140,14 +140,14 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
             {(item) => <button class="border-b-2 px-3 py-2 text-xs transition-colors" classList={{ "border-(--color-accent) text-(--color-text)": section() === item.id, "border-transparent text-(--color-text-muted) hover:text-(--color-text)": section() !== item.id }} onClick={() => { setSection(item.id); props.onSectionChange?.(item.id); }}>{item.label}</button>}
           </For>
           <Show when={props.onOpenLaneEffects}>
-            <button class="ml-auto min-w-0 truncate px-2 text-[10px] text-(--color-text-muted) hover:text-(--color-accent-bright)" title={`Lane effects · ${props.laneName ?? "placement"}`} onClick={props.onOpenLaneEffects}>Lane effects · {props.laneName ?? "placement"} ↗</button>
+            <button class="ml-auto min-w-0 truncate px-2 text-[10px] text-(--color-text-muted) hover:text-(--color-accent-bright)" title={`Track effects · ${props.laneName ?? "this track"}`} onClick={props.onOpenLaneEffects}>Track effects · {props.laneName ?? "this track"} ↗</button>
           </Show>
         </nav>
 
         <main class="min-h-0 flex-1 overflow-y-auto p-4">
           <Show when={section() === "instrument"} fallback={
             <div class="flex flex-col gap-3">
-              <p class="text-[11px] text-(--color-text-muted)">These effects travel with the sound wherever it is used. Lane effects stay with one arrangement lane.</p>
+              <p class="text-[11px] text-(--color-text-muted)">These effects go with the sound wherever it plays. Track effects stay on one track in one song.</p>
               <Show when={parts().effects.length > 0} fallback={<div class="rounded-lg border border-dashed border-(--color-border) px-4 py-8 text-center text-sm text-(--color-text-muted)">No sound effects yet.</div>}>
                 <Index each={parts().effects}>{(fx, index) => {
                   const def = () => effectDef(fx().kind);
@@ -174,7 +174,7 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
               <Show when={browsing()}><div class="max-h-[42dvh] overflow-hidden rounded-lg border border-(--color-border)"><InstrumentLibrary embedded="browser" currentExpression={parts().sourceExpression} trackName={props.name} trackColor="var(--color-accent)" onClose={() => setBrowsing(false)}
                 onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
                 onSelect={(next) => { props.onChange(replaceSoundExpressionSource(props.expression, next), true); setBrowsing(false); }} onTweakInstrument={() => {}} /></div></Show>
-              <button class="text-left text-[10px] text-(--color-text-muted) hover:text-(--color-text)" onClick={() => { setSourceDraft(parts().sourceExpression); setAdvanced((value) => !value); }}>Advanced source {advanced() ? "▴" : "▾"}</button>
+              <button class="text-left text-[10px] text-(--color-text-muted) hover:text-(--color-text)" onClick={() => { setSourceDraft(parts().sourceExpression); setAdvanced((value) => !value); }}>Edit as Lovelace code {advanced() ? "▴" : "▾"}</button>
               <Show when={advanced()}><div class="flex flex-col gap-2 rounded-lg border border-(--color-border) bg-(--color-bg)/55 p-3">
                 <label class="flex flex-col gap-1 text-[10px] uppercase tracking-wider text-(--color-text-muted)">Lovelace expression<textarea class="min-h-24 resize-y rounded border border-(--color-border) bg-(--color-bg) p-3 font-mono text-xs normal-case tracking-normal text-(--color-text) outline-none focus:border-(--color-accent)" value={sourceDraft()} onInput={(e) => setSourceDraft(e.currentTarget.value)} spellcheck={false}/></label>
                 <div class="flex items-center justify-between gap-3"><span class="text-[10px] text-(--color-text-dim)">Apply compiles this source on the next preview or playback.</span><button class="chip-button hover:chip-button-hover" disabled={!sourceDraft().trim() || sourceDraft() === parts().sourceExpression} onClick={() => props.onChange(replaceSoundExpressionSource(props.expression, sourceDraft()), true)}>Apply source</button></div>

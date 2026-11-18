@@ -1,3 +1,4 @@
+import { formatGainDb } from "../units";
 import { For, Show, createSignal, onCleanup, type JSX } from "solid-js";
 import type { AutoPoint, CurveKind } from "../types";
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
@@ -52,7 +53,7 @@ export function paramRange(param: string): AutoRange {
       };
     case "volume":
     default:
-      return { lo: 0, hi: 1.5, label: "Volume", fmt: (v) => v.toFixed(2) };
+      return { lo: 0, hi: 1.5, label: "Volume", fmt: formatGainDb };
   }
 }
 

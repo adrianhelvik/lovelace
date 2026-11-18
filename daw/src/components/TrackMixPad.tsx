@@ -1,5 +1,5 @@
 import { onCleanup, type JSX } from "solid-js";
-import { linearToDb } from "./Meter";
+import { formatGainDb } from "../units";
 
 interface Props {
   trackName: string;
@@ -75,7 +75,7 @@ export default function TrackMixPad(props: Props): JSX.Element {
       <div ref={(element) => { padRef = element; }}
         class="group/mix relative h-5 min-w-12 flex-1 touch-none select-none overflow-hidden rounded-md border border-white/8 bg-black/15 cursor-grab active:cursor-grabbing focus-within:border-(--color-accent)/60"
         classList={{ "opacity-40 cursor-default": props.volumeAutomated && props.panAutomated }}
-        title={props.volumeAutomated && props.panAutomated ? "Volume and pan are automated" : `${linearToDb(props.volume)} dB · ${panText()} · drag horizontally to pan, vertically for level · double-click to reset`}
+        title={props.volumeAutomated && props.panAutomated ? "Volume and pan are automated" : `${formatGainDb(props.volume)} · ${panText()} · drag horizontally to pan, vertically for level · double-click to reset`}
         onPointerDown={beginDrag} onDblClick={reset} onContextMenu={reset} onClick={(event) => event.stopPropagation()}>
         <span class="pointer-events-none absolute bottom-0 top-0 left-1/2 w-px bg-white/8" />
         <span class="pointer-events-none absolute left-0 right-0 top-1/3 h-px bg-white/6" />
@@ -83,16 +83,16 @@ export default function TrackMixPad(props: Props): JSX.Element {
           classList={{ "border-(--color-accent)": !props.volumeAutomated || !props.panAutomated }}
           style={{ left: `${dotLeft()}%`, top: `${dotTop()}%` }} />
         <input class="sr-only" type="range" min="0" max="1.5" step="0.01" value={props.volume}
-          disabled={props.volumeAutomated} aria-label={`Volume for ${props.trackName}`} aria-valuetext={`${linearToDb(props.volume)} dB`}
+          disabled={props.volumeAutomated} aria-label={`Volume for ${props.trackName}`} aria-valuetext={formatGainDb(props.volume)}
           onInput={(event) => { props.onBeginEdit?.(); props.onChangeVolume(Number(event.currentTarget.value)); }} onKeyDown={(event) => event.stopPropagation()} />
         <input class="sr-only" type="range" min="-1" max="1" step="0.01" value={props.pan}
           disabled={props.panAutomated} aria-label={`Pan for ${props.trackName}`} aria-valuetext={panText()}
           onInput={(event) => { props.onBeginEdit?.(); props.onChangePan(Number(event.currentTarget.value)); }} onKeyDown={(event) => event.stopPropagation()} />
       </div>
-      <span class="flex w-8 shrink-0 flex-col items-stretch font-mono text-[9px] leading-3 tabular text-(--color-text-muted)">
+      <span class="flex w-12 shrink-0 flex-col items-stretch font-mono text-[9px] leading-3 tabular text-(--color-text-muted)">
         <button class="h-3 truncate text-right hover:text-(--color-text)" classList={{ "text-(--color-accent)": props.volumeAutomated }}
-          aria-label={`Draw volume automation for ${props.trackName}`} title={`Draw volume automation · ${linearToDb(props.volume)} dB`}
-          onClick={(event) => { event.stopPropagation(); props.onAutomate?.("volume"); }}>{linearToDb(props.volume)}</button>
+          aria-label={`Draw volume automation for ${props.trackName}`} title={`Draw volume automation · ${formatGainDb(props.volume)}`}
+          onClick={(event) => { event.stopPropagation(); props.onAutomate?.("volume"); }}>{formatGainDb(props.volume)}</button>
         <button class="h-3 truncate text-right hover:text-(--color-text)" classList={{ "text-(--color-accent)": props.panAutomated }}
           aria-label={`Draw pan automation for ${props.trackName}`} title={`Draw pan automation · ${panText()}`}
           onClick={(event) => { event.stopPropagation(); props.onAutomate?.("pan"); }}>{panText()}</button>

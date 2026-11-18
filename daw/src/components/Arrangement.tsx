@@ -450,7 +450,7 @@ export default function Arrangement(props: Props): JSX.Element {
               class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-xs font-mono text-(--color-text) outline-none focus:border-(--color-accent)"
               value={props.clipSnapBars}
               onChange={(e) => props.onChangeSnap(Number(e.currentTarget.value))}
-              title="Snap clips to grid" aria-label="Clip snap"
+              title="Clip grid. Clips snap to this fraction of a bar." aria-label="Clip grid"
             >
               <For each={SNAP_OPTIONS}>
                 {(o) => <option value={o.value}>{o.label}</option>}

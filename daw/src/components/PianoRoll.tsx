@@ -1,3 +1,4 @@
+import { formatBeats, formatDecimal, formatGainDb, formatSemitones } from "../units";
 import {
   For,
   Show,
@@ -30,6 +31,7 @@ import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import { createTrackPreview } from "../preview";
 import { createNoteMotionBrush, type NoteMotionBrushPreview, type NoteMotionKind } from "./createNoteMotionBrush";
+import DecimalInput from "./DecimalInput";
 import {
   beatToCellIdx,
   clampShiftToLatest,
@@ -129,14 +131,14 @@ export const CLIP_COLORS = [
 /** Grid options: subdivisions per beat → label (a 1/4 note = one beat).
  *  Triplet grids (e.g. 1/8T = 3 per beat) snap to thirds. */
 export const GRID_OPTIONS: Array<{ value: number; label: string }> = [
-  { value: 1, label: "1/4" },
-  { value: 1.5, label: "1/4T" },
-  { value: 2, label: "1/8" },
-  { value: 3, label: "1/8T" },
-  { value: 4, label: "1/16" },
-  { value: 6, label: "1/16T" },
-  { value: 8, label: "1/32" },
-  { value: 16, label: "1/64" },
+  { value: 1, label: "1/4 note" },
+  { value: 1.5, label: "1/4 triplet" },
+  { value: 2, label: "1/8 note" },
+  { value: 3, label: "1/8 triplet" },
+  { value: 4, label: "1/16 note" },
+  { value: 6, label: "1/16 triplet" },
+  { value: 8, label: "1/32 note" },
+  { value: 16, label: "1/64 note" },
 ];
 
 interface Props {
@@ -2171,7 +2173,6 @@ export default function PianoRoll(props: Props): JSX.Element {
     emitClipChange({ ...props.clip, fade_out_beats: v < 1e-6 ? undefined : v });
   }
   /** Compact beat label: "0", "1", "1.5", "2.25"… (no trailing zeros). */
-  const fmtBeats = (b: number) => (Math.round(b * 100) / 100).toString();
 
   /** Effective colour: the clip's own colour, else the track colour. */
   const clipColor = () => props.clip.color ?? props.trackColor;
@@ -2800,14 +2801,14 @@ export default function PianoRoll(props: Props): JSX.Element {
     >
       <Show when={(props.patternInstances ?? 0) > 1}>
         <div class="flex items-center gap-2 px-5 py-1 bg-(--color-accent)/15 border-b border-(--color-accent)/40 text-[11px] text-(--color-text-dim) shrink-0">
-          <span>🔗 {props.patternInstances} linked</span>
+          <span>Shared notes · {props.patternInstances} clips</span>
           <Show when={props.onMakeUnique}>
             <button
               class="ml-auto chip-button hover:chip-button-hover px-2"
               onClick={() => props.onMakeUnique!()}
-              title="detach this clip so further edits stay local to it"
+              title="Give this clip its own copy of the notes, so edits stay in this clip"
             >
-              Make unique
+              Make variation
             </button>
           </Show>
         </div>
@@ -2862,7 +2863,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           </h2>
           <Show when={props.phraseMode}>
             <label class="flex items-center gap-0.5 text-[10px] text-(--color-text-muted)" title="Phrase length in bars">
-              <input aria-label="Phrase length in bars" type="number" min="0.25" step="0.25"
+              <DecimalInput aria-label="Phrase length in bars" min="0.25" step="0.25"
                 class="w-11 rounded bg-(--color-bg) px-1 py-1 font-mono text-(--color-text-dim)"
                 value={props.clip.length_bars}
                 onFocus={() => props.onBeginNoteEdit?.()}
@@ -2912,7 +2913,7 @@ export default function PianoRoll(props: Props): JSX.Element {
               onDblClick={() => setClipTranspose(0)}
               title="clip pitch offset (double-click to reset)"
             >
-              {clipTranspose() > 0 ? `+${clipTranspose()}` : clipTranspose()} st
+              {formatSemitones(clipTranspose())}
             </span>
             <button
               class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
@@ -2939,12 +2940,12 @@ export default function PianoRoll(props: Props): JSX.Element {
               −
             </button>
             <span
-              class="w-9 text-center cursor-pointer hover:text-(--color-text)"
+              class="min-w-9 px-0.5 text-center cursor-pointer hover:text-(--color-text)"
               classList={{ "text-(--color-accent-bright)": clipGain() < 1 }}
               onDblClick={() => setClipGain(1)}
-              title="clip gain (double-click to reset)"
+              title="Clip volume. Double-click to reset."
             >
-              {Math.round(clipGain() * 100)}%
+              {formatGainDb(clipGain())}
             </span>
             <button
               class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
@@ -2965,12 +2966,12 @@ export default function PianoRoll(props: Props): JSX.Element {
               −
             </button>
             <span
-              class="w-7 text-center cursor-pointer hover:text-(--color-text)"
+              class="min-w-7 px-0.5 text-center cursor-pointer hover:text-(--color-text)"
               classList={{ "text-(--color-accent-bright)": clipFadeIn() > 0 }}
               onDblClick={() => setClipFadeIn(0)}
-              title="fade-in length in beats (double-click to clear)"
+              title="Fade-in length. Double-click to clear."
             >
-              {fmtBeats(clipFadeIn())}b
+              {formatBeats(clipFadeIn())}
             </span>
             <button
               class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
@@ -2988,12 +2989,12 @@ export default function PianoRoll(props: Props): JSX.Element {
               −
             </button>
             <span
-              class="w-7 text-center cursor-pointer hover:text-(--color-text)"
+              class="min-w-7 px-0.5 text-center cursor-pointer hover:text-(--color-text)"
               classList={{ "text-(--color-accent-bright)": clipFadeOut() > 0 }}
               onDblClick={() => setClipFadeOut(0)}
-              title="fade-out length in beats (double-click to clear)"
+              title="Fade-out length. Double-click to clear."
             >
-              {fmtBeats(clipFadeOut())}b
+              {formatBeats(clipFadeOut())}
             </span>
             <button
               class="w-4 h-3.5 leading-none rounded bg-(--color-panel) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
@@ -3038,6 +3039,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             <select
               class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
               value={props.gridSubdivisions}
+              aria-label="Note grid" title="Note grid. Notes snap to this note length."
               onChange={(e) => props.onChangeGrid(Number(e.currentTarget.value))}
             >
               {GRID_OPTIONS.map((o) => (
@@ -3131,7 +3133,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             </div>
           </Show>
           <Show when={props.onOpenLaneEffects}>
-            <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-white/7" aria-label="Open lane effects" title="Lane effects · only this song lane" onClick={() => props.onOpenLaneEffects?.()}><UiIcon name="mixer" size={13} />Lane FX</button>
+            <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-white/7" aria-label="Open track effects" title="Track effects · this track in this song only" onClick={() => props.onOpenLaneEffects?.()}><UiIcon name="mixer" size={13} />Track FX</button>
           </Show>
           <div class="relative shrink-0">
             <button
@@ -3951,10 +3953,10 @@ export default function PianoRoll(props: Props): JSX.Element {
             pitch <span class="text-(--color-text)">{midiToName(props.clip.notes[soleSelectedIdx()!].pitch)}</span>
           </span>
           <span>
-            start <span class="text-(--color-text)">{props.clip.notes[soleSelectedIdx()!].start_beats.toFixed(2)}b</span>
+            start <span class="text-(--color-text)">beat {formatDecimal(props.clip.notes[soleSelectedIdx()!].start_beats)}</span>
           </span>
           <span>
-            len <span class="text-(--color-text)">{props.clip.notes[soleSelectedIdx()!].length_beats.toFixed(2)}b</span>
+            length <span class="text-(--color-text)">{formatBeats(props.clip.notes[soleSelectedIdx()!].length_beats)}</span>
           </span>
           <span>
             vel <span class="text-(--color-text)">{props.clip.notes[soleSelectedIdx()!].velocity.toFixed(2)}</span>
@@ -3964,8 +3966,8 @@ export default function PianoRoll(props: Props): JSX.Element {
               so a centred note stays attribute-free. */}
           <span class="flex items-center gap-1" title="per-note stereo pan (−1 L … +1 R) — runtime-honoured; centre clears it">
             pan
-            <input
-              type="number"
+            <DecimalInput
+
               min="-1"
               max="1"
               step="0.05"
@@ -4126,7 +4128,7 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       title={
         props.note.muted
           ? `${props.pitchName} · muted · vel ${props.note.velocity.toFixed(2)} · right-click to un-mute`
-          : `${props.pitchName} · vel ${props.note.velocity.toFixed(2)} · ${(props.note.length_beats).toFixed(2)}β · pinch or ⌘/Ctrl-scroll to shape · double-click to zoom`
+          : `${props.pitchName} · vel ${props.note.velocity.toFixed(2)} · ${formatBeats(props.note.length_beats)} · pinch or ⌘/Ctrl-scroll to shape · double-click to zoom`
       }
       onPointerDown={(e) => props.onPointerDown(e, "move")}
       onDblClick={(e) => props.onDoubleClick(e)}

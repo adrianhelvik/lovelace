@@ -29,7 +29,7 @@ describe("optional semantic sound search", () => {
     invoke.mockResolvedValue(false);
     renderBrowser();
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("sound_search_available"));
-    expect(screen.queryByRole("button", { name: "Find sounds by description with Luna" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Find sounds that match a description" })).toBeNull();
     fireEvent.input(screen.getByRole("searchbox"), { target: { value: "sub sine" } });
     expect(screen.getByRole("button", { name: "Sub Sine" })).toBeTruthy();
     expect(invoke).toHaveBeenCalledTimes(1);
@@ -39,7 +39,7 @@ describe("optional semantic sound search", () => {
     invoke.mockRejectedValue(new Error("no key"));
     renderBrowser();
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("sound_search_available"));
-    expect(screen.queryByRole("button", { name: "Find sounds by description with Luna" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Find sounds that match a description" })).toBeNull();
   });
 
   it("requests only built-in metadata explicitly and preserves returned ranking", async () => {
@@ -47,10 +47,10 @@ describe("optional semantic sound search", () => {
       ? Promise.resolve(true)
       : Promise.resolve(["preset:1", "preset:0", "preset:1", "invalid"]));
     const view = renderBrowser();
-    await screen.findByRole("button", { name: "Find sounds by description with Luna" });
+    await screen.findByRole("button", { name: "Find sounds that match a description" });
     fireEvent.input(screen.getByRole("searchbox"), { target: { value: "soft cinematic pluck" } });
     expect(invoke).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Find sounds by description with Luna" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find sounds that match a description" }));
     await screen.findByText("Suggested sounds");
     const call = invoke.mock.calls.find(([command]) => command === "search_sounds")!;
     expect(call[1].query).toBe("soft cinematic pluck");
@@ -67,9 +67,9 @@ describe("optional semantic sound search", () => {
       ? Promise.resolve(true)
       : new Promise<string[]>((done) => { resolve = done; }));
     renderBrowser();
-    await screen.findByRole("button", { name: "Find sounds by description with Luna" });
+    await screen.findByRole("button", { name: "Find sounds that match a description" });
     fireEvent.input(screen.getByRole("searchbox"), { target: { value: "first idea" } });
-    fireEvent.click(screen.getByRole("button", { name: "Find sounds by description with Luna" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find sounds that match a description" }));
     fireEvent.input(screen.getByRole("searchbox"), { target: { value: "Sub Sine" } });
     resolve(["preset:0"]);
     await Promise.resolve();
@@ -77,7 +77,7 @@ describe("optional semantic sound search", () => {
     expect(screen.getByRole("button", { name: "Sub Sine" })).toBeTruthy();
 
     invoke.mockImplementationOnce(() => { throw new Error("offline"); });
-    fireEvent.click(screen.getByRole("button", { name: "Find sounds by description with Luna" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find sounds that match a description" }));
     expect(await screen.findByText("Suggestions unavailable. Local search still works.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sub Sine" })).toBeTruthy();
   });

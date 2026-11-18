@@ -5,12 +5,14 @@ import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import { formatBBT } from "../transport";
 import type { Marker, PlayState } from "../types";
 import type { InputDevice } from "../project";
-import { meterFillFraction, meterIsClipping, inputLevelDb } from "../inputMeter";
+import { meterFillFraction, meterIsClipping } from "../inputMeter";
+import { formatGainDb } from "../units";
 import Meter from "./Meter";
 import MasterOutputPopover from "./MasterOutputPopover";
 import TransportOptionsPopover from "./TransportOptionsPopover";
 import UiIcon from "./UiIcon";
 import { enterNumber } from "../choiceDialog";
+import DecimalInput from "./DecimalInput";
 
 const DEFAULT_MARKER_COLOR = "#b886e8";
 
@@ -283,7 +285,7 @@ export default function TransportBar(props: Props): JSX.Element {
           <button class="icon-button toggle !h-7 !w-7" aria-label="Target song playback" aria-pressed={props.playbackTargetKind === "song"} title="Play the song with Space" onClick={() => props.onChoosePlaybackTarget?.("song")}><UiIcon name="grid" size={14} /></button>
           <button class="icon-button toggle !h-7 !w-7" disabled={!props.phraseTargetAvailable} aria-label="Target phrase playback" aria-pressed={props.playbackTargetKind === "phrase"} title="Play the selected phrase with Space" onClick={() => props.onChoosePlaybackTarget?.("phrase")}><UiIcon name="notes" size={14} /></button>
           <span class="max-w-24 sm:max-w-36 truncate pr-2 text-[10px] text-(--color-text-muted)" title={props.playbackTargetName}>
-            <span class="text-(--color-text-dim)">{props.playbackTargetKind === "phrase" ? "Idea" : "Song"} · </span>{props.playbackTargetName}
+            <span class="text-(--color-text-dim)">{props.playbackTargetKind === "phrase" ? "Phrase" : "Song"} · </span>{props.playbackTargetName}
           </span>
         </div>
       </Show>
@@ -371,7 +373,7 @@ export default function TransportBar(props: Props): JSX.Element {
         <Show when={props.recordArmed || props.recording}>
           <div
             class="flex items-center gap-1"
-            title={`input  ${props.inputLevel.toFixed(2)} (${inputLevelDb(props.inputLevel)} dB)${props.activeInputDevice ? ` · ${props.activeInputDevice}` : ""}`}
+            title={`Input level ${formatGainDb(props.inputLevel)}${props.activeInputDevice ? ` · ${props.activeInputDevice}` : ""}`}
             aria-label="input level"
           >
             <span class="text-[9px] text-(--color-text-dim) font-mono uppercase tracking-wider leading-none">
@@ -584,9 +586,8 @@ export default function TransportBar(props: Props): JSX.Element {
           <Show
             when={!bpmEditing()}
             fallback={
-              <input
+              <DecimalInput
                 class="w-12 rounded border border-(--color-accent) bg-(--color-bg) px-1 py-0.5 font-mono text-[11px] text-(--color-text) outline-none tabular"
-                type="number"
                 min="20"
                 max="300"
                 step="0.5"

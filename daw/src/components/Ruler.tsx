@@ -4,6 +4,7 @@ import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } f
 import { timeRangeLabels } from "../timeEdit";
 import { CLIP_COLORS } from "./PianoRoll";
 import { enterNumber, enterText } from "../choiceDialog";
+import { formatBarsAndBeats } from "../units";
 
 interface Props {
   totalBars: number;
@@ -336,18 +337,10 @@ export default function Ruler(props: Props): JSX.Element {
       <Show when={region()}>
         {(r) => {
           const lenBeats = () => r()[1] - r()[0];
-          const lenLabel = () => {
-            const lb = lenBeats();
-            if (lb <= 0) return "";
-            const bars = Math.floor(lb / props.beatsPerBar);
-            const beats = lb - bars * props.beatsPerBar;
-            if (Math.abs(beats) < 1e-6) return `${bars}b`;
-            const bStr = Number.isInteger(beats) ? `${beats}` : beats.toFixed(2).replace(/\.?0+$/, "");
-            return bars === 0 ? `${bStr}♩` : `${bars}b ${bStr}♩`;
-          };
-          // Only label regions wide enough to fit ~32px (avoids visual noise
-          // on a tiny drag-out region).
-          const wide = () => (lenBeats() * props.pixelsPerBeat) >= 32;
+          const lenLabel = () => lenBeats() <= 0 ? "" : formatBarsAndBeats(lenBeats(), props.beatsPerBar);
+          // Label only regions wide enough for the whole label, about 6px a
+          // character at 9px mono.
+          const wide = () => (lenBeats() * props.pixelsPerBeat) >= lenLabel().length * 6 + 8;
           return (
             <>
               <div

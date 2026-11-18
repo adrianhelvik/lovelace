@@ -75,7 +75,7 @@ describe("progressively disclosed transport controls", () => {
     ));
 
     expect(screen.getByRole("button", { name: "master output controls" }).textContent).toContain(
-      "Master 0.80 · L25",
+      "Master −1.9 dB · L25",
     );
     await fireEvent.click(screen.getByRole("button", { name: "master output controls" }));
 

@@ -66,8 +66,8 @@ export default function Header(props: Props): JSX.Element {
       </button>
       <Show when={props.bounceStatus}><span class="ml-1 max-w-48 truncate text-[9px] text-(--color-text-muted)" role="status">{props.bounceStatus}</span></Show>
       <span class="ml-auto" />
-      <button class={toggleButton} aria-label="Sounds" aria-pressed={props.browserOpen} onClick={props.onToggleBrowser} title="Sounds · B"><UiIcon name="sound" size={16} /></button>
-      <button class={toggleButton} aria-label="Mixer" aria-pressed={props.mixerOpen} onClick={props.onToggleMixer} title="Mixer · M"><UiIcon name="mixer" size={16} /></button>
+      <button class={toggleButton} aria-label="Sounds" aria-pressed={props.browserOpen} onClick={props.onToggleBrowser} title="Sounds · ⇧B"><UiIcon name="sound" size={16} /></button>
+      <button class={toggleButton} aria-label="Mixer" aria-pressed={props.mixerOpen} onClick={props.onToggleMixer} title="Mixer · ⇧M"><UiIcon name="mixer" size={16} /></button>
       <button class={iconButton} aria-label="Workspace menu" aria-haspopup="menu" classList={{ "bg-(--color-accent)/12 text-(--color-accent-bright)": props.sourceOpen }} title="Workspace" onClick={(e) => openMenu(e, [
         menuItem("Source", props.onToggleSource, { hint: "⌘⇧L" }),
         menuItem("Sections", props.onShowSections),

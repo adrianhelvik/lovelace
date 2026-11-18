@@ -16,14 +16,6 @@ export function meterIsClipping(level: number): boolean {
   return level > 0.98;
 }
 
-/** Linear peak → dBFS label (peak), clamped to a -inf-friendly floor. Mirrors
- *  `Meter.tsx`'s `linearToDb` so the input meter's tooltip matches the mixer. */
-export function inputLevelDb(level: number): string {
-  if (level <= 1e-4) return "−∞";
-  const db = 20 * Math.log10(level);
-  return `${db >= 0 ? "+" : ""}${db.toFixed(1)}`;
-}
-
 /** Peak-hold decay: rise instantly to a new peak, fall back gradually. `factor`
  *  is the per-tick multiplier applied to the previous value (0..1). Keeps the
  *  meter from flickering between polls — the backend reports only the freshest

@@ -82,7 +82,7 @@ it("exposes the playback target without starting playback when it changes", asyn
   const choose = vi.fn();
   const callbacks = renderTransport({ playbackTargetKind: "phrase", playbackTargetName: "Bass idea", phraseTargetAvailable: true, onChoosePlaybackTarget: choose });
   expect(screen.getByRole("group", { name: "Playback target: Bass idea" })).toBeTruthy();
-  expect(screen.getByRole("group", { name: "Playback target: Bass idea" }).textContent).toContain("Idea · Bass idea");
+  expect(screen.getByRole("group", { name: "Playback target: Bass idea" }).textContent).toContain("Phrase · Bass idea");
   expect(screen.getByRole("button", { name: "Target phrase playback" }).getAttribute("aria-pressed")).toBe("true");
   await fireEvent.click(screen.getByRole("button", { name: "Target song playback" }));
   expect(choose).toHaveBeenCalledWith("song");

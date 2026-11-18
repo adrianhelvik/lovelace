@@ -1,3 +1,4 @@
+import { newTrackName } from "./trackNames";
 import type { Clip, InstrumentDefinition, LoosePlacement, Pattern, ProjectDocument, Session, Track } from "./types";
 import { commitSongSession, projectSongSession, validateProjectDocument, type CanvasPosition } from "./projectDocument";
 import { addLoosePhrase } from "./canvasPlacements";
@@ -190,6 +191,6 @@ export function importWav(project: ProjectDocument, path: string, durationSecond
     if (lane.locked || lane.is_group) throw new Error(`Track ${destination.trackId} cannot accept an import.`);
     return valid(commitSongSession(result, destination.songId, { ...target, tracks: target.tracks.map((track) => track.id === lane.id ? { ...track, clips: [...track.clips, clip] } : track) }));
   }
-  const newTrack: Track = { id: nextId(target.tracks.map(({ id }) => id)), name, instrument: "sine(440)", clips: [clip] };
+  const newTrack: Track = { id: nextId(target.tracks.map(({ id }) => id)), name: newTrackName(target.tracks, name), instrument: "sine(440)", clips: [clip] };
   return valid(commitSongSession(result, destination.songId, { ...target, tracks: [...target.tracks, newTrack] }));
 }

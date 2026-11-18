@@ -1,7 +1,8 @@
 import { createMemo, type JSX } from "solid-js";
 
 import type { Track } from "../types";
-import { linearToDb } from "./Meter";
+import { formatGainDb } from "../units";
+import DecimalInput from "./DecimalInput";
 
 interface Props {
   tracks: Track[];
@@ -97,7 +98,7 @@ export default function TrackProperties(props: Props): JSX.Element {
           aria-valuetext={
             volume() == null
               ? "Mixed; moving sets every selected track"
-              : `${linearToDb(volume()!)} dB`
+              : formatGainDb(volume()!)
           }
           onKeyDown={(event) =>
             beginKeyboardRangeEdit(event, props.onBeginEdit)
@@ -122,7 +123,7 @@ export default function TrackProperties(props: Props): JSX.Element {
           }
         />
         <output class="w-12 shrink-0 text-right font-mono tabular text-(--color-text-dim)">
-          {volume() == null ? "Mixed" : `${linearToDb(volume()!)} dB`}
+          {volume() == null ? "Mixed" : formatGainDb(volume()!)}
         </output>
       </label>
 
@@ -172,8 +173,8 @@ export default function TrackProperties(props: Props): JSX.Element {
 
       <label class="flex shrink-0 items-center gap-2 text-[10px] text-(--color-text-muted)">
         <span>Transpose</span>
-        <input
-          type="number"
+        <DecimalInput
+
           min="-48"
           max="48"
           step="1"

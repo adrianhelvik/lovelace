@@ -288,13 +288,13 @@ describe("PhraseCanvas occurrences and regions", () => {
     expect(calls.create).not.toHaveBeenCalled();
   });
 
-  it("offers New melody and New song at empty canvas context, using the clicked position", () => {
+  it("offers New phrase and New song at empty canvas context, using the clicked position", () => {
     const createSong = vi.fn();
     const { canvas, calls, getByLabelText } = setup({ onCreateSong: createSong });
     fireEvent.contextMenu(canvas, { clientX: 296, clientY: 80 });
     const items = contextMenu()!.items.filter(item => item.type === "item");
-    expect(items.map(item => item.label)).toEqual(["New melody…", "New song"]);
-    items.find(item => item.label === "New melody…")!.onSelect();
+    expect(items.map(item => item.label)).toEqual(["New phrase…", "New song"]);
+    items.find(item => item.label === "New phrase…")!.onSelect();
     fireEvent.click(getByLabelText("Create phrase with Soft Pulse here"));
     expect(calls.create).toHaveBeenCalledWith(2, { x: 100, y: 80 });
     fireEvent.contextMenu(canvas, { clientX: 396, clientY: 180 });

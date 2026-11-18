@@ -10,6 +10,8 @@ import {
 import type { Note, NoteExpressionCurve, NoteExpressionRange, NoteExpressionRate, PeriodicNoteExpression } from "../types";
 import UiIcon from "./UiIcon";
 import ScrubValue from "./ScrubValue";
+import DecimalInput from "./DecimalInput";
+import { formatBeats, formatSemitones } from "../units";
 
 type ExpressionKind = "bend" | "vibrato" | "tremolo" | "velocity";
 type ExpressionPoint = NonNullable<NoteExpressionRange["points"]>[number];
@@ -79,7 +81,7 @@ function pointsFor(range: NoteExpressionRange): ExpressionPoint[] {
 function formatValue(kind: ExpressionKind, value: number): string {
   if (kind === "tremolo" || kind === "velocity") return `${Math.round(value * 100)}%`;
   if (kind === "vibrato") return `${Math.round(value)} ct`;
-  return `${value > 0 ? "+" : ""}${Number(value.toFixed(1))} st`;
+  return formatSemitones(value);
 }
 
 export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps): JSX.Element {
@@ -452,7 +454,7 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
               aria-pressed={rate().kind === "hz"} aria-label="Free rate" onClick={() => switchRateMode("hz")}>Hz</button>
           </div>
           <Show when={rate().kind === "beats"} fallback={
-            <input class="h-6 w-11 appearance-none rounded bg-black/10 px-1 text-center font-mono text-[9px] text-(--color-text-dim) outline-none focus-visible:ring-1 focus-visible:ring-(--color-accent)" aria-label="Rate Hz" type="number" min="0.1" max="20" step="0.1" value={rate().value}
+            <DecimalInput class="h-6 w-11 appearance-none rounded bg-black/10 px-1 text-center font-mono text-[9px] text-(--color-text-dim) outline-none focus-visible:ring-1 focus-visible:ring-(--color-accent)" aria-label="Rate Hz" min="0.1" max="20" step="0.1" value={rate().value}
               onChange={(event) => setRate({ kind: "hz", value: Math.max(0.1, Math.min(20, Number(event.currentTarget.value) || 5)) })} />
           }>
             <div class="flex rounded bg-black/10 p-0.5" role="group" aria-label="Rate division">
@@ -463,7 +465,7 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
             </div>
           </Show>
           <Show when={rate().kind === "beats" && !BEAT_RATES.some((value) => Math.abs(value - rate().value) < 1e-6)}>
-            <span class="font-mono text-[8px] text-(--color-text-dim)" title="Cycle length in beats">{Number(rate().value.toFixed(3))}b</span>
+            <span class="font-mono text-[8px] text-(--color-text-dim)" title="Cycle length">{formatBeats(Number(rate().value.toFixed(3)))}</span>
           </Show>
           <span class="font-mono text-[8px] text-(--color-text-muted)" title="cycles across this note">{Number(cycles().toFixed(1))}×</span>
           </div>

@@ -1,6 +1,7 @@
 import { For, Show, createSignal, onCleanup, type JSX } from "solid-js";
 import type { Note, NoteExpressionCurve, NoteExpressionRange, PeriodicNoteExpression } from "../types";
 import { curveAt, DEFAULT_BEND, DEFAULT_TREMOLO, DEFAULT_VIBRATO, withBend, withPeriodicExpression } from "../noteExpression";
+import DecimalInput from "./DecimalInput";
 
 type MotionKind = "bend" | "vibrato" | "tremolo";
 
@@ -188,7 +189,7 @@ export default function NoteMotionControls(props: Props): JSX.Element {
             <option value="beats">Sync</option><option value="hz">Hz</option>
           </select>
           <Show when={(value() as PeriodicNoteExpression).rate.kind === "beats"} fallback={
-            <input aria-label="Motion rate Hz" class={`${control} w-20`} type="number" min="0.1" max="20" step="0.1" value={(value() as PeriodicNoteExpression).rate.value}
+            <DecimalInput aria-label="Motion rate Hz" class={`${control} w-20`} min="0.1" max="20" step="0.1" value={(value() as PeriodicNoteExpression).rate.value}
               onChange={(event) => transform((current) => ({ ...(current as PeriodicNoteExpression), rate: { kind: "hz", value: Math.max(0.1, Math.min(20, Number(event.currentTarget.value) || 5)) } }))} />
           }>
             <select aria-label="Motion division" class={control} value={(value() as PeriodicNoteExpression).rate.value}

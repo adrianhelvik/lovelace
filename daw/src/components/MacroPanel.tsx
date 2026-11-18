@@ -11,6 +11,7 @@ import {
   mappingParamRange,
   synthParamDef,
 } from "../macros";
+import DecimalInput from "./DecimalInput";
 
 interface Props {
   track: Track;
@@ -248,8 +249,8 @@ export default function MacroPanel(props: Props): JSX.Element {
                               </span>
                               <label class="flex items-center gap-0.5" title="param value at knob 0%">
                                 <span class="text-(--color-text-dim)">min</span>
-                                <input
-                                  type="number"
+                                <DecimalInput
+
                                   value={mapping.min}
                                   min={range()?.min}
                                   max={range()?.max}
@@ -260,8 +261,8 @@ export default function MacroPanel(props: Props): JSX.Element {
                               </label>
                               <label class="flex items-center gap-0.5" title="param value at knob 100%">
                                 <span class="text-(--color-text-dim)">max</span>
-                                <input
-                                  type="number"
+                                <DecimalInput
+
                                   value={mapping.max}
                                   min={range()?.min}
                                   max={range()?.max}

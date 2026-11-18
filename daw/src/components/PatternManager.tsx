@@ -1,3 +1,4 @@
+import { formatBars } from "../units";
 import { For, Show, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import { patternNameTaken, type UserPattern } from "../patterns";
@@ -43,14 +44,14 @@ export default function PatternManager(props: Props): JSX.Element {
         onClick={(e) => e.stopPropagation()}
       >
         <header class="flex items-center px-5 py-3 border-b border-(--color-border) shrink-0">
-          <h2 id="pattern-manager-title" class="text-sm font-semibold">User patterns</h2>
+          <h2 id="pattern-manager-title" class="text-sm font-semibold">Saved phrases</h2>
           <span class="ml-2 text-xs text-(--color-text-muted) font-mono">
             {props.patterns.length} saved
           </span>
           <button
             class="ml-auto chip-button hover:chip-button-hover"
             onClick={props.onClose}
-            aria-label="close patterns (Esc)"
+            aria-label="Close saved phrases (Esc)"
           >
             Close
           </button>
@@ -60,8 +61,8 @@ export default function PatternManager(props: Props): JSX.Element {
             when={props.patterns.length > 0}
             fallback={
               <div class="px-5 py-6 text-xs text-(--color-text-muted)">
-                No saved patterns yet. Right-click a clip → "Save notes as
-                pattern…" to add one.
+                No saved phrases yet. To save one, right-click a clip and choose
+                "Save as phrase…".
               </div>
             }
           >
@@ -73,7 +74,7 @@ export default function PatternManager(props: Props): JSX.Element {
                       {p.name}
                     </div>
                     <div class="text-[10px] text-(--color-text-muted) font-mono tabular">
-                      {p.length_bars} bar{p.length_bars === 1 ? "" : "s"} ·{" "}
+                      {formatBars(p.length_bars)} ·{" "}
                       {p.notes.length} note{p.notes.length === 1 ? "" : "s"} ·{" "}
                       {timeAgo(p.saved_at)}
                     </div>
@@ -81,14 +82,14 @@ export default function PatternManager(props: Props): JSX.Element {
                   <button
                     class="chip-button hover:chip-button-hover text-[10px]"
                     onClick={() => props.onApply(p)}
-                    title="apply to the current clip selection"
+                    title="Put these notes into the selected clips"
                   >
                     Apply
                   </button>
                   <button
                     class="chip-button hover:chip-button-hover text-[10px]"
                     onClick={async () => {
-                      const next = await enterText({ title: "Rename pattern", label: "Pattern name", value: p.name, submitLabel: "Rename", validate: (value) => value.trim() ? patternNameTaken(props.patterns, value, p.name) : "Enter a name." });
+                      const next = await enterText({ title: "Rename saved phrase", label: "Name", value: p.name, submitLabel: "Rename", validate: (value) => value.trim() ? patternNameTaken(props.patterns, value, p.name) : "Enter a name." });
                       if (next != null && next.trim() !== "" && next.trim() !== p.name) {
                         props.onRename(p.name, next.trim());
                       }
@@ -99,7 +100,7 @@ export default function PatternManager(props: Props): JSX.Element {
                   <button
                     class="chip-button hover:chip-button-hover text-[10px] hover:bg-red-700/40 hover:text-red-200"
                     onClick={() => {
-                      if (confirm(`Remove pattern "${p.name}"?`)) props.onRemove(p.name);
+                      if (confirm(`Delete the saved phrase "${p.name}"?`)) props.onRemove(p.name);
                     }}
                   >
                     Delete

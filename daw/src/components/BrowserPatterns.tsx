@@ -1,3 +1,4 @@
+import { formatBars } from "../units";
 import { For, Show, type JSX } from "solid-js";
 
 import type { UserPattern } from "../patterns";
@@ -43,8 +44,8 @@ export default function BrowserPatterns(props: Props): JSX.Element {
     <Show
       when={props.patterns.length > 0}
       fallback={
-        <div class="px-3 py-3 text-xs text-(--color-text-muted)" title="Right-click a clip and choose Save notes as pattern">
-          No saved patterns
+        <div class="px-3 py-3 text-xs text-(--color-text-muted)" title="Right-click a clip and choose Save as phrase">
+          No saved phrases
         </div>
       }
     >
@@ -72,7 +73,7 @@ export default function BrowserPatterns(props: Props): JSX.Element {
                     onKeyDown={(event) =>
                       props.onCandidateKeyDown(event, key, audition)
                     }
-                    title={`${pattern.length_bars} bars · ${pattern.notes.length} notes`}
+                    title={`${formatBars(pattern.length_bars)} · ${pattern.notes.length} notes`}
                     draggable={true}
                     onDragStart={(event) => onPatternDragStart(event, pattern)}
                   >
@@ -84,12 +85,12 @@ export default function BrowserPatterns(props: Props): JSX.Element {
                     class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/pattern:opacity-100"
                     onClick={(event) => {
                       event.stopPropagation();
-                      if (confirm(`Remove pattern "${pattern.name}"?`)) {
+                      if (confirm(`Remove the saved phrase "${pattern.name}"?`)) {
                         if (props.auditionedKey === key) props.onCancel();
                         props.onRemove(pattern.name);
                       }
                     }}
-                    title="remove user pattern"
+                    title="Remove saved phrase"
                   >
                     <UiIcon name="close" size={12} />
                   </button>
@@ -103,7 +104,7 @@ export default function BrowserPatterns(props: Props): JSX.Element {
         <button
           class="h-7 w-7 flex items-center justify-center rounded text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
           onClick={props.onManage}
-          title="Manage patterns" aria-label="Manage patterns"
+          title="Manage saved phrases" aria-label="Manage saved phrases"
         >
           <UiIcon name="settings" size={15} />
         </button>

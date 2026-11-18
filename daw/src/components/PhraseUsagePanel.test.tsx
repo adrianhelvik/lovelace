@@ -47,8 +47,8 @@ function renderPanel(value = project) {
 describe("PhraseUsagePanel", () => {
   it("lists linked placements across songs and opens their exact identities", async () => {
     const view = renderPanel();
-    expect(screen.getByText("Edits reach 2 placements")).toBeTruthy();
-    expect(screen.getByText("Shared notes · sound managed separately")).toBeTruthy();
+    expect(screen.getByText("Used in 2 clips")).toBeTruthy();
+    expect(screen.getByText("Every clip shares the notes. The sound is set separately.")).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: "Open Dawn, Lead, bar 1" }));
     expect(view.open).toHaveBeenCalledWith(3, 8, 21);
@@ -59,15 +59,15 @@ describe("PhraseUsagePanel", () => {
   it("shows an honest empty state and creates a note-only variation explicitly", async () => {
     const empty = { ...project, songs: project.songs.map((song) => ({ ...song, tracks: [] })) };
     const view = renderPanel(empty);
-    expect(screen.getByText("Edits reach 0 placements")).toBeTruthy();
+    expect(screen.getByText("Used in 0 clips")).toBeTruthy();
     expect(screen.getByText("Not arranged yet")).toBeTruthy();
-    const variation = screen.getByRole("button", { name: "Create independent melody" });
-    expect(variation.title).toBe("Copy notes; keep the sound shared");
+    const variation = screen.getByRole("button", { name: "Make variation" });
+    expect(variation.title).toBe("Copy the notes into a new phrase. The sound stays shared.");
     await fireEvent.click(variation);
     expect(view.variation).toHaveBeenCalledWith(41);
     expect(view.open).not.toHaveBeenCalled();
-    const sound = screen.getByRole("button", { name: "Make sound private to this melody" });
-    expect(sound.title).toBe("Copy the sound for this melody; all its placements still share it");
+    const sound = screen.getByRole("button", { name: "Give this phrase its own sound" });
+    expect(sound.title).toBe("Copy the sound for this phrase. Every clip of the phrase keeps sharing it.");
     await fireEvent.click(sound);
     expect(view.privateSound).toHaveBeenCalledWith(41);
   });
@@ -95,7 +95,7 @@ describe("PhraseUsagePanel", () => {
 
   it("does not offer a redundant sound copy when this melody already owns it", () => {
     renderPanel({ ...project, patterns: [project.patterns[0]!] });
-    expect(screen.queryByRole("button", { name: "Make sound private to this melody" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Give this phrase its own sound" })).toBeNull();
   });
 
   it("consumes Escape without triggering a hidden action", () => {

@@ -64,7 +64,7 @@ it("auditions with Space from panel controls but not from text input", () => {
   render(() => <SoundEditor presentation="docked" name="Bass" expression="saw(@pitch)" onChange={() => {}} onClose={() => {}} onToggleAudition={audition} />);
   fireEvent.keyDown(screen.getByRole("button", { name: "Audition sound" }), { code: "Space" });
   expect(audition).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByText(/Advanced source/));
+  fireEvent.click(screen.getByText(/Edit as Lovelace code/));
   fireEvent.keyDown(screen.getByRole("textbox", { name: "Lovelace expression" }), { code: "Space" });
   expect(audition).toHaveBeenCalledOnce();
 });

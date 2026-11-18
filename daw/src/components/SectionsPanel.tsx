@@ -1,6 +1,8 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import type { Section, SectionTransforms, Session, Track } from "../types";
+import DecimalInput from "./DecimalInput";
+import { formatDecimal, formatGainDb, formatPercent, formatSemitones, gainToDb } from "../units";
 
 interface Props {
   session: Session;
@@ -11,7 +13,9 @@ interface Props {
   onClose: () => void;
 }
 
-/** The four per-section override fields, with their range + default reader. */
+/** The four per-section override fields. Each field is typed in the unit its
+ *  column shows (dB, st, %), and `toField` / `fromField` convert to the stored
+ *  value. `min`, `max` and `step` are in the shown unit. */
 const FIELDS: ReadonlyArray<{
   key: keyof SectionTransforms;
   label: string;
@@ -20,11 +24,17 @@ const FIELDS: ReadonlyArray<{
   step: number;
   def: (t: Track, s: Session) => number;
   fmt: (v: number) => string;
+  toField: (v: number) => number;
+  fromField: (shown: number) => number;
 }> = [
-  { key: "volume", label: "Vol", min: 0, max: 1.5, step: 0.01, def: (t) => t.volume ?? 1, fmt: (v) => v.toFixed(2) },
-  { key: "pan", label: "Pan", min: -1, max: 1, step: 0.01, def: (t) => t.pan ?? 0, fmt: (v) => (Math.abs(v) < 1e-3 ? "C" : (v < 0 ? "L" : "R") + Math.round(Math.abs(v) * 100)) },
-  { key: "transpose", label: "Transp", min: -48, max: 48, step: 1, def: (t) => t.transpose ?? 0, fmt: (v) => `${v > 0 ? "+" : ""}${v}` },
-  { key: "swing", label: "Swing", min: 0, max: 1, step: 0.01, def: (t, s) => t.swing ?? s.swing ?? 0, fmt: (v) => `${Math.round(v * 100)}%` },
+  { key: "volume", label: "Volume (dB)", min: -60, max: 3.5, step: 0.5, def: (t) => t.volume ?? 1, fmt: formatGainDb,
+    toField: (v) => Math.max(-60, Number(gainToDb(v).toFixed(1))), fromField: (db) => (db <= -60 ? 0 : Math.min(1.5, 10 ** (db / 20))) },
+  { key: "pan", label: "Pan", min: -1, max: 1, step: 0.01, def: (t) => t.pan ?? 0, fmt: (v) => (Math.abs(v) < 1e-3 ? "C" : (v < 0 ? "L" : "R") + Math.round(Math.abs(v) * 100)),
+    toField: (v) => v, fromField: (v) => v },
+  { key: "transpose", label: "Transpose (st)", min: -48, max: 48, step: 1, def: (t) => t.transpose ?? 0, fmt: formatSemitones,
+    toField: (v) => v, fromField: (v) => Math.round(v) },
+  { key: "swing", label: "Swing (%)", min: 0, max: 100, step: 1, def: (t, s) => t.swing ?? s.swing ?? 0, fmt: formatPercent,
+    toField: (v) => Number(formatDecimal(v * 100, 1)), fromField: (percent) => percent / 100 },
 ];
 
 export default function SectionsPanel(props: Props): JSX.Element {
@@ -129,9 +139,9 @@ export default function SectionsPanel(props: Props): JSX.Element {
                       onChange={(e) => updateSection(i(), { ...s, name: e.currentTarget.value })}
                     />
                     <div class="flex items-center gap-1 mt-1 text-[10px] font-mono text-(--color-text-muted) tabular">
-                      <span title="start bar (1-based)">bar
-                        <input
-                          type="number"
+                      <span title="Start bar">Bar
+                        <DecimalInput
+
                           min="0"
                           class="w-12 mx-1 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right"
                           value={s.start_bar + 1}
@@ -142,9 +152,9 @@ export default function SectionsPanel(props: Props): JSX.Element {
                           }}
                         />
                       </span>
-                      <span title="length in bars">×
-                        <input
-                          type="number"
+                      <span title="Length in bars">×
+                        <DecimalInput
+
                           min="1"
                           class="w-10 mx-1 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right"
                           value={s.length_bars}
@@ -154,11 +164,11 @@ export default function SectionsPanel(props: Props): JSX.Element {
                             if (Number.isFinite(l)) updateSection(i(), { ...s, length_bars: l });
                           }}
                         />
-                        b
+                        bars
                       </span>
                       <button
                         class="ml-auto text-(--color-text-muted) hover:text-red-300"
-                        title="delete section"
+                        title="Delete section"
                         onClick={(e) => {
                           e.stopPropagation();
                           removeSection(i());
@@ -198,24 +208,23 @@ export default function SectionsPanel(props: Props): JSX.Element {
                             return (
                               <td class="px-2 py-1.5 text-center">
                                 <div class="flex items-center justify-center gap-1">
-                                  <input
-                                    type="number"
+                                  <DecimalInput
+
                                     min={f.min}
                                     max={f.max}
                                     step={f.step}
-                                    value={eff()}
+                                    value={f.toField(eff())}
                                     classList={{
                                       "text-(--color-text)": ov() != null,
                                       "text-(--color-text-muted) opacity-60": ov() == null,
                                     }}
                                     class="w-16 bg-(--color-panel) border rounded px-1 text-right tabular"
                                     style={{ "border-color": ov() != null ? "var(--color-accent)" : "var(--color-border)" }}
-                                    title={ov() != null ? `override: ${f.fmt(eff())} (click ↺ to inherit ${f.fmt(f.def(t, props.session))})` : `inheriting track default ${f.fmt(f.def(t, props.session))}`}
+                                    title={ov() != null ? `This section uses ${f.fmt(eff())}. Click ↺ to use the track's ${f.fmt(f.def(t, props.session))}.` : `Uses the track's ${f.fmt(f.def(t, props.session))}`}
                                     onChange={(e) => {
                                       const v = Number(e.currentTarget.value);
                                       if (!Number.isFinite(v)) return;
-                                      const clamped = Math.max(f.min, Math.min(f.max, f.key === "transpose" ? Math.round(v) : v));
-                                      setOverride(t, f.key, clamped);
+                                      setOverride(t, f.key, f.fromField(Math.max(f.min, Math.min(f.max, v))));
                                     }}
                                   />
                                   <button
@@ -224,7 +233,7 @@ export default function SectionsPanel(props: Props): JSX.Element {
                                       "text-(--color-text-muted) hover:text-(--color-text)": ov() != null,
                                       "invisible": ov() == null,
                                     }}
-                                    title="clear override (inherit track default)"
+                                    title="Use the track's value"
                                     onClick={() => setOverride(t, f.key, undefined)}
                                   >
                                     ↺

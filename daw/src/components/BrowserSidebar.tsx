@@ -246,7 +246,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
 
   const targetTrackName = () => {
     const choice = auditionedChoice();
-    if (choice?.kind === "instrument" && choice.trackId == null) return "New melody";
+    if (choice?.kind === "instrument" && choice.trackId == null) return "New phrase";
     return props.tracks.find((track) => track.id === choice?.trackId)?.name ?? "track";
   };
 
@@ -261,8 +261,8 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   }
 
   function auditionAcceptLabel(choice: AuditionedChoice): string {
-    if (choice.kind === "instrument") return choice.trackId == null ? "Create melody" : "Use sound";
-    return choice.kind === "effects" ? choice.acceptLabel : "Use pattern";
+    if (choice.kind === "instrument") return choice.trackId == null ? "Create phrase" : "Use sound";
+    return choice.kind === "effects" ? choice.acceptLabel : "Use phrase";
   }
 
   function auditionedEffectKey(): string | null {
@@ -553,7 +553,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
           <For each={[
             { key: "instruments" as Tab, icon: "sound", label: "Instruments" },
             { key: "effects" as Tab, icon: "effects", label: "Effects" },
-            { key: "patterns" as Tab, icon: "pattern", label: "Patterns" },
+            { key: "patterns" as Tab, icon: "pattern", label: "Saved phrases" },
           ]}>
             {(item) => <button
               id={`browser-tab-${item.key}`}
@@ -619,7 +619,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
           }}
           disabled={props.tracks.length === 0 && !(tab() === "instruments" && standaloneAvailable())}
         >
-          <option value="">{tab() === "instruments" && standaloneAvailable() ? "New melody" : "Track…"}</option>
+          <option value="">{tab() === "instruments" && standaloneAvailable() ? "New phrase" : "Track…"}</option>
           <For each={props.tracks}>
             {(t) => <option value={t.id}>{t.name}</option>}
           </For>
@@ -628,8 +628,8 @@ export default function BrowserSidebar(props: Props): JSX.Element {
           <button
             class="h-7 w-7 shrink-0 grid place-items-center rounded border border-(--color-border) text-(--color-text-muted) hover:border-(--color-accent) hover:text-(--color-text) disabled:opacity-40"
             disabled={!soundSearchPending() && query().trim() === ""}
-            aria-label={soundSearchPending() ? "Cancel sound search" : "Find sounds by description with Luna"}
-            title={soundSearchPending() ? "Cancel sound search" : "Find sounds by description with Luna"}
+            aria-label={soundSearchPending() ? "Cancel sound search" : "Find sounds that match a description"}
+            title={soundSearchPending() ? "Cancel sound search" : "Find sounds that match a description"}
             onClick={() => soundSearchPending() ? cancelSoundSearch() : void searchSounds()}
           ><UiIcon name={soundSearchPending() ? "close" : "sparkle"} size={14} /></button>
         </Show>

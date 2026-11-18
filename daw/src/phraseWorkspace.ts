@@ -1,3 +1,4 @@
+import { newTrackName, soundName } from "./trackNames";
 import type {
   Clip,
   InstrumentDefinition,
@@ -385,7 +386,7 @@ export function placePhrase(
     trackId = nextId(tracks.map(({ id }) => id));
     tracks = [...tracks, {
       id: trackId,
-      name: phrase.name ?? `Track ${trackId}`,
+      name: newTrackName(tracks, instrument?.name ?? soundName(instrument?.expression ?? "sine(@pitch)")),
       instrument: instrument?.expression ?? "sine(@pitch)",
       drum_view: instrument?.kind === "drums" || undefined,
       clips: [],

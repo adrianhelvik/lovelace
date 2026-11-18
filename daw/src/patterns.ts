@@ -81,7 +81,7 @@ export function removeUserPattern(name: string): UserPattern[] {
 export function patternNameTaken(patterns: readonly UserPattern[], name: string, except?: string): string | null {
   const trimmed = name.trim();
   return trimmed !== except && patterns.some((p) => p.name === trimmed)
-    ? `A pattern named "${trimmed}" already exists. Pick another name.`
+    ? `A saved phrase called "${trimmed}" already exists. Choose another name.`
     : null;
 }
 
@@ -93,7 +93,7 @@ export function renameUserPattern(
 ): { patterns: UserPattern[] } | { error: string } {
   const trimmed = newName.trim();
   const all = readAll();
-  const error = trimmed === "" ? "Enter a pattern name." : patternNameTaken(all, trimmed, oldName);
+  const error = trimmed === "" ? "Enter a name." : patternNameTaken(all, trimmed, oldName);
   if (error) return { error };
   writeAll(all.map((p) => (p.name === oldName ? { ...p, name: trimmed } : p)));
   return { patterns: loadUserPatterns() };

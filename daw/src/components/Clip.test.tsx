@@ -116,7 +116,7 @@ describe("arrangement sound objects", () => {
   it("makes a linked placement unique from its direct variation control", () => {
     const unique = vi.fn(), move = vi.fn();
     render(() => <Clip {...base} clip={{ ...clip(), pattern_id: 4 }} onMakeUnique={unique} onMoveStart={move} />);
-    const button = screen.getByRole("button", { name: "Make this placement a variation" });
+    const button = screen.getByRole("button", { name: "Make variation" });
     fireEvent.pointerDown(button, { button: 0 });
     fireEvent.click(button);
     expect(unique).toHaveBeenCalledOnce();
@@ -143,22 +143,22 @@ describe("arrangement sound objects", () => {
 
     it("shows the loop length in bars beside the loop icon", () => {
       render(() => <Clip {...base} clip={{ ...clip([note]), length_bars: 4, loop: true }} />);
-      expect(screen.getByText("1 bar")).toBeTruthy();
+      expect(screen.getByTitle("Loops every 1 bar")).toBeTruthy();
     });
 
     it("shows a loop length of several bars from the phrase period", () => {
       render(() => <Clip {...base} clip={{ ...clip([note]), length_bars: 4, loop: true, loop_unit_beats: 8 }} />);
-      expect(screen.getByText("2 bars")).toBeTruthy();
+      expect(screen.getByTitle("Loops every 2 bars")).toBeTruthy();
     });
 
     it("shows the loop length in beats when it is not whole bars", () => {
       render(() => <Clip {...base} clip={{ ...clip([note]), length_bars: 2, loop: true, loop_unit_beats: 2 }} />);
-      expect(screen.getByText("2 beats")).toBeTruthy();
+      expect(screen.getByTitle("Loops every 2 beats")).toBeTruthy();
     });
 
     it("shows the loop length even when one pass fills the clip", () => {
       render(() => <Clip {...base} clip={{ ...clip([{ ...note, length_beats: 8 }]), length_bars: 2, loop: true }} />);
-      expect(screen.getByText("2 bars")).toBeTruthy();
+      expect(screen.getByTitle("Loops every 2 bars")).toBeTruthy();
     });
 
     it("draws the repeated notes fainter than the first pass", () => {
@@ -171,7 +171,7 @@ describe("arrangement sound objects", () => {
 
   it("shows no loop length when the clip does not loop", () => {
     render(() => <Clip {...base} clip={clip([{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }])} />);
-    expect(screen.queryByText(/^\d+ (bar|beat)s?$/)).toBeNull();
+    expect(screen.queryByTitle(/^Loops/)).toBeNull();
   });
 
   it("reports the loop and mute toggles as pressed only while they are on", () => {

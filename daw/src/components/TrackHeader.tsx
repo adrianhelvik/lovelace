@@ -34,6 +34,7 @@ import { buildFxChipMenu } from "../fxChipMenu";
 import { MeterBarV } from "./Meter";
 import UiIcon from "./UiIcon";
 import TrackMixPad from "./TrackMixPad";
+import { formatDb, formatMs, formatPercent, formatSemitones } from "../units";
 
 interface Props {
   track: Track;
@@ -321,7 +322,7 @@ export default function TrackHeader(props: Props): JSX.Element {
     const clipCount = props.track.clips.length;
     const addClipBlocked = clipAddBlockedReason(props.track);
     openContextMenu(e, [
-      menuItem("Edit lane fallback instrument…", () => props.onOpenLibrary()),
+      menuItem("Edit track sound…", () => props.onOpenLibrary()),
       !multi && menuItem(
         isSampleInstrument() ? "Replace sample…" : "Load sample…",
         () => props.onLoadSample(),
@@ -382,16 +383,16 @@ export default function TrackHeader(props: Props): JSX.Element {
           { label: "+3", title: "+3 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, 3)) },
           { label: "+6", title: "+6 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, 6)) },
         ],
-        { hint: (() => { const g = sampleEdit()?.gainDb ?? 0; return g === 0 ? "recorded level" : `${g > 0 ? "+" : ""}${g} dB`; })() },
+        { hint: (() => { const g = sampleEdit()?.gainDb ?? 0; return g === 0 ? "recorded level" : formatDb(g); })() },
       ),
       !multi && isSampleInstrument() && menuButtons(
         "Fade",
         [
           { label: "off", title: "no edge fades", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0, 0)) },
-          { label: "5ms", title: "5 ms in/out — declick", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.005, 0.005)) },
-          { label: "20ms", title: "20 ms in/out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.02, 0.02)) },
-          { label: "50ms", title: "50 ms in/out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.05, 0.05)) },
-          { label: "0.1s", title: "100 ms in/out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.1, 0.1)) },
+          { label: "5 ms", title: "5 ms in and out, removes clicks", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.005, 0.005)) },
+          { label: "20 ms", title: "20 ms in and out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.02, 0.02)) },
+          { label: "50 ms", title: "50 ms in and out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.05, 0.05)) },
+          { label: "100 ms", title: "100 ms in and out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.1, 0.1)) },
         ],
         { hint: (() => { const e = sampleEdit(); const f = Math.max(e?.fadeIn ?? 0, e?.fadeOut ?? 0); return f === 0 ? "no fade" : `${Math.round(f * 1000)} ms`; })() },
       ),
@@ -774,24 +775,24 @@ export default function TrackHeader(props: Props): JSX.Element {
           <Show when={(props.track.transpose ?? 0) !== 0}>
             <span
               class="shrink-0 font-mono text-[8px] tabular text-(--color-text-muted)"
-              title={`track transpose: ${(props.track.transpose ?? 0) > 0 ? "+" : ""}${props.track.transpose} st`}
+              title={`Track transpose ${formatSemitones(props.track.transpose ?? 0)}`}
             >
-              {(props.track.transpose ?? 0) > 0 ? "+" : ""}{props.track.transpose}
+              {formatSemitones(props.track.transpose ?? 0)}
             </span>
           </Show>
           <Show when={Math.abs(props.track.delay_beats ?? 0) > 1e-6}>
             <span
               class="h-1.5 w-1.5 shrink-0 rounded-full bg-(--color-text-muted)"
-              title={`track delay: ${(((props.track.delay_beats ?? 0) / props.bpm) * 60_000).toFixed(0)} ms`}
+              title={`Track delay ${formatMs(Math.round(((props.track.delay_beats ?? 0) / props.bpm) * 60_000))}`}
             >
             </span>
           </Show>
           <Show when={props.track.swing != null}>
             <span
               class="shrink-0 font-mono text-[8px] tabular text-(--color-text-muted)"
-              title={`per-track swing: ${Math.round((props.track.swing ?? 0) * 100)}% (overrides global ${Math.round(props.sessionSwing * 100)}%)`}
+              title={`Track swing ${formatPercent(props.track.swing ?? 0)}. The song swing is ${formatPercent(props.sessionSwing)}.`}
             >
-              ⇄{Math.round((props.track.swing ?? 0) * 100)}
+              Swing {formatPercent(props.track.swing ?? 0)}
             </span>
           </Show>
           <Show when={isSampleInstrument()}>
@@ -869,12 +870,12 @@ export default function TrackHeader(props: Props): JSX.Element {
             }}
             title={
               fxCount() === 0
-                ? "Lane effects · this song only"
+                ? "Track effects · this song only"
                 : props.track.fx_bypass
-                  ? `effect rack (${fxCount()}) — BYPASSED${fxAutomationCount() > 0 ? `, ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
-                  : `effect rack (${fxCount()})${fxAutomationCount() > 0 ? ` — ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
+                  ? `Track effects (${fxCount()}), bypassed${fxAutomationCount() > 0 ? `. ${fxAutomationCount()} automated. Right-click to open a curve.` : ""}`
+                  : `Track effects (${fxCount()})${fxAutomationCount() > 0 ? `. ${fxAutomationCount()} automated. Right-click to open a curve.` : ""}`
             }
-            aria-label={`Open lane effects for ${props.track.name}${fxCount() ? `, ${fxCount()} active` : ""}`}
+            aria-label={`Open track effects for ${props.track.name}${fxCount() ? `, ${fxCount()} active` : ""}`}
           >
             <UiIcon name="effects" size={13} />
             <Show when={fxCount() > 0}><span class="absolute -right-0.5 -top-0.5 min-w-3 rounded-full bg-(--color-panel) px-0.5 text-center font-mono text-[7px] leading-3 text-(--color-accent-bright)">{fxCount()}</span></Show>

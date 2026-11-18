@@ -61,8 +61,8 @@ export default function SynthShape(props: Props): JSX.Element {
   const hasEnvelopeStage = createMemo(() => sourceCalls().some(({ fn }) => fn === "adsr" || fn === "ar"));
   const hasFilterStage = createMemo(() => sourceCalls().some(({ fn }) => ["lpf", "hpf", "bpf", "ladder", "lpf_vel", "lpf_env"].includes(fn)));
 
-  const hz = (f: number) => (f >= 1000 ? `${(f / 1000).toFixed(1)}k` : `${Math.round(f)}`);
-  const secs = (s: number) => (s >= 1 ? `${s.toFixed(2)}s` : `${Math.round(s * 1000)}ms`);
+  const hz = (f: number) => (f >= 1000 ? `${(f / 1000).toFixed(1)} kHz` : `${Math.round(f)} Hz`);
+  const secs = (s: number) => (s >= 1 ? `${s.toFixed(2)} s` : `${Math.round(s * 1000)} ms`);
 
   /** Write a cutoff + resonance into the filter call. Targets the real source
    *  call (`lpf` / `lpf_vel`) and the resonance arg at its correct index. */
@@ -434,7 +434,7 @@ export default function SynthShape(props: Props): JSX.Element {
                   class="block"
                   classList={{ "cursor-ew-resize touch-none": !!props.onChange }}
                   role="img"
-                  aria-label={`${f().kind} response, cutoff ${hz(f().cutoff)} Hz, resonance ${(f().res ?? 0).toFixed(2)}`}
+                  aria-label={`${f().kind} response, cutoff ${hz(f().cutoff)}, resonance ${(f().res ?? 0).toFixed(2)}`}
                   on:pointerdown={
                     props.onChange
                       ? (e: PointerEvent & { currentTarget: SVGSVGElement }) => {
@@ -475,7 +475,7 @@ export default function SynthShape(props: Props): JSX.Element {
                   </Show>
                 </svg>
                 <figcaption class="text-[8px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
-                  <span class="uppercase">{f().kind}</span> · {hz(f().cutoff)}Hz · res {(f().res ?? 0).toFixed(2)}
+                  <span class="uppercase">{f().kind}</span> · {hz(f().cutoff)} · res {(f().res ?? 0).toFixed(2)}
                 </figcaption>
                 <Show when={props.onChange && f().kind === "lpf"}>
                   {(() => {

@@ -30,7 +30,7 @@ interface Props {
   onLinkChain?: () => void;
   /** Detach from the shared chain (keep the effects locally). */
   onUnlinkChain?: () => void;
-  /** Heading for the rack's ownership scope, e.g. "Lane effects". */
+  /** Heading for the rack's ownership scope, e.g. "Track effects". */
   scopeLabel?: string;
   onClose: () => void;
 }

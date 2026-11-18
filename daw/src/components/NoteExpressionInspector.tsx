@@ -1,3 +1,4 @@
+import { formatBeats, formatDecimal } from "../units";
 import { Show, createMemo, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { Note } from "../types";
@@ -12,6 +13,7 @@ import {
   type NoteExpressionRate,
   type PeriodicNoteExpression,
 } from "../noteExpression";
+import DecimalInput from "./DecimalInput";
 
 export type NoteGestureKind = "bend" | "vibrato" | "tremolo";
 
@@ -71,9 +73,8 @@ function RateControl(props: { rate: NoteExpressionRate; onChange: (rate: NoteExp
           when={synced()}
           fallback={
             <span class="flex items-center gap-1">
-              <input
+              <DecimalInput
                 class="w-20 rounded-md border border-(--color-border) bg-(--color-surface) px-2 py-1 text-right font-mono text-(--color-text) outline-none focus:border-(--color-accent)"
-                type="number"
                 min="0.1"
                 max="20"
                 step="0.1"
@@ -157,7 +158,7 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
           <div>
             <div class="text-sm font-semibold">{props.pitchName}</div>
             <div class="mt-0.5 font-mono text-[10px] text-(--color-text-muted)">
-              {props.note.start_beats.toFixed(2)}b · {props.note.length_beats.toFixed(2)}b · vel {props.note.velocity.toFixed(2)}
+              Beat {formatDecimal(props.note.start_beats)} · {formatBeats(props.note.length_beats)} long · vel {props.note.velocity.toFixed(2)}
             </div>
           </div>
           <button
@@ -207,9 +208,8 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
                     <label class="text-[10px] text-(--color-text-dim)">
                       {edge === "from" ? "Start" : "End"}
                       <span class="mt-1 flex items-center gap-1">
-                        <input
-                          class="min-w-0 flex-1 rounded-md border border-(--color-border) bg-(--color-panel) px-2 py-1.5 text-right font-mono text-xs text-(--color-text) outline-none focus:border-(--color-accent)"
-                          type="number" min="-24" max="24" step="1" value={bend[edge]}
+                        <DecimalInput
+                          class="min-w-0 flex-1 rounded-md border border-(--color-border) bg-(--color-panel) px-2 py-1.5 text-right font-mono text-xs text-(--color-text) outline-none focus:border-(--color-accent)" min="-24" max="24" step="1" value={bend[edge]}
                           onChange={(e) => props.onChange(withBend(props.note, { ...bend, [edge]: clampNumber(e.currentTarget.value, -24, 24, bend[edge]) }))}
                         />
                         <span>st</span>
@@ -244,9 +244,8 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
                         <label class="text-[10px] text-(--color-text-dim)">
                           {edge === "from" ? "Start depth" : "End depth"}
                           <span class="mt-1 flex items-center gap-1">
-                            <input
-                              class="min-w-0 flex-1 rounded-md border border-(--color-border) bg-(--color-panel) px-2 py-1.5 text-right font-mono text-xs text-(--color-text) outline-none focus:border-(--color-accent)"
-                              type="number" min="0" max={kind === "vibrato" ? max : 100} step={kind === "vibrato" ? 1 : 5}
+                            <DecimalInput
+                              class="min-w-0 flex-1 rounded-md border border-(--color-border) bg-(--color-panel) px-2 py-1.5 text-right font-mono text-xs text-(--color-text) outline-none focus:border-(--color-accent)" min="0" max={kind === "vibrato" ? max : 100} step={kind === "vibrato" ? 1 : 5}
                               value={display(expression.depth[edge])}
                               onChange={(e) => {
                                 const shownMax = kind === "vibrato" ? max : 100;

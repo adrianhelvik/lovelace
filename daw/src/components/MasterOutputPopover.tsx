@@ -1,6 +1,7 @@
 import { Show, createSignal, onCleanup, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import UiIcon from "./UiIcon";
+import { formatGainDb } from "../units";
 
 interface Props {
   compact?: boolean;
@@ -34,7 +35,7 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
   window.addEventListener("pointerdown", dismissOnOutsideClick, true);
   onCleanup(() => window.removeEventListener("pointerdown", dismissOnOutsideClick, true));
 
-  const volumeLabel = () => props.volumeAutomated ? "auto" : props.volume.toFixed(2);
+  const volumeLabel = () => props.volumeAutomated ? "auto" : formatGainDb(props.volume);
   const balanceLabel = () => props.panAutomated ? "auto" : panLabel(props.pan);
 
   return (
@@ -51,7 +52,7 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
         onClick={() => setOpen((current) => !current)}
         aria-label="master output controls"
         aria-expanded={open()}
-        title="master volume, pan, and mute"
+        title="Master volume, pan and mute"
       >
         <Show when={props.compact} fallback={<>Master {volumeLabel()} · {balanceLabel()} <span aria-hidden="true">▾</span></>}>
           <UiIcon name={props.muted ? "mute" : "volume"} size={16} />
@@ -88,7 +89,7 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
               onDblClick={() => props.onChangeVolume(1)}
               class="min-w-0 flex-1 accent-(--color-accent)"
             />
-            <span class="w-8 text-right tabular">{volumeLabel()}</span>
+            <span class="w-16 text-right tabular">{volumeLabel()}</span>
           </label>
 
           <label
@@ -107,7 +108,7 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
               onDblClick={() => props.onChangePan(0)}
               class="min-w-0 flex-1 accent-(--color-accent)"
             />
-            <span class="w-8 text-right tabular">{balanceLabel()}</span>
+            <span class="w-16 text-right tabular">{balanceLabel()}</span>
           </label>
 
           <p class="mt-3 border-t border-(--color-border) pt-2 text-[10px] leading-relaxed text-(--color-text-muted)">

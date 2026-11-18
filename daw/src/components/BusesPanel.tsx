@@ -1,6 +1,8 @@
 import { For, Show, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import type { Bus, Duck, MasterMixEntry, Send, Session } from "../types";
+import DecimalInput from "./DecimalInput";
+import { formatDb } from "../units";
 
 interface Props {
   session: Session;
@@ -165,8 +167,8 @@ export default function BusesPanel(props: Props): JSX.Element {
                           <button class="chip-button hover:chip-button-hover px-1.5" onClick={() => setMixGain(b.name, 0)} title="add this bus to the master mix-matrix">+ add to mix</button>
                         }
                       >
-                        <input
-                          type="number"
+                        <DecimalInput
+
                           step="0.5"
                           class="w-16 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular"
                           value={mixGain(b.name)!}
@@ -206,7 +208,7 @@ export default function BusesPanel(props: Props): JSX.Element {
           </Show>
           <Show when={masterMix().length > 0}>
             <div class="text-[10px] text-(--color-text-muted) mt-2">
-              Master mix-matrix: {masterMix().map((m) => `${m.bus} ${m.gain_db >= 0 ? "+" : ""}${m.gain_db}dB`).join(" · ")}
+              Master mix-matrix: {masterMix().map((m) => `${m.bus} ${formatDb(m.gain_db)}`).join(" · ")}
             </div>
           </Show>
 
@@ -234,8 +236,8 @@ export default function BusesPanel(props: Props): JSX.Element {
                               >
                                 <For each={busNames()}>{(bn) => <option value={bn}>{bn}</option>}</For>
                               </select>
-                              <input
-                                type="number"
+                              <DecimalInput
+
                                 step="0.5"
                                 class="w-12 bg-(--color-bg) border border-(--color-border) rounded px-1 text-right tabular"
                                 value={s.gain_db ?? 0}
@@ -281,12 +283,12 @@ export default function BusesPanel(props: Props): JSX.Element {
                       <select class="bg-(--color-panel) border border-(--color-border) rounded px-1 text-(--color-text)" value={d.target} onChange={(e) => updateDuck(i(), { target: e.currentTarget.value })}>
                         <For each={routableNames()}>{(nm) => <option value={nm}>{nm}</option>}</For>
                       </select>
-                      <input type="number" step="0.5" class="w-14 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.amount_db} title="gain reduction (dB)" onChange={(e) => { const v = Number(e.currentTarget.value); if (Number.isFinite(v)) updateDuck(i(), { amount_db: v }); }} />
+                      <DecimalInput  step="0.5" class="w-14 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.amount_db} title="gain reduction (dB)" onChange={(e) => { const v = Number(e.currentTarget.value); if (Number.isFinite(v)) updateDuck(i(), { amount_db: v }); }} />
                       <span class="text-(--color-text-muted)">dB</span>
                       <span class="text-(--color-text-muted) ml-1">atk</span>
-                      <input type="number" min="0" class="w-12 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.attack_ms ?? ""} placeholder="—" title="attack (ms)" onChange={(e) => { const t = e.currentTarget.value.trim(); updateDuck(i(), { attack_ms: t === "" ? undefined : Number(t) }); }} />
+                      <DecimalInput  min="0" class="w-12 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.attack_ms ?? ""} placeholder="—" title="attack (ms)" onChange={(e) => { const t = e.currentTarget.value.trim(); updateDuck(i(), { attack_ms: t === "" ? undefined : Number(t) }); }} />
                       <span class="text-(--color-text-muted)">rel</span>
-                      <input type="number" min="0" class="w-12 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.release_ms ?? ""} placeholder="—" title="release (ms)" onChange={(e) => { const t = e.currentTarget.value.trim(); updateDuck(i(), { release_ms: t === "" ? undefined : Number(t) }); }} />
+                      <DecimalInput  min="0" class="w-12 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.release_ms ?? ""} placeholder="—" title="release (ms)" onChange={(e) => { const t = e.currentTarget.value.trim(); updateDuck(i(), { release_ms: t === "" ? undefined : Number(t) }); }} />
                       <button class="text-(--color-text-muted) hover:text-red-300 ml-1" title="delete duck" onClick={() => removeDuck(i())}>×</button>
                     </div>
                   )}

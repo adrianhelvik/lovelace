@@ -64,6 +64,13 @@ The user can hit each of these in normal use.
 - Shortcut hints that are wrong: "Sounds · B" (B adds a marker) and "Mixer · M" (M mutes the selection). Both are Shift-B and Shift-M. Fix the shortcuts overlay.
 - Number inputs follow the system locale ("0,3"), while other readouts use "0.40". Pick one format.
 
+**Decided in Phase 3:**
+
+- **Words.** Phrase is the musical idea. The box on a timeline is a clip. Clips that share one phrase show "Shared notes". "Make variation" gives a clip its own notes. A pattern saved to the library is a "saved phrase". "Loop region" stays, because it is a time range, not a phrase.
+- **Numbers always use a point**, whatever the system locale. They mirror the Lovelace source, where `0.3` is the only valid spelling. `units.ts` formats every unit. `DecimalInput` replaces `type="number"`, which WebKit shows in the system locale.
+- **Units.** Bars and beats are spelled out. The clip grid says "1/4 bar", the note grid "1/16 note". Volume is always dB through `formatGainDb`. A space goes before dB, Hz, ms and st, none before %.
+- **Track names.** `newTrackName` in `trackNames.ts` names a new track after its sound, in title case, with the lowest free number for that sound: "Saw 1", "Drums 1". Existing tracks keep their names.
+
 ## Phase 4: piano roll interaction
 
 The interaction model stays (see Decisions). Bugs 1.7, 1.8, 1.12, 1.14 and 1.15 are in Phase 1.
@@ -119,3 +126,8 @@ The interaction model stays (see Decisions). Bugs 1.7, 1.8, 1.12, 1.14 and 1.15 
 - After a time-signature change, the beat inside the bar is kept as a number, so beat 4 in 4/4 becomes beat 1 of the next bar in 3/4.
 - Dragging a preset out of the library names the sound by its expression, not by the preset's name.
 - Saving a new pattern under an existing name still overwrites it. Only rename refuses.
+
+## Follow-ups found in Phase 3
+
+- The mixer strip and master readouts now show "−12.3 dB". Their width was not checked in the running app.
+- "Set track delay…" reads its typed value with `Number()`, so "2,5" is refused. Other number fields accept a comma.

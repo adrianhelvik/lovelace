@@ -189,6 +189,17 @@ describe("shared phrase authority", () => {
     expect(placed.length_bars).toBeGreaterThan(0);
   });
 
+  it("names each new track after the phrase's sound, never twice the same", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    const phrase = session.patterns![0];
+    const sound = session.instruments!.find(({ id }) => id === phrase.instrument_id)!;
+    const first = placePhrase(session, phrase.id);
+    const second = placePhrase(first.session, phrase.id);
+    const name = (result: typeof first) => result.session.tracks.find(({ id }) => id === result.trackId)!.name;
+    expect(name(first).toLowerCase()).toBe(`${sound.name} 1`.toLowerCase());
+    expect(name(second)).not.toBe(name(first));
+  });
+
   it("repeats after the phrase's trailing silence rather than its last note", () => {
     const session = normalizePhraseWorkspace(legacy());
     const phrase = { ...session.patterns![0], length_beats: 8, notes: [note(60)] };

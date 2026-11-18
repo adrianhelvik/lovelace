@@ -37,7 +37,7 @@ export function occurrencePreview(projectInput: ProjectDocument, source: Placeme
   if (!track && !previewClip.audio && !instrument) return null;
   const previewTrackId = track?.id ?? Math.max(0, ...session.tracks.map(({ id }) => id)) + 1;
   const previewTrack: Track = track ? { ...track, clips: [previewClip], muted: false, solo: false } : {
-    id: previewTrackId, name: clip.name ?? pattern?.name ?? "Region", instrument: instrument?.expression ?? "sine(@pitch)",
+    id: previewTrackId, name: clip.name ?? pattern?.name ?? "Phrase", instrument: instrument?.expression ?? "sine(@pitch)",
     clips: [previewClip], muted: false, solo: false,
   };
   const tracks = track ? session.tracks.map((candidate) => candidate.id === track.id ? previewTrack : candidate) : [...session.tracks, previewTrack];

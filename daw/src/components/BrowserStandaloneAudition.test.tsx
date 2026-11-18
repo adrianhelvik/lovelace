@@ -37,15 +37,15 @@ describe("standalone Browser sound audition", () => {
     const view = renderBrowser();
     const preset = INSTRUMENT_PRESETS.find((item) => item.name === "Sub Sine")!;
     expect((screen.getByRole("combobox", { name: "Apply to track" }) as HTMLSelectElement).value).toBe("");
-    expect(screen.getByRole("option", { name: "New melody" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "New phrase" })).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: preset.name }));
     expect(view.standalone).toHaveBeenCalledWith(preset.expression);
     expect(view.trackAudition).not.toHaveBeenCalled();
     expect(view.apply).not.toHaveBeenCalled();
-    expect(screen.getByText("New melody")).toBeTruthy();
+    expect(screen.getByText("New phrase")).toBeTruthy();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Create melody" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Create phrase" }));
     expect(view.stop).toHaveBeenCalledOnce();
     expect(view.createPhrase).toHaveBeenCalledWith(preset.expression, preset.name);
     expect(view.apply).not.toHaveBeenCalled();
@@ -70,7 +70,7 @@ describe("standalone Browser sound audition", () => {
     });
     expect(view.target()).toBe(lead.id);
     expect(view.stop).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("button", { name: "Create melody" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create phrase" })).toBeNull();
 
     await fireEvent.click(screen.getByRole("button", { name: "Sub Sine" }));
     expect(view.trackAudition).toHaveBeenCalledWith(lead.id, expect.any(String));

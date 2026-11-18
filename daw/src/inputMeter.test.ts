@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import {
   meterFillFraction,
   meterIsClipping,
-  inputLevelDb,
   decayLevel,
   meterActive,
   backendMeterActive,
@@ -29,17 +28,6 @@ describe("meterIsClipping", () => {
     expect(meterIsClipping(0.98)).toBe(false);
     expect(meterIsClipping(0.99)).toBe(true);
     expect(meterIsClipping(1.2)).toBe(true);
-  });
-});
-
-describe("inputLevelDb", () => {
-  it("reports 0 dBFS at unity and negative below it", () => {
-    expect(inputLevelDb(1)).toBe("+0.0");
-    expect(inputLevelDb(0.5)).toBe("-6.0");
-  });
-  it("is −∞ at silence", () => {
-    expect(inputLevelDb(0)).toBe("−∞");
-    expect(inputLevelDb(1e-5)).toBe("−∞");
   });
 });
 

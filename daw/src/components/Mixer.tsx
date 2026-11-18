@@ -1,6 +1,7 @@
 import { Index, Show, createSignal, type JSX } from "solid-js";
 import type { EffectSpec, Track } from "../types";
-import Meter, { MeterBarV, linearToDb } from "./Meter";
+import Meter, { MeterBarV } from "./Meter";
+import { formatGainDb } from "../units";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import type { UserEffectChain } from "../effects";
 import { buildFxChipMenu } from "../fxChipMenu";
@@ -646,15 +647,15 @@ export default function Mixer(props: Props): JSX.Element {
                   </div>
                   <span
                     class="text-[9px] font-mono text-center text-(--color-text-dim) tabular leading-tight"
-                    title={`linear ${vol().toFixed(2)}`}
+                    title="Fader volume"
                   >
-                    {(track().automation?.volume?.length ?? 0) >= 2 ? "auto" : linearToDb(vol())}
+                    {(track().automation?.volume?.length ?? 0) >= 2 ? "auto" : formatGainDb(vol())}
                   </span>
                   <span
                     class="text-[9px] font-mono text-center text-(--color-text-muted) tabular leading-tight"
-                    title="current peak amplitude in dBFS"
+                    title="Peak level"
                   >
-                    {linearToDb(meterLevel(track()))} dB
+                    {formatGainDb(meterLevel(track()))}
                   </span>
 
                   <div class="flex gap-1">
@@ -751,10 +752,10 @@ export default function Mixer(props: Props): JSX.Element {
                     ? "master output muted"
                     : props.masterVolumeAutomated
                       ? "master volume automated — see the master automation panel"
-                      : `linear ${props.masterVolume.toFixed(2)}`
+                      : "Master volume"
                 }
               >
-                {props.masterMuted ? "MUTED" : props.masterVolumeAutomated ? "auto" : linearToDb(props.masterVolume)}
+                {props.masterMuted ? "MUTED" : props.masterVolumeAutomated ? "auto" : formatGainDb(props.masterVolume)}
               </span>
               {/* ⌇ — open the master-volume automation curve in the
                   floating master-automation panel (or seed a flat curve

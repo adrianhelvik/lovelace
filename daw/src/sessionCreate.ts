@@ -1,3 +1,4 @@
+import { newTrackName, soundName } from "./trackNames";
 import type { Session, Track } from "./types";
 
 export function nextId(existing: readonly number[]): number {
@@ -40,7 +41,7 @@ export function appendInstrumentTrack(
   );
   const track: Track = {
     id: trackId,
-    name: options.name ?? `track ${trackId}`,
+    name: options.name ?? newTrackName(session.tracks, soundName(instrument)),
     instrument,
     drum_view: options.drumView || undefined,
     icon: options.icon,
@@ -69,7 +70,6 @@ export function appendDrumTrack(
 ): AddedInstrumentTrack {
   return appendInstrumentTrack(session, "drum_kit()", {
     startBars,
-    name: "Drums",
     drumView: true,
     icon: "🥁",
   });
@@ -82,7 +82,7 @@ export function appendAudioTrack(session: Session): AddedAudioTrack {
   const trackId = nextId(session.tracks.map((track) => track.id));
   const track: Track = {
     id: trackId,
-    name: `Audio ${trackId}`,
+    name: newTrackName(session.tracks, "Audio"),
     instrument: "sine(@pitch) -> volume(0)",
     clips: [],
     icon: "●",

@@ -99,8 +99,8 @@ export default function PhraseUsagePanel(props: Props): JSX.Element {
     </header>
 
     <div class="border-b border-(--color-border) px-3 py-2">
-      <p class="text-xs text-(--color-text)">Edits reach {placements().length} {placements().length === 1 ? "placement" : "placements"}</p>
-      <p class="mt-0.5 text-[10px] text-(--color-text-muted)">Shared notes · sound managed separately</p>
+      <p class="text-xs text-(--color-text)">Used in {placements().length} {placements().length === 1 ? "clip" : "clips"}</p>
+      <p class="mt-0.5 text-[10px] text-(--color-text-muted)">Every clip shares the notes. The sound is set separately.</p>
       <div class="mt-2 grid grid-cols-2 gap-1.5" aria-label="Sharing model">
         <div class="rounded border border-(--color-accent-bright)/25 bg-(--color-accent-bright)/6 px-2 py-1.5"><span class="block text-[9px] font-semibold text-(--color-accent-bright)">Notes</span><span class="text-[9px] text-(--color-text-muted)">Shared across uses</span></div>
         <div class="rounded border border-[#66d9b4]/25 bg-[#66d9b4]/6 px-2 py-1.5"><span class="block text-[9px] font-semibold text-[#8ee7cc]">Sound</span><span class="text-[9px] text-(--color-text-muted)">A separate choice</span></div>
@@ -131,15 +131,15 @@ export default function PhraseUsagePanel(props: Props): JSX.Element {
       <button
         type="button"
         class="flex h-8 w-full items-center justify-center gap-2 rounded text-xs text-(--color-text-dim) hover:bg-white/5 hover:text-(--color-text) focus-visible:outline focus-visible:outline-(--color-accent)"
-        aria-label="Create independent melody"
-        title="Copy notes; keep the sound shared"
+        aria-label="Make variation"
+        title="Copy the notes into a new phrase. The sound stays shared."
         onClick={() => props.onCreateVariation(props.phraseId)}
       >
         <UiIcon name="duplicate" size={14} />
-        <span>Create independent melody</span>
+        <span>Make variation</span>
       </button>
       <Show when={props.onMakeSoundPrivate && soundShareCount() > 1}>
-        <button type="button" class="flex h-8 w-full items-center justify-center gap-2 rounded text-xs text-[#8ee7cc] hover:bg-[#66d9b4]/8 focus-visible:outline focus-visible:outline-(--color-accent)" aria-label="Make sound private to this melody" title="Copy the sound for this melody; all its placements still share it" onClick={() => props.onMakeSoundPrivate?.(props.phraseId)}><UiIcon name="sound" size={14} /><span>Make sound private to melody</span></button>
+        <button type="button" class="flex h-8 w-full items-center justify-center gap-2 rounded text-xs text-[#8ee7cc] hover:bg-[#66d9b4]/8 focus-visible:outline focus-visible:outline-(--color-accent)" aria-label="Give this phrase its own sound" title="Copy the sound for this phrase. Every clip of the phrase keeps sharing it." onClick={() => props.onMakeSoundPrivate?.(props.phraseId)}><UiIcon name="sound" size={14} /><span>Give phrase its own sound</span></button>
       </Show>
     </footer>
   </div>;

@@ -5,6 +5,7 @@ import { isCopyDrag, isMacPlatform, resizedClipLength } from "../clipDrag";
 import { identifyChord } from "../chords";
 import { sliceWindow } from "../waveform";
 import UiIcon from "./UiIcon";
+import { formatBars, formatBeats, formatGainDb, formatSemitones } from "../units";
 
 const RESIZE_HANDLE_PX = 6;
 
@@ -451,12 +452,9 @@ export default function Clip(props: Props): JSX.Element {
       <Show when={widthPx() >= 64}>
         <span
           class={`absolute bottom-1 right-2 text-[9px] font-mono leading-none text-white/35 tabular pointer-events-none select-none ${controlsClass()}`}
-          title={`${displayLengthBars().toFixed(2).replace(/\.?0+$/, "")} bars`}
+          title="Clip length"
         >
-          {(() => {
-            const l = displayLengthBars();
-            return Number.isInteger(l) ? `${l}b` : `${l.toFixed(2).replace(/\.?0+$/, "")}b`;
-          })()}
+          {formatBars(displayLengthBars())}
         </span>
       </Show>
       <div class="absolute top-1.5 left-2.5 right-2 flex items-center gap-1.5 text-[10px] font-medium text-white/65 pointer-events-none group-hover/clip:pr-17 group-focus-within/clip:pr-17">
@@ -472,18 +470,17 @@ export default function Clip(props: Props): JSX.Element {
         <Show when={(props.clip.transpose ?? 0) !== 0}>
           <span
             class="shrink-0 px-1 rounded bg-black/30 text-[9px] tabular leading-tight"
-            title={`clip transposed ${props.clip.transpose} semitone${Math.abs(props.clip.transpose ?? 0) === 1 ? "" : "s"}`}
+            title={`Clip transposed ${props.clip.transpose} semitone${Math.abs(props.clip.transpose ?? 0) === 1 ? "" : "s"}`}
           >
-            {(props.clip.transpose ?? 0) > 0 ? "+" : ""}
-            {props.clip.transpose} st
+            {formatSemitones(props.clip.transpose ?? 0)}
           </span>
         </Show>
         <Show when={(props.clip.gain ?? 1) < 1}>
           <span
             class="shrink-0 px-1 rounded bg-black/30 text-[9px] tabular leading-tight"
-            title={`clip gain ${Math.round((props.clip.gain ?? 1) * 100)}%`}
+            title="Clip volume"
           >
-            {Math.round((props.clip.gain ?? 1) * 100)}%
+            {formatGainDb(props.clip.gain ?? 1)}
           </span>
         </Show>
         <Show when={props.clip.comment && props.clip.comment.length > 0}>
@@ -505,7 +502,7 @@ export default function Clip(props: Props): JSX.Element {
         <Show when={props.clip.pattern_id != null}>
           <span
             class="shrink-0 rounded bg-black/30 px-1 text-[9px] leading-tight"
-            title={`Shared notes${props.phraseUseCount && props.phraseUseCount > 1 ? ` across ${props.phraseUseCount} placements` : ""}. Editing notes updates linked placements; Make variation detaches this one.`}
+            title={`Shared notes${props.phraseUseCount && props.phraseUseCount > 1 ? ` in ${props.phraseUseCount} clips` : ""}. Editing the notes changes every clip that shares them. Make variation gives this clip its own notes.`}
           >
             Shared notes{props.phraseUseCount && props.phraseUseCount > 1 ? ` · ${props.phraseUseCount}` : ""}
           </span>
@@ -529,8 +526,8 @@ export default function Clip(props: Props): JSX.Element {
         <Show when={props.clip.pattern_id != null && props.onMakeUnique}>
           <button
             class="flex size-5 items-center justify-center rounded text-white/50 hover:bg-white/10 hover:text-white focus-visible:outline-1 focus-visible:outline-white"
-            aria-label="Make this placement a variation"
-            title="Make this placement a variation with independent notes"
+            aria-label="Make variation"
+            title="Make variation. Gives this clip its own copy of the notes."
             onClick={(e) => { e.stopPropagation(); props.onMakeUnique?.(); }}
           ><UiIcon name="duplicate" size={12} /></button>
         </Show>
@@ -679,9 +676,5 @@ export default function Clip(props: Props): JSX.Element {
 /** "1 bar", "2 bars", or "3 beats" when the length is not whole bars. */
 function lengthInBarsOrBeats(beats: number, beatsPerBar: number): string {
   const bars = beats / beatsPerBar;
-  const plural = (n: number, unit: string) => {
-    const text = Number.isInteger(n) ? `${n}` : n.toFixed(2).replace(/\.?0+$/, "");
-    return `${text} ${unit}${n === 1 ? "" : "s"}`;
-  };
-  return Math.abs(bars - Math.round(bars)) < 1e-9 ? plural(Math.round(bars), "bar") : plural(beats, "beat");
+  return Math.abs(bars - Math.round(bars)) < 1e-9 ? formatBars(Math.round(bars)) : formatBeats(beats);
 }

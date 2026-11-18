@@ -22,7 +22,7 @@ describe("renaming a saved pattern", () => {
 
     const result = renameUserPattern("Fill", "Groove");
 
-    expect(result).toEqual({ error: "A pattern named \"Groove\" already exists. Pick another name." });
+    expect(result).toEqual({ error: "A saved phrase called \"Groove\" already exists. Choose another name." });
     expect(loadUserPatterns().map(({ name, notes }) => [name, notes[0]!.pitch]).sort())
       .toEqual([["Fill", 72], ["Groove", 60]]);
   });

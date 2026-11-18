@@ -1,3 +1,5 @@
+import { newTrackName, soundName } from "./trackNames";
+import { formatBars, formatDb, formatSemitones } from "./units";
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
 import { addLoosePhrase, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
 import { occurrencePreview } from "./occurrencePreview";
@@ -1089,7 +1091,7 @@ export default function App() {
       if (takeEvents.length === 0) {
         showToast(
           checkpointDraft
-            ? `Recording could not finalize, but its ${checkpointDraft.duration_secs.toFixed(1)}s recovery prefix is safe: ${String(e)}`
+            ? `Recording could not finalize, but its ${checkpointDraft.duration_secs.toFixed(1)} s recovery prefix is safe: ${String(e)}`
             : `Recording failed: ${String(e)}`,
           "error",
           7000,
@@ -1159,7 +1161,7 @@ export default function App() {
     }
     const parts: string[] = [];
     if (midiNotes > 0) parts.push(`${midiNotes} note${midiNotes === 1 ? "" : "s"}`);
-    if (result && result.duration_secs > 0) parts.push(`${result.duration_secs.toFixed(1)}s audio`);
+    if (result && result.duration_secs > 0) parts.push(`${result.duration_secs.toFixed(1)} s audio`);
     showToast(`Recorded ${parts.join(" + ")}`, "info");
 
     if (result) {
@@ -1653,7 +1655,7 @@ export default function App() {
           }) : null;
           const supported = event.payload.paths.filter((path) => /\.(?:mid|midi|wav)$/i.test(path));
           if (!destination && supported.length) {
-            showToast("Drop MIDI or WAV files on the ideas canvas, a song, or a track lane.", "warn");
+            showToast("To import MIDI or WAV files, drop them on the canvas, a song or a track.", "warn");
             return;
           }
           for (let fileIndex = 0; fileIndex < supported.length; fileIndex++) {
@@ -1842,7 +1844,7 @@ export default function App() {
       showToast(
         recoveredAudioSeconds == null
           ? "Recovered unfinished work"
-          : `Recovered unfinished work and ${recoveredAudioSeconds.toFixed(1)}s of recorded audio`,
+          : `Recovered unfinished work and ${recoveredAudioSeconds.toFixed(1)} s of recorded audio`,
         "success",
         4500,
       );
@@ -2624,7 +2626,9 @@ export default function App() {
         )[0]!;
         selectClips([earliest.id]);
         setEditorTarget(clipEditorTarget(earliest.id));
-      } else if (!mod && (e.key === "q" || e.key === "Q") && editorTarget() == null && selectedClipIds().size > 0) {
+      } else if (!mod && (e.key === "q" || e.key === "Q" || (e.altKey && e.code === "KeyQ")) && editorTarget() == null && selectedClipIds().size > 0) {
+        // With Alt held, macOS types a symbol for Q ("•" on a Norwegian layout,
+        // "œ" on a US one), so Alt-Q is matched by its key position.
         // Q — quantize selected clip(s) to 1/8 (the most common groove
         // granularity in pop / electronic / hip-hop). Shift-Q = 1/16, Alt-Q
         // = 1/4. We keep this single-key (no modifier) because clips are
@@ -3360,13 +3364,13 @@ export default function App() {
     if (sel.length === 0) return;
     const c = sel.reduce((m, cc) => (cc.start_bars < m.start_bars ? cc : m), sel[0]!);
     if (c.notes.length === 0) {
-      showToast("Clip has no notes — nothing to save as a pattern", "warn");
+      showToast("This clip has no notes to save.", "warn");
       return;
     }
-    const suggested = c.name && c.name.length > 0 ? c.name : "untitled pattern";
+    const suggested = c.name && c.name.length > 0 ? c.name : "Untitled phrase";
     const songId = workspace.activeSongId();
-    const name = await enterText({ title: "Save pattern", label: "Pattern name", value: suggested,
-      validate: (value) => value.trim() ? null : "Enter a pattern name.", submitLabel: "Save" });
+    const name = await enterText({ title: "Save as phrase", label: "Name", value: suggested,
+      validate: (value) => value.trim() ? null : "Enter a name.", submitLabel: "Save" });
     if (workspace.activeSongId() !== songId) return;
     if (name == null || name.trim() === "") return;
     setUserPatterns(addUserPattern(name, c.notes, c.length_bars));
@@ -4183,17 +4187,17 @@ export default function App() {
       ...(clip.pattern_id != null
         ? [
             menuItem(
-              `🔗 ${patternInstanceCount(clip.pattern_id)} linked instance${patternInstanceCount(clip.pattern_id) === 1 ? "" : "s"} — editing notes updates all`,
+              `Shared notes · ${patternInstanceCount(clip.pattern_id)} clip${patternInstanceCount(clip.pattern_id) === 1 ? "" : "s"}`,
               () => {},
               { disabled: true },
             ),
-            menuItem(multi ? `Make ${n} unique` : "Make unique (detach pattern)", () => handleMakeClipUnique(clipId)),
+            menuItem(multi ? `Make ${n} variations` : "Make variation", () => handleMakeClipUnique(clipId), { hint: "own notes" }),
           ]
         : [
             menuItem(
-              multi ? `Link ${n} clips as a shared pattern` : "Link as a shared pattern",
+              multi ? `Share notes across ${n} clips` : "Share notes",
               () => handleLinkClipsAsPattern(clipId),
-              { hint: "edit-once-update-all" },
+              { hint: "edit one, change all" },
             ),
           ]),
       menuSeparator,
@@ -4293,7 +4297,7 @@ export default function App() {
           { label: "+7", title: "up a fifth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 7 })) },
           { label: "+12", title: "octave up", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 12 })) },
         ],
-        { hint: !multi && (clip.transpose ?? 0) !== 0 ? `${(clip.transpose ?? 0) >= 0 ? "+" : ""}${clip.transpose} st` : undefined },
+        { hint: !multi && (clip.transpose ?? 0) !== 0 ? formatSemitones(clip.transpose ?? 0) : undefined },
       ),
       // ── Audio-clip editing (single audio clip): the sprint-536 toolkit on
       // this clip's own `audio` expression, round-tripping via warp.ts. ──────
@@ -4313,7 +4317,7 @@ export default function App() {
           { label: "+7", title: "up a fifth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 7)) },
           { label: "+12", title: "octave up", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 12)) },
         ],
-        { hint: (audioEdit?.semitones ?? 0) !== 0 ? `${(audioEdit?.semitones ?? 0) >= 0 ? "+" : ""}${audioEdit?.semitones ?? 0} st` : "recorded pitch" },
+        { hint: (audioEdit?.semitones ?? 0) !== 0 ? formatSemitones(audioEdit?.semitones ?? 0) : "recorded pitch" },
       ),
       isAudioClip && menuButtons(
         "Time-stretch",
@@ -4335,16 +4339,16 @@ export default function App() {
           { label: "+3", title: "+3 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, 3)) },
           { label: "+6", title: "+6 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, 6)) },
         ],
-        { hint: (audioEdit?.gainDb ?? 0) !== 0 ? `${(audioEdit?.gainDb ?? 0) >= 0 ? "+" : ""}${audioEdit?.gainDb ?? 0} dB` : "0 dB" },
+        { hint: (audioEdit?.gainDb ?? 0) !== 0 ? formatDb(audioEdit?.gainDb ?? 0) : "0 dB" },
       ),
       isAudioClip && menuButtons(
         "Edge fade",
         [
           { label: "off", title: "no edge fades", onSelect: () => editAudio((x) => setSampleFade(x, 0, 0)) },
-          { label: "5ms", title: "5 ms declick", onSelect: () => editAudio((x) => setSampleFade(x, 0.005, 0.005)) },
-          { label: "20ms", title: "20 ms in/out", onSelect: () => editAudio((x) => setSampleFade(x, 0.02, 0.02)) },
-          { label: "50ms", title: "50 ms in/out", onSelect: () => editAudio((x) => setSampleFade(x, 0.05, 0.05)) },
-          { label: "0.1s", title: "100 ms in/out", onSelect: () => editAudio((x) => setSampleFade(x, 0.1, 0.1)) },
+          { label: "5 ms", title: "5 ms in and out, removes clicks", onSelect: () => editAudio((x) => setSampleFade(x, 0.005, 0.005)) },
+          { label: "20 ms", title: "20 ms in and out", onSelect: () => editAudio((x) => setSampleFade(x, 0.02, 0.02)) },
+          { label: "50 ms", title: "50 ms in and out", onSelect: () => editAudio((x) => setSampleFade(x, 0.05, 0.05)) },
+          { label: "100 ms", title: "100 ms in and out", onSelect: () => editAudio((x) => setSampleFade(x, 0.1, 0.1)) },
         ],
         { hint: Math.max(audioEdit?.fadeIn ?? 0, audioEdit?.fadeOut ?? 0) > 0 ? `${Math.round(Math.max(audioEdit?.fadeIn ?? 0, audioEdit?.fadeOut ?? 0) * 1000)} ms` : "none" },
       ),
@@ -4441,33 +4445,33 @@ export default function App() {
         : []),
       menuItem(multi ? `Crop notes to span (${n} clips)` : "Crop notes to span", () => handleCropSelectedClipsToSpan()),
       menuItem(
-        multi ? `Save pattern from first clip…` : "Save notes as pattern…",
+        multi ? `Save first clip as phrase…` : "Save as phrase…",
         () => handleSaveSelectedClipAsPattern(),
-        { hint: "→ user library" },
+        { hint: "to the library" },
       ),
       // List up to 8 most-recent user patterns inline; the full library is
       // available via "Manage patterns…" below.
       ...(userPatterns().length > 0
         ? userPatterns().slice(0, 8).map((p) =>
             menuItem(
-              `Apply pattern: ${p.name}`,
+              `Use saved phrase: ${p.name}`,
               async () => {
                 const targetIds = new Set(selectedClipIds());
                 const targetSongId = workspace.activeSongId();
-                const sizing = await choose({ title: `Apply ${p.name}`, message: "Choose how the phrase fits the selected placement(s).", options: [
+                const sizing = await choose({ title: `Apply ${p.name}`, message: "Choose how the saved phrase fits the selected clips.", options: [
                   { value: "resize", label: "Resize clips to phrase", primary: true },
                   { value: "keep", label: "Keep clip lengths", description: "Notes past each clip's end won't sound." },
                 ] });
                 if (sizing != null) handleApplyPatternToSelectedClips(p, sizing === "resize", targetIds, targetSongId);
               },
-              { hint: `${p.length_bars}b · ${p.notes.length}n` },
+              { hint: `${formatBars(p.length_bars)} · ${p.notes.length} notes` },
             ),
           )
         : []),
       userPatterns().length > 0 && menuItem(
         userPatterns().length > 8
-          ? `Manage patterns… (+${userPatterns().length - 8} more)`
-          : "Manage patterns…",
+          ? `Manage saved phrases… (${userPatterns().length - 8} more)`
+          : "Manage saved phrases…",
         () => setShowPatternManager(true),
       ),
       menuItem(multi ? `Fit length to notes (${n} clips)` : "Fit length to notes", () => handleFitSelectedClipsToNotes()),
@@ -4701,7 +4705,7 @@ export default function App() {
   }
 
   /** Append a new sample-instrument track preloaded with `path`. The track is
-   *  named after the file's basename, and the first clip is pre-sized +
+   *  named after the file (see `newTrackName`), and the first clip is pre-sized +
    *  pre-filled with a single C4 trigger note that spans the sample's
    *  natural duration (so playback covers the whole take without the user
    *  touching the piano roll). Falls back to a 1-bar empty clip if the WAV's
@@ -4734,7 +4738,7 @@ export default function App() {
       newClipId = clipId;
       const track: Track = {
         id: trackId,
-        name: base || `track ${trackId}`,
+        name: newTrackName(s.tracks, base || soundName(expr)),
         instrument: expr,
         clips: [
           {
@@ -4784,7 +4788,7 @@ export default function App() {
       const instrument = DEFAULT_INSTRUMENTS[s.tracks.length % DEFAULT_INSTRUMENTS.length];
       const track: Track = {
         id: trackId,
-        name: `track ${trackId}`,
+        name: newTrackName(s.tracks, soundName(instrument)),
         instrument,
         clips: [{ id: clipId, start_bars: 0, length_bars: 1, notes: [] }],
         group_id: target.group_id,
@@ -4808,7 +4812,7 @@ export default function App() {
       const instrument = DEFAULT_INSTRUMENTS[s.tracks.length % DEFAULT_INSTRUMENTS.length];
       const track: Track = {
         id: trackId,
-        name: `track ${trackId}`,
+        name: newTrackName(s.tracks, soundName(instrument)),
         instrument,
         clips: [{ id: clipId, start_bars: 0, length_bars: 1, notes: [] }],
         group_id: groupId,
@@ -6282,9 +6286,9 @@ export default function App() {
     const useCount = patternInstanceCount(phraseId);
     let scope: "placement" | "shared" = "shared";
     if (useCount > 1) {
-      const chosen = await choose({ title: "Change phrase sound", message: `This melody appears in ${useCount} placements.`, options: [
-        { value: "placement", label: "Only this placement", description: "Make an independent melody here.", primary: true },
-        { value: "shared", label: `All ${useCount} placements`, description: "Change the shared melody's sound." },
+      const chosen = await choose({ title: "Change phrase sound", message: `This phrase is used in ${useCount} clips.`, options: [
+        { value: "placement", label: "Only this clip", description: "Make a variation here with the new sound.", primary: true },
+        { value: "shared", label: `All ${useCount} clips`, description: "Change the sound of the shared phrase." },
       ] });
       if (chosen == null || workspace.activeSongId() !== songId) return;
       scope = chosen;
@@ -6448,7 +6452,7 @@ export default function App() {
     const project = workspace.project();
     if (!project) return;
     const preview = occurrencePreview(project, source, workspace.activeSongId());
-    if (!preview) { showToast("This region's source sound is unavailable", "warn"); return; }
+    if (!preview) { showToast("This phrase has no sound to play", "warn"); return; }
     const clip = preview.session.tracks.find(({ id }) => id === preview.trackId)?.clips[0];
     if (!clip || refuseSilentPhrase(preview.name, clip, preview.lengthBeats)) return;
     stopBrowserAudition();
@@ -6613,7 +6617,7 @@ export default function App() {
           }
         : cur,
     );
-    showToast(`Linked ${ids.size} clip${ids.size === 1 ? "" : "s"} as a shared pattern — editing one updates all`, "success");
+    showToast(ids.size === 1 ? "This clip is now a shared phrase. Copies of it share its notes." : `${ids.size} clips now share their notes. Editing one changes all of them.`, "success");
   }
 
   /** Detach a clip from its shared pattern (Tier 1.1 "make unique"): clears
@@ -7829,7 +7833,7 @@ export default function App() {
       { id: "edit-notes", label: "Edit notes", group: "Selection", disabled: editorTarget() != null || soleSelectedClipId() == null, run: () => { const id = soleSelectedClipId(); if (id != null) handleOpenClip(id); } },
       { id: "loop-selection", label: "Loop selection", group: "Selection", shortcut: "⇧L", disabled: !clipSelected, run: handleLoopSelection },
       { id: "duplicate-clips", label: "Duplicate clips", group: "Selection", shortcut: "⌘D", disabled: !clipSelected || editorTarget() != null || structuralEdit, run: handleDuplicateSelectedClips },
-      { id: "quantize-clips", label: "Quantize clips to 1/16", group: "Selection", keywords: "timing snap notes", disabled: !clipSelected || editorTarget() != null, run: () => handleQuantizeSelectedClips(4) },
+      { id: "quantize-clips", label: "Quantize clips to 1/16 notes", group: "Selection", keywords: "timing snap notes", disabled: !clipSelected || editorTarget() != null, run: () => handleQuantizeSelectedClips(4) },
       { id: "duplicate-tracks", label: "Duplicate tracks", group: "Selection", disabled: selected.length === 0 || structuralEdit, run: handleDuplicateSelectedTracks },
       { id: "group", label: "Group tracks", group: "Selection", shortcut: "⌘G", disabled: selected.length === 0 || structuralEdit, run: handleGroupSelectedTracks },
       { id: "instrument", label: "Add instrument", group: "Create", keywords: "synth keys melody", disabled: structuralEdit, run: handleAddTrack },
@@ -7840,7 +7844,7 @@ export default function App() {
       { id: "undo", label: "Undo", group: "Edit", shortcut: "⌘Z", disabled: !history.canUndo() || structuralEdit, run: () => { void songNavigation.historyStep(history.undo); } },
       { id: "redo", label: "Redo", group: "Edit", shortcut: "⌘⇧Z", disabled: !history.canRedo() || structuralEdit, run: () => { void songNavigation.historyStep(history.redo); } },
       { id: "find-clip", label: "Find a clip", group: "Navigate", shortcut: "⌘F", run: () => setShowClipFinder(true) },
-      { id: "browser", label: "Sounds", group: "View", shortcut: "B", keywords: "browser presets samples effects", run: toggleBrowserSidebar },
+      { id: "browser", label: "Sounds", group: "View", shortcut: "⇧B", keywords: "browser presets samples effects", run: toggleBrowserSidebar },
       { id: "mixer", label: "Mixer", group: "View", shortcut: "⇧M", run: () => setShowMixer((open) => !open) },
       { id: "source", label: "Source editor", group: "View", shortcut: "⌘⇧L", keywords: "code lovelace dsl", run: toggleSourceWorkspace },
       { id: "buses", label: "Routing & buses", group: "View", keywords: "send sidechain mixing", run: () => setShowBuses(true) },
@@ -8127,7 +8131,7 @@ export default function App() {
                   }
                   const targetIds = new Set(selectedClipIds());
                   const targetSongId = workspace.activeSongId();
-                  const sizing = await choose({ title: `Apply ${p.name}`, message: "Choose how the phrase fits the selected placement(s).", options: [
+                  const sizing = await choose({ title: `Apply ${p.name}`, message: "Choose how the saved phrase fits the selected clips.", options: [
                     { value: "resize", label: "Resize clips to phrase", primary: true },
                     { value: "keep", label: "Keep clip lengths", description: "Notes past each clip's end won't sound." },
                   ] });
@@ -8226,7 +8230,7 @@ export default function App() {
                   classList={{ "flex-1": arrangementPresentation() === "focused", "shrink-0": arrangementPresentation() === "split" }}
                   style={{ height: arrangementPresentation() === "split" ? `${arrangementSplitHeight()}px` : undefined }}>
                 <Show when={arrangementPresentation() === "split"}>
-                  <div role="separator" aria-label="Resize ideas and song" aria-orientation="horizontal" aria-valuemin={180}
+                  <div role="separator" aria-label="Resize canvas and song" aria-orientation="horizontal" aria-valuemin={180}
                     aria-valuemax={Math.max(180, (phraseWorkspaceEl?.clientHeight ?? window.innerHeight) - 180)} aria-valuenow={arrangementSplitHeight()} tabIndex={0}
                     class="h-1.5 shrink-0 cursor-row-resize bg-white/5 hover:bg-(--color-accent)/40" onPointerDown={splitResize.begin} onKeyDown={splitResize.keydown} />
                 </Show>
@@ -8235,7 +8239,7 @@ export default function App() {
                   <span class="min-w-0 flex-1 truncate"><span class="text-(--color-text-dim)">Song · </span>{workspace.project()?.songs.find((song) => song.id === workspace.activeSongId())?.name}</span>
                   <button class="toggle rounded-md border border-(--color-border) px-2 py-1 text-[13px] font-medium" aria-pressed={arrangementPresentation() === "split"}
                     onClick={() => setArrangementPresentation((current) => current === "split" ? "focused" : "split")}>
-                    Browse ideas
+                    Browse phrases
                   </button>
                 </div>
                 <Arrangement
@@ -8952,7 +8956,7 @@ export default function App() {
                     }
                   >
                     <EffectRack
-                      scopeLabel="Lane effects"
+                      scopeLabel="Track effects"
                       trackName={(info() as { master: false; track: Track; idx: number }).track.name}
                       trackColor={resolveTrackColor((info() as { master: false; track: Track; idx: number }).idx)}
                       effects={(info() as { master: false; track: Track; idx: number }).track.effects ?? []}
@@ -9031,7 +9035,7 @@ export default function App() {
                 auditionDisabled={!isTauri() || !soundAuditionContext() || recording() || countingIn()}
                 auditionLabel={isTauri() ? soundAuditionContext()?.label ?? "No sound to audition" : "Audition in the desktop app"}
                 name={sound().name} expression={sound().expression} usageCount={sound().usageCount}
-                scopeLabel={soundTarget()?.kind === "lane" ? "Lane fallback sound · this song" : undefined}
+                scopeLabel={soundTarget()?.kind === "lane" ? "Track sound · this song" : undefined}
                 initialSection={soundSection()} onSectionChange={setSoundSection} onChange={changePanelSound} onClose={closeSoundEditor}
                 onUndo={() => stepSoundHistory(history.undo)} onRedo={() => stepSoundHistory(history.redo)}
                 onChooseSound={soundTarget()?.kind === "shared" && (soundTarget() as { phraseId?: number }).phraseId != null ? () => {
@@ -9110,7 +9114,7 @@ export default function App() {
             }
             const targetIds = new Set(selectedClipIds());
             const targetSongId = workspace.activeSongId();
-            const sizing = await choose({ title: `Apply ${p.name}`, message: "Choose how the phrase fits the selected placement(s).", options: [
+            const sizing = await choose({ title: `Apply ${p.name}`, message: "Choose how the saved phrase fits the selected clips.", options: [
               { value: "resize", label: "Resize clips to phrase", primary: true },
               { value: "keep", label: "Keep clip lengths", description: "Notes past each clip's end won't sound." },
             ] });

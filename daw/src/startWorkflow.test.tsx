@@ -71,7 +71,7 @@ describe("blank project to first instrument", () => {
   it("builds honest drum and audio destinations without setup prompts", () => {
     const drum = appendDrumTrack(blank(), 2.5);
     expect(drum.session.tracks[0]).toMatchObject({
-      name: "Drums",
+      name: "Drums 1",
       instrument: "drum_kit()",
       drum_view: true,
       icon: "🥁",
@@ -84,7 +84,7 @@ describe("blank project to first instrument", () => {
     const audio = appendAudioTrack(drum.session);
     expect(audio.session.tracks[1]).toMatchObject({
       id: 2,
-      name: "Audio 2",
+      name: "Audio 1",
       instrument: "sine(@pitch) -> volume(0)",
       clips: [],
       icon: "●",
@@ -169,7 +169,7 @@ describe("blank project to first instrument", () => {
     expect(audition).toHaveBeenCalledTimes(1);
     expect(apply).not.toHaveBeenCalled();
     expect(screen.getByRole("status").textContent).toContain(
-      "Previewing Sub Sine on track 1",
+      "Previewing Sub Sine on Sine 1",
     );
 
     await fireEvent.click(screen.getByRole("button", { name: /use sound/i }));
@@ -279,18 +279,18 @@ describe("blank project to first instrument", () => {
     expect(applyEffects).toHaveBeenCalledTimes(2);
     expect(view.queryByRole("button", { name: "Add effect" })).toBeNull();
 
-    await fireEvent.click(view.getByRole("tab", { name: "Patterns" }));
+    await fireEvent.click(view.getByRole("tab", { name: "Saved phrases" }));
     expect(view.getByRole("searchbox", { name: "Search patterns" })).not.toBeNull();
     await fireEvent.click(view.getByRole("button", { name: /hook/i }));
     expect(auditionPattern).toHaveBeenCalledWith(1, pattern);
     expect(applyPattern).not.toHaveBeenCalled();
     expect(view.getByRole("status").textContent).toContain(
-      "Previewing Hook on track 1",
+      "Previewing Hook on Sine 1",
     );
-    await fireEvent.click(view.getByRole("button", { name: "Use pattern" }));
+    await fireEvent.click(view.getByRole("button", { name: "Use phrase" }));
     expect(applyPattern).toHaveBeenCalledWith(pattern);
     await fireEvent.click(
-      view.getByRole("button", { name: /manage patterns/i }),
+      view.getByRole("button", { name: /manage saved phrases/i }),
     );
     expect(managePatterns).toHaveBeenCalledOnce();
   });
@@ -351,8 +351,8 @@ describe("blank project to first instrument", () => {
     await fireEvent.click(sound);
     expect(auditionPreset).not.toHaveBeenCalled();
 
-    await fireEvent.click(view.getByRole("tab", { name: "Patterns" }));
-    expect(view.getByText("No saved patterns")).not.toBeNull();
+    await fireEvent.click(view.getByRole("tab", { name: "Saved phrases" }));
+    expect(view.getByText("No saved phrases")).not.toBeNull();
     expect(auditionPattern).not.toHaveBeenCalled();
 
     await fireEvent.click(view.getByRole("tab", { name: "Effects" }));

@@ -5,10 +5,10 @@
 export const SNAP_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 0, label: "Off" },
   { value: 1, label: "1 bar" },
-  { value: 0.5, label: "1/2" },
-  { value: 0.25, label: "1/4" },
-  { value: 0.125, label: "1/8" },
-  { value: 0.0625, label: "1/16" },
+  { value: 0.5, label: "1/2 bar" },
+  { value: 0.25, label: "1/4 bar" },
+  { value: 0.125, label: "1/8 bar" },
+  { value: 0.0625, label: "1/16 bar" },
 ];
 
 export const DEFAULT_SNAP_BARS = 0.25;

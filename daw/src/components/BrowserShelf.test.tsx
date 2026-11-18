@@ -51,7 +51,7 @@ describe("compact sound shelf", () => {
     await fireEvent.dragStart(savedChain, { dataTransfer: transfer });
     expect(transfer.setData).toHaveBeenCalledWith("application/x-lovelace-effect-chain", JSON.stringify(chain.chain));
 
-    await fireEvent.click(view.getByRole("tab", { name: "Patterns" }));
+    await fireEvent.click(view.getByRole("tab", { name: "Saved phrases" }));
     const savedPattern = view.getByRole("button", { name: "Hook" });
     await fireEvent.click(savedPattern);
     await fireEvent.dragStart(savedPattern, { dataTransfer: transfer });
