@@ -16,5 +16,8 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    // Workflow tests render the whole App in jsdom and take a few seconds
+    // alone, so the 5 s default fails them when every file runs at once.
+    testTimeout: 20_000,
   },
 });
