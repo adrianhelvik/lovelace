@@ -74,6 +74,8 @@ pub struct PreparedPreview {
     auto_play: bool,
     max_output_samples: Option<usize>,
     initial_block: Option<([f32; PREVIEW_BLOCK_SAMPLES], usize)>,
+    /// Semitones added to every live note, matching the track's transpose.
+    transpose: i32,
 }
 
 impl PreparedPreview {
@@ -102,6 +104,7 @@ impl PreparedPreview {
             auto_play: false,
             max_output_samples: None,
             initial_block: None,
+            transpose: 0,
         })
     }
 
@@ -122,6 +125,7 @@ impl PreparedPreview {
             auto_play: true,
             max_output_samples: Some(max_output_samples.max(1)),
             initial_block: None,
+            transpose: 0,
         })
     }
     /// Advance on the preparation worker, retaining DSP state and the unconsumed
@@ -143,6 +147,12 @@ impl PreparedPreview {
         self
     }
 
+    /// Live notes sound `semitones` away from the pitch they are sent with.
+    pub fn with_transpose(mut self, semitones: i32) -> Self {
+        self.transpose = semitones;
+        self
+    }
+
     /// Keep the phrase timeline intact, whether it schedules notes or samples.
     pub fn from_phrase_engine(
         engine: lovelace::AudioEngine,
@@ -158,6 +168,7 @@ impl PreparedPreview {
             auto_play: true,
             max_output_samples: Some(max_output_samples.max(1)),
             initial_block: None,
+            transpose: 0,
         })
     }
 
@@ -281,6 +292,7 @@ struct PreviewGraph {
     engine: lovelace::AudioEngine,
     templates: [Option<lovelace::audio::NoteTemplate>; 128],
     fallback: Option<lovelace::audio::NoteTemplate>,
+    transpose: i32,
     auto_play: bool,
     stopped: bool,
     remaining_output_samples: Option<usize>,
@@ -297,6 +309,7 @@ impl PreviewGraph {
             engine: prepared.engine,
             templates: prepared.templates,
             fallback: prepared.fallback,
+            transpose: prepared.transpose,
             auto_play: prepared.auto_play,
             stopped: false,
             remaining_output_samples: prepared.max_output_samples,
@@ -330,14 +343,15 @@ impl PreviewGraph {
             }
             if self.active[pitch].is_none() {
                 if let Some(note) = next {
-                    let Some(template) = self.templates[note.pitch as usize].or(self.fallback) else {
+                    let sounding = (i32::from(note.pitch) + self.transpose).clamp(0, 127) as u8;
+                    let Some(template) = self.templates[sounding as usize].or(self.fallback) else {
                         continue;
                     };
                     let velocity = note.velocity;
                     let pan = note.pan;
                     let handle = self
                         .engine
-                        .note_on_now(note.pitch, velocity, pan, template);
+                        .note_on_now(sounding, velocity, pan, template);
                     self.active[pitch] = Some(ActivePreviewNote {
                         handle,
                         velocity,
@@ -472,6 +486,7 @@ impl PreviewMixer {
                                 auto_play: prepared.auto_play,
                                 max_output_samples: prepared.max_output_samples,
                                 initial_block: prepared.initial_block,
+                                transpose: prepared.transpose,
                             },
                         });
                     }
@@ -1244,6 +1259,7 @@ mod tests {
             auto_play: false,
             max_output_samples: None,
             initial_block: None,
+            transpose: 0,
         }
     }
 
@@ -1368,6 +1384,47 @@ mod tests {
             lovelace::audio::Waveform::Saw
         );
         assert!(prepared.templates[42].is_none());
+    }
+
+    /// Frequency of the first channel, from positive-going zero crossings.
+    fn measured_hz(interleaved: &[f32]) -> f64 {
+        let left: Vec<f32> = interleaved.iter().step_by(CHANNELS as usize).copied().collect();
+        let crossings: Vec<usize> = (1..left.len()).filter(|&i| left[i - 1] <= 0.0 && left[i] > 0.0).collect();
+        let (first, last) = (crossings[0], *crossings.last().unwrap());
+        (crossings.len() - 1) as f64 * SAMPLE_RATE as f64 / (last - first) as f64
+    }
+
+    #[test]
+    fn note_preview_includes_the_track_transpose() {
+        let mut session = crate::default_session();
+        session.tracks.truncate(1);
+        let track = &mut session.tracks[0];
+        track.instrument = "sine(@pitch)".into();
+        track.source_synth = None;
+        track.transpose = 4;
+        let track_id = track.id;
+        let prepared = crate::prepare_preview_session(session, track_id, Some("notes"), 0.0)
+            .expect("note preview prepares");
+
+        let (tx, mut mixer, _retire_rx) = test_preview_mixer();
+        tx.send(PreviewCmd::PrepareRequested { client_id: 1, generation: 1 }).unwrap();
+        tx.send(PreviewCmd::Swap { client_id: 1, generation: 1, prepared }).unwrap();
+        tx.send(PreviewCmd::SetSounding {
+            client_id: 1,
+            generation: 1,
+            notes: PreviewNoteSet::from_notes(vec![PreviewNote { pitch: 60, velocity: 0.8, pan: 0.0 }]).unwrap(),
+        })
+        .unwrap();
+
+        let mut output = Vec::new();
+        for _ in 0..40 {
+            let mut block = [0.0; PREVIEW_BLOCK_SAMPLES];
+            mixer.mix_into(&mut block);
+            output.extend_from_slice(&block);
+        }
+        let hz = measured_hz(&output[output.len() / 2..]);
+        // C4 transposed up 4 semitones is E4.
+        assert!((hz - 329.63).abs() < 3.0, "previewed C4 on a +4 st track at {hz:.1} Hz");
     }
 
     #[test]

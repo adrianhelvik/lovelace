@@ -304,6 +304,12 @@ fn prepare_preview_session(
     let offset = ((start_beat.max(0.0) * 60.0 / session.bpm.max(1.0) * SAMPLE_RATE as f64).round() as usize)
         .saturating_mul(CHANNELS as usize);
     let content = content.unwrap_or("notes");
+    // Live notes go straight to the engine, so the track's transpose is added
+    // to them here. Scheduled phrases get it from `|> transpose` in the source.
+    let live_transpose = match content {
+        "notes" => session.tracks.iter().find(|track| track.id == track_id).map_or(0, |track| track.transpose),
+        _ => 0,
+    };
     let (mut preview_session, max_output_samples) = match content {
         "notes" => (session.for_note_preview(track_id)?, None),
         "audio" | "phrase" => {
@@ -341,7 +347,7 @@ fn prepare_preview_session(
         },
         None => audio::PreparedPreview::from_engine(core),
     }?;
-    Ok(prepared.start_at_output_sample(offset))
+    Ok(prepared.start_at_output_sample(offset).with_transpose(live_transpose))
 }
 
 #[tauri::command]
