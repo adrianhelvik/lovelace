@@ -102,3 +102,79 @@ mod tests {
         }
     }
 }
+
+/// A gain stage: `fader(level)`. On a track (`t |> fader(0.7)`) it sets the
+/// track's level after its effects; in a signal chain (`-> fader(0.5)`) it
+/// scales the signal at that point, so it ends a `master { … }` chain as the
+/// master fader. The level is linear (1.0 is unity), or follows a curve over
+/// song time.
+#[derive(Clone)]
+pub struct Fader {
+    level: f32,
+    curve: Option<crate::stdlib::env::CurveEnvelope>,
+}
+
+impl std::fmt::Debug for Fader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fader").field("level", &self.level).field("curve", &self.curve.is_some()).finish()
+    }
+}
+
+impl Fader {
+    pub fn new(level: f32) -> Self {
+        Self { level: level.max(0.0), curve: None }
+    }
+
+    /// A level that follows `curve` (values linear, times in seconds).
+    pub fn with_curve(curve: crate::stdlib::env::CurveEnvelope) -> Self {
+        Self { level: 1.0, curve: Some(curve) }
+    }
+
+    pub fn has_curve(&self) -> bool {
+        self.curve.is_some()
+    }
+
+    /// The level at `seconds` of song time.
+    pub fn level_at(&self, seconds: f64) -> f32 {
+        match &self.curve {
+            Some(curve) => (curve.value_at(seconds) as f32).max(0.0),
+            None => self.level,
+        }
+    }
+}
+
+impl Processor for Fader {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+        // Evaluate the curve at both block edges and interpolate, so the level
+        // moves smoothly without a breakpoint search per sample.
+        let start = ctx.time_samples as f64 / ctx.sample_rate;
+        let (from, to) = (self.level_at(start), self.level_at(start + frames as f64 / ctx.sample_rate));
+        let step = if frames > 0 { (to - from) / frames as f32 } else { 0.0 };
+        for (i, out) in output.iter_mut().enumerate() {
+            let input: f32 = inputs.iter().map(|x| x.get(i).copied().unwrap_or(0.0)).sum();
+            *out = input * (from + step * (i / channels) as f32);
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        if name == "level" {
+            self.level = value.max(0.0);
+        }
+    }
+
+    fn reset(&mut self) {}
+
+    fn debug_name(&self) -> &'static str {
+        "Fader"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(self.clone()))
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+}

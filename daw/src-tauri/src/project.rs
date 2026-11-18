@@ -319,24 +319,24 @@ pub fn default_session() -> Session {
     // on decorrelation.)
     let mut pad = base_track(3, "Pad", "supersaw(@pitch, 9, 20, 0.9)");
     pad.color = Some("#6a8cc7".into());
-    pad.volume = 0.55; // the duck pumps from here (bus carries the tone/space FX)
+    pad.volume = 0.825; // the duck pumps from here (bus carries the tone/space FX)
     pad.pan = 0.0;
     pad.clips = vec![clip(30, 0.0, 16.0, true, pad_notes)];
 
     let mut arp = base_track(5, "Arp", "saw(@pitch)");
     arp.effects = vec![fx("hpf", &[480.0, 0.1]), fx("delay", &[0.1814, 0.3, 0.22]), fx("reverb", &[0.5, 0.3, 0.16])];
-    arp.volume = 0.42;
+    arp.volume = 0.63;
     arp.pan = 0.22;
     arp.color = Some("#5fb98e".into());
     arp.clips = vec![clip(50, 0.0, 16.0, true, arp_notes)];
 
     let mut kick = base_track(1, "Kick", "kick(0.9)");
-    kick.volume = 0.95;
+    kick.volume = 1.425;
     kick.color = Some("#e8563f".into());
     kick.clips = vec![clip(10, 2.0, 14.0, true, kick_notes)];
 
     let mut hats = base_track(6, "Hats", "hat(0.05)");
-    hats.volume = 0.95;
+    hats.volume = 1.425;
     hats.pan = -0.18;
     hats.swing = Some(0.12);
     hats.color = Some("#9aa0a6".into());
@@ -344,18 +344,18 @@ pub fn default_session() -> Session {
 
     let mut bass = base_track(2, "Bass", "saw(@pitch) -> lpf(420 + @velocity*600, 0.5)");
     bass.effects = vec![fx("drive", &[0.3])];
-    bass.volume = 0.9;
+    bass.volume = 1.35;
     bass.color = Some("#d99a3a".into());
     bass.clips = vec![clip(20, 4.0, 12.0, true, bass_notes)];
 
     let mut sub = base_track(8, "Sub", "sine(@pitch) -> lpf(180, 0.3)");
-    sub.volume = 0.82;
+    sub.volume = 1.23;
     sub.color = Some("#8a5a2a".into());
     sub.clips = vec![clip(80, 4.0, 12.0, true, sub_notes)];
 
     let mut lead = base_track(4, "Lead", "saw(@pitch) -> lpf(1200 + @velocity*4200, 0.4)");
     lead.effects = vec![fx("delay", &[0.3629, 0.28, 0.24]), fx("reverb", &[0.6, 0.25, 0.18])];
-    lead.volume = 0.72;
+    lead.volume = 1.08;
     lead.pan = -0.1;
     lead.color = Some("#c77dbb".into());
     lead.clips = vec![clip(40, 8.0, 8.0, false, lead_notes)];
@@ -363,7 +363,9 @@ pub fn default_session() -> Session {
     Session {
         bpm: 124.0,
         time_signature: (4, 4),
-        master_volume: 1.5,
+        // The faders carry the mix level into the glue compressor and
+        // limiter, so the master fader stays at unity after them.
+        master_volume: 1.0,
         master_pan: 0.0,
         swing: 0.0,
         markers: vec![],

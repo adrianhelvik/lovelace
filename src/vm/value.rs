@@ -518,6 +518,8 @@ pub struct TrackValue {
     pub effects: Option<Value>,
     /// Optional track pan override (-1.0 left, 0.0 center, 1.0 right).
     pub pan: Option<f64>,
+    /// Level after the track's effects, from `|> fader(…)`.
+    pub fader: Option<crate::stdlib::mix::Fader>,
     /// Waveform extracted from the synth definition, used for voice synthesis.
     pub waveform: Option<crate::audio::Waveform>,
     /// Duration override (e.g., from `track_name:8bars` in section body).

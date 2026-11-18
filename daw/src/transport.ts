@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import { keepBarAndBeat } from "./barPosition";
+import { mixViewOf } from "./mixView";
 import type { PlayState, Session, TransportStateEvent } from "./types";
 
 export function samplesToBeats(
@@ -46,12 +47,15 @@ export interface TransportApi {
    *  the playhead (sprint 582) — drives a subtle "rendering ahead" hint. */
   rendering: () => boolean;
   play: (session: Session) => Promise<void>;
-  /** Live re-render + seamless hot-swap of the playing buffer (sprint 581).
-   *  Renders only the loop window (capped at `endBeat`) on a background thread
-   *  and crossfades it into playback, so edits made while a loop spins become
-   *  audible on the next pass without stopping the transport. No-op unless
-   *  currently playing. `endBeat` should be the loop region's end. */
+  /** Bring an edit into the playing song without stopping it. Only tracks
+   *  whose content changed re-render, on background threads; each keeps
+   *  playing its old audio until the new render reaches the playhead, then
+   *  crossfades. No-op unless currently playing. */
   liveSwap: (session: Session, endBeat: number) => Promise<void>;
+  /** Send the session's fader, pan, mute, solo and master settings to the
+   *  playing song. Heard within a few milliseconds, with no re-render. Does
+   *  nothing while stopped: the next Play carries them. */
+  setMix: (session: Session) => Promise<void>;
   /** Re-render `session` while playing and keep the bar and beat the
    *  playhead is on, after a tempo or time-signature change. Returns false
    *  (and does nothing) when the engine is not playing a song render. */
@@ -203,10 +207,18 @@ export function createTransport(): TransportApi {
           metronome: metronomeEnabled(),
           endBeat,
         });
-        // The engine now holds only the loop-window render, not the full song,
-        // so a subsequent Play must re-render rather than resume this buffer.
-        lastRenderedSession = null;
+        // The engine now plays this session, so Play after a pause resumes it.
+        lastRenderedSession = session;
+        lastRenderedMetro = metronomeEnabled();
         engineTiming = timingOf(session);
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    setMix: async (session) => {
+      if (state() === "stopped") return;
+      try {
+        await invoke("transport_set_mix", { mix: mixViewOf(session) });
       } catch (e) {
         setError(String(e));
       }

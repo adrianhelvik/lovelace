@@ -11,11 +11,18 @@ use crossbeam_channel::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
+use crate::live::{Load, LivePlayer, LoopRegion, Retired, SongCache};
+use crate::mixdown::MixView;
 use crate::monitor::{MonitorBus, MonitorReader};
 
 const STATE_STOPPED: u8 = 0;
 const STATE_PAUSED: u8 = 1;
 const STATE_PLAYING: u8 = 2;
+
+/// What the transport plays: a plain buffer (an auditioned `.lace` file) or
+/// the song, mixed live from stems.
+const SOURCE_BUFFER: u8 = 0;
+const SOURCE_SONG: u8 = 1;
 
 const POSITION_HZ: u64 = 30;
 const POSITION_INTERVAL_MS: u64 = 1000 / POSITION_HZ;
@@ -627,31 +634,8 @@ pub struct LevelEvent {
 /// Per-callback decay applied to the held peak so the meter falls back smoothly.
 const LEVEL_DECAY: f32 = 0.82;
 
-/// Length of the equal-power crossfade applied when hot-swapping the playing
-/// buffer, in frames. ~5 ms at 44.1 kHz — long enough to mask a discontinuity at
-/// the swap point, short enough to be musically inaudible.
-const XFADE_FRAMES: usize = 220;
-
-/// A buffer waiting to be hot-swapped into playback. Produced by the control
-/// thread (`Cmd::SwapBuffer`) and consumed by the audio callback, which
-/// crossfades from the currently-playing buffer into this one over `XFADE_FRAMES`
-/// then commits it as the live buffer. `cursor`/`faded` are advanced in place by
-/// the callback across however many callbacks the fade spans.
-struct PendingSwap {
-    buffer: Arc<Vec<f32>>,
-    /// Read position (interleaved) into `buffer`; kept in the same absolute
-    /// sample coordinates as the old buffer so the musical position is preserved.
-    cursor: usize,
-    /// Interleaved samples of the crossfade completed so far.
-    faded: usize,
-    sample_rate: u32,
-    channels: u32,
-}
-
 struct Shared {
     buffer: Mutex<Option<Arc<Vec<f32>>>>,
-    /// A buffer queued for a seamless crossfaded hot-swap during playback.
-    pending: Mutex<Option<PendingSwap>>,
     cursor: AtomicUsize,
     state: AtomicU8,
     sample_rate: AtomicU32,
@@ -670,13 +654,26 @@ struct Shared {
     /// Held output peak per channel (f32 bits), updated by the audio callback.
     level_l: AtomicU32,
     level_r: AtomicU32,
+    /// `SOURCE_BUFFER` or `SOURCE_SONG`.
+    source: AtomicU8,
+    /// Bumped by every seek and stop, so the song player knows to jump to
+    /// `cursor` instead of continuing from its own position.
+    seek_gen: AtomicU64,
+    /// The song's length in interleaved samples, once every stem compiled.
+    song_total: AtomicUsize,
+    /// A song has been handed to the player and can be resumed.
+    song_loaded: AtomicBool,
+    /// Held post-fader peak of each mixer strip, in strip order. Written by the
+    /// callback when the lock is free, read by the position thread.
+    strip_levels: Mutex<Vec<[f32; 2]>>,
+    /// Track id of each mixer strip, in strip order.
+    strip_ids: Mutex<Vec<u32>>,
 }
 
 impl Default for Shared {
     fn default() -> Self {
         Self {
             buffer: Mutex::new(None),
-            pending: Mutex::new(None),
             cursor: AtomicUsize::new(0),
             state: AtomicU8::new(STATE_STOPPED),
             sample_rate: AtomicU32::new(SAMPLE_RATE),
@@ -687,37 +684,18 @@ impl Default for Shared {
             loop_end: AtomicUsize::new(0),
             level_l: AtomicU32::new(0),
             level_r: AtomicU32::new(0),
+            source: AtomicU8::new(SOURCE_BUFFER),
+            seek_gen: AtomicU64::new(0),
+            song_total: AtomicUsize::new(0),
+            song_loaded: AtomicBool::new(false),
+            strip_levels: Mutex::new(Vec::new()),
+            strip_ids: Mutex::new(Vec::new()),
         }
     }
 }
 
 enum Cmd {
     LoadAndPlay {
-        buffer: Arc<Vec<f32>>,
-        sample_rate: u32,
-        channels: u16,
-        /// When true, mark playback as still-filling: the callback waits at the
-        /// end of the buffer for more samples rather than stopping. Used to start
-        /// a streaming render (sprint 582); a plain load passes false.
-        filling: bool,
-    },
-    /// Append more samples to the currently-playing streaming buffer. The new
-    /// buffer shares an identical prefix with the live one (both come from the
-    /// same continuous render), so replacing it wholesale is seamless — the
-    /// cursor and loop region stay valid and no crossfade is needed.
-    ExtendBuffer {
-        buffer: Arc<Vec<f32>>,
-        sample_rate: u32,
-        channels: u16,
-    },
-    /// The streaming render finished — clear the filling flag so the callback
-    /// stops (rather than waiting) once it reaches the end of the buffer.
-    EndFill,
-    /// Replace the playing buffer without interrupting playback: the audio
-    /// callback crossfades from the old buffer into `buffer` at the current
-    /// playhead, preserving position and loop region. Falls back to a plain load
-    /// when nothing is currently playing.
-    SwapBuffer {
         buffer: Arc<Vec<f32>>,
         sample_rate: u32,
         channels: u16,
@@ -731,151 +709,32 @@ enum Cmd {
         start: usize,
         end: usize,
     },
+    /// The song player received a song; play it from the current cursor.
+    PlaySong { strip_ids: Vec<u32> },
+}
+
+/// Messages for the song player inside the audio callback.
+enum SongMsg {
+    Load(Box<Load>),
+    SetMix(Vec<lovelace::audio::mixer::StripParams>, lovelace::audio::mixer::MasterParams),
+}
+
+/// One stereo level per track, emitted with the master level while playing.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct TrackLevel {
+    pub track_id: u32,
+    pub l: f32,
+    pub r: f32,
 }
 
 pub struct AudioEngine {
     cmd: Mutex<Sender<Cmd>>,
     preview: PreviewSender,
-    /// Monotonic counter identifying the current playback "epoch". Bumped
-    /// whenever a new play/stop/swap supersedes an in-flight streaming render so
-    /// the background render thread can notice it is stale and cancel promptly
-    /// (sprint 582). A [`StreamHandle`] captures the epoch it was born into and
-    /// reports `is_current() == false` once this moves past it.
-    render_generation: Arc<AtomicU64>,
-}
-
-/// Sink for a streaming render's output chunks. Implemented by [`StreamHandle`]
-/// for the real engine; a mock in tests drives the chunking logic without audio.
-pub trait ChunkSink {
-    /// Whether this stream is still the current one (false ⇒ superseded, stop).
-    fn is_current(&self) -> bool;
-    /// Deliver the first chunk and begin playback.
-    fn start(&self, samples: Vec<f32>) -> Result<(), String>;
-    /// Append a subsequent chunk to the playing buffer.
-    fn extend(&self, samples: Vec<f32>) -> Result<(), String>;
-    /// Signal that no more chunks are coming.
-    fn end(&self) -> Result<(), String>;
-}
-
-/// A handle a background render thread uses to push chunks into the engine as
-/// they are produced. Cheap to move across threads (a channel sender + an atomic
-/// epoch). See [`AudioEngine::begin_stream`].
-#[derive(Clone)]
-pub struct StreamHandle {
-    tx: Sender<Cmd>,
-    generation: Arc<AtomicU64>,
-    my_gen: u64,
-}
-
-impl ChunkSink for StreamHandle {
-    fn is_current(&self) -> bool {
-        self.generation.load(Ordering::Acquire) == self.my_gen
-    }
-    fn start(&self, samples: Vec<f32>) -> Result<(), String> {
-        self.tx
-            .send(Cmd::LoadAndPlay {
-                buffer: Arc::new(samples),
-                sample_rate: SAMPLE_RATE,
-                channels: CHANNELS,
-                filling: true,
-            })
-            .map_err(|e| format!("stream start: {e}"))
-    }
-    fn extend(&self, samples: Vec<f32>) -> Result<(), String> {
-        self.tx
-            .send(Cmd::ExtendBuffer {
-                buffer: Arc::new(samples),
-                sample_rate: SAMPLE_RATE,
-                channels: CHANNELS,
-            })
-            .map_err(|e| format!("stream extend: {e}"))
-    }
-    fn end(&self) -> Result<(), String> {
-        self.tx
-            .send(Cmd::EndFill)
-            .map_err(|e| format!("stream end: {e}"))
-    }
-}
-
-/// Accumulates streamed render blocks and pushes playback-sized snapshots into a
-/// [`ChunkSink`]: the first full chunk starts playback (low latency), each later
-/// chunk extends the growing buffer. Split out from the render loop so the
-/// chunking + cancellation logic is unit-testable with a mock sink.
-///
-/// **The snapshots are cumulative, not deltas.** `Cmd::ExtendBuffer` (and the
-/// underrun-park logic in the audio callback) require each successive buffer to
-/// *contain the previous one as a prefix* — the engine replaces the live buffer
-/// wholesale and keeps the cursor where it is, relying on the identical prefix to
-/// stay seamless. So `start`/`extend` are handed the entire render-so-far, not
-/// just the newly-produced tail. (The original sprint-582 accumulator emitted
-/// deltas via `mem::take`, which the replacing `ExtendBuffer` then dropped every
-/// prior chunk of — the sprint-582.1 regression: garbled audio + early stop.)
-pub struct ChunkAccumulator {
-    /// The full render produced so far (interleaved). Never truncated — it is the
-    /// prefix every later snapshot must extend.
-    acc: Vec<f32>,
-    /// Number of samples already delivered to the sink (length of the last
-    /// snapshot sent). New samples are ready to emit once `acc.len() - sent`
-    /// reaches `chunk_samples`.
-    sent: usize,
-    chunk_samples: usize,
-    first: bool,
-}
-
-impl ChunkAccumulator {
-    pub fn new(chunk_samples: usize) -> Self {
-        Self {
-            acc: Vec::new(),
-            sent: 0,
-            chunk_samples: chunk_samples.max(1),
-            first: true,
-        }
-    }
-
-    /// Send the whole render-so-far as one cumulative snapshot (start on the first
-    /// emission, extend thereafter). Returns the sink result.
-    fn emit<S: ChunkSink>(&mut self, sink: &S) -> Result<(), String> {
-        let snapshot = self.acc.clone();
-        self.sent = self.acc.len();
-        if self.first {
-            self.first = false;
-            sink.start(snapshot)
-        } else {
-            sink.extend(snapshot)
-        }
-    }
-
-    /// Feed one render block. Returns `true` to keep rendering, `false` to stop
-    /// (the sink was superseded, or a send failed — the render should cancel).
-    pub fn push<S: ChunkSink>(&mut self, block: &[f32], sink: &S) -> bool {
-        if !sink.is_current() {
-            return false;
-        }
-        self.acc.extend_from_slice(block);
-        if self.acc.len() - self.sent >= self.chunk_samples {
-            if self.emit(sink).is_err() {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Flush any un-emitted remainder and signal completion. Only emits when the
-    /// sink is still current — a superseded stream leaves the new one's state
-    /// untouched. Returns whether it finished normally (vs. cancelled).
-    pub fn finish<S: ChunkSink>(&mut self, sink: &S) -> bool {
-        if !sink.is_current() {
-            return false;
-        }
-        // Emit if there are undelivered samples, or if we never started at all
-        // (whole render fit in one sub-chunk — a short song must still play).
-        if self.first || self.acc.len() > self.sent {
-            if self.emit(sink).is_err() {
-                return false;
-            }
-        }
-        sink.end().is_ok()
-    }
+    /// Song messages for the callback's player. Unbounded: a load carries a
+    /// compiled mixer, which must never be dropped for want of room.
+    song: crossbeam_channel::Sender<SongMsg>,
+    /// Stems and mix program of the song last handed to the player.
+    cache: Mutex<SongCache>,
 }
 
 impl AudioEngine {
@@ -886,11 +745,12 @@ impl AudioEngine {
         // faster than an overloaded device callback drains, and an unbounded
         // queue would turn input latency into steadily-growing memory usage.
         let (preview_tx, preview_rx) = crossbeam_channel::bounded::<PreviewCmd>(256);
+        let (song_tx, song_rx) = crossbeam_channel::unbounded::<SongMsg>();
 
         let ctrl_shared = shared.clone();
         let ctrl_app = app.clone();
         std::thread::spawn(move || {
-            if let Err(e) = audio_control_loop(rx, preview_rx, ctrl_shared, ctrl_app.clone(), monitor) {
+            if let Err(e) = audio_control_loop(rx, preview_rx, song_rx, ctrl_shared, ctrl_app.clone(), monitor) {
                 let _ = ctrl_app.emit("transport://error", e);
             }
         });
@@ -903,8 +763,58 @@ impl AudioEngine {
         Ok(Self {
             cmd: Mutex::new(tx),
             preview: PreviewSender(preview_tx),
-            render_generation: Arc::new(AtomicU64::new(0)),
+            song: song_tx,
+            cache: Mutex::new(SongCache::default()),
         })
+    }
+
+    /// Hand `session` to the song player. Stems and the mix program that did
+    /// not change are reused; changed stems render on background threads.
+    ///
+    /// With `live_update`, playback carries on: a changed stem keeps playing
+    /// until its re-render reaches the playhead, then crossfades. Without it
+    /// the transport starts playing from the cursor and waits for any stem
+    /// that has not reached it yet.
+    pub fn play_song(
+        &self,
+        session: &crate::session::Session,
+        metronome: bool,
+        live_update: bool,
+        on_error: crate::live::Report,
+    ) -> Result<(), String> {
+        let mut cache = self.cache.lock().map_err(|e| format!("song cache: {e}"))?;
+        let load = cache.prepare(
+            session,
+            metronome,
+            &crate::plugins::plugins_dir(),
+            live_update,
+            &mut |job| {
+                std::thread::spawn(job);
+            },
+            on_error,
+        )?;
+        let strip_ids = cache.strip_ids().to_vec();
+        self.song
+            .send(SongMsg::Load(Box::new(load)))
+            .map_err(|e| format!("song send: {e}"))?;
+        if live_update {
+            Ok(())
+        } else {
+            self.send(Cmd::PlaySong { strip_ids })
+        }
+    }
+
+    /// Apply new fader, pan, mute, solo and master settings to the song that
+    /// is loaded. Heard within one block plus the ramp.
+    pub fn set_mix(&self, view: &MixView) -> Result<(), String> {
+        let (strips, master) = self
+            .cache
+            .lock()
+            .map_err(|e| format!("song cache: {e}"))?
+            .mix_params(view);
+        self.song
+            .send(SongMsg::SetMix(strips, master))
+            .map_err(|e| format!("mix send: {e}"))
     }
 
     pub fn preview_sender(&self) -> PreviewSender {
@@ -919,66 +829,13 @@ impl AudioEngine {
             .map_err(|e| format!("cmd send: {e}"))
     }
 
-    /// Bump the render epoch, invalidating any in-flight streaming render. Called
-    /// by every entry point that supersedes a fill (play, stop, swap, audition).
-    fn cancel_streams(&self) {
-        self.render_generation.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// Begin a new streaming-playback epoch and return a [`StreamHandle`] a
-    /// background render thread uses to push chunks in as they are produced. This
-    /// bumps the render generation, so any previous in-flight stream cancels.
-    pub fn begin_stream(&self) -> Result<StreamHandle, String> {
-        let my_gen = self.render_generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let tx = self
-            .cmd
-            .lock()
-            .map_err(|e| format!("cmd lock: {e}"))?
-            .clone();
-        // Publish an empty streaming prefix before returning. A subsequent
-        // seek must not clamp to (or briefly play) the previous song buffer.
-        tx.send(Cmd::LoadAndPlay {
-            buffer: Arc::new(Vec::new()),
-            sample_rate: SAMPLE_RATE,
-            channels: CHANNELS,
-            filling: true,
-        }).map_err(|e| format!("stream begin: {e}"))?;
-        Ok(StreamHandle {
-            tx,
-            generation: self.render_generation.clone(),
-            my_gen,
-        })
-    }
-
     pub fn load_and_play(
         &self,
         samples: Vec<f32>,
         sample_rate: u32,
         channels: u16,
     ) -> Result<(), String> {
-        // A plain (non-streaming) load supersedes any streaming fill.
-        self.cancel_streams();
         self.send(Cmd::LoadAndPlay {
-            buffer: Arc::new(samples),
-            sample_rate,
-            channels,
-            filling: false,
-        })
-    }
-
-    /// Seamlessly swap the playing buffer (see [`Cmd::SwapBuffer`]). The new
-    /// buffer must share absolute sample coordinates with the old one (same
-    /// tempo, both rendered from t=0) so the playhead maps by identity.
-    pub fn swap_buffer(
-        &self,
-        samples: Vec<f32>,
-        sample_rate: u32,
-        channels: u16,
-    ) -> Result<(), String> {
-        // A swap replaces the whole buffer with a loop-window render; cancel any
-        // streaming fill so it can't keep extending the buffer we just replaced.
-        self.cancel_streams();
-        self.send(Cmd::SwapBuffer {
             buffer: Arc::new(samples),
             sample_rate,
             channels,
@@ -994,8 +851,6 @@ impl AudioEngine {
     }
 
     pub fn stop(&self) -> Result<(), String> {
-        // Cancel any in-flight streaming render so it stops promptly.
-        self.cancel_streams();
         self.send(Cmd::Stop)
     }
 
@@ -1017,6 +872,7 @@ impl AudioEngine {
 fn audio_control_loop(
     rx: mpsc::Receiver<Cmd>,
     preview_rx: PreviewReceiver<PreviewCmd>,
+    song_rx: crossbeam_channel::Receiver<SongMsg>,
     shared: Arc<Shared>,
     app: AppHandle,
     monitor: Arc<MonitorBus>,
@@ -1039,6 +895,10 @@ fn audio_control_loop(
     let (retire_tx, retire_rx) = crossbeam_channel::bounded(PREVIEW_RETIRED_CAPACITY);
     std::thread::spawn(move || while retire_rx.recv().is_ok() {});
     let mut preview_mixer = PreviewMixer::new(preview_rx, retire_tx);
+    // Old mixers and stems are dropped on this thread, never in the callback.
+    let (song_retire_tx, song_retire_rx) = crossbeam_channel::unbounded::<Retired>();
+    std::thread::spawn(move || while song_retire_rx.recv().is_ok() {});
+    let mut song = SongPlayback::new(song_rx, song_retire_tx);
     // The monitor reader (resampler state) is owned by this one output callback.
     // It mixes the live input into `data` on top of whatever playback wrote —
     // so monitoring is audible even with the transport stopped (sprint 575).
@@ -1047,7 +907,12 @@ fn audio_control_loop(
         .build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                audio_callback(&cb_shared, data);
+                song.drain();
+                if cb_shared.source.load(Ordering::Acquire) == SOURCE_SONG {
+                    song.render(&cb_shared, data);
+                } else {
+                    audio_callback(&cb_shared, data);
+                }
                 preview_mixer.mix_into(data);
                 monitor_reader.mix_into(data, CHANNELS as usize);
                 finalize_output(&cb_shared, data);
@@ -1069,83 +934,26 @@ fn audio_control_loop(
                 buffer,
                 sample_rate,
                 channels,
-                filling,
             } => {
                 let new_len = buffer.len();
                 *shared.buffer.lock().unwrap() = Some(buffer);
-                // Any previously-queued crossfade is stale now that the buffer
-                // was replaced wholesale.
-                *shared.pending.lock().unwrap() = None;
-                shared.filling.store(filling, Ordering::Release);
-                // Keep the requested cursor while streaming; clamp only completed
-                // buffers — so re-rendering after an edit, or after a
-                // seek-while-stopped, resumes at the same musical position
-                // rather than jumping back to the top.
-                let cur = bounded_transport_cursor(shared.cursor.load(Ordering::Acquire), Some(new_len), filling);
+                shared.source.store(SOURCE_BUFFER, Ordering::Release);
+                shared.filling.store(false, Ordering::Release);
+                // Start where the cursor is, clamped to the buffer, so a load
+                // after a seek-while-stopped begins at that position.
+                let cur = bounded_transport_cursor(shared.cursor.load(Ordering::Acquire), Some(new_len), false);
                 shared.cursor.store(cur, Ordering::Release);
                 shared.sample_rate.store(sample_rate, Ordering::Release);
                 shared.channels.store(channels as u32, Ordering::Release);
                 shared.state.store(STATE_PLAYING, Ordering::Release);
                 emit_state(&app, &shared);
             }
-            Cmd::ExtendBuffer {
-                buffer,
-                sample_rate,
-                channels,
-            } => {
-                // Append streamed samples by replacing the live buffer with the
-                // longer one (identical prefix ⇒ seamless; cursor untouched). If
-                // playback already stopped/superseded, ignore — a stale extend
-                // must not resurrect or grow a buffer that is no longer ours.
-                if shared.state.load(Ordering::Acquire) != STATE_STOPPED {
-                    *shared.buffer.lock().unwrap() = Some(buffer);
-                    shared.sample_rate.store(sample_rate, Ordering::Release);
-                    shared.channels.store(channels as u32, Ordering::Release);
-                    emit_state(&app, &shared);
-                }
-            }
-            Cmd::EndFill => {
-                // Streaming render finished: stop waiting at the buffer end.
-                shared.filling.store(false, Ordering::Release);
-                emit_state(&app, &shared);
-            }
-            Cmd::SwapBuffer {
-                buffer,
-                sample_rate,
-                channels,
-            } => {
-                let new_len = buffer.len();
-                let playing = shared.state.load(Ordering::Acquire) == STATE_PLAYING;
-                let has_old = shared.buffer.lock().unwrap().is_some();
-                if playing && has_old {
-                    // Queue a crossfaded hot-swap. The new buffer shares absolute
-                    // sample coordinates with the old one (both rendered from t=0
-                    // at the same tempo), so the playhead maps by identity —
-                    // clamped in case the new buffer is a shorter loop-window
-                    // render. Frame-align so L/R stay paired.
-                    let ch = (channels as usize).max(1);
-                    let cur = shared.cursor.load(Ordering::Acquire).min(new_len);
-                    let cur = (cur / ch) * ch;
-                    *shared.pending.lock().unwrap() = Some(PendingSwap {
-                        buffer,
-                        cursor: cur,
-                        faded: 0,
-                        sample_rate,
-                        channels: channels as u32,
-                    });
-                } else {
-                    // Not playing (or nothing loaded yet) — no fade needed; behave
-                    // like LoadAndPlay but without forcing the state to Playing.
-                    *shared.buffer.lock().unwrap() = Some(buffer);
-                    let cur = shared.cursor.load(Ordering::Acquire).min(new_len);
-                    shared.cursor.store(cur, Ordering::Release);
-                    shared.sample_rate.store(sample_rate, Ordering::Release);
-                    shared.channels.store(channels as u32, Ordering::Release);
-                    *shared.pending.lock().unwrap() = None;
-                }
-            }
             Cmd::Resume => {
-                let has_buf = shared.buffer.lock().unwrap().is_some();
+                let has_buf = if shared.source.load(Ordering::Acquire) == SOURCE_SONG {
+                    shared.song_loaded.load(Ordering::Acquire)
+                } else {
+                    shared.buffer.lock().unwrap().is_some()
+                };
                 if has_buf && shared.state.load(Ordering::Acquire) != STATE_PLAYING {
                     shared.state.store(STATE_PLAYING, Ordering::Release);
                     emit_state(&app, &shared);
@@ -1161,15 +969,29 @@ fn audio_control_loop(
                 shared.state.store(STATE_STOPPED, Ordering::Release);
                 shared.filling.store(false, Ordering::Release);
                 shared.cursor.store(0, Ordering::Release);
+                shared.seek_gen.fetch_add(1, Ordering::AcqRel);
+                emit_state(&app, &shared);
+            }
+            Cmd::PlaySong { strip_ids } => {
+                *shared.strip_ids.lock().unwrap() = strip_ids;
+                shared.source.store(SOURCE_SONG, Ordering::Release);
+                shared.song_loaded.store(true, Ordering::Release);
+                shared.filling.store(true, Ordering::Release);
+                shared.state.store(STATE_PLAYING, Ordering::Release);
                 emit_state(&app, &shared);
             }
             Cmd::Seek(pos) => {
                 // A streamed prefix is not the song end. Keep future seeks
                 // parked until the render reaches them; completed buffers clamp.
-                let length = shared.buffer.lock().ok()
-                    .and_then(|buffer| buffer.as_ref().map(|buffer| buffer.len()));
+                let length = if shared.source.load(Ordering::Acquire) == SOURCE_SONG {
+                    Some(shared.song_total.load(Ordering::Acquire)).filter(|&t| t > 0)
+                } else {
+                    shared.buffer.lock().ok()
+                        .and_then(|buffer| buffer.as_ref().map(|buffer| buffer.len()))
+                };
                 let clamped = bounded_transport_cursor(pos, length, shared.filling.load(Ordering::Acquire));
                 shared.cursor.store(clamped, Ordering::Release);
+                shared.seek_gen.fetch_add(1, Ordering::AcqRel);
                 emit_state(&app, &shared);
             }
             Cmd::SetLoop {
@@ -1185,6 +1007,78 @@ fn audio_control_loop(
     }
     drop(stream);
     Ok(())
+}
+
+/// The song player as the audio callback runs it: messages in, the live
+/// player, and the transport atomics it shares with the control thread.
+struct SongPlayback {
+    rx: crossbeam_channel::Receiver<SongMsg>,
+    retire: crossbeam_channel::Sender<Retired>,
+    player: LivePlayer,
+    seek_gen: u64,
+    was_playing: bool,
+    levels: Vec<[f32; 2]>,
+}
+
+impl SongPlayback {
+    fn new(rx: crossbeam_channel::Receiver<SongMsg>, retire: crossbeam_channel::Sender<Retired>) -> Self {
+        Self { rx, retire, player: LivePlayer::new(), seek_gen: 0, was_playing: false, levels: Vec::with_capacity(64) }
+    }
+
+    fn drain(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            let retire = &self.retire;
+            match msg {
+                SongMsg::Load(load) => self.player.load(*load, &mut |r| {
+                    let _ = retire.send(r);
+                }),
+                SongMsg::SetMix(strips, master) => self.player.set_mix(strips, master),
+            }
+        }
+    }
+
+    fn render(&mut self, shared: &Shared, data: &mut [f32]) {
+        if shared.state.load(Ordering::Acquire) != STATE_PLAYING || !self.player.has_song() {
+            self.was_playing = false;
+            data.fill(0.0);
+            return;
+        }
+        let gen = shared.seek_gen.load(Ordering::Acquire);
+        if gen != self.seek_gen || !self.was_playing {
+            self.seek_gen = gen;
+            self.player.seek((shared.cursor.load(Ordering::Acquire) / CHANNELS as usize) as u64);
+        }
+        self.was_playing = true;
+
+        let ch = CHANNELS as usize;
+        let (start, end) = (shared.loop_start.load(Ordering::Acquire) / ch, shared.loop_end.load(Ordering::Acquire) / ch);
+        let region = (shared.loop_enabled.load(Ordering::Acquire) && end > start)
+            .then_some(LoopRegion { start: start as u64, end: end as u64 });
+        let retire = &self.retire;
+        let rendered = self.player.render(data, region, &mut |r| {
+            let _ = retire.send(r);
+        });
+        if let Some(total) = self.player.song_frames() {
+            shared.song_total.store(total as usize * ch, Ordering::Release);
+        }
+        shared.filling.store(!self.player.is_complete(), Ordering::Release);
+        if rendered.ended {
+            shared.state.store(STATE_STOPPED, Ordering::Release);
+            shared.cursor.store(0, Ordering::Release);
+            self.was_playing = false;
+        } else {
+            shared.cursor.store(self.player.position() as usize * ch, Ordering::Release);
+        }
+        self.levels.clear();
+        self.levels.extend_from_slice(self.player.strip_peaks());
+        if let Ok(mut held) = shared.strip_levels.try_lock() {
+            held.resize(self.levels.len(), [0.0; 2]);
+            for (h, p) in held.iter_mut().zip(&self.levels) {
+                h[0] = (h[0] * LEVEL_DECAY).max(p[0]).min(2.0);
+                h[1] = (h[1] * LEVEL_DECAY).max(p[1]).min(2.0);
+            }
+        }
+    }
 }
 
 /// Read the held peak, multiply by `LEVEL_DECAY`, raise it to `block_peak`, and
@@ -1227,131 +1121,32 @@ fn audio_callback(shared: &Shared, data: &mut [f32]) {
     let mut cur = shared.cursor.load(Ordering::Acquire);
     let total = buffer.len();
 
-    // Loop region (interleaved-sample offsets). Raw values; each buffer clamps
-    // to its own length when read (the swap-in buffer may be a shorter
-    // loop-window render). An empty or inverted region disables looping.
-    let loop_start_raw = shared.loop_start.load(Ordering::Acquire);
-    let loop_end_raw = shared.loop_end.load(Ordering::Acquire);
-    let loop_enabled = shared.loop_enabled.load(Ordering::Acquire);
+    // Loop region (interleaved-sample offsets), clamped to the buffer. An
+    // empty or inverted region disables looping.
+    let loop_start = shared.loop_start.load(Ordering::Acquire).min(total);
+    let loop_end = shared.loop_end.load(Ordering::Acquire).min(total);
+    let looping = shared.loop_enabled.load(Ordering::Acquire) && loop_end > loop_start;
 
-    let loop_start = loop_start_raw.min(total);
-    let loop_end = loop_end_raw.min(total);
-    let looping = loop_enabled && loop_end > loop_start
-        && (!shared.filling.load(Ordering::Acquire) || total >= loop_end_raw);
-
-    // Fast path: no pending swap. Play the current buffer, honouring the loop.
-    let mut pending_guard = shared.pending.try_lock().ok();
-    let pending_active = pending_guard
-        .as_ref()
-        .map(|g| g.is_some())
-        .unwrap_or(false);
-
-    if !pending_active {
-        drop(pending_guard);
-        // While a streaming render is still appending, reaching the end of the
-        // (growing) buffer is an underrun, not the end of the song: emit silence
-        // and keep the cursor/state so playback resumes when more samples land.
-        let filling = shared.filling.load(Ordering::Acquire);
-        let mut idx = 0;
-        let mut hit_end = false;
-        while idx < data.len() {
-            if looping && cur >= loop_end {
-                cur = loop_start;
-            }
-            if cur < total {
-                data[idx] = buffer[cur];
-                cur += 1;
-                idx += 1;
-            } else if filling {
-                // Playhead outran the render frontier — wait for more samples.
-                data[idx..].fill(0.0);
-                hit_end = true;
-                break;
-            } else {
-                data[idx..].fill(0.0);
-                shared.state.store(STATE_STOPPED, Ordering::Release);
-                shared.cursor.store(0, Ordering::Release);
-                hit_end = true;
-                break;
-            }
+    let mut idx = 0;
+    let mut hit_end = false;
+    while idx < data.len() {
+        if looping && cur >= loop_end {
+            cur = loop_start;
         }
-        // On a genuine end-of-song we already reset the cursor to 0 above; on an
-        // underrun (filling) we keep `cur` so the next block continues in place.
-        if !hit_end || filling {
-            shared.cursor.store(cur, Ordering::Release);
-        }
-    } else {
-        // Crossfade path: equal-power fade from `buffer` (old) into the pending
-        // buffer (new), both advancing through the same loop region, until
-        // `XFADE_FRAMES` frames have blended; then commit the new buffer.
-        let pend = pending_guard.as_mut().unwrap().as_mut().unwrap();
-        let new_buf = pend.buffer.clone();
-        let new_total = new_buf.len();
-        let new_loop_start = loop_start_raw.min(new_total);
-        let new_loop_end = loop_end_raw.min(new_total);
-        let new_looping = loop_enabled && new_loop_end > new_loop_start;
-        let xfade_len = XFADE_FRAMES * (shared.channels.load(Ordering::Acquire).max(1) as usize);
-
-        let mut idx = 0;
-        while idx < data.len() {
-            // Old sample (silence once past its end — a shorter old buffer just
-            // fades out from silence, still click-free).
-            if looping && cur >= loop_end {
-                cur = loop_start;
-            }
-            let old_s = if cur < total {
-                let v = buffer[cur];
-                cur += 1;
-                v
-            } else {
-                0.0
-            };
-            // New sample.
-            if new_looping && pend.cursor >= new_loop_end {
-                pend.cursor = new_loop_start;
-            }
-            let new_s = if pend.cursor < new_total {
-                let v = new_buf[pend.cursor];
-                pend.cursor += 1;
-                v
-            } else {
-                0.0
-            };
-
-            if pend.faded < xfade_len {
-                let t = pend.faded as f32 / xfade_len as f32;
-                // Equal-power (constant-energy) crossfade.
-                let (g_old, g_new) = (
-                    (t * std::f32::consts::FRAC_PI_2).cos(),
-                    (t * std::f32::consts::FRAC_PI_2).sin(),
-                );
-                data[idx] = old_s * g_old + new_s * g_new;
-                pend.faded += 1;
-            } else {
-                data[idx] = new_s;
-            }
+        if cur < total {
+            data[idx] = buffer[cur];
+            cur += 1;
             idx += 1;
-        }
-
-        // Commit once the fade is complete: the new buffer becomes the live one
-        // and the cursor follows the new-buffer read position. If the buffer lock
-        // is momentarily contended, keep the pending state and retry next
-        // callback (the fade is done, so we're already playing the new buffer at
-        // full gain — no audible glitch from the retry).
-        if pend.faded >= xfade_len {
-            if let Ok(mut b) = shared.buffer.try_lock() {
-                *b = Some(new_buf);
-                shared.cursor.store(pend.cursor, Ordering::Release);
-                shared.sample_rate.store(pend.sample_rate, Ordering::Release);
-                shared.channels.store(pend.channels, Ordering::Release);
-                **pending_guard.as_mut().unwrap() = None;
-            } else {
-                shared.cursor.store(pend.cursor, Ordering::Release);
-            }
         } else {
-            // Mid-fade: remember where the new-buffer read head is for next block.
-            shared.cursor.store(cur, Ordering::Release);
+            data[idx..].fill(0.0);
+            shared.state.store(STATE_STOPPED, Ordering::Release);
+            shared.cursor.store(0, Ordering::Release);
+            hit_end = true;
+            break;
         }
+    }
+    if !hit_end {
+        shared.cursor.store(cur, Ordering::Release);
     }
 }
 
@@ -1391,18 +1186,32 @@ fn position_loop(shared: Arc<Shared>, app: AppHandle) {
                     r: f32::from_bits(shared.level_r.load(Ordering::Relaxed)),
                 },
             );
+            if shared.source.load(Ordering::Relaxed) == SOURCE_SONG {
+                let ids = shared.strip_ids.lock().map(|ids| ids.clone()).unwrap_or_default();
+                let levels = shared.strip_levels.lock().map(|l| l.clone()).unwrap_or_default();
+                let tracks: Vec<TrackLevel> = ids
+                    .iter()
+                    .zip(levels.iter())
+                    .map(|(&track_id, l)| TrackLevel { track_id, l: l[0], r: l[1] })
+                    .collect();
+                let _ = app.emit("transport://track-levels", tracks);
+            }
         }
     }
 }
 
 fn emit_state(app: &AppHandle, shared: &Shared) {
     let pos = shared.cursor.load(Ordering::Relaxed);
-    let total = shared
-        .buffer
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|b| b.len()))
-        .unwrap_or(0);
+    let total = if shared.source.load(Ordering::Relaxed) == SOURCE_SONG {
+        shared.song_total.load(Ordering::Relaxed)
+    } else {
+        shared
+            .buffer
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|b| b.len()))
+            .unwrap_or(0)
+    };
     let payload = StateEvent {
         state: shared.state.load(Ordering::Relaxed).into(),
         position_samples: pos,
@@ -1735,419 +1544,6 @@ mod tests {
         audio_callback(&s, &mut out);
         assert_eq!(out, [0.0, 1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 1.0]);
         assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
-    }
-
-    fn queue_swap(s: &Shared, buffer: Vec<f32>) {
-        let cur = s.cursor.load(Ordering::Acquire);
-        *s.pending.lock().unwrap() = Some(PendingSwap {
-            buffer: Arc::new(buffer),
-            cursor: cur,
-            faded: 0,
-            sample_rate: SAMPLE_RATE,
-            channels: 1, // mono test buffers: one sample == one "frame"
-        });
-    }
-
-    #[test]
-    fn swap_preserves_position_and_commits_after_crossfade() {
-        // Old buffer: all 1.0. New buffer: all -1.0. Both long enough that the
-        // whole crossfade happens within one callback (XFADE_FRAMES frames).
-        let n = XFADE_FRAMES + 100;
-        let s = playing_shared(vec![1.0; n]);
-        s.channels.store(1, Ordering::Release); // mono test buffers
-        // Advance a bit so we can assert the position is preserved across swap.
-        s.cursor.store(10, Ordering::Release);
-        queue_swap(&s, vec![-1.0; n]);
-
-        let mut out = vec![0.0f32; XFADE_FRAMES + 20];
-        audio_callback(&s, &mut out);
-
-        // First sample is essentially all old (g_new≈0), last samples all new.
-        assert!((out[0] - 1.0).abs() < 1e-3, "fade should start on the old buffer");
-        assert!(
-            (out[XFADE_FRAMES + 10] - (-1.0)).abs() < 1e-6,
-            "past the fade we should be fully on the new buffer"
-        );
-
-        // Equal-power invariant: at every step g_old^2 + g_new^2 == 1, and since
-        // old==+1 and new==-1 the magnitude never exceeds 1 — i.e. no sample
-        // jumps outside the crossfade envelope (no click/pop).
-        for (i, &v) in out.iter().enumerate() {
-            assert!(v.abs() <= 1.0 + 1e-6, "sample {i} = {v} exceeded envelope");
-        }
-
-        // The pending swap committed: the live buffer is now the new one and the
-        // cursor advanced by exactly the block length from the preserved start.
-        assert!(s.pending.lock().unwrap().is_none(), "swap should have committed");
-        assert_eq!(s.cursor.load(Ordering::Acquire), 10 + out.len());
-        assert_eq!(s.buffer.lock().unwrap().as_ref().unwrap()[0], -1.0);
-        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
-    }
-
-    #[test]
-    fn swap_is_continuous_no_discontinuity() {
-        // Identical old and new buffers (a param-only re-render). The crossfade
-        // of two identical signals must reproduce the signal exactly (equal-power
-        // gains of a constant sum to that constant only approximately, so use a
-        // constant signal where cos+sin scaling is checked against magnitude).
-        let n = XFADE_FRAMES + 50;
-        // Use a ramp so any positional jump would show as a step > 1 between
-        // consecutive output samples.
-        let ramp: Vec<f32> = (0..n).map(|i| (i as f32) / n as f32).collect();
-        let s = playing_shared(ramp.clone());
-        queue_swap(&s, ramp.clone());
-
-        let mut out = vec![0.0f32; n];
-        audio_callback(&s, &mut out);
-
-        // Consecutive-sample delta stays tiny (the ramp step is 1/n) — no jump.
-        let step = 1.0 / n as f32;
-        for w in out.windows(2) {
-            assert!(
-                (w[1] - w[0]).abs() < step * 3.0,
-                "unexpected discontinuity between {} and {}",
-                w[0],
-                w[1]
-            );
-        }
-    }
-
-    #[test]
-    fn swap_preserves_loop_region_across_fade() {
-        // Loop region 2..6. Queue a swap; after commit the loop must still wrap
-        // at the same offsets (they are absolute, shared between buffers).
-        let s = playing_shared(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
-        s.loop_start.store(2, Ordering::Release);
-        s.loop_end.store(6, Ordering::Release);
-        s.loop_enabled.store(true, Ordering::Release);
-        s.channels.store(1, Ordering::Release);
-        // New buffer identical values so we can read positions directly.
-        queue_swap(&s, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
-
-        // Pull enough to force at least one wrap through the loop end.
-        let mut out = vec![0.0f32; 12];
-        audio_callback(&s, &mut out);
-
-        // The loop offsets are unchanged.
-        assert_eq!(s.loop_start.load(Ordering::Acquire), 2);
-        assert_eq!(s.loop_end.load(Ordering::Acquire), 6);
-        // Still playing (looping never falls off the end).
-        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
-        // Cursor stays within the loop region after wrapping.
-        let cur = s.cursor.load(Ordering::Acquire);
-        assert!((2..6).contains(&cur), "cursor {cur} left the loop region");
-    }
-
-    #[test]
-    fn swap_falls_back_to_load_when_stopped() {
-        // Not playing: a swap should not leave a pending crossfade dangling for
-        // the next play; the control-thread path handles that, but assert the
-        // callback ignores a pending entry cleanly if one somehow exists while
-        // stopped (defensive — state gate returns before touching pending).
-        let s = Shared::default();
-        *s.buffer.lock().unwrap() = Some(Arc::new(vec![1.0, 2.0]));
-        s.state.store(STATE_STOPPED, Ordering::Release);
-        queue_swap(&s, vec![9.0, 9.0]);
-        let mut out = [7.0f32; 4];
-        audio_callback(&s, &mut out);
-        assert_eq!(out, [0.0; 4], "stopped output is silence");
-        // Pending is untouched (still queued); commit only happens while playing.
-        assert!(s.pending.lock().unwrap().is_some());
-    }
-
-    #[test]
-    fn begin_stream_publishes_empty_prefix_before_immediate_seek() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (preview_tx, _preview_rx) = crossbeam_channel::bounded(4);
-        let engine = AudioEngine {
-            cmd: Mutex::new(tx), preview: PreviewSender(preview_tx),
-            render_generation: Arc::new(AtomicU64::new(0)),
-        };
-        let handle = engine.begin_stream().unwrap();
-        engine.seek(8000).unwrap();
-        match rx.try_recv().unwrap() {
-            Cmd::LoadAndPlay { buffer, filling, .. } => {
-                assert!(buffer.is_empty(), "old audio must be replaced before seeking");
-                assert!(filling, "future seek must see an unfinished stream");
-            }
-            _ => panic!("stream initialization must precede seek"),
-        }
-        assert!(matches!(rx.try_recv().unwrap(), Cmd::Seek(8000)));
-        handle.start(vec![0.1; 100]).unwrap();
-        assert!(matches!(rx.try_recv().unwrap(), Cmd::LoadAndPlay { filling: true, .. }));
-        assert_eq!(bounded_transport_cursor(8000, Some(100), true), 8000);
-    }
-
-    #[test]
-    fn streaming_seek_waits_for_requested_position_and_stops_past_completed_end() {
-        let s = playing_shared(vec![1.0, 2.0, 3.0, 4.0]);
-        s.filling.store(true, Ordering::Release);
-        s.cursor.store(bounded_transport_cursor(8, Some(4), true), Ordering::Release);
-        let mut output = [9.0; 2];
-        audio_callback(&s, &mut output);
-        assert_eq!(output, [0.0; 2]);
-        assert_eq!(s.cursor.load(Ordering::Acquire), 8);
-        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
-        *s.buffer.lock().unwrap() = Some(Arc::new((1..=12).map(|value| value as f32).collect()));
-        audio_callback(&s, &mut output);
-        assert_eq!(output, [9.0, 10.0]);
-        s.cursor.store(bounded_transport_cursor(100, Some(12), true), Ordering::Release);
-        s.filling.store(false, Ordering::Release);
-        audio_callback(&s, &mut output);
-        assert_eq!(output, [0.0; 2]);
-        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
-        assert_eq!(bounded_transport_cursor(100, Some(12), false), 12);
-    }
-
-    #[test]
-    fn filling_underrun_waits_instead_of_stopping() {
-        // Streaming: buffer has only 4 samples but the fill is still in progress.
-        // Asking for 6 must play the 4, emit silence for the rest, and stay
-        // PLAYING with the cursor parked at the frontier (not reset to 0).
-        let s = playing_shared(vec![1.0, 2.0, 3.0, 4.0]);
-        s.filling.store(true, Ordering::Release);
-        let mut out = [9.0f32; 6];
-        audio_callback(&s, &mut out);
-        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0]);
-        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING, "must not stop mid-fill");
-        assert_eq!(s.cursor.load(Ordering::Acquire), 4, "cursor parked at frontier");
-
-        // The buffer grows (identical prefix, more appended) and the fill ends.
-        *s.buffer.lock().unwrap() = Some(Arc::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]));
-        s.filling.store(false, Ordering::Release);
-        let mut out2 = [0.0f32; 4];
-        audio_callback(&s, &mut out2);
-        // Resumes seamlessly at sample 4, plays 5,6, then genuinely ends.
-        assert_eq!(out2, [5.0, 6.0, 0.0, 0.0]);
-        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED, "ends once fill is done");
-    }
-
-    // ---- ChunkAccumulator (streaming-chunk driver) ----------------------------
-
-    #[derive(Default)]
-    struct MockSink {
-        current: std::cell::Cell<bool>,
-        started: std::cell::RefCell<Vec<Vec<f32>>>,
-        extended: std::cell::RefCell<Vec<Vec<f32>>>,
-        ended: std::cell::Cell<bool>,
-    }
-    impl MockSink {
-        fn new() -> Self {
-            let s = Self::default();
-            s.current.set(true);
-            s
-        }
-    }
-    impl ChunkSink for MockSink {
-        fn is_current(&self) -> bool {
-            self.current.get()
-        }
-        fn start(&self, samples: Vec<f32>) -> Result<(), String> {
-            self.started.borrow_mut().push(samples);
-            Ok(())
-        }
-        fn extend(&self, samples: Vec<f32>) -> Result<(), String> {
-            self.extended.borrow_mut().push(samples);
-            Ok(())
-        }
-        fn end(&self) -> Result<(), String> {
-            self.ended.set(true);
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn chunk_accumulator_starts_then_extends_and_ends() {
-        // chunk = 4 samples. Feed blocks of 3; the first full chunk starts, later
-        // chunks extend. Snapshots are *cumulative* (each contains all prior
-        // samples as a prefix) because `Cmd::ExtendBuffer` replaces the live
-        // buffer wholesale — so every start/extend buffer must be a prefix of the
-        // next, and the final one must be the complete render.
-        let sink = MockSink::new();
-        let mut acc = ChunkAccumulator::new(4);
-        let blocks: Vec<Vec<f32>> = vec![
-            vec![1.0, 2.0, 3.0],
-            vec![4.0, 5.0, 6.0],
-            vec![7.0, 8.0, 9.0],
-        ];
-        for b in &blocks {
-            assert!(acc.push(b, &sink));
-        }
-        assert!(acc.finish(&sink));
-
-        let started = sink.started.borrow().clone();
-        let extended = sink.extended.borrow().clone();
-        assert_eq!(started.len(), 1, "exactly one start");
-        // Every delivered buffer is a prefix of the one after it (prefix-seamless).
-        let delivered: Vec<Vec<f32>> = started.iter().chain(extended.iter()).cloned().collect();
-        for pair in delivered.windows(2) {
-            assert!(
-                pair[1].starts_with(&pair[0]),
-                "each snapshot must extend the previous as a prefix: {:?} !⊑ {:?}",
-                pair[0],
-                pair[1]
-            );
-        }
-        // The last delivered buffer is the full render.
-        assert_eq!(
-            delivered.last().unwrap(),
-            &vec![1., 2., 3., 4., 5., 6., 7., 8., 9.],
-            "final snapshot is the complete stream"
-        );
-        assert!(sink.ended.get(), "fill signalled complete");
-    }
-
-    #[test]
-    fn chunk_accumulator_short_render_still_starts() {
-        // A render smaller than one chunk must still start playback on finish.
-        let sink = MockSink::new();
-        let mut acc = ChunkAccumulator::new(1024);
-        assert!(acc.push(&[1.0, 2.0], &sink));
-        assert!(acc.finish(&sink));
-        assert_eq!(sink.started.borrow().len(), 1);
-        assert_eq!(sink.started.borrow()[0], vec![1.0, 2.0]);
-        assert!(sink.ended.get());
-    }
-
-    #[test]
-    fn chunk_accumulator_cancels_when_superseded() {
-        // Once the sink reports stale, push returns false (render should stop)
-        // and finish must NOT emit start/extend/end — the new stream owns state.
-        let sink = MockSink::new();
-        let mut acc = ChunkAccumulator::new(4);
-        assert!(acc.push(&[1.0, 2.0], &sink));
-        sink.current.set(false); // superseded by a newer play/stop/swap
-        assert!(!acc.push(&[3.0, 4.0, 5.0], &sink), "push should request cancel");
-        assert!(!acc.finish(&sink), "finish should be a no-op when superseded");
-        assert!(sink.started.borrow().is_empty());
-        assert!(sink.extended.borrow().is_empty());
-        assert!(!sink.ended.get(), "must not clear the newer stream's fill flag");
-    }
-
-    /// A sink that mirrors the *real engine command handling* (`Cmd::LoadAndPlay`
-    /// / `Cmd::ExtendBuffer` / `Cmd::EndFill`) against a `Shared`, so a test can
-    /// drive the accumulator exactly like `stream_render` does and then drain the
-    /// audio callback. This is the coupling the original sprint-582 tests skipped:
-    /// they asserted the accumulator's *emitted chunks concatenate*, but never fed
-    /// them through `ExtendBuffer`, which replaces (not appends) the live buffer.
-    struct ReplaceSink {
-        shared: Arc<Shared>,
-    }
-    impl ChunkSink for ReplaceSink {
-        fn is_current(&self) -> bool {
-            true
-        }
-        fn start(&self, samples: Vec<f32>) -> Result<(), String> {
-            // Mirror Cmd::LoadAndPlay { filling: true }.
-            let new_len = samples.len();
-            *self.shared.buffer.lock().unwrap() = Some(Arc::new(samples));
-            self.shared.filling.store(true, Ordering::Release);
-            let cur = bounded_transport_cursor(self.shared.cursor.load(Ordering::Acquire), Some(new_len), true);
-            self.shared.cursor.store(cur, Ordering::Release);
-            self.shared.state.store(STATE_PLAYING, Ordering::Release);
-            Ok(())
-        }
-        fn extend(&self, samples: Vec<f32>) -> Result<(), String> {
-            // Mirror Cmd::ExtendBuffer (ignored once stopped).
-            if self.shared.state.load(Ordering::Acquire) != STATE_STOPPED {
-                *self.shared.buffer.lock().unwrap() = Some(Arc::new(samples));
-            }
-            Ok(())
-        }
-        fn end(&self) -> Result<(), String> {
-            self.shared.filling.store(false, Ordering::Release);
-            Ok(())
-        }
-    }
-
-    /// Drive the accumulator through the *engine's* buffer semantics and drain the
-    /// callback: the samples that actually reach the output must reconstruct the
-    /// full input stream. Reproduces the sprint-582 regression — with delta
-    /// chunks + a replacing `ExtendBuffer`, the callback plays the first chunk,
-    /// then garbage (each later chunk overwrites the buffer at index 0 while the
-    /// cursor keeps advancing), then stops early.
-    #[test]
-    fn accumulator_over_engine_semantics_reconstructs_full_stream() {
-        // 40 interleaved samples (20 frames), chunk = 8 samples, blocks of 4.
-        let full: Vec<f32> = (1..=40).map(|i| i as f32).collect();
-        let shared = Arc::new(Shared::default());
-        let sink = ReplaceSink {
-            shared: shared.clone(),
-        };
-        let mut acc = ChunkAccumulator::new(8);
-        for block in full.chunks(4) {
-            assert!(acc.push(block, &sink));
-        }
-        assert!(acc.finish(&sink));
-
-        // Drain the callback in small blocks until playback stops, collecting the
-        // non-underrun output. Because the fill has ended, the callback stops at
-        // the true end; everything it emitted before stopping is the "played"
-        // stream and must equal `full`.
-        let mut played = Vec::new();
-        for _ in 0..200 {
-            if shared.state.load(Ordering::Acquire) != STATE_PLAYING {
-                break;
-            }
-            let before = shared.cursor.load(Ordering::Acquire);
-            let mut out = [0.0f32; 4];
-            audio_callback(&shared, &mut out);
-            let after = shared.cursor.load(Ordering::Acquire);
-            // Only keep samples actually advanced past (ignore trailing silence /
-            // reset-to-0 on stop).
-            let advanced = after.saturating_sub(before);
-            for &v in out.iter().take(advanced) {
-                played.push(v);
-            }
-            if after < before {
-                // cursor reset to 0 ⇒ genuine stop this block; stop draining.
-                break;
-            }
-        }
-        assert_eq!(played, full, "played stream must reconstruct the full render");
-    }
-
-    /// End-to-end: drive the *real runtime render* through the accumulator and the
-    /// engine's replace semantics exactly as `stream_render` does, then assert the
-    /// reconstructed live buffer is bit-identical to the one-shot full render. This
-    /// is the guarantee the sprint doc claimed ("no seam") but never actually
-    /// exercised through `ExtendBuffer`.
-    #[test]
-    fn streamed_render_reconstructs_oneshot_render_bit_identical() {
-        let src = "synth S = sine(440hz)\n\
-                   pattern p { A4:1 C5:1 E5:1 }\n\
-                   track t { S plays p }\n\
-                   section m { t }\n\
-                   song s { section m { t } }\n\
-                   play(s)\n";
-        let base = std::env::temp_dir();
-        let cfg = lovelace::RenderConfig {
-            sample_rate: SAMPLE_RATE as f64,
-            duration_seconds: 4.0,
-            channels: CHANNELS as usize,
-            rng_seed: Some(1),
-        };
-
-        // One-shot reference.
-        let oneshot =
-            lovelace::render_to_samples_with_base(src, base.clone(), &cfg).expect("oneshot render");
-
-        // Streamed path: same chunk size as `stream_render`.
-        let chunk_samples =
-            (crate::STREAM_CHUNK_SECS * SAMPLE_RATE as f64) as usize * CHANNELS as usize;
-        let shared = Arc::new(Shared::default());
-        let sink = ReplaceSink {
-            shared: shared.clone(),
-        };
-        let mut acc = ChunkAccumulator::new(chunk_samples);
-        lovelace::render_to_blocks_with_base(src, base, &cfg, true, |block| acc.push(block, &sink))
-            .expect("streamed render");
-        acc.finish(&sink);
-
-        let live = shared.buffer.lock().unwrap().as_ref().unwrap().clone();
-        assert!(!shared.filling.load(Ordering::Acquire), "fill flag cleared");
-        assert_eq!(live.len(), oneshot.len(), "streamed length matches one-shot");
-        assert_eq!(&live[..], &oneshot[..], "streamed buffer bit-identical to one-shot");
     }
 
     #[test]

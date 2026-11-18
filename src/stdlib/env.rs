@@ -708,6 +708,7 @@ impl Processor for LineEnvelope {
 }
 
 /// Curve envelope: interpolation with a shaping curve between breakpoints.
+#[derive(Clone)]
 pub struct CurveEnvelope {
     points: Vec<(f64, f64)>,
     easing: EnvCurve,

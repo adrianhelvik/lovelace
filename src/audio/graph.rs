@@ -504,8 +504,9 @@ pub struct SignalGraph {
     channels: usize,
     /// Pending node replacements for hot-swap.
     pending_replacements: Vec<(NodeId, Box<dyn Processor>)>,
-    /// Named mixing busses.
-    busses: HashMap<String, BusNode>,
+    /// Named mixing busses, in name order so every render sums them in the
+    /// same order and two renders of one program are bit-identical.
+    busses: std::collections::BTreeMap<String, BusNode>,
     /// Master mix levels per bus/track.
     master_levels: HashMap<String, f64>,
     /// Buses consumed as direct inputs of another bus are not also mixed dry.
@@ -526,7 +527,7 @@ impl SignalGraph {
             block_size,
             channels: channels.max(1),
             pending_replacements: Vec::new(),
-            busses: HashMap::new(),
+            busses: std::collections::BTreeMap::new(),
             master_levels: HashMap::new(),
             exclusive_bus_inputs: HashSet::new(),
         }

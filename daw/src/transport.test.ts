@@ -76,3 +76,24 @@ describe("retime keeps playing from the same bar and beat", () => {
     expect(calls()).toEqual([]);
   });
 });
+
+describe("mixer changes while playing", () => {
+  it("send only the mixer fields to the engine, with no re-render", async () => {
+    const transport = await playingAt(session(120), 2);
+    const louder: Session = { ...session(120), master_volume: 1.5 };
+
+    await transport.setMix(louder);
+
+    expect(calls().map(([name]) => name)).toEqual(["transport_set_mix"]);
+    expect(calls()[0]![1]).toMatchObject({ mix: { master_volume: 1.5, tracks: [] } });
+  });
+
+  it("do nothing while stopped: the next Play brings them", async () => {
+    const transport = createRoot(() => createTransport());
+    await vi.waitFor(() => expect(listen).toHaveBeenCalledTimes(4));
+
+    await transport.setMix(session(120));
+
+    expect(calls()).toEqual([]);
+  });
+});

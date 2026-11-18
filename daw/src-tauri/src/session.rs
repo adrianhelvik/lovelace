@@ -5,8 +5,9 @@ pub struct Session {
     pub bpm: f64,
     pub time_signature: (u8, u8),
     pub tracks: Vec<Track>,
-    /// Master output gain applied on top of each track's own volume.
-    /// 1.0 = unity. Default 1.0 (also fills in for older project files).
+    /// The master fader: linear gain after the master effects, emitted as
+    /// `-> fader(x)` at the end of the master chain. 1.0 = unity. Default 1.0
+    /// (also fills in for older project files).
     #[serde(default = "default_volume")]
     pub master_volume: f64,
     /// Master stereo balance applied on top of each track's own pan.
@@ -69,20 +70,17 @@ pub struct Session {
     /// the limiter / glue-compressor / EQ riding the bus.
     #[serde(default)]
     pub master_fx_bypass: bool,
-    /// Master-level parameter automation curves, keyed by parameter name.
-    /// Today only `"volume"` is meaningful — when its curve has ≥2 points
-    /// the emitter folds it into each track's transforms as an extra
-    /// `|> volume(line { … })` after the per-track volume transform, so the
-    /// runtime composes them multiplicatively (PL-000019 makes the curve
-    /// path audibly real). The static `master_volume` field is preserved.
+    /// Master-level parameter automation curves, keyed by parameter name
+    /// (`"volume"`, `"pan"`). A volume curve with ≥2 points replaces the
+    /// static `master_volume` as the master fader: `-> fader(line { … })` at
+    /// the end of the master chain. A pan curve is added to every track's pan.
     /// `#[serde(default)]` keeps older project files round-tripping.
     #[serde(default)]
     pub master_automation: std::collections::HashMap<String, Vec<AutoPoint>>,
-    /// When true, the master output is muted — every track's emitted
-    /// volume transform gets multiplied by 0, so the bounce is silent.
-    /// The static `master_volume` slider keeps its value (so toggling
-    /// the mute back off restores the previous mix). Mirrors per-track
-    /// `Track.muted` but at the master / output stage.
+    /// When true, the master output is muted: the master fader is emitted as
+    /// `fader(0)`, so the bounce is silent. The static `master_volume` keeps
+    /// its value, so unmuting restores the previous level. Mirrors per-track
+    /// `Track.muted` at the master stage.
     #[serde(default)]
     pub master_muted: bool,
     /// Plugin packages this session pulls in. Each becomes a
@@ -584,7 +582,8 @@ pub struct Track {
     pub muted: bool,
     #[serde(default)]
     pub solo: bool,
-    /// Linear gain factor. 1.0 = unity. Default 1.0.
+    /// The track fader: linear gain after the track's effects, emitted as
+    /// `|> fader(x)`. 1.0 = unity, above 1.0 boosts. Default 1.0.
     #[serde(default = "default_volume")]
     pub volume: f64,
     /// Stereo pan. -1.0 = full left, 0 = centre, 1.0 = full right. Default 0.0.
@@ -635,8 +634,9 @@ pub struct Track {
     #[serde(default)]
     pub group_id: Option<u32>,
     /// Parameter automation curves, keyed by parameter name (`"volume"`,
-    /// `"pan"`). When a curve has at least two points it overrides the static
-    /// `volume` / `pan` at emit time — emitted as `|> volume(line { … })`.
+    /// `"pan"`, `"transpose"`). When a curve has at least two points it
+    /// overrides the static value at emit time: the volume curve is the
+    /// fader's, emitted as `|> fader(line { … })`.
     #[serde(default)]
     pub automation: std::collections::HashMap<String, Vec<AutoPoint>>,
     /// Which automation curve (param name) is currently shown overlaid on this
@@ -1024,7 +1024,16 @@ fn format_float(v: f64) -> String {
 /// last value after the last (matching `LineEnvelope::interpolate`'s
 /// semantics). Used for combining the master pan curve with a track pan
 /// curve at the track's breakpoint beats.
-fn eval_breakpoints(points: &[AutoPoint], beat: f64) -> f64 {
+/// Append `-> stage` to the chain of a `master { … }` block, on its own line
+/// when the block is written one stage per line.
+fn with_last_stage(block: &str, stage: &str) -> String {
+    let Some(close) = block.rfind('}') else { return block.to_string() };
+    let body_end = block[..close].trim_end().len();
+    let separator = if block[body_end..close].contains('\n') { "\n  " } else { " " };
+    format!("{}{separator}-> {stage}{}", &block[..body_end], &block[body_end..])
+}
+
+pub(crate) fn eval_breakpoints(points: &[AutoPoint], beat: f64) -> f64 {
     if points.is_empty() {
         return 0.0;
     }
@@ -1690,12 +1699,14 @@ impl Session {
                 }
             }
             PreservedKind::Master => {
-                // The master block has no per-block "modified" flag yet; while it
-                // round-trips verbatim we emit its source unchanged. The
-                // synthesized master path (UI-authored sessions with no preserved
-                // master) is emitted by the caller from `master_mix` /
-                // `master_effects`, not here.
-                push_region_text(buf, &region.source);
+                // The master block is emitted verbatim, with the master fader
+                // added as its last stage. The synthesized master path
+                // (UI-authored sessions with no preserved master) is emitted by
+                // the caller from `master_mix` / `master_effects`, not here.
+                match self.master_fader_stage(beats_per_bar) {
+                    Some(stage) => push_region_text(buf, &with_last_stage(&region.source, &stage)),
+                    None => push_region_text(buf, &region.source),
+                }
             }
             PreservedKind::Send => {
                 // Tier 3.2: match this Send region to its model `Send` by
@@ -1913,7 +1924,7 @@ impl Session {
     /// list every lane, else the emitted `inputs:` references a dangling ident
     /// and the whole render fails (the sidechain-a-chord-pad case). Mirrors the
     /// lane split in `emit` (`track_note_events` → `allocate_voice_lanes`).
-    fn bus_input_idents(&self, track_id: u32, beats_per_bar: f64) -> Vec<String> {
+    pub(crate) fn bus_input_idents(&self, track_id: u32, beats_per_bar: f64) -> Vec<String> {
         let single = || vec![format!("t_{track_id}")];
         let Some(t) = self.tracks.iter().find(|t| t.id == track_id) else {
             return single(); // unknown id — defensive, keep today's ident
@@ -1971,6 +1982,9 @@ impl Session {
         out.push_str("  ]");
         for fx in &active_fx {
             out.push_str(&format!("\n  -> {}", fx.to_call(beats_per_bar)));
+        }
+        if let Some(stage) = self.master_fader_stage(beats_per_bar) {
+            out.push_str(&format!("\n  -> {stage}"));
         }
         out.push_str("\n}");
         Some(out)
@@ -2054,7 +2068,10 @@ impl Session {
                 let routed_lane = phrase_lanes
                     .iter()
                     .find(|lane| lane.voice_ids.contains(&t.id));
-                let (volume, pan) = if routed_lane.is_some() {
+                // A sample's `|> volume` is its strip gain, after the inserts:
+                // the track fader, scaled by the folder's fader. Master pan
+                // shifts every track's pan, as on note tracks.
+                let (volume, pan) = {
                     let section = self.sections.iter().find(|section| {
                         c.start_bars >= section.start_bar
                             && c.start_bars < section.start_bar + section.length_bars
@@ -2064,19 +2081,11 @@ impl Session {
                         .group_id
                         .and_then(|id| self.tracks.iter().find(|track| track.id == id))
                         .map_or(1.0, |group| group.volume);
-                    let volume = overrides.and_then(|value| value.volume).unwrap_or(t.volume)
-                        * group_volume
-                        * if self.master_muted {
-                            0.0
-                        } else {
-                            self.master_volume
-                        };
+                    let volume = overrides.and_then(|value| value.volume).unwrap_or(t.volume) * group_volume;
                     let pan = (overrides.and_then(|value| value.pan).unwrap_or(t.pan)
                         + self.master_pan)
                         .clamp(-1.0, 1.0);
                     (volume, pan)
-                } else {
-                    (t.volume, t.pan)
                 };
                 if (volume - 1.0).abs() > f64::EPSILON {
                     chain = format!("{} |> volume({})", chain, format_float(volume));
@@ -2708,14 +2717,7 @@ impl Session {
             }
         }
 
-        // Master volume automation: when set, emits as an extra
-        // `|> volume(line { … })` after the per-track volume transform.
-        // The static `master_volume` is *not* applied when a curve is
-        // present (the curve takes over). PL-000019 makes the runtime
-        // honour the curve audibly.
-        let master_volume_curve = self.master_automation.get("volume").filter(|pts| pts.len() >= 2);
-        // Master pan automation: same machinery as master volume but
-        // additive into each track's pan transform. The static
+        // Master pan automation is additive into each track's pan transform. The static
         // `master_pan` is ignored when a curve is present (curve takes
         // over). Track-level pan curves get their breakpoint values
         // *summed* with the master-pan curve evaluated at the same
@@ -2732,33 +2734,16 @@ impl Session {
             if !track_active(t) {
                 continue;
             }
-            // Master volume (and the parent folder's volume) folds into each
-            // lane's gain — scaling the sum of the lanes is the same as scaling
-            // each one. `master_muted` short-circuits the bus by folding a
-            // 0 into every track's vol_scale. When a master volume curve is
-            // present, drop the static `master_volume` (curve takes over).
-            let master_static = if self.master_muted {
-                0.0
-            } else if master_volume_curve.is_some() {
-                1.0
-            } else {
-                self.master_volume
-            };
-            let vol_scale = group_volume(t) * master_static;
+            // The parent folder's fader folds into each lane's fader — scaling
+            // the sum of the lanes is the same as scaling each one.
+            let vol_scale = group_volume(t);
             let eff_volume = t.volume * vol_scale;
-            // An automation curve (≥2 points) overrides the static value; the
-            // breakpoints are scaled by the same fold-in factor.
+            // The track fader: a curve (≥2 points) overrides the static value,
+            // and the parent folder's fader scales either.
             let volume_transform = automation_curve_lace(t.automation.get("volume"), vol_scale, beats_per_bar)
-                .map(|env| format!(" |> volume({env})"))
-                .or_else(|| { ((eff_volume - 1.0).abs() > 1e-6).then(|| format!(" |> volume({})", format_float(eff_volume)))
+                .map(|env| format!(" |> fader({env})"))
+                .or_else(|| { ((eff_volume - 1.0).abs() > 1e-6).then(|| format!(" |> fader({})", format_float(eff_volume)))
                     });
-            // Master volume automation as an additional |> volume(curve)
-            // — composes multiplicatively with the per-track transform
-            // above (each |> volume(N) scales velocities; chained calls
-            // multiply). PL-000019 makes the curve audibly real.
-            let master_volume_transform = master_volume_curve
-                .and_then(|pts| automation_curve_lace(Some(pts), 1.0, beats_per_bar))
-                .map(|env| format!(" |> volume({env})"));
             // Master pan composition: static `master_pan` folds into the
             // track's pan transform additively (when no master pan curve);
             // when a master pan curve is present, evaluate it at the union
@@ -2822,9 +2807,6 @@ impl Session {
                 let mut line = format!("{}:{}bars", ident, max_bars);
                 if let Some(v) = &volume_transform {
                     line.push_str(v);
-                }
-                if let Some(mv) = &master_volume_transform {
-                    line.push_str(mv);
                 }
                 if let Some(p) = &pan_transform {
                     line.push_str(p);
@@ -3001,14 +2983,27 @@ impl Session {
         } else {
             self.master_effects.iter().filter(|fx| fx.enabled).collect()
         };
-        if !active_master_fx.is_empty() {
-            let chain = active_master_fx
-                .iter()
-                .map(|fx| fx.to_call(beats_per_bar))
-                .collect::<Vec<_>>()
-                .join(" -> ");
-            buf.push_str(&format!("master {{ mix -> {} }}\n\n", chain));
+        let stages: Vec<String> = active_master_fx
+            .iter()
+            .map(|fx| fx.to_call(beats_per_bar))
+            .chain(self.master_fader_stage(beats_per_bar))
+            .collect();
+        if !stages.is_empty() {
+            buf.push_str(&format!("master {{ mix -> {} }}\n\n", stages.join(" -> ")));
         }
+    }
+
+    /// The master fader as the last stage of the master chain: `fader(0)` when
+    /// muted, the volume curve when it has two points, else the static level.
+    /// `None` at unity.
+    pub(crate) fn master_fader_stage(&self, beats_per_bar: f64) -> Option<String> {
+        if self.master_muted {
+            return Some("fader(0)".into());
+        }
+        if let Some(env) = automation_curve_lace(self.master_automation.get("volume"), 1.0, beats_per_bar) {
+            return Some(format!("fader({env})"));
+        }
+        ((self.master_volume - 1.0).abs() > 1e-6).then(|| format!("fader({})", format_float(self.master_volume)))
     }
 
     /// Tier 2.1 emit path for a song with mid-song tempo / time changes.
@@ -3311,12 +3306,10 @@ impl Session {
                     // un-panned in the ballad sections emits `|> pan(-0.08)` only
                     // in the DnB-segment lines.
                     let (sec_pan, sec_volume, sec_transpose) = resolve_track_xform(seg_section, t);
-                    let vol_scale = group_volume(t)
-                        * if self.master_muted { 0.0 } else { self.master_volume };
-                    let eff_volume = sec_volume * vol_scale;
+                    let eff_volume = sec_volume * group_volume(t);
                     let mut line = format!("{}:{}bars", tid, seg_bars as u32);
                     if (eff_volume - 1.0).abs() > 1e-6 {
-                        line.push_str(&format!(" |> volume({})", format_float(eff_volume)));
+                        line.push_str(&format!(" |> fader({})", format_float(eff_volume)));
                     }
                     let eff_pan = (sec_pan + self.master_pan).clamp(-1.0, 1.0);
                     if eff_pan.abs() > 1e-6 {
@@ -6720,11 +6713,9 @@ mod tests {
         );
     }
 
-    /// Master volume automation: with a flat 0.25 curve in
-    /// `session.master_automation["volume"]`, every track's emit
-    /// gains an extra `|> volume(line { … })` that composes with the
-    /// per-track transform. Now that PL-000019 is fixed, the curve
-    /// actually attenuates the audio — peak should drop by ~4×.
+    /// Master volume automation: a flat 0.25 curve in
+    /// `session.master_automation["volume"]` is the master fader's curve, the
+    /// last stage of the master chain. It attenuates the bounce by ~4×.
     #[test]
     fn master_volume_automation_attenuates_the_bounce() {
         let mut s = three_note_session();
@@ -6738,13 +6729,9 @@ mod tests {
         );
 
         let lace = s.to_lace().expect("emit");
-        // Master volume curve emits as a `|> volume(line { … })` on each
-        // track. (The flat-static `master_volume = 1.0` already wouldn't
-        // emit, so the only line-envelope volume transform is the master
-        // curve.)
         assert!(
-            lace.contains("|> volume(line {"),
-            "master volume curve should emit a line envelope: {lace}"
+            lace.contains("master { mix -> fader(line {"),
+            "master volume curve should be the master fader's curve: {lace}"
         );
 
         let cfg = RenderConfig {
@@ -6756,7 +6743,7 @@ mod tests {
         let with_curve = render_to_samples(&lace, &cfg).expect("render with curve");
 
         // Control: drop the curve, render again. With master_volume = 1.0
-        // (default), no volume transform appears.
+        // (default), no master fader appears.
         s.master_automation.clear();
         let dry = render_to_samples(&s.to_lace().expect("emit dry"), &cfg).expect("render dry");
 
@@ -8043,13 +8030,13 @@ mod tests {
     }
 
     #[test]
-    fn master_volume_scales_active_track_volume() {
+    fn master_volume_is_a_fader_after_the_mix() {
         let mut session = multi_track_session();
         session.master_volume = 0.5; // both tracks default to volume 1.0
         let lace = session.to_lace().expect("emit must succeed");
-        // Each active track line carries its effective gain (1.0 * 0.5).
-        assert!(lace.contains("t_1:1bars |> volume(0.5)"), "lace:\n{lace}");
-        assert!(lace.contains("t_2:1bars |> volume(0.5)"), "lace:\n{lace}");
+        // The master fader is one stage after the mix; the tracks stay at unity.
+        assert!(lace.contains("master { mix -> fader(0.5) }"), "lace:\n{lace}");
+        assert!(!lace.contains("t_1:1bars |>"), "lace:\n{lace}");
         let result = Parser::parse(&lace);
         assert!(result.errors.is_empty(), "parse errors: {:#?}", result.errors);
 
@@ -8594,7 +8581,7 @@ mod tests {
         s.tracks[0].volume = 0.5; // the folder
         s.tracks[1].volume = 0.5; // track 1, the member
         let lace = s.to_lace().expect("emit must succeed");
-        assert!(lace.contains("volume(0.25)"), "0.5 * 0.5 should fold to 0.25: {lace}");
+        assert!(lace.contains("fader(0.25)"), "0.5 * 0.5 should fold to 0.25: {lace}");
         assert!(Parser::parse(&lace).errors.is_empty());
     }
 
@@ -8610,7 +8597,7 @@ mod tests {
             ],
         );
         let lace = s.to_lace().expect("emit must succeed");
-        assert!(lace.contains("|> volume(line {"), "expected a line envelope: {lace}");
+        assert!(lace.contains("|> fader(line {"), "expected a line envelope: {lace}");
         assert!(lace.contains("1bars"), "expected a 1-bar breakpoint (4 beats / 4): {lace}");
         let result = Parser::parse(&lace);
         assert!(result.errors.is_empty(), "parse errors: {:#?}\n{lace}", result.errors);
@@ -8637,7 +8624,7 @@ mod tests {
         s.tracks[0].automation.insert("volume".into(), vec![AutoPoint { beat: 2.0, value: 0.9, curve: CurveKind::Linear, }],);
         let lace = s.to_lace().expect("emit must succeed");
         assert!(!lace.contains("line {"), "a single point can't be interpolated: {lace}");
-        assert!(lace.contains("volume(0.5)"), "should use the static value: {lace}");
+        assert!(lace.contains("fader(0.5)"), "should use the static value: {lace}");
     }
 
     // ---- Tier 2.4: curve shapes -------------------------------------------
@@ -8672,10 +8659,10 @@ mod tests {
         );
         let lace = s.to_lace().expect("emit must succeed");
         assert!(
-            lace.contains("|> volume(curve(\"exponential\") {"),
+            lace.contains("|> fader(curve(\"exponential\") {"),
             "non-linear volume automation must emit a curve(exponential) envelope:\n{lace}"
         );
-        assert!(!lace.contains("volume(line {"), "exponential must NOT degrade to line: {lace}");
+        assert!(!lace.contains("fader(line {"), "exponential must NOT degrade to line: {lace}");
         let parsed = Parser::parse(&lace);
         assert!(parsed.errors.is_empty(), "curve(exponential) must parse: {:#?}\n{lace}", parsed.errors);
         let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None, };
@@ -8772,10 +8759,10 @@ mod tests {
         );
         let lace = s.to_lace().expect("emit must succeed");
         assert!(
-            lace.contains("|> volume(curve(\"step\") {"),
+            lace.contains("|> fader(curve(\"step\") {"),
             "step automation must emit a curve(step) envelope:\n{lace}"
         );
-        assert!(!lace.contains("volume(line {"), "step must NOT degrade to line: {lace}");
+        assert!(!lace.contains("fader(line {"), "step must NOT degrade to line: {lace}");
         let parsed = Parser::parse(&lace);
         assert!(parsed.errors.is_empty(), "curve(step) must parse: {:#?}\n{lace}", parsed.errors);
         let cfg = RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None, };

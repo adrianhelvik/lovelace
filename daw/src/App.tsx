@@ -1392,23 +1392,16 @@ export default function App() {
   const [chordName, setChordName] = createSignal("—"); // piano-roll chord stamp
   const [clipSnapBars, setClipSnapBars] = createSignal(DEFAULT_SNAP_BARS); // arrangement snap
   const transport = createTransport();
-  // Per-track playback meters — offline per-track stem analysis, kept warm
-  // while the mixer is open *or* while the transport is running (so the
-  // arrangement track headers can show meters too). The N-stem render runs on
-  // a blocking thread on the first play of an unchanged session.
+  // Per-track meters: the engine's live post-fader level of each mixer strip.
   const trackMeters = createTrackMeters({
-    session,
-    active: () => showMixer() || transport.state() === "playing",
-    positionSeconds: () =>
-      transport.positionSamples() / Math.max(1, transport.channels()) / Math.max(1, transport.sampleRate()),
     playing: () => transport.state() === "playing",
   });
 
-  // --- Live edit while looping (sprint 581) -------------------------------
-  // While a loop spins, any session edit is debounced, re-rendered (only the
-  // loop window, on a background thread) and crossfaded into the playing buffer
-  // so the change is audible on the next pass without touching the transport.
-  // Edits while stopped keep today's behavior (re-render on the next Play).
+  // --- Live edits while playing ----------------------------------------------
+  // Mixer settings (fader, pan, mute, solo, master) go to the engine on every
+  // edit and are heard at once. While a loop spins, other edits are debounced
+  // and the changed tracks re-render in the background, crossfading in when
+  // ready. Edits while stopped are picked up by the next Play.
   const [isReRendering, setIsReRendering] = createSignal(false);
   const LIVE_SWAP_DEBOUNCE_MS = 200;
   const liveSwapScheduler = createSwapScheduler(async () => {
@@ -1428,7 +1421,8 @@ export default function App() {
   createEffect(() => {
     // Subscribe to session edits; read transport state untracked so this only
     // fires on edits, not when playback starts/stops.
-    session();
+    const edited = session();
+    if (edited && untrack(transport.state) !== "stopped") void transport.setMix(edited);
     const live = untrack(
       () =>
         transport.state() === "playing" &&

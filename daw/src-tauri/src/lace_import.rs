@@ -171,6 +171,9 @@ struct NoteEvent {
 struct PatternTransform {
     name: String,
     params: Vec<f64>,
+    /// The first argument when it is an envelope (`fader(line { … })`), kept
+    /// so the caller can read its breakpoints.
+    envelope: Option<Expr>,
 }
 
 /// One DAW clip we're about to place. Carries the track name (so we can look
@@ -251,6 +254,9 @@ struct Importer<'a> {
     /// three sites must agree exactly. If one lifted the tail and another kept it
     /// in the instrument string, the effects would be emitted twice.
     lifted_racks: HashMap<String, Vec<EffectSpec>>,
+    /// The argument of a `fader(…)` ending the master chain. It becomes the
+    /// master volume, and the stage is cut from the preserved master block.
+    master_fader: Option<Expr>,
 }
 
 impl<'a> Importer<'a> {
@@ -275,6 +281,7 @@ impl<'a> Importer<'a> {
             beats_per_bar: 4.0,
             bpm: 120.0,
             lifted_racks: HashMap::new(),
+            master_fader: None,
         }
     }
 
@@ -383,11 +390,17 @@ impl<'a> Importer<'a> {
             };
             if let Some((kind, label)) = kind {
                 if let Some(src) = self.source_slice(span.start.offset, span.end.offset) {
-                    self.preserved.regions.push(PreservedRegion {
-                        kind,
-                        source: src.to_string(),
-                        label,
-                    });
+                    let mut source = src.to_string();
+                    // A master fader is modelled as the master volume; the
+                    // emitter writes it back as the chain's last stage.
+                    if let Item::Master(decl) = &item.node {
+                        if let Some((cut, arg)) = master_fader_stage(decl) {
+                            let (from, to) = (cut.0 - span.start.offset, cut.1 - span.start.offset);
+                            source.replace_range(from..to, "");
+                            self.master_fader = Some(arg.clone());
+                        }
+                    }
+                    self.preserved.regions.push(PreservedRegion { kind, source, label });
                 }
             }
         }
@@ -842,6 +855,14 @@ impl<'a> Importer<'a> {
                 let first_appearance = !track_seeded.contains(&track_id);
                 track_seeded.insert(track_id);
                 for xform in &entry.section_transforms {
+                    // A fader curve is the track's volume automation.
+                    if xform.name == "fader" && first_appearance {
+                        if let Some(points) = xform.envelope.as_ref().and_then(|e| self.envelope_to_points(e)) {
+                            if points.len() >= 2 {
+                                daw_tracks[idx].automation.insert("volume".to_string(), points);
+                            }
+                        }
+                    }
                     seed_or_record_override(
                         &mut daw_tracks[idx],
                         section_overrides.entry(track_id).or_default(),
@@ -999,11 +1020,12 @@ impl<'a> Importer<'a> {
         // decls, IN PARALLEL with the verbatim Duck preserved regions.
         let ducks = self.build_ducks(program);
 
+        let (master_volume, master_muted, master_automation) = self.master_fader_model();
         Ok(Session {
             bpm,
             time_signature: time_sig,
             tracks: daw_tracks,
-            master_volume: 1.0,
+            master_volume,
             master_pan: 0.0,
             swing: 0.0,
             markers: Vec::new(),
@@ -1015,10 +1037,10 @@ impl<'a> Importer<'a> {
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
-            master_muted: false,
+            master_muted,
             imports: Vec::new(),
             preserved: self.preserved,
-            master_automation: std::collections::HashMap::new(),
+            master_automation,
             instruments: Vec::new(),
             patterns: self.materialised_patterns,
             tempo_changes,
@@ -1122,6 +1144,25 @@ impl<'a> Importer<'a> {
         }
 
         (buses, master_mix)
+    }
+
+    /// The master volume, mute and volume curve a master `fader(…)` stage sets.
+    fn master_fader_model(&self) -> (f64, bool, HashMap<String, Vec<AutoPoint>>) {
+        let mut automation = HashMap::new();
+        let Some(arg) = &self.master_fader else { return (1.0, false, automation) };
+        if let Some(points) = self.envelope_to_points(arg).filter(|p| p.len() >= 2) {
+            automation.insert("volume".to_string(), points);
+            return (1.0, false, automation);
+        }
+        let level = match decibels(arg) {
+            Some(db) => Some(10f64.powf(db / 20.0)),
+            None => self.eval_numeric(arg),
+        };
+        match level {
+            Some(v) if v <= 0.0 => (1.0, true, automation),
+            Some(v) => (v, false, automation),
+            None => (1.0, false, automation),
+        }
     }
 
     /// Parse a `master`'s `mix [bus: gain, …]` matrix expr into (bus, gain-dB)
@@ -2658,6 +2699,33 @@ fn collect_pipe_transforms<'a>(
     }
 }
 
+/// The value of a decibel literal such as `-6db` (a negated `6db`).
+fn decibels(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Decibel(db) => Some(*db),
+        Expr::Unary { op: lovelace::ast::UnaryOp::Neg, operand } => decibels(&operand.node).map(|db| -db),
+        Expr::Paren(inner) => decibels(&inner.node),
+        _ => None,
+    }
+}
+
+/// When a master chain ends with `fader(arg)`: the source byte range of that
+/// stage including its leading `->` (from the end of what precedes it), and
+/// `arg`.
+fn master_fader_stage(decl: &lovelace::ast::MasterDecl) -> Option<((usize, usize), &Expr)> {
+    use lovelace::ast::BinaryOp;
+    let effects = decl.effects.as_ref()?;
+    let (before_end, last) = match &effects.node {
+        Expr::Binary { op: BinaryOp::Arrow, left, right } => (left.span.end.offset, &**right),
+        _ => (decl.mix.span.end.offset, effects),
+    };
+    let Expr::Call { callee, args } = &last.node else { return None };
+    if ident_name(&callee.node) != Some("fader") || args.len() != 1 {
+        return None;
+    }
+    Some(((before_end, last.span.end.offset), &args[0].value.node))
+}
+
 /// `pan(0.20)` → `PatternTransform { name: "pan", params: [0.20] }`. Named
 /// args are dropped — they're rare on pattern/section transforms and the
 /// `Track`/note model can't carry them anyway.
@@ -2665,12 +2733,22 @@ fn call_to_transform(expr: &Expr) -> Option<PatternTransform> {
     match expr {
         Expr::Call { callee, args } => {
             let name = ident_name(&callee.node)?.to_string();
+            // A fader level may be written in decibels; the model is linear.
+            let level = |expr: &Expr| match decibels(expr) {
+                Some(db) if name == "fader" => Some(10f64.powf(db / 20.0)),
+                _ => numeric_literal(expr),
+            };
             let params: Vec<f64> = args
                 .iter()
                 .filter(|a| a.name.is_none())
-                .filter_map(|a| numeric_literal(&a.value.node))
+                .filter_map(|a| level(&a.value.node))
                 .collect();
-            Some(PatternTransform { name, params })
+            let envelope = args
+                .first()
+                .map(|a| &a.value.node)
+                .filter(|e| matches!(e, Expr::Line { .. } | Expr::Curve { .. }))
+                .cloned();
+            Some(PatternTransform { name, params, envelope })
         }
         Expr::Paren(inner) => call_to_transform(&inner.node),
         _ => None,
@@ -2703,7 +2781,7 @@ fn extract_swing(xforms: &[PatternTransform]) -> Option<f64> {
         .map(|v| v.clamp(0.0, 1.0))
 }
 
-/// Tier 2.2: handle a section-level transform (`|> pan(0.20)`, `|> volume(0.8)`,
+/// Tier 2.2: handle a section-level transform (`|> pan(0.20)`, `|> fader(0.8)`,
 /// `|> transpose(12)`, `|> swing(0.16)`) on a track ref WITHOUT collapsing
 /// per-section differences.
 ///
@@ -2733,7 +2811,9 @@ fn seed_or_record_override(
                 }
             }
         }
-        "volume" => {
+        // `fader` is the track fader. `volume` is accepted too: earlier DAW
+        // versions wrote the fader that way.
+        "fader" | "volume" => {
             if let Some(&v) = xform.params.first() {
                 let v = v.max(0.0);
                 if first_appearance {
@@ -3081,6 +3161,46 @@ fn note_events_equal(a: &[NoteEvent], b: &[NoteEvent]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fader_stage_imports_as_the_track_fader() {
+        let mut session = crate::mixdown::tests::session(vec![crate::mixdown::tests::track(1, "sine(@pitch)", crate::mixdown::tests::one_note(0.8))]);
+        session.tracks[0].volume = 0.7;
+        let back = import_lace_source(&session.to_lace().unwrap(), None).unwrap();
+        assert!((back.tracks[0].volume - 0.7).abs() < 1e-9, "fader(0.7) round-trips, got {}", back.tracks[0].volume);
+
+        let db = session.to_lace().unwrap().replace("fader(0.7)", "fader(-6db)");
+        let back = import_lace_source(&db, None).unwrap();
+        assert!((back.tracks[0].volume - 0.501187).abs() < 1e-5, "fader(-6db) imports as linear, got {}", back.tracks[0].volume);
+    }
+
+    #[test]
+    fn a_fader_curve_imports_as_volume_automation() {
+        let mut session = crate::mixdown::tests::session(vec![crate::mixdown::tests::track(1, "sine(@pitch)", crate::mixdown::tests::one_note(0.8))]);
+        session.tracks[0].automation.insert(
+            "volume".into(),
+            serde_json::from_value(serde_json::json!([{ "beat": 0.0, "value": 1.0 }, { "beat": 4.0, "value": 0.25 }])).unwrap(),
+        );
+        let lace = session.to_lace().unwrap();
+        let back = import_lace_source(&lace, None).unwrap();
+        let curve = back.tracks[0].automation.get("volume").expect("fader curve imported");
+        let pairs: Vec<(f64, f64)> = curve.iter().map(|p| (p.beat, p.value)).collect();
+        assert_eq!(pairs, vec![(0.0, 1.0), (4.0, 0.25)], "from:\n{lace}");
+        assert!(back.to_lace().unwrap().contains("t_1:1bars |> fader(line { 0: 1.0, 1.0bars: 0.25 })"), "the curve re-emits");
+    }
+
+    #[test]
+    fn a_master_fader_imports_as_the_master_volume() {
+        let mut session = crate::mixdown::tests::session(vec![crate::mixdown::tests::track(1, "sine(@pitch)", crate::mixdown::tests::one_note(0.8))]);
+        session.master_volume = 0.6;
+        let lace = session.to_lace().unwrap();
+        let back = import_lace_source(&lace, None).unwrap();
+        assert!((back.master_volume - 0.6).abs() < 1e-9, "master fader round-trips, got {} from:\n{lace}", back.master_volume);
+        let again = back.to_lace().unwrap();
+        assert_eq!(again.matches("fader(").count(), 1, "one master fader on re-emit:\n{again}");
+        assert!(again.contains("master { mix -> fader(0.6) }"), "the master fader re-emits:\n{again}");
+        assert!((import_lace_source(&again, None).unwrap().master_volume - 0.6).abs() < 1e-9, "and is stable");
+    }
+
     use super::*;
 
     #[test]

@@ -1,0 +1,605 @@
+//! Offline mixdown through the live mixer.
+//!
+//! A session is mixed in two halves. Each DAW track renders alone into a
+//! *stem*: its instrument, clips and insert FX, with the fader at unity. The
+//! *mix program* holds everything after the faders: buses, sends, ducks, the
+//! master mix and master FX, with one silent input track per DAW track. A
+//! [`Mixer`] takes over the mix program and applies each strip's fader, pan,
+//! mute and solo. Bounce and stem export run here; live playback runs the same
+//! two halves in `audio::LivePlayer`.
+
+use std::collections::HashMap;
+
+use lovelace::audio::mixer::{Automation, MasterParams, Mixer, StripParams};
+use lovelace::stdlib::env::EnvCurve;
+use serde::{Deserialize, Serialize};
+
+use crate::audio::{CHANNELS, SAMPLE_RATE};
+use crate::session::{AutoPoint, CurveKind, PreservedKind, Section, Session, TempoChange, Track};
+
+/// The `.lace` program for one track on its own, fader at unity.
+pub fn stem_session(session: &Session, track_id: u32) -> Session {
+    let mut stem = session.clone();
+    stem.tracks.retain(|t| t.id == track_id && !t.is_group);
+    for t in &mut stem.tracks {
+        t.muted = false;
+        t.solo = false;
+        t.solo_defeat = false;
+        t.volume = 1.0;
+        t.pan = 0.0;
+        t.group_id = None;
+        t.sends.clear();
+        t.automation.remove("volume");
+        t.automation.remove("pan");
+    }
+    for section in &mut stem.sections {
+        section.track_overrides.retain(|id, _| *id == track_id);
+        for o in section.track_overrides.values_mut() {
+            o.volume = None;
+            o.pan = None;
+        }
+    }
+    stem.master_volume = 1.0;
+    stem.master_pan = 0.0;
+    stem.master_muted = false;
+    stem.master_automation.clear();
+    stem.master_effects.clear();
+    stem.master_fx_bypass = false;
+    stem.master_mix.clear();
+    stem.buses.clear();
+    stem.ducks.clear();
+    stem.preserved.regions.retain(|r| {
+        !matches!(r.kind, PreservedKind::Bus | PreservedKind::Master | PreservedKind::Duck | PreservedKind::Send)
+    });
+    stem.loop_region = None;
+    stem.markers.clear();
+    stem
+}
+
+/// The mix program: every DAW track becomes a silent input track with the
+/// same `.lace` names as in the full program, so bus, send and duck code finds
+/// them. Returns the session and, per input track, the names that carry it.
+pub fn mix_session(session: &Session) -> (Session, Vec<(u32, Vec<String>)>) {
+    let beats_per_bar = session.time_signature.0.max(1) as f64;
+    let mut mix = session.clone();
+    for t in mix.tracks.iter_mut().filter(|t| !t.is_group) {
+        let lanes = session.bus_input_idents(t.id, beats_per_bar).len().max(1);
+        // Overlapping notes give the emitter the same number of voice lanes,
+        // and so the same `t_<id>_<lane>` names, as the full program.
+        let notes: Vec<serde_json::Value> = (0..lanes)
+            .map(|_| serde_json::json!({ "pitch": 60, "start_beats": 0.0, "length_beats": 1.0, "velocity": 0.5 }))
+            .collect();
+        t.clips = vec![serde_json::from_value(serde_json::json!({
+            "id": t.id, "start_bars": 0.0, "length_bars": 1.0, "notes": notes, "loop_clip": false,
+        }))
+        .expect("input clip")];
+        t.instrument = "sine(@pitch)".into();
+        t.source_synth = None;
+        t.effects.clear();
+        t.effect_chain_id = None;
+        t.fx_bypass = false;
+        t.automation.clear();
+        t.volume = 1.0;
+        t.pan = 0.0;
+        t.muted = false;
+        t.solo = false;
+        t.solo_defeat = false;
+        t.group_id = None;
+        t.transpose = 0;
+        t.swing = None;
+        t.delay_beats = 0.0;
+    }
+    mix.sections.clear();
+    mix.tempo_changes.clear();
+    mix.swing = 0.0;
+    mix.master_volume = 1.0;
+    mix.master_pan = 0.0;
+    mix.master_muted = false;
+    mix.master_automation.clear();
+    let inputs = mix
+        .tracks
+        .iter()
+        .filter(|t| !t.is_group)
+        .map(|t| (t.id, mix.bus_input_idents(t.id, beats_per_bar)))
+        .collect();
+    (mix, inputs)
+}
+
+/// The mixer-relevant part of a session. The frontend sends this shape while
+/// playing, so a fader move does not ship every note across the bridge.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MixView {
+    pub bpm: f64,
+    pub time_signature: (u8, u8),
+    #[serde(default)]
+    pub tempo_changes: Vec<TempoChange>,
+    #[serde(default)]
+    pub sections: Vec<Section>,
+    pub tracks: Vec<MixTrack>,
+    #[serde(default = "unity")]
+    pub master_volume: f64,
+    #[serde(default)]
+    pub master_pan: f64,
+    #[serde(default)]
+    pub master_muted: bool,
+    #[serde(default)]
+    pub master_automation: HashMap<String, Vec<AutoPoint>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MixTrack {
+    pub id: u32,
+    #[serde(default)]
+    pub is_group: bool,
+    #[serde(default)]
+    pub group_id: Option<u32>,
+    #[serde(default = "unity")]
+    pub volume: f64,
+    #[serde(default)]
+    pub pan: f64,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
+    pub solo_defeat: bool,
+    #[serde(default)]
+    pub automation: HashMap<String, Vec<AutoPoint>>,
+}
+
+fn unity() -> f64 {
+    1.0
+}
+
+impl MixView {
+    pub fn of(session: &Session) -> Self {
+        let mix_track = |t: &Track| MixTrack {
+            id: t.id,
+            is_group: t.is_group,
+            group_id: t.group_id,
+            volume: t.volume,
+            pan: t.pan,
+            muted: t.muted,
+            solo: t.solo,
+            solo_defeat: t.solo_defeat,
+            automation: t
+                .automation
+                .iter()
+                .filter(|(k, _)| k.as_str() == "volume" || k.as_str() == "pan")
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        Self {
+            bpm: session.bpm,
+            time_signature: session.time_signature,
+            tempo_changes: session.tempo_changes.clone(),
+            sections: session.sections.clone(),
+            tracks: session.tracks.iter().map(mix_track).collect(),
+            master_volume: session.master_volume,
+            master_pan: session.master_pan,
+            master_muted: session.master_muted,
+            master_automation: session.master_automation.clone(),
+        }
+    }
+
+    /// Seconds from the song start at `beat`, through the tempo map.
+    fn seconds_at(&self, beat: f64) -> f64 {
+        let beats_per_bar = self.time_signature.0.max(1) as f64;
+        let mut changes: Vec<&TempoChange> = self.tempo_changes.iter().filter(|c| c.bar > 0.0).collect();
+        changes.sort_by(|a, b| a.bar.total_cmp(&b.bar));
+        let mut seconds = 0.0;
+        let mut at = 0.0;
+        let mut bpm = self.bpm.max(1.0);
+        for change in changes {
+            let start = change.bar * beats_per_bar;
+            if start >= beat {
+                break;
+            }
+            seconds += (start - at) * 60.0 / bpm;
+            at = start;
+            bpm = change.bpm.max(1.0);
+        }
+        seconds + (beat.max(0.0) - at).max(0.0) * 60.0 / bpm
+    }
+
+    fn curve(&self, points: Option<&Vec<AutoPoint>>, scale: f64) -> Option<Automation> {
+        let points = points.filter(|p| p.len() >= 2)?;
+        let mut sorted: Vec<&AutoPoint> = points.iter().collect();
+        sorted.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        // One easing per curve, as the language has: the first shaped segment wins.
+        let easing = sorted
+            .iter()
+            .take(sorted.len() - 1)
+            .find_map(|p| match p.curve {
+                CurveKind::Linear => None,
+                CurveKind::Exponential => Some(EnvCurve::Exponential),
+                CurveKind::Logarithmic => Some(EnvCurve::Logarithmic),
+                CurveKind::Step => Some(EnvCurve::Step),
+            })
+            .unwrap_or(EnvCurve::Linear);
+        let pairs = sorted.iter().map(|p| (self.seconds_at(p.beat), p.value * scale)).collect();
+        Some(Automation::new(pairs, easing))
+    }
+
+    /// A hold-and-jump curve for per-section overrides of one track value.
+    fn section_steps(&self, default: f64, value: impl Fn(&Section) -> Option<f64>) -> Option<Automation> {
+        let beats_per_bar = self.time_signature.0.max(1) as f64;
+        let mut ranges: Vec<(f64, f64, f64)> = self
+            .sections
+            .iter()
+            .filter_map(|s| value(s).map(|v| (s.start_bar * beats_per_bar, (s.start_bar + s.length_bars) * beats_per_bar, v)))
+            .collect();
+        if ranges.is_empty() {
+            return None;
+        }
+        ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut points = vec![(0.0, default)];
+        for (start, end, v) in ranges {
+            points.push((self.seconds_at(start), v));
+            points.push((self.seconds_at(end), default));
+        }
+        Some(Automation::new(points, EnvCurve::Step))
+    }
+
+    /// Strip settings per non-folder track, in session order.
+    pub fn strips(&self) -> Vec<(u32, StripParams)> {
+        let groups: HashMap<u32, &MixTrack> = self.tracks.iter().filter(|t| t.is_group).map(|t| (t.id, t)).collect();
+        self.tracks
+            .iter()
+            .filter(|t| !t.is_group)
+            .map(|t| {
+                let group = t.group_id.and_then(|id| groups.get(&id).copied());
+                let group_volume = group.map_or(1.0, |g| g.volume);
+                let gain_automation = self.curve(t.automation.get("volume"), group_volume).or_else(|| {
+                    self.section_steps(t.volume * group_volume, |s| {
+                        s.track_overrides.get(&t.id).and_then(|o| o.volume).map(|v| v * group_volume)
+                    })
+                });
+                let (pan, pan_automation) = self.strip_pan(t);
+                let params = StripParams {
+                    gain: (t.volume * group_volume) as f32,
+                    pan,
+                    mute: t.muted || group.is_some_and(|g| g.muted),
+                    solo: t.solo || group.is_some_and(|g| g.solo),
+                    solo_defeat: t.solo_defeat,
+                    gain_automation,
+                    pan_automation,
+                };
+                (t.id, params)
+            })
+            .collect()
+    }
+
+    /// A track's pan with the master pan added, as the `.lace` text writes it:
+    /// the master pan shifts every track's pan, clamped to the field.
+    fn strip_pan(&self, t: &MixTrack) -> (f32, Option<Automation>) {
+        let master_curve = self.master_automation.get("pan").filter(|p| p.len() >= 2);
+        let master_at = |beat: f64| master_curve.map_or(self.master_pan, |m| crate::session::eval_breakpoints(m, beat));
+        let shifted = |points: &[AutoPoint], by: &dyn Fn(f64) -> f64| -> Vec<AutoPoint> {
+            points
+                .iter()
+                .map(|p| AutoPoint { beat: p.beat, value: (p.value + by(p.beat)).clamp(-1.0, 1.0), curve: p.curve })
+                .collect()
+        };
+        let static_pan = (t.pan + self.master_pan).clamp(-1.0, 1.0) as f32;
+        if let Some(track_curve) = t.automation.get("pan").filter(|p| p.len() >= 2) {
+            return (static_pan, self.curve(Some(&shifted(track_curve, &master_at)), 1.0));
+        }
+        if let Some(master) = master_curve {
+            return (static_pan, self.curve(Some(&shifted(master, &|_| t.pan)), 1.0));
+        }
+        let steps = self.section_steps(t.pan + self.master_pan, |s| {
+            s.track_overrides.get(&t.id).and_then(|o| o.pan).map(|p| (p + self.master_pan).clamp(-1.0, 1.0))
+        });
+        (static_pan, steps)
+    }
+
+    /// Master gain and mute. Master pan is folded into the strips instead.
+    pub fn master(&self) -> MasterParams {
+        MasterParams {
+            gain: self.master_volume as f32,
+            pan: 0.0,
+            mute: self.master_muted,
+            gain_automation: self.curve(self.master_automation.get("volume"), 1.0),
+            pan_automation: self.curve(self.master_automation.get("pan"), 1.0),
+        }
+    }
+}
+
+/// Song length in frames before any stem's own tail: the end of the last clip
+/// plus half a second for releases.
+pub fn song_frames(session: &Session) -> u64 {
+    (crate::estimate_duration_seconds(session) * SAMPLE_RATE as f64).ceil() as u64
+}
+
+fn render_config() -> lovelace::RenderConfig {
+    lovelace::RenderConfig {
+        sample_rate: SAMPLE_RATE as f64,
+        duration_seconds: 0.0,
+        channels: CHANNELS as usize,
+        rng_seed: None,
+    }
+}
+
+/// A stem's compiled engine and how many frames it renders: its own scheduled
+/// length, or the song length when that is longer, so an insert reverb rings
+/// for as long as the song lasts.
+pub struct StemEngine {
+    pub engine: lovelace::AudioEngine,
+    pub frames: u64,
+}
+
+pub fn compile_stem(lace: &str, base: &std::path::Path, song_frames: u64) -> Result<StemEngine, String> {
+    let mut engine = lovelace::prepare_audio_engine_with_base(lace, base, &render_config())
+        .map_err(|e| e.to_string())?;
+    engine.soft_clip = false;
+    let own = engine.song_duration_samples.unwrap_or(0);
+    Ok(StemEngine { engine, frames: own.max(song_frames) })
+}
+
+/// Compile the mix program and hand its input tracks to a [`Mixer`].
+pub fn compile_mixer(lace: &str, base: &std::path::Path, inputs: &[(u32, Vec<String>)]) -> Result<Mixer, String> {
+    let engine = lovelace::prepare_audio_engine_with_base(lace, base, &render_config())
+        .map_err(|e| format!("mix: {e}"))?;
+    let names: Vec<Vec<String>> = inputs.iter().map(|(_, n)| n.clone()).collect();
+    Mixer::new(engine, &names)
+}
+
+/// The two halves of a session, as `.lace` text.
+pub struct MixPlan {
+    /// `(track id, stem program)` per non-folder track, in session order.
+    pub stems: Vec<(u32, String)>,
+    pub mix: String,
+    pub inputs: Vec<(u32, Vec<String>)>,
+    pub view: MixView,
+    pub song_frames: u64,
+}
+
+impl MixPlan {
+    pub fn of(session: &Session) -> Result<Self, String> {
+        let (mix_session, inputs) = mix_session(session);
+        let mix = mix_session.to_lace().map_err(|e| e.to_string())?;
+        let stems = inputs
+            .iter()
+            .map(|(id, _)| stem_session(session, *id).to_lace().map(|lace| (*id, lace)).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { stems, mix, inputs, view: MixView::of(session), song_frames: song_frames(session) })
+    }
+
+    /// Strip settings in the order of the mixer's strips.
+    pub fn strip_params(&self, view: &MixView) -> Vec<StripParams> {
+        let by_id: HashMap<u32, StripParams> = view.strips().into_iter().collect();
+        self.inputs.iter().map(|(id, _)| by_id.get(id).cloned().unwrap_or_default()).collect()
+    }
+}
+
+/// Render the whole mix offline. `solo_track` renders one track through the
+/// mixer with every other strip silent, ignoring that track's own mute.
+pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<u32>) -> Result<Vec<f32>, String> {
+    let plan = MixPlan::of(session)?;
+    let mut mixer = compile_mixer(&plan.mix, base, &plan.inputs)?;
+    let mut params = plan.strip_params(&plan.view);
+    if let Some(solo) = solo_track {
+        for ((id, _), p) in plan.inputs.iter().zip(params.iter_mut()) {
+            let me = *id == solo;
+            *p = StripParams { mute: !me, solo: false, solo_defeat: false, ..p.clone() };
+        }
+    }
+    for (i, p) in params.into_iter().enumerate() {
+        mixer.set_strip(i, p);
+    }
+    mixer.set_master(plan.view.master());
+
+    let mut stems: Vec<Option<StemEngine>> = plan
+        .stems
+        .iter()
+        .map(|(id, lace)| {
+            if solo_track.is_some_and(|solo| solo != *id) {
+                return Ok(None);
+            }
+            compile_stem(lace, base, plan.song_frames).map(Some).map_err(|e| format!("track {id}: {e}"))
+        })
+        .collect::<Result<_, String>>()?;
+    let total = stems.iter().flatten().map(|s| s.frames).max().unwrap_or(plan.song_frames).max(plan.song_frames);
+
+    let frames = mixer.block_frames();
+    let channels = mixer.channels();
+    let mut stem_blocks: Vec<Vec<f32>> = vec![vec![0.0; frames * 2]; stems.len()];
+    let mut block = vec![0.0; frames * channels];
+    let mut out = Vec::with_capacity(total as usize * channels);
+    let mut at = 0u64;
+    while at < total {
+        for (stem, buf) in stems.iter_mut().zip(stem_blocks.iter_mut()) {
+            match stem {
+                Some(s) if at < s.frames => s.engine.process(buf),
+                _ => buf.fill(0.0),
+            }
+        }
+        mixer.process(&stem_blocks, &mut block);
+        let take = ((total - at) as usize).min(frames) * channels;
+        out.extend_from_slice(&block[..take]);
+        at += frames as u64;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use crate::session::{Session, Track};
+
+    pub(crate) fn track(id: u32, instrument: &str, notes: serde_json::Value) -> Track {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": format!("Track {id}"),
+            "instrument": instrument,
+            "clips": [{ "id": id * 100, "start_bars": 0.0, "length_bars": 1.0, "notes": notes, "loop_clip": false }],
+        }))
+        .expect("test track")
+    }
+
+    pub(crate) fn one_note(velocity: f32) -> serde_json::Value {
+        serde_json::json!([{ "pitch": 57, "start_beats": 0.0, "length_beats": 2.0, "velocity": velocity }])
+    }
+
+    pub(crate) fn session(tracks: Vec<Track>) -> Session {
+        let mut s = crate::project::blank_session();
+        s.tracks = tracks;
+        s
+    }
+
+    /// Bounce through the `bounce_session` command and read the WAV back.
+    pub(crate) fn bounce(session: &Session) -> Vec<f32> {
+        let path = std::env::temp_dir().join(format!(
+            "lovelace_mixdown_{}_{:?}.wav",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        crate::bounce_session(session.clone(), path.to_string_lossy().into_owned(), 0.0, 0.0)
+            .expect("bounce");
+        let wav = lovelace::audio::sample::SampleData::load_wav(&path).expect("read bounce");
+        let _ = std::fs::remove_file(&path);
+        wav.buffer.clone()
+    }
+
+    fn peak(samples: &[f32]) -> f32 {
+        samples.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn a_fader_above_unity_makes_the_track_louder() {
+        let unity = session(vec![track(1, "sine(@pitch)", one_note(0.8))]);
+        let mut boosted = unity.clone();
+        boosted.tracks[0].volume = 2.0;
+        let (a, b) = (peak(&bounce(&unity)), peak(&bounce(&boosted)));
+        assert!(a > 0.05 && a < 0.45, "unity level should leave headroom, got {a}");
+        assert!((b / a - 2.0).abs() < 0.02, "a fader at 2.0 should double the level: {a} -> {b}");
+    }
+
+    #[test]
+    fn the_fader_scales_the_sound_without_changing_its_tone() {
+        // The filter cutoff follows note velocity, so a fader that scaled
+        // velocity would also darken the sound.
+        let instrument = "saw(@pitch) -> lpf_vel(300, 6000, 0.2)";
+        let full = session(vec![track(1, instrument, one_note(0.9))]);
+        let mut half = full.clone();
+        half.tracks[0].volume = 0.5;
+        let (full, half) = (bounce(&full), bounce(&half));
+        assert_eq!(full.len(), half.len());
+        let scale = peak(&full);
+        let max_err = full.iter().zip(&half).map(|(f, h)| (f * 0.5 - h).abs()).fold(0.0f32, f32::max);
+        assert!(scale > 0.05, "the test tone must be audible, peak {scale}");
+        assert!(max_err < scale * 1e-4, "half fader must be exactly half the signal, max error {max_err} of peak {scale}");
+    }
+
+    /// One note per track, each in its own beat, so the energy of each beat
+    /// tells which track was heard.
+    fn three_tracks_in_turn() -> Session {
+        let note_at = |beat: f64| serde_json::json!([{ "pitch": 57, "start_beats": beat, "length_beats": 0.5, "velocity": 0.8 }]);
+        session(vec![
+            track(1, "sine(@pitch)", note_at(0.0)),
+            track(2, "sine(@pitch)", note_at(1.0)),
+            track(3, "sine(@pitch)", note_at(2.0)),
+        ])
+    }
+
+    /// Peak of each of the first three beats (120 BPM).
+    fn beat_peaks(samples: &[f32]) -> [f32; 3] {
+        let beat = 22050 * 2;
+        [0, 1, 2].map(|b| peak(&samples[b * beat + 2000..(b * beat + 18000).min(samples.len())]))
+    }
+
+    #[test]
+    fn solo_mute_and_solo_defeat_choose_the_tracks_in_a_bounce() {
+        let mut s = three_tracks_in_turn();
+        s.tracks[0].solo = true;
+        s.tracks[2].solo_defeat = true;
+        let [a, b, c] = beat_peaks(&bounce(&s));
+        assert!(a > 0.05, "the soloed track plays, got {a}");
+        assert!(b < 1e-4, "an unsoloed track is silent while another is soloed, got {b}");
+        assert!(c > 0.05, "a solo-defeat track plays through the solo, got {c}");
+
+        s.tracks[2].muted = true;
+        let [_, _, c] = beat_peaks(&bounce(&s));
+        assert!(c < 1e-4, "mute silences even a solo-defeat track, got {c}");
+    }
+
+    #[test]
+    fn master_volume_and_mute_scale_the_bounce() {
+        let s = three_tracks_in_turn();
+        let mut half = s.clone();
+        half.master_volume = 0.5;
+        let mut muted = s.clone();
+        muted.master_muted = true;
+        let full = peak(&bounce(&s));
+        assert!((peak(&bounce(&half)) - full * 0.5).abs() < full * 1e-3, "master 0.5 halves the bounce");
+        assert_eq!(peak(&bounce(&muted)), 0.0, "master mute silences the bounce");
+    }
+
+    #[test]
+    fn a_folder_fader_scales_its_members() {
+        let mut s = three_tracks_in_turn();
+        let mut folder = track(9, "sine(@pitch)", serde_json::json!([]));
+        folder.is_group = true;
+        folder.clips.clear();
+        folder.volume = 0.5;
+        s.tracks.push(folder);
+        let before = beat_peaks(&bounce(&s));
+        s.tracks[0].group_id = Some(9);
+        let after = beat_peaks(&bounce(&s));
+        assert!((after[0] - before[0] * 0.5).abs() < before[0] * 1e-3, "folder at 0.5 halves its member");
+        assert!((after[1] - before[1]).abs() < 1e-6, "tracks outside the folder are untouched");
+    }
+
+    fn faded() -> Session {
+        let mut s = session(vec![
+            track(1, "saw(@pitch) -> lpf_vel(300, 6000, 0.2)", one_note(0.9)),
+            track(2, "sine(@pitch) -> lpf(2000, 0.1)", serde_json::json!([{ "pitch": 64, "start_beats": 1.0, "length_beats": 2.0, "velocity": 0.7 }])),
+        ]);
+        s.tracks[0].volume = 1.4;
+        s.tracks[0].pan = 0.3;
+        s.tracks[1].volume = 0.5;
+        s.tracks[1].pan = -0.6;
+        s.master_volume = 0.8;
+        s.master_pan = 0.4;
+        s.master_effects = serde_json::from_value(serde_json::json!([{ "kind": "lpf", "params": [6000.0, 0.1] }])).unwrap();
+        s
+    }
+
+    #[test]
+    fn the_lace_text_writes_the_fader_as_a_fader_stage() {
+        let lace = faded().to_lace().unwrap();
+        assert!(lace.contains("|> fader(1.4)"), "track fader missing:\n{lace}");
+        assert!(lace.contains("|> fader(0.5)"), "track fader missing:\n{lace}");
+        assert!(!lace.contains("volume("), "a fader is not velocity scaling:\n{lace}");
+        assert!(lace.contains("-> lpf(6000.0, 0.1) -> fader(0.8) }"), "master fader ends the master chain:\n{lace}");
+    }
+
+    #[test]
+    fn a_muted_master_and_a_master_curve_are_master_fader_stages() {
+        let mut s = faded();
+        s.master_muted = true;
+        assert!(s.to_lace().unwrap().contains("-> fader(0) }"), "master mute is a zero fader");
+        s.master_muted = false;
+        s.master_effects.clear();
+        s.master_automation.insert("volume".into(), serde_json::from_value(serde_json::json!([{ "beat": 0.0, "value": 1.0 }, { "beat": 4.0, "value": 0.2 }])).unwrap());
+        let lace = s.to_lace().unwrap();
+        assert!(lace.contains("master { mix -> fader(line { 0: 1.0, 1.0bars: 0.2 }) }"), "master curve:\n{lace}");
+    }
+
+    #[test]
+    fn rendering_the_lace_text_sounds_like_playback() {
+        let s = faded();
+        let text = lovelace::render_to_samples_with_base(
+            &s.to_lace().unwrap(),
+            std::env::temp_dir(),
+            &lovelace::RenderConfig { sample_rate: 44100.0, duration_seconds: 0.0, channels: 2, rng_seed: None },
+        )
+        .unwrap();
+        let mixed = super::render_mix(&s, &std::env::temp_dir(), None).unwrap();
+        let n = text.len().min(mixed.len());
+        let scale = peak(&mixed);
+        let max_err = text[..n].iter().zip(&mixed[..n]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(scale > 0.05, "the session is audible");
+        assert!(max_err < scale * 1e-4, "the .lace text must mix like playback: error {max_err} of {scale}");
+    }
+}

@@ -1034,6 +1034,32 @@ sample at beat(0)
 effect on bars([4, 8])
 ```
 
+#### Track level: `fader` and `volume`
+
+`fader(level)` sets a track's level **after its effects**, the way a mixer
+fader does. It changes how loud the track is and nothing else.
+`volume(level)` scales each note's **velocity** before the instrument plays it,
+so a velocity-sensitive synth also changes its sound.
+
+```lovelace
+bass_track:8bars |> fader(0.7)                       // linear: 1.0 is unity, 2.0 is +6 dB
+bass_track:8bars |> fader(-3db)                      // or decibels
+bass_track:8bars |> fader(line { 0: 1.0, 8bars: 0.0 })  // or a curve over song time
+pad_track:8bars |> volume(0.5)                       // softer notes, not a fader
+```
+
+A fader is not clamped at unity. It applies before any bus the track feeds, so
+a send or bus input carries the faded signal.
+
+In a `->` chain, `fader(level)` is a gain stage at that point. As the last
+stage of the master chain it is the master fader, after the master effects:
+
+```lovelace
+master { mix -> compress(-12db, 3) -> limit(-1db) -> fader(0.8) }
+```
+
+The DAW writes its track and master faders in these two forms.
+
 #### The `at` Keyword
 
 Use `at` for delayed entries and sample triggers:

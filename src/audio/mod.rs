@@ -7,6 +7,7 @@ pub mod buffer;
 pub mod ducker;
 pub mod edit;
 pub mod graph;
+pub mod mixer;
 pub mod modulation;
 pub mod sample;
 pub mod scheduler;
@@ -53,6 +54,14 @@ impl Default for AudioConfig {
 pub struct TrackState {
     /// Unique track identifier.
     pub track_id: u32,
+    /// The `.lace` identifier of the track this state was registered for, when
+    /// it had one. A track played in several sections has one state per section,
+    /// each carrying the same name.
+    pub name: Option<String>,
+    /// A fader curve from `|> fader(line { … })` and the level it multiplies
+    /// (the master mix level of this track). The engine sets `volume` from it
+    /// at the start of every block.
+    pub fader: Option<(f32, crate::stdlib::mix::Fader)>,
     /// Legacy owned effect processors (source → sink). Used by the legacy
     /// alternating-buffer effect loop for tracks that aren't fully in the
     /// graph yet (VoiceManager-rendered tracks, or tracks whose effects
@@ -220,6 +229,14 @@ pub struct AudioEngine {
     oneshot_buffer_right: Vec<f32>,
     /// Persistent stereo injection nodes used by scheduled samples routed to buses.
     bus_sample_inject: HashMap<String, (graph::NodeId, graph::NodeId)>,
+    /// Master output gain for the left and right channel, applied after the
+    /// master FX and before the soft clip. Ramped so a master fader move or a
+    /// master mute does not click. Unity by default.
+    master_out: [mixer::Ramp; 2],
+    /// When false, the final output stage skips the soft clip and only
+    /// replaces non-finite samples with silence. A stem rendered for the mixer
+    /// keeps its full level, because the clip belongs after the mix.
+    pub soft_clip: bool,
 }
 
 /// Identity needed to release a note triggered by [`AudioEngine::note_on_now`].
@@ -329,6 +346,45 @@ impl AudioEngine {
             oneshot_buffer: vec![0.0; block_size],
             oneshot_buffer_right: vec![0.0; block_size],
             bus_sample_inject: HashMap::new(),
+            master_out: [mixer::Ramp::new(1.0), mixer::Ramp::new(1.0)],
+            soft_clip: true,
+        }
+    }
+
+    /// Ramp the master output gain toward `left` / `right` over
+    /// [`mixer::RAMP_FRAMES`]. Applied after the master FX, before the soft clip.
+    pub fn set_master_output_gain(&mut self, left: f32, right: f32) {
+        self.master_out[0].set_target(left.max(0.0), mixer::RAMP_FRAMES as u32);
+        self.master_out[1].set_target(right.max(0.0), mixer::RAMP_FRAMES as u32);
+    }
+
+    /// Drive a track's level from a fader curve, scaled by `base`.
+    pub fn set_track_fader(&mut self, track_id: u32, base: f32, fader: crate::stdlib::mix::Fader) {
+        let level = base * fader.level_at(self.time_samples as f64 / self.config.sample_rate);
+        if let Some(&idx) = self.track_indices.get(&track_id) {
+            self.tracks[idx].fader = Some((base, fader));
+        }
+        self.set_track_volume(track_id, level);
+    }
+
+    /// Record the `.lace` name of a registered track.
+    pub fn name_track(&mut self, track_id: u32, name: &str) {
+        if let Some(&idx) = self.track_indices.get(&track_id) {
+            self.tracks[idx].name = Some(name.to_string());
+        }
+    }
+
+    /// Final per-sample output stage: master gain, then the soft clip (or only
+    /// the non-finite guard when the soft clip is off).
+    #[inline]
+    fn finish_sample(&self, x: f32, gain: f32) -> f32 {
+        let x = x * gain;
+        if self.soft_clip {
+            Self::master_soft_clip(x)
+        } else if x.is_finite() {
+            x
+        } else {
+            0.0
         }
     }
 
@@ -508,6 +564,15 @@ impl AudioEngine {
             self.handle_event(event);
         }
         self.event_buffer = events;
+
+        // Fader curves set each track's level for this block.
+        let seconds = self.time_samples as f64 / sample_rate;
+        for idx in 0..self.tracks.len() {
+            if let Some((base, fader)) = &self.tracks[idx].fader {
+                let (id, level) = (self.tracks[idx].track_id, base * fader.level_at(seconds));
+                self.set_track_volume(id, level);
+            }
+        }
 
         // Process modulation sources first (LFOs, step sequencers)
         // so their buffers are available for modulated processors
@@ -1285,17 +1350,23 @@ impl AudioEngine {
                 let mixed = self.graph_output_buffer[i]
                     + self.track_mix_buffer[i]
                     + self.untracked_buffer[i];
-                output[i] = Self::master_soft_clip(mixed);
+                let gain = self.master_out[0].next();
+                self.master_out[1].next();
+                output[i] = self.finish_sample(mixed, gain);
             }
         } else {
             for (i, frame) in output.chunks_exact_mut(channels).take(frames).enumerate() {
                 let graph = self.graph_output_buffer[i];
                 let untracked = self.untracked_buffer[i];
-                let left = Self::master_soft_clip(
-                    graph + self.track_mix_left_buffer[i] + untracked
+                let gain_l = self.master_out[0].next();
+                let gain_r = self.master_out[1].next();
+                let left = self.finish_sample(
+                    graph + self.track_mix_left_buffer[i] + untracked,
+                    gain_l,
                 );
-                let right = Self::master_soft_clip(
-                    graph + self.track_mix_right_buffer[i] + untracked
+                let right = self.finish_sample(
+                    graph + self.track_mix_right_buffer[i] + untracked,
+                    gain_r,
                 );
                 frame[0] = left;
                 frame[1] = right;
@@ -1695,6 +1766,8 @@ impl AudioEngine {
         let idx = self.tracks.len();
         self.tracks.push(TrackState {
             track_id,
+            name: None,
+            fader: None,
             effects,
             effect_nodes: Vec::new(),
             volume: 1.0,

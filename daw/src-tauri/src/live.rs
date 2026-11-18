@@ -1,0 +1,988 @@
+//! Live song playback: stems rendered ahead on background threads, mixed in
+//! the audio callback by the same [`Mixer`] the bounce uses.
+//!
+//! A [`Stem`] is filled once by its render thread and read without locks by the
+//! callback. [`LivePlayer`] lives inside the callback: it reads every strip's
+//! stem at the playhead, hands the blocks to the mixer, and keeps a small FIFO
+//! because the mixer works in fixed blocks and the device asks for any size.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use lovelace::audio::mixer::{MasterParams, Mixer, StripParams};
+
+/// Frames per stored chunk. A chunk is published whole, so this is also how
+/// far the render must get before the callback can read the next part.
+pub const CHUNK_FRAMES: usize = 4096;
+/// Frames per BFP16 scale: one engine block.
+const SCALE_FRAMES: usize = 256;
+const SCALES_PER_CHUNK: usize = CHUNK_FRAMES / SCALE_FRAMES;
+/// Length of the crossfade when a re-rendered stem replaces a playing one.
+pub const SWAP_FADE_FRAMES: u32 = 220;
+/// Stems for a whole song are stored as f32 while they fit this budget.
+pub const F32_BUDGET_BYTES: u64 = 400 * 1024 * 1024;
+
+/// How a stem's samples are kept in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StemFormat {
+    /// Exact. 8 bytes per stereo frame.
+    F32,
+    /// 16-bit samples with one f32 scale per channel per 256 frames: the peak
+    /// of that block maps to full scale. 4 bytes per stereo frame, no clipping
+    /// at any level, quantisation ~96 dB below each block's peak.
+    Bfp16,
+}
+
+impl StemFormat {
+    /// f32 when every stem of the song fits [`F32_BUDGET_BYTES`], else BFP16.
+    pub fn for_song(stems: usize, frames: u64) -> Self {
+        if stems as u64 * frames * 8 <= F32_BUDGET_BYTES { StemFormat::F32 } else { StemFormat::Bfp16 }
+    }
+}
+
+enum Chunk {
+    F32(Box<[f32]>),
+    Bfp16 { samples: Box<[i16]>, scales: Box<[f32]> },
+}
+
+impl Chunk {
+    fn encode(format: StemFormat, interleaved: &[f32]) -> Self {
+        match format {
+            StemFormat::F32 => Chunk::F32(interleaved.into()),
+            StemFormat::Bfp16 => {
+                let mut samples = vec![0i16; interleaved.len()].into_boxed_slice();
+                let mut scales = vec![0.0f32; SCALES_PER_CHUNK * 2].into_boxed_slice();
+                for (block, frames) in interleaved.chunks(SCALE_FRAMES * 2).enumerate() {
+                    for ch in 0..2 {
+                        let peak = frames.iter().skip(ch).step_by(2).fold(0.0f32, |m, s| m.max(s.abs()));
+                        let scale = if peak > 0.0 { peak / i16::MAX as f32 } else { 0.0 };
+                        scales[block * 2 + ch] = scale;
+                        if scale == 0.0 {
+                            continue;
+                        }
+                        for (i, s) in frames.iter().enumerate().skip(ch).step_by(2) {
+                            samples[block * SCALE_FRAMES * 2 + i] = (s / scale).round() as i16;
+                        }
+                    }
+                }
+                Chunk::Bfp16 { samples, scales }
+            }
+        }
+    }
+
+    /// Copy frames `from..from + out.len() / 2` of this chunk into `out`.
+    fn decode(&self, from: usize, out: &mut [f32]) {
+        match self {
+            Chunk::F32(data) => out.copy_from_slice(&data[from * 2..from * 2 + out.len()]),
+            Chunk::Bfp16 { samples, scales } => {
+                for (i, o) in out.iter_mut().enumerate() {
+                    let idx = from * 2 + i;
+                    let scale = scales[(idx / (SCALE_FRAMES * 2)) * 2 + idx % 2];
+                    *o = samples[idx] as f32 * scale;
+                }
+            }
+        }
+    }
+}
+
+struct StemData {
+    format: StemFormat,
+    frames: u64,
+    chunks: Box<[OnceLock<Chunk>]>,
+    /// Frames published so far; every chunk below it is set.
+    frontier: AtomicU64,
+}
+
+/// One track's pre-fader audio for the whole song, filled ahead of playback.
+#[derive(Default)]
+pub struct Stem {
+    data: OnceLock<StemData>,
+    failed: OnceLock<String>,
+    cancelled: AtomicBool,
+}
+
+/// What a read found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Read {
+    /// `out` holds the audio (silence past the stem's end or after a failure).
+    Ready,
+    /// The render has not reached these frames yet.
+    Pending,
+}
+
+impl Stem {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Stop the render thread at its next block.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn fail(&self, error: String) {
+        let _ = self.failed.set(error);
+    }
+
+    /// Total frames, once the render thread has compiled the stem.
+    pub fn frames(&self) -> Option<u64> {
+        self.data.get().map(|d| d.frames)
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.failed.get().is_some()
+            || self.data.get().is_some_and(|d| d.frontier.load(Ordering::Acquire) >= d.frames)
+    }
+
+    /// Bytes held by the stored samples.
+    #[cfg(test)]
+    pub fn memory_bytes(&self) -> u64 {
+        self.data.get().map_or(0, |d| {
+            let per_frame = match d.format {
+                StemFormat::F32 => 8,
+                StemFormat::Bfp16 => 4,
+            };
+            let written = d.chunks.iter().filter(|c| c.get().is_some()).count() as u64;
+            written * CHUNK_FRAMES as u64 * per_frame
+        })
+    }
+
+    /// Read `out.len() / 2` stereo frames starting at `frame`.
+    pub fn read(&self, frame: u64, out: &mut [f32]) -> Read {
+        if self.failed.get().is_some() {
+            out.fill(0.0);
+            return Read::Ready;
+        }
+        let Some(data) = self.data.get() else { return Read::Pending };
+        let wanted = out.len() as u64 / 2;
+        let audible_end = (frame + wanted).min(data.frames);
+        if audible_end > data.frontier.load(Ordering::Acquire) {
+            return Read::Pending;
+        }
+        let mut at = frame;
+        let mut written = 0usize;
+        while at < audible_end {
+            let chunk = (at / CHUNK_FRAMES as u64) as usize;
+            let offset = (at % CHUNK_FRAMES as u64) as usize;
+            let n = ((CHUNK_FRAMES - offset) as u64).min(audible_end - at) as usize;
+            match data.chunks[chunk].get() {
+                Some(c) => c.decode(offset, &mut out[written * 2..(written + n) * 2]),
+                None => return Read::Pending,
+            }
+            at += n as u64;
+            written += n;
+        }
+        out[written * 2..].fill(0.0);
+        Read::Ready
+    }
+}
+
+/// Fills a [`Stem`] block by block from its render thread.
+pub struct StemWriter {
+    stem: Arc<Stem>,
+    pending: Vec<f32>,
+    next_chunk: usize,
+}
+
+impl StemWriter {
+    /// Size the stem once its length is known.
+    pub fn start(stem: Arc<Stem>, format: StemFormat, frames: u64) -> Self {
+        let chunks = (frames as usize).div_ceil(CHUNK_FRAMES);
+        let _ = stem.data.set(StemData {
+            format,
+            frames,
+            chunks: (0..chunks).map(|_| OnceLock::new()).collect(),
+            frontier: AtomicU64::new(0),
+        });
+        Self { stem, pending: Vec::with_capacity(CHUNK_FRAMES * 2), next_chunk: 0 }
+    }
+
+    /// Append interleaved stereo frames.
+    pub fn push(&mut self, mut block: &[f32]) {
+        while !block.is_empty() {
+            let room = CHUNK_FRAMES * 2 - self.pending.len();
+            let n = room.min(block.len());
+            self.pending.extend_from_slice(&block[..n]);
+            block = &block[n..];
+            if self.pending.len() == CHUNK_FRAMES * 2 {
+                self.publish();
+            }
+        }
+    }
+
+    /// Publish what is left. The stem is complete afterwards.
+    pub fn finish(mut self) {
+        if !self.pending.is_empty() {
+            self.pending.resize(CHUNK_FRAMES * 2, 0.0);
+            self.publish();
+        }
+        if let Some(data) = self.stem.data.get() {
+            data.frontier.store(data.frames, Ordering::Release);
+        }
+    }
+
+    fn publish(&mut self) {
+        let Some(data) = self.stem.data.get() else { return };
+        if let Some(slot) = data.chunks.get(self.next_chunk) {
+            let _ = slot.set(Chunk::encode(data.format, &self.pending));
+            self.next_chunk += 1;
+            let frontier = (self.next_chunk as u64 * CHUNK_FRAMES as u64).min(data.frames);
+            data.frontier.store(frontier, Ordering::Release);
+        }
+        self.pending.clear();
+    }
+}
+
+/// Render a compiled stem engine into `stem` until done or cancelled.
+pub fn render_stem(stem: Arc<Stem>, mut engine: crate::mixdown::StemEngine, format: StemFormat) {
+    let block_frames = engine.engine.config.block_size;
+    let mut writer = StemWriter::start(stem.clone(), format, engine.frames);
+    let mut block = vec![0.0f32; block_frames * 2];
+    let mut at = 0u64;
+    while at < engine.frames {
+        if stem.is_cancelled() {
+            return;
+        }
+        engine.engine.process(&mut block);
+        let n = ((engine.frames - at) as usize).min(block_frames);
+        writer.push(&block[..n * 2]);
+        at += n as u64;
+    }
+    writer.finish();
+}
+
+/// One strip's stem, and a replacement fading in once it reaches the playhead.
+struct StripSlot {
+    stem: Arc<Stem>,
+    next: Option<(Arc<Stem>, u32)>,
+}
+
+/// A new song (or a changed part of one) for the player.
+pub struct Load {
+    /// `None` keeps the current mixer and its FX state.
+    pub mixer: Option<Box<Mixer>>,
+    pub stems: Vec<Arc<Stem>>,
+    pub metronome: Option<Arc<Stem>>,
+    pub strips: Vec<StripParams>,
+    pub master: MasterParams,
+    /// Fade changed stems in once they reach the playhead, instead of
+    /// replacing them at once and waiting for them.
+    pub crossfade: bool,
+}
+
+/// Something the callback must not free itself: it is sent to another thread
+/// and dropped there.
+pub type Retired = Box<dyn std::any::Any + Send>;
+
+/// What happened in one call to [`LivePlayer::render`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Rendered {
+    /// A stem had not reached the playhead; the rest of the output is silence.
+    pub underrun: bool,
+    /// Every stem is complete and the playhead passed the song's end.
+    pub ended: bool,
+}
+
+/// The playback loop region in frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoopRegion {
+    pub start: u64,
+    pub end: u64,
+}
+
+pub struct LivePlayer {
+    mixer: Option<Box<Mixer>>,
+    strips: Vec<StripSlot>,
+    metronome: Option<Arc<Stem>>,
+    /// Next frame the mixer will produce.
+    cursor: u64,
+    fifo: Vec<f32>,
+    fifo_read: usize,
+    stem_blocks: Vec<Vec<f32>>,
+    fade_block: Vec<f32>,
+    metro_block: Vec<f32>,
+    mixed: Vec<f32>,
+    peaks: Vec<[f32; 2]>,
+}
+
+impl Default for LivePlayer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LivePlayer {
+    pub fn new() -> Self {
+        Self {
+            mixer: None,
+            strips: Vec::new(),
+            metronome: None,
+            cursor: 0,
+            fifo: Vec::with_capacity(8192),
+            fifo_read: 0,
+            stem_blocks: Vec::new(),
+            fade_block: Vec::new(),
+            metro_block: Vec::new(),
+            mixed: Vec::new(),
+            peaks: Vec::new(),
+        }
+    }
+
+    pub fn has_song(&self) -> bool {
+        self.mixer.is_some()
+    }
+
+    /// The frame the listener hears next: the cursor minus what waits in the FIFO.
+    pub fn position(&self) -> u64 {
+        let queued = ((self.fifo.len() - self.fifo_read) / 2) as u64;
+        self.cursor.saturating_sub(queued)
+    }
+
+    /// Jump to `frame`. Queued audio is dropped; the mixer's FX state is kept.
+    pub fn seek(&mut self, frame: u64) {
+        self.cursor = frame;
+        self.fifo.clear();
+        self.fifo_read = 0;
+        if let Some(m) = self.mixer.as_mut() {
+            m.seek(frame);
+        }
+    }
+
+    /// Post-fader peaks of each strip's last block.
+    pub fn strip_peaks(&self) -> &[[f32; 2]] {
+        &self.peaks
+    }
+
+    /// The song's length, once every stem has compiled.
+    pub fn song_frames(&self) -> Option<u64> {
+        let mut longest = 0;
+        for slot in &self.strips {
+            longest = longest.max(slot.stem.frames()?);
+        }
+        Some(longest)
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.strips.iter().all(|s| s.stem.is_complete() && s.next.as_ref().is_none_or(|(n, _)| n.is_complete()))
+    }
+
+    pub fn load(&mut self, load: Load, retire: &mut impl FnMut(Retired)) {
+        if let Some(mut mixer) = load.mixer {
+            mixer.seek(self.cursor);
+            if let Some(old) = self.mixer.replace(mixer) {
+                retire(Box::new(old));
+            }
+            // A new mixer has a new strip layout; nothing to fade between.
+            for slot in self.strips.drain(..) {
+                retire(Box::new(slot.stem));
+                if let Some((next, _)) = slot.next {
+                    retire(Box::new(next));
+                }
+            }
+        }
+        let mut old = std::mem::take(&mut self.strips).into_iter();
+        for stem in load.stems {
+            match old.next() {
+                Some(mut slot) if Arc::ptr_eq(&slot.stem, &stem) => {
+                    if let Some((next, _)) = slot.next.take() {
+                        retire(Box::new(next));
+                    }
+                    self.strips.push(slot);
+                }
+                Some(mut slot) if load.crossfade => {
+                    if let Some((next, _)) = slot.next.replace((stem, 0)) {
+                        retire(Box::new(next));
+                    }
+                    self.strips.push(slot);
+                }
+                Some(slot) => {
+                    retire(Box::new(slot.stem));
+                    if let Some((next, _)) = slot.next {
+                        retire(Box::new(next));
+                    }
+                    self.strips.push(StripSlot { stem, next: None });
+                }
+                None => self.strips.push(StripSlot { stem, next: None }),
+            }
+        }
+        for slot in old {
+            retire(Box::new(slot.stem));
+            if let Some((next, _)) = slot.next {
+                retire(Box::new(next));
+            }
+        }
+        if let Some(old) = std::mem::replace(&mut self.metronome, load.metronome) {
+            retire(Box::new(old));
+        }
+        self.set_mix(load.strips, load.master);
+        let frames = self.mixer.as_ref().map_or(0, |m| m.block_frames());
+        self.stem_blocks.resize_with(self.strips.len(), Vec::new);
+        for b in &mut self.stem_blocks {
+            b.resize(frames * 2, 0.0);
+        }
+        self.fade_block.resize(frames * 2, 0.0);
+        self.metro_block.resize(frames * 2, 0.0);
+        self.mixed.resize(frames * self.mixer.as_ref().map_or(2, |m| m.channels()), 0.0);
+        self.peaks.resize(self.strips.len(), [0.0; 2]);
+    }
+
+    pub fn set_mix(&mut self, strips: Vec<StripParams>, master: MasterParams) {
+        if let Some(mixer) = self.mixer.as_mut() {
+            for (i, p) in strips.into_iter().enumerate() {
+                mixer.set_strip(i, p);
+            }
+            mixer.set_master(master);
+        }
+    }
+
+    /// Read `n` frames from `stem` starting at `from`, wrapping at the loop end.
+    fn read_wrapped(stem: &Stem, from: u64, region: Option<LoopRegion>, out: &mut [f32]) -> Read {
+        let n = out.len() / 2;
+        let mut done = 0;
+        let mut at = from;
+        while done < n {
+            let mut span = n - done;
+            if let Some(r) = region {
+                if at >= r.end {
+                    at = r.start;
+                }
+                span = span.min((r.end - at) as usize);
+            }
+            if stem.read(at, &mut out[done * 2..(done + span) * 2]) == Read::Pending {
+                return Read::Pending;
+            }
+            done += span;
+            at += span as u64;
+        }
+        Read::Ready
+    }
+
+    fn advance(at: u64, frames: u64, region: Option<LoopRegion>) -> (u64, bool) {
+        let Some(r) = region else { return (at + frames, false) };
+        let mut at = if at >= r.end { r.start } else { at };
+        let mut left = frames;
+        let mut wrapped = false;
+        while left > 0 {
+            let span = left.min(r.end - at);
+            at += span;
+            left -= span;
+            if at >= r.end {
+                at = r.start;
+                wrapped = true;
+            }
+        }
+        (at, wrapped)
+    }
+
+    /// Mix the next block into the FIFO. False when a stem was not ready.
+    fn mix_block(&mut self, region: Option<LoopRegion>, retire: &mut impl FnMut(Retired)) -> bool {
+        let Some(mixer) = self.mixer.as_mut() else { return false };
+        let frames = mixer.block_frames();
+        let start = match region {
+            Some(r) if self.cursor >= r.end => r.start,
+            _ => self.cursor,
+        };
+        if start != self.cursor {
+            mixer.seek(start);
+        }
+        for (slot, block) in self.strips.iter_mut().zip(self.stem_blocks.iter_mut()) {
+            if Self::read_wrapped(&slot.stem, start, region, block) == Read::Pending {
+                return false;
+            }
+            if let Some((next, faded)) = slot.next.as_mut() {
+                if Self::read_wrapped(next, start, region, &mut self.fade_block) == Read::Ready {
+                    for i in 0..frames {
+                        let t = (*faded as f32 / SWAP_FADE_FRAMES as f32).min(1.0);
+                        let (g_old, g_new) = ((t * std::f32::consts::FRAC_PI_2).cos(), (t * std::f32::consts::FRAC_PI_2).sin());
+                        for c in 0..2 {
+                            block[2 * i + c] = block[2 * i + c] * g_old + self.fade_block[2 * i + c] * g_new;
+                        }
+                        *faded = (*faded + 1).min(SWAP_FADE_FRAMES);
+                    }
+                    if *faded >= SWAP_FADE_FRAMES {
+                        let (next, _) = slot.next.take().expect("fading stem");
+                        retire(Box::new(std::mem::replace(&mut slot.stem, next)));
+                    }
+                }
+            }
+        }
+        let metro_ready = match &self.metronome {
+            Some(m) => Self::read_wrapped(m, start, region, &mut self.metro_block) == Read::Ready,
+            None => true,
+        };
+        if !metro_ready {
+            return false;
+        }
+        mixer.process(&self.stem_blocks, &mut self.mixed);
+        for (peak, p) in self.peaks.iter_mut().zip(mixer.strip_peaks()) {
+            *peak = p;
+        }
+        let channels = mixer.channels();
+        self.fifo.drain(..self.fifo_read);
+        self.fifo_read = 0;
+        for i in 0..frames {
+            let metro = if self.metronome.is_some() { [self.metro_block[2 * i], self.metro_block[2 * i + 1]] } else { [0.0; 2] };
+            self.fifo.push(self.mixed[i * channels] + metro[0]);
+            self.fifo.push(self.mixed[i * channels + channels.min(2) - 1] + metro[1]);
+        }
+        self.cursor = Self::advance(start, frames as u64, region).0;
+        true
+    }
+
+    /// Fill `out` (interleaved stereo) with the next frames of the song.
+    pub fn render(&mut self, out: &mut [f32], region: Option<LoopRegion>, retire: &mut impl FnMut(Retired)) -> Rendered {
+        let mut written = 0;
+        while written < out.len() {
+            if self.fifo_read < self.fifo.len() {
+                let n = (self.fifo.len() - self.fifo_read).min(out.len() - written);
+                out[written..written + n].copy_from_slice(&self.fifo[self.fifo_read..self.fifo_read + n]);
+                self.fifo_read += n;
+                written += n;
+                continue;
+            }
+            if region.is_none() && self.is_complete() && self.song_frames().is_some_and(|end| self.cursor >= end) {
+                out[written..].fill(0.0);
+                return Rendered { underrun: false, ended: true };
+            }
+            if !self.mix_block(region, retire) {
+                out[written..].fill(0.0);
+                return Rendered { underrun: true, ended: false };
+            }
+        }
+        Rendered::default()
+    }
+}
+
+
+/// The stems and mix program the player holds, keyed by their `.lace` text,
+/// so a new play request only renders what changed.
+#[derive(Default)]
+pub struct SongCache {
+    stems: std::collections::HashMap<u32, (String, Arc<Stem>)>,
+    metronome: Option<(String, Arc<Stem>)>,
+    mix_key: Option<String>,
+    strip_ids: Vec<u32>,
+}
+
+/// Runs a stem render somewhere off the caller's thread.
+pub type Spawn<'a> = &'a mut dyn FnMut(Box<dyn FnOnce() + Send>);
+/// Reports a stem that failed to compile.
+pub type Report = Arc<dyn Fn(String) + Send + Sync>;
+
+impl SongCache {
+    /// Build what the player needs for `session`. Unchanged stems and an
+    /// unchanged mix program are reused; changed stems start rendering through
+    /// `spawn`. With `crossfade`, stems being replaced keep rendering so they
+    /// can play until their replacement reaches the playhead.
+    pub fn prepare(
+        &mut self,
+        session: &crate::session::Session,
+        metronome: bool,
+        base: &std::path::Path,
+        crossfade: bool,
+        spawn: Spawn,
+        report: Report,
+    ) -> Result<Load, String> {
+        use crate::mixdown::{compile_mixer, compile_stem, MixPlan};
+        let plan = MixPlan::of(session)?;
+        let mixer = if self.mix_key.as_deref() == Some(plan.mix.as_str()) {
+            None
+        } else {
+            Some(Box::new(compile_mixer(&plan.mix, base, &plan.inputs)?))
+        };
+        let format = StemFormat::for_song(plan.stems.len() + usize::from(metronome), plan.song_frames);
+        let mut start = |lace: String, label: String| -> Arc<Stem> {
+            let stem = Stem::new();
+            let (job_stem, base, report, song_frames) = (stem.clone(), base.to_path_buf(), report.clone(), plan.song_frames);
+            spawn(Box::new(move || match compile_stem(&lace, &base, song_frames) {
+                Ok(engine) => render_stem(job_stem, engine, format),
+                Err(e) => {
+                    let message = format!("{label}: {e}");
+                    job_stem.fail(message.clone());
+                    report(message);
+                }
+            }));
+            stem
+        };
+
+        let mut kept = std::collections::HashMap::new();
+        let mut stems = Vec::with_capacity(plan.stems.len());
+        for (id, lace) in &plan.stems {
+            let key = format!("{}\n{lace}", plan.song_frames);
+            let stem = match self.stems.remove(id) {
+                Some((old_key, stem)) if old_key == key => stem,
+                old => {
+                    if let Some((_, old)) = old.filter(|_| !crossfade) {
+                        old.cancel();
+                    }
+                    let name = session.tracks.iter().find(|t| t.id == *id).map_or_else(|| format!("track {id}"), |t| t.name.clone());
+                    start(lace.clone(), name)
+                }
+            };
+            kept.insert(*id, (key, stem.clone()));
+            stems.push(stem);
+        }
+        for (_, (_, gone)) in self.stems.drain() {
+            gone.cancel();
+        }
+        self.stems = kept;
+
+        let metronome = if metronome {
+            let lace = metronome_session(session).to_lace_with_metronome().map_err(|e| e.to_string())?;
+            let key = format!("{}\n{lace}", plan.song_frames);
+            match self.metronome.take() {
+                Some((old_key, stem)) if old_key == key => {
+                    self.metronome = Some((key, stem.clone()));
+                    Some(stem)
+                }
+                _ => {
+                    let stem = start(lace, "metronome".into());
+                    self.metronome = Some((key, stem.clone()));
+                    Some(stem)
+                }
+            }
+        } else {
+            None
+        };
+
+        if mixer.is_some() {
+            self.mix_key = Some(plan.mix.clone());
+        }
+        self.strip_ids = plan.inputs.iter().map(|(id, _)| *id).collect();
+        Ok(Load {
+            mixer,
+            stems,
+            metronome,
+            strips: plan.strip_params(&plan.view),
+            master: plan.view.master(),
+            crossfade,
+        })
+    }
+
+    /// Strip and master settings for the loaded song, in strip order.
+    pub fn mix_params(&self, view: &crate::mixdown::MixView) -> (Vec<StripParams>, MasterParams) {
+        let by_id: std::collections::HashMap<u32, StripParams> = view.strips().into_iter().collect();
+        let strips = self.strip_ids.iter().map(|id| by_id.get(id).cloned().unwrap_or_default()).collect();
+        (strips, view.master())
+    }
+
+    /// Track id of each strip, in strip order.
+    pub fn strip_ids(&self) -> &[u32] {
+        &self.strip_ids
+    }
+
+    /// Memory held by every cached stem.
+    #[cfg(test)]
+    pub fn memory_bytes(&self) -> u64 {
+        self.stems.values().map(|(_, s)| s.memory_bytes()).sum::<u64>()
+            + self.metronome.as_ref().map_or(0, |(_, s)| s.memory_bytes())
+    }
+}
+
+/// A session that plays only the metronome, as long as the song.
+fn metronome_session(session: &crate::session::Session) -> crate::session::Session {
+    let bars = session
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .map(|c| (c.start_bars + c.length_bars).ceil())
+        .fold(1.0f64, f64::max);
+    let mut metro = crate::project::blank_session();
+    metro.bpm = session.bpm;
+    metro.time_signature = session.time_signature;
+    metro.tempo_changes = session.tempo_changes.clone();
+    metro.metronome_volume = session.metronome_volume;
+    let mut placeholder: crate::session::Track = serde_json::from_value(serde_json::json!({
+        "id": 0, "name": "length", "instrument": "sine(@pitch)", "muted": true,
+        "clips": [{ "id": 0, "start_bars": 0.0, "length_bars": bars, "notes": [], "loop_clip": false }],
+    }))
+    .expect("metronome placeholder track");
+    placeholder.muted = true;
+    metro.tracks = vec![placeholder];
+    metro
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::mixdown::tests::{session, track};
+    use crate::session::Session;
+
+    /// Prepare `session` with every stem rendered before playback starts.
+    fn loaded(session: &Session) -> (LivePlayer, SongCache) {
+        let mut cache = SongCache::default();
+        let mut player = LivePlayer::new();
+        let load = cache
+            .prepare(session, false, &std::env::temp_dir(), false, &mut |job| job(), Arc::new(|e| panic!("{e}")))
+            .expect("prepare");
+        player.load(load, &mut drop);
+        (player, cache)
+    }
+
+    /// Play like the audio callback: `frames`-frame device buffers.
+    fn play(player: &mut LivePlayer, frames: usize, total: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut buf = vec![0.0; frames * 2];
+        while out.len() < total * 2 {
+            let r = player.render(&mut buf, None, &mut drop);
+            assert!(!r.underrun, "fully rendered stems never underrun");
+            out.extend_from_slice(&buf);
+            if r.ended {
+                break;
+            }
+        }
+        out.truncate(total * 2);
+        out
+    }
+
+    fn held_note() -> serde_json::Value {
+        serde_json::json!([{ "pitch": 57, "start_beats": 0.0, "length_beats": 4.0, "velocity": 0.8 }])
+    }
+
+    #[test]
+    fn a_fader_move_while_playing_is_heard_within_one_block_and_one_ramp() {
+        let s = session(vec![track(1, "sine(@pitch)", held_note())]);
+        let (mut player, cache) = loaded(&s);
+        let before = play(&mut player, 300, 10_000);
+        assert!(before.iter().any(|x| x.abs() > 0.05), "the note plays");
+
+        let mut quiet = s.clone();
+        quiet.tracks[0].volume = 0.0;
+        let (strips, master) = cache.mix_params(&crate::mixdown::MixView::of(&quiet));
+        player.set_mix(strips, master);
+        let after = play(&mut player, 300, 20_000);
+
+        // Audio already mixed into the FIFO (under one block) still has the
+        // old gain, then the ramp runs.
+        let settle = 256 + lovelace::audio::mixer::RAMP_FRAMES;
+        let tail = &after[settle * 2..];
+        let peak = tail.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert_eq!(peak, 0.0, "the fader at 0 silences the track {settle} frames after the move");
+        let max_step = after.chunks_exact(2).map(|f| f[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(max_step < 0.1, "the change must not click, largest step {max_step}");
+    }
+
+    #[test]
+    fn a_mixer_only_edit_reuses_every_stem_and_the_mixer() {
+        let s = session(vec![track(1, "sine(@pitch)", held_note()), track(2, "saw(@pitch)", held_note())]);
+        let mut cache = SongCache::default();
+        let spawned = std::cell::Cell::new(0);
+        let mut count = |job: Box<dyn FnOnce() + Send>| {
+            spawned.set(spawned.get() + 1);
+            job();
+        };
+        let first = cache.prepare(&s, false, &std::env::temp_dir(), false, &mut count, Arc::new(|_| {})).unwrap();
+        assert!(first.mixer.is_some());
+        let mut edited = s.clone();
+        edited.tracks[0].volume = 0.3;
+        edited.tracks[1].pan = -0.5;
+        edited.tracks[1].muted = true;
+        edited.master_volume = 0.7;
+        let second = cache.prepare(&edited, false, &std::env::temp_dir(), false, &mut count, Arc::new(|_| {})).unwrap();
+        assert!(second.mixer.is_none(), "an unchanged mix program keeps the running mixer");
+        assert!(first.stems.iter().zip(&second.stems).all(|(a, b)| Arc::ptr_eq(a, b)), "no stem re-renders");
+        assert_eq!(spawned.get(), 2, "only the first prepare renders");
+
+        edited.tracks[1].instrument = "square(@pitch)".into();
+        let third = cache.prepare(&edited, false, &std::env::temp_dir(), false, &mut count, Arc::new(|_| {})).unwrap();
+        assert!(Arc::ptr_eq(&second.stems[0], &third.stems[0]), "the untouched track keeps its stem");
+        assert!(!Arc::ptr_eq(&second.stems[1], &third.stems[1]), "the edited track re-renders");
+        assert_eq!(spawned.get(), 3);
+    }
+
+    /// Buses, a send, a duck and master FX: everything after the faders.
+    fn routed_fixture() -> Session {
+        let kick = serde_json::json!([
+            { "pitch": 36, "start_beats": 0.0, "length_beats": 0.25, "velocity": 0.9 },
+            { "pitch": 36, "start_beats": 1.0, "length_beats": 0.25, "velocity": 0.9 },
+            { "pitch": 36, "start_beats": 2.0, "length_beats": 0.25, "velocity": 0.9 },
+            { "pitch": 36, "start_beats": 3.0, "length_beats": 0.25, "velocity": 0.9 }
+        ]);
+        let mut s = session(vec![
+            track(1, "sine(@pitch) -> adsr(0.001, 0.1, 0.0, 0.05)", kick),
+            track(2, "saw(@pitch) -> lpf(900, 0.3)", held_note()),
+            track(3, "triangle(@pitch)", serde_json::json!([{ "pitch": 69, "start_beats": 0.5, "length_beats": 2.0, "velocity": 0.6 }])),
+        ]);
+        s.tracks[0].volume = 1.4;
+        s.tracks[1].volume = 0.6;
+        s.tracks[1].pan = 0.4;
+        s.tracks[2].pan = -0.7;
+        s.tracks[2].effects = serde_json::from_value(serde_json::json!([{ "kind": "lpf", "params": [2000.0, 0.2] }])).unwrap();
+        s.buses = serde_json::from_value(serde_json::json!([
+            { "id": 1, "name": "kick_bus", "inputs": [1] },
+            { "id": 2, "name": "bass_bus", "inputs": [2], "effects": [{ "kind": "lpf", "params": [1500.0, 0.1] }] },
+            { "id": 3, "name": "verb", "inputs": [], "effects": [{ "kind": "reverb", "params": [0.6, 0.5, 0.5] }] }
+        ]))
+        .unwrap();
+        s.tracks[2].sends = serde_json::from_value(serde_json::json!([{ "bus": "verb" }])).unwrap();
+        s.ducks = serde_json::from_value(serde_json::json!([
+            { "trigger": "kick_bus", "target": "bass_bus", "amount_db": -12.0, "attack_ms": 5.0, "release_ms": 120.0 }
+        ]))
+        .unwrap();
+        s.master_effects = serde_json::from_value(serde_json::json!([{ "kind": "compressor", "params": [-12.0, 3.0] }])).unwrap();
+        s.master_volume = 0.9;
+        s
+    }
+
+    #[test]
+    fn playback_matches_the_bounce_with_buses_sends_a_duck_and_master_fx() {
+        let s = routed_fixture();
+        let bounce = crate::mixdown::render_mix(&s, &std::env::temp_dir(), None).expect("bounce");
+        assert!(bounce.iter().any(|x| x.abs() > 0.05), "the fixture is audible");
+        let (mut player, _) = loaded(&s);
+        // An odd device buffer, so blocks and callbacks never line up.
+        let live = play(&mut player, 333, bounce.len() / 2);
+        assert_eq!(live.len(), bounce.len());
+        let max_err = live.iter().zip(&bounce).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert_eq!(max_err, 0.0, "playback must equal the bounce sample for sample");
+    }
+
+    fn ramp_audio(frames: usize) -> Vec<f32> {
+        (0..frames).flat_map(|i| [i as f32 * 1e-4, -(i as f32) * 2e-4]).collect()
+    }
+
+    fn filled(format: StemFormat, audio: &[f32]) -> Arc<Stem> {
+        let stem = Stem::new();
+        let mut w = StemWriter::start(stem.clone(), format, (audio.len() / 2) as u64);
+        w.push(audio);
+        w.finish();
+        stem
+    }
+
+    #[test]
+    fn an_f32_stem_reads_back_exactly_across_chunks_and_past_its_end() {
+        let audio = ramp_audio(CHUNK_FRAMES * 2 + 100);
+        let stem = filled(StemFormat::F32, &audio);
+        let mut out = vec![9.0; 600];
+        assert_eq!(stem.read(CHUNK_FRAMES as u64 - 150, &mut out), Read::Ready);
+        let from = (CHUNK_FRAMES - 150) * 2;
+        assert_eq!(&out[..], &audio[from..from + 600]);
+        assert_eq!(stem.read(CHUNK_FRAMES as u64 * 2 + 50, &mut out), Read::Ready);
+        assert_eq!(&out[..100], &audio[(CHUNK_FRAMES * 2 + 50) * 2..]);
+        assert!(out[100..].iter().all(|&s| s == 0.0), "past the end a stem is silent");
+    }
+
+    #[test]
+    fn a_bfp16_stem_stays_within_16_bit_error_of_each_blocks_peak() {
+        let audio: Vec<f32> = (0..CHUNK_FRAMES * 2)
+            .flat_map(|i| {
+                let s = (i as f32 * 0.03).sin();
+                [s * 3.0, s * 0.001]
+            })
+            .collect();
+        let stem = filled(StemFormat::Bfp16, &audio);
+        let mut out = vec![0.0; audio.len()];
+        assert_eq!(stem.read(0, &mut out), Read::Ready);
+        for (block, (got, want)) in out.chunks(512).zip(audio.chunks(512)).enumerate() {
+            for ch in 0..2 {
+                let peak = want.iter().skip(ch).step_by(2).fold(0.0f32, |m, s| m.max(s.abs()));
+                let err = got.iter().zip(want).skip(ch).step_by(2).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+                assert!(err <= peak / 32767.0, "block {block} channel {ch}: error {err} above 16-bit of peak {peak}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_past_the_render_frontier_is_pending() {
+        let stem = Stem::new();
+        let mut out = vec![0.0; 512];
+        assert_eq!(stem.read(0, &mut out), Read::Pending, "an uncompiled stem is pending");
+        let mut w = StemWriter::start(stem.clone(), StemFormat::F32, CHUNK_FRAMES as u64 * 4);
+        w.push(&ramp_audio(CHUNK_FRAMES));
+        assert_eq!(stem.read(0, &mut out), Read::Ready);
+        assert_eq!(stem.read(CHUNK_FRAMES as u64, &mut out), Read::Pending);
+        stem.fail("bad".into());
+        assert_eq!(stem.read(CHUNK_FRAMES as u64, &mut out), Read::Ready, "a failed stem plays silence");
+    }
+
+    #[test]
+    fn f32_is_chosen_while_the_song_fits_the_budget() {
+        let three_minutes = 3 * 60 * 44100;
+        assert_eq!(StemFormat::for_song(4, three_minutes), StemFormat::F32);
+        assert_eq!(StemFormat::for_song(12, three_minutes), StemFormat::Bfp16);
+    }
+
+    /// Twelve busy tracks, three minutes long, with track FX, a bus and master FX.
+    fn twelve_tracks_three_minutes() -> Session {
+        let instruments = [
+            "saw(@pitch) -> lpf(1200, 0.3) -> adsr(0.01, 0.1, 0.6, 0.2)",
+            "sine(@pitch) -> adsr(0.005, 0.2, 0.4, 0.3)",
+            "triangle(@pitch) -> adsr(0.02, 0.1, 0.7, 0.2)",
+            "square(@pitch) -> lpf(2400, 0.2) -> adsr(0.01, 0.1, 0.5, 0.1)",
+        ];
+        let bars = 90.0;
+        let tracks = (0..12u32)
+            .map(|i| {
+                let notes: Vec<serde_json::Value> = (0..(bars as usize * 8))
+                    .map(|n| serde_json::json!({ "pitch": 45 + (i * 3 + n as u32 % 7) % 30, "start_beats": n as f64 * 0.5, "length_beats": 0.4, "velocity": 0.6 }))
+                    .collect();
+                let mut t: crate::session::Track = serde_json::from_value(serde_json::json!({
+                    "id": i + 1, "name": format!("T{i}"), "instrument": instruments[i as usize % 4],
+                    "clips": [{ "id": i + 1, "start_bars": 0.0, "length_bars": bars, "notes": notes, "loop_clip": false }],
+                }))
+                .unwrap();
+                t.volume = 0.3;
+                if i % 3 == 0 {
+                    t.effects = serde_json::from_value(serde_json::json!([{ "kind": "reverb", "params": [0.5, 0.5, 0.3] }])).unwrap();
+                }
+                t
+            })
+            .collect();
+        let mut s = session(tracks);
+        s.buses = serde_json::from_value(serde_json::json!([{ "id": 1, "name": "keys", "inputs": [2, 3, 4], "effects": [{ "kind": "lpf", "params": [3000.0, 0.1] }] }])).unwrap();
+        s.master_effects = serde_json::from_value(serde_json::json!([{ "kind": "compressor", "params": [-12.0, 3.0] }])).unwrap();
+        s
+    }
+
+    /// `cargo test -p lovelace-daw --release --lib measure_ -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn measure_twelve_tracks_three_minutes() {
+        use std::time::Instant;
+        let s = twelve_tracks_three_minutes();
+        let mut cache = SongCache::default();
+        let begin = Instant::now();
+        let handles = std::sync::Mutex::new(Vec::new());
+        let load = cache
+            .prepare(&s, false, &std::env::temp_dir(), false, &mut |job| handles.lock().unwrap().push(std::thread::spawn(job)), Arc::new(|e| panic!("{e}")))
+            .unwrap();
+        let prepared = begin.elapsed();
+        let stems = load.stems.clone();
+        let mut player = LivePlayer::new();
+        player.load(load, &mut drop);
+        let mut buf = vec![0.0f32; 512 * 2];
+        while player.render(&mut buf, None, &mut drop).underrun {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let first_sound = begin.elapsed();
+        for h in handles.into_inner().unwrap() {
+            h.join().unwrap();
+        }
+        let rendered = begin.elapsed();
+        let frames = stems.iter().map(|s| s.frames().unwrap()).max().unwrap();
+        let song_secs = frames as f64 / 44100.0;
+
+        let mut player_cpu = std::time::Duration::ZERO;
+        let mut played = 0u64;
+        loop {
+            let t = Instant::now();
+            let r = player.render(&mut buf, None, &mut drop);
+            player_cpu += t.elapsed();
+            played += 512;
+            if r.ended || played > frames + 44100 {
+                break;
+            }
+        }
+        eprintln!("song length            {song_secs:.1} s, {} stems", stems.len());
+        eprintln!("prepare (emit + mixer) {:.0} ms", prepared.as_secs_f64() * 1000.0);
+        eprintln!("time to first sound    {:.0} ms", first_sound.as_secs_f64() * 1000.0);
+        eprintln!("all stems rendered     {:.1} s", rendered.as_secs_f64());
+        eprintln!("stem memory            {:.0} MB ({:?})", cache.memory_bytes() as f64 / 1048576.0, StemFormat::for_song(stems.len(), frames));
+        eprintln!("callback CPU           {:.2} % of real time", player_cpu.as_secs_f64() / song_secs * 100.0);
+    }
+}

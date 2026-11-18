@@ -4059,6 +4059,40 @@ impl VM {
             Ok(Value::Object(gc))
         });
 
+        // fader(level) — a gain stage. `level` is linear (1.0 is unity), a
+        // decibel literal (`fader(-3db)`), or a curve (`fader(line { … })`).
+        // On a track (`t |> fader(0.7)`) it is the level after the track's
+        // effects; in a `->` chain it scales the signal at that point.
+        self.define_native("fader", 1, |vm, args| {
+            use crate::stdlib::env::{CurveEnvelope, EnvCurve, LineEnvelope};
+            use crate::stdlib::mix::Fader;
+            let fader = match &args[0] {
+                Value::Decibel(db) => Fader::new(10f64.powf(db / 20.0) as f32),
+                Value::Signal(sid) => {
+                    let audio = vm.audio.as_ref().ok_or_else(|| RuntimeError::new("no audio engine"))?;
+                    let any = audio
+                        .graph
+                        .get_node(crate::audio::NodeId(sid.0))
+                        .and_then(|node| node.processor.as_any());
+                    let curve = any.and_then(|any| {
+                        any.downcast_ref::<CurveEnvelope>().cloned().or_else(|| {
+                            any.downcast_ref::<LineEnvelope>()
+                                .map(|line| CurveEnvelope::new(line.points().to_vec(), EnvCurve::Linear))
+                        })
+                    });
+                    Fader::with_curve(curve.ok_or_else(|| {
+                        RuntimeError::new("fader() takes a level, a dB value or a line { … } / curve { … } envelope")
+                    })?)
+                }
+                other => Fader::new(other.as_float().ok_or_else(|| {
+                    RuntimeError::new(format!("fader() takes a level such as 0.7 or -3db, got {}", other.type_name()))
+                })? as f32),
+            };
+            let audio = vm.audio.as_mut().ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(Box::new(fader));
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         self.define_native("volume", 1, |vm, args| {
             // PL-000019: when the level is a Signal (`volume(line { … })`
             // or `volume(curve { … })`), stash the breakpoints on the
@@ -4502,8 +4536,19 @@ impl VM {
             }
         }
         let track_id = self.audio.as_mut().unwrap().register_track(track_effect_processors);
+        if let Some(name) = track.name.as_deref() {
+            self.audio.as_mut().unwrap().name_track(track_id, name);
+        }
         let gain = self.master_gain_for_track(track.name.as_deref());
-        self.audio.as_mut().unwrap().set_track_volume(track_id, gain);
+        match &track.fader {
+            Some(fader) if fader.has_curve() => {
+                self.audio.as_mut().unwrap().set_track_fader(track_id, gain, fader.clone());
+            }
+            Some(fader) => {
+                self.audio.as_mut().unwrap().set_track_volume(track_id, gain * fader.level_at(0.0));
+            }
+            None => self.audio.as_mut().unwrap().set_track_volume(track_id, gain),
+        }
         let pan = track.pan.unwrap_or(0.0) as f32;
         self.audio.as_mut().unwrap().set_track_pan(track_id, pan);
 
@@ -5563,6 +5608,14 @@ impl VM {
                                 self.stack.push(left);
                             }
                         }
+                        // Track |> fader(…) — the track's level after its effects.
+                        (Value::Track(track), Value::Signal(sid))
+                            if self.fader_at(*sid).is_some() =>
+                        {
+                            let mut new_track = (**track).clone();
+                            new_track.fader = self.fader_at(*sid);
+                            self.stack.push(Value::Track(self.heap.alloc(new_track)));
+                        }
                         // Pattern |> Transform
                         (Value::Pattern(pattern), Value::Object(transform_obj)) => {
                             if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
@@ -5901,6 +5954,7 @@ impl VM {
                         pattern,
                         effects: None,
                         pan: None,
+                        fader: None,
                         waveform,
                         duration: None,
                     };
@@ -5925,6 +5979,7 @@ impl VM {
                         pattern,
                         effects: Some(effects),
                         pan: None,
+                        fader: None,
                         waveform,
                         duration: None,
                     };
@@ -7136,6 +7191,12 @@ impl VM {
     /// audio-rate evaluator. Returns `None` when the value isn't a Signal
     /// or doesn't point at a known envelope node, so callers can fall
     /// back to a static value.
+    /// The `Fader` behind a signal, when the signal is a `fader(…)` node.
+    fn fader_at(&self, sid: SignalId) -> Option<crate::stdlib::mix::Fader> {
+        let node = self.audio.as_ref()?.graph.get_node(crate::audio::NodeId(sid.0))?;
+        node.processor.as_any()?.downcast_ref::<crate::stdlib::mix::Fader>().cloned()
+    }
+
     fn extract_envelope_points(&self, value: &Value) -> Option<Vec<(f64, f64)>> {
         let sid = match value {
             Value::Signal(sid) => *sid,

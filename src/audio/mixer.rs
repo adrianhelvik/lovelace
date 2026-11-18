@@ -1,0 +1,462 @@
+//! The mixer: per-strip gain, pan, mute and solo in front of a compiled mix
+//! program (buses, sends, ducks, master mix, master FX).
+//!
+//! A *strip* is one DAW track. Its audio arrives as a stereo stem, rendered
+//! somewhere else with the track's instrument and insert FX at unity. The
+//! mixer scales and places each stem, injects it into the mix program through
+//! a [`StemInput`] node, and runs the program. Offline export and live playback
+//! drive the same [`Mixer::process`], so they mix by one rule.
+
+use super::graph::{NodeId, ProcessContext, Processor};
+use super::AudioEngine;
+use crate::stdlib::env::{CurveEnvelope, EnvCurve};
+
+/// Length of every gain and pan ramp: 10 ms at 44.1 kHz. Long enough to hide
+/// the step of a fader jump or a mute, short enough to feel immediate.
+pub const RAMP_FRAMES: usize = 441;
+
+/// A value that moves linearly to its target over a fixed number of frames.
+#[derive(Clone, Copy, Debug)]
+pub struct Ramp {
+    value: f32,
+    target: f32,
+    step: f32,
+    left: u32,
+}
+
+impl Ramp {
+    pub const fn new(value: f32) -> Self {
+        Self { value, target: value, step: 0.0, left: 0 }
+    }
+
+    /// Head for `target`, arriving after `frames` calls to [`Ramp::next`].
+    /// A new target mid-ramp starts a fresh ramp from the current value.
+    pub fn set_target(&mut self, target: f32, frames: u32) {
+        if target == self.target {
+            return;
+        }
+        self.target = target;
+        if frames == 0 {
+            self.value = target;
+            self.left = 0;
+        } else {
+            self.step = (target - self.value) / frames as f32;
+            self.left = frames;
+        }
+    }
+
+    /// Jump to `value` with no ramp.
+    pub fn snap(&mut self, value: f32) {
+        self.value = value;
+        self.target = value;
+        self.left = 0;
+    }
+
+    /// Advance one frame and return the value for it. At rest this is exactly
+    /// the target, so a unity ramp leaves samples bit-identical.
+    #[inline]
+    pub fn next(&mut self) -> f32 {
+        if self.left > 0 {
+            self.left -= 1;
+            self.value = if self.left == 0 { self.target } else { self.value + self.step };
+        }
+        self.value
+    }
+
+    pub fn value(&self) -> f32 {
+        self.value
+    }
+
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+}
+
+/// A parameter curve over song time, with the same interpolation as the
+/// language's `line { … }` and `curve("…") { … }` envelopes.
+#[derive(Clone)]
+pub struct Automation {
+    envelope: CurveEnvelope,
+}
+
+impl Automation {
+    /// `points` are `(seconds, value)` pairs. One easing applies to the whole
+    /// curve, as in the language.
+    pub fn new(points: Vec<(f64, f64)>, easing: EnvCurve) -> Self {
+        Self { envelope: CurveEnvelope::new(points, easing) }
+    }
+
+    pub fn value_at(&self, seconds: f64) -> f32 {
+        self.envelope.value_at(seconds) as f32
+    }
+}
+
+impl std::fmt::Debug for Automation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Automation")
+    }
+}
+
+/// What the user set on one strip.
+#[derive(Clone, Debug)]
+pub struct StripParams {
+    /// Linear gain after the track's FX. 1.0 is unity; above 1.0 boosts.
+    pub gain: f32,
+    /// -1.0 hard left, 0.0 centre, 1.0 hard right.
+    pub pan: f32,
+    pub mute: bool,
+    pub solo: bool,
+    /// Audible even while other strips are soloed.
+    pub solo_defeat: bool,
+    /// Replaces `gain` while present.
+    pub gain_automation: Option<Automation>,
+    /// Replaces `pan` while present.
+    pub pan_automation: Option<Automation>,
+}
+
+impl Default for StripParams {
+    fn default() -> Self {
+        Self {
+            gain: 1.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            solo_defeat: false,
+            gain_automation: None,
+            pan_automation: None,
+        }
+    }
+}
+
+/// What the user set on the master strip. Applied after the master FX.
+#[derive(Clone, Debug)]
+pub struct MasterParams {
+    pub gain: f32,
+    /// Balance: -1.0 keeps only the left channel, 1.0 only the right.
+    pub pan: f32,
+    pub mute: bool,
+    pub gain_automation: Option<Automation>,
+    pub pan_automation: Option<Automation>,
+}
+
+impl Default for MasterParams {
+    fn default() -> Self {
+        Self { gain: 1.0, pan: 0.0, mute: false, gain_automation: None, pan_automation: None }
+    }
+}
+
+/// Is a strip heard, given whether any strip is soloed?
+pub fn strip_audible(params: &StripParams, any_solo: bool) -> bool {
+    !params.mute && (!any_solo || params.solo || params.solo_defeat)
+}
+
+/// A stereo source fed from outside the graph. It stands in for a mix
+/// program's input track: [`Processor::inject`] receives one block of
+/// interleaved stereo, and the engine reads it back through the same
+/// `stereo_out` / `render_external_stereo` hooks a voice pool offers. So a
+/// stem reaches the master or a bus with its stereo image intact.
+pub struct StemInput {
+    left: Vec<f32>,
+    right: Vec<f32>,
+    /// True when the engine pulls this source before the graph pass (bus
+    /// routing). The in-graph output is then silent, like a voice pool's.
+    external: bool,
+}
+
+impl StemInput {
+    pub fn new(block_size: usize, external: bool) -> Self {
+        Self { left: vec![0.0; block_size], right: vec![0.0; block_size], external }
+    }
+}
+
+impl Processor for StemInput {
+    fn process(&mut self, _ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        if self.external {
+            output.fill(0.0);
+            return;
+        }
+        // The mono view other graph nodes see: (L + R)·√½, as a voice pool gives.
+        for (i, out) in output.iter_mut().enumerate() {
+            let l = self.left.get(i).copied().unwrap_or(0.0);
+            let r = self.right.get(i).copied().unwrap_or(0.0);
+            *out = (l + r) * std::f32::consts::FRAC_1_SQRT_2;
+        }
+    }
+
+    fn inject(&mut self, src: &[f32]) {
+        let frames = self.left.len();
+        for i in 0..frames {
+            self.left[i] = src.get(2 * i).copied().unwrap_or(0.0);
+            self.right[i] = src.get(2 * i + 1).copied().unwrap_or(0.0);
+        }
+    }
+
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+
+    fn reset(&mut self) {
+        self.left.fill(0.0);
+        self.right.fill(0.0);
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "StemInput"
+    }
+
+    fn active_count(&self) -> usize {
+        1
+    }
+
+    fn stereo_out(&self) -> Option<(&[f32], &[f32])> {
+        Some((&self.left, &self.right))
+    }
+
+    fn render_external_stereo(&mut self, _ctx: &ProcessContext) -> Option<(&[f32], &[f32])> {
+        Some((&self.left, &self.right))
+    }
+
+    fn set_external_render(&mut self, on: bool) {
+        self.external = on;
+    }
+}
+
+struct Strip {
+    /// `StemInput` nodes of every engine track that carries this strip. The
+    /// first receives the stem; the rest (extra voice lanes or sections of the
+    /// same DAW track) receive silence, so routing is kept and nothing doubles.
+    nodes: Vec<NodeId>,
+    params: StripParams,
+    /// out_l = a·mid + c·side, out_r = b·mid − c·side
+    a: Ramp,
+    b: Ramp,
+    c: Ramp,
+    peak: [f32; 2],
+}
+
+/// Per-strip gain, pan, mute and solo in front of a compiled mix program.
+pub struct Mixer {
+    engine: AudioEngine,
+    strips: Vec<Strip>,
+    master: MasterParams,
+    block: Vec<f32>,
+    silence: Vec<f32>,
+    started: bool,
+}
+
+impl Mixer {
+    /// Take over a compiled mix program. `inputs[i]` lists the `.lace` track
+    /// names that carry strip `i`. Each of those tracks must be a plain input:
+    /// a voice pool with no FX of its own.
+    pub fn new(mut engine: AudioEngine, inputs: &[Vec<String>]) -> Result<Self, String> {
+        engine.clear_timeline();
+        let block_size = engine.config.block_size;
+        let mut strips = Vec::with_capacity(inputs.len());
+        for names in inputs {
+            let mut nodes = Vec::new();
+            for name in names {
+                let tracks: Vec<(NodeId, bool)> = engine
+                    .tracks
+                    .iter()
+                    .filter(|t| t.name.as_deref() == Some(name.as_str()))
+                    .map(|t| match t.voice_node {
+                        Some(node) if t.track_output_node == Some(node) && t.effects.is_empty() => {
+                            Ok((node, !t.stereo_bus_inject.is_empty()))
+                        }
+                        _ => Err(format!("mix input `{name}` is not a plain input track")),
+                    })
+                    .collect::<Result<_, _>>()?;
+                if tracks.is_empty() {
+                    return Err(format!("mix program has no input track `{name}`"));
+                }
+                for (node, external) in tracks {
+                    let slot = engine
+                        .graph
+                        .get_node_mut(node)
+                        .ok_or_else(|| format!("mix input `{name}` lost its node"))?;
+                    slot.processor = Box::new(StemInput::new(block_size, external));
+                    nodes.push(node);
+                }
+            }
+            strips.push(Strip {
+                nodes,
+                params: StripParams::default(),
+                a: Ramp::new(std::f32::consts::FRAC_1_SQRT_2),
+                b: Ramp::new(std::f32::consts::FRAC_1_SQRT_2),
+                c: Ramp::new(1.0),
+                peak: [0.0; 2],
+            });
+        }
+        Ok(Self {
+            block: vec![0.0; block_size * 2],
+            silence: vec![0.0; block_size * 2],
+            strips,
+            master: MasterParams::default(),
+            started: false,
+            engine,
+        })
+    }
+
+    /// Frames per [`Mixer::process`] call.
+    pub fn block_frames(&self) -> usize {
+        self.engine.config.block_size
+    }
+
+    pub fn channels(&self) -> usize {
+        self.engine.config.channels
+    }
+
+    pub fn sample_rate(&self) -> f64 {
+        self.engine.config.sample_rate
+    }
+
+    pub fn strip_count(&self) -> usize {
+        self.strips.len()
+    }
+
+    /// The frame the next block starts at.
+    pub fn position(&self) -> u64 {
+        self.engine.time_samples
+    }
+
+    /// Move the mixer's clock. Automation follows; FX state (reverb tails,
+    /// compressor and duck envelopes) carries on.
+    pub fn seek(&mut self, frame: u64) {
+        self.engine.time_samples = frame;
+    }
+
+    pub fn set_strip(&mut self, index: usize, params: StripParams) {
+        if let Some(strip) = self.strips.get_mut(index) {
+            strip.params = params;
+        }
+    }
+
+    pub fn set_master(&mut self, params: MasterParams) {
+        self.master = params;
+    }
+
+    /// Peak level after the fader of each strip's last block, left and right.
+    pub fn strip_peaks(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
+        self.strips.iter().map(|s| s.peak)
+    }
+
+    /// Mix one block. `stems[i]` is strip `i`'s interleaved stereo audio for
+    /// this block (`block_frames() * 2` samples); a shorter slice is padded
+    /// with silence. `out` receives `block_frames() * channels()` samples.
+    pub fn process<S: AsRef<[f32]>>(&mut self, stems: &[S], out: &mut [f32]) {
+        let frames = self.block_frames();
+        let seconds = self.engine.time_samples as f64 / self.engine.config.sample_rate;
+        // The first block starts at the requested values instead of ramping
+        // up from unity, so a song that begins with a quiet fader is quiet.
+        let ramp = if self.started { RAMP_FRAMES as u32 } else { 0 };
+        self.started = true;
+
+        let any_solo = self.strips.iter().any(|s| s.params.solo);
+        for (index, strip) in self.strips.iter_mut().enumerate() {
+            let audible = strip_audible(&strip.params, any_solo);
+            let gain = if audible {
+                strip
+                    .params
+                    .gain_automation
+                    .as_ref()
+                    .map_or(strip.params.gain, |curve| curve.value_at(seconds))
+                    .max(0.0)
+            } else {
+                0.0
+            };
+            let pan = strip
+                .params
+                .pan_automation
+                .as_ref()
+                .map_or(strip.params.pan, |curve| curve.value_at(seconds));
+            let (cp_l, cp_r) = AudioEngine::constant_power_pan_gains(pan);
+            strip.a.set_target(gain * cp_l, ramp);
+            strip.b.set_target(gain * cp_r, ramp);
+            strip.c.set_target(gain, ramp);
+
+            let stem: &[f32] = stems.get(index).map_or(&[], |s| s.as_ref());
+            let mut peak = [0.0f32; 2];
+            for i in 0..frames {
+                let l = stem.get(2 * i).copied().unwrap_or(0.0);
+                let r = stem.get(2 * i + 1).copied().unwrap_or(0.0);
+                let mid = (l + r) * std::f32::consts::FRAC_1_SQRT_2;
+                let side = (l - r) * 0.5;
+                let (a, b, c) = (strip.a.next(), strip.b.next(), strip.c.next());
+                let out_l = a * mid + c * side;
+                let out_r = b * mid - c * side;
+                self.block[2 * i] = out_l;
+                self.block[2 * i + 1] = out_r;
+                peak[0] = peak[0].max(out_l.abs());
+                peak[1] = peak[1].max(out_r.abs());
+            }
+            strip.peak = peak;
+            for (n, &node) in strip.nodes.iter().enumerate() {
+                let src = if n == 0 { &self.block } else { &self.silence };
+                self.engine.graph.inject_audio(node, src);
+            }
+        }
+
+        let master_gain = if self.master.mute {
+            0.0
+        } else {
+            self.master
+                .gain_automation
+                .as_ref()
+                .map_or(self.master.gain, |curve| curve.value_at(seconds))
+                .max(0.0)
+        };
+        let master_pan = self
+            .master
+            .pan_automation
+            .as_ref()
+            .map_or(self.master.pan, |curve| curve.value_at(seconds));
+        let (bal_l, bal_r) = AudioEngine::stereo_balance_gains(master_pan);
+        if ramp == 0 {
+            self.engine.master_out[0].snap(master_gain * bal_l);
+            self.engine.master_out[1].snap(master_gain * bal_r);
+        } else {
+            self.engine.set_master_output_gain(master_gain * bal_l, master_gain * bal_r);
+        }
+
+        self.engine.process(out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ramp_reaches_target_in_exactly_its_length() {
+        let mut ramp = Ramp::new(1.0);
+        ramp.set_target(0.0, 4);
+        let values: Vec<f32> = (0..6).map(|_| ramp.next()).collect();
+        assert_eq!(values, vec![0.75, 0.5, 0.25, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn ramp_retarget_continues_from_the_current_value() {
+        let mut ramp = Ramp::new(0.0);
+        ramp.set_target(1.0, 10);
+        for _ in 0..5 {
+            ramp.next();
+        }
+        ramp.set_target(0.0, 10);
+        let first = ramp.next();
+        assert!((first - 0.45).abs() < 1e-6, "got {first}");
+    }
+
+    #[test]
+    fn solo_defeat_stays_audible_and_mute_always_wins() {
+        let plain = StripParams::default();
+        let soloed = StripParams { solo: true, ..StripParams::default() };
+        let defeat = StripParams { solo_defeat: true, ..StripParams::default() };
+        let muted_defeat = StripParams { solo_defeat: true, mute: true, ..StripParams::default() };
+        let muted_solo = StripParams { solo: true, mute: true, ..StripParams::default() };
+
+        assert!(strip_audible(&plain, false));
+        assert!(!strip_audible(&plain, true));
+        assert!(strip_audible(&soloed, true));
+        assert!(strip_audible(&defeat, true));
+        assert!(!strip_audible(&muted_defeat, true));
+        assert!(!strip_audible(&muted_solo, true));
+    }
+}

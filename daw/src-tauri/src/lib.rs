@@ -1,6 +1,8 @@
 mod audio;
 mod lace_import;
+mod live;
 mod midi;
+mod mixdown;
 mod midi_input;
 mod monitor;
 mod plugins;
@@ -20,7 +22,7 @@ use recording::{
     InputDeviceInfo, InputMeter, RecordCheckpoint, RecordInfo, RecordResult, Recorder,
 };
 use serde::Serialize;
-use session::{Session, Track};
+use session::Session;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -141,140 +143,63 @@ fn read_wav_peaks(path: String, buckets: u32) -> Result<WavPeaks, String> {
     Ok(WavPeaks { left, right })
 }
 
-/// Length of one streaming-playback chunk, in seconds (sprint 582). The song is
-/// rendered progressively in chunks of this size on a background thread; the
-/// first chunk starts playback as soon as it is ready (~a couple hundred ms even
-/// for a multi-minute song), and later chunks are appended to the growing buffer
-/// with no seam. Small enough for a low time-to-first-sound, large enough to keep
-/// the render frontier comfortably ahead of the playhead.
-const STREAM_CHUNK_SECS: f64 = 2.0;
-
-/// (Re-)render the session and start playback — **streaming** (sprint 582).
+/// Play the session from the current playhead, mixed live from stems.
 ///
-/// Playback used to block on a full-song render before the first sample was
-/// heard (12 s for a dense sketch). Now the render runs progressively on a
-/// background thread: the first `STREAM_CHUNK_SECS` of audio start playing almost
-/// immediately, and the rest is appended as it renders. Because the whole thing
-/// is one continuous engine render, the streamed buffer is bit-identical to a
-/// one-shot full render — no seam between chunks. The engine resumes from the
-/// current playhead (clamped), so pause→edit→play continues in place. The
-/// frontend uses `transport_resume` for the cheap path when nothing changed.
+/// Each track renders alone into a stem on a background thread; the audio
+/// callback mixes them through the session's mixer, so fader, pan, mute, solo
+/// and master moves are heard while playing (`transport_set_mix`). Stems and
+/// the mix program are cached by their `.lace` text: Play after a mixer-only
+/// edit renders nothing, and an edit to one track re-renders only that track.
+/// Playback starts as soon as every stem has rendered past the playhead.
 #[tauri::command]
-fn transport_play(
+async fn transport_play(
     mut session: Session,
     metronome: bool,
-    engine: State<'_, AudioEngine>,
     app: AppHandle,
 ) -> Result<(), String> {
     apply_plugin_imports(&mut session);
-    let lace = if metronome {
-        session.to_lace_with_metronome()
-    } else {
-        session.to_lace()
-    }
-    .map_err(|e| e.to_string())?;
-    let duration_secs = estimate_duration_seconds(&session);
-
-    // Begin a new streaming epoch (cancels any in-flight fill) and hand the
-    // resulting handle to a background thread that renders + pushes chunks.
-    let handle = engine.begin_stream()?;
-    std::thread::spawn(move || {
-        stream_render(handle, lace, duration_secs, app);
-    });
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = app.state::<AudioEngine>();
+        engine.play_song(&session, metronome, false, report_render_error(&app))
+    })
+    .await
+    .map_err(|e| format!("play: {e}"))?
 }
 
-/// Render `lace` progressively and push playback-sized chunks into `handle` as
-/// they are produced (sprint 582). Runs on a background thread. Polls
-/// `handle.is_current()` between blocks so a superseding play/stop/swap cancels
-/// it promptly. Emits `transport://error` on failure.
-fn stream_render(
-    handle: audio::StreamHandle,
-    lace: String,
-    duration_secs: f64,
-    app: AppHandle,
-) {
-    use audio::{ChunkAccumulator, ChunkSink};
-    let chunk_samples =
-        (STREAM_CHUNK_SECS * SAMPLE_RATE as f64) as usize * CHANNELS as usize;
-    let mut acc = ChunkAccumulator::new(chunk_samples);
-    let cfg = lovelace::RenderConfig {
-        sample_rate: SAMPLE_RATE as f64,
-        duration_seconds: duration_secs,
-        channels: CHANNELS as usize,
-        rng_seed: None,
-    };
-    let render = lovelace::render_to_blocks_with_base(
-        &lace,
-        plugins::plugins_dir(),
-        &cfg,
-        true,
-        |block| { acc.push(block, &handle)
-        }
-    );
-    match render {
-        Ok(()) => {
-            // Flush the remainder and mark the fill complete (a no-op if this
-            // stream was superseded — the newer stream owns the engine now).
-            acc.finish(&handle);
-        }
-        Err(e) => {
-            if handle.is_current() {
-                let _ = handle.end();
-                let _ = app.emit("transport://error", format!("render: {e}"));
-            }
-        }
-    }
+/// A stem that fails to compile is reported here and plays as silence.
+fn report_render_error(app: &AppHandle) -> live::Report {
+    let app = app.clone();
+    Arc::new(move |message: String| {
+        let _ = app.emit("transport://error", format!("render: {message}"));
+    })
 }
 
-/// Live re-render + seamless hot-swap while the transport keeps playing.
-///
-/// Called (debounced) by the frontend whenever the session changes during a
-/// looped playback so edits become audible on the next pass without touching the
-/// transport. To keep this cheap enough to run on every edit, only the loop
-/// window is rendered: `end_beat` caps the render (no scheduled-song tail), and
-/// because renders always start at t=0 at a fixed tempo, the resulting buffer
-/// shares absolute sample coordinates with the full-song render already playing —
-/// so the loop region and playhead map by identity. The render runs on a
-/// blocking thread so the UI stays responsive; the engine crossfades the swap.
+/// Bring an edit into the song while it keeps playing. Only tracks whose
+/// content changed re-render; each keeps playing its old stem until the new one
+/// reaches the playhead, then crossfades. `end_beat` is accepted for older
+/// callers and not needed.
 #[tauri::command]
 async fn transport_swap(
     mut session: Session,
     metronome: bool,
     end_beat: f64,
-    engine: State<'_, AudioEngine>,
+    app: AppHandle,
 ) -> Result<(), String> {
+    let _ = end_beat;
     apply_plugin_imports(&mut session);
-    let lace = if metronome {
-        session.to_lace_with_metronome()
-    } else {
-        session.to_lace()
-    }
-    .map_err(|e| e.to_string())?;
-    // Cap the render at the loop end plus a small tail for envelope releases,
-    // falling back to the full estimated duration when no valid loop end is given.
-    let bpm = session.bpm.max(1.0);
-    let cap_secs = if end_beat.is_finite() && end_beat > 0.0 {
-        end_beat * 60.0 / bpm + 0.25
-    } else {
-        estimate_duration_seconds(&session)
-    };
-    let samples = tauri::async_runtime::spawn_blocking(move || {
-        lovelace::render_to_samples_with_base_capped(
-            &lace,
-            plugins::plugins_dir(),
-            &lovelace::RenderConfig {
-                sample_rate: SAMPLE_RATE as f64,
-                duration_seconds: cap_secs,
-                channels: CHANNELS as usize,
-                rng_seed: None,
-            },
-        )
-        .map_err(|e| format!("swap render: {e}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = app.state::<AudioEngine>();
+        engine.play_song(&session, metronome, true, report_render_error(&app))
     })
     .await
-    .map_err(|e| format!("swap join: {e}"))??;
-    engine.swap_buffer(samples, SAMPLE_RATE, CHANNELS)
+    .map_err(|e| format!("swap: {e}"))?
+}
+
+/// Apply fader, pan, mute, solo and master settings to the playing song.
+/// Takes only the mixer fields of the session, so a fader drag stays cheap.
+#[tauri::command]
+fn transport_set_mix(mix: mixdown::MixView, engine: State<'_, AudioEngine>) -> Result<(), String> {
+    engine.set_mix(&mix)
 }
 
 /// Resume paused playback without re-rendering. The frontend calls this only
@@ -552,11 +477,11 @@ async fn audition_lace(path: String, engine: State<'_, AudioEngine>) -> Result<(
     engine.load_and_play(samples, SAMPLE_RATE, CHANNELS)
 }
 
-/// Render the session to a WAV file. When `start_beat`/`end_beat` describe a
-/// valid range (`end_beat > start_beat >= 0`, both finite) only those bars are
-/// written — the whole song is still rendered, then sliced, so the audio inside
-/// the region is bit-for-bit what playback produces. Pass `0.0`/`0.0` (or any
-/// empty/negative range) to bounce the whole song.
+/// Render the session to a WAV file through the mixer, as playback hears it.
+/// When `start_beat`/`end_beat` describe a valid range (`end_beat > start_beat
+/// >= 0`, both finite) only those bars are written — the whole song is still
+/// rendered, then sliced, so the audio inside the region is bit-for-bit the
+/// same. Pass `0.0`/`0.0` (or any empty/negative range) for the whole song.
 #[tauri::command]
 fn bounce_session(
     mut session: Session,
@@ -565,20 +490,11 @@ fn bounce_session(
     end_beat: f64,
 ) -> Result<(), String> {
     apply_plugin_imports(&mut session);
-    let lace = session.to_lace().map_err(|e| e.to_string())?;
-    let duration = estimate_duration_seconds(&session);
-    let cfg = lovelace::RenderConfig {
-        sample_rate: SAMPLE_RATE as f64,
-        duration_seconds: duration,
-        channels: CHANNELS as usize,
-        rng_seed: None,
-    };
     let region = end_beat.is_finite()
         && start_beat.is_finite()
         && start_beat >= 0.0
         && end_beat > start_beat;
-    // Render through the plugins base so any `import`ed plugin packages resolve.
-    let samples = lovelace::render_to_samples_with_base(&lace, plugins::plugins_dir(), &cfg)
+    let samples = mixdown::render_mix(&session, &plugins::plugins_dir(), None)
         .map_err(|e| format!("bounce: {e}"))?;
     if !region {
         return lovelace::write_wav(&path, &samples, SAMPLE_RATE, CHANNELS)
@@ -593,29 +509,17 @@ fn bounce_session(
     Ok(())
 }
 
-/// Render every (non-folder) track on its own to a separate WAV in `dir`,
-/// named after the track. Each stem has the track's own volume / pan / transpose
-/// / fx / swing and the master volume applied, but ignores mute / solo (so you
-/// always get audio) and the track's parent folder. Returns the written paths.
+/// Render every (non-folder) track to a separate WAV in `dir`, named after the
+/// track. Each stem is that track alone through the mixer: its fader, pan,
+/// sends, the buses it feeds and the master chain. Its own mute and solo are
+/// ignored, so every stem has audio. Returns the written paths.
 #[tauri::command]
-fn export_stems(session: Session, dir: String) -> Result<Vec<String>, String> {
+fn export_stems(mut session: Session, dir: String) -> Result<Vec<String>, String> {
+    apply_plugin_imports(&mut session);
     let dir = std::path::PathBuf::from(dir);
     let mut written = Vec::new();
     let mut used_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for track in session.tracks.iter().filter(|t| !t.is_group) {
-        // Isolate this track; clear mute/solo so the stem always renders.
-        let mut t = track.clone();
-        t.muted = false;
-        t.solo = false;
-        t.group_id = None;
-        let mut stem = Session {
-            tracks: vec![t],
-            ..session.clone()
-        };
-        apply_plugin_imports(&mut stem);
-        let lace = stem.to_lace().map_err(|e| e.to_string())?;
-        // All stems share the full song's length so they line up on import.
-        let duration = estimate_duration_seconds(&session);
         // De-dup / sanitise the file name.
         let mut base: String = track
             .name
@@ -634,132 +538,13 @@ fn export_stems(session: Session, dir: String) -> Result<Vec<String>, String> {
             n += 1;
         }
         let path = dir.join(format!("{name}.wav"));
-        let samples = lovelace::render_to_samples_with_base(
-            &lace,
-            plugins::plugins_dir(),
-            &lovelace::RenderConfig {
-                sample_rate: SAMPLE_RATE as f64,
-                duration_seconds: duration,
-                channels: CHANNELS as usize,
-                rng_seed: None,
-            },
-        )
-        .map_err(|e| format!("stem {name}: {e}"))?;
+        let samples = mixdown::render_mix(&session, &plugins::plugins_dir(), Some(track.id))
+            .map_err(|e| format!("stem {name}: {e}"))?;
         lovelace::write_wav(&path, &samples, SAMPLE_RATE, CHANNELS)
             .map_err(|e| format!("stem {name}: {e}"))?;
         written.push(path.to_string_lossy().into_owned());
     }
     Ok(written)
-}
-
-/// One track's playback level envelope: the peak amplitude (linear, mono =
-/// max of L/R) of that track's isolated stem, bucketed at [`METER_HZ`] over the
-/// whole song's length. The frontend reads `peaks[floor(positionSeconds *
-/// METER_HZ)]` to animate the mixer strip meter in sync with the playhead.
-#[derive(Debug, Clone, Serialize)]
-pub struct TrackLevels {
-    pub track_id: u32,
-    pub peaks: Vec<f32>,
-}
-
-/// How many level buckets per second the envelope carries. Matches the
-/// `transport://position` event rate so each bucket lines up with one frame of
-/// playhead motion.
-const METER_HZ: usize = 30;
-
-/// Render each (non-folder) track in isolation and return a per-track peak
-/// envelope (see [`TrackLevels`]). Inaudible tracks (muted, in a muted folder,
-/// or not soloed while something else is) get an all-zero envelope without a
-/// render. The work runs on a blocking thread so the UI stays responsive.
-#[tauri::command]
-async fn analyze_levels(session: Session) -> Result<Vec<TrackLevels>, String> {
-    tauri::async_runtime::spawn_blocking(move || analyze_levels_impl(&session))
-        .await
-        .map_err(|e| format!("analyze: {e}"))?
-}
-
-fn analyze_levels_impl(session: &Session) -> Result<Vec<TrackLevels>, String> {
-    let duration = estimate_duration_seconds(session);
-    let total_frames = (duration * SAMPLE_RATE as f64).ceil() as usize;
-    let bucket = (SAMPLE_RATE as usize / METER_HZ).max(1);
-    let n_buckets = total_frames.div_ceil(bucket).max(1);
-    let ch = CHANNELS as usize;
-
-    // Audibility — mirrors `Session::emit`'s `track_active`: solo overrides
-    // mute; a member of a soloed folder counts as soloed, a member of a muted
-    // folder counts as muted.
-    let groups: std::collections::HashMap<u32, &Track> =
-        session.tracks.iter().filter(|t| t.is_group).map(|t| (t.id, t)).collect();
-    let group_of = |t: &Track| -> Option<&Track> { t.group_id.and_then(|gid| groups.get(&gid).copied()) };
-    let any_solo = session.tracks.iter().any(|t| t.solo);
-    let audible = |t: &Track| -> bool {
-        let g = group_of(t);
-        if any_solo {
-            t.solo || g.is_some_and(|g| g.solo)
-        } else {
-            !t.muted && !g.is_some_and(|g| g.muted)
-        }
-    };
-
-    let mut out = Vec::new();
-    for track in session.tracks.iter().filter(|t| !t.is_group) {
-        if !audible(track) {
-            out.push(TrackLevels { track_id: track.id, peaks: vec![0.0; n_buckets] });
-            continue;
-        }
-        // Isolated stem: this track plus its parent folder (if any), with
-        // mute/solo cleared so it always renders — keeping the folder in the
-        // session means its volume (static or automated) still folds in.
-        let mut t = track.clone();
-        t.muted = false;
-        t.solo = false;
-        let mut tracks = vec![t];
-        if let Some(g) = group_of(track) {
-            let mut g = g.clone();
-            g.muted = false;
-            g.solo = false;
-            tracks.push(g);
-        }
-        let mut stem = Session { tracks, ..session.clone() };
-        // Bus/duck routing references other tracks by ident; a solo stem doesn't
-        // contain them. Ducks are cross-track by nature — irrelevant to (and
-        // wrong for) an isolated level render — so drop them. Buses stay (the
-        // master mix-matrix may sum them by name) but their inputs are filtered
-        // to tracks actually present; a verbatim-source bus flips to synthesized
-        // emit, since its source would re-emit the now-dangling idents.
-        stem.ducks.clear();
-        let present: std::collections::HashSet<u32> = stem.tracks.iter().map(|t| t.id).collect();
-        for bus in &mut stem.buses {
-            let before = bus.inputs.len();
-            bus.inputs.retain(|id| present.contains(id));
-            if bus.inputs.len() != before && bus.source.is_some() {
-                bus.modified = true;
-            }
-        }
-        apply_plugin_imports(&mut stem);
-        let lace = stem.to_lace().map_err(|e| e.to_string())?;
-        let samples = lovelace::render_to_samples_with_base(
-            &lace,
-            plugins::plugins_dir(),
-            &lovelace::RenderConfig {
-                sample_rate: SAMPLE_RATE as f64,
-                duration_seconds: duration,
-                channels: ch,
-                rng_seed: None,
-            },
-        )
-        .map_err(|e| format!("analyze {}: {e}", track.name))?;
-        let mut peaks = vec![0.0f32; n_buckets];
-        for (i, frame) in samples.chunks_exact(ch).enumerate() {
-            let b = (i / bucket).min(n_buckets - 1);
-            let p = frame.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
-            if p > peaks[b] {
-                peaks[b] = p;
-            }
-        }
-        out.push(TrackLevels { track_id: track.id, peaks });
-    }
-    Ok(out)
 }
 
 fn estimate_duration_seconds(session: &Session) -> f64 {
@@ -991,6 +776,7 @@ pub fn run() {
             read_wav_peaks,
             transport_play,
             transport_swap,
+            transport_set_mix,
             transport_resume,
             transport_pause,
             transport_stop,
@@ -1004,7 +790,6 @@ pub fn run() {
             preview_dispose,
             bounce_session,
             export_stems,
-            analyze_levels,
             export_midi,
             import_midi,
             audition_lace,
@@ -1138,39 +923,6 @@ mod tests {
         assert!(error.contains("parse errors"), "unexpected error: {error}");
     }
 
-    #[test]
-    fn analyze_levels_one_envelope_per_non_group_track() {
-        let session = default_session();
-        let n_tracks = session.tracks.iter().filter(|t| !t.is_group).count();
-        let levels = analyze_levels_impl(&session).expect("analyze");
-        assert_eq!(levels.len(), n_tracks);
-        // Every envelope has the same length (covers the whole song).
-        let len = levels[0].peaks.len();
-        assert!(len > 0);
-        assert!(levels.iter().all(|l| l.peaks.len() == len));
-        // The default project has audible notes, so at least one bucket of at
-        // least one track is non-silent.
-        assert!(levels.iter().any(|l| l.peaks.iter().any(|&p| p > 1e-4)));
-    }
-
-    #[test]
-    fn analyze_levels_muted_track_is_all_zero() {
-        let mut session = default_session();
-        // Mute the first non-group track; its envelope should be flat zero
-        // while the others still carry signal.
-        let muted_id = {
-            let t = session.tracks.iter_mut().find(|t| !t.is_group).unwrap();
-            t.muted = true;
-            t.id
-        };
-        let levels = analyze_levels_impl(&session).expect("analyze");
-        let muted = levels.iter().find(|l| l.track_id == muted_id).unwrap();
-        assert!(muted.peaks.iter().all(|&p| p == 0.0));
-    }
-
-    /// The waveform a DAW audio clip draws comes from `read_wav_peaks`. Verify
-    /// it reflects a known envelope: a WAV that is loud in its first half and
-    /// silent in its second must produce high early buckets and ~0 late ones.
     #[test]
     fn read_wav_peaks_tracks_the_envelope() {
         let sr = 44100u32;
