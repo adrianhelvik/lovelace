@@ -13,9 +13,10 @@ import {
 
 import type { Clip, Note, Session } from "../types";
 import { copyNotes, pasteNotes } from "../clipboard";
-import { CHORDS, chordByName, chordIsActive, identifyChord } from "../chords";
+import { CHORD_OFF, CHORDS, chordByName, chordIsActive, identifyChord } from "../chords";
 import { ARP_DIRECTIONS, ARP_GATES, ARP_RATES, arpeggiate, type ArpDirection } from "../arp";
 import {
+  CHROMATIC,
   PITCH_CLASS_NAMES,
   SCALES,
   isInScale,
@@ -29,7 +30,7 @@ import PianoKeys, { isBlackKey, midiToName } from "./PianoKeys";
 import Playhead from "./Playhead";
 import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, openContextMenu } from "../contextMenu";
-import { createTrackPreview } from "../preview";
+import { createTrackPreview, type VoiceParams } from "../preview";
 import { createNoteMotionBrush, type NoteMotionBrushPreview, type NoteMotionKind } from "./createNoteMotionBrush";
 import DecimalInput from "./DecimalInput";
 import {
@@ -71,7 +72,15 @@ import { createPianoRowLayout } from "../pianoRowLayout";
 import NoteMotionControls from "./NoteMotionControls";
 import { defaultNoteEditScope, resolveNoteEditTarget, type NoteEditScope } from "../noteEditTarget";
 import NoteGestureDock from "./NoteGestureDock";
-import { applyNoteGesture, gestureClickTargets, gestureDropTargets, NOTE_GESTURE_MIME, type NoteGesture } from "../noteGesture";
+import {
+  addNoteGesture,
+  allHaveNoteGesture,
+  gestureClickTargets,
+  gestureDropTargets,
+  NOTE_GESTURE_MIME,
+  toggleNoteGesture,
+  type NoteGesture,
+} from "../noteGesture";
 import UiIcon from "./UiIcon";
 import type { Command } from "./CommandPalette";
 import {
@@ -96,8 +105,17 @@ const HEADER_HEIGHT = 36;
 const RULER_HEIGHT = 28;
 const VELOCITY_STRIP_HEIGHT = 96;
 const VELOCITY_BAR_WIDTH = 8;
-const MIN_PITCH = 36; // C2
-const MAX_PITCH = 96; // C7
+const MIN_PITCH = 12; // C0
+const MAX_PITCH = 108; // C8
+const inPitchRange = (pitch: number) => pitch >= MIN_PITCH && pitch <= MAX_PITCH;
+
+/** Tell the user that `count` notes were left out because they fell outside
+ *  the rows of the roll. */
+function warnOutsidePitchRange(count: number) {
+  if (count === 0) return;
+  const what = count === 1 ? "1 note" : `${count} notes`;
+  showToast(`${what} did not fit between ${midiToName(MIN_PITCH)} and ${midiToName(MAX_PITCH)}.`, "warn");
+}
 
 /** GM percussion-channel mapping for the "drum view" lane labels. Pitches are
  *  the standard MIDI drum kit (channel 10): kick at 36, snare at 38, hats at
@@ -355,8 +373,8 @@ export default function PianoRoll(props: Props): JSX.Element {
   const playingIndices = () => playingNotes().indices;
 
   /** Pitches a fresh click should add: just `[snapPitch(p)]`, or the whole
-   *  chord rooted there when chord mode is on. Out-of-range / duplicate
-   *  pitches are dropped. */
+   *  chord rooted there when chord mode is on. Duplicates are dropped. A
+   *  chord tone can fall outside the roll's range. */
   const stampPitches = (clickedPitch: number): number[] => {
     const c = chord();
     // Diatonic stamp: stack in-scale thirds on the clicked degree so the chord
@@ -368,7 +386,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     const seen = new Set<number>();
     const out: number[] = [];
     for (const p of raw) {
-      if (p < MIN_PITCH || p > MAX_PITCH || seen.has(p)) continue;
+      if (seen.has(p)) continue;
       seen.add(p);
       out.push(p);
     }
@@ -539,6 +557,9 @@ export default function PianoRoll(props: Props): JSX.Element {
       return;
     }
     knownNotes = notes;
+    // A drag keeps the note indices from its press. After an outside change
+    // they point at other notes.
+    cancelNoteGestures();
     clearSelection();
     setNoteInspector(null);
     setNoteGestureLane(null);
@@ -681,6 +702,18 @@ export default function PianoRoll(props: Props): JSX.Element {
       preview.setTrack(props.session, props.trackId);
     }
   });
+  /** Sound `active` at the pitch playback gives each note: the clip transpose
+   *  moves every note of the clip. */
+  function soundNotes(active: ReadonlyMap<number, VoiceParams>) {
+    const shift = clipTranspose();
+    if (shift === 0) {
+      preview.setSounding(active);
+      return;
+    }
+    const shifted = new Map<number, VoiceParams>();
+    for (const [pitch, voice] of active) shifted.set(Math.max(0, Math.min(127, pitch + shift)), voice);
+    preview.setSounding(shifted);
+  }
   // While scrubbing: the cursor's beat position (drives the scrub line) and the
   // indices of notes currently under it (drives the sounding-note highlight).
   const [scrubBeat, setScrubBeat] = createSignal<number | null>(null);
@@ -716,7 +749,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     setScrubBeat(clamped);
     const { indices, active } = notesAtBeat(clamped);
     setScrubIndices(indices);
-    preview.setSounding(active);
+    soundNotes(active);
   }
   /** End a scrub: silence every preview voice and clear the highlight. */
   function endScrub() {
@@ -750,7 +783,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   // window pointer-up ends the audition wherever the release lands.
   let keyAuditioning = false;
   function auditionKey(pitch: number) {
-    preview.setSounding(new Map([[pitch, 0.9]]));
+    soundNotes(new Map([[pitch, 0.9]]));
   }
   function onKeyPress(pitch: number) {
     keyAuditioning = true;
@@ -781,7 +814,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   function reconcileLive() {
     const active = new Map<number, number>(liveSustained);
     for (const [p, v] of liveHeld) active.set(p, v);
-    preview.setSounding(active);
+    soundNotes(active);
   }
 
   const [stepEntry, setStepEntry] = createSignal(false);
@@ -856,7 +889,9 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (liveSustained.delete(pitch) || liveHeld.has(pitch)) liveHeld.delete(pitch);
     liveHeld.set(pitch, velocity);
     reconcileLive();
-    if (stepEntry()) writeStepped(pitch, velocity);
+    if (!stepEntry()) return;
+    if (inPitchRange(pitch)) writeStepped(pitch, velocity);
+    else warnOutsidePitchRange(1);
   }
   function voiceOff(pitch: number) {
     const v = liveHeld.get(pitch);
@@ -1114,20 +1149,15 @@ export default function PianoRoll(props: Props): JSX.Element {
     const el = gridRef;
     if (!el) return;
     let lastScale = 1;
-    let gestureNote: number | null = null;
     const onStart = (e: Event) => {
       lastScale = 1;
-      const point = e as Event & { clientX?: number; clientY?: number };
-      const hit = el.ownerDocument.elementFromPoint(point.clientX ?? 0, point.clientY ?? 0)?.closest<HTMLElement>("[data-note-index]");
-      gestureNote = hit ? Number(hit.dataset.noteIndex) : detailNoteIndex();
       e.preventDefault();
     };
     const onChange = (e: Event) => {
       e.preventDefault();
       const g = e as Event & { scale?: number; clientX?: number };
       if (typeof g.scale !== "number" || g.scale <= 0) return;
-      if (gestureNote != null) zoomIntoNote(gestureNote, Math.log(g.scale / lastScale) * 2);
-      else zoomBy(g.scale / lastScale, g.clientX ?? 0);
+      zoomBy(g.scale / lastScale, g.clientX ?? 0);
       lastScale = g.scale;
     };
     el.addEventListener("gesturestart", onStart);
@@ -1173,26 +1203,30 @@ export default function PianoRoll(props: Props): JSX.Element {
     }));
   }
 
-  function applyGesture(gesture: NoteGesture, indices: ReadonlySet<number>) {
-    if (indices.size === 0) return;
+  /** The notes a dock button click acts on: the selection, or every note. */
+  const gestureTargets = () => gestureClickTargets(selection(), props.clip.notes.length);
+
+  /** The dock's words for {@link gestureTargets}. */
+  const gestureTargetLabel = () => {
+    const selected = selection().size;
+    if (selected > 0) return selected === 1 ? "1 note selected" : `${selected} notes selected`;
+    const count = props.clip.notes.length;
+    return count === 1 ? "1 note" : `All ${count} notes`;
+  };
+
+  function toggleGestureOnTargets(gesture: NoteGesture) {
+    const targets = gestureTargets();
+    if (targets.size === 0) return;
+    props.onBeginNoteEdit?.();
+    commitNotes(toggleNoteGesture(props.clip.notes, targets, gesture));
+  }
+
+  function addGestureByDrop(gesture: NoteGesture, droppedIndex: number) {
+    const targets = gestureDropTargets(selection(), droppedIndex);
     props.onBeginNoteEdit?.();
     commitNotes(props.clip.notes.map((note, index) =>
-      indices.has(index) ? applyNoteGesture(note, gesture) : note,
+      targets.has(index) ? addNoteGesture(note, gesture) : note,
     ));
-  }
-
-  function applyGestureClick(gesture: NoteGesture) {
-    const scope = defaultNoteEditScope(selection());
-    const targets = gestureClickTargets(selection(), props.clip.notes.length);
-    applyGesture(gesture, targets);
-    setSelection(new Set(targets));
-    setNoteEditScope(scope);
-    focusNote([...targets][0] ?? 0, gesture === "rise" || gesture === "fall" ? "bend" : gesture, scope);
-  }
-
-  function applyGestureDrop(gesture: NoteGesture, droppedIndex: number) {
-    applyGesture(gesture, gestureDropTargets(selection(), droppedIndex));
-    focusNote(droppedIndex, gesture === "rise" || gesture === "fall" ? "bend" : gesture);
   }
 
   function noteIndexAtPoint(clientX: number, clientY: number): number | null {
@@ -1211,7 +1245,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   function dropGestureAt(gesture: NoteGesture, clientX: number, clientY: number) {
     const index = noteIndexAtPoint(clientX, clientY);
     setGestureHoverIndex(null);
-    if (index !== null) applyGestureDrop(gesture, index);
+    if (index !== null) addGestureByDrop(gesture, index);
   }
 
   const INSTRUMENT_MIME = "application/x-lovelace-instrument";
@@ -1309,7 +1343,9 @@ export default function PianoRoll(props: Props): JSX.Element {
       ? fallbackNoteLength(gridDenom())
       : inheritedNoteLength(lastLength(), gridDenom());
     const velocity = inheritedNoteVelocity(lastVelocity());
-    const pitches = stampPitches(pitch);
+    const stamped = stampPitches(pitch);
+    const pitches = stamped.filter(inPitchRange);
+    warnOutsidePitchRange(stamped.length - pitches.length);
     if (pitches.length === 0) return;
     const base = props.clip.notes.length;
     const added: Note[] = pitches.map((p) => ({
@@ -1323,7 +1359,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     setSelection(new Set<number>(newIndices));
     // Audition what was just placed (the whole chord in chord mode). The voices
     // hold while the new selection is dragged and release on pointer-up.
-    preview.setSounding(new Map(added.map((n) => [n.pitch, { velocity: n.velocity, pan: n.attributes?.pan ?? 0 }])));
+    soundNotes(new Map(added.map((n) => [n.pitch, { velocity: n.velocity, pan: n.attributes?.pan ?? 0 }])));
     setDrag({
       kind: "move",
       origins: added.map((n, k) => ({
@@ -1592,7 +1628,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       const moved = notes[d.anchorIndex];
       if (moved && moved.pitch !== d.lastPreviewPitch) {
         d.lastPreviewPitch = moved.pitch;
-        preview.setSounding(new Map([[moved.pitch, { velocity: moved.velocity, pan: moved.attributes?.pan ?? 0 }]]));
+        soundNotes(new Map([[moved.pitch, { velocity: moved.velocity, pan: moved.attributes?.pan ?? 0 }]]));
       }
     } else if (d.kind === "resize") {
       const dx = (e.clientX - d.pointerStartX) * beatsPerPx;
@@ -1662,6 +1698,15 @@ export default function PianoRoll(props: Props): JSX.Element {
     } else if (d.kind === "erase") {
       eraseAt(e);
     }
+  }
+
+  /** Stop the active drag and the motion brush without applying any more of
+   *  them. The notes they were editing stay as they are. */
+  function cancelNoteGestures() {
+    motionBrushController.cancel();
+    if (!drag()) return;
+    onPointerUp();
+    closePointerUndoStep();
   }
 
   function onPointerUp() {
@@ -1809,21 +1854,6 @@ export default function PianoRoll(props: Props): JSX.Element {
     animateDetailZoom(1);
   }
 
-  function zoomIntoNote(index: number, delta: number) {
-    if (!props.clip.notes[index]) return;
-    if (detailNoteIndex() !== index) {
-      if (delta <= 0) return;
-      const oldTop = pitchToY(props.clip.notes[index]!.pitch);
-      if (!selection().has(index)) selectOnly(index);
-      setDetailZoom(0); setDetailNoteIndex(index); zoomTarget = 0;
-      const expression = props.clip.notes[index].expression;
-      setDetailKind(expression?.bend ? "bend" : expression?.vibrato ? "vibrato" : expression?.tremolo ? "tremolo" : "velocity");
-      setNoteInspector(null); setNoteGestureLane(null); setMotionOpen(false);
-      if (gridRef) gridRef.scrollTop += pitchToY(props.clip.notes[index]!.pitch) - oldTop;
-    }
-    animateDetailZoom(zoomTarget + delta);
-  }
-
   function onNoteDoubleClick(e: MouseEvent, idx: number) {
     e.preventDefault();
     e.stopPropagation();
@@ -1928,14 +1958,9 @@ export default function PianoRoll(props: Props): JSX.Element {
    *  Shift+Alt+wheel does 0.10 (coarse). A multi-selection that contains the
    *  scrolled note fans the same delta out to every selected note so a
    *  group's relative dynamics survive (additive clamp to 0..1).
-   *  Plain wheel (no Alt) falls through so the page still scrolls. */
+   *  Any other wheel falls through to the grid, which scrolls or zooms. */
   function onNoteWheel(e: WheelEvent, idx: number) {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
-      e.preventDefault(); e.stopPropagation();
-      zoomIntoNote(idx, -e.deltaY * 0.008);
-      return;
-    }
-    if (!e.altKey) return;
+    if (!e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     e.stopPropagation();
     const coarse = e.shiftKey;
@@ -2092,6 +2117,10 @@ export default function PianoRoll(props: Props): JSX.Element {
     props.onSeekBeat(props.clip.start_bars * props.beatsPerBar + relBeats);
   }
 
+  /** The grid start nearest `beats`, or the last grid cell when the nearest
+   *  one is the clip end, where a note never plays. */
+  const snappedStartInside = (beats: number) => Math.min(snap(beats), latestStart());
+
   /** Snap starts (and lengths) to the grid — selected notes only if any are
    *  selected, otherwise the whole clip. */
   function quantizeNotes() {
@@ -2103,7 +2132,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     const toward = (v: number, target: number) => q64(v + (target - v) * strength);
     const apply = (n: Note) => ({
       ...n,
-      start_beats: Math.max(0, toward(n.start_beats, snap(n.start_beats))),
+      start_beats: Math.max(0, toward(n.start_beats, snappedStartInside(n.start_beats))),
       length_beats: Math.max(1 / 64, toward(n.length_beats, Math.max(minLength(), snap(n.length_beats)))),
     });
     const notes = props.clip.notes.map((n, i) =>
@@ -2123,7 +2152,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     const toward = (v: number, target: number) => q64(v + (target - v) * strength);
     const apply = (n: Note) => ({
       ...n,
-      start_beats: Math.max(0, toward(n.start_beats, snap(n.start_beats))),
+      start_beats: Math.max(0, toward(n.start_beats, snappedStartInside(n.start_beats))),
     });
     const notes = props.clip.notes.map((n, i) =>
       sel.size === 0 || sel.has(i) ? apply(n) : n,
@@ -2278,27 +2307,34 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   /** For every target note, add a *copy* an octave (12 semitones) above or
-   *  below — leaves the original in place. Pitches that would land outside
-   *  MIDI 0..127 silently drop. The newly-added notes get added to the
-   *  selection so a further transform can act on the doubled set. */
+   *  below — leaves the original in place. Copies that would land outside the
+   *  roll's rows are left out, and a toast says how many. The newly-added
+   *  notes get added to the selection so a further transform can act on the
+   *  doubled set. */
   function doubleOctave(direction: -1 | 1) {
     const sel = selection();
     const targetIdx = sel.size === 0 ? new Set<number>(props.clip.notes.map((_, i) => i)) : sel;
     if (targetIdx.size === 0) return;
     const added: Note[] = [];
+    let outside = 0;
     for (const i of targetIdx) {
       const n = props.clip.notes[i]!;
       const p = n.pitch + 12 * direction;
-      if (p < 0 || p > 127) continue;
+      if (!inPitchRange(p)) {
+        outside++;
+        continue;
+      }
       added.push({ ...n, pitch: p });
     }
+    warnOutsidePitchRange(outside);
     if (added.length === 0) return;
+    const firstCopy = props.clip.notes.length;
     const notes = [...props.clip.notes, ...added];
     commitNotes(notes);
     // Select the originals + the new copies so iterative doubling stacks
     // (e.g. press Double ↑oct twice and both octaves end up selected).
     const next = new Set<number>(targetIdx);
-    for (let i = props.clip.notes.length; i < notes.length; i++) next.add(i);
+    for (let i = firstCopy; i < notes.length; i++) next.add(i);
     setSelection(next);
   }
 
@@ -2610,6 +2646,12 @@ export default function PianoRoll(props: Props): JSX.Element {
       return;
     }
     const mod = e.metaKey || e.ctrlKey;
+    /** A key press that edits notes is one undo step. The repeats of a held
+     *  key start no step, so they join the press's step while they come
+     *  faster than the history's merge window. */
+    const beginKeyEdit = () => {
+      if (!e.repeat) props.onBeginNoteEdit?.();
+    };
     // Musical typing (task 4): when on, the A/W rows play notes and Z/X shift the
     // octave — swallowing those keys so they don't fire the normal shortcuts.
     // Modifier combos (⌘C etc.) still pass through untouched.
@@ -2647,6 +2689,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         return;
       }
       if (e.key === "Backspace") {
+        beginKeyEdit();
         stepBackspace();
         e.preventDefault();
         return;
@@ -2669,22 +2712,26 @@ export default function PianoRoll(props: Props): JSX.Element {
     }
     if (mod && (e.key === "x" || e.key === "X")) {
       e.preventDefault();
+      beginKeyEdit();
       copySelected();
       deleteSelected();
       return;
     }
     if (mod && (e.key === "v" || e.key === "V")) {
       e.preventDefault();
+      beginKeyEdit();
       pasteAtPlayhead();
       return;
     }
     if (mod && (e.key === "d" || e.key === "D")) {
       e.preventDefault();
+      beginKeyEdit();
       duplicateSelectedNotes();
       return;
     }
     if (e.key === "Backspace" || e.key === "Delete") {
       if (selection().size === 0) return;
+      beginKeyEdit();
       deleteSelected();
       e.preventDefault();
       return;
@@ -2706,6 +2753,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       // clips). Only fires with a real selection so a stray keypress
       // doesn't silently flip every note in the clip.
       e.preventDefault();
+      beginKeyEdit();
       const sel = selection();
       const allMuted = [...sel].every((i) => props.clip.notes[i]?.muted);
       setNotesMuted(sel, !allMuted);
@@ -2717,6 +2765,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       // Mirrors the arrangement-level Q for clips, so the gesture is
       // consistent across views.
       e.preventDefault();
+      beginKeyEdit();
       quantizeNotes();
       return;
     }
@@ -2735,6 +2784,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       // jump shortcut (sprint 77) uses the same digits but only fires
       // when no clip is open, so the two don't collide.
       e.preventDefault();
+      beginKeyEdit();
       const v = e.key === "0" ? 1.0 : Number(e.key) / 10;
       const sel = selection();
       commitNotes(props.clip.notes.map((n, i) => (sel.has(i) ? { ...n, velocity: v } : n)));
@@ -2743,6 +2793,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     }
     if (selection().size === 0) return;
     const step = 1 / gridDenom();
+    if (e.key.startsWith("Arrow")) beginKeyEdit();
     if (e.key === "ArrowLeft") {
       nudgeSelected(-step, 0);
       e.preventDefault();
@@ -2777,11 +2828,14 @@ export default function PianoRoll(props: Props): JSX.Element {
   });
 
   const totalSubBeats = () => totalBeats() * gridDenom();
-  const minorSnaps = createMemo(() =>
-    Array.from({ length: totalSubBeats() }, (_, i) => i / gridDenom()).filter(
+  /** Snap positions between beats. Left out when they would sit closer than
+   *  4 px, where they would read as a grey wash instead of lines. */
+  const minorSnaps = createMemo(() => {
+    if (props.pixelsPerBeat / gridDenom() < 4) return [];
+    return Array.from({ length: totalSubBeats() }, (_, i) => i / gridDenom()).filter(
       (b) => b % 1 !== 0,
-    ),
-  );
+    );
+  });
 
   return (
     <div
@@ -3010,6 +3064,31 @@ export default function PianoRoll(props: Props): JSX.Element {
           </Show>
         </div>
         <div class="ml-auto flex items-center gap-2 text-xs text-(--color-text-muted)">
+          <div class="flex min-w-0 items-center gap-1" role="group" aria-label="Active modes">
+            <Show when={stepMode()}>
+              <ModeChip label="Step mode" description="A click on a note deletes it." onTurnOff={() => setStepMode(false)} />
+            </Show>
+            <Show when={stepEntry()}>
+              <ModeChip label="Step input" description="Played notes are written at the step cursor." onTurnOff={toggleStepEntry} />
+            </Show>
+            <Show when={chordOn()}>
+              <ModeChip label={`Chord: ${chord().name}`} description="A click on the grid adds the whole chord." onTurnOff={() => props.onChangeChord(CHORD_OFF.name)} />
+            </Show>
+            <Show when={scaleOn()}>
+              <ModeChip
+                label={`Scale: ${PITCH_CLASS_NAMES[props.scaleRootPc]} ${scale().name}`}
+                description="New and moved notes land on the nearest row in the scale."
+                onTurnOff={() => props.onChangeScale(props.scaleRootPc, CHROMATIC.name)}
+              />
+            </Show>
+            <Show when={musicalTyping()}>
+              <ModeChip
+                label={typingOctave() === 0 ? "Typing" : `Typing ${typingOctave() > 0 ? "+" : "−"}${Math.abs(typingOctave())} oct`}
+                description="Letter keys play notes. Z and X change the octave."
+                onTurnOff={() => setMusicalTyping(false)}
+              />
+            </Show>
+          </div>
           <Show when={motionOpen()}>
             <section role="dialog" aria-label="Note motion" class="fixed right-4 top-28 z-80 w-[min(440px,calc(100vw-32px))] max-h-[calc(100vh-128px)] overflow-y-auto rounded-xl border border-(--color-border-strong) bg-(--color-panel) p-3 shadow-2xl"
               onPointerDown={(e) => e.stopPropagation()}
@@ -3134,6 +3213,9 @@ export default function PianoRoll(props: Props): JSX.Element {
           </Show>
           <Show when={props.onOpenLaneEffects}>
             <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-white/7" aria-label="Open track effects" title="Track effects · this track in this song only" onClick={() => props.onOpenLaneEffects?.()}><UiIcon name="mixer" size={13} />Track FX</button>
+          </Show>
+          <Show when={props.onOpenMotion}>
+            <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-white/7" title="Change this track's sound over time" onClick={() => props.onOpenMotion?.()}><UiIcon name="loop" size={13} />Track motion</button>
           </Show>
           <div class="relative shrink-0">
             <button
@@ -3306,7 +3388,12 @@ export default function PianoRoll(props: Props): JSX.Element {
         </div>
         <div class="relative">
           <Show when={arpOpen()}>
-            <div class="absolute top-full right-0 mt-1 z-20 w-56 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-lg p-3 flex flex-col gap-2 text-xs">
+            <div
+              class="absolute top-full right-0 mt-1 z-20 w-56 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-lg p-3 flex flex-col gap-2 text-xs"
+              // Each click on a tool is its own undo step. The capture phase
+              // runs before the tool's own click handler commits.
+              ref={(el) => el.addEventListener("click", () => props.onBeginNoteEdit?.(), true)}
+            >
               <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">
                 {selection().size > 0
                   ? `${selection().size} selected note${selection().size === 1 ? "" : "s"}`
@@ -3513,14 +3600,14 @@ export default function PianoRoll(props: Props): JSX.Element {
 
       <Show when={motionBrush()}>{(brush) => <div class="fixed z-[100] pointer-events-none grid h-8 w-8 place-items-center rounded-full border border-(--color-accent-bright) bg-(--color-surface) text-(--color-accent-bright) shadow-lg" style={{ left: `${brush().x + 12}px`, top: `${brush().y - 16}px` }}><UiIcon name={brush().kind === "vibrato" ? "wave" : brush().kind === "tremolo" ? "pulse" : "rise"} size={18} /></div>}</Show>
       <NoteGestureDock
-        targetCount={gestureClickTargets(selection(), props.clip.notes.length).size}
-        targetLabel={selection().size > 0 ? `${selection().size} selected` : `All ${props.clip.notes.length}`}
-        onApply={applyGestureClick}
+        targetCount={gestureTargets().size}
+        targetLabel={gestureTargetLabel()}
+        isApplied={(gesture) => allHaveNoteGesture(props.clip.notes, gestureTargets(), gesture)}
+        onApply={toggleGestureOnTargets}
         onOpenControls={() => {
           const scope = defaultNoteEditScope(selection());
           focusNote([...selection()][0] ?? 0, undefined, scope);
         }}
-        onOpenTrackMotion={props.onOpenMotion}
         onGestureHoverAt={hoverGestureAt}
         onGestureDropAt={dropGestureAt}
       />
@@ -3528,10 +3615,20 @@ export default function PianoRoll(props: Props): JSX.Element {
       <div class="flex-1 min-h-0 flex overflow-hidden">
         <div class="flex flex-col">
           <div
-            class="bg-(--color-surface) border-b border-(--color-border) shrink-0 sticky top-0 z-10"
+            class="flex items-center justify-center bg-(--color-surface) border-b border-(--color-border) shrink-0 sticky top-0 z-10"
             style={{ height: `${RULER_HEIGHT}px`, width: `${KEY_WIDTH}px` }}
-          />
-          <div ref={keysScrollRef} class="flex-1 overflow-y-scroll" style={{ "scrollbar-width": "none" }}>
+          >
+            <Show when={clipTranspose() !== 0}>
+              <span
+                aria-label="Clip transpose"
+                class="rounded bg-(--color-accent)/15 px-1 font-mono text-[10px] text-(--color-accent-bright) tabular"
+                title={`Clip transpose. Every note sounds ${Math.abs(clipTranspose())} ${Math.abs(clipTranspose()) === 1 ? "semitone" : "semitones"} ${clipTranspose() > 0 ? "higher" : "lower"} than its row.`}
+              >
+                {formatSemitones(clipTranspose())}
+              </span>
+            </Show>
+          </div>
+          <div ref={keysScrollRef} class="flex-1 overflow-y-scroll" style={{ "scrollbar-width": "none" }} onWheel={onGridWheel}>
             <PianoKeys
               minPitch={MIN_PITCH}
               maxPitch={MAX_PITCH}
@@ -3675,11 +3772,11 @@ export default function PianoRoll(props: Props): JSX.Element {
                 />
               )}
             </For>
-            {/* Sub-beat snap dividers (very faint) */}
+            {/* Snap lines between beats, fainter than the beat lines */}
             <For each={minorSnaps()}>
               {(b) => (
                 <div
-                  class="absolute top-0 bottom-0 w-px bg-white/[0.01] pointer-events-none"
+                  class="absolute top-0 bottom-0 w-px bg-(--color-border)/50 pointer-events-none"
                   style={{ left: `${b * props.pixelsPerBeat}px` }}
                 />
               )}
@@ -3723,7 +3820,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   onDoubleClick={(e) => onNoteDoubleClick(e, idx())}
                   onContextMenu={(e) => onNoteContextMenu(e, idx())}
                   onWheel={(e) => onNoteWheel(e, idx())}
-                  onGestureDrop={applyGestureDrop}
+                  onGestureDrop={addGestureByDrop}
                   gestureHovered={gestureHoverIndex() === idx()}
                   onGestureHover={(hovered) => setGestureHoverIndex(hovered ? idx() : null)}
                   index={idx()}
@@ -3737,8 +3834,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                 const left = () => Math.max(viewportLeft(), Math.min(detailNote()!.start_beats * props.pixelsPerBeat, viewportLeft() + viewportWidth() - width() - 8));
                 return <div data-note-detail class="absolute z-30 overflow-hidden rounded-b-xl border border-t-0 bg-(--color-bg) shadow-xl"
                   style={{ left: `${left()}px`, top: `${pitchToY(detailNote()!.pitch) + rowHeight()}px`, width: `${width()}px`, height: `${154 * detailZoom()}px`, opacity: Math.min(1, detailZoom() * 2), "border-color": noteColor(detailNote()!.pitch), "pointer-events": detailZoom() > 0.8 ? "auto" : "none" }}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onWheel={(event) => { if (event.ctrlKey || event.metaKey) { event.preventDefault(); event.stopPropagation(); zoomIntoNote(detailNoteIndex()!, -event.deltaY * 0.008); } }}>
+                  onPointerDown={(event) => event.stopPropagation()}>
                   <div class="absolute right-9 top-1 z-10 flex items-center gap-0.5" data-note-edit-scope onPointerEnter={() => setScopeHovered(true)} onPointerLeave={() => setScopeHovered(false)}>
                     <button class="toggle h-5 rounded px-1.5 text-[9px]" disabled={selection().size === 0} aria-pressed={noteEditScope() === "selected"} aria-label={`Edit selected ${selection().size} notes`} title={`Selected ${selection().size}`} onClick={() => setNoteEditScope("selected")}><UiIcon name="pattern" size={10} /> {selection().size}</button>
                     <button class="toggle h-5 rounded px-1.5 text-[9px]" aria-pressed={noteEditScope() === "all"} aria-label={`Edit all ${props.clip.notes.length} notes`} title={`All ${props.clip.notes.length}`} onClick={() => setNoteEditScope("all")}><UiIcon name="notes" size={10} /> {props.clip.notes.length}</button>
@@ -4128,7 +4224,7 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       title={
         props.note.muted
           ? `${props.pitchName} · muted · vel ${props.note.velocity.toFixed(2)} · right-click to un-mute`
-          : `${props.pitchName} · vel ${props.note.velocity.toFixed(2)} · ${formatBeats(props.note.length_beats)} · pinch or ⌘/Ctrl-scroll to shape · double-click to zoom`
+          : `${props.pitchName} · vel ${props.note.velocity.toFixed(2)} · ${formatBeats(props.note.length_beats)} · double-click to shape`
       }
       onPointerDown={(e) => props.onPointerDown(e, "move")}
       onDblClick={(e) => props.onDoubleClick(e)}
@@ -4192,5 +4288,22 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
         }}
       />
     </div>
+  );
+}
+
+/** An on-screen sign of a mode that changes what a click or key does. It only
+ *  shows while the mode is on, so a click on it turns the mode off. */
+function ModeChip(props: { label: string; description: string; onTurnOff: () => void }): JSX.Element {
+  return (
+    <button
+      type="button"
+      class="toggle flex h-6 max-w-48 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium"
+      aria-pressed="true"
+      title={`${props.label} is on. ${props.description} Click to turn it off.`}
+      onClick={() => props.onTurnOff()}
+    >
+      <span class="truncate">{props.label}</span>
+      <span aria-hidden="true">×</span>
+    </button>
   );
 }
