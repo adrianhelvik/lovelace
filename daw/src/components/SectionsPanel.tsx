@@ -1,4 +1,5 @@
-import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createSignal, type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
 import type { Section, SectionTransforms, Session, Track } from "../types";
 
 interface Props {
@@ -34,16 +35,7 @@ export default function SectionsPanel(props: Props): JSX.Element {
   const [selected, setSelected] = createSignal(0);
   const sel = () => sections()[selected()] ?? null;
 
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      props.onClose();
-    }
-  }
-  onMount(() => {
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
-  });
+  closeOnEscape(() => props.onClose());
 
   /** Replace section `i` with `next` (immutably) and persist. */
   function updateSection(i: number, next: Section) {

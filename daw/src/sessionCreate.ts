@@ -116,3 +116,28 @@ export function startInstrumentSketch(
     ],
   };
 }
+
+/** Why the user cannot add clips to `track`, or null when they can. Disabled
+ *  menu items show this text. */
+export function clipAddBlockedReason(track: Track | undefined): string | null {
+  if (track?.locked) return "Track is locked";
+  return null;
+}
+
+/** Adds an empty one-bar clip to `trackId` at `startBars`. Returns null when
+ *  the track does not exist or takes no new clips. */
+export function addEmptyClip(
+  session: Session,
+  trackId: number,
+  startBars: number,
+): { session: Session; clipId: number } | null {
+  const track = session.tracks.find((t) => t.id === trackId);
+  if (!track || clipAddBlockedReason(track) != null) return null;
+  const clipId = nextId(session.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+  const tracks = session.tracks.map((t) =>
+    t.id === trackId
+      ? { ...t, clips: [...t.clips, { id: clipId, start_bars: startBars, length_bars: 1, notes: [] }] }
+      : t,
+  );
+  return { session: { ...session, tracks }, clipId };
+}

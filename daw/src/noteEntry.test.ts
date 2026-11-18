@@ -5,10 +5,13 @@ import {
   beatToCellIdx,
   cellKey,
   cellStartBeats,
+  clampShiftToLatest,
   fallbackNoteLength,
   inheritedNoteLength,
   inheritedNoteVelocity,
+  latestNoteStart,
   noteIndicesAtCell,
+  splitBySpan,
   stampNoteInCell,
 } from "./noteEntry";
 
@@ -105,5 +108,32 @@ describe("stampNoteInCell (paint run)", () => {
     expect(notes[0]!.start_beats).toBe(0);
     expect(notes[15]!.start_beats).toBeCloseTo(3.75);
     expect(notes.every((n) => n.length_beats === 0.25 && n.velocity === 0.9)).toBe(true);
+  });
+});
+
+describe("keeping notes inside the clip", () => {
+  it("allows a start up to the last grid cell", () => {
+    expect(latestNoteStart(4, 4)).toBe(3.75);
+    expect(latestNoteStart(4, 1)).toBe(3);
+    expect(latestNoteStart(0.1, 1)).toBe(0);
+  });
+
+  it("stops a rightward shift when the latest note reaches the last cell", () => {
+    expect(clampShiftToLatest([1, 3], 5, 3.75)).toBe(0.75);
+    expect(clampShiftToLatest([1, 3], 0.5, 3.75)).toBe(0.5);
+  });
+
+  it("passes a leftward shift through", () => {
+    expect(clampShiftToLatest([1, 3], -2, 3.75)).toBe(-2);
+  });
+
+  it("keeps notes already past the last cell from moving further right", () => {
+    expect(clampShiftToLatest([3.9], 1, 3.75)).toBe(0);
+  });
+
+  it("splits notes into those that start inside the span and those that do not", () => {
+    const { inside, outside } = splitBySpan([note(60, 0), note(62, 3.75), note(64, 4), note(65, 5)], 4);
+    expect(inside.map((n) => n.pitch)).toEqual([60, 62]);
+    expect(outside).toBe(2);
   });
 });

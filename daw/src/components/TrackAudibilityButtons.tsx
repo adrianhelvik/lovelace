@@ -20,12 +20,7 @@ export default function TrackAudibilityButtons(props: Props): JSX.Element {
       }}
     >
       <button
-        class="text-[10px] w-7 h-7 rounded font-semibold border transition-colors"
-        classList={{
-          "bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-dim) border-(--color-border)":
-            !props.muted,
-          "bg-red-700 hover:bg-red-600 text-red-50 border-red-500": props.muted,
-        }}
+        class="toggle text-[10px] w-7 h-7 rounded font-semibold"
         onClick={(event) => {
           event.stopPropagation();
           props.onToggleMute();
@@ -37,15 +32,8 @@ export default function TrackAudibilityButtons(props: Props): JSX.Element {
         M
       </button>
       <button
-        class="text-[10px] w-7 h-7 rounded font-semibold border transition-colors"
-        classList={{
-          "bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-dim) border-(--color-border)":
-            !props.solo && !props.soloDefeat,
-          "bg-(--color-accent) hover:bg-(--color-accent-bright) text-[#18130a] border-(--color-accent-bright)":
-            props.solo,
-          "bg-(--color-panel) text-(--color-text-muted) border-dashed border-(--color-text-muted)":
-            props.soloDefeat && !props.solo,
-        }}
+        class="toggle text-[10px] w-7 h-7 rounded font-semibold"
+        classList={{ "border border-dashed border-(--color-text-muted)": props.soloDefeat && !props.solo }}
         onClick={(event) => {
           event.stopPropagation();
           props.onToggleSolo(event.altKey);

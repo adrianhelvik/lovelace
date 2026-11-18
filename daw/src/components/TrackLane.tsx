@@ -57,11 +57,9 @@ interface Props {
   clipSnapBars: number;
   /** Live arrangement move-drag offset (bars), or null when idle. */
   clipDragDeltaBars: number | null;
-  /** Live vertical move-drag delta in tracks (negative = up), or null. */
-  clipDragDeltaTracks: number | null;
-  /** Row pitch in pixels for the cross-track drag math (App's average row
-   *  height). */
-  rowPitchPx: number;
+  /** Live vertical offset (px) from this lane to the lane its dragged clips
+   *  land on, or null when idle. */
+  clipDragOffsetYPx: number | null;
   onSelectClip: (clipId: number, additive: boolean) => void;
   onOpenClip: (clipId: number) => void;
   onDropInstrument?: (expression: string) => void;
@@ -81,7 +79,7 @@ interface Props {
   onLaneContextMenu: (trackId: number, barsRaw: number, e: MouseEvent) => void;
   onCreateClipAt: (trackId: number, startBars: number) => void;
   onClipMoveStart: (anchorClipId: number, copy?: boolean) => void;
-  onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean, dyPx: number) => void;
+  onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean, clientY: number) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
   /** Commit a new clip start (left-edge resize: trims/extends from the left). */
@@ -107,6 +105,9 @@ interface Props {
   /** Per-clip retained-source window (fraction 0..1) for trimmed audio clips,
    *  keyed by clip id. Drives the waveform thumbnail's slice. */
   clipWindow?: (clipId: number) => { start: number; end: number } | undefined;
+  /** Per-clip longest right-edge resize (bars): an audio clip's remaining
+   *  source. Undefined means no limit. */
+  clipMaxLengthBars?: (clipId: number) => number | undefined;
 }
 
 export default function TrackLane(props: Props): JSX.Element {
@@ -230,8 +231,8 @@ export default function TrackLane(props: Props): JSX.Element {
                 locked={!!props.track.locked || !!clip.locked}
                 snapBars={props.clipSnapBars}
                 dragDeltaBars={props.clipDragDeltaBars}
-                dragDeltaTracks={props.clipDragDeltaTracks}
-                rowPitchPx={props.rowPitchPx}
+                dragOffsetYPx={props.clipDragOffsetYPx}
+                maxLengthBars={props.clipMaxLengthBars?.(clip.id)}
                 live={live()}
                 onSelect={(additive) => props.onSelectClip(clip.id, additive)}
                 onOpen={() => props.onOpenClip(clip.id)}

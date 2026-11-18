@@ -118,11 +118,9 @@ export default function GroupHeader(props: Props): JSX.Element {
       />
       <div class="flex gap-0.5 shrink-0 pr-1.5">
         <button
-          class="text-[10px] w-5 h-5 rounded font-semibold border transition-colors"
-          classList={{
-            "bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-dim) border-(--color-border)": !props.track.muted,
-            "bg-red-700 hover:bg-red-600 text-red-50 border-red-500": !!props.track.muted,
-          }}
+          class="toggle text-[10px] w-5 h-5 rounded font-semibold"
+          aria-label={`Mute group ${props.track.name}`}
+          aria-pressed={!!props.track.muted}
           onClick={(e) => {
             e.stopPropagation();
             props.onToggleMute();
@@ -132,11 +130,9 @@ export default function GroupHeader(props: Props): JSX.Element {
           M
         </button>
         <button
-          class="text-[10px] w-5 h-5 rounded font-semibold border transition-colors"
-          classList={{
-            "bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-dim) border-(--color-border)": !props.track.solo,
-            "bg-(--color-accent) hover:bg-(--color-accent-bright) text-[#18130a] border-(--color-accent-bright)": !!props.track.solo,
-          }}
+          class="toggle text-[10px] w-5 h-5 rounded font-semibold"
+          aria-label={`Solo group ${props.track.name}`}
+          aria-pressed={!!props.track.solo}
           onClick={(e) => {
             e.stopPropagation();
             props.onToggleSolo();

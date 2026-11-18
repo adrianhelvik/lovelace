@@ -370,11 +370,9 @@ export default function AutomationOverlay(props: Props): JSX.Element {
             <For each={CURVE_SHAPES}>
               {(s) => (
                 <button
-                  class="text-[10px] leading-none w-4 h-3.5 font-mono"
-                  classList={{
-                    "bg-(--color-accent) text-[#18130a]": activeCurve() === s.kind,
-                    "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)": activeCurve() !== s.kind,
-                  }}
+                  class="toggle text-[10px] leading-none w-4 h-3.5 font-mono"
+                  aria-label={s.label}
+                  aria-pressed={activeCurve() === s.kind}
                   onClick={(e) => {
                     e.stopPropagation();
                     setShape(s.kind);

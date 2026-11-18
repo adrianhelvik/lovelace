@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createTrackPreview } from "./preview";
+import { createTrackPreview, previewErrorMessage } from "./preview";
+import { dismissToast, toastList } from "./toasts";
 import type { Session } from "./types";
 
 const session = {
@@ -184,5 +185,40 @@ describe("native note preview command client", () => {
     expect(commands.filter((command) => command === "preview_prepare")).toHaveLength(2);
     report.mockRestore();
     vi.useRealTimers();
+  });
+
+  it("shows a plain sentence for a failed preparation and logs the raw error", async () => {
+    for (const toast of toastList()) dismissToast(toast.id);
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    const raw = "preview compile: Parser error: expected '}', found ->";
+    const preview = createTrackPreview(<T>(command: string): Promise<T> =>
+      (command === "preview_prepare" ? Promise.reject(raw) : Promise.resolve(undefined)) as Promise<T>);
+    const named = { ...session, tracks: [{ id: 4, name: "Bass", instrument: "saw(@pitch)", clips: [] }] } as unknown as Session;
+
+    await expect(preview.setTrack(named, 4)).resolves.toBe(false);
+
+    expect(toastList().map((toast) => toast.message)).toEqual(["Couldn't build the sound for Bass. Check its source."]);
+    expect(report).toHaveBeenCalledWith("native track preview preview_prepare failed", raw);
+    for (const toast of toastList()) dismissToast(toast.id);
+    report.mockRestore();
+    preview.dispose();
+  });
+});
+
+describe("preview error messages", () => {
+  it.each([
+    ["preview compile: unknown function 'sawz'", "Couldn't build the sound for Bass. Check its source."],
+    ["phrase preview preparation found no playable notes or audio", "Bass has nothing to play."],
+    ["audio preview preparation found no playable region", "Bass has no audio to play."],
+    ["track 4 has no audible audio region", "Bass has no audio to play."],
+    ["preview command queue: full", "The audio engine is busy. Try again."],
+    ["track 4 is a group, not an instrument track", "Couldn't play Bass."],
+  ])("maps %j to a plain sentence", (raw, message) => {
+    expect(previewErrorMessage(raw, "Bass")).toBe(message);
+  });
+
+  it("falls back to a generic subject without a track name", () => {
+    expect(previewErrorMessage("preview compile: oops", undefined)).toBe("Couldn't build this sound. Check its source.");
+    expect(previewErrorMessage(new Error("boom"), undefined)).toBe("Couldn't play this sound.");
   });
 });

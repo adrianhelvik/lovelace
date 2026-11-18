@@ -39,6 +39,7 @@ interface SelectedClip {
 }
 
 const buttonClass = "icon-button";
+const toggleClass = "icon-button toggle";
 
 export default function SelectionBar(props: Props): JSX.Element {
   const [propertiesOpen, setPropertiesOpen] = createSignal(false);
@@ -63,10 +64,7 @@ export default function SelectionBar(props: Props): JSX.Element {
   const showClipContext = () => selectedClips().length > 0;
   const PropertiesButton = () => (
     <button
-      class={buttonClass}
-      classList={{
-        "border-(--color-accent) text-(--color-accent-bright)": propertiesOpen(),
-      }}
+      class={toggleClass}
       onClick={() => setPropertiesOpen((open) => !open)}
       aria-expanded={propertiesOpen()}
       aria-controls="track-selection-properties"
@@ -107,24 +105,22 @@ export default function SelectionBar(props: Props): JSX.Element {
                 fallback={
                   <>
                     <button
-                      class={buttonClass}
+                      class={`${toggleClass} w-auto px-2 text-xs`}
+                      aria-pressed={selectedTracks().every((track) => track.muted)}
                       onClick={() =>
                         props.onToggleTrackMute(selectedTracks()[0]!.id)
                       }
                     >
-                      {selectedTracks().every((track) => track.muted)
-                        ? "Unmute"
-                        : "Mute"}
+                      Mute
                     </button>
                     <button
-                      class={buttonClass}
+                      class={`${toggleClass} w-auto px-2 text-xs`}
+                      aria-pressed={selectedTracks().every((track) => track.solo)}
                       onClick={() =>
                         props.onToggleTrackSolo(selectedTracks()[0]!.id)
                       }
                     >
-                      {selectedTracks().every((track) => track.solo)
-                        ? "Unsolo"
-                        : "Solo"}
+                      Solo
                     </button>
                     <button class={buttonClass} onClick={props.onGroupTracks} aria-label="Group" title="Group"><UiIcon name="folder" /></button>
                     <PropertiesButton />
@@ -149,11 +145,8 @@ export default function SelectionBar(props: Props): JSX.Element {
                       <UiIcon name="effects" />
                     </button>
                     <button
-                      class={buttonClass}
-                      classList={{
-                        "border-(--color-record) text-(--color-record)":
-                          props.armedTrackId === track().id,
-                      }}
+                      class={toggleClass}
+                      data-tone="record"
                       onClick={() => props.onToggleRecordArm(track().id)}
                       aria-label="Arm" title="Arm recording" aria-pressed={props.armedTrackId === track().id}
                     >
@@ -191,21 +184,14 @@ export default function SelectionBar(props: Props): JSX.Element {
                   onClick={() => props.onOpenClip(item().clip.id)}
                  aria-label="Edit notes" title="Edit notes"><UiIcon name="notes" /></button>
                 <button
-                  class={buttonClass}
-                  classList={{
-                    "border-red-500 text-red-200": !!item().clip.muted,
-                  }}
+                  class={toggleClass}
                   onClick={() => props.onToggleClipMute(item().clip.id)}
                   aria-label={item().clip.muted ? "Unmute" : "Mute"} title="Mute clip" aria-pressed={!!item().clip.muted}
                 >
-                  <UiIcon name="mute" />
+                  <UiIcon name={item().clip.muted ? "mute" : "volume"} />
                 </button>
                 <button
-                  class={buttonClass}
-                  classList={{
-                    "border-(--color-accent) text-(--color-accent-bright)":
-                      !!item().clip.loop,
-                  }}
+                  class={toggleClass}
                   onClick={() => props.onToggleClipLoop(item().clip.id)}
                   aria-pressed={!!item().clip.loop}
                  aria-label="Loop" title="Loop"><UiIcon name="loop" /></button>

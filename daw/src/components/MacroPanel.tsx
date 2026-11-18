@@ -1,4 +1,5 @@
-import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createSignal, type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
 import type { Macro, MacroMapping, SynthMacroParam, Track } from "../types";
 import { effectDef } from "../effects";
 import {
@@ -40,16 +41,7 @@ interface Props {
 export default function MacroPanel(props: Props): JSX.Element {
   const macros = () => props.track.macros ?? [];
 
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      props.onClose();
-    }
-  }
-  onMount(() => {
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
-  });
+  closeOnEscape(() => props.onClose());
 
   function addMacro() {
     if (macros().length >= MAX_MACROS) return;
@@ -207,11 +199,9 @@ export default function MacroPanel(props: Props): JSX.Element {
                         }
                       >
                         <button
-                          class="chip-button text-[10px] px-1.5 shrink-0"
-                          classList={{
-                            "animate-pulse border border-(--color-accent) text-(--color-accent)":
-                              props.learningIndex === mi(),
-                          }}
+                          class="toggle shrink-0 rounded-md border border-(--color-border) px-1.5 py-1 text-[10px] font-medium"
+                          classList={{ "animate-pulse": props.learningIndex === mi() }}
+                          aria-pressed={props.learningIndex === mi()}
                           onClick={() => props.onLearnCc(mi())}
                           title={
                             props.learningIndex === mi()

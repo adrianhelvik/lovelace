@@ -1096,6 +1096,30 @@ mod tests {
     /// `playableContent.ts` mirrors these rules so the DAW can say why a
     /// phrase is silent before it asks the engine to prepare it.
     #[test]
+    fn phrase_preview_treats_muted_and_out_of_range_notes_as_nothing_to_play() {
+        let phrase_with = |notes: Vec<session::Note>| {
+            let mut session = default_session();
+            session.tracks.truncate(1);
+            let track = &mut session.tracks[0];
+            track.instrument = "sine(@pitch)".into();
+            track.source_synth = None;
+            track.clips = vec![session::Clip { id: 1, start_bars: 0.0, length_bars: 1.0, notes, ..session::Clip::default() }];
+            let track_id = track.id;
+            prepare_preview_session(session, track_id, Some("phrase"), 0.0)
+        };
+        let note = |start_beats: f64, length_beats: f64, muted: bool| session::Note {
+            pitch: 60, start_beats, length_beats, velocity: 0.8, muted, ..session::Note::default()
+        };
+        let nothing = "phrase preview preparation found no playable notes or audio";
+
+        assert_eq!(phrase_with(vec![]).err().as_deref(), Some(nothing));
+        assert_eq!(phrase_with(vec![note(0.0, 1.0, true), note(1.0, 1.0, true)]).err().as_deref(), Some(nothing));
+        assert_eq!(phrase_with(vec![note(4.0, 1.0, false)]).err().as_deref(), Some(nothing));
+        assert_eq!(phrase_with(vec![note(0.0, 0.0, false)]).err().as_deref(), Some(nothing));
+        assert!(phrase_with(vec![note(0.0, 1.0, true), note(3.5, 1.0, false)]).is_ok());
+    }
+
+    #[test]
     fn source_evaluation_keeps_invalid_drafts_out_of_the_session() {
         let valid = r#"
             synth Lead { out = saw(@pitch) }

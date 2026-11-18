@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createDocumentHistory, createSessionHistory } from "./history";
 import type { Session } from "./types";
@@ -49,5 +49,55 @@ describe("session recovery history", () => {
     expect(history.canUndo()).toBe(true);
     history.undo();
     expect(history.session()).toBe(initial);
+  });
+});
+
+describe("undo steps held open for one pointer gesture", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function clock() {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    return { advance: (ms: number) => { now += ms; } };
+  }
+
+  it("keeps every change between openStep and closeStep in one step, however long it takes", () => {
+    const time = clock();
+    const history = createDocumentHistory({ value: 0 });
+    history.openStep();
+    history.setSession({ value: 1 });
+    time.advance(5000);
+    history.setSession({ value: 2 });
+    history.closeStep();
+
+    history.undo();
+    expect(history.session()).toEqual({ value: 0 });
+    expect(history.canUndo()).toBe(false);
+  });
+
+  it("starts a new step for each opened step, even when they follow quickly", () => {
+    clock();
+    const history = createDocumentHistory({ value: 0 });
+    history.openStep();
+    history.setSession({ value: 1 });
+    history.closeStep();
+    history.openStep();
+    history.setSession({ value: 2 });
+    history.closeStep();
+
+    history.undo();
+    expect(history.session()).toEqual({ value: 1 });
+  });
+
+  it("starts a new step for a change right after a closed step", () => {
+    clock();
+    const history = createDocumentHistory({ value: 0 });
+    history.openStep();
+    history.setSession({ value: 1 });
+    history.closeStep();
+    history.setSession({ value: 2 });
+
+    history.undo();
+    expect(history.session()).toEqual({ value: 1 });
   });
 });

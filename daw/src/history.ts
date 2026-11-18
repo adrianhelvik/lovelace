@@ -28,6 +28,14 @@ export interface DocumentHistory<T> {
   /** Force the next setSession to push a fresh history entry, regardless of timing. */
   beginTransaction: () => void;
   /**
+   * Start one undo step that stays open until {@link closeStep}. Every change
+   * in between joins it, however long the user pauses. A pointer gesture
+   * (press to release) uses this so it undoes as one step.
+   */
+  openStep: () => void;
+  /** End the step from {@link openStep}. The next change starts a new step. */
+  closeStep: () => void;
+  /**
    * True when the current session differs from the last saved/loaded state.
    * Because every edit produces a fresh session object, this is just a
    * reference comparison — and undoing back to the saved state clears it.
@@ -47,6 +55,7 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
 
   let lastPushAt = Number.NEGATIVE_INFINITY;
   let forceNextPush = false;
+  let stepOpen = false;
 
   function setSession(
     next: T | null | ((prev: T | null) => T | null),
@@ -59,7 +68,7 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
 
     const now = performance.now();
     const shouldPush =
-      forceNextPush || now - lastPushAt > COALESCE_MS;
+      forceNextPush || (!stepOpen && now - lastPushAt > COALESCE_MS);
 
     if (shouldPush && cur !== null) {
       setPast((p) => {
@@ -82,6 +91,7 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
     setSaved(() => next);
     lastPushAt = performance.now();
     forceNextPush = true;
+    stepOpen = false;
   }
 
   function restoreSession(next: T) {
@@ -91,6 +101,7 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
     setSaved(null);
     lastPushAt = performance.now();
     forceNextPush = true;
+    stepOpen = false;
   }
 
   function undo() {
@@ -130,6 +141,15 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
     canUndo: () => past().length > 0,
     canRedo: () => future().length > 0,
     beginTransaction: () => {
+      forceNextPush = true;
+    },
+    openStep: () => {
+      forceNextPush = true;
+      stepOpen = true;
+    },
+    closeStep: () => {
+      if (!stepOpen) return;
+      stepOpen = false;
       forceNextPush = true;
     },
     isDirty: () => present() !== saved(),

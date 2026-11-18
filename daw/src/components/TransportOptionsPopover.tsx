@@ -1,4 +1,5 @@
 import { Show, createSignal, onCleanup, type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
 import type { PlayState } from "../types";
 import UiIcon from "./UiIcon";
 
@@ -25,6 +26,7 @@ interface Props {
 
 const actionButton =
   "min-h-8 px-2.5 py-1 rounded border border-(--color-border) bg-(--color-panel) text-[11px] font-mono text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) hover:border-(--color-border-strong) disabled:opacity-40 disabled:cursor-default transition-colors";
+const toggleButton = "toggle min-h-8 px-2.5 py-1 rounded border border-(--color-border) text-[11px] font-mono";
 
 function clampBpm(next: number): number {
   return Math.max(20, Math.min(300, Math.round(next * 10) / 10));
@@ -41,16 +43,10 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
     setOpen(false);
   }
 
-  function dismissOnEscape(event: KeyboardEvent) {
-    if (event.key === "Escape") setOpen(false);
-  }
+  closeOnEscape(() => setOpen(false), open);
 
   window.addEventListener("pointerdown", dismissOnOutsideClick, true);
-  window.addEventListener("keydown", dismissOnEscape, true);
-  onCleanup(() => {
-    window.removeEventListener("pointerdown", dismissOnOutsideClick, true);
-    window.removeEventListener("keydown", dismissOnEscape, true);
-  });
+  onCleanup(() => window.removeEventListener("pointerdown", dismissOnOutsideClick, true));
 
   function setCurrentBarLoop() {
     const start = Math.floor(props.positionBeats / props.beatsPerBar) * props.beatsPerBar;
@@ -210,20 +206,19 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
             </h2>
             <div class="mt-1.5 grid grid-cols-2 gap-2">
               <button
-                class={`${actionButton} justify-between flex items-center`}
-                classList={{ "border-(--color-accent) text-(--color-accent-bright)": props.followPlayhead }}
+                class={`${toggleButton} justify-between flex items-center`}
                 onClick={props.onToggleFollowPlayhead}
                 aria-pressed={props.followPlayhead}
               >
-                Follow playhead <span>{props.followPlayhead ? "On" : "Off"}</span>
+                Follow playhead <span aria-hidden="true">{props.followPlayhead ? "On" : "Off"}</span>
               </button>
               <button
-                class={`${actionButton} justify-between flex items-center`}
-                classList={{ "border-(--color-record) text-(--color-record)": props.automationWrite }}
+                class={`${toggleButton} justify-between flex items-center`}
+                data-tone="record"
                 onClick={props.onToggleAutomationWrite}
                 aria-pressed={props.automationWrite}
               >
-                Write automation <span>{props.automationWrite ? "Armed" : "Off"}</span>
+                Write automation <span aria-hidden="true">{props.automationWrite ? "Armed" : "Off"}</span>
               </button>
             </div>
           </section>

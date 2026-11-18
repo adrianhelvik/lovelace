@@ -92,6 +92,10 @@ function defaultPosition(index: number): CanvasPosition {
   return { x: 52 + (index % 4) * 236, y: 48 + Math.floor(index / 4) * 154 };
 }
 
+function phraseTitle(phrase: CanvasPhrase, index: number): string {
+  return phrase.name || phrase.source_name || `Phrase ${index + 1}`;
+}
+
 const CARD_DRAG_THRESHOLD = 3;
 function cardDragStarted(start: { x: number; y: number }, next: PointerEvent): boolean {
   return Math.abs(next.clientX - start.x) + Math.abs(next.clientY - start.y) > CARD_DRAG_THRESHOLD;
@@ -321,7 +325,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       ...loose().map((placement, index) => {
         const phrase = phraseById().get(placement.clip.pattern_id ?? -1);
         const instrument = instrumentById(phrase?.instrument_id);
-        return { kind: "phrase" as const, id: placement.id, phraseId: phrase?.id, label: placement.clip.name ?? phrase?.name ?? `Melody ${index + 1}`, detail: instrument?.name ?? "Melody", position: placement.canvas_position, width: 204, height: 126 };
+        return { kind: "phrase" as const, id: placement.id, phraseId: phrase?.id, label: placement.clip.name ?? (phrase ? phraseTitle(phrase, index) : `Phrase ${index + 1}`), detail: instrument?.name ?? "Melody", position: placement.canvas_position, width: 204, height: 126 };
       }),
       ...songs().flatMap(song => song.tracks.filter(track => !track.is_group).flatMap((track, index) => track.clips.map(clip => {
         const phrase = phraseById().get(clip.pattern_id ?? -1);
@@ -921,7 +925,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
         <div class="canvas-world absolute origin-top-left" data-canvas-view={overview() ? "overview" : "detail"} style={{ transform: `translate(${view().x}px, ${view().y}px) scale(${view().zoom})` }}>
             <For each={loose()}>{(placement, index) => {
               const phrase = () => phraseById().get(placement.clip.pattern_id ?? -1);
-              const label = () => placement.clip.name ?? phrase()?.name ?? `Melody ${index() + 1}`;
+              const label = () => placement.clip.name ?? (phrase() ? phraseTitle(phrase()!, index()) : `Phrase ${index() + 1}`);
               const sound = () => instrumentById(phrase()?.instrument_id);
               const source: PlacementSource = { kind: "loose", id: placement.id };
               const rename = () => { if (phrase() && props.onRenamePhrase) setRenaming({ id: phrase()!.id, value: label() }); };

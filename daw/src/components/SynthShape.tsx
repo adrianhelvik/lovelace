@@ -211,11 +211,7 @@ export default function SynthShape(props: Props): JSX.Element {
                   <For each={BASIC_WAVES}>
                     {(w) => (
                       <button
-                        class="flex min-w-9 flex-col items-center rounded-sm px-1 py-0.5 transition-colors border"
-                        classList={{
-                          "bg-(--color-accent)/25 border-(--color-accent)": o() === w,
-                          "bg-(--color-panel) border-transparent hover:bg-(--color-panel-hi)": o() !== w,
-                        }}
+                        class="toggle flex min-w-9 flex-col items-center rounded-sm px-1 py-0.5"
                         aria-label={`Use ${w} waveform`}
                         aria-pressed={o() === w}
                         title={`${w} waveform`}
@@ -225,7 +221,7 @@ export default function SynthShape(props: Props): JSX.Element {
                           <path
                             d={waveformPath(w, 16, 10, 1)}
                             fill="none"
-                            stroke={o() === w ? "var(--color-accent-bright)" : "var(--color-text-muted)"}
+                            stroke="currentColor"
                             stroke-width="1"
                           />
                         </svg>
@@ -487,11 +483,8 @@ export default function SynthShape(props: Props): JSX.Element {
                       f().velTracking ? "vel" : f().envTracking ? "env" : "fixed";
                     const opt = (m: "fixed" | "vel" | "env", label: string, title: string) => (
                       <button
-                        class="flex-1 rounded-sm py-0.5 text-[8px] uppercase tracking-wider transition-colors border"
-                        classList={{
-                          "bg-(--color-accent)/25 border-(--color-accent) text-(--color-accent-bright)": mode() === m,
-                          "bg-(--color-panel) border-transparent text-(--color-text-muted) hover:bg-(--color-panel-hi)": mode() !== m,
-                        }}
+                        class="toggle flex-1 rounded-sm py-0.5 text-[8px] uppercase tracking-wider"
+                        aria-pressed={mode() === m}
                         title={title}
                         onClick={() => props.onChange?.(withFilterMode(props.expression, m))}
                       >

@@ -1,4 +1,5 @@
-import { For, Show, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
 import type { Bus, Duck, MasterMixEntry, Send, Session } from "../types";
 
 interface Props {
@@ -27,16 +28,7 @@ export default function BusesPanel(props: Props): JSX.Element {
   const masterMix = () => props.session.master_mix ?? [];
   const tracks = () => props.session.tracks.filter((t) => !t.is_group);
 
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      props.onClose();
-    }
-  }
-  onMount(() => {
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
-  });
+  closeOnEscape(() => props.onClose());
 
   /** Replace bus `id`, flagging it modified so emit synthesizes from fields. */
   function updateBus(id: number, patch: Partial<Bus>) {
@@ -197,11 +189,8 @@ export default function BusesPanel(props: Props): JSX.Element {
                         const on = () => (b.inputs ?? []).includes(t.id);
                         return (
                           <button
-                            class="text-[10px] px-1.5 py-0.5 rounded border"
-                            classList={{
-                              "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)": on(),
-                              "bg-(--color-panel) text-(--color-text-muted) border-(--color-border) hover:text-(--color-text)": !on(),
-                            }}
+                            class="toggle text-[10px] px-1.5 py-0.5 rounded border border-(--color-border)"
+                            aria-pressed={on()}
                             onClick={() => toggleInput(b, t.id)}
                             title={on() ? `remove ${t.name} from this bus` : `route ${t.name} into this bus`}
                           >

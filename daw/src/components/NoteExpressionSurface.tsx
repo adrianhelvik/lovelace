@@ -46,7 +46,6 @@ const CURVES: ReadonlyArray<{ value: NoteExpressionCurve; label: string; glyph: 
 const BEAT_RATES = [4, 2, 1, 0.5, 0.25] as const;
 const beatRateLabel = (value: number) => value === 4 ? "1/1" : value === 2 ? "1/2" : value === 1 ? "1/4" : value === 0.5 ? "1/8" : "1/16";
 const iconButton = "grid h-6 w-6 shrink-0 place-items-center rounded text-(--color-text-muted) transition-colors hover:bg-white/7 hover:text-(--color-text) focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent)";
-const optionButton = `${iconButton} font-mono text-[9px]`;
 
 function limits(kind: ExpressionKind): { min: number; max: number; neutral: number; shaped: number } {
   if (kind === "bend") return { min: -24, max: 24, neutral: 0, shaped: 7 };
@@ -431,8 +430,8 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
           <Show when={kind() !== "velocity"}>
             <div class="flex items-center rounded bg-black/10 p-0.5" role="group" aria-label="Curve">
               <For each={CURVES}>{(curve) => (
-                <button class={optionButton} classList={{ "bg-white/8 text-(--color-text)": selectedRange().curve === curve.value }}
-                  style={selectedRange().curve === curve.value ? { color: props.color } : undefined}
+                <button class="toggle grid h-6 w-6 shrink-0 place-items-center rounded font-mono text-[9px]"
+                  aria-pressed={selectedRange().curve === curve.value}
                   aria-label={`Curve ${curve.label}`} title={curve.label}
                   onClick={() => { props.onBeginEdit(); applyRange(selectedPoints(), curve.value); }}>{curve.glyph}</button>
               )}</For>
@@ -447,9 +446,9 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
         <Show when={kind() === "vibrato" || kind() === "tremolo"}>
           <div class="flex h-[29px] items-center gap-1 border-t border-white/5">
           <div class="flex rounded bg-black/10 p-0.5" role="group" aria-label="Rate mode">
-            <button class="h-5 rounded px-1.5 font-mono text-[8px] text-(--color-text-muted)" classList={{ "bg-white/8 text-(--color-text)": rate().kind === "beats" }}
+            <button class="toggle h-5 rounded px-1.5 font-mono text-[8px]"
               aria-pressed={rate().kind === "beats"} aria-label="Sync rate" onClick={() => switchRateMode("beats")}><UiIcon name="loop" size={10} /></button>
-            <button class="h-5 rounded px-1.5 font-mono text-[8px] text-(--color-text-muted)" classList={{ "bg-white/8 text-(--color-text)": rate().kind === "hz" }}
+            <button class="toggle h-5 rounded px-1.5 font-mono text-[8px]"
               aria-pressed={rate().kind === "hz"} aria-label="Free rate" onClick={() => switchRateMode("hz")}>Hz</button>
           </div>
           <Show when={rate().kind === "beats"} fallback={
@@ -458,7 +457,7 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
           }>
             <div class="flex rounded bg-black/10 p-0.5" role="group" aria-label="Rate division">
               <For each={BEAT_RATES}>{(division) => (
-                <button class="h-5 rounded px-1 font-mono text-[8px] text-(--color-text-muted)" classList={{ "bg-white/8 text-(--color-text)": rate().value === division }}
+                <button class="toggle h-5 rounded px-1 font-mono text-[8px]"
                   aria-pressed={rate().value === division} aria-label={`Rate ${beatRateLabel(division)}`} onClick={() => setRate({ kind: "beats", value: division })}>{beatRateLabel(division)}</button>
               )}</For>
             </div>

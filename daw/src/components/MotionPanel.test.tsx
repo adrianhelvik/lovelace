@@ -64,7 +64,7 @@ describe("MotionPanel", () => {
     renderPanel({ track: makeTrack([createDefaultEffect(kind)]) });
 
     expect(screen.getByLabelText("Depth motion canvas")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Edit Depth automation" }).className).toContain("bg-(--color-accent)");
+    expect(screen.getByRole("button", { name: "Edit Depth automation" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it.each(devices)("adds the real %s device only on the Add action", async (kind, label) => {

@@ -1,4 +1,4 @@
-import { For } from "solid-js";
+import { For, Show } from "solid-js";
 import { dismissToast, toastList, type Toast } from "../toasts";
 
 const KIND_CLASS: Record<Toast["kind"], string> = {
@@ -25,6 +25,9 @@ export default function ToastHost() {
             aria-label={`dismiss notification: ${t.message}`}
           >
             {t.message}
+            <Show when={t.count > 1}>
+              <span class="ml-2 opacity-70" aria-label={`shown ${t.count} times`}>×{t.count}</span>
+            </Show>
           </button>
         )}
       </For>

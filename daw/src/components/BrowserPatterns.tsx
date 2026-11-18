@@ -64,11 +64,7 @@ export default function BrowserPatterns(props: Props): JSX.Element {
               return (
                 <li class="relative group/pattern">
                   <button
-                    class="w-full flex items-center gap-2 px-3 h-8 pr-7 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
-                    classList={{
-                      "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
-                        props.auditionedKey === key,
-                    }}
+                    class="toggle w-full flex items-center gap-2 px-3 h-8 pr-7 text-left cursor-grab active:cursor-grabbing"
                     data-browser-audition
                     aria-pressed={props.auditionedKey === key}
                     onClick={audition}

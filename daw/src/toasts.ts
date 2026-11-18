@@ -9,33 +9,50 @@ export interface Toast {
   /** `info` → muted accent, `warn` → amber, `success` → accent-bright,
    *  `error` → red. Same palette the rest of the app uses. */
   kind: "info" | "success" | "warn" | "error";
-  /** When the toast was opened (ms since epoch). The host removes it after
-   *  ~3s. */
+  /** When the toast was last shown (ms since page load). */
   bornAt: number;
+  /** How many times this message was shown while it stayed visible. */
+  count: number;
 }
 
 const [toasts, setToasts] = createSignal<Toast[]>([]);
 export const toastList = toasts;
 
 let nextId = 1;
-const DEFAULT_TTL_MS = 3000;
+/** Errors stay longest, because the reader has to understand and act on them. */
+const TTL_MS: Record<Toast["kind"], number> = { info: 3000, success: 3000, warn: 4500, error: 8000 };
+const timers = new Map<number, ReturnType<typeof setTimeout>>();
 
-/** Push a toast onto the queue. Returns the id so the caller can dismiss
- *  early if it wants (rare). */
+function expireLater(id: number, ttlMs: number) {
+  clearTimeout(timers.get(id));
+  timers.set(id, setTimeout(() => dismissToast(id), ttlMs));
+}
+
+/** Push a toast onto the queue. A message identical to a visible toast
+ *  refreshes that toast and raises its count instead of stacking a copy.
+ *  Returns the id so the caller can dismiss early if it wants (rare). */
 export function showToast(
   message: string,
   kind: Toast["kind"] = "info",
-  ttlMs: number = DEFAULT_TTL_MS,
+  ttlMs: number = TTL_MS[kind],
 ): number {
-  const id = nextId++;
-  const t: Toast = { id, message, kind, bornAt: performance.now() };
-  setToasts((cur) => [...cur, t]);
-  if (typeof window !== "undefined") {
-    window.setTimeout(() => dismissToast(id), ttlMs);
+  const visible = toasts().find((t) => t.message === message && t.kind === kind);
+  if (visible) {
+    setToasts((cur) => cur.map((t) => t.id === visible.id
+      ? { ...t, count: t.count + 1, bornAt: performance.now() }
+      : t));
+    expireLater(visible.id, ttlMs);
+    return visible.id;
   }
+  const id = nextId++;
+  const t: Toast = { id, message, kind, bornAt: performance.now(), count: 1 };
+  setToasts((cur) => [...cur, t]);
+  expireLater(id, ttlMs);
   return id;
 }
 
 export function dismissToast(id: number): void {
+  clearTimeout(timers.get(id));
+  timers.delete(id);
   setToasts((cur) => cur.filter((t) => t.id !== id));
 }

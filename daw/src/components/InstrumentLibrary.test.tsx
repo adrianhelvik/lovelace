@@ -65,7 +65,7 @@ it("communicates preset differences and previews without selecting", () => {
   const select = vi.fn();
   const close = vi.fn();
   const { container } = render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="Add shared sound" trackColor="#fff"
-    isCreating onSelect={select} onAudition={audition} onClose={close} onTweakInstrument={() => {}} />);
+    onAdd={select} onAudition={audition} onClose={close} />);
 
   expect(screen.getByText("Pure sine wave — the cleanest sub bass")).toBeTruthy();
   expect(screen.getByText("Chorused saw — the wide, growling DnB sub")).toBeTruthy();
@@ -137,4 +137,37 @@ it("closes on Escape without sending the key to the DAW", () => {
   expect(close).toHaveBeenCalledOnce();
   expect(globalKey).not.toHaveBeenCalled();
   window.removeEventListener("keydown", globalKey);
+});
+
+it("keeps a new sound as a draft until Add sound is pressed", () => {
+  const add = vi.fn();
+  const close = vi.fn();
+  render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="New sound" trackColor="#fff"
+    onAdd={add} onClose={close} />);
+  fireEvent.click(screen.getByRole("button", { name: /Design your own sound/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Use saw waveform" }));
+  fireEvent.click(screen.getByLabelText("close instrument library (Esc)"));
+  expect(add).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole("button", { name: "Add sound" }));
+  expect(add).toHaveBeenCalledWith(expect.stringMatching(/^saw\(/));
+});
+
+it("adds a picked preset under its own name", () => {
+  const add = vi.fn();
+  render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="New sound" trackColor="#fff"
+    onAdd={add} onClose={() => {}} />);
+  const card = screen.getByRole("dialog").querySelector("li button") as HTMLButtonElement;
+  fireEvent.click(card);
+  expect(add).toHaveBeenCalledWith(expect.any(String), card.getAttribute("aria-label"));
+});
+
+it("passes the preset name when a preset replaces a sound", () => {
+  const select = vi.fn();
+  render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="Lead" trackColor="#fff"
+    onSelect={select} onTweakInstrument={() => {}} onClose={() => {}} />);
+  const card = screen.getByRole("dialog").querySelector("li button") as HTMLButtonElement;
+  fireEvent.click(card);
+  expect(select).toHaveBeenCalledWith(expect.any(String), card.getAttribute("aria-label"));
 });

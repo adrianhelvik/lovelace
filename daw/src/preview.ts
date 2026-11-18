@@ -32,6 +32,24 @@ export interface TrackPreview {
   dispose(): void;
 }
 
+/** Turn a native preview failure into a sentence a musician can act on.
+ * Callers log the raw error, so the backend detail is not lost. */
+export function previewErrorMessage(error: unknown, trackName: string | undefined): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  if (raw.startsWith("preview compile:")) {
+    return trackName
+      ? `Couldn't build the sound for ${trackName}. Check its source.`
+      : "Couldn't build this sound. Check its source.";
+  }
+  const subject = trackName ?? "This sound";
+  if (raw.includes("no playable notes or audio")) return `${subject} has nothing to play.`;
+  if (raw.includes("no playable region") || raw.includes("no audible audio region")) {
+    return `${subject} has no audio to play.`;
+  }
+  if (raw.startsWith("preview command queue:")) return "The audio engine is busy. Try again.";
+  return `Couldn't play ${trackName ?? "this sound"}.`;
+}
+
 let nextClientId = 1;
 const REPREPARE_DEBOUNCE_MS = 50;
 
@@ -94,10 +112,10 @@ export function createTrackPreview(invokeImpl: Invoke = tauriInvoke): TrackPrevi
   let currentReady = Promise.resolve(false);
   let resolveCurrentReady: ((ready: boolean) => void) | undefined;
 
-  function report(command: string, error: unknown) {
+  function report(command: string, error: unknown, trackName?: string) {
     console.error(`native track preview ${command} failed`, error);
     if (command === "preview_prepare") {
-      showToast(`Preview unavailable: ${String(error)}`, "error", 5000);
+      showToast(previewErrorMessage(error, trackName), "error");
     }
   }
 
@@ -147,7 +165,7 @@ export function createTrackPreview(invokeImpl: Invoke = tauriInvoke): TrackPrevi
         if (resolveCurrentReady === resolveReady) resolveCurrentReady = undefined;
       })
       .catch((error) => {
-        report("preview_prepare", error);
+        report("preview_prepare", error, session.tracks.find(({ id }) => id === trackId)?.name);
         if (!disposed && generation === requestedGeneration) currentKey = "";
         resolveReady(false);
         if (resolveCurrentReady === resolveReady) resolveCurrentReady = undefined;

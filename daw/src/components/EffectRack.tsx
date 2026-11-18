@@ -322,8 +322,8 @@ export default function EffectRack(props: Props): JSX.Element {
           <Show when={props.effects.length > 0}>
             <Show when={props.onSetChainBypass != null}>
               <button
-                class="ml-auto chip-button hover:chip-button-hover text-[11px]"
-                classList={{ "bg-(--color-panel-hi)": !!props.chainBypass }}
+                class="toggle ml-auto rounded-md border border-(--color-border) px-3 py-1 text-[11px] font-medium"
+                aria-pressed={!!props.chainBypass}
                 onClick={() => props.onSetChainBypass!(!props.chainBypass)}
                 title={
                   props.chainBypass
@@ -331,7 +331,7 @@ export default function EffectRack(props: Props): JSX.Element {
                     : "bypass the whole chain at emit time without disabling individual effects"
                 }
               >
-                {props.chainBypass ? "Re-enable chain" : "Bypass chain"}
+                Bypass chain
               </button>
             </Show>
             <button
@@ -381,17 +381,13 @@ export default function EffectRack(props: Props): JSX.Element {
                   >
                     <div class="flex items-center gap-2 mb-2">
                       <button
-                        class="text-[9px] font-semibold leading-none rounded px-1 h-4 border transition-colors shrink-0"
-                        classList={{
-                          "bg-(--color-accent) text-[#18130a] border-(--color-accent-bright)":
-                            isEnabled(fx()),
-                          "bg-(--color-panel) text-(--color-text-muted) border-(--color-border) hover:text-(--color-text)":
-                            !isEnabled(fx()),
-                        }}
+                        class="toggle text-[9px] font-semibold leading-none rounded px-1 h-4 shrink-0"
+                        aria-label={`Turn ${def()?.label ?? fx().kind} on`}
+                        aria-pressed={isEnabled(fx())}
                         onClick={() => toggleEnabled(idx)}
                         title={isEnabled(fx()) ? "bypass this effect" : "enable this effect"}
                       >
-                        {isEnabled(fx()) ? "ON" : "BYP"}
+                        ON
                       </button>
                       <span class="text-[10px] text-(--color-text-muted) font-mono w-4 text-right">
                         {idx + 1}
@@ -598,11 +594,9 @@ export default function EffectRack(props: Props): JSX.Element {
                       <span
                         role="button"
                         tabindex={-1}
-                        class="shrink-0 text-[14px] leading-none w-4 text-center cursor-pointer"
-                        classList={{
-                          "text-(--color-accent-bright)": isFav(),
-                          "text-(--color-text-muted) hover:text-(--color-accent)": !isFav(),
-                        }}
+                        aria-label={`Favourite ${def.label}`}
+                        aria-pressed={isFav()}
+                        class="toggle shrink-0 rounded text-[14px] leading-none w-4 text-center cursor-pointer"
                         title={isFav() ? "unstar — remove from favorites" : "star — pin to the top of the picker"}
                         onClick={(e) => {
                           e.stopPropagation();

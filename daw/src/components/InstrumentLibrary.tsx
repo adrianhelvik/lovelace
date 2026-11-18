@@ -1,4 +1,5 @@
 import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
 import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, synthesisType, type InstrumentPreset } from "../presets";
 import { firstOscFn, waveformPath } from "../synthShape";
 import SynthShape from "./SynthShape";
@@ -11,28 +12,48 @@ import {
   withInstrumentParam,
 } from "../plugins";
 
-interface Props {
+type Props = {
   currentExpression: string;
   trackName: string;
   trackColor: string;
-  /** Discrete change (picking a preset) — its own undo step. */
-  onSelect: (expr: string) => void;
-  /** Live change (plugin param knob drag) — coalesces in undo history. */
-  onTweakInstrument: (expr: string) => void;
   onClose: () => void;
   onAudition?: (expression: string) => void;
   /** Musical material used by Hear; omitted by libraries without a known source. */
   auditionSource?: string;
-  /** A new shared sound has no current oscillator to shape yet. */
-  isCreating?: boolean;
   /** Return true when the pointer drop was accepted and the library should close. */
   onDropPresetAt?: (expression: string, clientX: number, clientY: number) => boolean | void;
   /** Reuse the library's real instrument UI inside another panel. Controls
    * shows sculpt/plugin parameters; browser shows search + preset cards. */
   embedded?: "controls" | "browser";
-}
+} & ({
+  /** Edit an existing sound. */
+  onAdd?: undefined;
+  /** Discrete change (picking a preset) — its own undo step. */
+  onSelect: (expr: string, name: string) => void;
+  /** Live change (plugin param knob drag) — coalesces in undo history. */
+  onTweakInstrument: (expr: string) => void;
+} | {
+  /** Build a new sound. Tweaks change a draft that starts at
+   * `currentExpression`, and nothing exists until a preset is picked or
+   * "Add sound" is pressed. Closing the library drops the draft. */
+  onAdd: (expression: string, name?: string) => void;
+  onSelect?: undefined;
+  onTweakInstrument?: undefined;
+});
 
 export default function InstrumentLibrary(props: Props): JSX.Element {
+  const [draft, setDraft] = createSignal(props.currentExpression);
+  const expression = () => (props.onAdd ? draft() : props.currentExpression);
+  function tweak(next: string) {
+    if (props.onAdd) setDraft(next);
+    else props.onTweakInstrument(next);
+  }
+  /** A new sound starts from a sine draft, so its shaping controls are folded away. */
+  const creating = () => !!props.onAdd;
+  function choose(preset: { expression: string; name: string }) {
+    if (props.onAdd) props.onAdd(preset.expression, preset.name);
+    else props.onSelect(preset.expression, preset.name);
+  }
   const [search, setSearch] = createSignal("");
   const [activeCategory, setActiveCategory] = createSignal<string | null>(null);
   const [customOpen, setCustomOpen] = createSignal(false);
@@ -167,7 +188,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   // When the track's current instrument is a knobbable plugin instrument, the
   // params panel shows real sliders for it (reactive to both the catalog
   // loading and the expression changing as knobs move).
-  const knobDevice = createMemo(() => instrumentDevice(props.currentExpression));
+  const knobDevice = createMemo(() => instrumentDevice(expression()));
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
@@ -177,8 +198,8 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
     }
   }
 
-  function selectPreset(expression: string) {
-    props.onSelect(expression);
+  function selectPreset(preset: InstrumentPreset) {
+    choose(preset);
     props.onClose();
   }
 
@@ -195,7 +216,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
       }
     } else if (event.key === "Enter" && filtered().length === 1) {
       event.preventDefault();
-      selectPreset(filtered()[0]!.expression);
+      selectPreset(filtered()[0]!);
     }
   }
 
@@ -208,6 +229,9 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
     if (event.key === "ArrowUp" && index === 0) searchInput?.focus();
     else buttons[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
   }
+
+  // The dialog's own key handler covers Escape while focus is inside it.
+  closeOnEscape(() => props.onClose(), () => !props.embedded);
 
   return (
     <div
@@ -235,12 +259,20 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
               doesn't give non-readers. */}
           <span
             class="text-(--color-accent-bright)"
-            title={synthesisType(props.currentExpression).blurb}
+            title={synthesisType(expression()).blurb}
           >
             <UiIcon name="wave" size={20} />
           </span>
+          <span class="ml-auto" />
+          <Show when={props.onAdd}>
+            {(add) => (
+              <button class="chip-button hover:chip-button-hover text-xs" onClick={() => { add()(draft()); props.onClose(); }}>
+                Add sound
+              </button>
+            )}
+          </Show>
           <button
-            class="ml-auto h-7 w-7 flex items-center justify-center rounded text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
+            class="h-7 w-7 flex items-center justify-center rounded text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
             onClick={props.onClose}
             aria-label="close instrument library (Esc)"
             title="Close · Esc"
@@ -269,8 +301,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         {/* Wrap categories so each label remains visible at narrow widths. */}
         <Show when={props.embedded !== "controls"}><div class="px-5 py-2 border-b border-(--color-border) flex flex-wrap gap-1.5">
           <button
-            class="chip-button text-xs whitespace-nowrap shrink-0"
-            classList={{ "border-(--color-accent)! bg-(--color-accent)/15 text-(--color-accent-bright)": activeCategory() === null }}
+            class="toggle shrink-0 whitespace-nowrap rounded-md border border-(--color-border) px-3 py-1 text-xs font-medium"
             aria-pressed={activeCategory() === null}
             onClick={() => setActiveCategory(null)}
           >
@@ -279,8 +310,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           <For each={allCategories()}>
             {(cat) => (
               <button
-                class="chip-button text-xs whitespace-nowrap shrink-0"
-                classList={{ "border-(--color-accent)! bg-(--color-accent)/15 text-(--color-accent-bright)": activeCategory() === cat }}
+                class="toggle shrink-0 whitespace-nowrap rounded-md border border-(--color-border) px-3 py-1 text-xs font-medium"
                 aria-pressed={activeCategory() === cat}
                 onClick={() => setActiveCategory(cat)}
               >
@@ -291,7 +321,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         </div></Show>
 
         <div class={props.embedded ? "min-h-0 flex-1 overflow-y-auto" : "flex-1 overflow-y-auto p-3"}>
-          <Show when={props.isCreating && props.embedded !== "browser"}>
+          <Show when={creating() && props.embedded !== "browser"}>
             <section class="mb-3 rounded-md border border-(--color-border) bg-(--color-bg)/70 p-3" aria-label="Design your own sound">
               <button class="flex w-full items-center justify-between gap-3 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)" aria-expanded={customOpen()} onClick={() => setCustomOpen((open) => !open)}>
                 <span class="flex flex-col gap-0.5">
@@ -302,18 +332,18 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
               </button>
               <Show when={customOpen()}>
                 <div class="mt-3 border-t border-(--color-border) pt-3">
-                  <SynthShape expression={props.currentExpression} onChange={props.onTweakInstrument} />
+                  <SynthShape expression={expression()} onChange={tweak} />
                 </div>
               </Show>
             </section>
           </Show>
-          <Show when={props.embedded !== "browser" && !props.isCreating}>
-          <SynthShape expression={props.currentExpression} onChange={props.onTweakInstrument} />
+          <Show when={props.embedded !== "browser" && !creating()}>
+          <SynthShape expression={expression()} onChange={tweak} />
           <Show when={knobDevice()}>
             {(device) => {
               const controls = createMemo(() => paramControls(device()));
               const values = createMemo(() =>
-                instrumentParamValues(props.currentExpression, device()),
+                instrumentParamValues(expression(), device()),
               );
               return (
                 <div class="mb-3 bg-(--color-bg) border border-(--color-border) rounded p-3">
@@ -336,13 +366,13 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                               step={c.step}
                               value={v()}
                               onInput={(e) =>
-                                props.onTweakInstrument(
-                                  withInstrumentParam(props.currentExpression, device(), i(), Number(e.currentTarget.value)),
+                                tweak(
+                                  withInstrumentParam(expression(), device(), i(), Number(e.currentTarget.value)),
                                 )
                               }
                               onDblClick={() =>
-                                props.onTweakInstrument(
-                                  withInstrumentParam(props.currentExpression, device(), i(), c.default),
+                                tweak(
+                                  withInstrumentParam(expression(), device(), i(), c.default),
                                 )
                               }
                               class="flex-1 h-1 accent-(--color-accent)"
@@ -392,7 +422,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                   <ul class="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <For each={group.presets}>
                       {(preset) => {
-                        const isActive = preset.expression === props.currentExpression;
+                        const isActive = preset.expression === expression();
                         const family = synthesisType(preset.expression);
                         const oscillator = firstOscFn(preset.expression);
                         return (
@@ -406,7 +436,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                                 "bg-(--color-accent)/10": isActive,
                                 "cursor-grab active:cursor-grabbing": !!props.onDropPresetAt,
                               }}
-                              onClick={() => selectPreset(preset.expression)}
+                              onClick={() => selectPreset(preset)}
                               onKeyDown={onPresetKeyDown}
                               style={{ "touch-action": props.onDropPresetAt ? "none" : undefined }}
                               onPointerDown={(event) => startPresetPointer(event, preset.expression)}

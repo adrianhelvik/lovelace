@@ -6,6 +6,8 @@ export interface OccurrencePreview {
   session: Session;
   trackId: number;
   phraseId: number | null;
+  /** What the user calls this occurrence: its phrase name, else its own or its track's name. */
+  name: string;
   lengthBeats: number;
 }
 
@@ -44,5 +46,5 @@ export function occurrencePreview(projectInput: ProjectDocument, source: Placeme
   const bpm = source.kind === "song" ? (song.tempo_changes ?? []).filter((change) => change.bar <= clip.start_bars)
     .sort((a, b) => b.bar - a.bar)[0]?.bpm ?? song.bpm : song.bpm;
   return { session: { ...session, bpm, tracks }, trackId: previewTrackId, phraseId: clip.pattern_id ?? null,
-    lengthBeats: previewClip.length_bars * targetMeter };
+    name: pattern?.name ?? clip.name ?? previewTrack.name, lengthBeats: previewClip.length_bars * targetMeter };
 }

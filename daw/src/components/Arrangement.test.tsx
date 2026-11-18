@@ -145,7 +145,7 @@ function renderArrangement(initialPixels = 64, initialSession?: Session, reveal?
     clipSnapBars: 0.25,
     onChangeSnap: vi.fn(),
     clipDragDeltaBars: null,
-    clipDragDeltaTracks: null,
+    clipDragLaneMoves: null,
     onClipMoveStart: vi.fn(),
     onClipMoveMove: vi.fn(),
     onClipMoveEnd: vi.fn(),

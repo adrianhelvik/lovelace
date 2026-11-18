@@ -1,6 +1,9 @@
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
 import { addLoosePhrase, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
 import { occurrencePreview } from "./occurrencePreview";
+import { nothingToPlayMessage } from "./playableContent";
+import { createStatusLabel, fileName, reportExportFailure, saveOrReport } from "./fileFeedback";
+import { instrumentInput } from "./instrumentInput";
 import SoundAssignmentPanel from "./components/SoundAssignmentPanel";
 import PhraseUsagePanel from "./components/PhraseUsagePanel";
 import { resolvePlaybackTarget, type PlaybackTarget } from "./playbackTarget";
@@ -15,6 +18,7 @@ import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createTrackMeters } from "./trackMeters";
 import { createSongNavigation } from "./createSongNavigation";
 import { presentationForSongOpen, workspaceEscapeAction, workspaceHandlesKey, type ArrangementPresentation } from "./workspaceNavigation";
+import { parseBarPosition } from "./barPosition";
 import { createProjectWorkspace } from "./createProjectWorkspace";
 import { commitSongSession, createSong, renameSong, moveSong, projectSongSession } from "./projectDocument";
 import { importSongSession } from "./songImport";
@@ -29,7 +33,7 @@ import { DEFAULT_SNAP_BARS, MIN_CLIP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
 import type { UserEffectChain } from "./effects";
 import { addUserPreset, INSTRUMENT_PRESETS, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
-import { addUserPattern, loadUserPatterns, removeUserPattern } from "./patterns";
+import { addUserPattern, loadUserPatterns, removeUserPattern, renameUserPattern } from "./patterns";
 import { loadPlugins } from "./plugins";
 import type { UserPattern } from "./patterns";
 import type { InstrumentPreset } from "./presets";
@@ -118,12 +122,15 @@ import {
   nudgeSampleTranspose,
   setSampleStretch,
 } from "./warp";
-import { trimAudioLeft, trimAudioRight } from "./audioTrim";
+import { audioClipMaxBars, trimAudioLeft, trimAudioRight } from "./audioTrim";
+import { clipLaneMoves, clipMoveCommits, laneAtY, readLaneBoxes, resizeNoteClipsRight, type LaneMove } from "./clipDrag";
 import { cropClipNotesToSpan, fitClipLengthToNotes, trimClipLeadingSilence } from "./clipNoteEdits";
 import {
+  addEmptyClip,
   appendAudioTrack,
   appendDrumTrack,
   appendInstrumentTrack,
+  clipAddBlockedReason,
   nextId,
   startInstrumentSketch,
 } from "./sessionCreate";
@@ -283,9 +290,9 @@ export default function App() {
   const closeSoundEditor = () => { stopSoundListening(); setSoundTarget(null); };
   function openSoundEditor(target: SoundTarget, section: "instrument" | "effects" = "instrument") {
     stopSoundListening(); setSoundSection(section); setSoundTarget(target);
-    setSharedLibraryId(null); setLibraryTrackId(null); setSoundAssignmentPhraseIds([]);
+    setAddingSharedSound(false); setLibraryTrackId(null); setSoundAssignmentPhraseIds([]);
   }
-  const [sharedLibraryId, setSharedLibraryId] = createSignal<number | "new" | null>(null);
+  const [addingSharedSound, setAddingSharedSound] = createSignal(false);
   const [selectedPhraseId, setSelectedPhraseId] = createSignal<number | null>(null);
   createEffect(() => {
     const id = selectedPhraseId();
@@ -365,9 +372,11 @@ export default function App() {
   let clipDragMagnets: number[] = [];
   let clipDragAnchorLen = 0;
   const [clipDragDelta, setClipDragDelta] = createSignal<number | null>(null);
-  const [clipDragTrackDelta, setClipDragTrackDelta] = createSignal<number | null>(null);
-  // Anchor track index captured at drag start, for the cross-track math.
-  let clipDragAnchorTi = 0;
+  // Where each track holding a dragged clip lands, resolved from the pointer
+  // against the drawn lanes. Null until the pointer moves.
+  const [clipDragLaneMoves, setClipDragLaneMoves] = createSignal<Map<number, LaneMove> | null>(null);
+  let clipDragAnchorTrackId = 0;
+  let clipDragSourceTracks = new Set<number>();
 
   const selectClips = (ids: Iterable<number>) => setSelectedClipIds(new Set<number>(ids));
   const clearClipSelection = () => setSelectedClipIds(new Set<number>());
@@ -410,6 +419,7 @@ export default function App() {
     return s ? s.tracks.flatMap((t) => t.clips.map((c) => c.id)) : [];
   };
   const [bounceStatus, setBounceStatus] = createSignal<string | null>(null);
+  const status = createStatusLabel(setBounceStatus);
   const [soundAssignmentPhraseIds, setSoundAssignmentPhraseIds] = createSignal<number[]>([]);
   const [usagePhraseId, setUsagePhraseId] = createSignal<number | null>(null);
   const [phrasePlacementPreview, setPhrasePlacementPreview] = createSignal<{
@@ -429,7 +439,7 @@ export default function App() {
     if (sharedIds.size === 1 && sounds.every(Boolean) && track.clips.every((clip) => clip.pattern_id != null)) {
       openSoundEditor({ kind: "shared", instrumentId: [...sharedIds][0]!, phraseId: phraseIds.length === 1 ? phraseIds[0] : undefined, songId, trackId });
     } else if (phraseIds.length > 0) {
-      closeSoundEditor(); setLibraryTrackId(null); setSharedLibraryId(null);
+      closeSoundEditor(); setLibraryTrackId(null); setAddingSharedSound(false);
       setSoundAssignmentPhraseIds(phraseIds);
     } else openSoundEditor({ kind: "lane", songId, trackId });
   }
@@ -1206,6 +1216,13 @@ export default function App() {
     if (ts <= 1e-6 && te >= secs - 1e-6) return undefined; // whole take
     if (te <= ts) return undefined;
     return { start: ts / secs, end: te / secs };
+  }
+  /** Longest right-edge resize (bars) of an audio clip: its remaining source. */
+  function clipMaxLengthBarsFor(clipId: number): number | undefined {
+    const s = session();
+    const clip = s?.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+    if (!s || !clip?.audio) return undefined;
+    return audioClipMaxBars(clip.audio, clipDurationFor(clipId), secondsPerBar(s));
   }
   /** `clipSampleWindow` by clip id — resolves the clip from the live session. */
   function clipWindowFor(clipId: number): { start: number; end: number } | undefined {
@@ -2192,8 +2209,9 @@ export default function App() {
           }
         }
       } else if (mod && (e.key === "d" || e.key === "D")) {
-        e.preventDefault();
+        // The piano roll owns ⌘D while it's open (duplicate notes).
         if (editorTarget() == null) {
+          e.preventDefault();
           if (e.shiftKey) handleDuplicateTime(); // ⌘⇧D — duplicate the loop region
           else if (selectedClipIds().size > 0) handleDuplicateSelectedClips();
         }
@@ -2574,18 +2592,14 @@ export default function App() {
         const s = session();
         if (!s) return;
         const songId = workspace.activeSongId();
-        const raw = await enterText({ title: "Go to bar", label: "Bar or bar.beat", placeholder: "5 or 5.1",
-          validate: (value) => { const n = Number(value.trim()); return Number.isFinite(n) && n >= 1 ? null : "Enter bar 1 or later."; } });
+        const bpb = s.time_signature[0];
+        const raw = await enterText({ title: "Go to bar", label: "Bar or bar.beat", placeholder: "5 or 5.2",
+          validate: (value) => parseBarPosition(value, bpb) == null ? "Enter a bar like 5, or a bar and beat like 5.2." : null });
         if (workspace.activeSongId() !== songId) return;
         if (raw == null) return;
-        const num = Number(raw.trim());
-        if (!Number.isFinite(num) || num < 1) return;
-        // 5.1 means bar 5 beat 1; convert to absolute beats.
-        const bar = Math.floor(num);
-        const beat = Math.round((num - bar) * 10);
-        const bpb = s.time_signature[0];
-        const beats = (bar - 1) * bpb + Math.max(0, beat);
-        void transport.seek(Math.max(0, beats), bpm());
+        const beats = parseBarPosition(raw, bpb);
+        if (beats == null) return;
+        void transport.seek(beats, bpm());
       } else if (!mod && e.key === "Enter" && editorTarget() == null && selectedClipIds().size === 1) {
         // Enter on a single-selected clip → open it in the piano roll.
         // Mirrors the double-click gesture for keyboard navigators (and
@@ -3008,38 +3022,33 @@ export default function App() {
     // to disk (sprint 319 — was previously a transport-only signal that
     // got dropped on save).
     const s = captureProjectForSave(cur);
-    const path = projectPath();
-    if (path) {
-      await saveProjectTo(s, path);
-      await markSavedAndReconcileRecovery(s, path);
-      const next = await pushRecent(path);
-      if (next) setRecents(next);
-    } else {
-      const result = await saveProjectAs(s);
-      if (result) {
-        setProjectPath(result.path);
-        canvasStoragePath = result.path;
-        saveCanvasView(result.path, canvasView());
-        await markSavedAndReconcileRecovery(s, result.path);
-        const next = await pushRecent(result.path);
-        if (next) setRecents(next);
-      }
-    }
+    const known = projectPath();
+    const path = await saveOrReport(known, async () => {
+      if (!known) return (await saveProjectAs(s))?.path ?? null;
+      await saveProjectTo(s, known);
+      return known;
+    });
+    if (path) await finishSave(s, path);
   }
 
   async function handleSaveAs() {
     const cur = session();
     if (!cur) return;
     const s = captureProjectForSave(cur);
-    const result = await saveProjectAs(s);
-    if (result) {
-      setProjectPath(result.path);
-      canvasStoragePath = result.path;
-      saveCanvasView(result.path, canvasView());
-      await markSavedAndReconcileRecovery(s, result.path);
-      const next = await pushRecent(result.path);
-      if (next) setRecents(next);
+    const path = await saveOrReport(null, async () => (await saveProjectAs(s))?.path ?? null);
+    if (path) await finishSave(s, path);
+  }
+
+  async function finishSave(saved: ProjectDocument, path: string) {
+    if (path !== projectPath()) {
+      canvasStoragePath = path;
+      saveCanvasView(path, canvasView());
     }
+    setProjectPath(path);
+    status.flash(`saved ${fileName(path)}`);
+    await markSavedAndReconcileRecovery(saved, path);
+    const next = await pushRecent(path);
+    if (next) setRecents(next);
   }
 
   async function handleBounce() {
@@ -3058,20 +3067,14 @@ export default function App() {
       if (scope == null) return;
       if (scope === "region") range = [region[0], region[1]];
     }
-    setBounceStatus("rendering…");
+    const ticket = status.begin("rendering…");
     try {
       const result = await bounceToWav(s, range);
-      if (result) {
-        const slash = result.path.lastIndexOf("/");
-        const name = slash >= 0 ? result.path.slice(slash + 1) : result.path;
-        setBounceStatus(`bounced ${name}`);
-        setTimeout(() => setBounceStatus(null), 4000);
-      } else {
-        setBounceStatus(null);
-      }
+      if (result) ticket.finish(`bounced ${fileName(result.path)}`);
+      else ticket.clear();
     } catch (e) {
-      setBounceStatus(`error: ${e}`);
-      setTimeout(() => setBounceStatus(null), 6000);
+      ticket.clear();
+      reportExportFailure("the audio file", e);
     }
   }
 
@@ -3080,15 +3083,9 @@ export default function App() {
     if (!s) return;
     try {
       const result = await exportMidi(s);
-      if (result) {
-        const slash = result.path.lastIndexOf("/");
-        const name = slash >= 0 ? result.path.slice(slash + 1) : result.path;
-        setBounceStatus(`exported ${name}`);
-        setTimeout(() => setBounceStatus(null), 4000);
-      }
+      if (result) status.flash(`exported ${fileName(result.path)}`);
     } catch (e) {
-      setBounceStatus(`error: ${e}`);
-      setTimeout(() => setBounceStatus(null), 6000);
+      reportExportFailure("the MIDI file", e);
     }
   }
 
@@ -3119,20 +3116,14 @@ export default function App() {
       master_effects: [],
       loop_region: undefined,
     };
-    setBounceStatus("exporting…");
+    const ticket = status.begin("exporting…");
     try {
       const result = await exportMidi(isolated);
-      if (result) {
-        const slash = result.path.lastIndexOf("/");
-        const name = slash >= 0 ? result.path.slice(slash + 1) : result.path;
-        setBounceStatus(`exported ${name}`);
-        setTimeout(() => setBounceStatus(null), 4000);
-      } else {
-        setBounceStatus(null);
-      }
+      if (result) ticket.finish(`exported ${fileName(result.path)}`);
+      else ticket.clear();
     } catch (e) {
-      setBounceStatus(`error: ${e}`);
-      setTimeout(() => setBounceStatus(null), 6000);
+      ticket.clear();
+      reportExportFailure("the MIDI file", e);
     }
   }
 
@@ -3145,38 +3136,28 @@ export default function App() {
       ...s,
       tracks: [{ ...t, muted: false, solo: false, group_id: undefined }],
     };
-    setBounceStatus("rendering…");
+    const ticket = status.begin("rendering…");
     try {
       const result = await bounceToWav(isolated);
-      if (result) {
-        const slash = result.path.lastIndexOf("/");
-        const name = slash >= 0 ? result.path.slice(slash + 1) : result.path;
-        setBounceStatus(`bounced ${name}`);
-        setTimeout(() => setBounceStatus(null), 4000);
-      } else {
-        setBounceStatus(null);
-      }
+      if (result) ticket.finish(`bounced ${fileName(result.path)}`);
+      else ticket.clear();
     } catch (e) {
-      setBounceStatus(`error: ${e}`);
-      setTimeout(() => setBounceStatus(null), 6000);
+      ticket.clear();
+      reportExportFailure(`the stem for ${t.name}`, e);
     }
   }
 
   async function handleExportStems() {
     const s = session();
     if (!s) return;
-    setBounceStatus("rendering stems…");
+    const ticket = status.begin("rendering stems…");
     try {
       const result = await exportStems(s);
-      if (result) {
-        setBounceStatus(`exported ${result.files.length} stem${result.files.length === 1 ? "" : "s"}`);
-        setTimeout(() => setBounceStatus(null), 4000);
-      } else {
-        setBounceStatus(null);
-      }
+      if (result) ticket.finish(`exported ${result.files.length} stem${result.files.length === 1 ? "" : "s"}`);
+      else ticket.clear();
     } catch (e) {
-      setBounceStatus(`error: ${e}`);
-      setTimeout(() => setBounceStatus(null), 6000);
+      ticket.clear();
+      reportExportFailure("the stems", e);
     }
   }
 
@@ -4576,18 +4557,27 @@ export default function App() {
     ]);
   }
 
-  async function handleChangeBpm(next: number) {
-    const wasPlaying = transport.state() === "playing";
+  // A tempo or time-signature change while playing re-renders and keeps the
+  // bar and beat. Debounced, so a BPM wheel spin re-renders once.
+  const retimeDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () => {
+    const s = session();
+    if (!s || transport.state() !== "playing") return;
+    void transport.retime(s).then((retimed) => {
+      if (!retimed) void transport.stop();
+    });
+  });
+  onCleanup(() => retimeDebouncer.cancel());
+
+  function handleChangeBpm(next: number) {
     history.beginTransaction();
     setSession((s) => (s ? { ...s, bpm: next } : s));
-    if (wasPlaying) await transport.stop();
+    if (transport.state() === "playing") retimeDebouncer.trigger();
   }
 
-  async function handleChangeTimeSignature(ts: [number, number]) {
-    const wasPlaying = transport.state() === "playing";
+  function handleChangeTimeSignature(ts: [number, number]) {
     history.beginTransaction();
     setSession((s) => (s ? { ...s, time_signature: ts } : s));
-    if (wasPlaying) await transport.stop();
+    if (transport.state() === "playing") retimeDebouncer.trigger();
   }
 
   function creationStartBar(current: Session): number {
@@ -6088,37 +6078,40 @@ export default function App() {
     if (createdId != null) openPhrase(createdId);
   }
 
-  function instrumentInput(expression: string) {
-    const preset = INSTRUMENT_PRESETS.find((item) => item.expression === expression);
-    return { expression, name: preset?.name ?? "Custom sound",
-      kind: (expression.trimStart().startsWith("drum_kit(") ? "drums" : "melodic") as "drums" | "melodic" };
+  /** The phrase a candidate preset is heard with while replacing a shared sound. */
+  function sharedPresetSource() {
+    const target = soundTarget(), current = session();
+    return target?.kind === "shared" && current
+      ? sharedPresetContext(current, target.instrumentId, target.phraseId ?? selectedPhraseId())?.materialLabel
+      : undefined;
   }
 
-  function chooseSharedInstrument(expression: string, discrete = true) {
-    const id = sharedLibraryId();
-    if (id == null) return;
-    mutateWorkspace((current) => {
-      if (id === "new") {
-        const result = createOrReuseInstrument(current, instrumentInput(expression));
-        setSharedLibraryId(result.instrumentId);
-        return result.session;
-      }
-      return updateInstrumentDefinition(current, id, discrete ? instrumentInput(expression) : { expression });
-    }, discrete);
+  function auditionPresetForSoundTarget(expression: string) {
+    const target = soundTarget(), current = session();
+    if (target?.kind !== "shared" || !current) {
+      void playBrowserAudition(prepareStandalonePresetAudition(expression), 1);
+      return;
+    }
+    const audition = prepareSharedPresetAudition(current, target.instrumentId, expression, target.phraseId ?? selectedPhraseId());
+    if (audition) void playBrowserAudition(audition, audition.trackId);
   }
 
-  function dropCanvasInstrument(expression: string, position: { x: number; y: number }) {
+  function addSharedInstrument(expression: string, name?: string) {
+    mutateWorkspace((current) => createOrReuseInstrument(current, instrumentInput(expression, name)).session);
+  }
+
+  function dropCanvasInstrument(expression: string, position: { x: number; y: number }, name?: string) {
     let createdId: number | undefined;
     workspace.editProject((project) => {
       const songId = workspace.activeSongId()!;
       const current = projectSongSession(project, songId)!;
-      const sound = createOrReuseInstrument(current, instrumentInput(expression));
+      const sound = createOrReuseInstrument(current, instrumentInput(expression, name));
       const phrase = createPhrase(sound.session, { instrumentId: sound.instrumentId, canvasPosition: position });
       createdId = phrase.phraseId;
       return addLoosePhrase(commitSongSession(project, songId, phrase.session), phrase.phraseId, position);
     });
     if (createdId != null) openPhrase(createdId);
-    setSharedLibraryId(null);
+    setAddingSharedSound(false);
   }
 
   let sourceApplyBusy = false;
@@ -6422,14 +6415,22 @@ export default function App() {
       : [...current.tracks, track] } };
   }
 
+  /** Every phrase audition asks this first, so a silent phrase explains
+   *  itself instead of stopping the song or reaching the engine. */
+  function refuseSilentPhrase(name: string, content: Pick<Clip, "notes" | "audio">, lengthBeats: number): boolean {
+    const message = nothingToPlayMessage(name, content, lengthBeats);
+    if (message) showToast(message, "info");
+    return message != null;
+  }
+
   async function auditionCanvasPhrase(phraseId: number, startBeat?: number) {
     if (songNavigation.isTransitioning()) return;
     if (startBeat == null && auditioningPhraseId() === phraseId) { stopBrowserAudition(); return; }
-    stopBrowserAudition();
     const current = session();
-    if (!current) return;
-    const clip = phraseEditorClip(current, phraseId);
-    if (!clip || (clip.notes.length === 0 && !clip.audio)) return;
+    const clip = current && phraseEditorClip(current, phraseId);
+    if (!current || !clip) { stopBrowserAudition(); return; }
+    if (refuseSilentPhrase(clip.name ?? "This phrase", clip, clip.length_bars * current.time_signature[0])) return;
+    stopBrowserAudition();
     setSelectedPhraseId(phraseId);
     setPlaybackTarget({ kind: "phrase", id: phraseId });
     const request = browserAuditionGeneration;
@@ -6448,6 +6449,8 @@ export default function App() {
     if (!project) return;
     const preview = occurrencePreview(project, source, workspace.activeSongId());
     if (!preview) { showToast("This region's source sound is unavailable", "warn"); return; }
+    const clip = preview.session.tracks.find(({ id }) => id === preview.trackId)?.clips[0];
+    if (!clip || refuseSilentPhrase(preview.name, clip, preview.lengthBeats)) return;
     stopBrowserAudition();
     const request = browserAuditionGeneration;
     if (transport.state() === "playing") await transport.stop();
@@ -6770,44 +6773,29 @@ export default function App() {
 
   function handleCreateClipAt(trackId: number, startBars: number) {
     const cur = session();
-    if (!cur) return;
-    const newId = nextId(cur.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const added = cur && addEmptyClip(cur, trackId, startBars);
+    if (!added) return;
     history.beginTransaction();
-    setSession((s) =>
-      s
-        ? {
-            ...s,
-            tracks: s.tracks.map((t) =>
-              t.id === trackId
-                ? {
-                    ...t,
-                    clips: [
-                      ...t.clips,
-                      { id: newId, start_bars: startBars, length_bars: 1, notes: [] },
-                    ],
-                  }
-                : t,
-            ),
-          }
-        : s,
-    );
-    selectClips([newId]);
+    setSession(added.session);
+    selectClips([added.clipId]);
   }
 
   /** Import a WAV as a TRUE audio clip on `trackId` at the playhead: a clip
    *  carrying `audio: file("path")` that plays linearly. Its length is sized to
    *  the WAV's real duration so the waveform fills the clip. */
   async function handleAddAudioClip(trackId: number) {
+    const blocked = () => clipAddBlockedReason(session()?.tracks.find((t) => t.id === trackId)) != null;
+    if (blocked()) return;
     const scopeIsCurrent = captureSongScope();
     const path = await pickSampleFile();
-    if (!path || !scopeIsCurrent()) return;
+    if (!path || !scopeIsCurrent() || blocked()) return;
     const cur = session();
     if (!cur) return;
     const bpb = cur.time_signature[0];
     const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     const audio = `file("${escaped}")`;
     const secs = (await readWavDuration(path)) ?? 0;
-    if (!scopeIsCurrent()) return;
+    if (!scopeIsCurrent() || blocked()) return;
     const secPerBeat = 60 / bpm();
     const lengthBars = secs > 0 ? Math.max(0.25, secs / (secPerBeat * bpb)) : 1;
     const startBars = Math.max(0, transport.positionBeats(bpm()) / bpb);
@@ -6856,14 +6844,15 @@ export default function App() {
     clipDragOrigins = new Map();
     const magnets: number[] = [0];
     const bpb = s.time_signature[0];
-    clipDragAnchorTi = 0;
-    s.tracks.forEach((t, ti) => {
+    clipDragSourceTracks = new Set();
+    s.tracks.forEach((t) => {
       for (const c of t.clips) {
         if (ids.has(c.id)) {
           clipDragOrigins!.set(c.id, c.start_bars);
+          clipDragSourceTracks.add(t.id);
           if (c.id === anchorClipId) {
             clipDragAnchorLen = c.length_bars;
-            clipDragAnchorTi = ti;
+            clipDragAnchorTrackId = t.id;
           }
         } else {
           magnets.push(c.start_bars, c.start_bars + c.length_bars);
@@ -6874,25 +6863,26 @@ export default function App() {
     for (const m of s.markers ?? []) magnets.push(m.bar);
     clipDragMagnets = magnets;
     setClipDragDelta(0);
-    setClipDragTrackDelta(0);
+    setClipDragLaneMoves(null);
   }
 
-  function handleClipMoveMove(anchorClipId: number, dxBars: number, freeMove: boolean, dyPx: number = 0) {
+  function handleClipMoveMove(anchorClipId: number, dxBars: number, freeMove: boolean, clientY: number) {
     const origins = clipDragOrigins;
     if (!origins) return;
     const anchorOrigin = origins.get(anchorClipId);
     if (anchorOrigin === undefined) return;
-    // Cross-track move: round dyPx to a track-row delta (TRACK_HEIGHT = 100).
-    // Clamp so the anchor still lands in [0, tracks.length-1]. Folder rows
-    // are valid targets — the commit step skips clips trying to land on one
-    // (folders can't hold clips), so dragging over them is harmless.
+    // Cross-track move: the lane under the pointer, among the lanes as drawn
+    // (row heights, folders, hidden tracks). The ghost and the commit both
+    // read these moves.
     const s = session();
-    if (s) {
-      const lanePitchPx = 100;
-      const rawDy = Math.round(dyPx / lanePitchPx);
-      const minDy = -clipDragAnchorTi;
-      const maxDy = s.tracks.length - 1 - clipDragAnchorTi;
-      setClipDragTrackDelta(Math.max(minDy, Math.min(maxDy, rawDy)));
+    const lanes = readLaneBoxes(arrangementScrollEl ?? document);
+    const target = laneAtY(lanes, clientY);
+    if (s && target) {
+      const canReceive = (trackId: number) => {
+        const track = s.tracks.find((t) => t.id === trackId);
+        return !!track && !track.is_group && clipAddBlockedReason(track) == null;
+      };
+      setClipDragLaneMoves(clipLaneMoves(lanes, clipDragAnchorTrackId, target.trackId, clipDragSourceTracks, canReceive));
     }
     const rawStart = anchorOrigin + dxBars;
     // Hold Alt: skip both magnetic and grid snap — fully free placement.
@@ -6923,30 +6913,27 @@ export default function App() {
     clipDragCopy = false;
     const origins = clipDragOrigins;
     const delta = clipDragDelta();
-    const trackDelta = clipDragTrackDelta() ?? 0;
+    const laneMoves = clipDragLaneMoves();
     clipDragOrigins = null;
     clipDragMagnets = [];
     setClipDragDelta(null);
-    setClipDragTrackDelta(null);
+    setClipDragLaneMoves(null);
     if (!origins) return;
-    const noTimeMove = delta === null || Math.abs(delta) < 1e-9;
-    const noTrackMove = trackDelta === 0;
-    if (noTimeMove && noTrackMove && !copy) return;
+    const trackMoved = !!laneMoves && [...laneMoves].some(([from, move]) => move.trackId !== from);
     const timeDelta = delta ?? 0;
+    if (!clipMoveCommits(timeDelta, trackMoved)) return;
     history.beginTransaction();
     setSession((cur) => {
       if (!cur) return cur;
-      // First pass — for each track, peel off the dragged clips, then push
-      // them onto their destination track (source-index + trackDelta, but
-      // never landing on a folder; folder rows fall through to the next
-      // non-folder slot in the drag direction).
+      // Peel the dragged clips off each track, then push the ones that change
+      // lanes onto the destination the drag preview showed.
       const tracks = cur.tracks.map((t) => ({ ...t, clips: t.clips.slice() }));
-      // Buckets to relocate. Each entry: { destIdx, clip }.
-      const moves: Array<{ destIdx: number; clip: Clip }> = [];
+      const moves: Array<{ destId: number; clip: Clip }> = [];
       let copyId = nextId(cur.tracks.flatMap((track) => track.clips.map((clip) => clip.id)));
       const copiedIds: number[] = [];
-      tracks.forEach((t, srcIdx) => {
+      tracks.forEach((t) => {
         const keep: Clip[] = [];
+        const destId = laneMoves?.get(t.id)?.trackId ?? t.id;
         for (const c of t.clips) {
           const o = origins.get(c.id);
           if (o === undefined) {
@@ -6955,33 +6942,13 @@ export default function App() {
           }
           const shifted: Clip = { ...c, id: copy ? copyId++ : c.id, start_bars: Math.max(0, o + timeDelta) };
           if (copy) { keep.push(c); copiedIds.push(shifted.id); }
-          if (trackDelta === 0) {
-            keep.push(shifted);
-            continue;
-          }
-          // Cross-track move: find an eligible destination (not a group
-          // header, not locked) in the desired direction starting from
-          // srcIdx + trackDelta. If none found, keep the clip on its
-          // source track.
-          let destIdx = Math.max(0, Math.min(tracks.length - 1, srcIdx + trackDelta));
-          const step = trackDelta > 0 ? 1 : -1;
-          const ineligible = (i: number) =>
-            i < 0 || i >= tracks.length || tracks[i]!.is_group || !!tracks[i]!.locked;
-          while (ineligible(destIdx)) {
-            if (destIdx < 0 || destIdx >= tracks.length) break;
-            destIdx += step;
-          }
-          if (ineligible(destIdx)) {
-            keep.push(shifted);
-            continue;
-          }
-          moves.push({ destIdx, clip: shifted });
+          if (destId === t.id) keep.push(shifted);
+          else moves.push({ destId, clip: shifted });
         }
         t.clips = keep;
       });
-      // Drop into the destinations. We let id collisions live since the moved
-      // clip keeps its id — it just changed tracks.
-      for (const { destIdx, clip } of moves) tracks[destIdx]!.clips.push(clip);
+      // The moved clip keeps its id. It only changes tracks.
+      for (const { destId, clip } of moves) tracks.find((t) => t.id === destId)?.clips.push(clip);
       if (copy) selectClips(copiedIds);
       return { ...cur, tracks };
     });
@@ -7039,38 +7006,10 @@ export default function App() {
       trimAudioClipRight(info.clip, s.tracks[info.trackIdx]!.id, newLengthBars);
       return;
     }
-    const baseLen = info.clip.length_bars;
-    const delta = newLengthBars - baseLen;
-    // Fan the delta out across a multi-selection that includes the dragged
-    // clip — preserves relative clip lengths, matching Ableton / Bitwig's
-    // group-resize. Solo selection (or a resize on an unselected clip) keeps
-    // the original behaviour. Clamp every clip to ≥ 0.25 bars individually.
+    // A multi-selection that includes the dragged clip resizes together,
+    // keeping relative clip lengths (Ableton / Bitwig group-resize).
     const ids = selectedClipIds();
-    const fanOut = ids.has(clipId) && ids.size > 1;
-    setSession((s2) =>
-      s2
-        ? {
-            ...s2,
-            tracks: s2.tracks.map((t) => ({
-              ...t,
-              clips: t.clips.map((c) => {
-                if (fanOut && ids.has(c.id)) {
-                  if (c.audio) return c;
-                  const length = Math.max(0.25, c.length_bars + delta);
-                  const repeat = c.pattern_id != null && length * s2.time_signature[0] > (c.loop_unit_beats ?? Infinity) + 1e-9;
-                  return { ...c, length_bars: length, loop: repeat || c.loop };
-                }
-                if (c.id === clipId) {
-                  const length = Math.max(0.25, newLengthBars);
-                  const repeat = c.pattern_id != null && length * s2.time_signature[0] > (c.loop_unit_beats ?? Infinity) + 1e-9;
-                  return { ...c, length_bars: length, loop: repeat || c.loop };
-                }
-                return c;
-              }),
-            })),
-          }
-        : s2,
-    );
+    setSession((s2) => (s2 ? resizeNoteClipsRight(s2, clipId, newLengthBars, ids) : s2));
   }
 
   /** Left-edge resize: move the clip's start to `newStartBars` while holding its
@@ -7733,10 +7672,13 @@ export default function App() {
     const bar = Math.max(0, Math.round(barsRaw));
     const lr = loopRegionBars();
     const labels = lr ? timeRangeLabels(lr.from, lr.to) : null;
+    const blocked = clipAddBlockedReason(session()?.tracks.find((t) => t.id === trackId));
     openContextMenu(e, [
-      menuItem("Create clip here", () => handleCreateClipAt(trackId, snapped)),
+      menuItem("Create clip here", () => handleCreateClipAt(trackId, snapped),
+        blocked ? { disabled: true, hint: blocked } : undefined),
       hasClips() &&
-        menuItem("Paste clip(s) here", () => handlePasteClipsAt(trackId, snapped), { hint: "⌘V" }),
+        menuItem("Paste clip(s) here", () => handlePasteClipsAt(trackId, snapped),
+          blocked ? { disabled: true, hint: blocked } : { hint: "⌘V" }),
       menuSeparator,
       menuItem(`Insert N empty bars at bar ${bar + 1}…`, () => handleInsertEmptyBarsAt(bar), {
         hint: "ripples right",
@@ -8152,12 +8094,12 @@ export default function App() {
                 onAuditionStandalonePreset={(expression) => {
                   void playBrowserAudition(prepareStandalonePresetAudition(expression), 1);
                 }}
-                onCreatePhraseFromPreset={(expression) => {
+                onCreatePhraseFromPreset={(expression, name) => {
                   const project = workspace.project();
                   if (!project) return;
                   const items = [...project.patterns, ...project.songs];
                   dropCanvasInstrument(expression, { x: 52,
-                    y: Math.max(20, ...items.map((item) => (item.canvas_position?.y ?? 0) + 180)) });
+                    y: Math.max(20, ...items.map((item) => (item.canvas_position?.y ?? 0) + 180)) }, name);
                 }}
                 onApplyPreset={(trackId, expression) =>
                   handleChangeInstrument(trackId, expression)
@@ -8213,8 +8155,8 @@ export default function App() {
               <Show when={!showArrangement()}>
               <div class="absolute right-3 top-3 z-20">
                 <button class="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-(--color-text-muted) hover:text-white"
-                  title={showArrangement() ? "Hide arrangement" : "Show arrangement"} aria-label="Toggle arrangement" aria-pressed={showArrangement()}
-                  onClick={() => setShowArrangement((show) => !show)}><UiIcon name="grid" size={16} /></button>
+                  title="Show arrangement" aria-label="Show arrangement"
+                  onClick={() => setShowArrangement(true)}><UiIcon name="grid" size={16} /></button>
               </div>
               </Show>
               <div class="min-h-[180px] flex-1 relative overflow-hidden" classList={{ hidden: showArrangement() && arrangementPresentation() === "focused" }}>
@@ -8248,7 +8190,7 @@ export default function App() {
                     setUsagePhraseId(id);
                   }}
                   onMakeInstrumentPrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
-                  onAddInstrument={() => setSharedLibraryId("new")} onEditInstrument={(instrumentId) => openSoundEditor({ kind: "shared", instrumentId })}
+                  onAddInstrument={() => setAddingSharedSound(true)} onEditInstrument={(instrumentId) => openSoundEditor({ kind: "shared", instrumentId })}
                   onDropInstrumentExpression={dropCanvasInstrument}
                   onRegisterInstrumentDrop={(handler) => { dropInstrumentOnCanvas = handler; }}
                   onPhraseDragMove={previewPhrasePlacement}
@@ -8291,9 +8233,9 @@ export default function App() {
                 <div class="flex h-8 shrink-0 items-center gap-2 px-3 border-b border-white/5 text-xs text-(--color-text-muted)">
                   <button aria-label="Back to canvas" title="Back to canvas" onClick={closeSong}><UiIcon name="chevronLeft" size={16} /></button>
                   <span class="min-w-0 flex-1 truncate"><span class="text-(--color-text-dim)">Song · </span>{workspace.project()?.songs.find((song) => song.id === workspace.activeSongId())?.name}</span>
-                  <button class="chip-button px-2" aria-pressed={arrangementPresentation() === "split"}
+                  <button class="toggle rounded-md border border-(--color-border) px-2 py-1 text-[13px] font-medium" aria-pressed={arrangementPresentation() === "split"}
                     onClick={() => setArrangementPresentation((current) => current === "split" ? "focused" : "split")}>
-                    {arrangementPresentation() === "split" ? "Focus song" : "Browse ideas"}
+                    Browse ideas
                   </button>
                 </div>
                 <Arrangement
@@ -8310,6 +8252,7 @@ export default function App() {
                 samplePeaks={samplePeaksFor}
                 clipPeaks={clipPeaksFor}
                 clipWindow={clipWindowFor}
+                clipMaxLengthBars={clipMaxLengthBarsFor}
                 registerScrollEl={(el) => {
                   arrangementScrollEl = el ?? undefined;
                   if (!el) return;
@@ -8520,7 +8463,7 @@ export default function App() {
                 clipSnapBars={clipSnapBars()}
                 onChangeSnap={setClipSnapBars}
                 clipDragDeltaBars={clipDragDelta()}
-                clipDragDeltaTracks={clipDragTrackDelta()}
+                clipDragLaneMoves={clipDragLaneMoves()}
                 onClipMoveStart={handleClipMoveStart}
                 onClipMoveMove={handleClipMoveMove}
                 onClipMoveEnd={handleClipMoveEnd}
@@ -8582,6 +8525,8 @@ export default function App() {
                     session={editingPreview()?.session}
                     trackId={editingPreview()?.trackId}
                     onBeginNoteEdit={() => history.beginTransaction()}
+                    onOpenUndoStep={() => history.openStep()}
+                    onCloseUndoStep={() => history.closeStep()}
                     onOpenMotion={info().trackIdx < 0 ? undefined : () => {
                       const id = session()?.tracks[info().trackIdx]?.id;
                       if (id != null) openMotion(id, info().clip.id);
@@ -8942,31 +8887,18 @@ export default function App() {
                   onMakePrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
                   onClose={() => setSoundAssignmentPhraseIds([])} />
               </Show>
-              <Show when={sharedLibraryId() != null}>
+              <Show when={addingSharedSound()}>
                 <InstrumentLibrary
                   onDropPresetAt={(expression, x, y) => dropInstrumentAt(expression, x, y)}
-                  isCreating={sharedLibraryId() === "new"}
-                  currentExpression={s().instruments?.find((sound) => sound.id === sharedLibraryId())?.expression ?? "sine(@pitch)"}
-                  trackName={s().instruments?.find((sound) => sound.id === sharedLibraryId())?.name ?? "Add shared sound"}
+                  currentExpression="sine(@pitch)"
+                  trackName="Add shared sound"
                   trackColor="var(--color-accent)"
-                  auditionSource={sharedLibraryId() === "new"
-                    ? "Reference · C4"
-                    : sharedPresetContext(s(), sharedLibraryId() as number,
-                      selectedPhraseId())?.materialLabel}
+                  auditionSource="Reference · C4"
                   onAudition={isTauri()
-                    ? (expression) => {
-                        if (sharedLibraryId() === "new") {
-                          void playBrowserAudition(prepareStandalonePresetAudition(expression), 1);
-                          return;
-                        }
-                        const audition = prepareSharedPresetAudition(s(),
-                          sharedLibraryId() as number, expression, selectedPhraseId());
-                        if (audition) void playBrowserAudition(audition, audition.trackId);
-                      }
+                    ? (expression) => { void playBrowserAudition(prepareStandalonePresetAudition(expression), 1); }
                     : undefined}
-                  onSelect={(expression) => { stopBrowserAudition(); chooseSharedInstrument(expression); }}
-                  onTweakInstrument={(expression) => chooseSharedInstrument(expression, false)}
-                  onClose={() => { stopBrowserAudition(); setSharedLibraryId(null); }} />
+                  onAdd={(expression, name) => { stopBrowserAudition(); addSharedInstrument(expression, name); }}
+                  onClose={() => { stopBrowserAudition(); setAddingSharedSound(false); }} />
               </Show>
               <Show when={(() => {
                 const id = libraryTrackId();
@@ -9093,6 +9025,8 @@ export default function App() {
               <aside aria-label="Sound workspace" class="h-[42%] min-h-[220px] shrink-0 border-t border-(--color-border-strong) bg-(--color-surface) lg:h-full lg:min-h-0 lg:w-[380px] lg:max-w-[42%] lg:border-l lg:border-t-0">
               <Show when={currentSoundEditor()}>{(sound) => <SoundEditor presentation="docked"
                 onToggleAudition={() => { void toggleSoundListening(); }}
+                onAuditionPreset={isTauri() ? auditionPresetForSoundTarget : undefined}
+                presetAuditionSource={sharedPresetSource()}
                 auditioning={soundAudition.playing()} auditionBusy={soundAudition.busy()}
                 auditionDisabled={!isTauri() || !soundAuditionContext() || recording() || countingIn()}
                 auditionLabel={isTauri() ? soundAuditionContext()?.label ?? "No sound to audition" : "Audition in the desktop app"}
@@ -9164,12 +9098,9 @@ export default function App() {
           patterns={userPatterns()}
           onClose={() => setShowPatternManager(false)}
           onRename={(oldName, newName) => {
-            const p = userPatterns().find((q) => q.name === oldName);
-            if (!p) return;
-            // Save under the new name then drop the old. Saving overwrites
-            // any existing same-named pattern.
-            setUserPatterns(addUserPattern(newName, p.notes, p.length_bars));
-            setUserPatterns(removeUserPattern(oldName));
+            const result = renameUserPattern(oldName, newName);
+            if ("error" in result) showToast(result.error, "warn");
+            else setUserPatterns(result.patterns);
           }}
           onRemove={(name) => setUserPatterns(removeUserPattern(name))}
           onApply={async (p) => {

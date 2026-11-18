@@ -74,11 +74,7 @@ export default function BrowserEffects(props: Props): JSX.Element {
                 return (
                   <li class="relative group/chain">
                     <button
-                      class="w-full flex items-center gap-2 px-3 pr-7 h-8 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
-                      classList={{
-                        "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
-                          props.auditionedKey === key,
-                      }}
+                      class="toggle w-full flex items-center gap-2 px-3 pr-7 h-8 text-left cursor-grab active:cursor-grabbing"
                       data-browser-audition
                       aria-pressed={props.auditionedKey === key}
                       onClick={audition}
@@ -134,11 +130,7 @@ export default function BrowserEffects(props: Props): JSX.Element {
             return (
               <li class="group/effect">
                 <button
-                  class="w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
-                  classList={{
-                    "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
-                      props.auditionedKey === key,
-                  }}
+                  class="toggle w-full flex items-center gap-2 px-3 h-8 text-left cursor-grab active:cursor-grabbing"
                   data-browser-audition
                   aria-pressed={props.auditionedKey === key}
                   onClick={audition}

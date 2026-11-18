@@ -1,4 +1,5 @@
-import { For, Show, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
 import type { PreservedKind, Session } from "../types";
 
 interface Props {
@@ -22,16 +23,7 @@ export default function PreservedPanel(props: Props): JSX.Element {
   const regions = () => props.session.preserved?.regions ?? [];
   const songName = () => props.session.preserved?.song_name;
 
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      props.onClose();
-    }
-  }
-  onMount(() => {
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
-  });
+  closeOnEscape(() => props.onClose());
 
   return (
     <div

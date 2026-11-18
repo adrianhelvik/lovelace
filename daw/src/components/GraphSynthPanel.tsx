@@ -1,4 +1,5 @@
-import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createSignal, type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
 import type { GraphSynth, GraphNode, GraphMod, Session } from "../types";
 import SynthShape from "./SynthShape";
 
@@ -36,16 +37,7 @@ export default function GraphSynthPanel(props: Props): JSX.Element {
   const usedByCount = (name: string) =>
     props.session.tracks.filter((t) => t.source_synth === name).length;
 
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      props.onClose();
-    }
-  }
-  onMount(() => {
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
-  });
+  closeOnEscape(() => props.onClose());
 
   /** Replace the synth `name`, flagging it modified so emit synthesizes. */
   function updateSynth(name: string, patch: Partial<GraphSynth>) {

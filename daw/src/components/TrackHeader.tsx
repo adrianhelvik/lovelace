@@ -19,6 +19,7 @@ import {
 import { showToast } from "../toasts";
 import { INSTRUMENT_PRESETS } from "../presets";
 import { enterText } from "../choiceDialog";
+import { clipAddBlockedReason } from "../sessionCreate";
 
 /** Quick-pick emoji icons for the track-header icon menu. Curated for music
  *  production so the picker is a one-click affair for the common cases (a
@@ -318,6 +319,7 @@ export default function TrackHeader(props: Props): JSX.Element {
     const n = props.selected ? props.selectedCount : 1; // effective target count
     const multi = n > 1;
     const clipCount = props.track.clips.length;
+    const addClipBlocked = clipAddBlockedReason(props.track);
     openContextMenu(e, [
       menuItem("Edit lane fallback instrument…", () => props.onOpenLibrary()),
       !multi && menuItem(
@@ -328,7 +330,7 @@ export default function TrackHeader(props: Props): JSX.Element {
       !multi && menuItem(
         "Add audio clip…",
         () => props.onAddAudioClip(),
-        { hint: "WAV → timeline" },
+        addClipBlocked ? { disabled: true, hint: addClipBlocked } : { hint: "WAV → timeline" },
       ),
       !multi && menuItem(
         props.recordArmed ? "Disarm recording" : "Arm for recording",
@@ -668,6 +670,7 @@ export default function TrackHeader(props: Props): JSX.Element {
     : INSTRUMENT_PRESETS.find((preset) => preset.expression === props.track.instrument)?.name
       ?? (props.track.instrument.match(/^([a-zA-Z_]+)\(/)?.[1]?.replace(/_/g, " ") ?? "Sound"));
   const quietButton = "grid h-6 w-6 shrink-0 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-white/7 hover:text-(--color-text) focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent)";
+  const toggleButton = "toggle grid h-6 w-6 shrink-0 place-items-center rounded-md";
 
   return (
     <div
@@ -748,7 +751,9 @@ export default function TrackHeader(props: Props): JSX.Element {
           </Show>
           <Show when={props.track.drum_view && !(props.track.icon && props.track.icon.length > 0)}>
             <button
-              class="grid h-5 w-5 shrink-0 place-items-center rounded text-[11px] leading-none hover:bg-white/7"
+              class="toggle grid h-5 w-5 shrink-0 place-items-center rounded text-[11px] leading-none"
+              aria-label={`Drum view for ${props.track.name}`}
+              aria-pressed={!!props.track.drum_view}
               onClick={(e) => {
                 e.stopPropagation();
                 props.onToggleDrumView();
@@ -875,20 +880,19 @@ export default function TrackHeader(props: Props): JSX.Element {
             <Show when={fxCount() > 0}><span class="absolute -right-0.5 -top-0.5 min-w-3 rounded-full bg-(--color-panel) px-0.5 text-center font-mono text-[7px] leading-3 text-(--color-accent-bright)">{fxCount()}</span></Show>
             <Show when={fxAutomationCount() > 0}><span class="absolute bottom-0 right-0 h-1 w-1 rounded-full bg-(--color-accent-bright)" /></Show>
           </button>
-          <button class={quietButton} classList={{ "bg-red-500/18 text-red-300": props.recordArmed }}
+          <button class={toggleButton} data-tone="record"
             aria-label={`${props.recordArmed ? "Disarm" : "Arm"} track ${props.track.name} for recording`} aria-pressed={props.recordArmed}
             title={props.recordArmed ? "Disarm recording" : "Arm recording"}
             onClick={(event) => { event.stopPropagation(); props.onToggleRecordArm(); }}>
             <UiIcon name="record" size={11} />
           </button>
-          <button class={quietButton} classList={{ "bg-red-500/18 text-red-300": !!props.track.muted }}
+          <button class={toggleButton}
             aria-label={props.track.muted ? `unmute track ${props.track.name}` : `mute track ${props.track.name}`} aria-pressed={!!props.track.muted}
             title={props.track.muted ? "Unmute" : "Mute"}
             onClick={(event) => { event.stopPropagation(); props.onToggleMute(); }}>
-            <UiIcon name="mute" size={12} />
+            <UiIcon name={props.track.muted ? "mute" : "volume"} size={12} />
           </button>
-          <button class={`${quietButton} font-mono text-[9px] font-semibold`} classList={{
-            "bg-(--color-accent)/20 text-(--color-accent-bright)": !!props.track.solo,
+          <button class={`${toggleButton} font-mono text-[9px] font-semibold`} classList={{
             "border border-dashed border-(--color-text-muted)": !!props.track.solo_defeat && !props.track.solo,
           }} aria-label={props.track.solo_defeat ? `track ${props.track.name} solo defeat` : props.track.solo ? `unsolo track ${props.track.name}` : `solo track ${props.track.name}`}
             aria-pressed={!!props.track.solo} title={props.track.solo_defeat ? "Solo defeat" : props.track.solo ? "Unsolo · Alt-click for solo only" : "Solo · Alt-click for solo only"}

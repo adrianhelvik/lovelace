@@ -25,6 +25,15 @@ export interface AudioTrim {
   lengthBars: number;
 }
 
+/** Longest length (bars) an audio clip can reach from its current source
+ *  offset: what remains of the source. `undefined` when the source duration is
+ *  not known or `audio` is not a sample expression. */
+export function audioClipMaxBars(audio: string, sourceSecs: number | undefined, secondsPerBar: number): number | undefined {
+  const edit = parseSampleEdit(audio);
+  if (!edit || sourceSecs == null) return undefined;
+  return (sourceSecs - Math.max(0, edit.trimStart ?? 0)) / secondsPerBar;
+}
+
 /** Right-edge trim: keep `startBars`, set the source window END so the retained
  *  span matches `newLengthBars`. Clamped to ≥ `minBars` and, when `sourceSecs`
  *  is known, to what remains of the source after the current offset. Returns
@@ -43,9 +52,8 @@ export function trimAudioRight(opts: {
   const minSecs = opts.minBars * spb;
   const ts = Math.max(0, edit.trimStart ?? 0);
   let durSecs = Math.max(minSecs, opts.newLengthBars * spb);
-  if (opts.sourceSecs != null) {
-    durSecs = Math.min(durSecs, Math.max(minSecs, opts.sourceSecs - ts));
-  }
+  const maxBars = audioClipMaxBars(opts.audio, opts.sourceSecs, spb);
+  if (maxBars != null) durSecs = Math.min(durSecs, Math.max(minSecs, maxBars * spb));
   const audio = setSampleTrim(opts.audio, ts, ts + durSecs);
   return { audio, startBars: opts.startBars, lengthBars: durSecs / spb };
 }

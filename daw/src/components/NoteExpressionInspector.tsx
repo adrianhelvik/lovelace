@@ -176,11 +176,8 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
               const present = () => !!expressions()[kind];
               return (
                 <button
-                  class="rounded-md px-2 py-2 text-[11px] capitalize transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent)"
-                  classList={{
-                    "bg-(--color-accent)/20 text-(--color-accent-bright)": props.activeGesture === kind,
-                    "text-(--color-text-dim) hover:bg-white/5 hover:text-(--color-text)": props.activeGesture !== kind,
-                  }}
+                  class="toggle rounded-md px-2 py-2 text-[11px] capitalize"
+                  aria-pressed={props.activeGesture === kind}
                   onClick={() => {
                     if (!present()) {
                       if (kind === "bend") props.onChange(withBend(props.note, DEFAULT_BEND));

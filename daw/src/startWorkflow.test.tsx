@@ -153,7 +153,7 @@ describe("blank project to first instrument", () => {
       />
     ));
 
-    const preset = screen.getByRole("button", { name: /sub sine/i });
+    const preset = screen.getByRole("button", { name: /^sub sine$/i });
     expect((preset as HTMLButtonElement).disabled).toBe(false);
     expect(preset.draggable).toBe(true);
     await fireEvent.click(preset);
@@ -346,7 +346,7 @@ describe("blank project to first instrument", () => {
       />
     ));
 
-    const sound = view.getByRole("button", { name: /sub sine/i });
+    const sound = view.getByRole("button", { name: /^sub sine$/i });
     expect(sound.draggable).toBe(true);
     await fireEvent.click(sound);
     expect(auditionPreset).not.toHaveBeenCalled();

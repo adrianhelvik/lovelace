@@ -1,5 +1,6 @@
-import { For, Show, onCleanup, onMount, type JSX } from "solid-js";
-import type { UserPattern } from "../patterns";
+import { For, Show, type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
+import { patternNameTaken, type UserPattern } from "../patterns";
 import { enterText } from "../choiceDialog";
 
 interface Props {
@@ -27,16 +28,7 @@ function timeAgo(ts: number): string {
 /** A modal listing every saved user pattern with rename / delete / apply
  *  actions. Backed by the same store the inline clip-menu items use. */
 export default function PatternManager(props: Props): JSX.Element {
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      props.onClose();
-    }
-  }
-  onMount(() => {
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
-  });
+  closeOnEscape(() => props.onClose());
 
   return (
     <div
@@ -96,7 +88,7 @@ export default function PatternManager(props: Props): JSX.Element {
                   <button
                     class="chip-button hover:chip-button-hover text-[10px]"
                     onClick={async () => {
-                      const next = await enterText({ title: "Rename pattern", label: "Pattern name", value: p.name, submitLabel: "Rename", validate: (value) => value.trim() ? null : "Enter a name" });
+                      const next = await enterText({ title: "Rename pattern", label: "Pattern name", value: p.name, submitLabel: "Rename", validate: (value) => value.trim() ? patternNameTaken(props.patterns, value, p.name) : "Enter a name." });
                       if (next != null && next.trim() !== "" && next.trim() !== p.name) {
                         props.onRename(p.name, next.trim());
                       }

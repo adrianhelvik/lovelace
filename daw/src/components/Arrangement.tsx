@@ -3,6 +3,7 @@ import { For, Show, createEffect, createMemo, onMount, onCleanup, type JSX } fro
 import type { AutoPoint, EffectSpec, Marker, Section, Session, TempoChange, Track, WavPeaks } from "../types";
 import { sessionLengthBeats } from "../types";
 import { SNAP_OPTIONS, snapToGrid } from "../snap";
+import type { LaneMove } from "../clipDrag";
 import Ruler from "./Ruler";
 import UiIcon from "./UiIcon";
 import TrackHeader from "./TrackHeader";
@@ -202,6 +203,8 @@ interface Props {
   clipPeaks?: (clipId: number) => WavPeaks | undefined;
   /** Per-clip retained-source window (fraction) for trimmed audio clips. */
   clipWindow?: (clipId: number) => { start: number; end: number } | undefined;
+  /** Per-clip longest right-edge resize (bars), forwarded to each lane. */
+  clipMaxLengthBars?: (clipId: number) => number | undefined;
   /** Tempo in BPM — passed through so the track context menu can render the
    *  per-track delay value as ms. */
   bpm: number;
@@ -212,12 +215,13 @@ interface Props {
   /** Live arrangement move-drag offset (bars), or null when idle. */
   clipDragDeltaBars: number | null;
   /** Live vertical move-drag delta in tracks (signed). */
-  clipDragDeltaTracks: number | null;
+  /** Where each track holding a dragged clip lands, or null when idle. */
+  clipDragLaneMoves: ReadonlyMap<number, LaneMove> | null;
   onClipMoveStart: (anchorClipId: number, copy?: boolean) => void;
   /** Place a linked phrase instance. An undefined track creates a new lane. */
   onEraseClips?: (ids: ReadonlySet<number>) => void;
   onPlacePhrase?: (phraseId: number, trackId: number | undefined, startBars: number) => void;
-  onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean, dyPx: number) => void;
+  onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean, clientY: number) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
   onResizeClipLeft: (clipId: number, newStartBars: number) => void;
@@ -461,12 +465,10 @@ export default function Arrangement(props: Props): JSX.Element {
               const mutedCount = props.session.tracks.filter((t) => !t.is_group && t.muted).length;
               return (
                 <button
-                  class="ml-auto shrink-0 px-1 h-5 rounded text-[10px] leading-none flex items-center gap-0.5"
-                  classList={{
-                    "bg-(--color-accent) text-[#18130a]": props.hideMutedTracks,
-                    "text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)": !props.hideMutedTracks,
-                    hidden: mutedCount === 0 && !props.hideMutedTracks,
-                  }}
+                  class="toggle ml-auto shrink-0 px-1 h-5 rounded text-[10px] leading-none flex items-center gap-0.5"
+                  classList={{ hidden: mutedCount === 0 && !props.hideMutedTracks }}
+                  aria-label="Hide muted tracks"
+                  aria-pressed={!!props.hideMutedTracks}
                   onClick={() => props.onToggleHideMutedTracks()}
                   title={
                     props.hideMutedTracks
@@ -638,8 +640,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         phraseUseCount={props.phraseUseCount}
                         clipSnapBars={props.clipSnapBars}
                         clipDragDeltaBars={props.clipDragDeltaBars}
-                        clipDragDeltaTracks={props.clipDragDeltaTracks}
-                        rowPitchPx={TRACK_HEIGHT}
+                        clipDragOffsetYPx={props.clipDragLaneMoves?.get(track().id)?.offsetPx ?? null}
                         onSelectClip={props.onSelectClip}
                         onOpenClip={props.onOpenClip}
                         onDropInstrument={(expression) => props.onDropInstrument(track().id, expression)}
@@ -669,6 +670,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         samplePeaks={props.samplePeaks?.(track().id)}
                         clipPeaks={props.clipPeaks}
                         clipWindow={props.clipWindow}
+                        clipMaxLengthBars={props.clipMaxLengthBars}
                       />
                     </>
                   }

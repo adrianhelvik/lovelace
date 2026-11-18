@@ -468,8 +468,8 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
                   <div class="flex items-center gap-1 border-b border-(--color-border) px-2 py-1.5">
                     <For each={definition().params}>{(param, index) => (
                       <button
-                        class={`rounded px-2 py-1 text-[10px] transition-colors ${focusRing}`}
-                        classList={{ "bg-(--color-accent) text-[#18130a]": activeParamIndex() === index(), "text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": activeParamIndex() !== index() }}
+                        class="toggle rounded px-2 py-1 text-[10px]"
+                        aria-pressed={activeParamIndex() === index()}
                         onClick={() => setParamIndex(index())}
                         aria-label={`Edit ${shortParamName(param.name)} automation`}
                       >

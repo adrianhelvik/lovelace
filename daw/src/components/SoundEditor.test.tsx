@@ -128,3 +128,15 @@ it("offers shared FM and morph controls in the docked sound editor", () => {
   expect(expression()).toContain("wavetable(@pitch, 0.75)");
   expect(expression()).toContain("-> adsr(0.01, 0.1, 0.8, 0.2)");
 });
+
+it("lets a candidate preset be heard with the sound's phrase before replacing the sound", () => {
+  const audition = vi.fn();
+  const change = vi.fn();
+  render(() => <SoundEditor name="Bass" expression="sine(@pitch)" onChange={change} onClose={() => {}}
+    onAuditionPreset={audition} presetAuditionSource="Groove" />);
+  fireEvent.click(screen.getByRole("button", { name: "Browse sounds…" }));
+  expect(screen.getByText("Hear with Groove before choosing")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Hear Sub Sine" }));
+  expect(audition).toHaveBeenCalledOnce();
+  expect(change).not.toHaveBeenCalled();
+});

@@ -52,7 +52,7 @@ describe("progressively disclosed transport controls", () => {
     expect(onToggleFollowPlayhead).toHaveBeenCalledOnce();
     expect(onToggleAutomationWrite).toHaveBeenCalledOnce();
 
-    await fireEvent.keyDown(window, { key: "Escape" });
+    await fireEvent.keyDown(document.body, { key: "Escape" });
     expect(screen.queryByRole("heading", { name: "Loop region" })).toBeNull();
   });
 

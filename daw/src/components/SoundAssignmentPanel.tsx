@@ -69,7 +69,7 @@ export default function SoundAssignmentPanel(props: Props): JSX.Element {
     <Show when={phrases().length > 1}>
       <div class="flex max-h-28 flex-wrap gap-1 overflow-y-auto border-b border-(--color-border) p-2" aria-label="Choose phrase">
         <For each={phrases()}>{(item) => <button type="button" aria-pressed={selectedId() === item.id}
-          class={`max-w-full truncate rounded px-2 py-1 text-[11px] ${selectedId() === item.id ? "bg-(--color-accent)/15 text-(--color-accent-bright)" : "text-(--color-text-muted) hover:bg-white/5"}`}
+          class="toggle max-w-full truncate rounded px-2 py-1 text-[11px]"
           onClick={() => setSelectedId(item.id)}>{item.name ?? `Phrase ${item.id}`}</button>}</For>
       </div>
     </Show>
@@ -81,7 +81,7 @@ export default function SoundAssignmentPanel(props: Props): JSX.Element {
             <Show when={sound()}><p class="text-[10px] text-(--color-text-muted)">Shared · {scope(sound()!.id)}</p></Show>
           </div>
           <Show when={props.onAudition}>
-            <button type="button" class={iconButton}
+            <button type="button" class="toggle flex h-7 w-7 items-center justify-center rounded"
               aria-label={`${props.auditioningPhraseId === phrase()!.id ? "Stop" : "Audition"} ${title()}`}
               aria-pressed={props.auditioningPhraseId === phrase()!.id}
               title={props.auditioningPhraseId === phrase()!.id ? "Stop phrase" : "Audition phrase"}
@@ -97,7 +97,7 @@ export default function SoundAssignmentPanel(props: Props): JSX.Element {
         <div class="overflow-y-auto p-2" role="group" aria-label={`Assign sound to ${title()}`}>
           <For each={props.project.instruments} fallback={<p class="p-1 text-xs text-(--color-text-muted)">No shared sounds yet.</p>}>{(instrument) =>
             <button type="button" aria-label={`Assign ${instrument.name} to ${title()}`} aria-pressed={phrase()!.instrument_id === instrument.id}
-              class={`flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs ${phrase()!.instrument_id === instrument.id ? "bg-(--color-accent)/12 text-(--color-accent-bright)" : "text-(--color-text) hover:bg-white/5"}`}
+              class="toggle flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs"
               onClick={() => props.onAssign(phrase()!.id, instrument.id)}>
               <UiIcon name={instrument.kind === "drums" ? "grid" : "wave"} size={15} />
               <span class="min-w-0 flex-1 truncate">{instrument.name}</span>

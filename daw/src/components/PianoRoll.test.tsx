@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Clip } from "../types";
 import PianoRoll from "./PianoRoll";
 import { contextMenu } from "../contextMenu";
+import { createDocumentHistory } from "../history";
+import { dismissToast, toastList } from "../toasts";
 
 vi.mock("../preview", () => ({
   createTrackPreview: () => ({
@@ -51,6 +53,10 @@ function renderRoll(initial: Clip, options: {
   onSeekBeat?: (beat: number) => void;
   onAudition?: () => void;
   onBeginNoteEdit?: () => void;
+  onOpenUndoStep?: () => void;
+  onCloseUndoStep?: () => void;
+  scaleName?: string;
+  playheadBeats?: number;
   onDropInstrument?: (expression: string) => void;
   onOpenMotion?: () => void;
   onOpenSound?: () => void;
@@ -68,6 +74,8 @@ function renderRoll(initial: Clip, options: {
       phraseMode={options.phraseMode}
       onAudition={options.onAudition}
       onBeginNoteEdit={options.onBeginNoteEdit}
+      onOpenUndoStep={options.onOpenUndoStep}
+      onCloseUndoStep={options.onCloseUndoStep}
       clip={clip()}
       beatsPerBar={4}
       pixelsPerBeat={100}
@@ -75,9 +83,9 @@ function renderRoll(initial: Clip, options: {
       ghostNotes={[]}
       gridSubdivisions={4}
       scaleRootPc={0}
-      scaleName="Chromatic"
+      scaleName={options.scaleName ?? "Chromatic"}
       chordName="—"
-      playheadBeats={0}
+      playheadBeats={options.playheadBeats ?? 0}
       isPlaying={false}
       onChangeGrid={() => {}}
       onChangeScale={() => {}}
@@ -99,7 +107,7 @@ function renderRoll(initial: Clip, options: {
       onMakeSoundPrivate={options.onMakeSoundPrivate}
     />
   ));
-  return { ...rendered, clip };
+  return { ...rendered, clip, setClip };
 }
 
 function assetDrop(mime: string, value: string) {
@@ -220,7 +228,7 @@ describe("PianoRoll pointer gestures", () => {
     fireEvent.input(length, { target: { value: "4" } });
     expect(clip().length_bars).toBe(4);
     expect(screen.queryByLabelText("Clip settings")).toBeNull();
-    expect(screen.queryByLabelText("Enable clip loop")).toBeNull();
+    expect(screen.queryByLabelText("Loop clip")).toBeNull();
   });
 
   it("resizes all selected notes from their original lengths and leaves other notes alone", () => {
@@ -643,6 +651,16 @@ describe("PianoRoll pointer gestures", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Velocity lane" }));
     expect(container.querySelector("[data-velocity-strip]")).not.toBeNull();
   });
+
+  it("lights the ghost-notes toggle only while ghost notes are shown", async () => {
+    renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] });
+    await fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
+    await fireEvent.click(screen.getByRole("button", { name: "View" }));
+    const ghosts = screen.getByRole("button", { name: "Ghost notes" });
+    expect(ghosts.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(ghosts);
+    expect(ghosts.getAttribute("aria-pressed")).toBe("true");
+  });
 });
 
 
@@ -664,4 +682,262 @@ it("shows tremolo as volume pulses without a pitch-motion line", () => {
   ] });
   expect(container.querySelectorAll("[data-tremolo-pulse]").length).toBeGreaterThan(8);
   expect(container.querySelector("[data-pitch-motion]")).toBeNull();
+});
+
+
+const press = (target: EventTarget, x: number, y: number, extra: { shiftKey?: boolean; button?: number } = {}) => {
+  target.dispatchEvent(pointerEvent("pointerdown", { clientX: x, clientY: y, ...extra }));
+};
+const release = (x: number, y: number) => {
+  window.dispatchEvent(pointerEvent("pointerup", { clientX: x, clientY: y }));
+};
+const moveTo = (x: number, y: number) => {
+  window.dispatchEvent(pointerEvent("pointermove", { clientX: x, clientY: y }));
+};
+const noteAt = (container: HTMLElement, index: number) =>
+  container.querySelector<HTMLElement>(`[data-note-index="${index}"]`)!;
+const key = (init: KeyboardEventInit) => fireEvent.keyDown(window, init);
+
+describe("PianoRoll selection follows the edited notes", () => {
+  afterEach(cleanup);
+
+  it("clears the selection when the roll switches to another clip", () => {
+    const { container, clip, setClip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
+      { pitch: 64, start_beats: 1, length_beats: 1, velocity: 0.8 },
+    ] });
+    press(noteAt(container, 1), 150, 200);
+    release(150, 200);
+
+    setClip({ id: 2, start_bars: 1, length_bars: 1, notes: [
+      { pitch: 67, start_beats: 0, length_beats: 1, velocity: 0.8 },
+      { pitch: 69, start_beats: 1, length_beats: 1, velocity: 0.8 },
+    ] });
+    key({ key: "Backspace" });
+
+    expect(clip().notes).toHaveLength(2);
+  });
+
+  it("clears the selection when the notes change outside the roll, as on undo", () => {
+    const { container, clip, setClip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
+      { pitch: 64, start_beats: 1, length_beats: 1, velocity: 0.8 },
+    ] });
+    press(noteAt(container, 1), 150, 200);
+    release(150, 200);
+
+    setClip((prev) => ({ ...prev, notes: [
+      { pitch: 62, start_beats: 0, length_beats: 1, velocity: 0.8 },
+      { pitch: 65, start_beats: 2, length_beats: 1, velocity: 0.8 },
+    ] }));
+    key({ key: "Backspace" });
+
+    expect(clip().notes.map((n) => n.pitch)).toEqual([62, 65]);
+  });
+
+  it("keeps the selection on the notes the roll itself edited", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
+      { pitch: 64, start_beats: 1, length_beats: 1, velocity: 0.8 },
+    ] });
+    press(noteAt(container, 1), 150, 200);
+    release(150, 200);
+    key({ key: "ArrowRight" });
+    key({ key: "Backspace" });
+
+    expect(clip().notes.map((n) => n.pitch)).toEqual([60]);
+  });
+});
+
+describe("PianoRoll time-only drags", () => {
+  afterEach(cleanup);
+
+  it("keeps an off-scale pitch when a note moves only in time", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [
+      { pitch: 61, start_beats: 1, length_beats: 1, velocity: 0.8 },
+    ] }, { scaleName: "Major (Ionian)" });
+    press(noteAt(container, 0), 150, 200);
+    moveTo(250, 200);
+    release(250, 200);
+
+    expect(clip().notes[0]).toMatchObject({ pitch: 61, start_beats: 2 });
+  });
+
+  it("keeps an out-of-range pitch when a note moves only in time", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [
+      { pitch: 24, start_beats: 1, length_beats: 1, velocity: 0.8 },
+    ] });
+    press(noteAt(container, 0), 150, 200);
+    moveTo(250, 200);
+    release(250, 200);
+
+    expect(clip().notes[0]).toMatchObject({ pitch: 24, start_beats: 2 });
+  });
+});
+
+describe("PianoRoll keeps notes inside the clip", () => {
+  afterEach(() => {
+    cleanup();
+    for (const toast of toastList()) dismissToast(toast.id);
+  });
+
+  const oneBar = (notes: Clip["notes"]): Clip => ({ id: 1, start_bars: 0, length_bars: 1, notes });
+
+  it("stops a dragged note at the last grid cell of the clip", () => {
+    const { container, clip } = renderRoll(oneBar([
+      { pitch: 60, start_beats: 3, length_beats: 1, velocity: 0.8 },
+    ]));
+    press(noteAt(container, 0), 300, 200);
+    moveTo(600, 200);
+    release(600, 200);
+
+    expect(clip().notes[0]?.start_beats).toBe(3.75);
+  });
+
+  it("keeps a dragged group in shape when it reaches the clip end", () => {
+    const { container, clip } = renderRoll(oneBar([
+      { pitch: 60, start_beats: 1, length_beats: 1, velocity: 0.8 },
+      { pitch: 64, start_beats: 3, length_beats: 1, velocity: 0.8 },
+    ]));
+    key({ key: "a", metaKey: true });
+    press(noteAt(container, 0), 100, 200);
+    moveTo(600, 200);
+    release(600, 200);
+
+    expect(clip().notes.map((n) => n.start_beats)).toEqual([1.75, 3.75]);
+  });
+
+  it("places a note drawn in the last cell inside the clip", () => {
+    const { container, clip } = renderRoll(oneBar([]));
+    press(container.querySelector("[data-grid]")!, 395, 180);
+    release(395, 180);
+
+    expect(clip().notes[0]?.start_beats).toBe(3.75);
+  });
+
+  it("does not nudge notes past the clip end", () => {
+    const { container, clip } = renderRoll(oneBar([
+      { pitch: 60, start_beats: 3.75, length_beats: 0.25, velocity: 0.8 },
+    ]));
+    press(noteAt(container, 0), 380, 200);
+    release(380, 200);
+    key({ key: "ArrowRight" });
+
+    expect(clip().notes[0]?.start_beats).toBe(3.75);
+  });
+
+  it("pastes only the notes that fit before the clip end and says so", () => {
+    const { clip } = renderRoll(oneBar([
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
+      { pitch: 64, start_beats: 2, length_beats: 1, velocity: 0.8 },
+    ]), { playheadBeats: 3 });
+    key({ key: "a", metaKey: true });
+    key({ key: "c", metaKey: true });
+    key({ key: "v", metaKey: true });
+
+    expect(clip().notes.map((n) => n.start_beats)).toEqual([0, 2, 3]);
+    expect(toastList().map((t) => t.message)).toEqual(["1 note did not fit before the clip end."]);
+  });
+
+  it("duplicates only the notes that fit before the clip end and says so", () => {
+    const { clip } = renderRoll(oneBar([
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
+      { pitch: 64, start_beats: 0.5, length_beats: 1, velocity: 0.8 },
+      { pitch: 67, start_beats: 2.5, length_beats: 1, velocity: 0.8 },
+    ]));
+    key({ key: "a", metaKey: true });
+    key({ key: "d", metaKey: true });
+
+    expect(clip().notes.map((n) => n.start_beats)).toEqual([0, 0.5, 2.5, 3.5]);
+    expect(toastList().map((t) => t.message)).toEqual(["2 notes did not fit before the clip end."]);
+  });
+});
+
+describe("PianoRoll undo steps", () => {
+  let now = 0;
+  beforeEach(() => {
+    now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  /** The roll wired to an undo history the way App wires it. */
+  function renderWithHistory(initial: Clip) {
+    const history = createDocumentHistory<Clip>(initial);
+    const rendered = render(() => (
+      <PianoRoll
+        clip={history.session()!}
+        beatsPerBar={4}
+        pixelsPerBeat={100}
+        trackColor="#d99a5e"
+        ghostNotes={[]}
+        gridSubdivisions={4}
+        scaleRootPc={0}
+        scaleName="Chromatic"
+        chordName="—"
+        playheadBeats={0}
+        isPlaying={false}
+        onChangeGrid={() => {}}
+        onChangeScale={() => {}}
+        onChangeChord={() => {}}
+        onChange={(next) => history.setSession((prev) => (typeof next === "function" ? next(prev!) : next))}
+        onBeginNoteEdit={() => history.beginTransaction()}
+        onOpenUndoStep={() => history.openStep()}
+        onCloseUndoStep={() => history.closeStep()}
+        onSeekBeat={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    return { ...rendered, history };
+  }
+
+  it("undoes two quickly drawn notes one at a time", () => {
+    const { container, history } = renderWithHistory({ id: 1, start_bars: 0, length_bars: 1, notes: [] });
+    const grid = container.querySelector("[data-grid]")!;
+    press(grid, 100, 180);
+    release(100, 180);
+    now += 50;
+    press(grid, 200, 180);
+    release(200, 180);
+
+    history.undo();
+    expect(history.session()!.notes.map((n) => n.start_beats)).toEqual([1]);
+    history.undo();
+    expect(history.session()!.notes).toEqual([]);
+  });
+
+  it("undoes a drag with a pause in one step", () => {
+    const { container, history } = renderWithHistory({ id: 1, start_bars: 0, length_bars: 2, notes: [
+      { pitch: 60, start_beats: 1, length_beats: 1, velocity: 0.8 },
+    ] });
+    press(noteAt(container, 0), 150, 200);
+    moveTo(250, 200);
+    now += 1000;
+    moveTo(350, 200);
+    release(350, 200);
+    expect(history.session()!.notes[0]?.start_beats).toBe(3);
+
+    history.undo();
+    expect(history.session()!.notes[0]?.start_beats).toBe(1);
+  });
+
+  it("undoes an erase drag with a pause in one step", () => {
+    const { container, history } = renderWithHistory({ id: 1, start_bars: 0, length_bars: 2, notes: [
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
+      { pitch: 60, start_beats: 2, length_beats: 1, velocity: 0.8 },
+    ] });
+    const y = Number(noteAt(container, 0).style.top.replace("px", "")) + 5;
+    press(container.querySelector("[data-grid]")!, 150, y, { button: 2 });
+    moveTo(50, y);
+    now += 1000;
+    moveTo(250, y);
+    release(250, y);
+    expect(history.session()!.notes).toEqual([]);
+
+    history.undo();
+    expect(history.session()!.notes).toHaveLength(2);
+  });
 });

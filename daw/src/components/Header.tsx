@@ -43,6 +43,7 @@ function openMenu(event: MouseEvent, items: MenuItem[]) {
 
 export default function Header(props: Props): JSX.Element {
   const iconButton = "grid h-7 w-7 shrink-0 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)";
+  const toggleButton = "toggle grid h-7 w-7 shrink-0 place-items-center rounded-md";
   return (
     <header class="flex h-9 shrink-0 items-center gap-1 border-b border-(--color-border) bg-(--color-surface) px-2">
       <button class={iconButton} aria-label="Project menu" aria-haspopup="menu" title="Project · new, open, save, export" onClick={(e) => openMenu(e, [
@@ -65,8 +66,8 @@ export default function Header(props: Props): JSX.Element {
       </button>
       <Show when={props.bounceStatus}><span class="ml-1 max-w-48 truncate text-[9px] text-(--color-text-muted)" role="status">{props.bounceStatus}</span></Show>
       <span class="ml-auto" />
-      <button class={iconButton} aria-label="Sounds" aria-pressed={props.browserOpen} classList={{ "bg-(--color-accent)/12 text-(--color-accent-bright)": props.browserOpen }} onClick={props.onToggleBrowser} title="Sounds · B"><UiIcon name="sound" size={16} /></button>
-      <button class={iconButton} aria-label="Mixer" aria-pressed={props.mixerOpen} classList={{ "bg-(--color-accent)/12 text-(--color-accent-bright)": props.mixerOpen }} onClick={props.onToggleMixer} title="Mixer · M"><UiIcon name="mixer" size={16} /></button>
+      <button class={toggleButton} aria-label="Sounds" aria-pressed={props.browserOpen} onClick={props.onToggleBrowser} title="Sounds · B"><UiIcon name="sound" size={16} /></button>
+      <button class={toggleButton} aria-label="Mixer" aria-pressed={props.mixerOpen} onClick={props.onToggleMixer} title="Mixer · M"><UiIcon name="mixer" size={16} /></button>
       <button class={iconButton} aria-label="Workspace menu" aria-haspopup="menu" classList={{ "bg-(--color-accent)/12 text-(--color-accent-bright)": props.sourceOpen }} title="Workspace" onClick={(e) => openMenu(e, [
         menuItem("Source", props.onToggleSource, { hint: "⌘⇧L" }),
         menuItem("Sections", props.onShowSections),

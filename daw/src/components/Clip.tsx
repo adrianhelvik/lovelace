@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import type { Clip as ClipModel, WavPeaks } from "../types";
 import { MIN_CLIP_BARS, snapToGrid } from "../snap";
+import { isCopyDrag, isMacPlatform, resizedClipLength } from "../clipDrag";
 import { identifyChord } from "../chords";
 import { sliceWindow } from "../waveform";
 import UiIcon from "./UiIcon";
@@ -29,13 +30,13 @@ interface Props {
    *  commit happens once on pointer-up so the session isn't churned mid-drag
    *  (which would tear down this element via `<For>` reconciliation). */
   dragDeltaBars?: number | null;
-  /** Vertical track-index delta for the in-progress drag (negative = up).
-   *  Cosmetic only — moves the floating clip ghost so the user can see the
-   *  intended target lane. Commit happens at pointer-up. */
-  dragDeltaTracks?: number | null;
-  /** Approximate row height used for cross-track drag math. App-supplied so
-   *  Clip can render its vertical drag offset and compute dy → tracks. */
-  rowPitchPx?: number;
+  /** Vertical offset (px) from this clip's lane to the lane it will land on
+   *  in the in-progress drag, or `null` when no drag is active. Selected clips
+   *  render shifted by it. */
+  dragOffsetYPx?: number | null;
+  /** Longest length (bars) a right-edge resize may reach: for an audio clip,
+   *  what remains of its source. Absent means no limit. */
+  maxLengthBars?: number;
   /** Click. `additive` (shift-click) toggles this clip in/out of the
    *  selection without starting a drag. */
   onSelect?: (additive: boolean) => void;
@@ -46,13 +47,13 @@ interface Props {
   onMakeUnique?: () => void;
   /** Right-click on the clip body — opens a context menu. */
   onContextMenu?: (e: MouseEvent) => void;
-  /** A move drag began on this clip. */
+  /** A move drag began on this clip. `copy` is true when the copy key
+   *  (Cmd on a Mac, Ctrl elsewhere) was held. */
   onMoveStart?: (anchorClipId: number, copy?: boolean) => void;
   /** Move-drag progress: `dxBars` is the *unsnapped* delta from drag start.
    *  `freeMove` is true when the user holds Alt to bypass snap-to-grid.
-   *  `dyPx` is the vertical pixel delta from drag start (App turns it into a
-   *  track-index delta using the row pitch). */
-  onMoveMove?: (anchorClipId: number, dxBars: number, freeMove: boolean, dyPx: number) => void;
+   *  `clientY` is the pointer's position, which App resolves to a lane. */
+  onMoveMove?: (anchorClipId: number, dxBars: number, freeMove: boolean, clientY: number) => void;
   /** The move drag ended — commit whatever `dragDeltaBars` settled on. */
   onMoveEnd?: () => void;
   /** Commit a new clip length (right-edge resize ends — single setSession). */
@@ -86,7 +87,7 @@ interface Props {
 type DragState =
   | null
   | { kind: "move" }
-  | { kind: "resize"; originLen: number }
+  | { kind: "resize" }
   | { kind: "resizeLeft"; originStart: number };
 
 export default function Clip(props: Props): JSX.Element {
@@ -115,13 +116,19 @@ export default function Clip(props: Props): JSX.Element {
   };
   const displayLengthBars = () => {
     const rd = resizeDeltaBars();
-    if (rd !== null) {
-      const raw = props.clip.length_bars + rd;
-      return Math.max(MIN_CLIP_BARS, altHeld ? raw : snapToGrid(raw, props.snapBars));
-    }
+    if (rd !== null) return resizedLength(rd);
     if (leftDeltaBars() !== null) return rightEdgeBars() - displayStartBars();
     return props.clip.length_bars;
   };
+  /** The length a right-edge drag of `deltaBars` gives. Preview and commit
+   *  both use it. */
+  const resizedLength = (deltaBars: number) => resizedClipLength({
+    startBars: props.clip.start_bars,
+    rawEndBars: rightEdgeBars() + deltaBars,
+    snapBars: props.snapBars,
+    free: altHeld,
+    maxBars: props.maxLengthBars,
+  });
   const baseLeftPx = () => displayStartBars() * props.beatsPerBar * props.pixelsPerBeat;
   const widthPx = () => displayLengthBars() * props.beatsPerBar * props.pixelsPerBeat;
   // Selected clips follow the arrangement's live drag delta.
@@ -130,13 +137,10 @@ export default function Clip(props: Props): JSX.Element {
       ? props.dragDeltaBars * props.beatsPerBar * props.pixelsPerBeat
       : 0;
   const moveOffsetYPx = () =>
-    props.selected && props.dragDeltaTracks != null && props.rowPitchPx
-      ? props.dragDeltaTracks * props.rowPitchPx
-      : 0;
+    props.selected && props.dragOffsetYPx != null ? props.dragOffsetYPx : 0;
 
   const [dragState, setDragState] = createSignal<DragState>(null);
   let pointerStartX = 0;
-  let pointerStartY = 0;
 
   const noteRange = createMemo(() => {
     if (props.clip.notes.length === 0) return { min: 60, max: 72 };
@@ -171,24 +175,32 @@ export default function Clip(props: Props): JSX.Element {
       ? props.clip.name
       : autoLabel();
 
-  // Loop period (beats), or null when the clip isn't looping / wouldn't repeat.
+  // Loop period (beats), or null when the clip isn't looping or has no notes.
   // Linked phrases carry their authored period (including trailing silence).
   // Legacy clips infer the smallest whole number of bars containing all notes.
-  const loopUnitBeats = createMemo(() => {
+  const loopPeriodBeats = createMemo(() => {
     if (!props.clip.loop || props.clip.notes.length === 0) return null;
     const contentEnd = props.clip.notes.reduce(
       (m, n) => Math.max(m, n.start_beats + n.length_beats),
       0,
     );
     if (contentEnd <= 1e-9) return null;
-    const unit = props.clip.loop_unit_beats != null && props.clip.loop_unit_beats > 1e-9
+    return props.clip.loop_unit_beats != null && props.clip.loop_unit_beats > 1e-9
       ? props.clip.loop_unit_beats
       : Math.max(
         props.beatsPerBar,
         Math.ceil(contentEnd / props.beatsPerBar) * props.beatsPerBar,
       );
-    return unit < totalBeats() - 1e-9 ? unit : null;
   });
+  // The loop period when it repeats inside the clip, else null.
+  const loopUnitBeats = createMemo(() => {
+    const unit = loopPeriodBeats();
+    return unit != null && unit < totalBeats() - 1e-9 ? unit : null;
+  });
+  const loopLengthLabel = () => {
+    const beats = loopPeriodBeats();
+    return beats == null ? null : lengthInBarsOrBeats(beats, props.beatsPerBar);
+  };
   const loopBoundaries = createMemo(() => {
     const unit = loopUnitBeats();
     if (unit == null) return [];
@@ -197,17 +209,18 @@ export default function Clip(props: Props): JSX.Element {
     return out;
   });
   // Notes drawn in the preview — tiled when the clip loops, clamped to the slot.
+  // `repeat` marks every copy after the first pass.
   const previewNotes = createMemo(() => {
     const unit = loopUnitBeats();
-    if (unit == null) return props.clip.notes;
+    if (unit == null) return props.clip.notes.map((n) => ({ ...n, repeat: false }));
     const slot = totalBeats();
-    const out: typeof props.clip.notes = [];
+    const out: (ClipModel["notes"][number] & { repeat: boolean })[] = [];
     for (let off = 0; off < slot - 1e-9; off += unit) {
       for (const n of props.clip.notes) {
         const start = off + n.start_beats;
         if (start >= slot - 1e-9) continue;
         const len = Math.min(start + n.length_beats, slot) - start;
-        if (len > 1e-9) out.push({ ...n, start_beats: start, length_beats: len });
+        if (len > 1e-9) out.push({ ...n, start_beats: start, length_beats: len, repeat: off > 0 });
       }
     }
     return out;
@@ -238,9 +251,8 @@ export default function Clip(props: Props): JSX.Element {
     props.onSelect?.(false);
     if (props.locked) return; // locked tracks: select, but no drag
     pointerStartX = e.clientX;
-    pointerStartY = e.clientY;
     setDragState({ kind: "move" });
-    props.onMoveStart?.(props.clip.id, e.altKey);
+    props.onMoveStart?.(props.clip.id, isCopyDrag(e));
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
@@ -251,7 +263,7 @@ export default function Clip(props: Props): JSX.Element {
     e.preventDefault();
     props.onSelect?.(false);
     pointerStartX = e.clientX;
-    setDragState({ kind: "resize", originLen: props.clip.length_bars });
+    setDragState({ kind: "resize" });
     setResizeDeltaBars(0);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
@@ -274,8 +286,7 @@ export default function Clip(props: Props): JSX.Element {
     const dxBars = (e.clientX - pointerStartX) / (props.beatsPerBar * props.pixelsPerBeat);
     altHeld = e.altKey;
     if (d.kind === "move") {
-      const dyPx = e.clientY - pointerStartY;
-      props.onMoveMove?.(props.clip.id, dxBars, e.altKey, dyPx);
+      props.onMoveMove?.(props.clip.id, dxBars, e.altKey, e.clientY);
     } else if (d.kind === "resizeLeft") {
       setLeftDeltaBars(dxBars);
     } else {
@@ -310,11 +321,7 @@ export default function Clip(props: Props): JSX.Element {
         props.onResizeLeft?.(props.clip.id, finalStart);
       }
     } else {
-      const raw = d.originLen + (resizeDeltaBars() ?? 0);
-      const finalLen = Math.max(
-        MIN_CLIP_BARS,
-        altHeld ? raw : snapToGrid(raw, props.snapBars),
-      );
+      const finalLen = resizedLength(resizeDeltaBars() ?? 0);
       setResizeDeltaBars(null);
       if (Math.abs(finalLen - props.clip.length_bars) > 1e-9) {
         props.onResize?.(props.clip.id, finalLen);
@@ -417,7 +424,8 @@ export default function Clip(props: Props): JSX.Element {
           const fmt = (p: number) => `${NAMES[p % 12]}${Math.floor(p / 12) - 1}`;
           return `${n} note${n === 1 ? "" : "s"} · ${fmt(lo)}–${fmt(hi)}`;
         })();
-        const base = "drag to move · shift-click to multi-select · drag either edge to resize · double-click to edit notes";
+        const copyKey = isMacPlatform() ? "⌘" : "Ctrl";
+        const base = `drag to move · Alt-drag to move without snapping · ${copyKey}-drag to copy · shift-click to multi-select · drag either edge to resize · double-click to edit notes`;
         return `${summary}\n${base}`;
       })()}
     >
@@ -454,7 +462,12 @@ export default function Clip(props: Props): JSX.Element {
       <div class="absolute top-1.5 left-2.5 right-2 flex items-center gap-1.5 text-[10px] font-medium text-white/65 pointer-events-none group-hover/clip:pr-17 group-focus-within/clip:pr-17">
         <Show when={props.clip.audio || hasWaveform()}><UiIcon name="sound" size={11} /></Show>
         <span class="truncate">{empty() && !props.clip.name ? "" : label()}</span>
-        <Show when={props.clip.loop}><UiIcon name="loop" size={10} /></Show>
+        <Show when={props.clip.loop}>
+          <span class="flex shrink-0 items-center gap-0.5" title={loopLengthLabel() ? `Loops every ${loopLengthLabel()}` : "Loops"}>
+            <UiIcon name="loop" size={10} />
+            <Show when={loopLengthLabel()}>{(text) => <span class="tabular">{text()}</span>}</Show>
+          </span>
+        </Show>
         <Show when={props.clip.muted}><UiIcon name="mute" size={10} /></Show>
         <Show when={(props.clip.transpose ?? 0) !== 0}>
           <span
@@ -508,8 +521,7 @@ export default function Clip(props: Props): JSX.Element {
             onClick={(e) => { e.stopPropagation(); props.onOpen?.(); }}><UiIcon name={props.clip.audio ? "sound" : "notes"} size={12} /></button>
         </Show>
         <Show when={props.onToggleLoop}>
-          <button class="flex size-5 items-center justify-center rounded hover:bg-white/10 focus-visible:outline-1 focus-visible:outline-white"
-            style={{ color: props.clip.loop ? contentColor() : "rgba(255,255,255,0.45)" }}
+          <button class="toggle flex size-5 items-center justify-center rounded"
             aria-label={props.clip.loop ? "Stop clip looping" : "Loop clip"} aria-pressed={!!props.clip.loop}
             title={props.clip.loop ? "Stop clip looping" : "Loop clip"}
             onClick={(e) => { e.stopPropagation(); props.onToggleLoop?.(); }}><UiIcon name="loop" size={12} /></button>
@@ -523,8 +535,7 @@ export default function Clip(props: Props): JSX.Element {
           ><UiIcon name="duplicate" size={12} /></button>
         </Show>
         <Show when={props.onToggleMute}>
-          <button class="flex size-5 items-center justify-center rounded hover:bg-white/10 focus-visible:outline-1 focus-visible:outline-white"
-            style={{ color: props.clip.muted ? "var(--color-accent-bright)" : "rgba(255,255,255,0.45)" }}
+          <button class="toggle flex size-5 items-center justify-center rounded"
             aria-label={props.clip.muted ? "Unmute clip" : "Mute clip"} aria-pressed={!!props.clip.muted}
             title={props.clip.muted ? "Unmute clip" : "Mute clip"}
             onClick={(e) => { e.stopPropagation(); props.onToggleMute?.(); }}><UiIcon name={props.clip.muted ? "mute" : "volume"} size={12} /></button>
@@ -569,7 +580,7 @@ export default function Clip(props: Props): JSX.Element {
                       width={note.length_beats}
                       height={0.9}
                       fill="currentColor"
-                      opacity={note.muted ? 0.15 : 0.45 + 0.55 * note.velocity}
+                      opacity={(note.muted ? 0.15 : 0.45 + 0.55 * note.velocity) * (note.repeat ? 0.4 : 1)}
                       rx="0.04"
                     />
                   );
@@ -663,4 +674,14 @@ export default function Clip(props: Props): JSX.Element {
       </Show>
     </div>
   );
+}
+
+/** "1 bar", "2 bars", or "3 beats" when the length is not whole bars. */
+function lengthInBarsOrBeats(beats: number, beatsPerBar: number): string {
+  const bars = beats / beatsPerBar;
+  const plural = (n: number, unit: string) => {
+    const text = Number.isInteger(n) ? `${n}` : n.toFixed(2).replace(/\.?0+$/, "");
+    return `${text} ${unit}${n === 1 ? "" : "s"}`;
+  };
+  return Math.abs(bars - Math.round(bars)) < 1e-9 ? plural(Math.round(bars), "bar") : plural(beats, "beat");
 }

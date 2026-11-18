@@ -1,4 +1,5 @@
-import { onCleanup, onMount, type JSX } from "solid-js";
+import { type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
 
 interface Props {
   title: string;
@@ -15,16 +16,7 @@ interface Props {
 }
 
 export default function ProjectInfoOverlay(props: Props): JSX.Element {
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      props.onClose();
-    }
-  }
-  onMount(() => {
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
-  });
+  closeOnEscape(() => props.onClose());
 
   return (
     <div

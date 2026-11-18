@@ -75,3 +75,26 @@ export function removeUserPattern(name: string): UserPattern[] {
   writeAll(all);
   return loadUserPatterns();
 }
+
+/** The message to show when `name` already belongs to a pattern other than
+ *  `except`, or null when the name is free. */
+export function patternNameTaken(patterns: readonly UserPattern[], name: string, except?: string): string | null {
+  const trimmed = name.trim();
+  return trimmed !== except && patterns.some((p) => p.name === trimmed)
+    ? `A pattern named "${trimmed}" already exists. Pick another name.`
+    : null;
+}
+
+/** Rename a pattern in place, keeping its notes and save time. A name that
+ *  another pattern already has is refused, so a rename never replaces it. */
+export function renameUserPattern(
+  oldName: string,
+  newName: string,
+): { patterns: UserPattern[] } | { error: string } {
+  const trimmed = newName.trim();
+  const all = readAll();
+  const error = trimmed === "" ? "Enter a pattern name." : patternNameTaken(all, trimmed, oldName);
+  if (error) return { error };
+  writeAll(all.map((p) => (p.name === oldName ? { ...p, name: trimmed } : p)));
+  return { patterns: loadUserPatterns() };
+}

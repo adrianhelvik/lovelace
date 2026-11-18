@@ -22,6 +22,10 @@ export interface SoundEditorProps {
   onRedo?: () => void;
   presentation?: "modal" | "docked";
   onToggleAudition?: () => void;
+  /** Plays a candidate preset before it replaces this sound. */
+  onAuditionPreset?: (expression: string) => void;
+  /** Names the phrase that onAuditionPreset plays. */
+  presetAuditionSource?: string;
   auditioning?: boolean;
   auditionLabel?: string;
   auditionDisabled?: boolean;
@@ -123,7 +127,7 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
               {props.scopeLabel ?? (props.usageCount != null ? `Shared sound · ${props.usageCount} ${props.usageCount === 1 ? "melody" : "melodies"}` : "Lane fallback sound")}
             </div>
           </div>
-          <Show when={props.onToggleAudition}><button class="icon-button" disabled={props.auditionDisabled} aria-label={props.auditioning ? "Stop audition" : props.auditionBusy ? "Cancel audition" : "Audition sound"} aria-pressed={!!props.auditioning} title={`${props.auditionLabel ?? "Audition sound"} · Space`} onClick={props.onToggleAudition}>{props.auditionBusy ? <span class="animate-pulse text-xs" aria-hidden="true">…</span> : <UiIcon name={props.auditioning ? "stop" : "play"} size={15}/>}</button></Show>
+          <Show when={props.onToggleAudition}><button class="icon-button toggle" disabled={props.auditionDisabled} aria-label={props.auditioning ? "Stop audition" : props.auditionBusy ? "Cancel audition" : "Audition sound"} aria-pressed={!!props.auditioning} title={`${props.auditionLabel ?? "Audition sound"} · Space`} onClick={props.onToggleAudition}>{props.auditionBusy ? <span class="animate-pulse text-xs" aria-hidden="true">…</span> : <UiIcon name={props.auditioning ? "stop" : "play"} size={15}/>}</button></Show>
           <button class="icon-button" aria-label="Close sound editor" title="Close · Esc" onClick={props.onClose}><UiIcon name="close" size={15}/></button>
           <Show when={props.onChooseSound || ((props.usageCount ?? 0) > 1 && props.onMakePrivate)}><div class={props.presentation === "docked" ? "col-span-4 flex flex-wrap gap-2 border-t border-(--color-border) pt-2" : "contents"}>
             <Show when={props.onChooseSound}><button class="chip-button hover:chip-button-hover text-[11px]" onClick={props.onChooseSound}>Choose sound</button></Show>
@@ -168,6 +172,7 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
                 onTweakInstrument={(next) => props.onChange(writeSoundExpressionEffects(next, parts().effects), false)} />
               <button class="chip-button hover:chip-button-hover w-full" onClick={() => setBrowsing((value) => !value)}>{browsing() ? "Hide sounds" : "Browse sounds…"}</button>
               <Show when={browsing()}><div class="max-h-[42dvh] overflow-hidden rounded-lg border border-(--color-border)"><InstrumentLibrary embedded="browser" currentExpression={parts().sourceExpression} trackName={props.name} trackColor="var(--color-accent)" onClose={() => setBrowsing(false)}
+                onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
                 onSelect={(next) => { props.onChange(replaceSoundExpressionSource(props.expression, next), true); setBrowsing(false); }} onTweakInstrument={() => {}} /></div></Show>
               <button class="text-left text-[10px] text-(--color-text-muted) hover:text-(--color-text)" onClick={() => { setSourceDraft(parts().sourceExpression); setAdvanced((value) => !value); }}>Advanced source {advanced() ? "▴" : "▾"}</button>
               <Show when={advanced()}><div class="flex flex-col gap-2 rounded-lg border border-(--color-border) bg-(--color-bg)/55 p-3">

@@ -1,4 +1,5 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
 
 interface Props {
   onClose: () => void;
@@ -193,6 +194,8 @@ export default function ShortcutsOverlay(props: Props): JSX.Element {
   let dialog!: HTMLDivElement;
   let previousFocus: HTMLElement | null = null;
 
+  // The dialog's own key handler covers Escape while focus is inside it.
+  closeOnEscape(() => props.onClose());
   function onKeyDown(e: KeyboardEvent) {
     e.stopPropagation();
     if (e.key === "Escape") {

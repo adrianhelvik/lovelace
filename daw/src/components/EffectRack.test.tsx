@@ -27,3 +27,11 @@ it("closes the picker before closing the rack", () => {
   fireEvent.keyDown(window, { key: "Escape" });
   expect(close).toHaveBeenCalledOnce();
 });
+
+it("reports each effect's on switch as pressed only while the effect is on", () => {
+  render(() => <EffectRack trackName="Lead" trackColor="#fff"
+    effects={[{ kind: "lpf", params: [1000] }, { kind: "reverb", params: [0.3], enabled: false }]}
+    onChangeParams={() => {}} onChangeChain={() => {}} onAutomateParam={() => {}} onClose={() => {}} />);
+  const switches = screen.getAllByRole("button", { name: /^Turn .* on$/ });
+  expect(switches.map((button) => button.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
+});

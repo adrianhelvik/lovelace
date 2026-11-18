@@ -679,11 +679,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                             {(p) => (
                               <li class="relative group/preset">
                                 <button
-                                  class="w-full flex items-center gap-2 px-3 h-8 pr-11 text-left hover:bg-(--color-panel-hi) text-(--color-text-dim) hover:text-(--color-text) transition-colors cursor-grab active:cursor-grabbing"
-                                  classList={{
-                                    "bg-(--color-accent)/15 text-(--color-text) ring-1 ring-inset ring-(--color-accent)/50":
-                                      isAuditioning(p),
-                                  }}
+                                  class="toggle w-full flex items-center gap-2 px-3 h-8 pr-11 text-left cursor-grab active:cursor-grabbing"
                                   data-browser-audition
                                   aria-pressed={isAuditioning(p)}
                                   onClick={() => auditionInstrument(p)}
@@ -699,19 +695,17 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                                 </button>
                                 {/* ★ favourite toggle — visible always when set, on hover otherwise. */}
                                 <button
-                                  class="absolute right-1 top-1 w-4 h-4 rounded text-[12px] leading-none transition-opacity"
-                                  classList={{
-                                    "text-(--color-accent-bright) opacity-100": props.favorites.has(p.name),
-                                    "text-(--color-text-muted) hover:text-(--color-text) opacity-0 group-hover/preset:opacity-100":
-                                      !props.favorites.has(p.name),
-                                  }}
+                                  class="toggle absolute right-1 top-1 w-4 h-4 rounded text-[12px] leading-none"
+                                  classList={{ "opacity-0 group-hover/preset:opacity-100": !props.favorites.has(p.name) }}
+                                  aria-label={`Favourite ${p.name}`}
+                                  aria-pressed={props.favorites.has(p.name)}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     props.onToggleFavorite(p.name);
                                   }}
                                   title={props.favorites.has(p.name) ? "Unfavourite" : "Favourite"}
                                 >
-                                  ★
+                                  {props.favorites.has(p.name) ? "★" : "☆"}
                                 </button>
                                 <Show when={p.category === USER_CATEGORY}>
                                   <button

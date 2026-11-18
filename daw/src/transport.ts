@@ -2,6 +2,7 @@ import { createSignal, onCleanup, onMount } from "solid-js";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import { keepBarAndBeat } from "./barPosition";
 import type { PlayState, Session, TransportStateEvent } from "./types";
 
 export function samplesToBeats(
@@ -51,6 +52,10 @@ export interface TransportApi {
    *  audible on the next pass without stopping the transport. No-op unless
    *  currently playing. `endBeat` should be the loop region's end. */
   liveSwap: (session: Session, endBeat: number) => Promise<void>;
+  /** Re-render `session` while playing and keep the bar and beat the
+   *  playhead is on, after a tempo or time-signature change. Returns false
+   *  (and does nothing) when the engine is not playing a song render. */
+  retime: (session: Session) => Promise<boolean>;
   pause: () => Promise<void>;
   stop: () => Promise<void>;
   seek: (beat: number, bpm: number) => Promise<void>;
@@ -138,6 +143,19 @@ export function createTransport(): TransportApi {
   // Any edit produces a fresh session object, which forces a re-render here.
   let lastRenderedSession: Session | null = null;
   let lastRenderedMetro = false;
+  // Tempo and bar length of the song render in the engine, which turn the
+  // playhead's sample position into beats. Null when the engine holds no song
+  // render (see `invalidateRender`).
+  let engineTiming: { bpm: number; beatsPerBar: number } | null = null;
+  const timingOf = (session: Session) => ({ bpm: session.bpm, beatsPerBar: session.time_signature[0] });
+
+  async function seek(beat: number, bpm: number) {
+    try {
+      await invoke("transport_seek", { beat, bpm });
+    } catch (e) {
+      setError(String(e));
+    }
+  }
 
   async function doPlay(session: Session) {
     setError(null);
@@ -152,6 +170,7 @@ export function createTransport(): TransportApi {
       }
       lastRenderedSession = session;
       lastRenderedMetro = metronomeEnabled();
+      engineTiming = timingOf(session);
       await invoke("transport_play", { session, metronome: metronomeEnabled() });
       await pushLoop(session.bpm);
     } catch (e) {
@@ -187,6 +206,7 @@ export function createTransport(): TransportApi {
         // The engine now holds only the loop-window render, not the full song,
         // so a subsequent Play must re-render rather than resume this buffer.
         lastRenderedSession = null;
+        engineTiming = timingOf(session);
       } catch (e) {
         setError(String(e));
       }
@@ -212,13 +232,18 @@ export function createTransport(): TransportApi {
         setError(String(e));
       }
     },
-    seek: async (beat, bpm) => {
-      try {
-        await invoke("transport_seek", { beat, bpm });
-      } catch (e) {
-        setError(String(e));
-      }
+    retime: async (session) => {
+      const from = engineTiming;
+      if (state() !== "playing" || !from) return false;
+      const beat = samplesToBeats(positionSamples(), channels(), sampleRate(), from.bpm);
+      const target = keepBarAndBeat(beat, from.beatsPerBar, session.time_signature[0]);
+      // The engine keeps its sample position across a re-render, so seek
+      // afterwards. The re-render also sends the loop region at the new tempo.
+      await doPlay(session);
+      await seek(target, session.bpm);
+      return true;
     },
+    seek,
     setLoopRegion: async (startBeat, endBeat, bpm) => {
       const a = Math.max(0, Math.min(startBeat, endBeat));
       const b = Math.max(startBeat, endBeat);
@@ -248,6 +273,7 @@ export function createTransport(): TransportApi {
      *  different buffer into the engine (e.g. auditioning a `.lace` script). */
     invalidateRender: () => {
       lastRenderedSession = null;
+      engineTiming = null;
     },
   };
 }

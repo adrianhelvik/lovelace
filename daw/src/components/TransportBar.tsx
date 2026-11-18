@@ -1,4 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
+import { parseBarPosition } from "../barPosition";
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import { formatBBT } from "../transport";
 import type { Marker, PlayState } from "../types";
@@ -168,13 +170,8 @@ export default function TransportBar(props: Props): JSX.Element {
   function commitPos() {
     const raw = posDraft().trim();
     setPosEditing(false);
-    const m = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(raw);
-    if (!m) return;
-    const bar = Math.max(1, parseInt(m[1]!, 10));
-    const beat = m[2] ? Math.max(1, parseInt(m[2], 10)) : 1;
-    const tick = m[3] ? parseInt(m[3], 10) : 0;
-    const beats = (bar - 1) * props.beatsPerBar + (beat - 1) + tick / 24;
-    props.onSeekBeat(Math.max(0, beats));
+    const beats = parseBarPosition(raw, props.beatsPerBar);
+    if (beats != null) props.onSeekBeat(beats);
   }
 
   /** Markers sorted by bar so the popover's numbering matches the
@@ -188,15 +185,9 @@ export default function TransportBar(props: Props): JSX.Element {
     if (markersPopRef && e.target instanceof Node && markersPopRef.contains(e.target)) return;
     setMarkersOpen(false);
   }
-  function onDocKey(e: KeyboardEvent) {
-    if (e.key === "Escape" && markersOpen()) setMarkersOpen(false);
-  }
+  closeOnEscape(() => setMarkersOpen(false), markersOpen);
   window.addEventListener("pointerdown", onDocPointerDown, true);
-  window.addEventListener("keydown", onDocKey, true);
-  onCleanup(() => {
-    window.removeEventListener("pointerdown", onDocPointerDown, true);
-    window.removeEventListener("keydown", onDocKey, true);
-  });
+  onCleanup(() => window.removeEventListener("pointerdown", onDocPointerDown, true));
 
   function startBpmEdit() {
     setBpmDraft(String(props.bpm));
@@ -289,8 +280,8 @@ export default function TransportBar(props: Props): JSX.Element {
     <section data-testid="transport-bar" class="flex h-10 min-w-0 shrink-0 items-center gap-1 overflow-visible border-b border-(--color-border) bg-(--color-surface) px-2">
       <Show when={props.onChoosePlaybackTarget}>
         <div role="group" aria-label={`Playback target: ${props.playbackTargetName ?? "Song"}`} class="flex shrink-0 items-center rounded-md border border-white/10 px-0.5">
-          <button class="icon-button !h-7 !w-7" classList={{ "text-(--color-accent) bg-white/5": props.playbackTargetKind === "song" }} aria-label="Target song playback" aria-pressed={props.playbackTargetKind === "song"} title="Play the song with Space" onClick={() => props.onChoosePlaybackTarget?.("song")}><UiIcon name="grid" size={14} /></button>
-          <button class="icon-button !h-7 !w-7" classList={{ "text-(--color-accent) bg-white/5": props.playbackTargetKind === "phrase" }} disabled={!props.phraseTargetAvailable} aria-label="Target phrase playback" aria-pressed={props.playbackTargetKind === "phrase"} title="Play the selected phrase with Space" onClick={() => props.onChoosePlaybackTarget?.("phrase")}><UiIcon name="notes" size={14} /></button>
+          <button class="icon-button toggle !h-7 !w-7" aria-label="Target song playback" aria-pressed={props.playbackTargetKind === "song"} title="Play the song with Space" onClick={() => props.onChoosePlaybackTarget?.("song")}><UiIcon name="grid" size={14} /></button>
+          <button class="icon-button toggle !h-7 !w-7" disabled={!props.phraseTargetAvailable} aria-label="Target phrase playback" aria-pressed={props.playbackTargetKind === "phrase"} title="Play the selected phrase with Space" onClick={() => props.onChoosePlaybackTarget?.("phrase")}><UiIcon name="notes" size={14} /></button>
           <span class="max-w-24 sm:max-w-36 truncate pr-2 text-[10px] text-(--color-text-muted)" title={props.playbackTargetName}>
             <span class="text-(--color-text-dim)">{props.playbackTargetKind === "phrase" ? "Idea" : "Song"} · </span>{props.playbackTargetName}
           </span>
@@ -327,12 +318,13 @@ export default function TransportBar(props: Props): JSX.Element {
         {/* Record — arms/captures the mic onto the armed track. Red while
             capturing, with an elapsed timer; a copper dot when merely armed. */}
         <button
-          class="relative flex h-7 min-w-7 items-center justify-center gap-1 rounded-md px-1.5 text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-record)"
+          class="toggle relative flex h-7 min-w-7 items-center justify-center gap-1 rounded-md px-1.5"
           classList={{
-            "bg-red-500/15 text-red-300 animate-pulse": props.recording,
-            "bg-(--color-accent)/12 text-(--color-accent-bright) animate-pulse": props.countingIn,
+            "animate-pulse": !!props.recording || !!props.countingIn,
             "text-red-300/70": props.recordArmed && !props.recording && !props.countingIn,
           }}
+          data-tone={props.countingIn ? undefined : "record"}
+          aria-pressed={!!props.recording || !!props.countingIn}
           onClick={props.onToggleRecord}
           onContextMenu={openRecordMenu}
           title={
@@ -404,11 +396,8 @@ export default function TransportBar(props: Props): JSX.Element {
             mic can feed back into itself; use headphones. Sprint 575. */}
         <Show when={props.recordArmed || props.recording}>
           <button
-            class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text)"
-            classList={{
-              "bg-(--color-accent)/12 text-(--color-accent-bright)": props.monitorEnabled,
-              "animate-pulse": props.monitorActive,
-            }}
+            class="toggle grid h-7 w-7 place-items-center rounded-md"
+            classList={{ "animate-pulse": props.monitorActive }}
             onClick={props.onToggleMonitor}
             title={
               props.monitorEnabled
@@ -422,11 +411,8 @@ export default function TransportBar(props: Props): JSX.Element {
           </button>
         </Show>
         <button
-          class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent) disabled:cursor-default disabled:opacity-25"
-          classList={{
-            "bg-(--color-accent)/12 text-(--color-accent-bright)": props.loopEnabled,
-            "animate-pulse": props.reRendering === true,
-          }}
+          class="toggle grid h-7 w-7 place-items-center rounded-md"
+          classList={{ "animate-pulse": props.reRendering === true }}
           onClick={props.onToggleLoop}
           disabled={props.loopRegion == null}
           aria-label={loopLabel()}
@@ -442,8 +428,7 @@ export default function TransportBar(props: Props): JSX.Element {
           <UiIcon name="loop" size={16} />
         </button>
         <button
-          class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
-          classList={{ "bg-(--color-accent)/12 text-(--color-accent-bright)": props.metronomeEnabled }}
+          class="toggle grid h-7 w-7 place-items-center rounded-md"
           onClick={props.onToggleMetronome}
           aria-label="Metronome"
           aria-pressed={props.metronomeEnabled}
@@ -453,8 +438,7 @@ export default function TransportBar(props: Props): JSX.Element {
         </button>
         <div class="relative" ref={markersPopRef}>
           <button
-            class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
-            classList={{ "bg-(--color-accent)/12 text-(--color-accent-bright)": markersOpen() }}
+            class="toggle grid h-7 w-7 place-items-center rounded-md"
             onClick={() => setMarkersOpen((v) => !v)}
             title="jump to a marker (1..9 / 0 = 10)"
             aria-label="Markers"

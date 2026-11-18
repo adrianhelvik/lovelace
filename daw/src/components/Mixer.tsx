@@ -263,13 +263,9 @@ function StripButton(props: {
 }): JSX.Element {
   return (
     <button
-      class="flex-1 h-5 rounded text-[10px] font-bold leading-none transition-colors"
-      classList={{
-        "bg-red-700 text-red-50": props.active && props.tone === "mute",
-        "bg-(--color-accent) text-[#18130a]": props.active && props.tone === "solo",
-        "bg-(--color-panel) text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text)":
-          !props.active,
-      }}
+      class="toggle flex-1 h-5 rounded border border-(--color-border) text-[10px] font-bold leading-none"
+      aria-label={props.tone === "mute" ? "Mute" : "Solo"}
+      aria-pressed={props.active}
       onClick={(e) => props.onClick(e)}
       title={props.title}
     >
@@ -721,11 +717,9 @@ export default function Mixer(props: Props): JSX.Element {
                   the bus stage; the volume readout below switches to
                   "muted" when active so the silence cause is obvious. */}
               <button
-                class="text-[9px] font-mono leading-none rounded px-1 h-4 border transition-colors"
-                classList={{
-                  "bg-red-700/60 text-red-100 border-red-500": props.masterMuted,
-                  "bg-(--color-panel-hi) text-(--color-text-muted) border-(--color-border) hover:text-(--color-text)": !props.masterMuted,
-                }}
+                class="toggle text-[9px] font-mono leading-none rounded px-1 h-4 border border-(--color-border)"
+                aria-label="Mute master"
+                aria-pressed={props.masterMuted}
                 onClick={() => props.onToggleMasterMute()}
                 title={props.masterMuted ? "un-mute master output" : "mute master output"}
               >

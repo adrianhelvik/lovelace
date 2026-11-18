@@ -13,8 +13,11 @@
   --color-border-strong: rgba(255, 255, 255, 0.14);
   --color-accent: #c8863a;
   --color-accent-bright: #e0a050;
+  --color-on-accent: #18130a;
+  --color-hover: rgba(255, 255, 255, 0.065);
   --color-play: #4ade80;
   --color-record: #ef4444;
+  --color-record-bright: #fca5a5;
 
   /* Track colour palette — used to colour-code track headers + clips */
   --color-track-1: #5b9dff;
@@ -149,16 +152,49 @@
   50% { border-color: color-mix(in srgb, var(--color-accent) 40%, transparent); }
 }
 
-/* Quiet chrome; color signals focus and active musical state. */
-.icon-button {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 32px; height: 32px; flex-shrink: 0; border-radius: 7px;
-  border: 1px solid transparent; background: transparent;
-  color: var(--color-text-dim); cursor: pointer;
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+@layer components {
+  /* Quiet chrome; color signals focus and active musical state. */
+  .icon-button {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 32px; height: 32px; flex-shrink: 0; border-radius: 7px;
+    border: 1px solid transparent; background: transparent;
+    color: var(--color-text-dim); cursor: pointer;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+  .icon-button:hover { background: var(--color-hover); color: var(--color-text); }
+  .icon-button:focus-visible { outline: 2px solid var(--color-accent-bright); outline-offset: 2px; }
+  .icon-button:disabled { opacity: .3; cursor: default; }
+
+  /* Every button that switches something on or off. The state lives in
+     aria-pressed, or in aria-expanded for a button that opens a menu. When on,
+     the inset ring marks the state without relying on colour. Sizes and
+     layout come from utilities; colour utilities on a toggle would hide its
+     state, so a toggle carries none. data-tone="record" is for record-arm
+     and automation write only. */
+  .toggle {
+    --toggle-on: var(--color-accent);
+    --toggle-on-text: var(--color-accent-bright);
+    color: var(--color-text-dim);
+    background: transparent;
+    box-shadow: none;
+    transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  }
+  .toggle[data-tone="record"] {
+    --toggle-on: var(--color-record);
+    --toggle-on-text: var(--color-record-bright);
+  }
+  .toggle:hover { background: var(--color-hover); color: var(--color-text); }
+  .toggle:is([aria-pressed="true"], [aria-expanded="true"]) {
+    background: color-mix(in srgb, var(--toggle-on) 20%, transparent);
+    color: var(--toggle-on-text);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--toggle-on) 80%, transparent);
+  }
+  .toggle:is([aria-pressed="true"], [aria-expanded="true"]):hover {
+    background: color-mix(in srgb, var(--toggle-on) 32%, transparent);
+  }
+  .toggle:focus-visible { outline: 2px solid var(--color-accent-bright); outline-offset: 1px; }
+  .toggle:disabled { opacity: .35; cursor: default; }
+  .toggle:disabled:hover { background: transparent; color: var(--color-text-dim); }
+
+  @media (prefers-reduced-motion: reduce) { .icon-button, .toggle { transition: none; } }
 }
-.icon-button:hover { background: rgba(255,255,255,.065); color: var(--color-text); }
-.icon-button:focus-visible { outline: 2px solid var(--color-accent-bright); outline-offset: 2px; }
-.icon-button[aria-pressed="true"], .icon-button[data-active="true"] { color: var(--color-accent-bright); background: rgba(200,134,58,.12); }
-.icon-button:disabled { opacity: .3; cursor: default; }
-@media (prefers-reduced-motion: reduce) { .icon-button { transition: none; } }

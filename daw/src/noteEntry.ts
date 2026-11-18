@@ -101,3 +101,28 @@ export function stampNoteInCell(
     added: true,
   };
 }
+
+/** The player drops a note that starts within this distance of the span end. */
+const SPAN_EPS = 1e-9;
+
+/** Latest start (in beats) a note can have and still play: the left edge of
+ *  the last grid cell in a span of `spanBeats`. */
+export function latestNoteStart(spanBeats: number, gridDenom: number): number {
+  return Math.max(0, spanBeats - fallbackNoteLength(gridDenom));
+}
+
+/** Shorten a rightward time shift of notes starting at `starts` so the latest
+ *  one stops at `latest`. A leftward shift is returned unchanged. Notes that
+ *  already start past `latest` cannot move further right. */
+export function clampShiftToLatest(starts: readonly number[], shift: number, latest: number): number {
+  if (shift <= 0 || starts.length === 0) return shift;
+  const room = latest - Math.max(...starts);
+  return Math.max(0, Math.min(shift, room));
+}
+
+/** Split notes into those that start inside a span of `spanBeats`, and the
+ *  count of those that start at or past its end and would never play. */
+export function splitBySpan(notes: readonly Note[], spanBeats: number): { inside: Note[]; outside: number } {
+  const inside = notes.filter((n) => n.start_beats < spanBeats - SPAN_EPS);
+  return { inside, outside: notes.length - inside.length };
+}

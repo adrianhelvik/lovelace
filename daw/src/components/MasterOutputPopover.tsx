@@ -1,4 +1,5 @@
 import { Show, createSignal, onCleanup, type JSX } from "solid-js";
+import { closeOnEscape } from "../escapeDismiss";
 import UiIcon from "./UiIcon";
 
 interface Props {
@@ -28,16 +29,10 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
     setOpen(false);
   }
 
-  function dismissOnEscape(event: KeyboardEvent) {
-    if (event.key === "Escape") setOpen(false);
-  }
+  closeOnEscape(() => setOpen(false), open);
 
   window.addEventListener("pointerdown", dismissOnOutsideClick, true);
-  window.addEventListener("keydown", dismissOnEscape, true);
-  onCleanup(() => {
-    window.removeEventListener("pointerdown", dismissOnOutsideClick, true);
-    window.removeEventListener("keydown", dismissOnEscape, true);
-  });
+  onCleanup(() => window.removeEventListener("pointerdown", dismissOnOutsideClick, true));
 
   const volumeLabel = () => props.volumeAutomated ? "auto" : props.volume.toFixed(2);
   const balanceLabel = () => props.panAutomated ? "auto" : panLabel(props.pan);
@@ -68,15 +63,12 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
           <div class="flex items-center justify-between">
             <h2 class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Master output</h2>
             <button
-              class="min-h-8 px-2.5 rounded border font-mono text-[10px] uppercase tracking-wider transition-colors"
-              classList={{
-                "border-red-500 bg-red-900/40 text-red-200": props.muted,
-                "border-(--color-border) bg-(--color-panel) text-(--color-text-dim) hover:bg-(--color-panel-hi)": !props.muted,
-              }}
+              class="toggle inline-flex min-h-8 items-center gap-1.5 px-2.5 rounded border border-(--color-border) font-mono text-[10px] uppercase tracking-wider"
               onClick={props.onToggleMute}
               aria-pressed={props.muted}
             >
-              {props.muted ? "Unmute" : "Mute"}
+              <UiIcon name={props.muted ? "mute" : "volume"} size={13} />
+              Mute
             </button>
           </div>
 
