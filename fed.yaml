@@ -10,7 +10,7 @@ parameters:
 services:
   frontend:
     process: npm --prefix daw run dev -- --host 127.0.0.1 --port {{DAW_PORT}}
-    install: npm --prefix daw ci
+    install: pnpm --dir daw install --frozen-lockfile
     startup_message: http://127.0.0.1:{{DAW_PORT}}
     healthcheck:
       http_get: http://127.0.0.1:{{DAW_PORT}}
