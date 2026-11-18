@@ -257,9 +257,9 @@ export default function ShortcutsOverlay(props: Props): JSX.Element {
             class="w-full rounded-md border border-(--color-border-strong) bg-(--color-bg) px-3 py-2 text-xs text-(--color-text) outline-none placeholder:text-(--color-text-muted) focus:border-(--color-accent-bright)"
           />
           <div class="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Shortcut category">
-            <button class="rounded px-2.5 py-1 text-[11px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" classList={{ "bg-(--color-accent)/20 text-(--color-accent-bright)": category() === null, "text-(--color-text-dim) hover:bg-(--color-panel)": category() !== null }} aria-pressed={category() === null} onClick={() => setCategory(null)}>All</button>
+            <button class="toggle rounded px-2.5 py-1 text-[11px]" aria-pressed={category() === null} onClick={() => setCategory(null)}>All</button>
             <For each={SECTIONS}>{(section) => (
-              <button class="rounded px-2.5 py-1 text-[11px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" classList={{ "bg-(--color-accent)/20 text-(--color-accent-bright)": category() === section.title, "text-(--color-text-dim) hover:bg-(--color-panel)": category() !== section.title }} aria-pressed={category() === section.title} onClick={() => setCategory(section.title)}>{section.title}</button>
+              <button class="toggle rounded px-2.5 py-1 text-[11px]" aria-pressed={category() === section.title} onClick={() => setCategory(section.title)}>{section.title}</button>
             )}</For>
           </div>
         </div>

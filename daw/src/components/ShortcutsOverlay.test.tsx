@@ -11,11 +11,11 @@ describe("keyboard shortcut guide", () => {
 
     expect(document.activeElement).toBe(search);
     await fireEvent.input(search, { target: { value: "quantize" } });
-    expect(screen.getByText(/Quantize selected clip/)).toBeTruthy();
+    expect(screen.getByText(/Quantize the selected clips/)).toBeTruthy();
     expect(screen.getByText(/Quantize the selection/)).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: "Piano roll" }));
-    expect(screen.queryByText(/Quantize selected clip/)).toBeNull();
+    expect(screen.queryByText(/Quantize the selected clips/)).toBeNull();
     expect(screen.getByText(/Quantize the selection/)).toBeTruthy();
 
     await fireEvent.input(search, { target: { value: "Shift-Space" } });

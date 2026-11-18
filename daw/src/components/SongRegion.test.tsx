@@ -50,7 +50,7 @@ describe("SongRegion", () => {
     const onPlaceSound = vi.fn();
     render(() => <SongRegion song={song(0, 0)} patterns={[]} instruments={[{ id: 7, name: "Electric Piano", expression: "sine()", kind: "melodic" }]} onPlaceSound={onPlaceSound} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Start melody with Electric Piano" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start a phrase with Electric Piano" }));
     expect(onPlaceSound).toHaveBeenCalledWith(7);
     expect(screen.queryByRole("button", { name: "Choose a sound" })).toBeNull();
   });

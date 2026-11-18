@@ -111,7 +111,7 @@ describe("PhraseCanvas occurrences and regions", () => {
     const edit = vi.fn();
     setup({ session, project, onDropInstrumentInSong: drop, onEditSongPlacement: edit });
 
-    fireEvent.click(screen.getByRole("button", { name: "Start melody with Soft Pulse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start a phrase with Soft Pulse" }));
     expect(drop).toHaveBeenCalledWith({ id: 2 }, 1);
     expect(edit).toHaveBeenCalledWith(1, 12, 44);
   });

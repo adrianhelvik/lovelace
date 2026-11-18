@@ -69,10 +69,10 @@ export default function SongRegion(props: SongRegionProps): JSX.Element {
       <Show when={tracks().every(track => track.clips.length === 0)}>
         <div class="absolute inset-4 flex items-center rounded-lg border border-dashed border-[#7aa7ff]/25 px-8 text-left">
           <Show when={props.instruments?.length === 0 && props.onChooseSound} fallback={
-            <Show when={firstSound()} fallback={<span class="pointer-events-none text-[11px] text-(--color-text-muted)">Drag a melody or sound here to build this song</span>}>
+            <Show when={firstSound()} fallback={<span class="pointer-events-none text-[11px] text-(--color-text-muted)">Drag a phrase or sound here to build this song</span>}>
               {(sound) => <div class="flex flex-col items-start gap-2">
                 <span class="text-xs font-medium text-(--color-text-dim)">Your sound is ready</span>
-                <button class="rounded-md border border-(--color-accent)/60 bg-(--color-accent)/15 px-3 py-1.5 text-xs font-semibold text-(--color-accent-bright) hover:bg-(--color-accent)/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" onClick={() => props.onPlaceSound?.(sound().id)}>Start melody with {sound().name}</button>
+                <button class="rounded-md border border-(--color-accent)/60 bg-(--color-accent)/15 px-3 py-1.5 text-xs font-semibold text-(--color-accent-bright) hover:bg-(--color-accent)/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" onClick={() => props.onPlaceSound?.(sound().id)}>Start a phrase with {sound().name}</button>
                 <span class="text-[10px] text-(--color-text-muted)">Creates a clip at bar 1 and opens the piano roll</span>
               </div>}
             </Show>
@@ -80,7 +80,7 @@ export default function SongRegion(props: SongRegionProps): JSX.Element {
             <div class="flex flex-col items-start gap-2">
               <span class="text-xs font-medium text-(--color-text-dim)">Start with a sound</span>
               <button class="rounded-md border border-(--color-accent)/60 bg-(--color-accent)/15 px-3 py-1.5 text-xs font-semibold text-(--color-accent-bright) hover:bg-(--color-accent)/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" onClick={() => props.onChooseSound?.()}>Choose a sound</button>
-              <span class="text-[10px] text-(--color-text-muted)">Then sketch a melody and place it here</span>
+              <span class="text-[10px] text-(--color-text-muted)">Then sketch a phrase and place it here</span>
             </div>
           </Show>
         </div>

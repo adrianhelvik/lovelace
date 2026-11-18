@@ -33,7 +33,7 @@ interface Props {
   /** Commit an auditioned preset as one undoable edit. */
   onApplyPreset: (trackId: number, expression: string) => void;
   /** Preview a sound without an existing track. Paired with
-   * `onCreatePhraseFromPreset` to expose the New melody destination. */
+   * `onCreatePhraseFromPreset` to expose the New phrase destination. */
   onAuditionStandalonePreset?: (expression: string) => void;
   /** Create a new phrase only after the standalone preview is accepted. */
   onCreatePhraseFromPreset?: (expression: string, name: string) => void;
