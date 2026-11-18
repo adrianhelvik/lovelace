@@ -75,8 +75,18 @@ pub struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    /// Create a new parser from a token stream.
+    /// Create a new parser from a token stream. Comments are trivia: they may
+    /// sit between any two tokens, so they never reach the grammar.
     pub fn new(tokens: Vec<Token>) -> Self {
+        let tokens = tokens
+            .into_iter()
+            .filter(|token| {
+                !matches!(
+                    token.kind,
+                    TokenKind::LineComment(_) | TokenKind::BlockComment(_) | TokenKind::DocComment(_)
+                )
+            })
+            .collect();
         Self {
             tokens,
             pos: 0,
@@ -116,8 +126,6 @@ impl<'a> Parser<'a> {
 
     /// Parse a single item (declaration or expression).
     pub fn parse_item(&mut self) -> Result<Spanned<Item>, ParseError> {
-        self.skip_comments();
-
         let token = self.peek().clone();
         let start_span = token.span;
 
@@ -493,8 +501,6 @@ impl<'a> Parser<'a> {
         let mut nodes = Vec::new();
 
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
-            self.skip_comments();
-
             // Parse `name = expr` or modulation shorthand:
             // `mod = expr` / `mod name = expr`
             let name = if self.check(&TokenKind::Mod) {
@@ -529,8 +535,6 @@ impl<'a> Parser<'a> {
         let mut out = None;
 
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
-            self.skip_comments();
-
             if self.check(&TokenKind::Node) {
                 self.advance();
                 let name_token = self.expect_ident()?;
@@ -644,8 +648,6 @@ impl<'a> Parser<'a> {
         let mut out = None;
 
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
-            self.skip_comments();
-
             if self.check(&TokenKind::Node) {
                 self.advance();
                 let name_token = self.expect_ident()?;
@@ -825,7 +827,6 @@ impl<'a> Parser<'a> {
         let mut elements = Vec::new();
 
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
-            self.skip_comments();
             let element = self.parse_pattern_element()?;
             elements.push(element);
         }
@@ -1163,8 +1164,6 @@ impl<'a> Parser<'a> {
         let mut lines = Vec::new();
 
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
-            self.skip_comments();
-
             if self.check(&TokenKind::RBrace) {
                 break;
             }
@@ -1302,8 +1301,6 @@ impl<'a> Parser<'a> {
         let mut content = Vec::new();
 
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
-            self.skip_comments();
-
             if self.check(&TokenKind::Ctx) {
                 // Parse ctx declaration
                 self.advance();
@@ -1380,8 +1377,6 @@ impl<'a> Parser<'a> {
         let mut inline_structure_items: Vec<Spanned<Expr>> = Vec::new();
 
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
-            self.skip_comments();
-
             if self.check(&TokenKind::Ctx) {
                 // Parse ctx declaration
                 self.advance();
@@ -1541,8 +1536,6 @@ impl<'a> Parser<'a> {
         let mut release = None;
 
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
-            self.skip_comments();
-
             let key_token = self.expect_ident()?;
             let key = self.token_to_string(&key_token);
             self.expect(&TokenKind::Colon)?;
@@ -1950,15 +1943,6 @@ impl<'a> Parser<'a> {
         Span::new(start.start, end.end)
     }
 
-    /// Skip comment tokens.
-    fn skip_comments(&mut self) {
-        while matches!(
-            self.peek().kind,
-            TokenKind::LineComment(_) | TokenKind::BlockComment(_) | TokenKind::DocComment(_)
-        ) {
-            self.advance();
-        }
-    }
 
     /// Synchronize after an error by skipping to a recovery point.
     fn synchronize(&mut self) {
@@ -2017,6 +2001,20 @@ mod tests {
     fn test_synth_chain() {
         let result = parse("synth lead = saw -> lpf(freq: 1200)");
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn comments_inside_expressions_are_ignored() {
+        for source in [
+            // The DAW marks its sound-effect rack with this comment.
+            "synth lead = saw(@pitch) -> adsr(0.01, 0.2, 0.6, 0.3) /* lovelace:sound-effects */ -> drive(0.3, 1)",
+            "synth lead = saw(@pitch) /* a */ -> /* b */ lpf(/* c */ 800, 0.5 /* d */)",
+            "synth lead = saw(@pitch) // tone\n  -> lpf(800, 0.5)",
+            "pattern p = { C4:1/4 /* rest */ >> E4:1/4 }",
+        ] {
+            let result = parse(source);
+            assert!(result.is_ok(), "{source:?} failed: {:?}", result.errors);
+        }
     }
 
     #[test]

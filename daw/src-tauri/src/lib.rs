@@ -1073,6 +1073,29 @@ mod tests {
     }
 
     #[test]
+    fn phrase_preview_compiles_a_sound_with_sound_effects() {
+        let mut session = default_session();
+        session.tracks.truncate(1);
+        let track = &mut session.tracks[0];
+        // The shape soundExpressionEffects.ts writes after "Add sound effect".
+        track.instrument = "saw(@pitch) -> lpf(800, 0.5) -> adsr(0.01, 0.2, 0.6, 0.3) \
+            /* lovelace:sound-effects */ -> drive(0.3, 1)".into();
+        track.source_synth = None;
+        track.clips = vec![session::Clip {
+            id: 1,
+            start_bars: 0.0,
+            length_bars: 1.0,
+            notes: vec![session::Note { pitch: 65, start_beats: 0.0, length_beats: 1.0, velocity: 0.8, ..session::Note::default() }],
+            ..session::Clip::default()
+        }];
+        let track_id = track.id;
+        prepare_preview_session(session, track_id, Some("phrase"), 0.0)
+            .expect("a sound with an effect rack compiles for preview");
+    }
+
+    /// `playableContent.ts` mirrors these rules so the DAW can say why a
+    /// phrase is silent before it asks the engine to prepare it.
+    #[test]
     fn source_evaluation_keeps_invalid_drafts_out_of_the_session() {
         let valid = r#"
             synth Lead { out = saw(@pitch) }
