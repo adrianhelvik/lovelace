@@ -14,6 +14,7 @@
  *  track, and the `tracks` array itself, referentially identical.
  */
 import type { Clip, EffectSpec, Note, Pattern, Session, Track } from "./types";
+import { pruneMacrosForEffectRemoval } from "./macros";
 
 /** `Array.prototype.map`, except it returns `items` itself when `f` returned
  *  every element unchanged. The identity of untouched elements is preserved
@@ -148,4 +149,34 @@ function attributesDiffer(
     if (x![k] !== y![k]) return true;
   }
   return false;
+}
+
+/** Replace a track's effect chain as one structural edit: an effect added,
+ *  removed, moved or replaced. The chain is written through
+ *  {@link applyTrackEffects}, so a shared chain updates every track that uses
+ *  it. Macro mappings that pointed at a removed effect go, and later mappings
+ *  shift down so they keep their effect. An effect counts as removed when its
+ *  object is no longer in `effects`. The track's effect automation view
+ *  closes, because its `fx:<i>:<j>` key may now point at another effect. */
+export function replaceTrackEffectChain(session: Session, trackId: number, effects: EffectSpec[]): Session {
+  const previous = session.tracks.find((t) => t.id === trackId);
+  const kept = new Set(effects);
+  const removed = (previous?.effects ?? []).map((fx, i) => (kept.has(fx) ? -1 : i)).filter((i) => i >= 0);
+  const next = applyTrackEffects(session, trackId, effects);
+  return {
+    ...next,
+    tracks: next.tracks.map((t) => {
+      if (t.id !== trackId) return t;
+      let macros = t.macros;
+      if (macros?.length && removed.length) {
+        // Highest index first, so each removal's shift stays valid.
+        for (const index of [...removed].sort((a, b) => b - a)) macros = pruneMacrosForEffectRemoval(macros!, index);
+      }
+      return {
+        ...t,
+        macros,
+        automation_view: t.automation_view?.startsWith("fx:") ? undefined : t.automation_view,
+      };
+    }),
+  };
 }

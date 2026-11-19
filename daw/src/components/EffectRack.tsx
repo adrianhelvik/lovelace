@@ -1,6 +1,7 @@
-import { For, Index, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { Index, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import type { EffectSpec } from "../types";
-import { effectCatalog, createDefaultEffect, effectDef, effectParamScale, loadFxFavorites, loadFxRecent, pushFxRecent, toggleFxFavorite, type EffectDef } from "../effects";
+import { createDefaultEffect, effectDef, effectParamScale, replacedEffect } from "../effects";
+import EffectPicker from "./EffectPicker";
 import { closeOnEscape } from "../escapeDismiss";
 import ParameterControl from "./ParameterControl";
 import UiIcon from "./UiIcon";
@@ -53,80 +54,6 @@ export default function EffectRack(props: Props): JSX.Element {
    *  *replace* mode for that slot (the chosen effect kind replaces the one
    *  at this index instead of appending). `"append"` = classic append mode. */
   const [picking, setPicking] = createSignal<null | "append" | number>(null);
-  /** Search query for the picker's effect list — narrows the catalog by
-   *  matching the effect's kind / label / description (case-insensitive,
-   *  substring). Reset whenever the picker opens or closes so a fresh
-   *  open always starts from the full catalog. */
-  const [pickerQuery, setPickerQuery] = createSignal("");
-  /** Highlighted row in the picker — bumped by ↑/↓ on the search input,
-   *  reset to 0 whenever the query changes (the new first match becomes
-   *  the highlight). Enter commits the highlighted row, not blindly the
-   *  first match. Clamped to the current `filteredCatalog().length`. */
-  const [pickerHighlight, setPickerHighlight] = createSignal(0);
-  /** Starred favorite effect kinds, persisted to localStorage. When no
-   *  filter is active these float to the top of the picker so the user's
-   *  3-4 most-reached-for effects are one-click away. */
-  const [fxFavorites, setFxFavorites] = createSignal<ReadonlySet<string>>(loadFxFavorites());
-  /** Most-recently-added effect kinds (capped at 8). Pushed on every
-   *  `addEffect`; floats just below favorites in the no-filter picker so
-   *  the previous effect is one click away. */
-  const [fxRecent, setFxRecent] = createSignal<ReadonlyArray<string>>(loadFxRecent());
-  /** Catalog matches for the current `pickerQuery()`. Empty query →
-   *  favorites first, then recently-added (de-duped vs favorites), then
-   *  the rest of the catalog in curated order. Filtered queries keep the
-   *  catalog order strict so the user can read positionally. */
-  const filteredCatalog = () => {
-    const catalog = effectCatalog();
-    const q = pickerQuery().trim().toLowerCase();
-    if (q === "") {
-      const favs = fxFavorites();
-      const recentKinds = fxRecent().filter((k) => !favs.has(k));
-      const recentDefs = recentKinds
-        .map((k) => catalog.find((d) => d.kind === k))
-        .filter((d): d is EffectDef => d != null);
-      const recentSet = new Set(recentKinds);
-      return [
-        ...catalog.filter((def) => favs.has(def.kind)),
-        ...recentDefs,
-        ...catalog.filter((def) => !favs.has(def.kind) && !recentSet.has(def.kind)),
-      ];
-    }
-    return catalog.filter(
-      (def) =>
-        def.kind.toLowerCase().includes(q) ||
-        def.label.toLowerCase().includes(q) ||
-        (def.description?.toLowerCase().includes(q) ?? false),
-    );
-  };
-  /** The picker's rows: the flat `filteredCatalog()` interleaved with section
-   *  headers (Favorites / Recent / the catalog's categories) when no filter
-   *  is active. `flatIdx` indexes back into the flat list so the keyboard
-   *  highlight is untouched by the headers. Filtered queries stay flat. */
-  type PickerRow = { header: string } | { def: EffectDef; flatIdx: number };
-  const pickerRows = (): PickerRow[] => {
-    const list = filteredCatalog();
-    if (pickerQuery().trim() !== "") {
-      return list.map((def, i) => ({ def, flatIdx: i }));
-    }
-    const favs = fxFavorites();
-    const recent = new Set(fxRecent().filter((k) => !favs.has(k)));
-    const rows: PickerRow[] = [];
-    let lastHeader: string | null = null;
-    list.forEach((def, i) => {
-      const header = favs.has(def.kind)
-        ? "★ Favorites"
-        : recent.has(def.kind)
-          ? "Recent"
-          : (def.category ?? (def.isPlugin ? "Plugins" : "Other"));
-      if (header !== lastHeader) {
-        rows.push({ header });
-        lastHeader = header;
-      }
-      rows.push({ def, flatIdx: i });
-    });
-    return rows;
-  };
-
   // The rack is not modal: clicks outside it reach their target and leave it
   // open. Escape closes the picker first, then the rack.
   closeOnEscape(() => props.onClose());
@@ -139,42 +66,13 @@ export default function EffectRack(props: Props): JSX.Element {
     });
   });
 
-  // Reset the search query whenever the picker opens or closes — a fresh
-  // open always starts from the full catalog rather than the previous
-  // session's leftover query.
-  createEffect(() => {
-    picking();
-    setPickerQuery("");
-    setPickerHighlight(0);
-  });
-  // Reset the highlight when the query changes so the new first match
-  // becomes the next Enter target.
-  createEffect(() => {
-    pickerQuery();
-    setPickerHighlight(0);
-  });
-
   function addEffect(kind: string) {
     const mode = picking();
     if (typeof mode === "number") {
-      // Replace mode: swap the effect at this slot, keep the enabled flag and
-      // automation curves only if the new kind has the same number of params
-      // (params count tied to the effect; cross-kind automation would be
-      // semantically wrong).
-      const old = props.effects[mode];
-      const fresh = createDefaultEffect(kind);
-      const replacement: EffectSpec =
-        old && fresh.params.length === old.params.length
-          ? { ...fresh, enabled: old.enabled, param_automation: old.param_automation }
-          : fresh;
-      const next = props.effects.map((fx, i) => (i === mode ? replacement : fx));
-      props.onChangeChain(next);
+      props.onChangeChain(props.effects.map((fx, i) => (i === mode ? replacedEffect(fx, kind) : fx)));
     } else {
       props.onChangeChain([...props.effects, createDefaultEffect(kind)]);
     }
-    // Record this kind in the most-recently-added list so the next picker
-    // open floats it near the top (below favorites). Sprint 368.
-    setFxRecent((cur) => pushFxRecent(cur, kind));
     setPicking(null);
   }
 
@@ -501,123 +399,11 @@ export default function EffectRack(props: Props): JSX.Element {
         {/* Effect picker — an overlay panel bounded by the modal (so it never
             gets clipped by the modal's rounded/overflow-hidden frame). */}
         <Show when={picking() != null}>
-          <div class="absolute inset-x-3 top-14 bottom-[3.75rem] z-20 flex flex-col bg-(--color-surface) border border-(--color-border-strong) rounded shadow-2xl overflow-hidden">
-            <div class="px-3 py-2 border-b border-(--color-border) text-[11px] uppercase tracking-wider text-(--color-text-muted) shrink-0 flex items-center gap-2">
-              <span>
-                {typeof picking() === "number"
-                  ? `Replace slot ${(picking() as number) + 1} with…`
-                  : "Add an effect"}
-              </span>
-              {/* Match-count chip — only shown when the user is actively
-                  filtering. Gives a quick read on "did my query narrow
-                  enough to find what I want" before reading the list. */}
-              <Show when={pickerQuery().trim() !== ""}>
-                <span
-                  class="text-(--color-text-dim) normal-case tracking-normal text-[10px]"
-                  title={`${filteredCatalog().length} match${filteredCatalog().length === 1 ? "" : "es"} of ${effectCatalog().length}`}
-                >
-                  {filteredCatalog().length}/{effectCatalog().length}
-                </span>
-              </Show>
-              <input
-                type="text"
-                value={pickerQuery()}
-                placeholder="Filter…"
-                autofocus
-                onInput={(e) => setPickerQuery(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  const list = filteredCatalog();
-                  if (e.key === "Enter") {
-                    // Enter commits the highlighted row (defaults to the
-                    // first match when no arrows pressed yet).
-                    const target = list[pickerHighlight()] ?? list[0];
-                    if (target) {
-                      e.preventDefault();
-                      addEffect(target.kind);
-                    }
-                  } else if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    if (list.length > 0) setPickerHighlight((i) => Math.min(list.length - 1, i + 1));
-                  } else if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    if (list.length > 0) setPickerHighlight((i) => Math.max(0, i - 1));
-                  }
-                }}
-                class="ml-auto bg-(--color-bg) border border-(--color-border) rounded px-2 py-0.5 text-[11px] normal-case tracking-normal w-32 focus:outline-none focus:border-(--color-accent)"
-              />
-            </div>
-            <div class="flex-1 overflow-y-auto">
-              <For
-                each={pickerRows()}
-                fallback={
-                  <div class="px-3 py-6 text-center text-[12px] text-(--color-text-muted)">
-                    No effects match "{pickerQuery()}".
-                  </div>
-                }
-              >
-                {(row) => {
-                  if ("header" in row) {
-                    return (
-                      <div class="px-3 pt-2 pb-1 text-[10px] uppercase tracking-widest text-(--color-text-muted) bg-(--color-bg)/60 border-b border-(--color-border) sticky top-0">
-                        {row.header}
-                      </div>
-                    );
-                  }
-                  const { def, flatIdx } = row;
-                  let btnEl: HTMLButtonElement | undefined;
-                  // Pull the highlighted row into view when arrow keys
-                  // push it out of the picker's scroll window. Mouse
-                  // hover also nudges the highlight, but `scrollIntoView`
-                  // is a no-op when the row is already visible, so this
-                  // doesn't tug the view around on hover.
-                  createEffect(() => {
-                    if (flatIdx === pickerHighlight() && btnEl) {
-                      btnEl.scrollIntoView({ block: "nearest" });
-                    }
-                  });
-                  const isFav = () => fxFavorites().has(def.kind);
-                  return (
-                    <button
-                      ref={(el) => (btnEl = el)}
-                      class="w-full text-left px-3 py-2 border-b border-(--color-border) last:border-b-0 flex items-center gap-2"
-                      classList={{
-                        "bg-(--color-accent)/15": flatIdx === pickerHighlight(),
-                        "hover:bg-(--color-panel-hi)": flatIdx !== pickerHighlight(),
-                      }}
-                      onMouseEnter={() => setPickerHighlight(flatIdx)}
-                      onClick={() => addEffect(def.kind)}
-                    >
-                      <span
-                        role="button"
-                        tabindex={-1}
-                        aria-label={`Favourite ${def.label}`}
-                        aria-pressed={isFav()}
-                        class="toggle shrink-0 rounded text-[14px] leading-none w-4 text-center cursor-pointer"
-                        title={isFav() ? "unstar — remove from favorites" : "star — pin to the top of the picker"}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setFxFavorites((cur) => toggleFxFavorite(cur, def.kind));
-                        }}
-                      >
-                        {isFav() ? "★" : "☆"}
-                      </span>
-                      <div class="flex-1 min-w-0">
-                        <div class="text-sm font-semibold flex items-center gap-1.5">
-                          {def.label}
-                          <Show when={def.isPlugin}>
-                            <span class="px-1 py-px rounded text-[10px] uppercase tracking-wider bg-(--color-accent)/20 text-(--color-accent-bright) border border-(--color-accent)/40">
-                              plugin
-                            </span>
-                          </Show>
-                        </div>
-                        <div class="text-[11px] text-(--color-text-dim)">{def.description}</div>
-                      </div>
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
-          </div>
+          <EffectPicker
+            class="absolute inset-x-3 top-14 bottom-[3.75rem] z-20"
+            title={typeof picking() === "number" ? `Replace slot ${(picking() as number) + 1} with…` : "Add an effect"}
+            onPick={addEffect}
+          />
         </Show>
       </div>
     </div>

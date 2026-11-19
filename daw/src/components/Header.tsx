@@ -30,6 +30,9 @@ interface Props {
   onOpenRecent: (path: string) => void;
   mixerOpen: boolean;
   onToggleMixer: () => void;
+  /** The patch canvas toggle. Without it the button is left out. */
+  patchOpen?: boolean;
+  onTogglePatch?: () => void;
   browserOpen: boolean;
   onToggleBrowser: () => void;
   sourceOpen: boolean;
@@ -68,6 +71,9 @@ export default function Header(props: Props): JSX.Element {
       <span class="ml-auto" />
       <button class={toggleButton} aria-label="Sounds" aria-pressed={props.browserOpen} onClick={props.onToggleBrowser} title="Sounds · ⇧B"><UiIcon name="sound" size={16} /></button>
       <button class={toggleButton} aria-label="Mixer" aria-pressed={props.mixerOpen} onClick={props.onToggleMixer} title="Mixer · ⇧M"><UiIcon name="mixer" size={16} /></button>
+      <Show when={props.onTogglePatch}>
+        <button class={toggleButton} aria-label="Patch canvas" aria-pressed={!!props.patchOpen} onClick={() => props.onTogglePatch!()} title="Patch canvas · ⇧P"><UiIcon name="patch" size={16} /></button>
+      </Show>
       <button class={iconButton} aria-label="Workspace menu" aria-haspopup="menu" classList={{ "bg-(--color-accent)/12 text-(--color-accent-bright)": props.sourceOpen }} title="Workspace" onClick={(e) => openMenu(e, [
         menuItem("Source", props.onToggleSource, { hint: "⌘⇧L" }),
         menuItem("Sections", props.onShowSections),

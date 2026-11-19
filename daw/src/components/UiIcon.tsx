@@ -34,6 +34,7 @@ const paths: Record<string, string> = {
   swap: "M4 8h15l-4-4M20 16H5l4 4", reset: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
   lock: "M5 11h14v10H5ZM8 11V7a4 4 0 0 1 8 0v4", duck: "M2 7h5c2 0 2 10 5 10s3-10 5-10h5", comment: "M4 5h16v11H9l-5 4Z",
   delay: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 7v5l3 2", text: "M3 18 7.5 6h1L13 18M4.5 14h7M17.5 11a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM20 10v8",
+  patch: "M5 7a2 2 0 1 0 0-.01M19 17a2 2 0 1 0 0 .01M7 7c6 0 4 10 10 10M5 17h4M15 7h4",
   star: "m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9Z", map: "M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3ZM9 3v15M15 6v15",
 };
 export default function UiIcon(props: { name: string; size?: number; class?: string }): JSX.Element {

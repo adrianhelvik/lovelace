@@ -1,6 +1,6 @@
 import { For, Show, createMemo, type JSX } from "solid-js";
 
-import { EFFECT_CATALOG, type UserEffectChain } from "../effects";
+import { EFFECT_CATALOG, EFFECT_CHAIN_MIME, EFFECT_MIME, type UserEffectChain } from "../effects";
 import { confirmAction } from "../choiceDialog";
 import { menuItem, openContextMenu } from "../contextMenu";
 import type { EffectSpec } from "../types";
@@ -27,8 +27,6 @@ interface Props {
   onRemoveUserEffectChain: (name: string) => void;
 }
 
-const EFFECT_MIME = "application/x-lovelace-effect";
-const EFFECT_CHAIN_MIME = "application/x-lovelace-effect-chain";
 
 function startDrag(
   event: DragEvent,

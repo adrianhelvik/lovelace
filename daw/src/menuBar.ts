@@ -42,6 +42,7 @@ export interface MenuHandlers {
   exportStems: () => void;
   exportMidi: () => void;
   toggleMixer: () => void;
+  togglePatch: () => void;
   toggleSounds: () => void;
   showShortcuts: () => void;
   openRecent: (path: string) => void;
@@ -74,6 +75,7 @@ export function runMenuAction(action: string, handlers: MenuHandlers): void {
     case "export-stems": handlers.exportStems(); break;
     case "export-midi": handlers.exportMidi(); break;
     case "view-mixer": handlers.toggleMixer(); break;
+    case "view-patch": handlers.togglePatch(); break;
     case "view-sounds": handlers.toggleSounds(); break;
     case "view-shortcuts":
     case "help-shortcuts": handlers.showShortcuts(); break;

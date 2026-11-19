@@ -3,7 +3,7 @@
 // track as an input, or the track has a send to the bus.
 
 import { effectLabel } from "./effects";
-import type { Bus, Duck, EffectSpec, MasterMixEntry, Track } from "./types";
+import type { Bus, Duck, EffectSpec, MasterMixEntry, Session, Track } from "./types";
 import { duckEndLabel } from "./trackDucks";
 import { formatDb } from "./units";
 
@@ -65,4 +65,89 @@ export function busRouteDescription(bus: Bus, ducks: readonly Duck[], tracks: re
   }
   lines.push("Click to open its effects.");
   return lines.join("\n");
+}
+
+/** The master mix with `busName` at `gainDb`. A bus without an entry gets one. */
+export function withBusLevel(masterMix: readonly MasterMixEntry[], busName: string, gainDb: number): MasterMixEntry[] {
+  return masterMix.some((entry) => entry.bus === busName)
+    ? masterMix.map((entry) => (entry.bus === busName ? { ...entry, gain_db: gainDb } : entry))
+    : [...masterMix, { bus: busName, gain_db: gainDb }];
+}
+
+/** The session with bus `busId` playing `effects`. An edited bus is written
+ *  from its fields from then on. */
+export function withBusEffects(session: Session, busId: number, effects: EffectSpec[]): Session {
+  return {
+    ...session,
+    buses: (session.buses ?? []).map((bus) => (bus.id === busId ? { ...bus, effects, modified: true } : bus)),
+  };
+}
+
+/** A new, empty bus for `buses`: the next free id and a `bus_<id>` name. */
+export function newBus(buses: readonly Bus[]): Bus {
+  const id = buses.reduce((max, bus) => Math.max(max, bus.id), 0) + 1;
+  let name = `bus_${id}`;
+  while (buses.some((bus) => bus.name === name)) name += "_";
+  return { id, name, inputs: [], effects: [], modified: true };
+}
+
+/** The session with bus `busId` called `name`. The master mix, the sends and
+ *  the ducks that use the old name follow it, so no reference is left
+ *  pointing at nothing. Returns the session unchanged when the name is empty
+ *  or another bus has it. */
+export function renameBus(session: Session, busId: number, name: string): Session {
+  const next = name.trim();
+  const buses = session.buses ?? [];
+  const bus = buses.find((b) => b.id === busId);
+  if (!bus || !next || next === bus.name || buses.some((b) => b.name === next)) return session;
+  const old = bus.name;
+  return {
+    ...session,
+    buses: buses.map((b) => (b.id === busId ? { ...b, name: next, modified: true } : b)),
+    master_mix: session.master_mix?.map((entry) => (entry.bus === old ? { ...entry, bus: next } : entry)),
+    tracks: session.tracks.map((track) => track.sends?.some((send) => send.bus === old)
+      ? { ...track, sends: track.sends.map((send) => (send.bus === old ? { ...send, bus: next, modified: true } : send)) }
+      : track),
+    ducks: session.ducks?.map((duck) => duck.trigger === old || duck.target === old
+      ? { ...duck, trigger: duck.trigger === old ? next : duck.trigger, target: duck.target === old ? next : duck.target, modified: true }
+      : duck),
+  };
+}
+
+/** The session with track `trackId` playing through bus `busId` and no other
+ *  bus input. A send from the track to that bus goes, because a track either
+ *  plays through a bus or sends to it, never both. Sends to other buses stay. */
+export function routeTrackToBus(session: Session, trackId: number, busId: number): Session {
+  const target = session.buses?.find((bus) => bus.id === busId);
+  if (!target) return session;
+  return {
+    ...session,
+    buses: (session.buses ?? []).map((bus) => {
+      const inputs = bus.inputs ?? [];
+      if (bus.id === busId) return inputs.includes(trackId) ? bus : { ...bus, inputs: [...inputs, trackId], modified: true };
+      return inputs.includes(trackId) ? { ...bus, inputs: inputs.filter((id) => id !== trackId), modified: true } : bus;
+    }),
+    tracks: session.tracks.map((track) => track.id === trackId && track.sends?.some((send) => send.bus === target.name)
+      ? { ...track, sends: track.sends.filter((send) => send.bus !== target.name) }
+      : track),
+  };
+}
+
+/** The session with track `trackId` taken out of every bus input. Its sends
+ *  stay. The engine plays a track that sends to a bus only through its
+ *  buses, so such a track still does not reach the master by itself. */
+export function routeTrackToMaster(session: Session, trackId: number): Session {
+  if (!(session.buses ?? []).some((bus) => (bus.inputs ?? []).includes(trackId))) return session;
+  return {
+    ...session,
+    buses: (session.buses ?? []).map((bus) => (bus.inputs ?? []).includes(trackId)
+      ? { ...bus, inputs: (bus.inputs ?? []).filter((id) => id !== trackId), modified: true }
+      : bus),
+  };
+}
+
+/** True when the engine plays `track` straight into the master. A track that
+ *  is a bus input or sends to a bus plays only through its buses. */
+export function playsStraightToMaster(track: Track, buses: readonly Bus[]): boolean {
+  return busesFedBy(track, buses).length === 0 && (track.sends ?? []).length === 0;
 }

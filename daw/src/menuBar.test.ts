@@ -6,7 +6,7 @@ import { isTextEntry } from "./keyTarget";
 
 function handlers(): MenuHandlers {
   return {
-    openDemo: vi.fn(), exportStems: vi.fn(), exportMidi: vi.fn(), toggleMixer: vi.fn(),
+    openDemo: vi.fn(), exportStems: vi.fn(), exportMidi: vi.fn(), toggleMixer: vi.fn(), togglePatch: vi.fn(),
     toggleSounds: vi.fn(), showShortcuts: vi.fn(), openRecent: vi.fn(),
   };
 }
@@ -63,6 +63,7 @@ describe("a menu click runs what its shortcut runs", () => {
     runMenuAction("export-stems", h);
     runMenuAction("export-midi", h);
     runMenuAction("view-mixer", h);
+    runMenuAction("view-patch", h);
     runMenuAction("view-sounds", h);
     runMenuAction("view-shortcuts", h);
     runMenuAction("help-shortcuts", h);
@@ -70,6 +71,7 @@ describe("a menu click runs what its shortcut runs", () => {
     expect(h.exportStems).toHaveBeenCalledOnce();
     expect(h.exportMidi).toHaveBeenCalledOnce();
     expect(h.toggleMixer).toHaveBeenCalledOnce();
+    expect(h.togglePatch).toHaveBeenCalledOnce();
     expect(h.toggleSounds).toHaveBeenCalledOnce();
     expect(h.showShortcuts).toHaveBeenCalledTimes(2);
     expect(keys).toEqual([]);

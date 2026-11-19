@@ -20,6 +20,7 @@ import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
 import { ducksWithoutTracks, withDuckChanged, withTrackDuck } from "./trackDucks";
+import { newBus, withBusEffects, withBusLevel } from "./busRouting";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createTrackMeters } from "./trackMeters";
 import { createSongNavigation } from "./createSongNavigation";
@@ -48,7 +49,7 @@ import type { UserPattern } from "./patterns";
 import type { InstrumentPreset } from "./presets";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
 import { PITCH_CLASS_NAMES, SCALES, scaleIsActive, snapPitchToScale } from "./scales";
-import { applyTrackEffects, notesDiffer, propagatePatternNotes, updateClipInSession } from "./sessionEdit";
+import { applyTrackEffects, notesDiffer, propagatePatternNotes, replaceTrackEffectChain, updateClipInSession } from "./sessionEdit";
 import { contextForClipSelection } from "./selectionContext";
 import { assignPlacementSound } from "./placementSound";
 import {
@@ -178,7 +179,6 @@ import {
   ccToPosition,
   MacroCcBatch,
   macroBoundToCc,
-  pruneMacrosForEffectRemoval,
   RESERVED_CC,
   unbindMacroCc,
 } from "./macros";
@@ -192,6 +192,7 @@ import PreservedPanel from "./components/PreservedPanel";
 import ClipFinder from "./components/ClipFinder";
 import PatternManager from "./components/PatternManager";
 import Mixer from "./components/Mixer";
+import PatchCanvas from "./components/PatchCanvas";
 import ContextMenuHost from "./components/ContextMenuHost";
 import ChoiceDialogHost from "./components/ChoiceDialogHost";
 import BrowserSidebar from "./components/BrowserSidebar";
@@ -1448,6 +1449,10 @@ export default function App() {
   const [userEffectChains, setUserEffectChains] = createSignal<UserEffectChain[]>([]);
   const [favorites, setFavorites] = createSignal<ReadonlySet<string>>(new Set());
   const [showMixer, setShowMixer] = createSignal(false);
+  // The patch canvas and the mixer fill the same place, so one hides the other.
+  const [showPatch, setShowPatch] = createSignal(false);
+  createEffect(on(showMixer, (open) => { if (open) setShowPatch(false); }, { defer: true }));
+  createEffect(on(showPatch, (open) => { if (open) setShowMixer(false); }, { defer: true }));
   const [showBrowser, setShowBrowser] = createSignal(false);
   function openBrowserSidebar() {
     setShowSource(false);
@@ -1962,7 +1967,7 @@ export default function App() {
       setMacroPanelTrackId(null);
       setEditorTarget(null);
       setShowBrowser(false);
-      setShowMixer(false);
+      setShowMixer(false); setShowPatch(false);
       setShowSource(draft.source_draft != null);
       setPendingRecovery(null);
       showToast(
@@ -2608,6 +2613,12 @@ export default function App() {
           const bar = Math.floor(transport.positionBeats(songTiming()) / beatsPerBar());
           handleAddMarker(bar);
         }
+      } else if (!mod && e.shiftKey && (e.key === "p" || e.key === "P")) {
+        // Shift-P — show or hide the patch canvas. Plain P pauses.
+        if (editorTarget() == null) {
+          e.preventDefault();
+          setShowPatch((v) => !v);
+        }
       } else if (!mod && (e.key === "p" || e.key === "P")) {
         // P — pause / resume the target without rewinding, as the pause
         // button does. Space toggles play↔stop (with a rewind on stop). ⌘P
@@ -3060,7 +3071,7 @@ export default function App() {
     setMotionTarget(null);
     setEditorTarget(null);
     setShowBrowser(false);
-    setShowMixer(false);
+    setShowMixer(false); setShowPatch(false);
     setShowSource(false);
     await playback.stopAll();
     await restoreLoopFromSession(fresh);
@@ -3086,7 +3097,7 @@ export default function App() {
     setMotionTarget(null);
     setEditorTarget(null);
     setShowBrowser(false);
-    setShowMixer(false);
+    setShowMixer(false); setShowPatch(false);
     setShowSource(false);
     await playback.stopAll();
     await restoreLoopFromSession(demo);
@@ -4707,7 +4718,7 @@ export default function App() {
     setSession(added.session);
     handleSelectTrack(added.trackId, false, false);
     selectClips([added.clipId]);
-    setShowMixer(false);
+    setShowMixer(false); setShowPatch(false);
     setShowSource(false);
     setShowBrowser(false);
     setEditorTarget(clipEditorTarget(added.clipId));
@@ -4732,7 +4743,7 @@ export default function App() {
     handleSelectTrack(added.trackId, false, false);
     clearClipSelection();
     setEditorTarget(null);
-    setShowMixer(false);
+    setShowMixer(false); setShowPatch(false);
     setShowSource(false);
     setShowBrowser(false);
     setArmedTrackId(added.trackId);
@@ -4747,7 +4758,7 @@ export default function App() {
     if (!added) return;
     setEditorTarget(null);
     setShowBrowser(false);
-    setShowMixer(false);
+    setShowMixer(false); setShowPatch(false);
     setShowSource(true);
     if (wasBlank) {
       const beatsPerBar = Math.max(1, current.time_signature[0]);
@@ -4769,7 +4780,7 @@ export default function App() {
     setSession(started.session);
     handleSelectTrack(started.trackId, false, false);
     selectClips([started.clipId]);
-    setShowMixer(false);
+    setShowMixer(false); setShowPatch(false);
     openBrowserSidebar();
     setEditorTarget(clipEditorTarget(started.clipId));
     void setSongLoop(
@@ -5114,40 +5125,7 @@ export default function App() {
    *  (sprint 571 guard rail). */
   function handleEffectsChainChange(trackId: number, effects: EffectSpec[]) {
     history.beginTransaction();
-    setSession((s) => {
-      if (!s) return s;
-      // Compute the removed effect indices (by identity) so macro mappings that
-      // pointed at them are cleaned up before the array closes up.
-      const prev = s.tracks.find((t) => t.id === trackId);
-      const removedIdx = removedEffectIndices(prev?.effects ?? [], effects);
-      const next = applyTrackEffects(s, trackId, effects);
-      return {
-        ...next,
-        tracks: next.tracks.map((t) => {
-          if (t.id !== trackId) return t;
-          let macros = t.macros;
-          if (macros?.length && removedIdx.length) {
-            // Prune highest-first so each removal's reindex stays valid.
-            for (const idx of [...removedIdx].sort((a, b) => b - a)) {
-              macros = pruneMacrosForEffectRemoval(macros!, idx);
-            }
-          }
-          return {
-            ...t,
-            macros,
-            automation_view: t.automation_view?.startsWith("fx:") ? undefined : t.automation_view,
-          };
-        }),
-      };
-    });
-  }
-
-  /** The indices in `before` whose EffectSpec object is not present (by
-   *  identity) in `after` — the effects that were removed. Reorders keep the
-   *  same objects, so they report nothing removed. */
-  function removedEffectIndices(before: EffectSpec[], after: EffectSpec[]): number[] {
-    const kept = new Set(after);
-    return before.map((fx, i) => (kept.has(fx) ? -1 : i)).filter((i) => i >= 0);
+    setSession((s) => (s ? replaceTrackEffectChain(s, trackId, effects) : s));
   }
 
   /** Replace a track's macro list (add / remove / rename / remap) — its own
@@ -6200,7 +6178,7 @@ export default function App() {
     setSoundAssignmentPhraseIds([]);
     setArmedTrackId(null); setLibraryTrackId(null); setEffectRackTrackId(null);
     setMotionTarget(null); setMacroPanelTrackId(null); setBusRackId(null);
-    setShowMixer(false); setShowSource(false); setEmitted("");
+    setShowMixer(false); setShowPatch(false); setShowSource(false); setEmitted("");
     setSamplePeaks({}); setClipPeaks({}); setClipDurations({});
     if (arrangementScrollEl) arrangementScrollEl.scrollLeft = 0;
   }
@@ -6730,11 +6708,7 @@ export default function App() {
 
   /** Set one bus's level in the master mix, adding its entry when it has none. */
   function handleChangeBusLevel(busName: string, gainDb: number) {
-    const mix = session()?.master_mix ?? [];
-    const next = mix.some((entry) => entry.bus === busName)
-      ? mix.map((entry) => (entry.bus === busName ? { ...entry, gain_db: gainDb } : entry))
-      : [...mix, { bus: busName, gain_db: gainDb }];
-    handleChangeMasterMix(next);
+    handleChangeMasterMix(withBusLevel(session()?.master_mix ?? [], busName, gainDb));
   }
 
   // --- Tier 3.2 / 3.3: sends + ducks -------------------------------------
@@ -6777,15 +6751,12 @@ export default function App() {
     history.beginTransaction();
     setSession((s) => {
       if (!s) return s;
-      const buses = s.buses ?? [];
-      const id = buses.reduce((max, bus) => Math.max(max, bus.id), 0) + 1;
-      let name = `bus_${id}`;
-      while (buses.some((bus) => bus.name === name)) name += "_";
+      const bus = newBus(s.buses ?? []);
       return {
         ...s,
-        buses: [...buses, { id, name, inputs: [], effects: [], modified: true }],
+        buses: [...(s.buses ?? []), bus],
         tracks: s.tracks.map((track) => track.id === trackId
-          ? { ...track, sends: [...(track.sends ?? []), { bus: name, gain_db: 0, modified: true }] }
+          ? { ...track, sends: [...(track.sends ?? []), { bus: bus.name, gain_db: 0, modified: true }] }
           : track),
       };
     });
@@ -6801,15 +6772,9 @@ export default function App() {
    *  so emit synthesizes from the model instead of the verbatim source. */
   function handleBusEffectsChange(busId: number, effects: EffectSpec[]) {
     history.beginTransaction();
-    setSession((s) =>
-      s
-        ? {
-            ...s,
-            buses: (s.buses ?? []).map((b) => (b.id === busId ? { ...b, effects, modified: true } : b)),
-          }
-        : s,
-    );
+    setSession((s) => (s ? withBusEffects(s, busId, effects) : s));
   }
+
 
   function handleToggleClipMute(clipId: number) {
     history.beginTransaction();
@@ -7862,6 +7827,7 @@ export default function App() {
         exportStems: () => void handleExportStems(),
         exportMidi: () => void handleExportMidi(),
         toggleMixer: () => setShowMixer((open) => !open),
+        togglePatch: () => setShowPatch((open) => !open),
         toggleSounds: toggleBrowserSidebar,
         showShortcuts: () => setShowShortcuts(true),
         openRecent: (path) => void handleOpenRecent(path),
@@ -7937,6 +7903,7 @@ export default function App() {
       { id: "find-clip", label: "Find a clip", group: "Navigate", shortcut: "⌘F", run: () => setShowClipFinder(true) },
       { id: "browser", label: "Sounds", group: "View", shortcut: "⇧B", keywords: "browser presets samples effects", run: toggleBrowserSidebar },
       { id: "mixer", label: "Mixer", group: "View", shortcut: "⇧M", run: () => setShowMixer((open) => !open) },
+      { id: "patch", label: "Patch canvas", group: "View", shortcut: "⇧P", keywords: "signal path routing cables effects buses sidechain duck", run: () => setShowPatch((open) => !open) },
       { id: "source", label: "Source editor", group: "View", shortcut: "⌘⇧L", keywords: "code lovelace dsl", run: toggleSourceWorkspace },
       { id: "buses", label: "Routing & buses", group: "View", keywords: "send sidechain mixing", run: () => setShowBuses(true) },
       { id: "sections", label: "Sections", group: "View", keywords: "song verse chorus", run: () => setShowSections(true) },
@@ -7975,6 +7942,8 @@ export default function App() {
         onOpenRecent={handleOpenRecent}
         mixerOpen={showMixer()}
         onToggleMixer={() => setShowMixer((v) => !v)}
+        patchOpen={showPatch()}
+        onTogglePatch={() => setShowPatch((v) => !v)}
         browserOpen={showBrowser()}
         onToggleBrowser={toggleBrowserSidebar}
         sourceOpen={showSource()}
@@ -8964,6 +8933,27 @@ export default function App() {
                   onChangeTrackSends={handleChangeTrackSends}
                   onSendToNewBus={handleSendToNewBus}
                   onClose={() => setShowMixer(false)}
+                />
+              </Show>
+              <Show when={showPatch()}>
+                <PatchCanvas
+                  session={s()}
+                  trackColor={resolveTrackColor}
+                  trackLevel={trackMeters.level}
+                  onEdit={(update, options) => {
+                    if (!options?.live) history.beginTransaction();
+                    setSession((cur) => (cur ? update(cur) : cur));
+                  }}
+                  onGestureStart={() => history.openStep()}
+                  onGestureEnd={() => history.closeStep()}
+                  onChangeVolume={handleChangeVolume}
+                  onChangePan={handleChangePan}
+                  onToggleMute={handleToggleMute}
+                  onToggleSolo={handleToggleSolo}
+                  onChangeMasterVolume={handleChangeMasterVolume}
+                  onToggleMasterMute={() => setSession((cur) => (cur ? { ...cur, master_muted: !cur.master_muted } : cur))}
+                  onOpenSound={(trackId) => { setShowPatch(false); openLibraryForLane(trackId); }}
+                  onClose={() => setShowPatch(false)}
                 />
               </Show>
               <Show when={usagePhraseId() != null && workspace.project()}>

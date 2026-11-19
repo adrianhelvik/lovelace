@@ -1,0 +1,498 @@
+// A song's signal path as boxes and cables, read from the session alone.
+//
+// Each track is one row: its sound, the sound's own effects, the track's
+// effects and its fader. The fader feeds the buses the track plays through
+// and the buses it sends to. A track that reaches no bus plays straight into
+// the master. Each bus is a row: the bus itself, then its effects. The master
+// is the last row: the mix of everything, the master effects, the output.
+// Ducks are dashed cables from the end that triggers them to the end they
+// lower.
+//
+// The rules follow the engine. A track that is a bus input or sends to a bus
+// reaches the master only through its buses. Every bus with something feeding
+// it reaches the master at its master-mix level, 0 dB when it has no entry.
+
+import { busLevelDb, playsStraightToMaster } from "./busRouting";
+import { effectDef } from "./effects";
+import { readSoundExpressionEffects } from "./soundExpressionEffects";
+import { trackOfDuckEnd } from "./trackDucks";
+import { soundName } from "./trackNames";
+import type { Bus, EffectSpec, Session, Track } from "./types";
+import { formatDecimal } from "./units";
+
+/** Whose effect chain an effect sits in. The sound's own effects are not an
+ *  owner here: the canvas does not edit them. */
+export type EffectOwner =
+  | { kind: "track"; trackId: number }
+  | { kind: "bus"; busId: number }
+  | { kind: "master" };
+
+/** A place in an effect chain: before the effect at `index`, or at the end
+ *  when `index` is the chain length. */
+export interface EffectSlot { owner: EffectOwner; index: number }
+
+/** One sound a track plays. A track whose phrases use several sounds has
+ *  several. */
+export interface SoundRef {
+  name: string;
+  /** The synth expression. Undefined for an audio file. */
+  expression?: string;
+  /** The shared sound's id, when the sound is one of the project's sounds. */
+  instrumentId?: number;
+}
+
+/** Why an effect does not change the sound: switched off itself, or its
+ *  whole chain is bypassed. */
+export type Bypass = "off" | "chain" | null;
+
+interface BoxBase { id: string; rowId: string }
+export type PatchBox =
+  | BoxBase & { kind: "sound"; trackId: number; sounds: SoundRef[] }
+  | BoxBase & { kind: "sound-effect"; trackId: number; index: number; effect: EffectSpec }
+  | BoxBase & { kind: "effect"; owner: EffectOwner; index: number; effect: EffectSpec; bypass: Bypass }
+  | BoxBase & { kind: "fader"; trackId: number }
+  | BoxBase & { kind: "bus"; busId: number; name: string; levelDb: number; fed: boolean }
+  | BoxBase & { kind: "mix" }
+  | BoxBase & { kind: "output" };
+
+export type PatchBoxKind = PatchBox["kind"];
+
+interface CableBase {
+  id: string;
+  from: string;
+  to: string;
+  /** False when nothing audible flows through the cable, such as the cable
+   *  of a muted track or of a bus that nothing feeds. */
+  audible: boolean;
+}
+export type PatchCable =
+  /** The signal from one box to the next in a row. `insert` is the place a
+   *  new effect goes when it is dropped on this cable. */
+  | CableBase & { kind: "chain"; insert?: EffectSlot }
+  /** A fader into a bus or the master, or a bus into the master. */
+  | CableBase & { kind: "route"; trackId?: number; busId?: number; levelDb?: number; insert?: EffectSlot }
+  /** A track's send into a bus, at the level the engine plays it. */
+  | CableBase & { kind: "send"; trackId: number; sendIndex: number; levelDb: number }
+  /** A duck: `from` triggers it, `to` gets quieter. */
+  | CableBase & { kind: "duck"; duckIndex: number; amountDb: number };
+
+export interface PatchRow {
+  id: string;
+  kind: "track" | "bus" | "master";
+  trackId?: number;
+  busId?: number;
+  /** The row's boxes, left to right. */
+  boxIds: string[];
+  /** The boxes inside the sound's outline: the sound and its own effects. */
+  soundBoxIds: string[];
+  /** The folder the track belongs to, for its label. */
+  groupName?: string;
+}
+
+export interface PatchGraph {
+  rows: PatchRow[];
+  boxes: Map<string, PatchBox>;
+  cables: PatchCable[];
+  /** References the engine cannot follow, in words. */
+  problems: string[];
+}
+
+export const trackRowId = (trackId: number) => `track:${trackId}`;
+export const busRowId = (busId: number) => `bus:${busId}`;
+export const MASTER_ROW_ID = "master";
+export const soundBoxId = (trackId: number) => `track:${trackId}:sound`;
+export const soundEffectBoxId = (trackId: number, index: number) => `track:${trackId}:sfx:${index}`;
+export const faderBoxId = (trackId: number) => `track:${trackId}:fader`;
+export const busBoxId = (busId: number) => `bus:${busId}:bus`;
+export const MIX_BOX_ID = "master:mix";
+export const OUTPUT_BOX_ID = "master:out";
+
+export function effectBoxId(owner: EffectOwner, index: number): string {
+  switch (owner.kind) {
+    case "track": return `track:${owner.trackId}:fx:${index}`;
+    case "bus": return `bus:${owner.busId}:fx:${index}`;
+    case "master": return `master:fx:${index}`;
+  }
+}
+
+export function sameOwner(a: EffectOwner, b: EffectOwner): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "track") return a.trackId === (b as typeof a).trackId;
+  if (a.kind === "bus") return a.busId === (b as typeof a).busId;
+  return true;
+}
+
+/** The effects the engine runs for `track`: its shared chain when it uses
+ *  one, else its own list. */
+export function trackEffects(session: Session, track: Track): EffectSpec[] {
+  if (track.effect_chain_id != null) {
+    const chain = session.effect_chains?.find((c) => c.id === track.effect_chain_id);
+    if (chain) return chain.effects;
+  }
+  return track.effects ?? [];
+}
+
+/** The chain an owner holds. */
+export function ownerEffects(session: Session, owner: EffectOwner): EffectSpec[] {
+  switch (owner.kind) {
+    case "track": {
+      const track = session.tracks.find((t) => t.id === owner.trackId);
+      return track ? trackEffects(session, track) : [];
+    }
+    case "bus": return session.buses?.find((b) => b.id === owner.busId)?.effects ?? [];
+    case "master": return session.master_effects ?? [];
+  }
+}
+
+/** The sounds `track` plays. A clip plays its phrase's sound or audio file.
+ *  A track without clips keeps the sound it was made with. */
+export function trackSounds(session: Session, track: Track): SoundRef[] {
+  const out: SoundRef[] = [];
+  const add = (sound: SoundRef) => {
+    const same = out.some((s) => (sound.instrumentId != null ? s.instrumentId === sound.instrumentId
+      : s.instrumentId == null && s.expression === sound.expression && s.name === sound.name));
+    if (!same) out.push(sound);
+  };
+  for (const clip of track.clips) {
+    const phrase = clip.pattern_id == null ? undefined : session.patterns?.find((p) => p.id === clip.pattern_id);
+    const audio = clip.audio ?? phrase?.audio;
+    if (audio) { add({ name: soundName(audio) }); continue; }
+    const instrument = phrase?.instrument_id == null ? undefined : session.instruments?.find((i) => i.id === phrase.instrument_id);
+    if (instrument) add({ name: instrument.name, expression: instrument.expression, instrumentId: instrument.id });
+    else add({ name: soundName(track.instrument), expression: track.instrument });
+  }
+  if (out.length === 0) add({ name: soundName(track.instrument), expression: track.instrument });
+  return out;
+}
+
+/** Whether the engine plays `track` at all, after mute and solo. A folder's
+ *  mute and solo apply to its members. */
+export function trackAudible(track: Track, tracks: readonly Track[]): boolean {
+  const group = (t: Track) => (t.group_id == null ? undefined : tracks.find((g) => g.is_group && g.id === t.group_id));
+  const soloed = (t: Track) => !!t.solo || !!group(t)?.solo;
+  const anySolo = tracks.some((t) => !t.is_group && soloed(t));
+  const muted = !!track.muted || !!group(track)?.muted;
+  return !muted && (!anySolo || soloed(track) || !!track.solo_defeat);
+}
+
+/** The boxes and cables of a song's signal path. */
+export function buildPatchGraph(session: Session): PatchGraph {
+  const rows: PatchRow[] = [];
+  const boxes = new Map<string, PatchBox>();
+  const cables: PatchCable[] = [];
+  const problems: string[] = [];
+  const buses = session.buses ?? [];
+  const tracks = session.tracks.filter((t) => !t.is_group);
+  const add = (box: PatchBox) => { boxes.set(box.id, box); return box.id; };
+  const audibleTrack = new Map(tracks.map((t) => [t.id, trackAudible(t, session.tracks)]));
+
+  // The master's first box takes every cable into the master.
+  const masterEffects = session.master_effects ?? [];
+  const masterInput = MIX_BOX_ID;
+
+  for (const track of tracks) {
+    const rowId = trackRowId(track.id);
+    const ids: string[] = [];
+    const sounds = trackSounds(session, track);
+    ids.push(add({ kind: "sound", id: soundBoxId(track.id), rowId, trackId: track.id, sounds }));
+    // A sound's own effects are known only when the track plays one synth.
+    const own = sounds.length === 1 && sounds[0]!.expression != null
+      ? readSoundExpressionEffects(sounds[0]!.expression).effects : [];
+    own.forEach((effect, index) => ids.push(add({ kind: "sound-effect", id: soundEffectBoxId(track.id, index), rowId, trackId: track.id, index, effect })));
+    const soundBoxIds = [...ids];
+    const owner: EffectOwner = { kind: "track", trackId: track.id };
+    const effects = trackEffects(session, track);
+    effects.forEach((effect, index) => ids.push(add({
+      kind: "effect", id: effectBoxId(owner, index), rowId, owner, index, effect,
+      bypass: track.fx_bypass ? "chain" : effect.enabled === false ? "off" : null,
+    })));
+    ids.push(add({ kind: "fader", id: faderBoxId(track.id), rowId, trackId: track.id }));
+    const group = track.group_id == null ? undefined : session.tracks.find((g) => g.is_group && g.id === track.group_id);
+    rows.push({ id: rowId, kind: "track", trackId: track.id, boxIds: ids, soundBoxIds, groupName: group?.name });
+
+    const audible = audibleTrack.get(track.id)!;
+    for (let i = 1; i < ids.length; i++) {
+      const to = ids[i]!;
+      const toBox = boxes.get(to)!;
+      // A new effect may go anywhere after the sound's outline.
+      const insert: EffectSlot | undefined = toBox.kind === "effect" ? { owner, index: (toBox as { index: number }).index }
+        : toBox.kind === "fader" ? { owner, index: effects.length } : undefined;
+      cables.push({ kind: "chain", id: `${ids[i - 1]}->${to}`, from: ids[i - 1]!, to, insert, audible });
+    }
+
+    const fader = faderBoxId(track.id);
+    for (const bus of buses) {
+      if (!(bus.inputs ?? []).includes(track.id)) continue;
+      cables.push({ kind: "route", id: `${fader}->${busBoxId(bus.id)}`, from: fader, to: busBoxId(bus.id), trackId: track.id, busId: bus.id, audible });
+    }
+    (track.sends ?? []).forEach((send, sendIndex) => {
+      const bus = buses.find((b) => b.name === send.bus);
+      if (!bus) { problems.push(`${track.name} sends to ${send.bus}, but no bus has that name.`); return; }
+      cables.push({ kind: "send", id: `${fader}~send${sendIndex}->${busBoxId(bus.id)}`, from: fader, to: busBoxId(bus.id), trackId: track.id, sendIndex, levelDb: sendLevelDb(send.gain_db), audible });
+    });
+    if (playsStraightToMaster(track, buses)) {
+      cables.push({ kind: "route", id: `${fader}->${masterInput}`, from: fader, to: masterInput, trackId: track.id, audible });
+    }
+  }
+
+  for (const bus of buses) {
+    const rowId = busRowId(bus.id);
+    const feeders = tracks.filter((t) => (bus.inputs ?? []).includes(t.id) || (t.sends ?? []).some((s) => s.bus === bus.name));
+    const fed = feeders.length > 0;
+    const audible = feeders.some((t) => audibleTrack.get(t.id));
+    const ids = [add({ kind: "bus", id: busBoxId(bus.id), rowId, busId: bus.id, name: bus.name, levelDb: busLevelDb(bus, session.master_mix), fed })];
+    const owner: EffectOwner = { kind: "bus", busId: bus.id };
+    const effects = bus.effects ?? [];
+    effects.forEach((effect, index) => ids.push(add({
+      kind: "effect", id: effectBoxId(owner, index), rowId, owner, index, effect, bypass: effect.enabled === false ? "off" : null,
+    })));
+    rows.push({ id: rowId, kind: "bus", busId: bus.id, boxIds: ids, soundBoxIds: [] });
+    for (let i = 1; i < ids.length; i++) {
+      cables.push({ kind: "chain", id: `${ids[i - 1]}->${ids[i]}`, from: ids[i - 1]!, to: ids[i]!, insert: { owner, index: i - 1 }, audible });
+    }
+    // The engine leaves a bus with nothing in it out of the mix.
+    const last = ids[ids.length - 1]!;
+    cables.push({ kind: "route", id: `${last}->${masterInput}`, from: last, to: masterInput, busId: bus.id,
+      levelDb: busLevelDb(bus, session.master_mix), insert: { owner, index: effects.length }, audible: fed && audible });
+  }
+
+  {
+    const rowId = MASTER_ROW_ID;
+    const ids = [add({ kind: "mix", id: MIX_BOX_ID, rowId })];
+    const owner: EffectOwner = { kind: "master" };
+    masterEffects.forEach((effect, index) => ids.push(add({
+      kind: "effect", id: effectBoxId(owner, index), rowId, owner, index, effect,
+      bypass: session.master_fx_bypass ? "chain" : effect.enabled === false ? "off" : null,
+    })));
+    ids.push(add({ kind: "output", id: OUTPUT_BOX_ID, rowId }));
+    rows.push({ id: rowId, kind: "master", boxIds: ids, soundBoxIds: [] });
+    for (let i = 1; i < ids.length; i++) {
+      cables.push({ kind: "chain", id: `${ids[i - 1]}->${ids[i]}`, from: ids[i - 1]!, to: ids[i]!, insert: { owner, index: i - 1 }, audible: !session.master_muted });
+    }
+  }
+
+  (session.ducks ?? []).forEach((duck, duckIndex) => {
+    const from = duckEndBox(duck.trigger, tracks, buses);
+    const to = duckEndBox(duck.target, tracks, buses);
+    if (!from || !to) {
+      problems.push(`A duck from ${duck.trigger} to ${duck.target} uses a name that no track or bus has.`);
+      return;
+    }
+    cables.push({ kind: "duck", id: `duck${duckIndex}`, from, to, duckIndex, amountDb: duck.amount_db, audible: true });
+  });
+
+  return { rows, boxes, cables, problems };
+}
+
+/** The box a duck end stands for: a track's fader, or a bus. A bus name wins
+ *  over a track name, as in the engine, where buses are found by name first. */
+function duckEndBox(name: string, tracks: readonly Track[], buses: readonly Bus[]): string | undefined {
+  const bus = buses.find((b) => b.name === name);
+  if (bus) return busBoxId(bus.id);
+  const track = trackOfDuckEnd(name, tracks);
+  return track ? faderBoxId(track.id) : undefined;
+}
+
+/** The level the engine plays a send at. The engine reads it as a gain no
+ *  higher than unity, so a boost plays at 0 dB. */
+export function sendLevelDb(gainDb: number | undefined): number {
+  return Math.min(0, gainDb ?? 0);
+}
+
+// ── Layout ──────────────────────────────────────────────────────────────
+
+export interface Rect { x: number; y: number; width: number; height: number }
+
+export const PATCH_SIZES: Record<PatchBoxKind, { width: number; height: number }> = {
+  sound: { width: 136, height: 64 },
+  "sound-effect": { width: 112, height: 56 },
+  effect: { width: 116, height: 56 },
+  fader: { width: 196, height: 84 },
+  bus: { width: 164, height: 72 },
+  mix: { width: 64, height: 56 },
+  output: { width: 160, height: 76 },
+};
+
+/** The height of one row, the gap between boxes in a row, and the room
+ *  between the faders, the buses and the master for the cables to fan out. */
+export const ROW_PITCH = 104;
+export const BOX_GAP = 28;
+export const ROUTE_GAP = 132;
+/** The space between a sound's outline and the boxes inside it. */
+export const OUTLINE_PAD = 8;
+
+export interface PatchLayout {
+  boxes: Map<string, Rect>;
+  rows: Map<string, Rect>;
+  /** The outline around each track's sound and its own effects, by row id. */
+  soundOutlines: Map<string, Rect>;
+  /** The outline around the master row. */
+  masterOutline: Rect;
+  width: number;
+  height: number;
+}
+
+/** Positions for every box. Tracks run down in track order, signal flows to
+ *  the right, the faders line up in one column, the buses stand in a column
+ *  to the right of the faders, and the master sits at the far right. Each bus
+ *  sits as near as it can to the tracks that feed it. */
+export function layoutPatchGraph(graph: PatchGraph): PatchLayout {
+  const boxes = new Map<string, Rect>();
+  const rows = new Map<string, Rect>();
+  const soundOutlines = new Map<string, Rect>();
+  const sizeOf = (id: string) => PATCH_SIZES[graph.boxes.get(id)!.kind];
+  const place = (id: string, x: number, rowY: number) => {
+    const size = sizeOf(id);
+    boxes.set(id, { x, y: rowY + (ROW_PITCH - size.height) / 2, ...size });
+    return x + size.width;
+  };
+
+  const trackRows = graph.rows.filter((row) => row.kind === "track");
+  const busRows = graph.rows.filter((row) => row.kind === "bus");
+  const masterRow = graph.rows.find((row) => row.kind === "master")!;
+
+  // Every fader in one column, after the longest chain. The sound's outline
+  // takes its pad on both sides of the boxes inside it.
+  let finalFaderX = OUTLINE_PAD;
+  trackRows.forEach((row, index) => {
+    const y = index * ROW_PITCH;
+    let x = OUTLINE_PAD;
+    row.boxIds.slice(0, -1).forEach((id, i) => {
+      x = place(id, x, y) + BOX_GAP;
+      if (i === row.soundBoxIds.length - 1) x += OUTLINE_PAD;
+    });
+    finalFaderX = Math.max(finalFaderX, x);
+    const inner = row.soundBoxIds.map((id) => boxes.get(id)!);
+    const left = Math.min(...inner.map((r) => r.x)), right = Math.max(...inner.map((r) => r.x + r.width));
+    soundOutlines.set(row.id, { x: left - OUTLINE_PAD, y: y + 8, width: right - left + OUTLINE_PAD * 2, height: ROW_PITCH - 16 });
+  });
+  trackRows.forEach((row, index) => {
+    const y = index * ROW_PITCH;
+    place(row.boxIds[row.boxIds.length - 1]!, finalFaderX, y);
+    rows.set(row.id, { x: 0, y, width: finalFaderX + PATCH_SIZES.fader.width, height: ROW_PITCH });
+  });
+
+  const tracksBottom = trackRows.length * ROW_PITCH;
+  const busX = finalFaderX + PATCH_SIZES.fader.width + ROUTE_GAP;
+  // Each bus wants the middle of the rows that feed it.
+  const feederRows = (busBox: string) => graph.cables
+    .filter((c) => c.to === busBox && (c.kind === "route" || c.kind === "send"))
+    .map((c) => rows.get(graph.boxes.get(c.from)!.rowId))
+    .filter((r): r is Rect => r != null);
+  const wanted = busRows.map((row, order) => {
+    const feeders = feederRows(row.boxIds[0]!);
+    const y = feeders.length > 0 ? feeders.reduce((sum, r) => sum + r.y, 0) / feeders.length : tracksBottom + order * ROW_PITCH;
+    return { row, y, order };
+  }).sort((a, b) => a.y - b.y || a.order - b.order);
+  let nextFree = -Infinity;
+  for (const { row, y: want } of wanted) {
+    const y = Math.max(want, nextFree);
+    nextFree = y + ROW_PITCH;
+    let x = busX;
+    for (const id of row.boxIds) x = place(id, x, y) + BOX_GAP;
+    rows.set(row.id, { x: busX, y, width: x - BOX_GAP - busX, height: ROW_PITCH });
+  }
+
+  const busRight = Math.max(finalFaderX + PATCH_SIZES.fader.width, ...busRows.map((row) => {
+    const r = rows.get(row.id)!;
+    return r.x + r.width;
+  }));
+  const top = Math.min(0, ...busRows.map((row) => rows.get(row.id)!.y));
+  const bottom = Math.max(tracksBottom, ...busRows.map((row) => rows.get(row.id)!.y + ROW_PITCH));
+  const masterX = busRight + ROUTE_GAP;
+  const masterY = Math.max(top, (top + bottom) / 2 - ROW_PITCH / 2);
+  let x = masterX;
+  for (const id of masterRow.boxIds) x = place(id, x, masterY) + BOX_GAP;
+  const masterWidth = x - BOX_GAP - masterX;
+  rows.set(masterRow.id, { x: masterX, y: masterY, width: masterWidth, height: ROW_PITCH });
+  const masterOutline = { x: masterX - OUTLINE_PAD, y: masterY + 4, width: masterWidth + OUTLINE_PAD * 2, height: ROW_PITCH - 8 };
+
+  return {
+    boxes, rows, soundOutlines, masterOutline,
+    width: masterOutline.x + masterOutline.width + OUTLINE_PAD,
+    height: Math.max(bottom, masterY + ROW_PITCH) - Math.min(0, top),
+  };
+}
+
+// ── Cable shapes ────────────────────────────────────────────────────────
+
+export interface Point { x: number; y: number }
+export interface CableShape { start: Point; c1: Point; c2: Point; end: Point }
+
+/** Where a fader's sidechain port sits, as a share of its width from the
+ *  left. */
+export const SIDECHAIN_PORT_X = 0.82;
+
+/** A smooth curve for a cable. Signal cables leave a box's right edge and
+ *  enter the next box's left edge. A duck cable leaves the bottom of the box
+ *  that triggers it and enters the right edge of the box it lowers. */
+export function cableShape(kind: PatchCable["kind"], from: Rect, to: Rect): CableShape {
+  if (kind === "duck") {
+    const start = { x: from.x + from.width * SIDECHAIN_PORT_X, y: from.y + from.height };
+    const end = { x: to.x + to.width, y: to.y + to.height * 0.72 };
+    const reach = Math.max(36, Math.abs(end.y - start.y) / 3);
+    return { start, c1: { x: start.x, y: start.y + reach }, c2: { x: end.x + reach, y: end.y }, end };
+  }
+  const start = { x: from.x + from.width, y: from.y + from.height / 2 };
+  const end = { x: to.x, y: to.y + to.height / 2 };
+  const bend = Math.max(24, (end.x - start.x) / 2);
+  return { start, c1: { x: start.x + bend, y: start.y }, c2: { x: end.x - bend, y: end.y }, end };
+}
+
+export function cablePath(shape: CableShape): string {
+  const { start, c1, c2, end } = shape;
+  return `M${start.x},${start.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${end.x},${end.y}`;
+}
+
+/** The point halfway along a cable. */
+export function cableMidpoint(shape: CableShape): Point {
+  const { start, c1, c2, end } = shape;
+  return {
+    x: (start.x + 3 * c1.x + 3 * c2.x + end.x) / 8,
+    y: (start.y + 3 * c1.y + 3 * c2.y + end.y) / 8,
+  };
+}
+
+// ── Words for a box ─────────────────────────────────────────────────────
+
+/** Which settings say the most about each kind of effect, by position. */
+const TELLING_PARAMS: Record<string, number[]> = {
+  lpf: [0, 1], hpf: [0, 1], bpf: [0, 1], ladder: [0, 1],
+  compress: [0, 1], limit: [0], gate: [0], transient: [0, 1],
+  eq: [1, 3], eq_peak: [0, 1], tilt: [0, 1],
+  drive: [0], saturate: [0], exciter: [0], wavefold: [0], bitcrush: [0],
+  chorus: [0, 2], doubler: [0, 3], tremolo: [0, 1], vibrato: [0], flanger: [0, 1], phaser: [0, 1],
+  delay: [0, 1], reverb: [0, 2],
+};
+
+/** One setting in words, short enough for a box: "2.4 kHz", "−16 dB",
+ *  "363 ms", "3:1", "mix 0.22". */
+export function formatEffectParam(kind: string, index: number, value: number): string {
+  const param = effectDef(kind)?.params[index];
+  if (kind === "compress" && param?.name === "ratio") return `${formatDecimal(value, 1)}:1`;
+  if (!param) return formatDecimal(value, 2);
+  switch (param.unit) {
+    case "Hz": return value >= 1000 ? `${formatDecimal(value / 1000, 1)} kHz` : `${formatDecimal(value, value < 10 ? 2 : 0)} Hz`;
+    case "dB": return `${value < 0 ? "−" : ""}${formatDecimal(Math.abs(value), 1)} dB`;
+    case "s": return value < 1 ? `${formatDecimal(value * 1000, value < 0.01 ? 1 : 0)} ms` : `${formatDecimal(value, 2)} s`;
+    case "ms": return `${formatDecimal(value, 1)} ms`;
+    default: return `${param.name} ${formatDecimal(value, 2)}`;
+  }
+}
+
+/** The one or two settings that say most about an effect. */
+export function effectSummary(effect: EffectSpec): string {
+  const picks = TELLING_PARAMS[effect.kind] ?? [0, 1];
+  return picks
+    .filter((index) => index < effect.params.length)
+    .map((index) => (effect.param_automation?.[index]?.length ?? 0) >= 2
+      ? `${effectDef(effect.kind)?.params[index]?.name ?? "value"} auto`
+      : formatEffectParam(effect.kind, index, effect.params[index]!))
+    .join(" · ");
+}
+
+/** A short name for an effect box: the catalog label without "filter". */
+export function effectShortLabel(kind: string): string {
+  const label = effectDef(kind)?.label ?? kind;
+  return label.replace(/ filter$/, "");
+}

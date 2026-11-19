@@ -462,6 +462,14 @@ export default function Mixer(props: Props): JSX.Element {
           {/* `Index` (keyed by position, not reference) so a strip's DOM
               survives a session update mid-drag — the custom fader's pointer
               capture would break if the element were re-created. */}
+          {/* Every strip shares the rows of this grid: name, effects, macros,
+              routing chips, pan, fader, level, peak, mute and solo. A strip
+              with chips makes the chip row taller for all strips, so the pan
+              knobs and the faders stay in line. */}
+          <div
+            class="grid gap-x-px"
+            style={{ "grid-auto-flow": "column", "grid-auto-columns": "88px", "grid-template-rows": "repeat(5, auto) minmax(0, 1fr) repeat(3, auto)" }}
+          >
           <Index each={props.tracks}>
             {(track, i) => {
               const vol = () => track().volume ?? 1.0;
@@ -503,7 +511,8 @@ export default function Mixer(props: Props): JSX.Element {
               const isBeingDragged = () => dragSourceId() === track().id;
               return (
                 <div
-                  class="w-[88px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 rounded transition-shadow relative"
+                  class="grid gap-y-2 px-2 py-2 rounded transition-shadow relative"
+                  data-mixer-strip={track().id}
                   classList={{
                     "opacity-50": muted() && !isBeingDragged(),
                     "opacity-30": isBeingDragged(),
@@ -511,13 +520,15 @@ export default function Mixer(props: Props): JSX.Element {
                     "bg-(--color-surface)": !isGroup(),
                     "ring-1 ring-(--color-accent)": isSelected() && !isBeingDragged(),
                   }}
-                  style={
-                    isGroup()
+                  style={{
+                    "grid-row": "1 / -1",
+                    "grid-template-rows": "subgrid",
+                    ...(isGroup()
                       ? { "box-shadow": `inset 0 3px 0 ${stripColor()}` }
                       : parent()
                         ? { "box-shadow": `inset 3px 0 0 ${parent()!.color ?? "var(--color-text-muted)"}` }
-                        : undefined
-                  }
+                        : {}),
+                  }}
                   onDragOver={(e) => {
                     if (dragSourceId() == null) return;
                     e.preventDefault();
@@ -620,6 +631,8 @@ export default function Mixer(props: Props): JSX.Element {
                     />
                   </div>
 
+                  {/* One element per row, also when a row is empty, so every
+                      strip fills the same rows. */}
                   <Show
                     when={!isGroup()}
                     fallback={<div class="text-[10px] uppercase tracking-wider text-(--color-text-muted) text-center">group</div>}
@@ -669,6 +682,9 @@ export default function Mixer(props: Props): JSX.Element {
                       </Show>
                     </button>
 
+                  </Show>
+                  <div class="flex flex-col">
+                    <Show when={!isGroup()}>
                     {/* Macro knobs (sprint 571) — one knob sweeps a set of
                         effect / synth params. Opens the per-track macro panel. */}
                     <Show when={props.onOpenMacros}>
@@ -685,6 +701,10 @@ export default function Mixer(props: Props): JSX.Element {
                       </button>
                     </Show>
 
+                    </Show>
+                  </div>
+                  <div class="flex flex-col gap-1 min-w-0">
+                    <Show when={!isGroup()}>
                     {/* The buses this track plays through. A bus it only sends to
                         shows with its send below, when the strip shows sends. */}
                     <Show when={props.onOpenBusEffects}>
@@ -715,6 +735,10 @@ export default function Mixer(props: Props): JSX.Element {
                         onOpenBus={props.onOpenBusEffects} />
                     </Show>
 
+                    </Show>
+                  </div>
+                  <div>
+                    <Show when={!isGroup()}>
                     {/* pan — dims when an automation curve overrides the
                         slider (mirrors the volume fader's auto-dim) */}
                     <div class="flex flex-col items-center gap-0.5">
@@ -754,11 +778,12 @@ export default function Mixer(props: Props): JSX.Element {
                             : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
                       </span>
                     </div>
-                  </Show>
+                    </Show>
+                  </div>
 
                   {/* volume fader + playback meter (the fader dims when an
                       automation curve overrides it; the meter stays lit) */}
-                  <div class="flex-1 min-h-0 py-1 flex items-stretch justify-center gap-2">
+                  <div class="min-h-0 py-1 flex items-stretch justify-center gap-2">
                     <div class="h-full flex" classList={{ "opacity-40": (track().automation?.volume?.length ?? 0) >= 2 }}>
                       <VFader
                         value={vol()}
@@ -812,6 +837,7 @@ export default function Mixer(props: Props): JSX.Element {
               );
             }}
           </Index>
+          </div>
 
           {/* Drop indicator — an accent vertical bar between strips at
               dropIndex. Strip width = 88px + gap-px (1px). Container has

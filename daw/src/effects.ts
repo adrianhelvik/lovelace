@@ -451,3 +451,42 @@ export function pushFxRecent(current: ReadonlyArray<string>, kind: string): stri
   }
   return next;
 }
+
+/** A fresh `kind` effect in the place of `old`. The on/off state and the
+ *  automation curves carry over when both kinds have the same number of
+ *  settings. A curve for one kind's setting means nothing to another kind's. */
+export function replacedEffect(old: EffectSpec | undefined, kind: string): EffectSpec {
+  const fresh = createDefaultEffect(kind);
+  return old && fresh.params.length === old.params.length
+    ? { ...fresh, enabled: old.enabled, param_automation: old.param_automation }
+    : fresh;
+}
+
+/** The drag type of one effect dragged from the Sounds browser. The data is
+ *  the effect kind. */
+export const EFFECT_MIME = "application/x-lovelace-effect";
+/** The drag type of a saved effect chain dragged from the Sounds browser. The
+ *  data is the chain as JSON. */
+export const EFFECT_CHAIN_MIME = "application/x-lovelace-effect-chain";
+
+/** The effects a Sounds-browser drag carries, or null when it carries none.
+ *  Kinds the catalog does not know and malformed entries are left out. */
+export function effectsFromDrag(data: { getData: (type: string) => string } | null | undefined): EffectSpec[] | null {
+  if (!data) return null;
+  const kind = data.getData(EFFECT_MIME);
+  if (kind) return effectDef(kind) ? [createDefaultEffect(kind)] : null;
+  const chain = data.getData(EFFECT_CHAIN_MIME);
+  if (!chain) return null;
+  try {
+    const parsed = JSON.parse(chain) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const valid = parsed.filter((effect): effect is EffectSpec => {
+      const def = effectDef((effect as EffectSpec)?.kind);
+      return !!def && Array.isArray(effect.params) && effect.params.length === def.params.length
+        && effect.params.every((p: unknown) => typeof p === "number" && Number.isFinite(p));
+    });
+    return valid.length > 0 ? structuredClone(valid) : null;
+  } catch {
+    return null;
+  }
+}

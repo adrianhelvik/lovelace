@@ -271,7 +271,7 @@ describe("Mixer track ducks", () => {
   it("picks the track that makes this one quieter from the strip's menu", () => {
     const onAddDuck = vi.fn();
     setup({ tracks: [kick, pad], routing: { ducks: [], onAddDuck, onChangeDuck: vi.fn() } });
-    const padStrip = screen.getByRole("slider", { name: "Pad volume" }).closest("div.w-\\[88px\\]")!;
+    const padStrip = screen.getByRole("slider", { name: "Pad volume" }).closest("[data-mixer-strip]")!;
     fireEvent.contextMenu(padStrip);
     menuRow("Duck when another track plays…")!.onSelect();
     menuRow("Kick plays")!.onSelect();
@@ -284,7 +284,7 @@ describe("Mixer track ducks", () => {
     const chips = document.querySelectorAll("[data-track-duck]");
     expect(chips).toHaveLength(1);
     expect(chips[0]!.getAttribute("aria-label")).toBe("ducked by Kick −8 dB. Open the duck settings.");
-    const padStrip = screen.getByRole("slider", { name: "Pad volume" }).closest("div.w-\\[88px\\]")!;
+    const padStrip = screen.getByRole("slider", { name: "Pad volume" }).closest("[data-mixer-strip]")!;
     expect(padStrip.contains(chips[0]!)).toBe(true);
     fireEvent.click(chips[0]!);
     const amount = screen.getByRole("spinbutton", { name: "Amount of the duck from Kick, in dB" }) as HTMLInputElement;
@@ -360,5 +360,27 @@ describe("Mixer track sends", () => {
     const sends = screen.getByRole("group", { name: "Bass sends" });
     fireEvent.click(sends.querySelector("button[aria-label='Open verb effects']")!);
     expect(open).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("Mixer strip rows", () => {
+  it("puts the pan and the fader of every strip in the same row, with or without chips", () => {
+    const kick: Track = { id: 1, name: "Kick", instrument: "kick", clips: [] };
+    const pad: Track = { id: 3, name: "Pad", instrument: "saw", clips: [], sends: [{ bus: "verb", gain_db: -6 }] };
+    const drums: Track = { id: 9, name: "Drums", instrument: "", clips: [], is_group: true };
+    setup({ tracks: [kick, pad, drums], routing: {
+      buses: [{ id: 1, name: "kick_bus", inputs: [1] }, { id: 2, name: "verb", inputs: [] }],
+      ducks: [{ trigger: "t_1", target: "t_3", amount_db: -8 }], masterMix: [],
+      onOpenBusEffects: vi.fn(), onChangeDuck: vi.fn(), onChangeTrackSends: vi.fn(), onSendToNewBus: vi.fn(),
+    } });
+    const strips = [...document.querySelectorAll<HTMLElement>("[data-mixer-strip]")];
+    expect(strips).toHaveLength(3);
+    for (const strip of strips) {
+      expect(strip.style.gridTemplateRows).toBe("subgrid");
+      expect(strip.children).toHaveLength(9);
+    }
+    const rowOf = (strip: HTMLElement, selector: string) => [...strip.children].findIndex((row) => row.matches(selector) || row.querySelector(selector));
+    expect(strips.slice(0, 2).map((strip) => rowOf(strip, "input[aria-label$=' pan']"))).toEqual([4, 4]);
+    expect(strips.map((strip) => rowOf(strip, "[role=slider]"))).toEqual([5, 5, 5]);
   });
 });
