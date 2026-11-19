@@ -237,14 +237,20 @@ describe("notesDiffer", () => {
     // The drag case: one note moved, 499 referentially shared. JSON.stringify
     // took ~1.30 ms here, blowing a third of a 16 ms frame on a comparison.
     // The threshold is deliberately loose (130x headroom over the measured
-    // ~0.3 us) so this gates the algorithm, not the CI machine's mood.
+    // ~0.3 us) so this gates the algorithm, not the CI machine's mood. The
+    // fastest of several batches after a warm-up is used, so a GC pause or a
+    // busy machine during a parallel test run cannot fail it.
     const a: Note[] = Array.from({ length: 500 }, (_, i) => note(60 + (i % 12), i));
     const b = a.slice();
     b[250] = { ...b[250], pitch: 72 };
 
-    const t0 = performance.now();
     for (let i = 0; i < 100; i++) notesDiffer(a, b);
-    const perCall = (performance.now() - t0) / 100;
+    let perCall = Infinity;
+    for (let batch = 0; batch < 5; batch++) {
+      const t0 = performance.now();
+      for (let i = 0; i < 100; i++) notesDiffer(a, b);
+      perCall = Math.min(perCall, (performance.now() - t0) / 100);
+    }
 
     expect(notesDiffer(a, b)).toBe(true);
     expect(perCall).toBeLessThan(0.1); // ms — was ~1.30 ms
