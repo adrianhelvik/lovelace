@@ -428,8 +428,18 @@ export default function Arrangement(props: Props): JSX.Element {
   });
 
   onMount(() => {
-    if (!scrollEl || !props.onEraseClips) return;
-    onCleanup(installArrangementErase(scrollEl, {
+    const el = scrollEl;
+    if (!el || !props.onEraseClips) return;
+    onCleanup(installArrangementErase(el, {
+      viewport: () => {
+        const bounds = el.getBoundingClientRect();
+        return new DOMRect(
+          bounds.left + TRACK_HEADER_WIDTH,
+          bounds.top + RULER_HEIGHT,
+          Math.max(0, el.clientWidth - TRACK_HEADER_WIDTH),
+          Math.max(0, el.clientHeight - RULER_HEIGHT),
+        );
+      },
       canErase: (id) => props.session.tracks.some((track) => !track.locked && track.clips.some((clip) => clip.id === id && !clip.locked)),
       remove: (ids) => props.onEraseClips?.(ids),
       menu: (target, event) => {

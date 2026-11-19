@@ -7,6 +7,38 @@ import ChoiceDialogHost from "./components/ChoiceDialogHost";
 import SourceWorkspace from "./components/SourceWorkspace";
 
 describe("Lovelace source workspace", () => {
+  it("keeps edits made while an earlier draft is being applied", async () => {
+    const [source, setSource] = createSignal("song original { }\nplay(original)");
+    let finishApply!: (canonical: string) => void;
+    const apply = vi.fn(() => new Promise<string>((resolve) => { finishApply = resolve; }));
+    const onDraftChange = vi.fn();
+    const view = render(() => (
+      <SourceWorkspace
+        source={source()}
+        loading={false}
+        loadError={null}
+        onApplyAndPlay={apply}
+        onDraftChange={onDraftChange}
+        onClose={() => {}}
+      />
+    ));
+    const editor = view.getByRole("textbox", { name: "Lovelace source editor" }) as HTMLTextAreaElement;
+    const submitted = "song first_edit { }\nplay(first_edit)";
+    const continued = "song next_idea { }\nplay(next_idea)";
+    const canonical = "song first_edit {\n}\nplay(first_edit)";
+    await fireEvent.input(editor, { target: { value: submitted } });
+    await fireEvent.click(view.getByRole("button", { name: "Apply & play" }));
+    await fireEvent.input(editor, { target: { value: continued } });
+    setSource(canonical);
+    finishApply(canonical);
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Apply & play" })).toBeTruthy());
+    expect(apply).toHaveBeenCalledExactlyOnceWith(submitted);
+    expect(editor.value).toBe(continued);
+    expect(onDraftChange).toHaveBeenLastCalledWith({ text: continued, baseline: canonical });
+    expect(view.getByRole("status").textContent).toContain("Draft not applied");
+  });
+
   it("keeps an invalid draft and the last valid project in place", async () => {
     const apply = vi.fn(async () => {
       throw new Error("parse errors: expected `}` at line 3");

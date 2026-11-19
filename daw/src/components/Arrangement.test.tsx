@@ -30,7 +30,7 @@ function pointerEvent(type: "pointerdown" | "pointermove" | "pointerup", clientX
 }
 
 function renderArrangement(initialPixels = 64, initialSession?: Session, reveal?: number, overrides: Partial<ArrangementProps> = {}) {
-  const calls = { zoom: vi.fn(), zoomOut: vi.fn(), openClip: vi.fn(), volume: vi.fn(), pan: vi.fn() };
+  const calls = { zoom: vi.fn(), zoomOut: vi.fn(), openClip: vi.fn(), volume: vi.fn(), pan: vi.fn(), erase: vi.fn() };
   let scroll: HTMLDivElement | undefined;
   const session: Session = {
     bpm: 120,
@@ -152,6 +152,16 @@ function renderArrangement(initialPixels = 64, initialSession?: Session, reveal?
     onClipMoveEnd: vi.fn(),
     onResizeClip: vi.fn(),
     onResizeClipLeft: vi.fn(),
+    onEraseClips: (ids) => {
+      calls.erase(ids);
+      setSessionState((current) => ({
+        ...current,
+        tracks: current.tracks.map((track) => ({
+          ...track,
+          clips: track.clips.filter((clip) => !ids.has(clip.id)),
+        })),
+      }));
+    },
   };
   const [pixels, setPixels] = createSignal(initialPixels);
   const rendered = render(() => (
@@ -408,5 +418,35 @@ describe("Arrangement track rows", () => {
     expect(clip(10).style.width).toBe("512px");
     handle.dispatchEvent(pointerEvent("pointerup", 256, 50));
     expect(clip(10).style.width).toBe("256px");
+  });
+});
+
+describe("Arrangement clip erasing", () => {
+  it("deletes a clip swept from empty lane space on release", () => {
+    const view = renderArrangement();
+    const scroll = view.scroll();
+    const lane = scroll.querySelector<HTMLElement>("[data-track-lane]")!;
+    const clip = lane.querySelector<HTMLElement>("[data-clip-id]")!;
+    vi.spyOn(scroll, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 400));
+    Object.defineProperties(scroll, {
+      clientWidth: { value: 800 },
+      clientHeight: { value: 400 },
+    });
+    vi.spyOn(clip, "getBoundingClientRect").mockReturnValue(new DOMRect(250, 40, 100, 80));
+    for (const [type, target, x] of [
+      ["pointerdown", lane, 400],
+      ["pointerup", window, 300],
+    ] as const) {
+      const event = new MouseEvent(type, {
+        bubbles: true, cancelable: true, button: 2,
+        buttons: type === "pointerdown" ? 2 : 0,
+        clientX: x, clientY: 80,
+      });
+      Object.defineProperty(event, "pointerId", { value: 7 });
+      target.dispatchEvent(event);
+    }
+    expect(view.calls.erase).toHaveBeenCalledExactlyOnceWith(new Set([9]));
+    expect(view.session().tracks[0].clips).toEqual([]);
+    expect(lane.querySelector("[data-clip-id]")).toBeNull();
   });
 });

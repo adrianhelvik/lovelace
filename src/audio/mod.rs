@@ -168,6 +168,9 @@ pub struct AudioEngine {
     active_track_flags: Vec<bool>,
     /// Reusable scheduled-event buffer to avoid per-block allocations.
     event_buffer: Vec<ScheduledEvent>,
+    /// The `VoiceManager` voice playing each started note, keyed by the
+    /// note's id from its `NoteOn` event. Its `NoteOff` releases that voice.
+    note_voices: HashMap<VoiceId, VoiceId>,
     /// Scheduled one-shot events (sample data, start_beat, optional channel strip).
     /// A `Some` strip routes the clip through its owning track's inserts +
     /// volume + pan (DAW sprint 565); `None` keeps the legacy direct-to-master
@@ -334,6 +337,7 @@ impl AudioEngine {
             active_track_ids: Vec::new(),
             active_track_flags: Vec::new(),
             event_buffer: Vec::new(),
+            note_voices: HashMap::new(),
             scheduled_oneshots: Vec::new(),
             next_track_id: 0,
             track_indices: HashMap::new(),
@@ -1500,7 +1504,13 @@ impl AudioEngine {
                         node.processor.note_on_expressive(pitch, velocity, note_pan, adsr, expression);
                     }
                 } else {
-                    // Route to the VoiceManager
+                    // Route to the VoiceManager. The voice is picked now, when
+                    // the note starts, because only now is it known which
+                    // voices are still sounding.
+                    let note = voice;
+                    let voice = self.voices.allocate();
+                    self.note_voices.retain(|_, playing| *playing != voice);
+                    self.note_voices.insert(note, voice);
                     if let Some(v) = self.voices.get_mut(voice) {
                         v.waveform = waveform;
                         v.track_id = track_id;
@@ -1531,8 +1541,8 @@ impl AudioEngine {
                     if let Some(node) = self.graph.get_node_mut(node_id) {
                         node.processor.note_off(pitch);
                     }
-                } else {
-                    self.voices.note_off(voice);
+                } else if let Some(playing) = self.note_voices.remove(&voice) {
+                    self.voices.note_off(playing);
                 }
             }
             MusicalEvent::ParamChange { node_id, param, value, } => {
@@ -1587,7 +1597,7 @@ impl AudioEngine {
         pan: f32,
         template: NoteTemplate,
     ) -> LiveNoteHandle {
-        let voice = self.voices.allocate();
+        let voice = VoiceId::new();
         let handle = LiveNoteHandle {
             voice,
             pitch,
@@ -1727,7 +1737,7 @@ impl AudioEngine {
         pan: Option<f32>,
         mut expression: NoteExpression,
     ) -> VoiceId {
-        let voice_id = self.voices.allocate();
+        let voice_id = VoiceId::new();
         expression.duration_samples = duration_samples;
         expression.tempo_bpm = self.tempo;
 

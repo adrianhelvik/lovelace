@@ -349,7 +349,7 @@ pub fn default_session() -> Session {
     bass.clips = vec![clip(20, 4.0, 12.0, true, bass_notes)];
 
     let mut sub = base_track(8, "Sub", "sine(@pitch) -> lpf(180, 0.3)");
-    sub.volume = 1.23;
+    sub.volume = 0.55;
     sub.color = Some("#8a5a2a".into());
     sub.clips = vec![clip(80, 4.0, 12.0, true, sub_notes)];
 
@@ -375,7 +375,7 @@ pub fn default_session() -> Session {
         metronome_volume: 0.5,
         // Glue bus compression + a brick-wall limiter so the mix stays under
         // 0 dBFS no matter what the user piles on next.
-        master_effects: vec![fx("compress", &[-16.0, 3.0, 0.008, 0.14, 9.0]), fx("limit", &[-1.0, 0.05])],
+        master_effects: vec![fx("compress", &[-16.0, 3.0, 0.008, 0.14, 10.5]), fx("limit", &[-1.0, 0.05])],
         loop_region: None,
         master_automation_view: None,
         master_fx_bypass: false,
@@ -632,14 +632,12 @@ mod tests {
 
     #[test]
     fn debug_analyze_catches_copper_sunrise_known_bad() {
-        // Sprint 585 acceptance (repointed in sprint 586): the analyzer MUST
-        // catch a genuinely thin mix — bass-light, essentially mono, quiet/
-        // unglued — WITHOUT being told what to look for. Sprint 586 re-sculpted
-        // `default_session()` so it is no longer that mix, so this test now
-        // renders the FROZEN known-bad specimen `scripts/fixtures/copper_sunrise.
-        // lace` (the shipped-thin song, preserved on purpose — do NOT regenerate
-        // it). The companion test below pins that the NEW default song is
-        // flag-free.
+        // The analyzer MUST catch a genuinely weak mix — essentially mono and
+        // quiet/unglued — WITHOUT being told what to look for. It renders the
+        // FROZEN known-bad specimen `scripts/fixtures/copper_sunrise.lace`
+        // (preserved on purpose — do NOT regenerate it). The companion test
+        // below checks that the default song is flag-free. The bass-light flag
+        // has its own test in `lovelace::analysis`.
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/fixtures/copper_sunrise.lace");
         let lace = std::fs::read_to_string(&fixture)
@@ -654,8 +652,6 @@ mod tests {
         let a = lovelace::analysis::analyze(&samples, 2, 44_100.0, 124.0);
 
         let has = |code: &str| a.flags.iter().any(|f| f.code == code);
-        assert!(has("bass-light"), "expected bass-light flag; flags: {:?}",
-            a.flags.iter().map(|f| &f.code).collect::<Vec<_>>());
         assert!(has("mono"), "expected mono flag (stereo render); flags: {:?}",
             a.flags.iter().map(|f| &f.code).collect::<Vec<_>>());
         assert!(has("low-loudness"), "expected low-loudness flag; flags: {:?}",

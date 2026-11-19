@@ -444,6 +444,25 @@ mod tests {
     }
 
     #[test]
+    fn a_mix_with_no_low_end_is_bass_light_flagged() {
+        // Mids only: nothing below 120 Hz.
+        let s = sine(1000.0, 1.0, 44100.0, 0.5);
+        let a = analyze(&s, 1, 44100.0, 120.0);
+        assert!(a.flags.iter().any(|f| f.code == "bass-light"));
+    }
+
+    #[test]
+    fn a_mix_with_a_strong_low_end_is_not_bass_light_flagged() {
+        // Energy in both low bands (sub and 60–120 Hz) next to the mids.
+        let sub = sine(45.0, 1.0, 44100.0, 0.3);
+        let bass = sine(90.0, 1.0, 44100.0, 0.3);
+        let mid = sine(1000.0, 1.0, 44100.0, 0.3);
+        let s: Vec<f32> = (0..sub.len()).map(|i| sub[i] + bass[i] + mid[i]).collect();
+        let a = analyze(&s, 1, 44100.0, 120.0);
+        assert!(!a.flags.iter().any(|f| f.code == "bass-light"));
+    }
+
+    #[test]
     fn quiet_signal_is_low_loudness_flagged() {
         let s = sine(440.0, 1.0, 44100.0, 0.05); // ~−26 dBFS RMS
         let a = analyze(&s, 1, 44100.0, 120.0);

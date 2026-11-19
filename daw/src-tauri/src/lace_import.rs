@@ -127,7 +127,8 @@ fn split_generator_and_fx(expr: &Spanned<Expr>) -> (&Spanned<Expr>, Vec<&Spanned
     (head, tail)
 }
 
-/// Read a `.lace` file, parse it, and convert it to a Session.
+/// Read a fixture into the editable model without command-level validation.
+#[cfg(test)]
 pub fn import_lace_file<P: AsRef<Path>>(path: P) -> Result<Session, String> {
     let source = std::fs::read_to_string(path.as_ref())
         .map_err(|e| format!("read lace: {e}"))?;

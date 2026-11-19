@@ -432,13 +432,16 @@ fn import_midi(path: String) -> Result<Session, String> {
     midi::smf_to_session(&bytes)
 }
 
-/// Parse a `.lace` file and convert it to an editable DAW Session. Lossy on
-/// concepts the Session can't model yet (buses, sidechain, multi-synth
-/// tracks, pattern transforms, mid-song tempo changes); see
-/// `lace_import::import_lace_file` for the full list.
+/// Validate a `.lace` file before accepting its editable representation.
 #[tauri::command]
-fn import_lace(path: String) -> Result<Session, String> {
-    lace_import::import_lace_file(&path)
+async fn import_lace(path: String) -> Result<Session, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::Path::new(&path);
+        let source = std::fs::read_to_string(path).map_err(|e| format!("read lace: {e}"))?;
+        evaluate_lace_source_impl(&source, path.parent())
+    })
+    .await
+    .map_err(|e| format!("source import join: {e}"))?
 }
 
 /// Parse, import, and compile an in-memory editor draft before it is allowed to
@@ -449,15 +452,23 @@ fn evaluate_lace_source_impl(
     base_dir: Option<&std::path::Path>,
 ) -> Result<Session, String> {
     let mut session = lace_import::import_lace_source(source, base_dir)?;
+    let config = lovelace::RenderConfig {
+        sample_rate: SAMPLE_RATE as f64,
+        duration_seconds: 1.0,
+        channels: CHANNELS as usize,
+        rng_seed: None,
+    };
+    // Import can omit expressions it cannot represent. Validate the original
+    // program as well, so a runtime error cannot masquerade as an empty song.
+    lovelace::prepare_audio_engine_with_base(
+        source,
+        base_dir.map(std::path::Path::to_path_buf).unwrap_or_else(plugins::plugins_dir),
+        &config,
+    )
+    .map_err(|e| format!("compile: {e}"))?;
     apply_plugin_imports(&mut session);
     if session.tracks.iter().any(|track| !track.is_group) {
         let canonical_source = session.to_lace().map_err(|e| format!("emit: {e}"))?;
-        let config = lovelace::RenderConfig {
-            sample_rate: SAMPLE_RATE as f64,
-            duration_seconds: 1.0,
-            channels: CHANNELS as usize,
-            rng_seed: None,
-        };
         lovelace::prepare_audio_engine_with_base(
             &canonical_source,
             plugins::plugins_dir(),
@@ -653,8 +664,12 @@ fn cancel_recording(
 /// Enumerate the host's input devices (name + default flag) for the Rec-button
 /// device picker (sprint 572).
 #[tauri::command]
-fn list_input_devices() -> Result<Vec<InputDeviceInfo>, String> {
-    recording::list_input_devices()
+async fn list_input_devices() -> Result<Vec<InputDeviceInfo>, String> {
+    // CoreAudio device discovery can wait on an unresponsive hardware driver.
+    // Keep the event loop available for editing and offline export meanwhile.
+    tauri::async_runtime::spawn_blocking(recording::list_input_devices)
+        .await
+        .map_err(|e| format!("input device discovery join: {e}"))?
 }
 
 /// Start a lightweight input-monitoring stream so the frontend meter can show
@@ -939,6 +954,46 @@ mod tests {
         assert_eq!(phrase_with(vec![note(4.0, 1.0, false)]).err().as_deref(), Some(nothing));
         assert_eq!(phrase_with(vec![note(0.0, 0.0, false)]).err().as_deref(), Some(nothing));
         assert!(phrase_with(vec![note(0.0, 1.0, true), note(3.5, 1.0, false)]).is_ok());
+    }
+
+    #[test]
+    fn source_round_trip_keeps_every_night_relay_section_audible() {
+        let original = include_str!("../../../examples/sketches/night_relay.lace");
+        let first = evaluate_lace_source_impl(original, None).expect("import composition");
+        let edited = first.to_lace().expect("emit editable source");
+        let second = evaluate_lace_source_impl(&edited, None).expect("apply source");
+        let emitted = second.to_lace().expect("emit reapplied song");
+        let config = lovelace::RenderConfig {
+            sample_rate: 44_100.0,
+            duration_seconds: 1.0,
+            channels: 2,
+            rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
+        };
+        let samples = lovelace::render_to_samples(&emitted, &config).expect("render song");
+        for section in &second.sections {
+            let start = (section.start_bar * 4.0 * 60.0 / second.bpm * 44_100.0) as usize * 2;
+            let end = (((section.start_bar + section.length_bars) * 4.0 * 60.0
+                / second.bpm * 44_100.0) as usize * 2).min(samples.len());
+            assert!(end > start, "section {} missing from render", section.name);
+            let energy: f64 = samples[start..end].iter().map(|&s| (s as f64).powi(2)).sum();
+            let rms = (energy / (end - start) as f64).sqrt();
+            assert!(rms > 0.001, "section {} became silent: RMS {rms}", section.name);
+        }
+    }
+
+    #[test]
+    fn source_evaluation_rejects_runtime_errors_before_import_can_drop_material() {
+        let invalid = r#"
+            synth Voice = sine(@pitch)
+            pattern pulse = { C4:4 }
+            track broken { Voice plays pulse * 4 }
+            section main { broken }
+            song sketch { main }
+            play(sketch)
+        "#;
+        let error = evaluate_lace_source_impl(invalid, None)
+            .expect_err("an invalid pattern expression must not become a successful empty song");
+        assert!(error.contains("cannot multiply Pattern"), "unexpected error: {error}");
     }
 
     #[test]

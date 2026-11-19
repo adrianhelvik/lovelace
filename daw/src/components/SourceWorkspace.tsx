@@ -1,5 +1,6 @@
 import {
   Show,
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -100,15 +101,21 @@ export default function SourceWorkspace(props: Props): JSX.Element {
 
   async function applyAndPlay() {
     if (applying() || props.loading || draft().trim() === "") return;
+    const submitted = draft();
     setApplying(true);
     setApplyError(null);
     setApplied(false);
     try {
-      const canonical = await props.onApplyAndPlay(draft());
-      setBaseline(canonical);
-      setDraft(canonical);
-      setGuiChanged(false);
-      setApplied(true);
+      const canonical = await props.onApplyAndPlay(submitted);
+      // Compilation and playback can take long enough to continue composing.
+      // Only normalize the submitted draft; newer text stays recoverable.
+      const continuedEditing = draft() !== submitted;
+      batch(() => {
+        setBaseline(canonical);
+        if (!continuedEditing) setDraft(canonical);
+        setGuiChanged(false);
+        setApplied(!continuedEditing);
+      });
     } catch (error) {
       setApplyError(errorText(error));
     } finally {

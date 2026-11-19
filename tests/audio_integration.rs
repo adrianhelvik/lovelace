@@ -86,6 +86,33 @@ fn test_adsr_midchain_stays_connected() {
     }
 }
 
+/// A note keeps its pitch when the program has more than 256 constants.
+/// Each note adds constants to the pool, so the long pattern before `p`
+/// pushes the pitch of `A4` past index 255.
+#[test]
+fn test_pitch_survives_large_constant_pool() {
+    let long_pattern = vec!["D2:1/64"; 300].join(" >> ");
+    let source = format!(
+        "pattern filler = {{ {long_pattern} }}\n\
+         pattern p = {{ A4:1 }}\n\
+         synth S = sine(440hz)\n\
+         track t {{ S plays p }}\n\
+         section m {{ t }}\n\
+         song s {{ ctx tempo = 120\n m }}\n\
+         play(s)"
+    );
+    let samples = render_to_samples(&source, 1.0);
+    let spectrum = compute_spectrum(&samples, SAMPLE_RATE);
+    let (loudest_hz, _) = spectrum
+        .iter()
+        .copied()
+        .fold((0.0, 0.0), |best, bin| if bin.1 > best.1 { bin } else { best });
+    assert!(
+        (loudest_hz - 440.0).abs() < 5.0,
+        "A4 should sound at 440 Hz, loudest bin is {loudest_hz:.1} Hz"
+    );
+}
+
 #[test]
 fn test_complete_song_structure() {
     // Render a complete multi-section song
@@ -426,6 +453,92 @@ fn test_bus_master_level_attenuates_routed_track() {
         dry_rms,
         bused_rms
     );
+}
+
+/// Each bus level in the master mix scales only that bus. A track sent to a
+/// dry bus at 0 dB and a muted reverb-style bus must sound like the dry bus
+/// alone, and a -6 dB bus must sit 6 dB down, not 12.
+#[test]
+fn test_bus_master_level_scales_only_its_own_bus() {
+    let render_with_levels = |levels: &str| {
+        let source = format!(
+            "pattern p = {{ A3:1 }}\n\
+             synth S = sine(440hz)\n\
+             track t {{ S plays p }}\n\
+             section m {{ t }}\n\
+             song s {{ ctx tempo = 120\n m }}\n\
+             bus dry {{ inputs: [t] }}\n\
+             bus wet {{ inputs: [t] }}\n\
+             master {{ mix [{levels}] }}\n\
+             play(s)"
+        );
+        compute_rms(&render_to_samples(&source, 1.0))
+    };
+
+    let both_unity = render_with_levels("dry: 0db, wet: 0db");
+    let wet_muted = render_with_levels("dry: 0db, wet: -120db");
+    let wet_minus_6 = render_with_levels("dry: -120db, wet: -6db");
+
+    let muted_ratio = wet_muted / both_unity;
+    assert!(
+        (muted_ratio - 0.5).abs() < 0.05,
+        "muting one of two equal buses should halve the level: ratio={muted_ratio:.4}"
+    );
+    let minus_6_ratio = wet_minus_6 / (both_unity / 2.0);
+    assert!(
+        (minus_6_ratio - 0.501).abs() < 0.05,
+        "a -6 dB bus should sit at 0.501 of unity: ratio={minus_6_ratio:.4}"
+    );
+}
+
+/// Drum tracks that play at the same time must not cut each other off. Each
+/// one should sound on its own bus at the level it has when it plays alone.
+#[test]
+fn test_parallel_drum_tracks_each_sound_at_solo_level() {
+    let render_bus = |tracks: &str, bus: &str| {
+        let levels = ["kick_bus", "clap_bus", "hats_bus"]
+            .iter()
+            .map(|b| format!("{b}: {}", if *b == bus { "0db" } else { "-120db" }))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source = format!(
+            "pattern kicks = {{ C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 >> C2:1/4 }}\n\
+             pattern claps = {{ r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4 >> r:1/4 >> C4:1/4 }}\n\
+             pattern hats = {{ {} }}\n\
+             track kick_track {{ kick(0.30) plays kicks }}\n\
+             track clap_track {{ snare(0.36) plays claps }}\n\
+             track hats_track {{ hat(0.006) plays hats }}\n\
+             section m {{ {tracks} }}\n\
+             song s {{ ctx tempo = 120\n m }}\n\
+             bus kick_bus {{ inputs: [kick_track] }}\n\
+             bus clap_bus {{ inputs: [clap_track] }}\n\
+             bus hats_bus {{ inputs: [hats_track] }}\n\
+             master {{ mix [{levels}] }}\n\
+             play(s)",
+            vec!["C6:1/16"; 32].join(" >> "),
+        );
+        let rms = compute_rms(&render_to_samples(&source, 4.0));
+        20.0 * (rms + 1e-12).log10()
+    };
+
+    let all = "kick_track\n clap_track\n hats_track";
+    for (track, bus) in [
+        ("kick_track", "kick_bus"),
+        ("clap_track", "clap_bus"),
+        ("hats_track", "hats_bus"),
+    ] {
+        let solo_db = render_bus(track, bus);
+        let together_db = render_bus(all, bus);
+        assert!(
+            solo_db > -60.0,
+            "{track} should be audible alone: {solo_db:.1} dB"
+        );
+        assert!(
+            (together_db - solo_db).abs() < 1.0,
+            "{track} should keep its solo level next to the other drums: \
+             solo {solo_db:.1} dB, together {together_db:.1} dB"
+        );
+    }
 }
 
 #[test]

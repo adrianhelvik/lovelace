@@ -2372,36 +2372,21 @@ impl VM {
             return 1.0;
         }
 
-        // Start at unity gain and multiply each applicable level.
-        //
-        // A track can have a direct master level AND be routed through one or
-        // more buses that also have master levels.  In a real DAW the gains are
-        // multiplicative (track fader × bus fader), not additive.  The
-        // previous additive formulation was incorrect: -6 dB direct +
-        // -3 dB bus would produce 0.501 + 0.708 = 1.209 (louder than unity!)
-        // instead of the correct -9 dB compound (0.501 × 0.708 = 0.355).
-        let mut linear_gain = 1.0_f64;
-        let mut matched = false;
-
-        if let Some(db) = levels.get(track_name) {
-            linear_gain *= Self::db_to_linear(*db);
-            matched = true;
+        // A track routed to a bus reaches the master only through that bus,
+        // and the engine applies each bus's level at the bus output. The
+        // track's own gain must stay at unity, or a track shared by a dry bus
+        // and a reverb bus would carry every bus's level into both.
+        let routed_to_bus = self
+            .bus_track_routes
+            .values()
+            .any(|routes| routes.iter().any(|(name, _)| name == track_name));
+        if routed_to_bus {
+            return 1.0;
         }
 
-        for (bus_name, routes) in &self.bus_track_routes {
-            if routes.iter().any(|(name, _)| name == track_name) {
-                if let Some(db) = levels.get(bus_name) {
-                    linear_gain *= Self::db_to_linear(*db);
-                    matched = true;
-                }
-            }
-        }
-
-        if matched {
-            linear_gain as f32
-        } else {
-            1.0
-        }
+        levels
+            .get(track_name)
+            .map_or(1.0, |db| Self::db_to_linear(*db) as f32)
     }
 
     /// Register audio-related native functions (oscillators, filters, etc.)
@@ -5790,6 +5775,19 @@ impl VM {
                                 audio.graph.connect(from, to);
                             }
                             self.stack.push(right);
+                        }
+                        (Value::Pattern(first), Value::Pattern(second)) => {
+                            let shift = Self::pattern_length_beats(first);
+                            let mut elements = first.elements.clone();
+                            elements.extend(second.elements.iter().cloned().map(|mut event| {
+                                match &mut event {
+                                    PatternEvent::Note { offset, .. }
+                                    | PatternEvent::Chord { offset, .. }
+                                    | PatternEvent::Rest { offset, .. } => *offset += shift,
+                                }
+                                event
+                            }));
+                            self.stack.push(Value::Pattern(self.heap.alloc(PatternValue { elements })));
                         }
                         // Section >> Section -> Array (sequential composition)
                         (Value::Section(_), Value::Section(_)) => {

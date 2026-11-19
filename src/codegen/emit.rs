@@ -908,11 +908,10 @@ impl Compiler {
             }
 
             HirExpr::Pitch { midi, cents } => {
-                self.emit_byte(OpCode::Const as u8, line);
                 let idx = self
                     .chunk
                     .add_constant(Value::Pitch { midi: *midi, cents: *cents });
-                self.emit_byte(idx as u8, line);
+                self.emit_const(idx, line);
             }
 
             HirExpr::Frequency(hz) => {

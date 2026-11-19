@@ -3,14 +3,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { installArrangementErase } from './arrangementErase';
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; });
-function setup() {
+function setup(viewport?: () => DOMRect) {
   const root = document.createElement('div');
   root.innerHTML = '<div data-track-lane="1"><div data-clip-id="1"></div><div data-clip-id="2"></div><div data-clip-id="3"></div></div>';
   document.body.append(root);
   const clips = [...root.querySelectorAll<HTMLElement>('[data-clip-id]')];
   clips.forEach((clip, i) => vi.spyOn(clip, 'getBoundingClientRect').mockReturnValue(new DOMRect(i * 40, 0, 30, 30)));
   const remove = vi.fn(), menu = vi.fn();
-  dispose = installArrangementErase(root, { canErase: id => id !== 2, remove, menu });
+  dispose = installArrangementErase(root, { canErase: id => id !== 2, remove, menu, viewport });
   return { root, clips, remove, menu };
 }
 function pointer(target: EventTarget, type: string, x: number, extra = {}) {
@@ -83,4 +83,52 @@ it('can start in empty arrangement space and sweep into placements', () => {
   pointer(empty, 'pointerdown', -20); pointer(window, 'pointermove', 105); pointer(window, 'pointerup', 105);
   expect(remove).toHaveBeenCalledExactlyOnceWith(new Set([1, 3]));
   expect(clips[0].hasAttribute('data-erase-pending')).toBe(false);
+});
+
+it('recognizes a sweep reported only at release', () => {
+  const { root, remove, menu } = setup();
+  pointer(root.firstElementChild!, 'pointerdown', -20);
+  pointer(window, 'pointerup', 105);
+  expect(remove).toHaveBeenCalledExactlyOnceWith(new Set([1, 3]));
+  expect(menu).not.toHaveBeenCalled();
+});
+it('supports macOS Control-click sweeps', () => {
+  const { root, remove, menu } = setup();
+  pointer(root.firstElementChild!, 'pointerdown', -20, { button: 0, buttons: 1, ctrlKey: true });
+  pointer(window, 'pointermove', 105, { button: 0, buttons: 1, ctrlKey: true });
+  pointer(window, 'pointerup', 105, { button: 0, ctrlKey: true });
+  expect(remove).toHaveBeenCalledExactlyOnceWith(new Set([1, 3]));
+  expect(menu).not.toHaveBeenCalled();
+});
+it('consumes Escape so cancelling does not dismiss the song', () => {
+  const { clips, remove } = setup();
+  const workspaceKey = vi.fn();
+  window.addEventListener('keydown', workspaceKey);
+  try {
+    pointer(clips[0], 'pointerdown', 10);
+    pointer(window, 'pointermove', 105);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    expect(workspaceKey).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener('keydown', workspaceKey);
+  }
+});
+
+it('only erases the visible portion of clips beyond sticky track headers', () => {
+  const { root, clips, remove } = setup(() => new DOMRect(90, 0, 100, 30));
+  pointer(root.firstElementChild!, 'pointerdown', -20);
+  pointer(window, 'pointermove', 85);
+  expect(clips.every(clip => clip.style.opacity === '')).toBe(true);
+  pointer(window, 'pointermove', 105);
+  pointer(window, 'pointerup', 105);
+  expect(remove).toHaveBeenCalledExactlyOnceWith(new Set([3]));
+});
+it('does not create a deletion transaction when a sweep misses every clip', () => {
+  const { root, remove, menu } = setup();
+  pointer(root.firstElementChild!, 'pointerdown', 140);
+  pointer(window, 'pointermove', 200);
+  pointer(window, 'pointerup', 200);
+  expect(remove).not.toHaveBeenCalled();
+  expect(menu).not.toHaveBeenCalled();
 });

@@ -1,0 +1,77 @@
+// Night Relay — a sixteen-bar miniature in E minor, 112 BPM.
+// Four bars of keys, eight with the rhythm section, then a quiet resolution.
+// Durations use musical denominators: :4 is a quarter note, :1 a whole note.
+
+synth Keys = pluck(@pitch, decay: 0.988, damping: 0.38)
+  -> hpf(140hz, 0.1)
+  -> reverb(0.65, 0.22, 0.2)
+
+synth Lead = triangle(@pitch)
+  -> lpf(2400hz, 0.18)
+  -> delay(0.267857, 0.24, 0.18)
+
+synth Bass = sine(@pitch) -> lpf(280hz, 0.1)
+synth Kit = drum_kit()
+
+pattern harmony = {
+  [E3 G3 B3]:1 >> [C3 E3 G3]:1 >> [G2 B2 D3]:1 >> [D3 F#3 A3]:1
+}
+
+pattern melody = {
+  E5:8 >> B4:8 >> G4:4 >> A4:4 >> B4:4 >>
+  G4:4 >> E4:4 >> G4:2 >>
+  D5:8 >> B4:8 >> G4:4 >> B4:4 >> D5:4 >>
+  A4:4 >> F#4:4 >> E4:2
+}
+
+pattern roots = { E2:1 >> C2:1 >> G1:1 >> D2:1 }
+
+pattern pulse = {
+  [C2 F#2]:8 >> F#2:8 >> [D2 F#2]:8 >> F#2:8 >>
+  [C2 F#2]:8 >> F#2:8 >> [D2 F#2]:8 >> F#2:8
+}
+
+pattern resolution = {
+  [E3 G3 B3]:1 >> [C3 E3 G3]:1 >> [B2 E3 G3]:1 >> [E3 G3 B3 E4]:1
+}
+
+track keys { Keys plays harmony }
+pattern entrance = {
+  G5:8(velocity: 0.76) >> B4:8 >> G4:4 >> A4:4 >> B4:4 >>
+  G4:4 >> E4:4 >> G4:2 >>
+  D5:8 >> B4:8 >> G4:4 >> B4:4 >> D5:4 >>
+  A4:4 >> F#4:4 >> E4:2
+}
+
+track lead { Lead plays melody }
+track first_lead { Lead plays entrance }
+track bass { Bass plays roots }
+track percussion { Kit plays pulse >> pulse >> pulse >> pulse }
+track closing_keys { Keys plays resolution }
+
+section opening { keys |> volume(2.6) |> pan(-0.18) }
+section movement {
+  keys |> volume(2.0) |> pan(-0.18)
+  + lead |> volume(0.32) |> pan(0.22)
+  + bass |> volume(0.18)
+  + percussion |> volume(0.24)
+}
+section first_movement {
+  keys |> volume(2.0) |> pan(-0.18)
+  + first_lead |> volume(0.304) |> pan(0.22)
+  + bass |> volume(0.18)
+  + percussion |> volume(0.24)
+}
+section closing { closing_keys |> volume(2.6) |> pan(-0.18) }
+
+song night_relay {
+  ctx tempo = 112
+  ctx time = 4/4
+  opening
+  first_movement
+  movement
+  closing
+}
+
+master { mix -> hpf(28hz, 0.1) -> compress(-28.0, 2.5, 0.015, 0.18, 16.0) -> limit(-1.2, 0.08) }
+play(night_relay)
